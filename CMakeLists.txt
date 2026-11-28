@@ -97,6 +97,15 @@ endif()
 # ============================================================
 
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+
+# ============================================================
+# MSVC: program databases in every configuration, so crash reports and dumps from Release and Dist builds
+# name their functions. /OPT:REF and /OPT:ICF keep the optimized link that /DEBUG would otherwise turn off.
+# ============================================================
+set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT "ProgramDatabase")
+if(MSVC)
+    add_link_options("$<$<CONFIG:Release,Dist>:/DEBUG;/OPT:REF;/OPT:ICF>")
+endif()
 # ============================================================
 # Custom configuration types: Debug, Release, Dist
 # ============================================================

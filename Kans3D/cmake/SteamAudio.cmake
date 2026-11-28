@@ -1,9 +1,22 @@
 set(KANS_STEAM_AUDIO_ROOT "${KANS3D_DIR}/vendor/steamaudio-bin")
-set(steam_audio_default OFF)
-if(IS_DIRECTORY "${KANS_STEAM_AUDIO_ROOT}")
-    set(steam_audio_default ON)
+set(KANS_STEAM_AUDIO_MODE AUTO CACHE STRING
+    "Steam Audio binaural spatialization (x64): AUTO uses it whenever Setup has installed the SDK, ON requires it, OFF disables it")
+set_property(CACHE KANS_STEAM_AUDIO_MODE PROPERTY STRINGS AUTO ON OFF)
+# KANS_STEAM_AUDIO used to be a cached option holding the first configure's detection, so installing the SDK
+# later never enabled it. It is now derived on every configure.
+unset(KANS_STEAM_AUDIO CACHE)
+set(steam_audio_installed OFF)
+if(EXISTS "${KANS_STEAM_AUDIO_ROOT}/include/phonon.h" AND
+   (EXISTS "${KANS_STEAM_AUDIO_ROOT}/lib/windows-x64/phonon.dll" OR EXISTS "${KANS_STEAM_AUDIO_ROOT}/lib/linux-x64/libphonon.so"))
+    set(steam_audio_installed ON)
 endif()
-option(KANS_STEAM_AUDIO "Enable Steam Audio binaural spatialization (x64)" ${steam_audio_default})
+if(KANS_STEAM_AUDIO_MODE STREQUAL "AUTO")
+    set(KANS_STEAM_AUDIO ${steam_audio_installed})
+elseif(KANS_STEAM_AUDIO_MODE)
+    set(KANS_STEAM_AUDIO ON)
+else()
+    set(KANS_STEAM_AUDIO OFF)
+endif()
 
 if(KANS_STEAM_AUDIO)
     if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64|amd64)$")
@@ -15,10 +28,14 @@ if(KANS_STEAM_AUDIO)
     endif()
     if(NOT EXISTS "${KANS_PHONON_LINK}" OR NOT EXISTS "${KANS_PHONON_RUNTIME}" OR
        NOT EXISTS "${KANS_STEAM_AUDIO_ROOT}/include/phonon.h")
-        message(FATAL_ERROR "KANS_STEAM_AUDIO requires the Steam Audio x64 SDK for this platform. Run Setup.py or disable the option.")
+        message(FATAL_ERROR "KANS_STEAM_AUDIO requires the Steam Audio x64 SDK for this platform. Run Setup.py or set KANS_STEAM_AUDIO_MODE to AUTO or OFF.")
     endif()
 else()
-    message(STATUS "Steam Audio disabled (HRTF voices fall back to panning)")
+    if(KANS_STEAM_AUDIO_MODE STREQUAL "AUTO")
+        message(WARNING "Steam Audio SDK not installed: HRTF voices fall back to panning. Install it from Setup (Steam Audio) and configure again.")
+    else()
+        message(STATUS "Steam Audio disabled (HRTF voices fall back to panning)")
+    endif()
 endif()
 
 function(kans_configure_steam_audio target source)
