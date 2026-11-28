@@ -3,6 +3,7 @@
 
 #include <condition_variable>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -29,6 +30,32 @@ namespace Kans
         std::optional<AssetError> Error;
 
         bool IsReady() const { return State == AssetLoadState::Ready; }
+    };
+
+    // A missing error means the request was still loading when observed.
+    struct AssetLoadRequests
+    {
+        std::map<std::pair<AssetID, AssetType>, std::optional<AssetError>> Items;
+    };
+
+    class AssetManager;
+
+    // Thread-local attribution to the innermost scope. Scene and render scopes
+    // are owned by their calling thread. Load workers never access their state.
+    class AssetRequestScope
+    {
+    public:
+        AssetRequestScope(const AssetManager* manager, AssetLoadRequests& requests);
+        ~AssetRequestScope();
+        AssetRequestScope(const AssetRequestScope&)            = delete;
+        AssetRequestScope& operator=(const AssetRequestScope&) = delete;
+
+    private:
+        const AssetManager*                    m_Manager;
+        AssetLoadRequests&                     m_Requests;
+        AssetRequestScope*                     m_Previous;
+        static thread_local AssetRequestScope* s_Current;
+        friend class AssetManager;
     };
 
     struct AssetManagerSpecification
@@ -73,7 +100,10 @@ namespace Kans
         {
             auto result = LoadBlocking(id, T::GetStaticType());
             if (auto* error = std::get_if<AssetError>(&result))
+            {
+                RecordLoadIssue(id, T::GetStaticType(), *error);
                 return std::move(*error);
+            }
             return std::static_pointer_cast<const T>(std::get<Ref<const Asset>>(std::move(result)));
         }
 
@@ -89,6 +119,11 @@ namespace Kans
             result.Error = std::move(status.Error);
             return result;
         }
+
+        // Queue a Product and its registered dependencies using their declared types.
+        void RequestProducts(const std::vector<AssetID>& ids);
+        void RefreshLoadRequests(AssetLoadRequests& requests) const;
+        void RecordLoadIssue(AssetID id, AssetType type, const std::optional<AssetError>& error) const;
 
         // Returns the loaded asset without starting a load.
         template<typename T>
@@ -125,6 +160,7 @@ namespace Kans
 
         std::variant<Ref<const Asset>, AssetError> LoadBlocking(AssetID id, AssetType type);
         AssetLoadStatus<Asset>                     RequestUntyped(AssetID id, AssetType type);
+        AssetLoadStatus<Asset>                     RequestEntry(AssetID id, AssetType type);
         Ref<const Asset>                           GetLoadedUntyped(AssetID id, AssetType type) const;
         // Starts a load under m_Mutex; returns the ticket identifying this attempt.
         uint64_t                                   BeginLoad(AssetID id, AssetType type);

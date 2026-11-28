@@ -4,25 +4,35 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <unordered_map>
 namespace Kans
 {
+    namespace
+    {
+        auto IndexModelSections(const ModelData& data)
+        {
+            std::unordered_map<AssetID, std::vector<const ModelSectionIdentity*>> sections;
+            sections.reserve(data.SectionIdentities.size());
+            for (const auto& identity : data.SectionIdentities)
+                sections[identity.Mesh].push_back(&identity);
+            return sections;
+        }
+    } // namespace
+
     ModelAsset::ModelAsset(ModelData data) : m_Data(std::move(data)), m_EditorData(m_Data)
     {
         if (m_Data.Entities.empty())
             m_Data.Entities = BuildPrefabEntities(m_Data);
+        const auto sections = IndexModelSections(m_Data);
         for (auto& node : m_EditorData.Nodes)
         {
             std::vector<AssetID> parts;
             for (AssetID mesh : node.Meshes)
             {
-                bool mapped = false;
-                for (const auto& identity : m_Data.SectionIdentities)
-                    if (identity.Mesh == mesh)
-                    {
-                        parts.push_back(identity.OldMesh);
-                        mapped = true;
-                    }
-                if (!mapped)
+                if (const auto found = sections.find(mesh); found != sections.end())
+                    for (const auto* identity : found->second)
+                        parts.push_back(identity->OldMesh);
+                else
                     parts.push_back(mesh);
             }
             node.Meshes = std::move(parts);
@@ -31,6 +41,7 @@ namespace Kans
 
     std::vector<PrefabNodeData> BuildPrefabEntities(const ModelData& data)
     {
+        const auto                  sections = IndexModelSections(data);
         std::vector<PrefabNodeData> result;
         std::vector<int64_t>        parents;
         // KMOD v2 can be loaded while StartOutdated is still re-importing it.
@@ -61,20 +72,17 @@ namespace Kans
                 {key, node.Name, node.Parent < 0 ? -1 : parents.at(node.Parent), node.LocalTransform, {}, {}, {}});
             for (auto mesh : node.Meshes)
             {
-                bool mapped = false;
-                for (const auto& part : data.SectionIdentities)
-                    if (part.Mesh == mesh)
-                    {
-                        result.push_back({key + "/part:" + std::to_string(part.ObjectKey.size()) + ":" + part.ObjectKey,
-                                          part.ObjectKey,
-                                          parent,
-                                          identity,
-                                          mesh,
-                                          part.Section,
-                                          {}});
-                        mapped = true;
-                    }
-                if (!mapped)
+                if (const auto found = sections.find(mesh); found != sections.end())
+                    for (const auto* part : found->second)
+                        result.push_back(
+                            {key + "/part:" + std::to_string(part->ObjectKey.size()) + ":" + part->ObjectKey,
+                             part->ObjectKey,
+                             parent,
+                             identity,
+                             mesh,
+                             part->Section,
+                             {}});
+                else
                     result.push_back({key + "/mesh:" + mesh.ToString(), node.Name, parent, identity, mesh, {}, {}});
             }
         }

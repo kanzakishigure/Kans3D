@@ -26,8 +26,17 @@ namespace Kans
             return;
         }
 
-        m_Snapshot = scene.Capture();
         m_UpdateError.clear();
+        auto snapshot = scene.Capture();
+        if (auto error = scene.LoadAll(m_LoadTimeout))
+        {
+            m_UpdateError = std::move(error->Message);
+            if (Log::GetCoreLogger())
+                CORE_ERROR("{}", m_UpdateError);
+            return;
+        }
+
+        m_Snapshot      = std::move(snapshot);
         m_Scene = &scene;
         m_PlayTime = 0.0f;
         m_FrameCount = 0;
@@ -42,7 +51,7 @@ namespace Kans
         scene.UI().Reset();
         SceneRuntimeOptions options;
         options.RunScripts = !simulate;
-        scene.OnRuntimeStart(options);
+        scene.BeginRuntime(options);
     }
 
     void ScenePlaySession::Pause()
@@ -136,20 +145,30 @@ namespace Kans
             return;
         const auto file      = (m_ProjectRoot / std::filesystem::u8path(*request)).lexically_normal();
         auto       candidate = SceneSerializer::DeserializeChecked(file);
+        const auto fail      = [&](const AssetError& error) {
+            m_LoadError = "SceneManager.Load(" + *request + "): " + error.Message;
+            if (Log::GetCoreLogger())
+                CORE_ERROR("{}", m_LoadError);
+        };
         if (const auto* error = std::get_if<AssetError>(&candidate))
         {
-            m_LoadError = "SceneManager.Load(" + *request + "): " + error->Message;
-            CORE_ERROR("{}", m_LoadError);
+            fail(*error);
             return;
         }
-        const auto loaded = std::get<Ref<Scene>>(candidate)->Capture();
+        auto next = std::get<Ref<Scene>>(std::move(candidate));
+        next->SetPrefabAssetManager(scene.GetAssetManager());
+        if (const auto error = next->LoadAll(m_LoadTimeout))
+        {
+            fail(*error);
+            return;
+        }
+
+        const auto loaded = next->Capture();
         scene.OnRuntimeStop();
         scene.Restore(loaded);
         scene.UI().Reset();
-        SceneRuntimeOptions options;
-        options.RunScripts = true;
-        scene.OnRuntimeStart(options);
-        m_LoadedScene = *request;
+        scene.BeginRuntime({});
+        m_LoadedScene = std::move(*request);
         m_LoadError.clear();
         ++m_SceneLoads;
     }

@@ -7,6 +7,7 @@ namespace Kans
 {
     void Scene::UpdateUI(const UIInputState& input, const UIViewport& viewport, float seconds)
     {
+        auto loadRequests = TrackLoadRequests();
         KANS_PROFILE_SCOPE("Scene UI input and update");
         m_UIViewport = viewport;
         GetRenderWorld().Synchronize();

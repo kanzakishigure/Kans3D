@@ -6,6 +6,11 @@
 
 // What the progress popup shows and when, without UI: the text of a task row, the short
 // status-bar line, when the popup is open, and where it sits.
+namespace Kans
+{
+    struct SceneLoadState;
+}
+
 namespace Kans::ProgressUI
 {
     using Clock = std::chrono::steady_clock;
@@ -26,7 +31,7 @@ namespace Kans::ProgressUI
 
     // One line for a status bar: the first running task's title, its detail and count, and how
     // many others run. Empty when nothing runs.
-    std::string StatusText(const Tasks& tasks);
+    std::string StatusText(const Tasks& tasks, const SceneLoadState* scene = nullptr);
 
     class Model
     {

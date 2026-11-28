@@ -609,7 +609,9 @@ namespace Kans
             switch (progress.Stage)
             {
                 case Benchmark::Phase::Loading:
-                    detail = "Opening the project, building assets and compiling shaders";
+                    phase  = progress.Total ? 1.0f - float(progress.Frame) / float(progress.Total) : 0.0f;
+                    detail = progress.Total ? "Loading scene: " + std::to_string(progress.Frame) + " items pending" :
+                                              "Opening the project, building assets and compiling shaders";
                     break;
                 case Benchmark::Phase::Warmup:
                 case Benchmark::Phase::Measuring:

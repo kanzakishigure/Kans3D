@@ -25,6 +25,7 @@ namespace Kans
     }
     bool Scene::PrepareTimeline(Entity owner)
     {
+        auto loadRequests = TrackLoadRequests();
         if (!owner || !owner.HasComponent<TimelinePlayerComponent>())
             return false;
         auto& c = owner.GetComponent<TimelinePlayerComponent>();
@@ -57,6 +58,7 @@ namespace Kans
 
     void Scene::UpdateTimelines(double seconds)
     {
+        auto loadRequests = TrackLoadRequests();
         KANS_PROFILE_SCOPE("Scene timeline");
         // Evaluation can instantiate prefabs and mutate ECS storage. Iterate stable UUIDs.
         std::vector<UUID> owners;

@@ -441,6 +441,7 @@ namespace Kans
 
     void Scene::UpdateAnimations(double seconds, std::optional<bool> externalClock)
     {
+        auto loadRequests = TrackLoadRequests();
         KANS_PROFILE_SCOPE("Scene animation and animator evaluation");
         bool updatedPose = false;
         for (auto handle : m_Registry.view<AnimatorComponent>())

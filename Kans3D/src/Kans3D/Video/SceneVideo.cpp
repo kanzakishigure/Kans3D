@@ -57,6 +57,7 @@ namespace Kans
 
     bool Scene::PrepareVideo(Entity entity, VideoPlayback& playback)
     {
+        auto        loadRequests = TrackLoadRequests();
         const auto& component = entity.GetComponent<VideoPlayerComponent>();
         auto*       assets    = GetAssetManager();
         if (playback.RequestedClip != component.Clip)

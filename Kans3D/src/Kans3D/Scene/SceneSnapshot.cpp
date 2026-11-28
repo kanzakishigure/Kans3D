@@ -308,6 +308,10 @@ namespace Kans
         m_EditableSources.clear();
         m_SuppressNotifications = false;
         m_DirtyPrefabs.clear();
+        m_PendingPrefabs.clear();
+        m_PrefabLoadErrors.clear();
+        m_LoadRequests.Items.clear();
+        m_QueuedPrefabProducts.clear();
         m_CapturePrefabNodes.clear();
         m_DirtyBounds.clear();
         m_EntityMap.clear();

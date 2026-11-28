@@ -431,6 +431,7 @@ namespace Kans
 
     AudioVoiceHandle Scene::PlayOneShot(AssetID clip, const AudioOneShotParams& params)
     {
+        auto loadRequests = TrackLoadRequests();
         if (!m_AudioEngine || !m_AudioRunning || !m_PrefabAssets || !clip.IsValid())
             return {};
         auto loaded = m_PrefabAssets->Request<AudioClipAsset>(clip);

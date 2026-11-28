@@ -590,6 +590,8 @@ namespace Kans
             CORE_ERROR("Asset {}: {}", id.ToString(), status.Error->Message);
             entry.ReportedError = status.Error;
         }
+        if (status.IsReady() && entry.ReportedError)
+            m_Assets.RecordLoadIssue(id, T::GetStaticType(), entry.ReportedError);
         return entry.Value.get();
     }
 

@@ -146,7 +146,11 @@ namespace Kans
         auto pending = std::move(m_PendingRenderTextures);
         m_PendingRenderTextures.clear();
         for (auto id : pending)
-            complete &= update(update, id);
+            if (!update(update, id))
+            {
+                m_Assets.RecordLoadIssue(id, AssetType::Texture, std::nullopt);
+                complete = false;
+            }
         m_PendingRenderTextures.clear();
         return complete;
     }

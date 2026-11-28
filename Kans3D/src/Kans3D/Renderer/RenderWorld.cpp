@@ -379,6 +379,7 @@ namespace Kans
         if (!assets || !entity ||
             (world ? !entity.HasComponent<UIWorldComponent>() : !entity.HasComponent<UIScreenComponent>()))
             return {};
+        auto loadRequests = m_Scene->TrackLoadRequests();
         auto id = world ? entity.GetComponent<UIWorldComponent>().UI : entity.GetComponent<UIScreenComponent>().UI;
         if (!id.IsValid())
             return {};
@@ -455,6 +456,7 @@ namespace Kans
         KANS_PROFILE_SCOPE("Render world synchronization");
         if (!m_Scene)
             return;
+        auto loadRequests = m_Scene->TrackLoadRequests();
         m_Scene->UpdatePrefabs();
         for (auto it = m_TextRecords.begin(); it != m_TextRecords.end();)
             if (!m_Scene->m_Registry.valid(it->first) || !m_Scene->m_Registry.all_of<TextComponent>(it->first))
@@ -756,6 +758,7 @@ namespace Kans
         output.Texts = CollectTexts(hidden);
         output.Draws.clear();
         output.Meshes.clear();
+        output.UnresolvedMeshes.clear();
         output.Geometry.clear();
         output.Sprites.clear();
         output.Grids.clear();
@@ -791,6 +794,8 @@ namespace Kans
             auto        submission = *record.Mesh;
             submission.Stencil = state.EnableStencil ? ModelStencilMode::WriteReference : ModelStencilMode::Disabled;
             output.Meshes.push_back(submission);
+            if (!record.MeshSource && record.Key.Asset.IsValid())
+                output.UnresolvedMeshes.insert(record.Key.Asset);
             for (const auto& proxy : record.Draws)
                 output.Draws.push_back({proxy.Mesh,
                                         proxy.Transform,

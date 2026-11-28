@@ -257,11 +257,12 @@ namespace Kans
         }
     }
 
-    void Scene::ExpandPrefab(Entity root)
+    bool Scene::ExpandPrefab(Entity root)
     {
+        KANS_PROFILE_SCOPE("Expand prefab");
         auto& instance = root.GetComponent<PrefabInstanceComponent>();
         if (!instance.Source)
-            return;
+            return false;
         if (instance.Source->GetMeshData().Skeleton.IsValid() && !root.HasComponent<AnimatorComponent>() &&
             !root.HasComponent<IKComponent>() && !root.HasComponent<ShapeKeysComponent>())
         {
@@ -272,14 +273,19 @@ namespace Kans
         // Require all CPU meshes before migration: a missing material table must not
         // silently discard a pending old-part override.
         std::optional<decltype(instance.MeshSources)> meshSources;
+        std::unordered_set<AssetID>                   requestedMeshes;
+        bool                                          meshesReady = true;
         for (const auto& node : nodes)
-            if (node.Mesh.IsValid())
+            if (node.Mesh.IsValid() && requestedMeshes.insert(node.Mesh).second)
             {
                 if (m_PrefabAssets)
                 {
                     auto status = m_PrefabAssets->Request<MeshAsset>(node.Mesh);
                     if (!status.IsReady())
-                        return;
+                    {
+                        meshesReady = false;
+                        continue;
+                    }
                     auto previous = instance.MeshSources.find(node.Mesh);
                     if (!meshSources && (previous == instance.MeshSources.end() || previous->second != status.Asset))
                         meshSources.emplace(instance.MeshSources);
@@ -287,8 +293,10 @@ namespace Kans
                         (*meshSources)[node.Mesh] = status.Asset;
                 }
                 else if (!instance.MeshSources.count(node.Mesh))
-                    return;
+                    return false;
             }
+        if (!meshesReady)
+            return false;
         const bool meshChanged = meshSources.has_value();
         if (meshChanged)
             instance.MeshSources.swap(*meshSources);
@@ -300,8 +308,11 @@ namespace Kans
         if (instance.Expanded && instance.Source == instance.ExpandedSource && !meshChanged &&
             !instance.LegacyPending && instance.SceneryMobility == instance.AppliedSceneryMobility &&
             SameOverrides(instance.Overrides, instance.AppliedOverrides))
-            return;
-        std::set<UUID>    desired;
+            return true;
+        std::unordered_set<UUID> desired;
+        desired.reserve(nodes.size());
+        const UUID        rootID = root.GetUUID();
+        std::vector<UUID> ids(nodes.size(), UUID(0));
         std::vector<bool> removed(nodes.size());
         for (size_t i = 0; i < nodes.size(); ++i)
         {
@@ -310,7 +321,10 @@ namespace Kans
             removed[i]         = (change != instance.Overrides.end() && change->second.Removed) ||
                                  (node.Parent >= 0 && removed.at(node.Parent));
             if (!removed[i])
-                desired.insert(PrefabEntityUUID(root.GetUUID(), node.Key));
+            {
+                ids[i] = PrefabEntityUUID(rootID, node.Key);
+                desired.insert(ids[i]);
+            }
         }
         // Check collisions before mutating anything. Never adopt an ordinary entity.
         for (auto id : desired)
@@ -318,24 +332,30 @@ namespace Kans
                 if (!existing.HasComponent<PrefabOwnedComponent>() ||
                     existing.GetComponent<PrefabOwnedComponent>().Instance != root.GetUUID())
                 {
-                    CORE_ERROR("Prefab UUID collides with an existing entity: {0}", uint64_t(id));
-                    return;
+                    const auto message = fmt::format("Prefab UUID collides with an existing entity: {}", uint64_t(id));
+                    m_PrefabLoadErrors.insert_or_assign(entt::entity(root),
+                                                        AssetError {AssetErrorCode::InvalidData, message});
+                    CORE_ERROR("{}", message);
+                    return false;
                 }
         m_ReconcilingPrefab = true;
         std::vector<Entity> stale;
-        for (auto handle : m_Registry.view<PrefabOwnedComponent>())
-        {
-            Entity entity {handle, this};
-            if (entity.GetComponent<PrefabOwnedComponent>().Instance == root.GetUUID() &&
-                !desired.count(entity.GetUUID()))
-                stale.push_back(entity);
-        }
+        if (!instance.Nodes.empty())
+            for (auto handle : m_Registry.view<PrefabOwnedComponent>())
+            {
+                Entity entity {handle, this};
+                if (entity.GetComponent<PrefabOwnedComponent>().Instance == rootID && !desired.count(entity.GetUUID()))
+                    stale.push_back(entity);
+            }
         // Detach all stale nodes first so destruction cannot take retained nodes or
         // ordinary user additions with it. Attachments retain their original key.
         for (Entity entity : stale)
         {
             for (Entity child : GetChildren(entity))
             {
+                if (entity.HasComponent<PrefabInstanceComponent>() && child.HasComponent<PrefabOwnedComponent>() &&
+                    child.GetComponent<PrefabOwnedComponent>().Instance == entity.GetUUID())
+                    continue; // Destroy the nested generated subtree with its instance.
                 if (!child.HasComponent<PrefabOwnedComponent>() && !child.HasComponent<PrefabAttachmentComponent>())
                 {
                     const auto& owned = entity.GetComponent<PrefabOwnedComponent>();
@@ -347,6 +367,29 @@ namespace Kans
         }
         for (Entity entity : stale)
             DestroyEntity(entity);
+        // Keep user children in place and append generated siblings in Product order.
+        // Each old sibling list is filtered once, even for a very wide prefab.
+        std::unordered_set<entt::entity> parents;
+        for (auto id : desired)
+            if (auto entity = GetEntityByUUID(id))
+                if (auto parent = GetParent(entity))
+                    parents.insert(parent);
+        for (auto handle : parents)
+        {
+            auto& siblings = m_Registry.get<RelationshipComponent>(handle).Children;
+            siblings.erase(std::remove_if(siblings.begin(), siblings.end(), [&](UUID id) { return desired.count(id); }),
+                           siblings.end());
+        }
+        std::unordered_map<AssetID, std::vector<AssetID>> oldParts;
+        if (instance.LegacyPending)
+            for (const auto& part : instance.Source->GetMeshData().SectionIdentities)
+            {
+                auto& parts = oldParts[part.Mesh];
+                parts.resize((std::max)(parts.size(), size_t(part.Section) + 1));
+                parts[part.Section] = part.OldMesh;
+            }
+        m_BatchingPrefabNodes = true;
+        std::vector<Entity>                    entities(nodes.size());
         std::map<std::string, PrefabNodeState> states;
         for (size_t i = 0; i < nodes.size(); ++i)
         {
@@ -354,17 +397,44 @@ namespace Kans
             const auto& node = nodes[i];
             if (removed[i])
                 continue;
-            const auto id     = PrefabEntityUUID(root.GetUUID(), node.Key);
+            const auto id     = ids[i];
+            Entity     parent = node.Parent < 0 ? root : entities[node.Parent];
             Entity     entity = GetEntityByUUID(id);
             if (!entity)
             {
-                entity = CreateEntityWithID(id, node.Name, false);
-                entity.AddComponent<PrefabOwnedComponent>(root.GetUUID(), node.Key, i);
+                entity = CreateEntityInHierarchy(id, node.Name, parent);
+                entity.AddComponent<PrefabOwnedComponent>(rootID, node.Key, i);
             }
-            entity.PatchComponent<PrefabOwnedComponent>([&](auto& owned) { owned.Order = i; });
-            Entity parent =
-                node.Parent < 0 ? root : GetEntityByUUID(PrefabEntityUUID(root.GetUUID(), nodes.at(node.Parent).Key));
-            SetParent(entity, parent, {}, false);
+            else
+            {
+                auto& relationship = entity.GetComponent<RelationshipComponent>();
+                if (auto old = GetParent(entity); old && old != parent)
+                    m_ChildBounds[entt::entity(old)].Set(entity, {});
+                relationship.Parent = parent.GetUUID();
+                parent.GetComponent<RelationshipComponent>().Children.push_back(id);
+                entity.GetComponent<PrefabOwnedComponent>().Order = i;
+            }
+            entities[i] = entity;
+            if (node.Prefab.IsValid())
+            {
+                if (!entity.HasComponent<PrefabInstanceComponent>())
+                    entity.AddComponent<PrefabInstanceComponent>().GeneratedInstance = true;
+                auto& nested = entity.GetComponent<PrefabInstanceComponent>();
+                if (nested.Prefab != node.Prefab)
+                    entity.PatchComponent<PrefabInstanceComponent>([&](auto& prefab) {
+                        prefab.Prefab          = node.Prefab;
+                        prefab.SceneryMobility = instance.SceneryMobility;
+                    });
+            }
+            else if (entity.HasComponent<PrefabInstanceComponent>() &&
+                     entity.GetComponent<PrefabInstanceComponent>().GeneratedInstance)
+            {
+                for (auto child : GetChildren(entity))
+                    if (child.HasComponent<PrefabOwnedComponent>() &&
+                        child.GetComponent<PrefabOwnedComponent>().Instance == id)
+                        DestroyEntity(child);
+                entity.RemoveComponent<PrefabInstanceComponent>();
+            }
             auto& state         = states[node.Key];
             state.BaseTransform = Transform(node.LocalTransform);
             state.BaseTransform.RenderMobility = instance.SceneryMobility;
@@ -385,9 +455,9 @@ namespace Kans
                         const auto  slot     = data.Sections[section].MaterialSlot;
                         const auto& material = data.MaterialSlots.at(slot);
                         AssetID     oldPart;
-                        for (const auto& identity : instance.Source->GetMeshData().SectionIdentities)
-                            if (identity.Mesh == node.Mesh && identity.Section == section)
-                                oldPart = identity.OldMesh;
+                        if (const auto parts = oldParts.find(node.Mesh);
+                            parts != oldParts.end() && section < parts->second.size())
+                            oldPart = parts->second[section];
                         const auto chosen = instance.LegacyPending->ResolveMaterial(
                             node.Mesh, material.DefaultMaterial, material.AuthoredMaterial, oldPart);
                         if (chosen != mesh.Materials[slot])
@@ -605,14 +675,28 @@ namespace Kans
             if (node.Mesh.IsValid())
             {
                 if (!entity.HasComponent<MeshComponent>())
-                    entity.AddComponent<MeshComponent>();
-                entity.SetComponent<MeshComponent>(mesh);
+                    entity.AddComponent<MeshComponent>(mesh);
+                else
+                    entity.SetComponent<MeshComponent>(mesh);
             }
             else if (entity.HasComponent<MeshComponent>())
                 entity.RemoveComponent<MeshComponent>();
             state.AppliedTransform = transform;
             state.AppliedMesh      = mesh;
         }
+        m_BatchingPrefabNodes = false;
+        DirtyBounds(root);
+        for (auto entity : entities)
+            if (entity)
+            {
+                m_RenderWorld->Dirty(entity);
+                m_DirtyBounds.insert(entity);
+                if (m_PhysicsWorld || m_IKPreviewPhysics)
+                    OnPhysicsHierarchyChanged(m_Registry, entity);
+                for (auto id : entity.GetComponent<RelationshipComponent>().Children)
+                    if (!desired.count(id))
+                        DirtySubtree(GetEntityByUUID(id));
+            }
         instance.Nodes = std::move(states);
         instance.LegacyPending.reset();
         for (auto it = instance.Overrides.begin(); it != instance.Overrides.end();)
@@ -624,6 +708,7 @@ namespace Kans
         instance.ExpandedSource   = instance.Source;
         instance.AppliedSceneryMobility = instance.SceneryMobility;
         instance.Expanded         = true;
+        ++m_PrefabExpansion;
         m_ReconcilingPrefab       = false;
         // Reattach ordinary children only when their owning instance reconciles.
         for (auto child : GetChildren(root))
@@ -634,30 +719,75 @@ namespace Kans
                     if (GetParent(child) != parent)
                         SetParent(child, parent, {}, false);
             }
+        return true;
     }
 
     void Scene::UpdatePrefabs()
     {
         KANS_PROFILE_SCOPE("Scene prefab synchronization");
+        auto loadRequests = TrackLoadRequests();
         PollAssetChanges();
         CapturePrefabOverrides();
-        const PrefabUpdateBatch dirty(m_DirtyPrefabs, m_PrefabUpdateScratch);
-        for (size_t i = dirty.Begin(); i < dirty.End(); ++i)
+        while (!m_DirtyPrefabs.empty())
         {
-            const auto handle = dirty[i];
-            if (!m_Registry.valid(handle) || !m_Registry.all_of<PrefabInstanceComponent>(handle))
-                continue;
-            ++m_RenderWorld->m_PendingStats.PrefabsVisited;
-            Entity root {handle, this};
-            auto&  instance = root.GetComponent<PrefabInstanceComponent>();
-            if (m_PrefabAssets && instance.Prefab.IsValid())
+            const PrefabUpdateBatch dirty(m_DirtyPrefabs, m_PrefabUpdateScratch);
+            if (m_PrefabAssets)
             {
-                auto status = m_PrefabAssets->Request<PrefabAsset>(instance.Prefab);
-                if (status.IsReady())
-                    instance.Source = status.Asset;
+                std::vector<AssetID> products;
+                for (size_t i = dirty.Begin(); i < dirty.End(); ++i)
+                {
+                    const auto handle = dirty[i];
+                    if (!m_Registry.valid(handle))
+                        continue; // Prefab removal can leave its destroyed handle in the current batch.
+                    if (const auto* instance = m_Registry.try_get<PrefabInstanceComponent>(handle);
+                        instance && instance->Prefab.IsValid() &&
+                        m_QueuedPrefabProducts.insert(instance->Prefab).second)
+                        products.push_back(instance->Prefab);
+                }
+                if (!products.empty())
+                    m_PrefabAssets->RequestProducts(products);
             }
-            TrackPrefabAssets(root);
-            ExpandPrefab(root);
+            for (size_t i = dirty.Begin(); i < dirty.End(); ++i)
+            {
+                const auto handle = dirty[i];
+                if (!m_Registry.valid(handle) || !m_Registry.all_of<PrefabInstanceComponent>(handle))
+                {
+                    m_PendingPrefabs.erase(handle);
+                    m_PrefabLoadErrors.erase(handle);
+                    continue;
+                }
+                ++m_RenderWorld->m_PendingStats.PrefabsVisited;
+                Entity root {handle, this};
+                auto&  instance = root.GetComponent<PrefabInstanceComponent>();
+                m_PendingPrefabs.insert(handle);
+                m_PrefabLoadErrors.erase(handle);
+                if (instance.GeneratedInstance)
+                {
+                    bool cycle = false;
+                    for (auto parent = GetParent(root); parent && !cycle; parent = GetParent(parent))
+                        cycle = parent.HasComponent<PrefabInstanceComponent>() &&
+                                parent.GetComponent<PrefabInstanceComponent>().Prefab == instance.Prefab;
+                    if (cycle)
+                    {
+                        m_PrefabLoadErrors.insert_or_assign(
+                            handle, AssetError {AssetErrorCode::InvalidData, "Nested prefab cycle"});
+                        continue;
+                    }
+                }
+                if (m_PrefabAssets && instance.Prefab.IsValid())
+                {
+                    auto status = m_PrefabAssets->Request<PrefabAsset>(instance.Prefab);
+                    if (!status.IsReady())
+                    {
+                        TrackPrefabAssets(root);
+                        continue;
+                    }
+                    instance.Source = status.Asset;
+                }
+                TrackPrefabAssets(root);
+                if (ExpandPrefab(root))
+                    m_PendingPrefabs.erase(handle);
+            }
         }
         for (auto handle : m_Registry.view<AnimatorComponent>())
             PrepareAnimator({handle, this});
@@ -810,20 +940,28 @@ namespace Kans
     void Scene::UpdateBounds()
     {
         KANS_PROFILE_SCOPE("Scene transform hierarchy and bounds");
-        std::vector<Entity> dirty;
+        if (m_DirtyBounds.empty())
+            return;
+        // Process dirty leaves before their parents. Avoid repeatedly walking
+        // ancestor chains in a sort comparator when a prefab dirties the whole tree.
+        std::unordered_map<entt::entity, size_t> dirtyChildren;
+        dirtyChildren.reserve(m_DirtyBounds.size());
         for (auto handle : m_DirtyBounds)
             if (m_Registry.valid(handle) && m_Registry.all_of<RelationshipComponent, BoundsComponent>(handle))
-                dirty.push_back({handle, this});
+                dirtyChildren.emplace(handle, 0);
         m_DirtyBounds.clear();
-        auto depth = [&](Entity e) {
-            size_t n = 0;
-            for (auto p = GetParent(e); p; p = GetParent(p))
-                ++n;
-            return n;
-        };
-        std::sort(dirty.begin(), dirty.end(), [&](Entity a, Entity b) { return depth(a) > depth(b); });
-        for (auto entity : dirty)
+        for (const auto& [handle, count] : dirtyChildren)
+            if (auto parent = GetParent({handle, this}))
+                if (auto found = dirtyChildren.find(parent); found != dirtyChildren.end())
+                    ++found->second;
+        std::vector<Entity> dirty;
+        dirty.reserve(dirtyChildren.size());
+        for (const auto& [handle, count] : dirtyChildren)
+            if (count == 0)
+                dirty.push_back({handle, this});
+        for (size_t index = 0; index < dirty.size(); ++index)
         {
+            auto entity = dirty[index];
             ++m_RenderWorld->m_PendingStats.BoundsUpdated;
             Bounds bounds;
             if (auto mesh = ResolveMesh(entity))
@@ -871,7 +1009,11 @@ namespace Kans
                 bounds.Expand(children->second.Aggregate());
             entity.GetComponent<BoundsComponent>().World = bounds;
             if (auto parent = GetParent(entity))
+            {
                 m_ChildBounds[entt::entity(parent)].Set(entity, bounds);
+                if (auto found = dirtyChildren.find(parent); found != dirtyChildren.end() && --found->second == 0)
+                    dirty.push_back(parent);
+            }
         }
     }
     Bounds Scene::GetPrefabBounds(AssetID prefab, const glm::mat4& transform)

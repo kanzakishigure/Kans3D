@@ -310,14 +310,18 @@ namespace Kans::Launcher
                     benchmark.Baseline = fs::u8path(value);
                 else if (flag == "--benchmark-progress")
                     benchmark.Progress = fs::u8path(value);
-                else if (flag == "--benchmark-threshold")
+                else if (flag == "--benchmark-threshold" || flag == "--benchmark-load-timeout")
                 {
                     std::istringstream stream {std::string(value)};
                     stream.imbue(std::locale::classic());
-                    stream >> std::noskipws >> benchmark.ThresholdPercent;
-                    if (!stream || stream.peek() != std::char_traits<char>::eof() ||
-                        !std::isfinite(benchmark.ThresholdPercent) || benchmark.ThresholdPercent < 0)
-                        throw invalid(flag, "expects a finite nonnegative percentage");
+                    const bool timeout = flag == "--benchmark-load-timeout";
+                    double&    number  = timeout ? benchmark.LoadTimeoutSeconds : benchmark.ThresholdPercent;
+                    stream >> std::noskipws >> number;
+                    if (!stream || stream.peek() != std::char_traits<char>::eof() || !std::isfinite(number) ||
+                        number < 0 || (timeout && number == 0))
+                        throw invalid(flag,
+                                      timeout ? "expects a finite positive number of seconds" :
+                                                "expects a finite nonnegative percentage");
                 }
                 else
                 {

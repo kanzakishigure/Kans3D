@@ -2,6 +2,7 @@
 #include "ProgressPopupModel.h"
 #include <algorithm>
 #include <cstdio>
+#include "Kans3D/Scene/Scene.h"
 
 namespace Kans::ProgressUI
 {
@@ -36,8 +37,16 @@ namespace Kans::ProgressUI
         return row;
     }
 
-    std::string StatusText(const Tasks& tasks)
+    std::string StatusText(const Tasks& tasks, const SceneLoadState* scene)
     {
+        if (scene)
+        {
+            for (const auto& [key, error] : scene->Assets.Items)
+                if (error)
+                    return "Scene load failed: " + key.first.ToString() + " (" + error->Message + ")";
+            if (const auto pending = scene->PendingCount())
+                return "Loading scene: " + std::to_string(pending) + (pending == 1 ? " item" : " items");
+        }
         const EditorProgressTask* first  = nullptr;
         size_t                    others = 0;
         for (const auto& [id, task] : tasks)

@@ -6,6 +6,99 @@
 
 namespace Kans
 {
+    thread_local AssetRequestScope* AssetRequestScope::s_Current = nullptr;
+
+    AssetRequestScope::AssetRequestScope(const AssetManager* manager, AssetLoadRequests& requests) :
+        m_Manager(manager), m_Requests(requests), m_Previous(s_Current)
+    {
+        s_Current = this;
+    }
+
+    AssetRequestScope::~AssetRequestScope() { s_Current = m_Previous; }
+
+    void AssetManager::RecordLoadIssue(AssetID id, AssetType type, const std::optional<AssetError>& error) const
+    {
+        const auto* scope = AssetRequestScope::s_Current;
+        if (!scope || scope->m_Manager != this)
+            return;
+        if (error)
+            scope->m_Requests.Items.insert_or_assign(std::pair(id, type), error);
+        else
+            scope->m_Requests.Items.try_emplace(std::pair(id, type));
+    }
+
+    void AssetManager::RefreshLoadRequests(AssetLoadRequests& requests) const
+    {
+        if (requests.Items.empty())
+            return;
+        std::lock_guard lock(m_Mutex);
+        for (auto it = requests.Items.begin(); it != requests.Items.end();)
+        {
+            const auto& [id, type] = it->first;
+            const auto found       = m_Entries.find(id);
+            if (found == m_Entries.end() ||
+                (found->second.Type == type && found->second.State == AssetLoadState::Ready))
+                it = requests.Items.erase(it);
+            else
+            {
+                if (found->second.Type == type)
+                    it->second = found->second.Error;
+                else if (!it->second)
+                    it->second = AssetError {AssetErrorCode::InvalidArgument, "Asset type changed while loading"};
+                ++it;
+            }
+        }
+    }
+
+    void AssetManager::RequestProducts(const std::vector<AssetID>& ids)
+    {
+        KANS_PROFILE_SCOPE("Queue scene product dependencies");
+        const auto                                 registry = GetRegistry();
+        std::unordered_set<AssetID>                seen;
+        std::vector<AssetID>                       models, meshes;
+        std::vector<std::pair<AssetID, AssetType>> renderResources, resources;
+        const auto collect = [&](const auto& self, AssetID id, bool dependency) -> void {
+            if (!seen.insert(id).second || IsStandardShader(id))
+                return;
+            const auto record = registry->Find(id, m_Target);
+            if (!record)
+            {
+                // Roots can also be legacy part IDs. Their typed callers resolve these
+                // after the Model product has been loaded.
+                if (dependency && id != SixWaySmokeShaderID() && id != SixWaySmokeMaterialID())
+                    resources.emplace_back(id, AssetType::None);
+                return;
+            }
+            const auto type = record->Metadata.Type;
+            if (type == AssetType::Model)
+                models.push_back(id);
+            else if (type == AssetType::StaticMesh)
+                meshes.push_back(id);
+            else if (m_Loaders.Find(type))
+            {
+                auto& group = type == AssetType::Material || type == AssetType::Shader || type == AssetType::Texture ?
+                                  renderResources :
+                                  resources;
+                group.emplace_back(id, type);
+            }
+            for (auto child : record->Metadata.Dependencies)
+                self(self, child, true);
+        };
+        for (auto id : ids)
+            collect(collect, id, false);
+
+        // Models and meshes unlock expansion. Follow them with material inputs
+        // before animation and audio products so a renderer can use that geometry.
+        for (auto id : models)
+            RequestUntyped(id, AssetType::Model);
+        for (auto id : meshes)
+            RequestUntyped(id, AssetType::StaticMesh);
+        for (const auto& [id, type] : renderResources)
+            RequestUntyped(id, type);
+        for (const auto& [id, type] : resources)
+            RequestUntyped(id, type);
+    }
+
     std::vector<AssetID> AssetChangeObserver::Drain()
     {
         std::lock_guard             lock(m_Mutex);
@@ -189,12 +282,18 @@ namespace Kans
             return AssetError {AssetErrorCode::NotImplemented, "No runtime loader for asset type"};
         try
         {
-            auto bytes = m_Provider->Read(*record);
+            auto bytes = [&] {
+                KANS_PROFILE_SCOPE("Read and verify asset product");
+                return m_Provider->Read(*record);
+            }();
             if (auto* error = std::get_if<AssetError>(&bytes))
                 return std::move(*error);
             const auto&      data = std::get<std::vector<std::byte>>(bytes);
             AssetLoadContext context {id, type, data.data(), data.size()};
-            auto             decoded = (*decoder)(context);
+            auto             decoded = [&] {
+                KANS_PROFILE_SCOPE("Decode asset product");
+                return (*decoder)(context);
+            }();
             if (const auto* error = std::get_if<AssetError>(&decoded);
                 error && error->Code == AssetErrorCode::StaleShaderContract)
             {
@@ -314,6 +413,14 @@ namespace Kans
     }
 
     AssetLoadStatus<Asset> AssetManager::RequestUntyped(AssetID id, AssetType type)
+    {
+        auto status = RequestEntry(id, type);
+        if (id.IsValid() && !status.IsReady())
+            RecordLoadIssue(id, type, status.Error);
+        return status;
+    }
+
+    AssetLoadStatus<Asset> AssetManager::RequestEntry(AssetID id, AssetType type)
     {
         AssetLoadStatus<Asset> status;
         if (!id.IsValid())

@@ -25,6 +25,7 @@ namespace Kans::Benchmark
         std::filesystem::path Output           = "benchmark.json", Baseline;
         std::filesystem::path Progress; // --benchmark-progress: see BenchmarkProgress.h.
         double                ThresholdPercent = 5;
+        double                LoadTimeoutSeconds = 120;
         ComplexOptions        Complex;
     };
 

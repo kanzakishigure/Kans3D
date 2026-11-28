@@ -493,6 +493,7 @@ namespace Kans
         }
         const auto extractStart = RenderClockMilliseconds();
         world.Synchronize();
+        AssetRequestScope loadRequests(view.Assets ? &view.Assets->GetAssetManager() : nullptr, result.MissingAssets);
         const auto hidden    = world.ResolveHiddenEntities(view.HiddenEntities);
         view.HiddenHierarchy = hidden;
         auto texts           = world.CollectTexts(hidden);
@@ -518,6 +519,14 @@ namespace Kans
         if (view.ExtractWorld)
         {
             world.Extract(view, world.Settings, hidden);
+            if (view.Assets)
+                for (auto id : view.UnresolvedMeshes)
+                {
+                    auto& manager = view.Assets->GetAssetManager();
+                    auto  status  = manager.Request<MeshAsset>(id);
+                    // The CPU mesh may have arrived after world synchronization.
+                    manager.RecordLoadIssue(id, MeshAsset::GetStaticType(), status.Error);
+                }
             worldDrawCount          = view.Draws.size();
             const auto spriteOffset = view.Sprites.size();
             for (auto& immediate : view.ImmediateOrder)
@@ -788,6 +797,7 @@ namespace Kans
         statistics.StaticShadowCacheBytes       = view.ShadowStats.CacheBytes;
         statistics.ShadowCacheHits              = view.ShadowStats.CacheHits;
         statistics.ShadowCacheMisses            = view.ShadowStats.CacheMisses;
+        result.Complete &= result.MissingAssets.Items.empty();
         if (!result.Complete && rendering->Output.GetShadowStorage())
             rendering->Output.GetShadowStorage()->InvalidateStaticCaches();
         statistics.DirectionalLights =

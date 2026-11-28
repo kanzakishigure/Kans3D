@@ -102,6 +102,7 @@ namespace Kans
 
     void Scene::RefreshMaterialParameterCollections() const
     {
+        auto loadRequests = TrackLoadRequests();
         if (!m_MaterialParametersNeedRefresh)
             return;
         MaterialParameterMap resolved;

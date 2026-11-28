@@ -105,8 +105,11 @@ namespace Kans::Benchmark
 
     bool ProgressWriter::ShouldWrite(const std::optional<Progress>& last, const Progress& next)
     {
-        return !last || last->Stage != next.Stage || last->Total != next.Total || next.Frame == next.Total ||
-               next.Frame >= last->Frame + Interval;
+        if (!last || last->Stage != next.Stage || last->Total != next.Total)
+            return true;
+        if (next.Stage == Phase::Loading)
+            return next.Frame != last->Frame;
+        return next.Frame == next.Total || next.Frame >= last->Frame + Interval;
     }
 
     void ProgressWriter::Report(Phase phase, uint32_t frame, uint32_t total)

@@ -801,7 +801,9 @@ namespace Kans
             explicit Provider(Project& project) : Owner(project) {}
             std::variant<std::vector<std::byte>, AssetError> Read(const ProductRecord& record) const override
             {
-                std::lock_guard<std::mutex> lock(Mutex);
+                // A copied ProductRecord leases its immutable generation. Only
+                // repairs need serialization, so the loader workers can read and
+                // verify different products concurrently.
                 const auto current = Owner.GetRuntimeAssetRegistry()->Find(record.Metadata.assetID, record.Target);
                 if (!current)
                     return AssetError {AssetErrorCode::NotFound, "Project product is no longer published"};

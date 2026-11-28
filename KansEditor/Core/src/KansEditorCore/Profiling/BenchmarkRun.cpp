@@ -1,10 +1,10 @@
 #include "KansEditorCore/Profiling/BenchmarkRun.h"
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <set>
+#include <thread>
 #include <glm/gtc/matrix_transform.hpp>
-#include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
-#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Project/Project.h"
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
@@ -12,9 +12,6 @@
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/ViewTarget.h"
 #include "Kans3D/Scene/SceneSerializer.h"
-#include "Kans3D/Text/FontAsset.h"
-#include "Kans3D/UI/UIAsset.h"
-#include "Kans3D/VFX/VfxSystemAsset.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/Profiling/BenchmarkProgress.h"
 #include "KansEditorCore/Profiling/BenchmarkScene.h"
@@ -31,6 +28,7 @@ namespace Kans::Benchmark
 {
     namespace fs = std::filesystem;
     namespace RH = RenderHardware;
+    using LoadClock = std::chrono::steady_clock;
     namespace
     {
         template<class T>
@@ -150,8 +148,8 @@ namespace Kans::Benchmark
                     auto& timeline       = entity.GetComponent<TimelinePlayerComponent>();
                     timeline.ClockSource = TimelineClockSource::Timeline;
                     if (!scene.PrepareTimeline(entity) || !timeline.Player->Play())
-                        throw std::runtime_error("Cannot start benchmark timeline on entity " +
-                                                 std::to_string(uint64_t(entity.GetUUID())));
+                        throw std::runtime_error("Cannot start benchmark timeline " + timeline.Timeline.ToString() +
+                                                 " on entity " + std::to_string(uint64_t(entity.GetUUID())));
                 }
         }
 
@@ -324,21 +322,17 @@ namespace Kans::Benchmark
                        AssetManager&                      assets,
                        const Options&                     options,
                        const std::shared_ptr<RH::Device>& device,
-                       const ComplexSceneData*            complex)
+                       const ComplexSceneData*            complex,
+                       LoadClock::time_point              loadStart)
         {
             if (options.FramesInFlight < 1 || options.FramesInFlight > MaxFramesInFlight ||
                 device->GetDesc().FramesInFlight != options.FramesInFlight)
                 throw std::invalid_argument("Benchmark device must match the requested frames in flight");
             const glm::uvec2 resolution {options.Width, options.Height};
             scene.SetPrefabAssetManager(&assets);
-            scene.UpdatePrefabs();
+            scene.BeginLoad(); // Queues registered Products (including Model prefabs) and their dependencies.
             scene.OnViewportResize(resolution.x, resolution.y);
-            const auto entities = Entities(scene);
-            StartTimelines(scene, entities);
-            scene.UpdateAnimations(0);
-            scene.UpdateTransformConstraints(0);
-            scene.UpdateBounds();
-            const auto path                              = MakeCameraPath(scene, resolution, entities);
+            CameraPath path;
             auto&      world                             = scene.GetRenderWorld();
             world.Settings.Piplinestate.EnableGridShader = false;
             auto       renderer                          = Renderer::Acquire(device);
@@ -348,6 +342,72 @@ namespace Kans::Benchmark
             view.FrameTimeDelta                       = TimeStep(FixedStepSeconds);
             view.Assets                               = renderer->AcquireAssetCache(assets);
             view.SpotShadowAtlasSize                  = complex ? 1024 : view.SpotShadowAtlasSize;
+            // Three consecutive complete renders span the normal frame-slot rotation
+            // and allow a freshly decoded dependency to trigger another round of requests.
+            constexpr uint32_t readyFrames = 3;
+            uint32_t           loadFrames = 0, consecutive = 0, loadingTotal = 0;
+            uint32_t           readyDraws      = 0;
+            bool               firstFrameReady = false, initialized = false;
+            ProgressWriter     progress(options.Progress);
+            for (;;)
+            {
+                KANS_PROFILE_SCOPE("Benchmark loading frame");
+                scene.PumpLoad();
+                auto state = scene.GetLoadState();
+                if (state.HasFailures())
+                    throw std::runtime_error("Benchmark scene load failed:" + state.Describe());
+                if (!initialized && state.IsReady())
+                {
+                    const auto entities = Entities(scene);
+                    StartTimelines(scene, entities); // Evaluate time zero, including time-zero prefab spawns.
+                    scene.UpdateAnimations(0);
+                    scene.UpdateTransformConstraints(0);
+                    scene.PumpLoad();
+                    initialized = true;
+                }
+                path = MakeCameraPath(scene, resolution, Entities(scene));
+                path.Apply(scene, view, 0);
+                if (initialized && !complex)
+                    scene.UpdateVfxPreview(0, view.Scene.sceneCamera.Position);
+                RH::PrepareVulkanHeadlessFrame(*device);
+                view.Scene.PostProcess  = scene.GetPostProcessSettings();
+                view.RenderTextureFrame = ++loadFrames;
+                const auto result       = renderer->Render(world, view, target);
+                state                   = scene.GetLoadState();
+                for (const auto& [key, error] : result.MissingAssets.Items)
+                    state.Assets.Items.insert_or_assign(key, error);
+                if (state.HasFailures())
+                    throw std::runtime_error("Benchmark scene load failed:" + state.Describe());
+                const auto pending = state.PendingCount();
+                const bool ready   = initialized && state.IsReady() && result.Complete;
+                if (loadFrames == 1)
+                {
+                    firstFrameReady = ready;
+                    if (complex && !firstFrameReady)
+                        throw std::runtime_error("In-memory builtin:complex was incomplete on its first frame:" +
+                                                 state.Describe());
+                }
+                const auto count = uint32_t(pending + (!result.Complete && !pending));
+                loadingTotal     = (std::max)(loadingTotal, count);
+                progress.Report(Phase::Loading, count, loadingTotal);
+                const double elapsed = std::chrono::duration<double>(LoadClock::now() - loadStart).count();
+                if (elapsed >= options.LoadTimeoutSeconds)
+                    throw std::runtime_error("Benchmark scene load timed out:" +
+                                             (state.IsReady() ? std::string(" waiting for complete render frames (") +
+                                                                    std::to_string(consecutive) + " of 3 stable);" :
+                                                                state.Describe()));
+                consecutive = ready ? consecutive + 1 : 0;
+                readyDraws  = result.Stats.DrawCalls;
+                KANS_PROFILE_FRAME();
+                if (consecutive == readyFrames)
+                    break;
+                if (!ready)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            const double loadSeconds       = std::chrono::duration<double>(LoadClock::now() - loadStart).count();
+            const size_t loadedAssets      = assets.GetResidentCount();
+            uint32_t     firstWarmupDraws  = 0;
+            double       firstTimelineTime = 0;
             constexpr size_t             PassCapacity = 512;
             FrameProfiling::FrameHistory history(options.Frames, PassCapacity, 256 * 1024);
             FrameStatistics              effective;
@@ -365,7 +425,6 @@ namespace Kans::Benchmark
 #endif
 
             const uint64_t end = uint64_t(options.Warmup) + options.Frames;
-            ProgressWriter progress(options.Progress);
             for (uint64_t i = 0; i < end; ++i)
             {
                 // Written between frames, outside the measured CPU time.
@@ -386,35 +445,51 @@ namespace Kans::Benchmark
                 const auto   start = RenderClockMilliseconds();
                 const double fenceWait   = RH::PrepareVulkanHeadlessFrame(*device);
                 const auto   updateStart = RenderClockMilliseconds();
-                const double time  = double(frame) * FixedStepSeconds;
+                const double step        = i == 0 ? 0 : FixedStepSeconds;
+                const double time        = double(i) * FixedStepSeconds;
                 if (complex)
-                    complex->Advance(time);
+                    complex->Advance(double(frame) * FixedStepSeconds);
                 else
                 {
                     scene.UpdatePrefabs();
-                    scene.UpdateTimelines(FixedStepSeconds);
-                    scene.UpdateAnimations(FixedStepSeconds);
-                    scene.UpdateTransformConstraints(FixedStepSeconds);
+                    scene.UpdateTimelines(step);
+                    scene.UpdateAnimations(step);
+                    scene.UpdateTransformConstraints(step);
                     scene.UpdateMaterialParameterDrivers();
                 }
                 const double phase =
                     measured ? double(i - options.Warmup) / double(options.Frames) : double(i) / double(options.Warmup);
                 path.Apply(scene, view, phase);
                 if (!complex)
-                    scene.UpdateVfxPreview(float(FixedStepSeconds), view.Scene.sceneCamera.Position);
+                    scene.UpdateVfxPreview(float(step), view.Scene.sceneCamera.Position);
                 view.Scene.PostProcess  = scene.GetPostProcessSettings();
                 view.Time               = float(time);
-                view.RenderTextureFrame = frame;
+                view.RenderTextureFrame = loadFrames + frame;
                 const auto update       = RenderClockMilliseconds() - updateStart;
                 const auto result       = renderer->Render(world, view, target);
                 const auto cpu          = RenderClockMilliseconds() - start;
+                if (i == 0)
+                {
+                    firstWarmupDraws = result.Stats.DrawCalls;
+                    for (auto entity : Entities(scene))
+                        if (entity.HasComponent<TimelinePlayerComponent>())
+                        {
+                            const auto& timeline = entity.GetComponent<TimelinePlayerComponent>();
+                            if (timeline.Player && timeline.PlayOnStart)
+                                firstTimelineTime = (std::max)(firstTimelineTime, timeline.Player->Time());
+                        }
+                }
 #ifndef KS_DIST
                 ProfileCompileCapture = capture.Previous;
 #endif
                 if (measured)
                 {
                     if (!result.Complete)
-                        throw std::runtime_error("Scene render incomplete during measurement");
+                    {
+                        SceneLoadState state;
+                        state.Assets = result.MissingAssets;
+                        throw std::runtime_error("Scene render incomplete during measurement:" + state.Describe());
+                    }
                     if (result.FrameStats.Passes.size() > PassCapacity)
                         throw std::runtime_error("Benchmark exceeded frame history pass capacity");
                     uint64_t shaderCompiles = 0;
@@ -453,8 +528,16 @@ namespace Kans::Benchmark
             // Drain only after measurement and attach the remaining samples without rendering tail frames.
             device->WaitIdle();
             profiler.Poll(target.GetFrameNumber() + 1);
-            return MakeReport(
+            auto report = MakeReport(
                 history, Machine(*device), Settings(options, path, view, scene, effective), frameTimings, compileNames);
+            report["load"]["seconds"]                       = loadSeconds;
+            report["load"]["frames"]                        = loadFrames;
+            report["load"]["assets"]                        = loadedAssets;
+            report["load"]["first_frame_ready"]             = firstFrameReady;
+            report["load"]["ready_draws"]                   = readyDraws;
+            report["load"]["warmup_start_draws"]            = firstWarmupDraws;
+            report["load"]["warmup_start_timeline_seconds"] = firstTimelineTime;
+            return report;
         }
 
         void BuildReferencedSources(Project& project, const std::vector<AssetID>& references)
@@ -473,67 +556,14 @@ namespace Kans::Benchmark
                 Checked(project.BuildAsset(id, build));
         }
 
-        void Preload(AssetManager& assets, AssetID id, std::set<AssetID>& seen)
-        {
-            if (!seen.insert(id).second || IsStandardShader(id))
-                return;
-            auto record = assets.GetRegistry()->Find(id, assets.GetTarget());
-            if (!record) // Legacy mesh part IDs are resolved via their model when the prefab expands.
-                return;
-            for (auto dependency : record->Metadata.Dependencies)
-                Preload(assets, dependency, seen);
-            switch (record->Metadata.Type)
-            {
-                case AssetType::Model:
-                    Checked(assets.Load<ModelAsset>(id));
-                    break;
-                case AssetType::StaticMesh:
-                    Checked(assets.Load<MeshAsset>(id));
-                    break;
-                case AssetType::Material:
-                    Checked(assets.Load<MaterialDataAsset>(id));
-                    break;
-                case AssetType::Shader:
-                    Checked(assets.Load<ShaderDataAsset>(id));
-                    break;
-                case AssetType::Texture:
-                    Checked(assets.Load<TextureAsset>(id));
-                    break;
-                case AssetType::Skeleton:
-                    Checked(assets.Load<SkeletonAsset>(id));
-                    break;
-                case AssetType::AnimationClip:
-                    Checked(assets.Load<AnimationClipAsset>(id));
-                    break;
-                case AssetType::AnimationController:
-                    Checked(assets.Load<AnimationControllerAsset>(id));
-                    break;
-                case AssetType::Timeline:
-                    Checked(assets.Load<TimelineAsset>(id));
-                    break;
-                case AssetType::Font:
-                    Checked(assets.Load<FontAsset>(id));
-                    break;
-                case AssetType::MaterialParameterCollection:
-                    Checked(assets.Load<MaterialParameterCollectionAsset>(id));
-                    break;
-                case AssetType::UI:
-                    Checked(assets.Load<UIAsset>(id));
-                    break;
-                case AssetType::VfxSystem:
-                    Checked(assets.Load<VfxSystemAsset>(id));
-                    break;
-                default:
-                    break;
-            }
-        }
     } // namespace
 
     YAML::Node RunComplex(const Options& options, const std::shared_ptr<RH::Device>& device)
     {
         auto assets                 = PrepareComplexAssets();
+        const auto loadStart              = LoadClock::now();
         auto scene                  = BuildComplex(options.Complex);
-        auto report                 = Run(*scene.World, *assets, options, device, &scene);
+        auto       report                 = Run(*scene.World, *assets, options, device, &scene, loadStart);
         auto settings               = report["settings"]["complex"];
         settings["instances"]       = options.Complex.Instances;
         settings["lights"]          = options.Complex.Lights;
@@ -547,6 +577,7 @@ namespace Kans::Benchmark
                                const Options&                     options,
                                const std::shared_ptr<RH::Device>& device)
     {
+        const auto                  loadStart = LoadClock::now();
         std::optional<AssetManager> assets;
         auto                        scene      = Checked(SceneSerializer::DeserializeChecked(sceneFile));
         const auto                  references = scene->GetReferencedAssets();
@@ -554,23 +585,32 @@ namespace Kans::Benchmark
         AssetManagerSpecification spec;
         spec.Target = EditorAssetTarget;
         assets.emplace(project.CreateAssetProvider(), project.GetRuntimeAssetRegistry(), spec);
-        std::set<AssetID> loaded;
-        for (auto id : references)
-            Preload(*assets, id, loaded);
         scene->GetRenderWorld().EnvironmentRoot = project.GetConfig().RootDirectory;
         auto       reportOptions                = options;
         const auto relative                     = sceneFile.lexically_relative(project.GetConfig().RootDirectory);
         reportOptions.Scene                     = (relative.empty() ? sceneFile : relative).generic_u8string();
         FileDigestCache digests;
         const auto      digest             = Checked(digests.Digest(sceneFile));
-        auto            report             = Run(*scene, *assets, reportOptions, device, nullptr);
+        auto            report             = Run(*scene, *assets, reportOptions, device, nullptr, loadStart);
         report["settings"]["scene_digest"] = JsonString(digest);
         return report;
+    }
+
+    YAML::Node
+    RunScene(Scene& scene, AssetManager& assets, const Options& options, const std::shared_ptr<RH::Device>& device)
+    {
+        return Run(scene, assets, options, device, nullptr, LoadClock::now());
     }
 
     int Finish(const Options& options, YAML::Node report)
     {
         int code = 0;
+        if (const auto load = report["load"]; load && load["seconds"])
+            CORE_INFO("Scene loaded in {:.3f} s across {} loading frames ({} CPU assets, {} draws at warmup start)",
+                      load["seconds"].as<double>(),
+                      load["frames"].as<uint32_t>(),
+                      load["assets"].as<size_t>(),
+                      load["warmup_start_draws"].as<uint32_t>());
         if (!options.Baseline.empty())
         {
             const auto result = Compare(ReadReport(options.Baseline), report, options.ThresholdPercent);

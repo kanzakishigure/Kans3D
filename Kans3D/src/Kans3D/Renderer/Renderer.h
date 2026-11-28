@@ -2,6 +2,7 @@
 #include <filesystem>
 #include <map>
 #include <tuple>
+#include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/Window.h"
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/Renderer/Lighting/Environment.h"
@@ -27,6 +28,7 @@ namespace Kans
         FrameStatistics                           FrameStats;
         std::shared_ptr<const CapturedGraphFrame> Captures;
         bool             Complete = true;
+        AssetLoadRequests                         MissingAssets;
     };
     struct EnvironmentPrecomputeSizes
     {

@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <map>
 #include <memory>
 #include <optional>
@@ -8,7 +9,7 @@
 #include <entt.hpp>
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
-#include "Kans3D/Asset/Asset.h"
+#include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Audio/AudioClipRegistry.h"
 #include "Kans3D/Audio/AudioEvent.h"
 #include "Kans3D/Core/Math/Bounds.h"
@@ -64,6 +65,16 @@ namespace Kans
     struct SceneRuntimeOptions
     {
         bool RunScripts = true;
+    };
+
+    struct SceneLoadState
+    {
+        std::vector<std::pair<UUID, AssetID>> Prefabs;
+        AssetLoadRequests                     Assets;
+        size_t                                PendingCount() const;
+        bool                                  HasFailures() const;
+        bool                                  IsReady() const { return Prefabs.empty() && Assets.Items.empty(); }
+        std::string                           Describe() const;
     };
 
     // the scene to the GamePlayer system
@@ -124,6 +135,14 @@ namespace Kans
         Entity DuplicateEntity(Entity entity);
 
         // Nonblocking; also called by rendering and runtime updates.
+        // Scene-thread snapshot of outstanding CPU work. GPU readiness is reported by RenderResult.
+        SceneLoadState GetLoadState() const;
+        // Prime authored Product references and pump scene dependencies without advancing simulation.
+        void                      BeginLoad();
+        void                      PumpLoad();
+        std::optional<AssetError> LoadAll(std::chrono::steady_clock::duration timeout = std::chrono::seconds(120));
+        AssetRequestScope         TrackLoadRequests() const { return {m_PrefabAssets, m_LoadRequests}; }
+
         void                 SetPrefabAssetManager(AssetManager* assets);
         RenderWorld&         GetRenderWorld() const { return *m_RenderWorld; }
         std::vector<AssetID> GetReferencedAssets() const;
@@ -467,6 +486,13 @@ namespace Kans
         bool                                 m_DeferIK = false, m_IKHasSpringPose = false;
         std::unique_ptr<RenderWorld>         m_RenderWorld;
         std::shared_ptr<AssetChangeObserver> m_AssetChanges;
+        void                                         BeginRuntime(const SceneRuntimeOptions& options);
+        void                                         QueueReferencedProducts();
+        mutable AssetLoadRequests                    m_LoadRequests;
+        std::unordered_set<entt::entity>             m_PendingPrefabs;
+        std::unordered_set<AssetID>                  m_QueuedPrefabProducts;
+        std::unordered_map<entt::entity, AssetError> m_PrefabLoadErrors;
+        uint64_t                                     m_PrefabExpansion = 0, m_PrefabLoadExpansion = 0;
         std::unordered_set<entt::entity>     m_DirtyPrefabs, m_CapturePrefabNodes, m_DirtyBounds;
         std::vector<entt::entity>            m_PrefabUpdateScratch;
         std::unordered_map<AssetID, std::unordered_set<entt::entity>> m_PrefabAssetUsers;
@@ -482,7 +508,9 @@ namespace Kans
         AssetManager*                                 m_PrefabAssets      = nullptr;
         uint64_t                                      m_NextDrawOrder     = 1;
         bool                                          m_ReconcilingPrefab = false;
-        void                                          ExpandPrefab(Entity root);
+        bool                                          m_BatchingPrefabNodes = false;
+        Entity CreateEntityInHierarchy(UUID uuid, const std::string& name, Entity parent);
+        bool   ExpandPrefab(Entity root);
         friend class Vfx::VfxWorld;
         std::unique_ptr<Vfx::VfxWorld> m_VfxWorld;
         entt::registry                 m_Registry;
@@ -514,6 +542,7 @@ namespace Kans
         friend class RenderWorld;
         friend class PhysicsWorld;
         friend class SceneSerializer;
+        friend class ScenePlaySession;
         friend struct SceneClipboardAccess;
     };
 

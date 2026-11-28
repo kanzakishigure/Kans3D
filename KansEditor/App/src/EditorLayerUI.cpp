@@ -272,7 +272,7 @@ namespace Kans
         if (ImGui::BeginPopupModal("Play stopped after an error", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
         {
             ImGui::TextColored(EditorTheme::Colors().Danger, "%s", m_Play.GetLastUpdateError().c_str());
-            ImGui::TextUnformatted("The edit scene has been restored.");
+            ImGui::TextUnformatted("The editor is in Edit mode.");
             if (ImGui::Button("Dismiss"))
                 ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
@@ -582,6 +582,8 @@ namespace Kans
             m_Play.SetProjectRoot(m_AssetImports ? m_AssetImports->GetConfig().RootDirectory : std::filesystem::current_path(error));
         }
         m_Play.Play(*m_ActiveScene);
+        if (!m_Play.IsActive() && !m_Play.GetLastUpdateError().empty())
+            m_PlayErrorNotification = true;
     }
 
     void EditorLayer::StartSimulate()
@@ -598,6 +600,8 @@ namespace Kans
         m_History.Record(*m_ActiveScene);
         m_EditPending = false;
         m_Play.Simulate(*m_ActiveScene);
+        if (!m_Play.IsActive() && !m_Play.GetLastUpdateError().empty())
+            m_PlayErrorNotification = true;
     }
 
     void EditorLayer::StopPlay()
@@ -967,11 +971,15 @@ namespace Kans
             status = custom ? std::string(clock, std::strlen(clock) - 3) : clock + status; // Without the gap.
         }
         // The first running task, in short; the progress popup has the details.
+        const auto        sceneLoad    = m_ActiveScene ? m_ActiveScene->GetLoadState() : SceneLoadState {};
         const std::string progressText = Launcher::EllipsizeMiddle(
-            ProgressUI::StatusText(m_Progress.Tasks()), EditorTheme::Px(420.0f), [](std::string_view text) {
+            ProgressUI::StatusText(m_Progress.Tasks(), &sceneLoad), EditorTheme::Px(420.0f), [](std::string_view text) {
                 return ImGui::CalcTextSize(text.data(), text.data() + text.size()).x;
             });
-        const std::string importText   = progressText.empty() ? "" : ICON_FA_SPINNER "  " + progressText;
+        const auto        sceneLoadFailed = sceneLoad.HasFailures();
+        const std::string importText =
+            progressText.empty() ? "" :
+                                   (sceneLoadFailed ? ICON_FA_CIRCLE_XMARK "  " : ICON_FA_SPINNER "  ") + progressText;
         // While a VFX asset is edited in the viewport, which document Ctrl+Z changes next.
         std::string undoText;
         if (const auto* asset = m_Play.IsActive() ? nullptr : ViewportVfxDocument())

@@ -316,6 +316,7 @@ namespace Kans
         bool                                 UseWorldEnvironment = true;
         glm::uvec2                         Viewport {0};
         SceneViewMode                      DebugMode = SceneViewMode::Lit;
+        std::unordered_set<AssetID>          UnresolvedMeshes;
         std::vector<ViewMeshSubmission>    Meshes;
         ViewHighlights                       Highlights;
         // Opt-in view intent; never stored in Scene or its persistent render records.

@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include <thread>
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
 #include "Kans3D/Physics/ClothSolver.h"
 
@@ -194,7 +195,7 @@ namespace Kans
     }
     void Scene::OnTransformChanged(entt::registry&, entt::entity handle)
     {
-        if (m_SuppressNotifications)
+        if (m_SuppressNotifications || m_BatchingPrefabNodes)
             return;
         Entity entity {handle, this};
         DirtySubtree(entity);
@@ -203,7 +204,7 @@ namespace Kans
     }
     void Scene::OnRenderComponentChanged(entt::registry&, entt::entity handle)
     {
-        if (m_SuppressNotifications)
+        if (m_SuppressNotifications || m_BatchingPrefabNodes)
             return;
         m_RenderWorld->Dirty(handle);
         Entity entity {handle, this};
@@ -248,7 +249,8 @@ namespace Kans
         if (m_SuppressNotifications)
             return;
         m_DirtyPrefabs.insert(handle);
-        if (m_Registry.all_of<IDComponent, RelationshipComponent>(handle))
+        m_PendingPrefabs.insert(handle);
+        if (!m_BatchingPrefabNodes && m_Registry.all_of<IDComponent, RelationshipComponent>(handle))
             DirtySubtree({handle, this});
     }
     void Scene::SetPrefabAssetManager(AssetManager* assets)
@@ -257,6 +259,8 @@ namespace Kans
             return;
         m_RenderWorld->m_UIRecords.clear();
         m_PrefabAssets = assets;
+        m_LoadRequests.Items.clear();
+        m_QueuedPrefabProducts.clear();
         m_ActiveMaterialParameters.clear();
         m_MaterialParameterSnapshot.reset();
         m_MaterialParametersNeedRefresh = !m_MaterialCollectionIDs.empty();
@@ -267,10 +271,96 @@ namespace Kans
         if (m_IKPreviewPhysics)
             m_IKPreviewPhysics->NotifyAssetProviderChanged();
         for (auto handle : m_Registry.view<PrefabInstanceComponent>())
+        {
             m_DirtyPrefabs.insert(handle);
+            m_PendingPrefabs.insert(handle);
+        }
         for (auto handle : m_Registry.view<MeshComponent>())
             OnRenderComponentChanged(m_Registry, handle);
     }
+    size_t SceneLoadState::PendingCount() const
+    {
+        return Prefabs.size() +
+               std::count_if(Assets.Items.begin(), Assets.Items.end(), [](const auto& item) { return !item.second; });
+    }
+
+    bool SceneLoadState::HasFailures() const
+    {
+        return std::any_of(
+            Assets.Items.begin(), Assets.Items.end(), [](const auto& item) { return item.second.has_value(); });
+    }
+
+    std::string SceneLoadState::Describe() const
+    {
+        std::string message;
+        for (const auto& [entity, id] : Prefabs)
+            message += fmt::format("\nPrefab {} (instance {}) awaiting expansion", id.ToString(), uint64_t(entity));
+        for (const auto& [key, error] : Assets.Items)
+            message += fmt::format("\nAsset {} ({})", key.first.ToString(), error ? error->Message : "loading");
+        return message;
+    }
+
+    SceneLoadState Scene::GetLoadState() const
+    {
+        SceneLoadState state;
+        if (m_PrefabAssets)
+            m_PrefabAssets->RefreshLoadRequests(m_LoadRequests);
+        state.Assets = m_LoadRequests;
+        for (const auto handle : m_PendingPrefabs)
+        {
+            if (!m_Registry.valid(handle))
+                continue;
+            if (const auto* instance = m_Registry.try_get<PrefabInstanceComponent>(handle);
+                instance && (instance->Prefab.IsValid() || instance->Source))
+            {
+                if (const auto failure = m_PrefabLoadErrors.find(handle); failure != m_PrefabLoadErrors.end())
+                    state.Assets.Items.insert_or_assign(std::pair(instance->Prefab, PrefabAsset::GetStaticType()),
+                                                        failure->second);
+                else
+                    state.Prefabs.emplace_back(m_Registry.get<IDComponent>(handle).ID, instance->Prefab);
+            }
+        }
+        return state;
+    }
+
+    void Scene::QueueReferencedProducts()
+    {
+        if (!m_PrefabAssets)
+            return;
+        auto scope            = TrackLoadRequests();
+        m_PrefabLoadExpansion = m_PrefabExpansion;
+        m_PrefabAssets->RequestProducts(GetReferencedAssets());
+    }
+
+    void Scene::BeginLoad() { QueueReferencedProducts(); }
+
+    void Scene::PumpLoad()
+    {
+        UpdatePrefabs();
+        if (m_PrefabExpansion != m_PrefabLoadExpansion)
+            QueueReferencedProducts();
+    }
+
+    std::optional<AssetError> Scene::LoadAll(std::chrono::steady_clock::duration timeout)
+    {
+        const auto deadline = std::chrono::steady_clock::now() + timeout;
+        BeginLoad();
+        for (;;)
+        {
+            PumpLoad();
+            const auto state = GetLoadState();
+            if (state.HasFailures())
+                return AssetError {AssetErrorCode::InvalidData, "Scene load failed:" + state.Describe()};
+            if (state.IsReady())
+                return std::nullopt;
+            if (!m_PrefabAssets)
+                return AssetError {AssetErrorCode::InvalidArgument, "Scene has no asset manager:" + state.Describe()};
+            if (std::chrono::steady_clock::now() >= deadline)
+                return AssetError {AssetErrorCode::IoError, "Scene load timed out:" + state.Describe()};
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+
     std::vector<AssetID> Scene::GetReferencedAssets() const
     {
         const auto ids = CollectSceneAssetReferences(*this);
@@ -294,9 +384,12 @@ namespace Kans
         if (instance.Prefab.IsValid())
             previous.push_back(instance.Prefab);
         if (instance.Source)
+        {
+            std::unordered_set<AssetID> meshes;
             for (const auto& node : instance.Source->GetEntities())
-                if (node.Mesh.IsValid())
+                if (node.Mesh.IsValid() && meshes.insert(node.Mesh).second)
                     previous.push_back(node.Mesh);
+        }
         for (auto id : previous)
             m_PrefabAssetUsers[id].insert(root);
     }
@@ -319,7 +412,10 @@ namespace Kans
             const auto found = m_PrefabAssetUsers.find(id);
             if (found != m_PrefabAssetUsers.end())
                 for (auto handle : found->second)
+                {
                     m_DirtyPrefabs.insert(handle);
+                    m_PendingPrefabs.insert(handle);
+                }
         }
     }
     Ref<const MeshAsset> Scene::ResolveMesh(Entity entity) const
@@ -329,18 +425,17 @@ namespace Kans
         if (!entity.HasComponent<MeshComponent>())
             return {};
         const auto id = entity.GetComponent<MeshComponent>().Mesh;
+        if (auto root = GetPrefabInstanceRoot(entity))
+        {
+            const auto& sources = root.GetComponent<PrefabInstanceComponent>().MeshSources;
+            if (auto found = sources.find(id); found != sources.end())
+                return found->second;
+        }
         if (m_PrefabAssets)
         {
             auto status = m_PrefabAssets->Request<MeshAsset>(id);
             if (status.IsReady())
                 return status.Asset;
-        }
-        if (auto root = GetPrefabInstanceRoot(entity))
-        {
-            const auto& sources = root.GetComponent<PrefabInstanceComponent>().MeshSources;
-            auto        found   = sources.find(id);
-            if (found != sources.end())
-                return found->second;
         }
         // Explicit code binding retains ready CPU metadata too (procedural tools need no asset-manager round trip).
         if (const auto* cloth = GetClothState(entity);
@@ -356,6 +451,7 @@ namespace Kans
     void Scene::OnUpdate(TimeStep ts)
     {
         KANS_PROFILE_SCOPE("Scene update");
+        auto         loadRequests = TrackLoadRequests();
         const double realSeconds = ts.GetSeconds();
         if (m_PhysicsWorld && !m_PhysicsSingleStep)
             ts = TimeStep(ts.GetSeconds() * m_TimeScale);
@@ -432,17 +528,23 @@ namespace Kans
     }
     Kans::Entity Scene::CreateEntityWithID(UUID uuid, const std::string& name, bool runtimeMap)
     {
+        return CreateEntityInHierarchy(uuid, name, {});
+    }
+
+    Entity Scene::CreateEntityInHierarchy(UUID uuid, const std::string& name, Entity parent)
+    {
         Entity entity = {m_Registry.create(), this};
         entity.AddComponent<TransformComponent>();
         entity.AddComponent<IDComponent>(uuid);
-        entity.AddComponent<RelationshipComponent>();
+        entity.AddComponent<RelationshipComponent>().Parent = parent ? parent.GetUUID() : UUID(0);
         entity.AddComponent<BoundsComponent>();
         auto& tag = entity.AddComponent<TagComponent>();
         tag.Tag   = name.empty() ? "Entity" : name;
 
         CORE_ASSERT(m_EntityMap.find(uuid) == m_EntityMap.end(), nullptr);
         m_EntityMap[uuid] = entity;
-        m_RootOrder.push_back(uuid);
+        auto& siblings    = parent ? parent.GetComponent<RelationshipComponent>().Children : m_RootOrder;
+        siblings.push_back(uuid);
         return entity;
     }
     void Scene::DestroyEntity(Entity entity)
@@ -486,6 +588,8 @@ namespace Kans
         DirtyBounds(entity);
         m_RenderWorld->Dirty(entity);
         m_DirtyPrefabs.erase(entity);
+        m_PendingPrefabs.erase(entity);
+        m_PrefabLoadErrors.erase(entity);
         m_CapturePrefabNodes.erase(entity);
         if (auto dependencies = m_PrefabDependencies.find(entt::entity(entity));
             dependencies != m_PrefabDependencies.end())
@@ -564,7 +668,7 @@ namespace Kans
             return false;
         if (parent && (parent == entity || IsDescendantOf(parent, entity)))
             return false;
-        const glm::mat4 world = GetWorldTransform(entity);
+        const glm::mat4 world = keepWorld ? GetWorldTransform(entity) : glm::mat4(1);
         DirtyBounds(entity);
         Detach(entity);
         const UUID id       = entity.GetUUID();
@@ -941,6 +1045,16 @@ namespace Kans
 
     void Scene::OnRuntimeStart(const SceneRuntimeOptions& options)
     {
+        if (m_PhysicsWorld)
+            return;
+        if (auto error = LoadAll())
+            throw std::runtime_error(error->Message);
+        BeginRuntime(options);
+    }
+
+    void Scene::BeginRuntime(const SceneRuntimeOptions& options)
+    {
+        auto loadRequests = TrackLoadRequests();
         if (m_PhysicsWorld)
             return;
         RestoreSpringBoneTransforms();

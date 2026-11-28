@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -16,9 +17,15 @@ namespace Kans
     class ScenePlaySession
     {
     public:
-        enum class State { Edit, Playing, Paused };
+        enum class State
+        {
+            Edit,
+            Playing,
+            Paused
+        };
 
         ScenePlaySession() = default;
+        explicit ScenePlaySession(std::chrono::steady_clock::duration loadTimeout) : m_LoadTimeout(loadTimeout) {}
         ScenePlaySession(const ScenePlaySession&) = delete;
         ScenePlaySession& operator=(const ScenePlaySession&) = delete;
 
@@ -54,8 +61,8 @@ namespace Kans
         // end, physics and audio stop) and starts the loaded one the way Play does, in the same Scene
         // object and the same play session: play mode and the play clock continue, static C# state
         // stays. The edit-time scene is never written: like Unity's play mode, Stop restores the
-        // snapshot taken when Play began, whichever scenes were loaded since. A file that cannot be
-        // read keeps the current scene running and records LastLoadError.
+        // snapshot taken when Play began, whichever scenes were loaded since. The replacement is
+        // loaded before stopping the current scene. A load failure keeps it running and records LastLoadError.
         void SetProjectRoot(std::filesystem::path root) { m_ProjectRoot = std::move(root); }
         const std::filesystem::path& GetProjectRoot() const { return m_ProjectRoot; }
         // The scene loaded last during this session (project-relative; empty: still the edited one).
@@ -73,7 +80,8 @@ namespace Kans
         bool         UpdateSession(Scene& scene, TimeStep ts);
         void FeedScriptMouse();
         void LoadRequestedScene(Scene& scene);
-        void         Start(Scene& scene, bool simulate);
+        void                                Start(Scene& scene, bool simulate);
+        std::chrono::steady_clock::duration m_LoadTimeout = std::chrono::seconds(120);
         UIInputState m_UIInput;
         UIViewport   m_UIViewport;
 

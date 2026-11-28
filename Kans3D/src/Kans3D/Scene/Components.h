@@ -258,6 +258,7 @@ namespace Kans
         Ref<const PrefabAsset>                    ExpandedSource;
         std::map<std::string, PrefabNodeOverride> AppliedOverrides;
         bool                                      Expanded  = false;
+        bool                                      GeneratedInstance = false;
         uint64_t                                  DrawOrder = 0;
 
         bool IsGeneratedAnimator(const AnimatorComponent& animator) const

@@ -934,6 +934,7 @@ namespace Kans::Vfx
     }
     void VfxWorld::Tick(float delta, bool preview, glm::vec3 camera)
     {
+        auto loadRequests = m_Scene.TrackLoadRequests();
         KANS_PROFILE_SCOPE("Scene VFX simulation");
         m_FieldTime += std::max(0.f, delta);
         auto fields = std::make_shared<FieldSnapshot>();

@@ -135,6 +135,7 @@ namespace Kans
         AssetID                 Mesh;
         std::optional<uint32_t> Section;   // A source part may select one shared-mesh section.
         std::vector<AssetID>    Materials; // Empty entries use mesh defaults.
+        AssetID                 Prefab;    // Optional nested Model product.
     };
 
     struct ModelData
