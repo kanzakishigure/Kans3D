@@ -35,8 +35,8 @@ Kans3D 依 [MIT 授權](LICENSE) 免費開源，由 [kanzakishigure](https://git
 
 **需求**
 
-- Git、CMake 3.21 以上，以及 Python 3.10 以上（設定選單需要；純文字模式只需 3.7 以上）。
-- **Windows 10/11：** Visual Studio 2022（含「使用 C++ 的桌面開發」工作負載）與 Vulkan SDK。
+- Git、CMake 4.2 以上，以及 Python 3.10 以上（設定選單需要；純文字模式只需 3.7 以上）。
+- **Windows 10/11：** Visual Studio 2026（含「使用 C++ 的桌面開發」工作負載）與 Vulkan SDK。
 - **Linux：** GCC、Ninja，以及 Vulkan、shaderc、glslang、SPIRV-Cross、SPIRV-Tools、Assimp 與 X11/Wayland 的開發套件。
 - **.NET SDK 10**（選用）：啟用 C# 腳本。未安裝時，引擎會在停用腳本的狀態下建置。
 

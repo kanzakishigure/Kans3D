@@ -53,9 +53,9 @@ below.
 
 **Requirements**
 
-- Git, CMake 3.21 or newer, and Python 3.10 or newer for the setup menu (3.7 or
+- Git, CMake 4.2 or newer, and Python 3.10 or newer for the setup menu (3.7 or
   newer for its plain text mode).
-- **Windows 10/11:** Visual Studio 2022 with the C++ desktop workload, and the
+- **Windows 10/11:** Visual Studio 2026 with the C++ desktop workload, and the
   Vulkan SDK.
 - **Linux:** GCC, Ninja, and the Vulkan, shaderc, glslang, SPIRV-Cross,
   SPIRV-Tools, Assimp and X11/Wayland development packages.

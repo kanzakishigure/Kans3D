@@ -29,7 +29,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 THIRD_PARTY = Path(__file__).resolve().parent / "third_party"
-REQUIRED_CMAKE = (3, 21)
+REQUIRED_CMAKE = (4, 2)
 REQUIRED_DOTNET_MAJOR = 10
 FFMPEG_DIR = ROOT / "Kans3D" / "vendor" / "ffmpeg-bin"
 FFMPEG_ARCHIVE = "ffmpeg-n8.1.3-39-g660b5aa7db-win64-lgpl-shared-8.1"
@@ -303,9 +303,9 @@ def check_visual_studio():
                    "Microsoft Visual Studio", "Installer", "vswhere.exe")
     if not vswhere.exists():
         return False, "Visual Studio Installer not found"
-    code, out = run([str(vswhere), "-latest", "-version", "[17.0,18.0)", "-products", "*",
+    code, out = run([str(vswhere), "-latest", "-version", "[18.0,19.0)", "-products", "*",
                      "-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64", "-property", "displayName"])
-    return code == 0 and bool(out.strip()), out.strip() or "VS 2022 with C++ tools not found"
+    return code == 0 and bool(out.strip()), out.strip() or "VS 2026 with C++ tools not found"
 
 
 def check_vulkan_sdk():
@@ -367,8 +367,8 @@ def windows_dependencies():
     return [
         Dependency("Git", has_program("git"), {"winget": "Git.Git"}),
         Dependency("CMake", check_cmake, {"winget": "Kitware.CMake"}),
-        Dependency("Visual Studio 2022 (C++)", check_visual_studio,
-                   {"winget": "Microsoft.VisualStudio.2022.Community --override \"--add Microsoft.VisualStudio.Workload.NativeDesktop --includeRecommended --passive\""}),
+        Dependency("Visual Studio 2026 (C++)", check_visual_studio,
+                   {"winget": "Microsoft.VisualStudio.Community --override \"--add Microsoft.VisualStudio.Workload.NativeDesktop --includeRecommended --passive\""}),
         Dependency("Vulkan SDK", check_vulkan_sdk, {"winget": "KhronosGroup.VulkanSDK"}),
         Dependency(".NET SDK 10 (C# scripting)", check_dotnet, {"winget": "Microsoft.DotNet.SDK.10"}, required=False,
                    note="without it the engine builds with C# scripting disabled"),

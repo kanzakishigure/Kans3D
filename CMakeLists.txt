@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 4.2)
 project(Kans3D LANGUAGES C CXX)
 
 # Keep large Debug links serial while compilation can use the requested parallelism.
