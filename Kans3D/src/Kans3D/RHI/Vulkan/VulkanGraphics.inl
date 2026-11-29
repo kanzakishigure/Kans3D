@@ -37,6 +37,7 @@ struct ShaderBinding
     bool             Unsigned   = false;
     bool             Multisampled = false;
     spv::ImageFormat StorageFormat = spv::ImageFormatUnknown;
+    bool             Bindless = false;
 };
 // IDs and member names are deliberately excluded; compare the actual native byte layout.
 std::string PushLayout(spirv_cross::Compiler& compiler, uint32_t id)
@@ -161,12 +162,19 @@ struct VKShader final : Shader
                     for (const auto& resource : list)
                     {
                         const auto& nativeType = reflection.get_type(resource.type_id);
-                        Require(nativeType.array.empty(), "Binding arrays are unsupported");
+                        const bool bindless = !nativeType.array.empty();
+                        Require(!bindless ||
+                                    (module.Stage == Kans::ShaderProductStage::Fragment &&
+                                     Memory.Owner->Native.BindlessTextureLimit &&
+                                     type == BindingType::CombinedTextureSampler &&
+                                     nativeType.array.size() == 1 && nativeType.array.front() == 0),
+                                "Unsupported shader descriptor array");
                         ShaderBinding binding {reflection.get_decoration(resource.id, spv::DecorationDescriptorSet),
                                                reflection.get_decoration(resource.id, spv::DecorationBinding),
                                                type,
                                                0,
                                                TextureDimension::Texture2D};
+                        binding.Bindless = bindless;
                         if (type == BindingType::StorageBuffer &&
                             reflection.get_buffer_block_flags(resource.id).get(spv::DecorationNonWritable))
                             binding.Type = BindingType::ReadOnlyStorageBuffer;
@@ -211,7 +219,8 @@ struct VKShader final : Shader
                                         old->Dimension == binding.Dimension && old->Comparison == binding.Comparison &&
                                         old->Unsigned == binding.Unsigned &&
                                         old->Multisampled == binding.Multisampled &&
-                                        old->StorageFormat == binding.StorageFormat,
+                                        old->StorageFormat == binding.StorageFormat &&
+                                        old->Bindless == binding.Bindless,
                                     "Shader stages disagree about a binding");
                     }
                 };
@@ -297,18 +306,46 @@ struct VKLayout final : BindGroupLayout
     Allocation            Memory;
     BindGroupLayoutDesc   Desc;
     VkDescriptorSetLayout Native = VK_NULL_HANDLE;
+    uint32_t              BindlessCount = 0;
     VKLayout(std::shared_ptr<State> owner, BindGroupLayoutDesc desc) : Memory(std::move(owner)), Desc(std::move(desc))
     {
         Require(Desc.Group < 4, "Group exceeds backend capacity");
         std::sort(Desc.Entries.begin(), Desc.Entries.end(), [](auto a, auto b) { return a.Slot < b.Slot; });
         std::vector<VkDescriptorSetLayoutBinding> bindings;
+        std::vector<VkDescriptorBindingFlags> flags;
         for (auto entry : Desc.Entries)
         {
             Require(bindings.empty() || bindings.back().binding != entry.Slot, "Duplicate group slot");
+            if (entry.BindlessCount)
+            {
+                Require(!BindlessCount && Desc.Group != 0 &&
+                            entry.Type == BindingType::CombinedTextureSampler &&
+                            entry.BindlessCount <= Memory.Owner->Native.BindlessTextureLimit,
+                        "Invalid bindless texture layout");
+                BindlessCount = entry.BindlessCount;
+            }
             bindings.push_back(
-                {entry.Slot, LayoutDescriptorType(Desc.Group, entry.Type), 1, VK_SHADER_STAGE_ALL, nullptr});
+                {entry.Slot,
+                 LayoutDescriptorType(Desc.Group, entry.Type),
+                 entry.BindlessCount ? entry.BindlessCount : 1,
+                 entry.BindlessCount ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_ALL,
+                 nullptr});
+            flags.push_back(entry.BindlessCount ?
+                                VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
+                                    VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
+                                    VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT :
+                                0);
         }
+        VkDescriptorSetLayoutBindingFlagsCreateInfo bindingFlags {
+            VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO};
+        bindingFlags.bindingCount = uint32_t(flags.size());
+        bindingFlags.pBindingFlags = flags.data();
         VkDescriptorSetLayoutCreateInfo create {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+        if (BindlessCount)
+        {
+            create.pNext = &bindingFlags;
+            create.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
+        }
         create.bindingCount = uint32_t(bindings.size());
         create.pBindings    = bindings.data();
         auto device         = Memory.Owner->Native.Logical;
@@ -322,12 +359,37 @@ struct VKSet
     Allocation      Memory;
     BindGroupDesc   Resources;
     VkDescriptorSet Native;
-    VKSet(std::shared_ptr<State> owner, BindGroupDesc resources, VkDescriptorSetLayout layout) :
+    VKSet(std::shared_ptr<State> owner, BindGroupDesc resources, const VKLayout& layout) :
         Memory(std::move(owner)), Resources(std::move(resources))
     {
-        auto [pool, set] = Memory.Owner->AllocateSet(layout);
+        auto device = Memory.Owner->Native.Logical;
+        if (layout.BindlessCount)
+        {
+            std::map<VkDescriptorType, uint32_t> counts;
+            for (const auto& entry : layout.Desc.Entries)
+                counts[LayoutDescriptorType(layout.Desc.Group, entry.Type)] +=
+                    entry.BindlessCount ? entry.BindlessCount : 1;
+            std::vector<VkDescriptorPoolSize> sizes;
+            for (const auto& [type, count] : counts)
+                sizes.push_back({type, count});
+            VkDescriptorPoolCreateInfo poolInfo {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+            poolInfo.maxSets = 1;
+            poolInfo.poolSizeCount = uint32_t(sizes.size());
+            poolInfo.pPoolSizes = sizes.data();
+            VkDescriptorPool pool;
+            Check(vkCreateDescriptorPool(device, &poolInfo, nullptr, &pool));
+            Memory.Delete = [device, pool] { vkDestroyDescriptorPool(device, pool, nullptr); };
+            VkDescriptorSetAllocateInfo allocation {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+            allocation.descriptorPool = pool;
+            allocation.descriptorSetCount = 1;
+            allocation.pSetLayouts = &layout.Native;
+            Check(vkAllocateDescriptorSets(device, &allocation, &Native));
+            ++Memory.Owner->DescriptorAllocations;
+            return;
+        }
+        auto [pool, set] = Memory.Owner->AllocateSet(layout.Native);
         Native           = set;
-        auto device      = Memory.Owner->Native.Logical;
         Memory.Delete    = [device, pool, set] { Check(vkFreeDescriptorSets(device, pool, 1, &set)); };
     }
 };
@@ -345,7 +407,8 @@ struct VKGroup final : BindGroup
         auto  layout  = Cast<VKLayout>(Desc.Layout, Memory.Owner);
         auto& entries = Desc.Entries;
         std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.Slot < b.Slot; });
-        Require(entries.size() == layout->Desc.Entries.size(), "Bind group entries do not match layout");
+        Require(entries.size() + size_t(layout->BindlessCount != 0) == layout->Desc.Entries.size(),
+                "Bind group entries do not match layout");
         std::string key;
         auto        add = [&](const auto& value) { key.append(reinterpret_cast<const char*>(&value), sizeof(value)); };
         add(layout->Native);
@@ -353,10 +416,13 @@ struct VKGroup final : BindGroup
         std::vector<VkDescriptorBufferInfo> buffers(entries.size());
         std::vector<VkDescriptorImageInfo>  images(entries.size());
         std::vector<VkWriteDescriptorSet>   writes(entries.size());
+        size_t layoutIndex = 0;
         for (size_t i = 0; i < entries.size(); ++i)
         {
             auto&       entry    = entries[i];
-            const auto& expected = layout->Desc.Entries[i];
+            if (layout->Desc.Entries[layoutIndex].BindlessCount)
+                ++layoutIndex;
+            const auto& expected = layout->Desc.Entries[layoutIndex++];
             Require(entry.Slot == expected.Slot, "Bind group slot mismatch");
             bool buffer  = expected.Type == BindingType::UniformBuffer || expected.Type == BindingType::StorageBuffer ||
                            expected.Type == BindingType::ReadOnlyStorageBuffer;
@@ -438,7 +504,7 @@ struct VKGroup final : BindGroup
             Set = Memory.Owner->DescriptorCache[key].lock();
         if (!Set)
         {
-            Set = std::make_shared<VKSet>(Memory.Owner, std::move(resources), layout->Native);
+            Set = std::make_shared<VKSet>(Memory.Owner, std::move(resources), *layout);
             for (auto& write : writes)
                 write.dstSet = Set->Native;
             vkUpdateDescriptorSets(Memory.Owner->Native.Logical, uint32_t(writes.size()), writes.data(), 0, nullptr);
@@ -526,7 +592,8 @@ void ValidatePipeline(const std::shared_ptr<State>& owner, const PipelineDesc& d
         for (const auto& layout : desc.GroupLayouts)
             if (layout->GetDesc().Group == binding.Group)
                 for (auto entry : layout->GetDesc().Entries)
-                    if (entry.Slot == binding.Slot && entry.Type == binding.Type)
+                    if (entry.Slot == binding.Slot && entry.Type == binding.Type &&
+                        binding.Bindless == (entry.BindlessCount != 0))
                         found = true;
         Require(found, "Pipeline layout omits shader binding");
     }

@@ -68,11 +68,16 @@ namespace Kans
             UniformRange                                   Instances;
             RenderHardware::Handle<RenderHardware::Buffer> Arguments;
             size_t                                         ArgumentOffset = 0, CountOffset = 0;
+            uint32_t                                       Commands = 1, Stride = 0;
         };
         explicit GpuMeshCullPass(size_t capacity = 0, bool reuseBatchTable = false);
 
         template<class GetSlot>
-        Draw Add(const MeshInstanceBatches::Batch& group, GetSlot slot, uint32_t firstIndex, uint32_t indexCount)
+        Draw Add(const MeshInstanceBatches::Batch& group,
+                 GetSlot                           slot,
+                 uint32_t                          firstIndex,
+                 uint32_t                          indexCount,
+                 bool                              split = false)
         {
             const auto start = m_Instances;
             m_Instances += group.Count();
@@ -82,21 +87,23 @@ namespace Kans
                 for (auto index : group.Rest)
                     m_Slots.push_back(uint32_t(slot(index)));
             }
-            return AddDraw(start, group.Count(), firstIndex, indexCount);
+            return AddDraw(start, group.Count(), firstIndex, indexCount, split);
         }
         bool Empty() const { return m_Batches.empty(); }
 
     private:
         struct Batch
         {
-            uint32_t Start, Count, FirstIndex, IndexCount;
+            uint32_t Start, Count, FirstIndex, IndexCount, FirstInstance;
         };
-        Draw AddDraw(uint32_t start, uint32_t count, uint32_t firstIndex, uint32_t indexCount);
+        Draw AddDraw(uint32_t start, uint32_t count, uint32_t firstIndex, uint32_t indexCount, bool split);
 
         RenderHardware::Handle<RenderHardware::Buffer> m_Compacted, m_Arguments;
         std::vector<Batch>                             m_Batches;
         std::vector<uint32_t>                          m_Slots;
+        std::vector<std::pair<uint32_t, uint32_t>>     m_MultiDraws;
         uint32_t                                       m_Instances        = 0;
+        uint32_t                                       m_MaxDrawCount     = 1;
         bool                                           m_ReusesBatchTable = false;
         friend class GpuMeshCulling;
     };
@@ -135,6 +142,8 @@ namespace Kans
         {
             GpuMeshCullPassStats                           Stats;
             RenderHardware::Handle<RenderHardware::Buffer> Readback;
+            uint32_t                                       Commands = 0;
+            std::vector<std::pair<uint32_t, uint32_t>>     MultiDraws;
         };
         struct PendingFrame
         {

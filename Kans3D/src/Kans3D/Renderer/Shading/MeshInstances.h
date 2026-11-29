@@ -87,6 +87,12 @@ namespace Kans
         InstanceDrawKey                                   m_Previous;
     };
 
+    constexpr uint64_t MaterialSortKey(uint32_t variant, uint32_t pipeline, uint32_t material, uint32_t mesh)
+    {
+        return uint64_t((std::min)(variant, 0xffu)) << 56 | uint64_t((std::min)(pipeline, 0xffffu)) << 40 |
+               uint64_t((std::min)(material, 0xfffffu)) << 20 | (std::min)(mesh, 0xfffffu);
+    }
+
     struct InstanceMatrices
     {
         glm::mat4 Transform, NormalMatrix;

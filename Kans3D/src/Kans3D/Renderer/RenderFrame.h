@@ -73,6 +73,16 @@ namespace Kans
             }
             std::vector<size_t>      ByDraw;
             std::vector<PrepassDraw> Snapshots;
+            std::unordered_map<const BindlessMaterial*, size_t> BindlessSnapshots;
+            void SaveBindless(size_t draws, size_t index, const BindlessMaterial& material)
+            {
+                if (ByDraw.empty())
+                    ByDraw.resize(draws);
+                const auto [it, inserted] = BindlessSnapshots.try_emplace(&material, Snapshots.size() + 1);
+                if (inserted)
+                    Snapshots.push_back({material.ClassicGroup, {material.Images.begin(), material.Images.end()}});
+                ByDraw[index] = it->second;
+            }
         };
         MaterialSurfaces PrepassDraws, VelocitySurfaceDraws;
         struct MaterialOverlap
@@ -84,12 +94,26 @@ namespace Kans
         MeshInstanceBatches                             MaterialBatches(const RenderView&       view,
                                                                         const MaterialSurfaces* surfaces = nullptr,
                                                                         bool                    requireSurface = false,
-                                                                        bool                    uncoveredOnly  = false);
+                                                                        bool                    uncoveredOnly  = false,
+                                                                        bool                    bindless       = false);
         GpuMeshCulling*                                 GpuCulling = nullptr;
         bool                                            IsStaticShadowCaster(const RenderWorld::DrawProxy&);
         std::optional<std::unordered_set<UUID>>         DynamicShadowEntities;
         GraphBuffer                                     CameraCullSource;
         std::optional<MeshInstanceBatches>              CameraBatches;
+        using CameraMaterialSlots = std::vector<std::shared_ptr<BindlessMaterial>>;
+        std::shared_ptr<CameraMaterialSlots> CameraMaterials;
+        const BindlessMaterial*              CameraMaterial(size_t index) const
+        {
+            return CameraMaterials ? (*CameraMaterials)[index].get() : nullptr;
+        }
+        template<class Visit>
+        void VisitCameraBatch(const MeshInstanceBatches::Batch& batch, Visit visit) const
+        {
+            visit(View.MaterialOrder[batch.First].DrawIndex);
+            for (const auto index : batch.Rest)
+                visit(View.MaterialOrder[index].DrawIndex);
+        }
         GraphTexture                                    CameraCullDepth = GraphTexture(-1);
         void                                            PrepareCameraCulling(RenderGraph&);
         void      BuildDepthPrepass(RenderGraph& graph, bool occlusionSeed = false);

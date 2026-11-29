@@ -52,6 +52,15 @@ namespace Kans
         AssetID Shader;
     };
 
+    struct BindlessMaterial
+    {
+        uint32_t                                                       Index = 0;
+        std::array<RenderHardware::Handle<RenderHardware::Texture>, 5> Images;
+        RenderHardware::Handle<RenderHardware::BindGroup>              ClassicGroup;
+        std::shared_ptr<void>                                          Slots;
+    };
+    class BindlessMaterialTable;
+
     // Material data packed for its Shader: set-1 uniform blocks and textures.
     struct GpuMaterialBindings
     {
@@ -64,6 +73,7 @@ namespace Kans
             std::vector<RenderHardware::Handle<RenderHardware::Sampler>> Samplers;
         };
         mutable std::map<float, BiasedGroup> BiasedGroups;
+        mutable std::map<float, std::shared_ptr<BindlessMaterial>> Bindless;
         // Replaced descriptor snapshots may still belong to unsubmitted command lists.
         mutable std::vector<std::weak_ptr<RenderHardware::BindGroup>> RetiredGroups;
         uint64_t                                                      SnapshotFrame = UINT64_MAX;
@@ -148,10 +158,17 @@ namespace Kans
         void     EndVideoTextures();
         // Sampling belongs to an independent RHI sampler, never mutable native image state.
         void SetTextureSampler(AssetID id, const RenderHardware::SamplerDesc& desc);
-        RenderHardware::Handle<RenderHardware::BindGroup> GetMaterialGroup(const GpuShader&           shader,
-                                                                           const GpuMaterialBindings& bindings,
-                                                                           bool* complete = nullptr,
-                                                                           float mipBias  = 0);
+        RenderHardware::Handle<RenderHardware::BindGroup>
+        GetMaterialGroup(const GpuShader&               shader,
+                         const GpuMaterialBindings&     bindings,
+                         bool*                          complete = nullptr,
+                         float                          mipBias  = 0,
+                         RenderHardware::BindGroupDesc* resolved = nullptr);
+        std::shared_ptr<BindlessMaterial>
+        GetBindlessMaterial(const GpuShader&, const GpuMaterialBindings&, float mipBias);
+        RenderHardware::Handle<RenderHardware::BindGroup>       GetBindlessMaterialGroup() const;
+        RenderHardware::Handle<RenderHardware::BindGroupLayout> GetBindlessMaterialLayout() const;
+        RenderHardware::Handle<RenderHardware::Shader>          GetBindlessShadowProgram(const ShaderData&);
 
         const GpuMaterialBindings* GetInstanceMaterialBindings(const GpuMaterialBindings&                   base,
                                                                const Ref<const InstanceMaterialParameters>& parameters);
@@ -311,6 +328,7 @@ namespace Kans
             RenderHardware::Handle<RenderHardware::Shader> Variant;
         };
         std::unordered_map<const RenderHardware::Shader*, InstancedProgram> m_InstancedPrograms;
+        std::shared_ptr<BindlessMaterialTable>                              m_BindlessMaterials;
         uint64_t                                                           m_Frame = 0;
         std::unordered_map<AssetID, Entry<ModelAsset, ModelInstances>>     m_Models;
         std::unordered_map<AssetID, Entry<MeshAsset, GpuMesh>>             m_Meshes;

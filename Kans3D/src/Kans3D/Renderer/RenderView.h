@@ -138,6 +138,7 @@ namespace Kans
         uint32_t                              SectionCount      = 1;
         const GpuMesh*                        InstanceMesh      = nullptr;
         const GpuMaterialBindings*            InstanceBindings  = nullptr;
+        const GpuShader*                      InstanceShader    = nullptr;
         bool                                  InstanceOrdered   = true;
         bool                                  GpuCull           = false;
     };

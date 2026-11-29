@@ -49,6 +49,7 @@ namespace Kans::RenderHardware::VulkanDetail
         VkPhysicalDevice           Physical  = VK_NULL_HANDLE;
         VkPhysicalDeviceProperties Properties {};
         bool                       MultiDrawIndirect = false, DrawIndirectCount = false;
+        uint32_t                   BindlessTextureLimit   = 0;
         VkDevice                   Logical     = VK_NULL_HANDLE;
         VkQueue                    Queue       = VK_NULL_HANDLE;
         uint32_t                   QueueFamily = 0;

@@ -238,6 +238,19 @@ namespace Kans
         program = m_Device->CreateShader(std::get<ShaderData>(converted));
         return program;
     }
+    RenderHardware::Handle<RenderHardware::Shader> GpuShader::PrepareBindlessStandard(bool depth,
+                                                                                      bool reflections) const
+    {
+        auto& program = m_BindlessStandardPrograms[depth ? reflections ? 2 : 1 : 0];
+        if (!program)
+        {
+            const auto& source = GetBindlessStandardShader(depth, reflections);
+            if (const auto* error = std::get_if<AssetError>(&source))
+                throw std::runtime_error("Bindless standard shader: " + error->Message);
+            program = m_Device->CreateShader(std::get<ShaderData>(source));
+        }
+        return program;
+    }
     RenderHardware::Handle<RenderHardware::Shader>
     GpuShader::PrepareDepthOnlyPrepass(size_t pass, bool skinned, bool smoothNormalFallback) const
     {

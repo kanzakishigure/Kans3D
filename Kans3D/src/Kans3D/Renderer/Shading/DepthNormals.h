@@ -11,6 +11,9 @@ namespace Kans
     // Only the fragment stage is replaced; the supplied vertex product is copied verbatim.
     std::variant<ShaderData, AssetError> MakeStandardDepthNormalsShader(const ShaderData& surface,
                                                                         bool              reflections = false);
+    const std::variant<ShaderData, AssetError>& GetBindlessStandardShader(bool depth, bool reflections);
+    std::variant<ShaderData, AssetError>
+    CompileBindlessStandardShader(std::string name, const std::string& vertex, const std::string& fragment);
     // Preserve an authored DepthOnly vertex stage, discard and
     // gl_FragDepth, replacing its optional color with the reconstruct-normal flag.
     std::variant<ShaderData, AssetError> MakeDepthOnlyPrepassShader(const ShaderProgramCode& code);

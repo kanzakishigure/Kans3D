@@ -93,7 +93,7 @@ void main() {
     uint batch = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     uint batches = data[0];
     if (batch >= batches) return;
-    uint descriptor = 1 + 4 * batch;
+    uint descriptor = 1 + 5 * batch;
     uint start = data[descriptor], count = data[descriptor+1];
     uint lane = gl_LocalInvocationIndex;
     uint testedSections = 0, frustumSections = 0, visibleSections = 0, frustumCount = 0;
@@ -104,7 +104,7 @@ void main() {
         Instance item;
         uint status = 0, sectionCount = 0;
         if (index < count) {
-            item = source[data[1 + batches*4 + start + index]];
+            item = source[data[1 + batches*5 + start + index]];
             sectionCount = item.sectionCount;
             if (inFrustum(item)) {
                 status = 2;
@@ -135,7 +135,7 @@ void main() {
         barrier();
     }
     if (lane == 0) {
-        commands[batch] = Command(data[descriptor+3], emitted, data[descriptor+2], 0, 0,
+        commands[batch] = Command(data[descriptor+3], emitted, data[descriptor+2], 0, data[descriptor+4],
                                   uint(emitted != 0), testedSections, frustumSections, visibleSections, frustumCount, count);
     }
 }
@@ -229,14 +229,28 @@ void main() {
     }
 
     GpuMeshCullPass::Draw
-    GpuMeshCullPass::AddDraw(uint32_t start, uint32_t count, uint32_t firstIndex, uint32_t indexCount)
+    GpuMeshCullPass::AddDraw(uint32_t start, uint32_t count, uint32_t firstIndex, uint32_t indexCount, bool split)
     {
-        const size_t offset = m_Batches.size() * sizeof(CullCommand);
-        m_Batches.push_back({start, count, firstIndex, indexCount});
+        const auto   first  = uint32_t(m_Batches.size());
+        const size_t offset = first * sizeof(CullCommand);
+        // Preserve submission order while letting a large material group cull in parallel.
+        constexpr uint32_t instancesPerWorkgroup = 128;
+        const uint32_t     chunk = split ? (std::max)(instancesPerWorkgroup, (count - 1) / m_MaxDrawCount + 1) : count;
+        for (uint32_t instance = 0; instance < count;)
+        {
+            const auto size = (std::min)(chunk, count - instance);
+            m_Batches.push_back({start + instance, size, firstIndex, indexCount, instance});
+            instance += size;
+        }
+        const auto commands = uint32_t(m_Batches.size()) - first;
+        if (commands > 1)
+            m_MultiDraws.emplace_back(first, commands);
         return {{m_Compacted, size_t(start) * sizeof(InstanceMatrices)},
                 m_Arguments,
                 offset,
-                offset + offsetof(CullCommand, DrawCount)};
+                offset + offsetof(CullCommand, DrawCount),
+                commands,
+                sizeof(CullCommand)};
     }
 
     GpuMeshCullPass GpuMeshCulling::Prepare(Device& device, size_t capacity, bool reuseBatchTable)
@@ -261,6 +275,9 @@ void main() {
              "GPU mesh culling arguments");
         result.m_Compacted = out.Instances;
         result.m_Arguments = out.Arguments;
+        const auto capabilities = device.GetIndirectCapabilities();
+        if (device.GetBindlessTextureLimit() && capabilities.MultiDraw)
+            result.m_MaxDrawCount = (std::max)(1u, capabilities.MaxDrawCount);
         return result;
     }
 
@@ -313,10 +330,12 @@ void main() {
                 sizeof(batches) + batches * sizeof(GpuMeshCullPass::Batch) + pass.m_Slots.size() * sizeof(uint32_t);
             parameters =
                 device.CreateBuffer({bytes, BufferUsage::Storage, MemoryUsage::Upload, "GPU mesh culling batches"});
-            std::vector<uint32_t> packed(1 + batches * 4 + pass.m_Slots.size());
+            constexpr auto batchWords = sizeof(GpuMeshCullPass::Batch) / sizeof(uint32_t);
+            static_assert(batchWords == 5);
+            std::vector<uint32_t> packed(1 + batches * batchWords + pass.m_Slots.size());
             packed[0] = batches;
             std::memcpy(packed.data() + 1, pass.m_Batches.data(), batches * sizeof(GpuMeshCullPass::Batch));
-            std::copy(pass.m_Slots.begin(), pass.m_Slots.end(), packed.begin() + 1 + batches * 4);
+            std::copy(pass.m_Slots.begin(), pass.m_Slots.end(), packed.begin() + 1 + batches * batchWords);
             parameters->Write(0, packed.data(), bytes);
             if (sharedBatches)
                 *sharedBatches = parameters;
@@ -362,7 +381,13 @@ void main() {
         drawUses.push_back({vertices, GraphAccess::VertexRead});
         drawUses.push_back({args, GraphAccess::IndirectRead});
 
-        m_Current.Samples.push_back({{std::move(name), 0, 0, 0, 0, 0, 0, 0, 0, batches, category}, readback});
+        uint32_t recordedDraws = batches;
+        for (const auto& draw : pass.m_MultiDraws)
+            recordedDraws -= draw.second - 1;
+        m_Current.Samples.push_back({{std::move(name), 0, 0, 0, 0, 0, 0, 0, 0, recordedDraws, category},
+                                     readback,
+                                     batches,
+                                     std::move(pass.m_MultiDraws)});
     }
 
     void GpuMeshCulling::Begin(uint64_t frame)
@@ -392,7 +417,9 @@ void main() {
                 for (const auto& sample : it->Samples)
                 {
                     auto       stats = sample.Stats;
-                    const auto bytes = sample.Readback->Read(0, stats.RecordedDraws * sizeof(CullCommand));
+                    const auto bytes       = sample.Readback->Read(0, sample.Commands * sizeof(CullCommand));
+                    auto       multiDraw   = sample.MultiDraws.begin();
+                    bool       visibleDraw = false;
                     for (size_t offset = 0; offset < bytes.size(); offset += sizeof(CullCommand))
                     {
                         CullCommand command;
@@ -403,7 +430,19 @@ void main() {
                         stats.TestedSections += command.TestedSections;
                         stats.InFrustumSections += command.FrustumSections;
                         stats.VisibleSections += command.VisibleSections;
-                        stats.Draws += command.DrawCount;
+                        const size_t index = offset / sizeof(CullCommand);
+                        if (multiDraw != sample.MultiDraws.end() && index >= multiDraw->first)
+                        {
+                            visibleDraw |= command.DrawCount != 0;
+                            if (index + 1 == multiDraw->first + multiDraw->second)
+                            {
+                                stats.Draws += visibleDraw;
+                                visibleDraw = false;
+                                ++multiDraw;
+                            }
+                        }
+                        else
+                            stats.Draws += command.DrawCount;
                         stats.Triangles += uint64_t(command.IndexCount / 3) * command.InstanceCount;
                     }
                     if (stats.Category == DrawCategory::Opaque)

@@ -24,12 +24,15 @@ namespace Kans
         bool                                                           ParticleMesh   = false;
         size_t                                                         IndirectOffset = 0;
         std::optional<size_t>                                          IndirectCount;
+        uint32_t                                                       IndirectCommands = 1, IndirectStride = 0;
         void                                                           SetCullDraw(const GpuMeshCullPass::Draw& draw)
         {
             Instances         = draw.Instances;
             IndirectArguments = draw.Arguments;
             IndirectOffset    = draw.ArgumentOffset;
             IndirectCount     = draw.CountOffset;
+            IndirectCommands  = draw.Commands;
+            IndirectStride    = draw.Stride;
         }
         uint32_t                                                       Samples = 1;
         float                                                          MaterialMipBias = 0;
@@ -50,6 +53,7 @@ namespace Kans
         bool                                                           WriteTemporalMasks       = false;
         uint8_t                                                        CustomStencil = 0;
         RenderHardware::Handle<RenderHardware::BindGroup>              MaterialGroup;
+        RenderHardware::Handle<RenderHardware::BindGroup>              BindlessGroup;
         UniformRange                                                   Instances;
         const std::vector<InstanceMatrices>*                           InstanceData = nullptr;
         glm::vec4                                                      InstanceRender {0};

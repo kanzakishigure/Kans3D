@@ -114,6 +114,7 @@ namespace Kans
             const auto&                   batches      = CameraBatches ? *CameraBatches : localBatches;
             std::vector<InstanceMatrices> matrices;
             std::unordered_map<const GpuMaterialBindings*, PrepassDraw> gpuMaterials;
+            std::unordered_set<const BindlessMaterial*>                 bindlessTextures;
             const auto           upload   = AllocateUniforms(*commands, frameBytes + stride * batches.Groups.size());
             auto                 uniforms = upload.Buffer;
             std::vector<uint8_t> packed(frameBytes + stride * batches.Groups.size());
@@ -217,6 +218,7 @@ namespace Kans
                 }
                 const bool gpu = GpuCulling && draw.GpuCull && standard && bindings == draw.InstanceBindings &&
                                  Assets()->GetInstancedProgram(data.DepthProgram);
+                const auto*          bindless = gpu ? CameraMaterial(item.DrawIndex) : nullptr;
                 EngineObjectUniforms object;
                 object.Transform      = draw.Transform;
                 object.NormalMatrix   = gpu ? glm::mat4(1) : glm::transpose(glm::inverse(draw.Transform));
@@ -241,7 +243,23 @@ namespace Kans
                 const auto* instance =
                     gpu ? bindings : Assets()->GetInstanceMaterialBindings(*bindings, draw.Parameters);
                 const auto* images = &instance->Images;
-                if (gpu)
+                if (bindless)
+                {
+                    data.BindlessGroup = Assets()->GetBindlessMaterialGroup();
+                    data.MaterialGroup = bindless->ClassicGroup;
+                    commands->Retain(CameraMaterials);
+                    VisitCameraBatch(batch, [&](size_t index) {
+                        const auto* material = CameraMaterial(index);
+                        if (!bindlessTextures.insert(material).second)
+                            return;
+                        for (const auto& image : material->Images)
+                        {
+                            commands->UseBindlessTexture(image);
+                            sampled(image);
+                        }
+                    });
+                }
+                else if (gpu)
                 {
                     const auto [snapshot, inserted] = gpuMaterials.try_emplace(bindings);
                     if (inserted)
@@ -279,7 +297,14 @@ namespace Kans
                 if (recorded)
                 {
                     if (!occlusionSeed)
-                        PrepassDraws.Save(View.Draws.size(), View, batch, {data.MaterialGroup, *images});
+                    {
+                        if (bindless)
+                            VisitCameraBatch(batch, [&](size_t index) {
+                                PrepassDraws.SaveBindless(View.Draws.size(), index, *CameraMaterial(index));
+                            });
+                        else
+                            PrepassDraws.Save(View.Draws.size(), View, batch, {data.MaterialGroup, *images});
+                    }
                     if (!gpu)
                     {
                         Stats.PrepassDrawCalls += calls;
@@ -287,8 +312,9 @@ namespace Kans
                     }
                     ++range;
                 }
-                for (const auto& image : *images)
-                    sampled(image);
+                if (!bindless)
+                    for (const auto& image : *images)
+                        sampled(image);
                 for (const auto& image : data.Environment)
                     sampled(image);
                 sampled(data.Shadows->Directional);

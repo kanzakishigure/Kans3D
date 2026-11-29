@@ -35,6 +35,7 @@ group Advanced = VertexColorStrength
 KANS_SHADER_TEXT(StandardVertex, "Standard/Vertex", R"(#version 450
 #include <Kans3D/Engine.glsl>
 #include <Kans3D/VertexInput.glsl>
+#include <Kans3D/MaterialInstance.glsl>
 layout(location = 0) out vec2 v_UV;
 layout(location = 1) out vec3 v_WorldPosition;
 layout(location = 2) out vec3 v_Normal;
@@ -43,37 +44,21 @@ layout(location = 4) out vec4 v_Tangent;
 void main()
 {
     v_UV = a_UV;
-    v_WorldPosition = vec3(u_Object.Transform * vec4(a_Position, 1));
-    v_Normal = mat3(u_Object.NormalMatrix) * a_Normal;
+    KansSetMaterialIndex();
+    v_WorldPosition = vec3(KANS_MATERIAL_TRANSFORM * vec4(a_Position, 1));
+    v_Normal = mat3(KANS_MATERIAL_NORMAL_MATRIX) * a_Normal;
     v_Color = a_Color;
     // Tangents are directions, normals are covectors. A mirrored object also
     // reverses the basis handedness.
-    v_Tangent = vec4(mat3(u_Object.Transform) * a_Tangent.xyz,
-                     a_Tangent.w * sign(determinant(mat3(u_Object.Transform))));
+    v_Tangent = vec4(mat3(KANS_MATERIAL_TRANSFORM) * a_Tangent.xyz,
+                     a_Tangent.w * sign(determinant(mat3(KANS_MATERIAL_TRANSFORM))));
     gl_Position = u_Frame.ViewProjection * vec4(v_WorldPosition, 1);
 }
 )")
 KANS_SHADER_TEXT(StandardFragment, "Standard/Fragment", R"(#version 450
+#include <Kans3D/StandardMaterial.glsl>
 #include <Kans3D/Lighting.glsl>
 #include <Kans3D/Alpha.glsl>
-layout(set = 1, binding = 0, std140) uniform StandardParameters
-{
-    vec4 BaseColor;
-    float Metallic;
-    float Roughness;
-    vec3 EmissiveColor;
-    float EmissiveIntensity;
-    float NormalStrength;
-    float OcclusionStrength;
-    vec2 UVTiling;
-    vec2 UVOffset;
-    float VertexColorStrength;
-} p;
-layout(set = 1, binding = 1) uniform sampler2D BaseColorMap;
-layout(set = 1, binding = 2) uniform sampler2D NormalMap;
-layout(set = 1, binding = 3) uniform sampler2D MetallicRoughnessMap;
-layout(set = 1, binding = 4) uniform sampler2D OcclusionMap;
-layout(set = 1, binding = 5) uniform sampler2D EmissiveMap;
 layout(location = 0) in vec2 v_UV;
 layout(location = 1) in vec3 v_WorldPosition;
 layout(location = 2) in vec3 v_Normal;
@@ -106,13 +91,13 @@ vec3 StandardNormal(vec2 uv)
         B = cross(N, T) * sign(dot(cross(N, T), derivativeB));
     }
     vec3 mapped = texture(NormalMap, uv).xyz * 2.0 - 1.0;
-    mapped.xy *= p.NormalStrength;
+    mapped.xy *= KANS_STANDARD_PARAMETERS.NormalStrength;
     return normalize(mat3(T, B, N) * mapped);
 }
 void main()
 {
-    vec2 uv = v_UV * p.UVTiling + p.UVOffset;
-    vec4 baseColor = p.BaseColor * mix(vec4(1), v_Color, p.VertexColorStrength) * texture(BaseColorMap, uv);
+    vec2 uv = v_UV * KANS_STANDARD_PARAMETERS.UVTiling + KANS_STANDARD_PARAMETERS.UVOffset;
+    vec4 baseColor = KANS_STANDARD_PARAMETERS.BaseColor * mix(vec4(1), v_Color, KANS_STANDARD_PARAMETERS.VertexColorStrength) * texture(BaseColorMap, uv);
     KansAlphaClip(baseColor.a);
     float alpha = KansOutputAlpha(baseColor.a);
     vec3 albedo = baseColor.rgb;
@@ -140,9 +125,9 @@ void main()
         return;
     }
     vec4 mr = texture(MetallicRoughnessMap, uv);
-    float ao = mix(1.0, texture(OcclusionMap, uv).r, p.OcclusionStrength);
-    vec3 color = KansShadePbr(albedo, p.Metallic * mr.b, p.Roughness * mr.g, ao, N, v_WorldPosition);
-    color += p.EmissiveColor * p.EmissiveIntensity * texture(EmissiveMap, uv).rgb;
+    float ao = mix(1.0, texture(OcclusionMap, uv).r, KANS_STANDARD_PARAMETERS.OcclusionStrength);
+    vec3 color = KansShadePbr(albedo, KANS_STANDARD_PARAMETERS.Metallic * mr.b, KANS_STANDARD_PARAMETERS.Roughness * mr.g, ao, N, v_WorldPosition);
+    color += KANS_STANDARD_PARAMETERS.EmissiveColor * KANS_STANDARD_PARAMETERS.EmissiveIntensity * texture(EmissiveMap, uv).rgb;
     o_Color = u_Frame.DebugView == 3 ? KansToneMap(color) : vec4(color, alpha);
     o_Color.a = alpha;
     if(u_Object.MaterialRender.x==7.0)o_Color.rgb*=alpha;
@@ -357,15 +342,15 @@ layout(location=1) out vec4 o_ReflectionSurface;
 #endif
 void main()
 {
-    vec2 uv = v_UV * p.UVTiling + p.UVOffset;
-    vec4 baseColor = p.BaseColor * mix(vec4(1), v_Color, p.VertexColorStrength) * texture(BaseColorMap, uv);
+    vec2 uv = v_UV * KANS_STANDARD_PARAMETERS.UVTiling + KANS_STANDARD_PARAMETERS.UVOffset;
+    vec4 baseColor = KANS_STANDARD_PARAMETERS.BaseColor * mix(vec4(1), v_Color, KANS_STANDARD_PARAMETERS.VertexColorStrength) * texture(BaseColorMap, uv);
     KansAlphaClip(baseColor.a);
     vec3 N = StandardNormal(uv);
     if (u_Object.MaterialRender.z != 0.0 && !gl_FrontFacing)
         N = -N;
-    o_Color = KansNormalRoughness(N, p.Roughness * texture(MetallicRoughnessMap, uv).g);
+    o_Color = KansNormalRoughness(N, KANS_STANDARD_PARAMETERS.Roughness * texture(MetallicRoughnessMap, uv).g);
 #ifdef KANS_SSR_SURFACE
-    float metallic = clamp(p.Metallic * texture(MetallicRoughnessMap,uv).b,0,1);
+    float metallic = clamp(KANS_STANDARD_PARAMETERS.Metallic * texture(MetallicRoughnessMap,uv).b,0,1);
     vec3 f0 = mix(vec3(.04),baseColor.rgb,metallic);
     o_ReflectionSurface = vec4(f0, max(max(f0.r,f0.g),f0.b) >= .02 ? 1 : 0);
 #endif

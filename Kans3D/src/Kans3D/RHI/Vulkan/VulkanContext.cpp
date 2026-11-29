@@ -212,6 +212,43 @@ namespace Kans::RenderHardware::VulkanDetail
             enabled12.drawIndirectCount = f12.drawIndirectCount && !options.DisableIndirectCount;
             MultiDrawIndirect           = graphics.multiDrawIndirect;
             DrawIndirectCount           = enabled12.drawIndirectCount;
+            const char* disableBindless = std::getenv("KANS_VULKAN_DISABLE_BINDLESS_MATERIAL");
+            if (!options.DisableBindlessMaterial && !(disableBindless && std::strcmp(disableBindless, "1") == 0) &&
+                graphics.drawIndirectFirstInstance && f12.descriptorIndexing && f12.runtimeDescriptorArray &&
+                f12.shaderSampledImageArrayNonUniformIndexing && f12.descriptorBindingPartiallyBound &&
+                f12.descriptorBindingSampledImageUpdateAfterBind && f12.descriptorBindingUpdateUnusedWhilePending &&
+                Properties.limits.nonCoherentAtomSize <= 256)
+            {
+                VkPhysicalDeviceDescriptorIndexingProperties indexing {
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_PROPERTIES};
+                VkPhysicalDeviceProperties2 properties {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+                properties.pNext = &indexing;
+                vkGetPhysicalDeviceProperties2(Physical, &properties);
+                // Leave room for scene textures and uniform bindings and for multiple render asset caches.
+                constexpr uint32_t sceneResources = 64, caches = 16;
+                const auto         materialBudget = [sceneResources](uint32_t count) {
+                    return count > sceneResources ? count - sceneResources : 0u;
+                };
+                BindlessTextureLimit =
+                    (std::min)({4096u,
+                                materialBudget(indexing.maxPerStageDescriptorUpdateAfterBindSampledImages),
+                                materialBudget(indexing.maxPerStageDescriptorUpdateAfterBindSamplers),
+                                materialBudget(indexing.maxDescriptorSetUpdateAfterBindSampledImages),
+                                materialBudget(indexing.maxDescriptorSetUpdateAfterBindSamplers),
+                                materialBudget(indexing.maxPerStageUpdateAfterBindResources),
+                                materialBudget(indexing.maxUpdateAfterBindDescriptorsInAllPools / caches)});
+                if (BindlessTextureLimit >= 64)
+                {
+                    enabled12.descriptorIndexing                           = VK_TRUE;
+                    enabled12.runtimeDescriptorArray                       = VK_TRUE;
+                    enabled12.shaderSampledImageArrayNonUniformIndexing    = VK_TRUE;
+                    enabled12.descriptorBindingPartiallyBound              = VK_TRUE;
+                    enabled12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
+                    enabled12.descriptorBindingUpdateUnusedWhilePending    = VK_TRUE;
+                }
+                else
+                    BindlessTextureLimit = 0;
+            }
             enabled.pNext               = &enabled12;
             // Match the neutral one-pixel line contract used by the GL path.
             // The optional extension supplies diamond-exit/Bresenham rasterization.

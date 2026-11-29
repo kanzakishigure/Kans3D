@@ -322,6 +322,8 @@ namespace Kans::RenderHardware
     {
         uint32_t    Slot = 0;
         BindingType Type = BindingType::UniformBuffer;
+        // Nonzero for a partially bound array of combined 2D image samplers.
+        uint32_t BindlessCount = 0;
     };
     struct BindGroupLayoutDesc
     {
@@ -634,6 +636,7 @@ namespace Kans::RenderHardware
         {
             throw std::runtime_error("Submission ownership unavailable");
         }
+        virtual void UseBindlessTexture(const Handle<Texture>&) {}
         virtual void PushConstants(uint32_t offset, const void* data, uint32_t bytes)                 = 0;
         virtual void BindVertexBuffers(const VertexBufferView* buffers, size_t count)                 = 0;
         void         BindVertexBuffers(const std::vector<VertexBufferView>& buffers)
@@ -701,6 +704,7 @@ namespace Kans::RenderHardware
         virtual uint32_t GetSupportedSampleCounts(const TextureDesc&) const { return 1; }
         virtual ComputeLimits           GetComputeLimits() const { return {}; }
         virtual IndirectCapabilities    GetIndirectCapabilities() const { return {}; }
+        virtual uint32_t                GetBindlessTextureLimit() const { return 0; }
         virtual bool                    SupportsVertexStorageWrites() const { return false; }
         virtual bool                    SupportsFragmentStorageWrites() const { return false; }
         virtual Handle<ComputePipeline> CreateComputePipeline(const ComputePipelineDesc&)
@@ -717,6 +721,15 @@ namespace Kans::RenderHardware
         virtual Handle<Shader>          CreateShader(const Kans::ShaderData& data)             = 0;
         virtual Handle<BindGroupLayout> CreateBindGroupLayout(const BindGroupLayoutDesc& desc) = 0;
         virtual Handle<BindGroup>       CreateBindGroup(const BindGroupDesc& desc)             = 0;
+        // The caller retains both resources until all commands using this element retire.
+        virtual void WriteBindlessTexture(const Handle<BindGroup>&,
+                                          uint32_t,
+                                          uint32_t,
+                                          const Handle<Texture>&,
+                                          const Handle<Sampler>&)
+        {
+            throw std::runtime_error("Bindless textures unavailable");
+        }
         // Equal descriptions share an immutable object. Cache entries are weak and collision checked.
         virtual Handle<Pipeline>    CreatePipeline(const PipelineDesc& desc) = 0;
         virtual Handle<CommandList> CreateCommandList()                      = 0;

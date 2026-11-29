@@ -15,6 +15,75 @@ namespace Kans
                     "Kans3D/MSDF.glsl",
 #include "KansMSDFInclude.h"
                 },
+                {"Kans3D/MaterialInstance.glsl", R"(#ifndef KANS3D_MATERIAL_INSTANCE_GLSL
+#define KANS3D_MATERIAL_INSTANCE_GLSL
+#ifdef KANS_BINDLESS_STANDARD
+layout(location = 8) in mat4 kans_InstanceTransform;
+layout(location = 12) in mat4 kans_InstanceNormal;
+layout(location = 5) flat out uint kans_MaterialIndex;
+#define KANS_MATERIAL_TRANSFORM kans_InstanceTransform
+#define KANS_MATERIAL_NORMAL_MATRIX kans_InstanceNormal
+void KansSetMaterialIndex() { kans_MaterialIndex = uint(kans_InstanceNormal[3][3]); }
+#else
+#define KANS_MATERIAL_TRANSFORM u_Object.Transform
+#define KANS_MATERIAL_NORMAL_MATRIX u_Object.NormalMatrix
+void KansSetMaterialIndex() {}
+#endif
+#endif
+)"},
+                {"Kans3D/StandardMaterial.glsl", R"(#ifndef KANS3D_STANDARD_MATERIAL_GLSL
+#define KANS3D_STANDARD_MATERIAL_GLSL
+#ifdef KANS_BINDLESS_STANDARD
+#extension GL_EXT_nonuniform_qualifier : require
+layout(location = 5) flat in uint kans_MaterialIndex;
+struct KansStandardParameters
+#else
+layout(set = 1, binding = 0, std140) uniform StandardParameters
+#endif
+{
+    vec4 BaseColor;
+    float Metallic;
+    float Roughness;
+    vec3 EmissiveColor;
+    float EmissiveIntensity;
+    float NormalStrength;
+    float OcclusionStrength;
+    vec2 UVTiling;
+    vec2 UVOffset;
+    float VertexColorStrength;
+#ifdef KANS_BINDLESS_STANDARD
+};
+// A 256-byte row keeps writes to independent live rows in separate non-coherent atoms.
+struct KansStandardMaterial {
+    KansStandardParameters Parameters;
+    uvec4 Textures;
+    uvec4 EmissiveTexture;
+    vec4 Coverage;
+    vec4 Padding[8];
+};
+layout(set = 1, binding = 0, std140) readonly buffer KansMaterials { KansStandardMaterial kans_Materials[]; };
+layout(set = 1, binding = 1) uniform sampler2D kans_MaterialTextures[];
+#define KANS_STANDARD_PARAMETERS kans_Materials[kans_MaterialIndex].Parameters
+#define KANS_MATERIAL_ALPHA_CUTOFF kans_Materials[kans_MaterialIndex].Coverage.x
+#define KANS_STANDARD_TEXTURE(slot) kans_MaterialTextures[nonuniformEXT(kans_Materials[kans_MaterialIndex].slot)]
+#define BaseColorMap KANS_STANDARD_TEXTURE(Textures.x)
+#define NormalMap KANS_STANDARD_TEXTURE(Textures.y)
+#define MetallicRoughnessMap KANS_STANDARD_TEXTURE(Textures.z)
+#define OcclusionMap KANS_STANDARD_TEXTURE(Textures.w)
+#define EmissiveMap KANS_STANDARD_TEXTURE(EmissiveTexture.x)
+#else
+} p;
+#define KANS_STANDARD_PARAMETERS p
+layout(set = 1, binding = 1) uniform sampler2D BaseColorMap;
+#ifndef KANS_STANDARD_ALPHA_ONLY
+layout(set = 1, binding = 2) uniform sampler2D NormalMap;
+layout(set = 1, binding = 3) uniform sampler2D MetallicRoughnessMap;
+layout(set = 1, binding = 4) uniform sampler2D OcclusionMap;
+layout(set = 1, binding = 5) uniform sampler2D EmissiveMap;
+#endif
+#endif
+#endif
+)"},
                 {"Kans3D/Engine.glsl", R"(#ifndef KANS3D_ENGINE_GLSL
 #define KANS3D_ENGINE_GLSL
 // Optional fragment output: R reactivity, G content/composition change, each [0,1].
@@ -163,10 +232,13 @@ uint KansCustomStencil(ivec2 pixel)
                 {"Kans3D/Alpha.glsl", R"(#ifndef KANS3D_ALPHA_GLSL
 #define KANS3D_ALPHA_GLSL
 #include <Kans3D/Engine.glsl>
+#ifndef KANS_MATERIAL_ALPHA_CUTOFF
+#define KANS_MATERIAL_ALPHA_CUTOFF u_Object.MaterialRender.y
+#endif
 // Fragment-stage helpers. Call with the final base colour alpha, before any debug-view return.
 void KansAlphaClip(float alpha)
 {
-    if (u_Object.MaterialRender.x == 1.0 && alpha < u_Object.MaterialRender.y)
+    if (u_Object.MaterialRender.x == 1.0 && alpha < KANS_MATERIAL_ALPHA_CUTOFF)
         discard;
     if (u_Object.MaterialRender.x == 3.0)
     {
@@ -179,7 +251,7 @@ void KansAlphaClip(float alpha)
 float KansOutputAlpha(float alpha)
 {
     if (u_Object.MaterialRender.x == 4.0)
-        return clamp((alpha-u_Object.MaterialRender.y)/max(fwidth(alpha), 1e-4)+0.5, 0.0, 1.0);
+        return clamp((alpha-KANS_MATERIAL_ALPHA_CUTOFF)/max(fwidth(alpha), 1e-4)+0.5, 0.0, 1.0);
     return (u_Object.MaterialRender.x == 2.0 || u_Object.MaterialRender.x == 5.0 || u_Object.MaterialRender.x == 6.0 || u_Object.MaterialRender.x == 7.0) ? alpha : 1.0;
 }
 #endif

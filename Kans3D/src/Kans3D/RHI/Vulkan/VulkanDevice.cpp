@@ -1546,6 +1546,15 @@ namespace Kans::RenderHardware
                 if (RetainedOwners.empty() || RetainedOwners.back() != owner)
                     RetainedOwners.push_back(owner);
             }
+            void UseBindlessTexture(const Handle<Texture>& image) override
+            {
+                Mutable();
+                Require(Rendering, "Bindless texture use requires active rendering");
+                for (const auto& color : RenderingInfo.Colors)
+                    Require(image != color.Target, "Sampling a color attachment is unsupported");
+                auto texture = Cast<VKTexture>(image, Owner);
+                Uses->Textures.try_emplace(texture.get(), std::move(texture));
+            }
             void
             BindGroup(const Handle<RenderHardware::BindGroup>& group, const uint32_t* offsets, size_t count) override
             {
@@ -1666,7 +1675,8 @@ namespace Kans::RenderHardware
                     Require(actual.Entries.size() == expected.Entries.size(), "Bind group layout mismatch");
                     for (size_t i = 0; i < expected.Entries.size(); ++i)
                         Require(actual.Entries[i].Slot == expected.Entries[i].Slot &&
-                                    actual.Entries[i].Type == expected.Entries[i].Type,
+                                    actual.Entries[i].Type == expected.Entries[i].Type &&
+                                    actual.Entries[i].BindlessCount == expected.Entries[i].BindlessCount,
                                 "Bind group layout mismatch");
                 }
                 auto       shader        = Cast<VKShader>(d.Program, Owner);
@@ -1679,8 +1689,8 @@ namespace Kans::RenderHardware
                                            (stencilWrites(d.DepthStencil.Front) || stencilWrites(d.DepthStencil.Back)));
                 bool       sampledDepth = false;
                 for (auto binding : shader->Bindings)
-                    if (binding.Type == BindingType::SampledTexture ||
-                        binding.Type == BindingType::CombinedTextureSampler)
+                    if (!binding.Bindless && (binding.Type == BindingType::SampledTexture ||
+                                              binding.Type == BindingType::CombinedTextureSampler))
                     {
                         const auto& group = Groups.at(binding.Group);
                         const auto  entry = std::find_if(group->Desc.Entries.begin(),
@@ -1728,6 +1738,8 @@ namespace Kans::RenderHardware
                 for (auto binding : shader->Bindings)
                 {
                     const auto& group = Groups.at(binding.Group);
+                    if (binding.Bindless)
+                        continue; // The renderer declares the elements used by this draw.
                     auto        entry = std::find_if(group->Desc.Entries.begin(),
                                                      group->Desc.Entries.end(),
                                                      [&](const auto& e) { return e.Slot == binding.Slot; });
@@ -2573,6 +2585,7 @@ namespace Kans::RenderHardware
                 {
                     key.append(reinterpret_cast<const char*>(&entry.Slot), sizeof(entry.Slot));
                     key.append(reinterpret_cast<const char*>(&entry.Type), sizeof(entry.Type));
+                    key.append(reinterpret_cast<const char*>(&entry.BindlessCount), sizeof(entry.BindlessCount));
                 }
                 if (auto layout = LayoutCache[key].lock())
                     return layout;
@@ -2590,6 +2603,37 @@ namespace Kans::RenderHardware
                     std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
                         .count());
                 return group;
+            }
+            uint32_t GetBindlessTextureLimit() const override { return Owner->Native.BindlessTextureLimit; }
+            void     WriteBindlessTexture(const Handle<BindGroup>& group,
+                                          uint32_t                 slot,
+                                          uint32_t                 index,
+                                          const Handle<Texture>&   image,
+                                          const Handle<Sampler>&   sampler) override
+            {
+                Owner->CheckThread();
+                const auto  native  = Cast<VKGroup>(group, Owner);
+                const auto& entries = native->Desc.Layout->GetDesc().Entries;
+                const auto  binding = std::find_if(
+                    entries.begin(), entries.end(), [slot](const auto& entry) { return entry.Slot == slot; });
+                Require(binding != entries.end() && index < binding->BindlessCount, "Invalid bindless texture slot");
+                const auto texture  = Cast<VKTexture>(image, Owner);
+                const auto sampling = Cast<VKSampler>(sampler, Owner);
+                Require(texture->SampledView && texture->Desc.Dimension == TextureDimension::Texture2D &&
+                            texture->Desc.Samples == 1 && texture->Desc.ArrayLayers == 1 &&
+                            !Info(texture->Desc.PixelFormat).Depth() && texture->Desc.PixelFormat != Format::R32Uint &&
+                            !sampling->Comparison,
+                        "Bindless material textures must be sampled 2D colour textures");
+                VkDescriptorImageInfo info {
+                    sampling->Native, texture->SampledView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+                VkWriteDescriptorSet write {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+                write.dstSet          = native->Set->Native;
+                write.dstBinding      = slot;
+                write.dstArrayElement = index;
+                write.descriptorCount = 1;
+                write.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                write.pImageInfo      = &info;
+                vkUpdateDescriptorSets(Owner->Native.Logical, 1, &write, 0, nullptr);
             }
             std::unordered_map<std::string, std::weak_ptr<VKLayout>>                                   LayoutCache;
             std::unordered_map<size_t, std::vector<std::pair<std::string, std::weak_ptr<VKPipeline>>>> Cache;

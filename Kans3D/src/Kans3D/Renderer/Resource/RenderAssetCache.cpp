@@ -895,10 +895,11 @@ namespace Kans
     }
 
     RenderHardware::Handle<RenderHardware::BindGroup>
-    RenderAssetCache::GetMaterialGroup(const GpuShader&           shader,
-                                       const GpuMaterialBindings& bindings,
-                                       bool*                      result,
-                                       float                      mipBias)
+    RenderAssetCache::GetMaterialGroup(const GpuShader&               shader,
+                                       const GpuMaterialBindings&     bindings,
+                                       bool*                          result,
+                                       float                          mipBias,
+                                       RenderHardware::BindGroupDesc* resolved)
     {
         bool complete = true;
         RenderHardware::BindGroupDesc group;
@@ -981,6 +982,8 @@ namespace Kans
         }
         if (result)
             *result = complete;
+        if (resolved)
+            *resolved = group;
         if (group.Entries.size() != group.Layout->GetDesc().Entries.size())
         {
             bindings.Images = std::move(images);
@@ -1017,6 +1020,189 @@ namespace Kans
             bindings.Images = std::move(images);
         }
         return bindings.Group;
+    }
+
+    namespace
+    {
+        struct MaterialSlotPool
+        {
+            explicit MaterialSlotPool(uint32_t capacity) : Capacity(capacity) { Free.reserve(capacity); }
+            uint32_t              Capacity, Next = 0;
+            std::vector<uint32_t> Free;
+        };
+        struct MaterialSlot
+        {
+            std::shared_ptr<MaterialSlotPool> Pool;
+            uint32_t                          Index = 0;
+            ~MaterialSlot()
+            {
+                if (Pool)
+                    Pool->Free.push_back(Index);
+            }
+        };
+        bool AllocateMaterialSlot(MaterialSlot& slot, const std::shared_ptr<MaterialSlotPool>& pool)
+        {
+            if (!pool->Free.empty())
+            {
+                slot.Index = pool->Free.back();
+                pool->Free.pop_back();
+            }
+            else if (pool->Next < pool->Capacity)
+                slot.Index = pool->Next++;
+            else
+                return false;
+            slot.Pool = pool;
+            return true;
+        }
+        struct MaterialTextureSlot
+        {
+            MaterialSlot                                    Slot;
+            RenderHardware::Handle<RenderHardware::Texture> Image;
+            RenderHardware::Handle<RenderHardware::Sampler> Sampler;
+        };
+        struct StandardMaterialRow
+        {
+            std::array<std::byte, 80>  Parameters {};
+            std::array<uint32_t, 5>    Textures {};
+            std::array<std::byte, 12>  TexturePadding {};
+            float                      AlphaCutoff = 0;
+            std::array<std::byte, 140> Padding {};
+        };
+        static_assert(sizeof(StandardMaterialRow) == 256 && offsetof(StandardMaterialRow, Textures) == 80 &&
+                      offsetof(StandardMaterialRow, AlphaCutoff) == 112);
+
+        struct MaterialRowSlot
+        {
+            MaterialSlot                                        Slot;
+            std::array<std::shared_ptr<MaterialTextureSlot>, 5> Textures;
+            StandardMaterialRow                                 Row;
+        };
+    } // namespace
+
+    class BindlessMaterialTable
+    {
+    public:
+        explicit BindlessMaterialTable(RenderHardware::Device& device)
+        {
+            using namespace RenderHardware;
+            const auto limit = device.GetBindlessTextureLimit();
+            Textures         = std::make_shared<MaterialSlotPool>(limit);
+            Rows             = std::make_shared<MaterialSlotPool>(4096);
+            Parameters       = device.CreateBuffer({sizeof(StandardMaterialRow) * Rows->Capacity,
+                                                    BufferUsage::Storage,
+                                                    MemoryUsage::Upload,
+                                                    "Bindless material parameters"});
+            Layout           = device.CreateBindGroupLayout(
+                {1, {{0, BindingType::ReadOnlyStorageBuffer}, {1, BindingType::CombinedTextureSampler, limit}}});
+            Group = device.CreateBindGroup({Layout, {{0, Parameters}}});
+        }
+        std::shared_ptr<MaterialTextureSlot> Texture(RenderHardware::Device&               device,
+                                                     const RenderHardware::BindGroupEntry& entry)
+        {
+            const auto key = std::make_pair(reinterpret_cast<uintptr_t>(entry.TextureResource.get()),
+                                            reinterpret_cast<uintptr_t>(entry.SamplerResource.get()));
+            if (const auto found = Images.find(key); found != Images.end())
+                if (auto cached = found->second.lock())
+                    return cached;
+            auto slot = std::make_shared<MaterialTextureSlot>();
+            if (!AllocateMaterialSlot(slot->Slot, Textures))
+                return {};
+            slot->Image   = entry.TextureResource;
+            slot->Sampler = entry.SamplerResource;
+            device.WriteBindlessTexture(Group, 1, slot->Slot.Index, slot->Image, slot->Sampler);
+            Images[key] = slot;
+            return slot;
+        }
+        void Prune()
+        {
+            for (auto it = Images.begin(); it != Images.end();)
+                it = it->second.expired() ? Images.erase(it) : std::next(it);
+        }
+        std::shared_ptr<MaterialSlotPool>                                             Rows, Textures;
+        RenderHardware::Handle<RenderHardware::Buffer>                                Parameters;
+        RenderHardware::Handle<RenderHardware::BindGroupLayout>                       Layout;
+        RenderHardware::Handle<RenderHardware::BindGroup>                             Group;
+        RenderHardware::Handle<RenderHardware::Shader>                                ShadowProgram;
+        std::map<std::pair<uintptr_t, uintptr_t>, std::weak_ptr<MaterialTextureSlot>> Images;
+    };
+
+    std::shared_ptr<BindlessMaterial>
+    RenderAssetCache::GetBindlessMaterial(const GpuShader& shader, const GpuMaterialBindings& bindings, float mipBias)
+    {
+        auto device = GetDevice();
+        if (!device->GetBindlessTextureLimit() || !IsStandardShader(bindings.Shader) || bindings.Defaults.size() != 1)
+            return {};
+        RenderHardware::BindGroupDesc resolved;
+        bool                          complete;
+        const auto                    classic = GetMaterialGroup(shader, bindings, &complete, mipBias, &resolved);
+        if (!classic || !complete)
+            return {};
+        const auto&         bytes = bindings.Defaults.front().Bytes;
+        StandardMaterialRow row;
+        row.AlphaCutoff = bindings.Render.AlphaCutoff;
+        if (resolved.Entries.size() != 6 || bytes.size() > row.Parameters.size())
+            return {};
+        std::memcpy(row.Parameters.data(), bytes.data(), bytes.size());
+        try
+        {
+            if (!m_BindlessMaterials)
+                m_BindlessMaterials = std::make_shared<BindlessMaterialTable>(*device);
+            auto&      table   = *m_BindlessMaterials;
+            auto&      cached  = bindings.Bindless[mipBias];
+            auto       old     = cached ? std::static_pointer_cast<MaterialRowSlot>(cached->Slots) : nullptr;
+            const bool current = old && old->Slot.Pool == table.Rows;
+            std::array<std::shared_ptr<MaterialTextureSlot>, 5> textures;
+            for (const auto& entry : resolved.Entries)
+                if (entry.TextureResource)
+                {
+                    if (entry.Slot < 1 || entry.Slot > textures.size())
+                        return {};
+                    const size_t index = entry.Slot - 1;
+                    textures[index]    = table.Texture(*device, entry);
+                    if (!textures[index])
+                        return {};
+                    row.Textures[index] = textures[index]->Slot.Index;
+                }
+            if (std::any_of(textures.begin(), textures.end(), [](const auto& texture) { return !texture; }))
+                return {};
+            if (current && old->Textures == textures && old->Row.Parameters == row.Parameters &&
+                old->Row.AlphaCutoff == row.AlphaCutoff && cached->ClassicGroup == classic)
+                return cached;
+            auto next = current && cached.use_count() == 1 ? std::move(old) : std::make_shared<MaterialRowSlot>();
+            if (!next->Slot.Pool && !AllocateMaterialSlot(next->Slot, table.Rows))
+                return {};
+            auto material          = std::make_shared<BindlessMaterial>();
+            material->Index        = next->Slot.Index;
+            material->ClassicGroup = classic;
+            for (size_t i = 0; i < textures.size(); ++i)
+                material->Images[i] = textures[i]->Image;
+            table.Parameters->Write(size_t(material->Index) * sizeof(row), &row, sizeof(row));
+            next->Row       = row;
+            next->Textures  = std::move(textures);
+            material->Slots = std::move(next);
+            cached          = material;
+            return material;
+        }
+        catch (const std::runtime_error&)
+        {
+            return {}; // Driver pool exhaustion can occur with several live renderer caches.
+        }
+    }
+
+    RenderHardware::Handle<RenderHardware::BindGroup> RenderAssetCache::GetBindlessMaterialGroup() const
+    {
+        return m_BindlessMaterials ? m_BindlessMaterials->Group : nullptr;
+    }
+    RenderHardware::Handle<RenderHardware::BindGroupLayout> RenderAssetCache::GetBindlessMaterialLayout() const
+    {
+        return m_BindlessMaterials->Layout;
+    }
+    RenderHardware::Handle<RenderHardware::Shader> RenderAssetCache::GetBindlessShadowProgram(const ShaderData& code)
+    {
+        auto& program = m_BindlessMaterials->ShadowProgram;
+        if (!program)
+            program = GetDevice()->CreateShader(code);
+        return program;
     }
 
     const RenderHardware::Handle<RenderHardware::Shader>&
@@ -1081,6 +1267,8 @@ namespace Kans
         evict(m_Shaders);
         evict(m_Bindings);
         evict(m_StandardBindings);
+        if (m_BindlessMaterials)
+            m_BindlessMaterials->Prune();
     }
 
     void RenderAssetCache::Clear()
@@ -1088,6 +1276,7 @@ namespace Kans
         m_Palettes.clear();
         m_InstanceBindings.clear();
         m_InstancedPrograms.clear();
+        m_BindlessMaterials.reset();
 
         m_Models.clear();
         m_Meshes.clear();

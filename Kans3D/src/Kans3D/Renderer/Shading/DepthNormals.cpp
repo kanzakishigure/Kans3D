@@ -217,6 +217,58 @@ namespace Kans
         return result;
     }
 
+    std::variant<ShaderData, AssetError>
+    CompileBindlessStandardShader(std::string name, const std::string& vertex, const std::string& fragment)
+    {
+        ShaderData result;
+        result.DebugName = std::move(name);
+        shaderc::Compiler       compiler;
+        shaderc::CompileOptions options;
+        options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
+        options.SetWarningsAsErrors();
+        options.AddMacroDefinition("KANS_BINDLESS_STANDARD");
+        options.SetIncluder(std::make_unique<EngineIncludes>());
+        const auto compile = [&](const std::string& text, ShaderProductStage stage, shaderc_shader_kind kind) {
+            const auto product = ProfileShaderCompile(result.DebugName, [&] {
+                return compiler.CompileGlslToSpv(text, kind, result.DebugName.c_str(), options);
+            });
+            if (product.GetCompilationStatus() != shaderc_compilation_status_success)
+                return std::optional<AssetError> {AssetError {AssetErrorCode::InvalidData, product.GetErrorMessage()}};
+            result.Code.Modules.push_back({stage, "main", {product.cbegin(), product.cend()}});
+            return std::optional<AssetError> {};
+        };
+        if (auto error = compile(vertex, ShaderProductStage::Vertex, shaderc_vertex_shader))
+            return *error;
+        options.AddMacroDefinition(ShaderText::Depth_KANS_FRAGMENT_STAGE);
+        if (auto error = compile(fragment, ShaderProductStage::Fragment, shaderc_fragment_shader))
+            return *error;
+        MakeSurfacePositionInvariant(result);
+        return result;
+    }
+
+    const std::variant<ShaderData, AssetError>& GetBindlessStandardShader(bool depth, bool reflections)
+    {
+        static std::mutex                                                         mutex;
+        const std::lock_guard<std::mutex>                                         lock(mutex);
+        static std::array<std::optional<std::variant<ShaderData, AssetError>>, 3> variants;
+        auto& cached = variants[depth ? reflections ? 2 : 1 : 0];
+        if (!cached)
+            cached = [&] {
+                const auto& vertex   = GetStandardShader().DebugSources.at(ShaderProductStage::Vertex);
+                auto        fragment = GetStandardShader().DebugSources.at(ShaderProductStage::Fragment);
+                if (depth)
+                {
+                    fragment.resize(fragment.find("void main()"));
+                    fragment += ShaderText::Depth_include_Kans3D_DepthNormals_void;
+                }
+                if (reflections)
+                    fragment.insert(fragment.find('\n') + 1, ShaderText::Depth_ReflectionDefine);
+                return CompileBindlessStandardShader(
+                    depth ? "StandardDepthNormals/Bindless" : "Standard/Bindless", vertex, fragment);
+            }();
+        return *cached;
+    }
+
     static std::variant<ShaderData, AssetError>
     MakeFlagShader(const ShaderProgramCode& code, bool replace, uint32_t location)
     {

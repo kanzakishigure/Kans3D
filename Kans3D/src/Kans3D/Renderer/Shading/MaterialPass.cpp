@@ -4,6 +4,7 @@
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
 #include "Kans3D/Renderer/Lighting/Fog.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
+#include "Kans3D/Renderer/Shading/DepthNormals.h"
 #include "Kans3D/Renderer/Shading/FrameUniforms.h"
 
 namespace Kans
@@ -235,6 +236,7 @@ namespace Kans
         }
         auto& depthCache = extraPass ? extraPass->DepthPipelines : shader.DepthPipelines;
         auto& pipeline   = (data.ShadowDepth || data.CustomDepth) ? depthCache[depthKey] :
+                           data.BindlessGroup                     ? shader.BindlessPipelines[key] :
                            extraPass                              ? extraPass->Pipelines[key] :
                                                                     shader.Pipelines[key];
         if (!pipeline)
@@ -250,10 +252,38 @@ namespace Kans
                 desc.Program = smoothFallback ? (extraPass ? extraPass->SkinnedNormalFallbackProgram :
                                                              shader.SkinnedNormalFallbackProgram) :
                                                 (extraPass ? extraPass->SkinnedProgram : shader.SkinnedProgram);
-            if (data.InvalidatePrepassNormals && !extraPass && !data.WriteTemporalMasks)
+            if (data.BindlessGroup && !data.ShadowDepth)
+            {
+                desc.Program = shader.PrepareBindlessStandard(data.DepthPrepass, data.ReflectionSurface);
+                if (data.WriteTemporalMasks || data.InvalidatePrepassNormals)
+                {
+                    const uint32_t location = uint32_t(data.ColorFormats.size() - 1);
+                    auto           code     = *desc.Program->GetProgramCode();
+                    if (data.WriteTemporalMasks)
+                    {
+                        auto converted = MakeTemporalMaskShader(code, location, data.Render);
+                        if (const auto* error = std::get_if<AssetError>(&converted))
+                            throw std::runtime_error(error->Message);
+                        code = std::move(std::get<ShaderData>(converted).Code);
+                    }
+                    if (data.InvalidatePrepassNormals)
+                    {
+                        auto converted =
+                            MakePrepassInvalidationShader(code, location - uint32_t(data.WriteTemporalMasks));
+                        if (const auto* error = std::get_if<AssetError>(&converted))
+                            throw std::runtime_error(error->Message);
+                        code = std::move(std::get<ShaderData>(converted).Code);
+                    }
+                    ShaderData variant;
+                    variant.Code      = std::move(code);
+                    variant.DebugName = desc.Program->DebugName + "/Attachments";
+                    desc.Program      = device->CreateShader(variant);
+                }
+            }
+            if (!data.BindlessGroup && data.InvalidatePrepassNormals && !extraPass && !data.WriteTemporalMasks)
                 desc.Program =
                     shader.PreparePrepassInvalidation(uint32_t(data.ColorFormats.size() - 1), skinned, smoothFallback);
-            if (data.WriteTemporalMasks)
+            if (!data.BindlessGroup && data.WriteTemporalMasks)
                 desc.Program = shader.PrepareTemporalMasks(
                     (key & ~(uint64_t(1) << 63)) ^
                         (uint64_t(extraPass ? size_t(extraPass - shader.Passes.data()) + 1 : 0) << 48),
@@ -276,7 +306,7 @@ namespace Kans
                     data.InvalidatePrepassNormals,
                     data.WriteTemporalMasks,
                     extraPass);
-            if (data.Instances.Buffer)
+            if (data.Instances.Buffer && !data.BindlessGroup)
             {
                 const auto& instanced = cache.GetInstancedProgram(desc.Program);
                 if (!instanced)
@@ -314,6 +344,8 @@ namespace Kans
             desc.DebugName =
                 data.DebugName.empty() ? desc.Program->DebugName : data.DebugName + "/" + desc.Program->DebugName;
             desc.GroupLayouts = {shader.EngineLayout, shader.MaterialLayout};
+            if (data.BindlessGroup)
+                desc.GroupLayouts[1] = cache.GetBindlessMaterialLayout();
             if (skinned)
                 desc.GroupLayouts.push_back(shader.SkinLayout);
             if (data.VertexLayout)
@@ -454,7 +486,8 @@ namespace Kans
         bool        complete = true;
         const auto* instance =
             data.MaterialGroup ? &bindings : cache.GetInstanceMaterialBindings(bindings, data.Parameters);
-        auto material = data.MaterialGroup ? data.MaterialGroup :
+        auto material = data.BindlessGroup ? data.BindlessGroup :
+                        data.MaterialGroup ? data.MaterialGroup :
                                              cache.GetMaterialGroup(shader, *instance, &complete, data.MaterialMipBias);
         if (!material)
             return false;
@@ -528,7 +561,10 @@ namespace Kans
             commands.BindVertexBuffers({{3, data.Instances.Buffer, data.Instances.Offset}});
         commands.BindIndexBuffer(mesh.Indices, IndexType::Uint32);
         const auto& section = mesh.Sections.at(data.Section);
-        if (data.IndirectCount)
+        if (data.IndirectCommands > 1)
+            commands.DrawIndexedIndirect(
+                data.IndirectArguments, data.IndirectOffset, data.IndirectCommands, data.IndirectStride);
+        else if (data.IndirectCount)
             commands.DrawIndexedIndirectCount(
                 data.IndirectArguments, data.IndirectOffset, data.IndirectArguments, *data.IndirectCount, 1);
         else
