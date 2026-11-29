@@ -180,6 +180,17 @@ namespace Kans
         }
     } // namespace
 
+    bool RenderFrame::IsStaticShadowCaster(const RenderWorld::DrawProxy& proxy)
+    {
+        if (!GpuCulling)
+            return World.IsStaticShadowCaster(proxy);
+        if (proxy.RenderMobility != Mobility::Static || proxy.SkinPose || proxy.Mesh.Stream || proxy.Parameters)
+            return false;
+        if (!DynamicShadowEntities)
+            DynamicShadowEntities = World.CollectDynamicShadowEntities();
+        return !DynamicShadowEntities->count(proxy.EntityID);
+    }
+
     StaticBatchStatistics RenderFrame::PrepareStaticBatches(size_t worldDrawCount)
     {
         StaticBatchStatistics stats;
@@ -207,7 +218,7 @@ namespace Kans
             const auto& draw = View.Draws[i];
             if (draw.RenderMobility != Mobility::Static || draw.RenderCustomDepth ||
                 draw.Stencil != ModelStencilMode::Disabled || View.MeshResources.count(draw.Mesh) ||
-                !World.IsStaticShadowCaster(ShadowDraw(draw)))
+                !IsStaticShadowCaster(ShadowDraw(draw)))
                 continue;
 
             auto [material, newMaterial] = materials.try_emplace(draw.Material, false);

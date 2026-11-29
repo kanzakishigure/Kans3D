@@ -102,6 +102,7 @@ namespace Kans
             draw.InstanceMesh          = nullptr;
             draw.InstanceBindings      = nullptr;
             draw.InstanceOrdered       = true;
+            draw.GpuCull               = false;
             const auto [mesh, newMesh] = meshes.try_emplace(draw.Mesh);
             if (newMesh)
                 mesh->second = GetMesh(draw.Mesh);
@@ -155,8 +156,55 @@ namespace Kans
                 // Display-space shaders can split the rendering scope and tone mapping.
                 draw.InstanceOrdered =
                     !IsStandardShader(state.Bindings->Shader) || debug || IsTransparentMaterial(draw.Render.AlphaMode);
+                draw.GpuCull = GpuCulling && !draw.InstanceOrdered && !state.Bindings->Blocks.empty() &&
+                               draw.Stencil == ModelStencilMode::Disabled &&
+                               (draw.Render.AlphaMode == MaterialAlphaMode::Opaque ||
+                                draw.Render.AlphaMode == MaterialAlphaMode::Mask);
             }
         }
+    }
+
+    glm::mat4 RenderFrame::CameraCullProjection(bool jitter) const
+    {
+        using namespace RenderHardware;
+        EngineFrameUniforms frame {};
+        const auto&         camera = View.Scene.sceneCamera;
+        frame.ViewProjection       = DeviceProjection(camera.camera.GetProjectionMatrix() * camera.viewMatrix,
+                                                      GetDevice()->GetCoordinateConventions());
+        if (jitter)
+            ApplyTemporalUniforms(frame);
+        return frame.ViewProjection;
+    }
+
+    void RenderFrame::PrepareCameraCulling(RenderGraph& graph)
+    {
+        if (!GpuCulling ||
+            std::none_of(View.Draws.begin(), View.Draws.end(), [](const auto& draw) { return draw.GpuCull; }))
+            return;
+        auto&                        source = GpuCulling->Camera;
+        std::vector<GpuMeshInstance> instances(View.Draws.size());
+        for (size_t i = 0; i < View.Draws.size(); ++i)
+        {
+            const auto& draw = View.Draws[i];
+            if (draw.GpuCull)
+                instances[i] = GpuMeshInstance::Make(draw.Transform,
+                                                     draw.HasWorldBounds ? draw.WorldBounds :
+                                                                           draw.LocalBounds.Transformed(draw.Transform),
+                                                     draw.SectionCount,
+                                                     source.Previous(i));
+        }
+        CameraCullSource = source.Update(graph, *GetDevice(), std::move(instances));
+        CameraBatches    = MaterialBatches(View);
+    }
+
+    GpuMeshCullPass::Draw RenderFrame::AddCameraCullBatch(GpuMeshCullPass&                  cull,
+                                                          const MeshInstanceBatches::Batch& batch,
+                                                          const GpuMesh&                    mesh,
+                                                          uint32_t                          section)
+    {
+        const auto& range = mesh.Sections[section];
+        return cull.Add(
+            batch, [&](size_t i) { return View.MaterialOrder[i].DrawIndex; }, range.FirstIndex, range.IndexCount);
     }
 
     MeshInstanceBatches RenderFrame::MaterialBatches(const RenderView&       view,
@@ -230,6 +278,9 @@ namespace Kans
         auto                pair     = overlaps.Pairs.begin();
         std::vector<size_t> groupByOrder(view.MaterialOrder.size(), 0);
         MeshInstanceBatches batches;
+        std::optional<Frustum> velocityFrustum;
+        if (requireSurface && GpuCulling)
+            velocityFrustum.emplace(CameraCullProjection(false));
         for (size_t i = 0; i < view.MaterialOrder.size(); ++i)
         {
             const auto& item    = view.MaterialOrder[i];
@@ -247,9 +298,15 @@ namespace Kans
                 continue;
             }
 
-            const auto&    draw  = view.Draws[item.DrawIndex];
+            const auto& draw = view.Draws[item.DrawIndex];
+            // Velocity preserves GD1's visibility-dependent CPU transform history.
+            if (velocityFrustum && draw.GpuCull &&
+                !velocityFrustum->Intersects(draw.HasWorldBounds ? draw.WorldBounds :
+                                                                   draw.LocalBounds.Transformed(draw.Transform)))
+                continue;
             const uint32_t state = uint32_t(draw.ViewMode) | uint32_t(draw.Stencil) << 8 |
-                                   uint32_t(draw.ReceiveShadows) << 16 | uint32_t(surface != nullptr) << 17;
+                                   uint32_t(draw.ReceiveShadows) << 16 | uint32_t(surface != nullptr) << 17 |
+                                   uint32_t(draw.GpuCull) << 18;
             groupByOrder[i]      = batches.Add(i,
                                                {draw.InstanceMesh,
                                                 draw.InstanceBindings,
@@ -293,14 +350,19 @@ namespace Kans
         const std::string&                                                                 tag,
         const RenderView*                                                                  suppliedView,
         RenderHardware::Handle<RenderHardware::CommandList>*                               finalPost,
-        std::optional<bool>                                                                transparentOnly)
+        std::optional<bool>                                                                transparentOnly,
+        GpuMeshCullPass*                                                                   cull)
     {
         KANS_PROFILE_SCOPE("Record materials, skinning uploads, uniforms and descriptors");
         const auto& view = suppliedView ? *suppliedView : View;
         if (view.MaterialOrder.empty())
             return;
         const auto& ready   = view.MaterialOrder;
-        auto        batches = MaterialBatches(view, tag.empty() && !suppliedView ? &PrepassDraws : nullptr);
+        const auto  localBatches = cull && CameraBatches ?
+                                       MeshInstanceBatches() :
+                                       MaterialBatches(view, tag.empty() && !suppliedView ? &PrepassDraws : nullptr);
+        // The prepass assigns one material snapshot to every member of an existing group.
+        const auto&                   batches = cull && CameraBatches ? *CameraBatches : localBatches;
         std::vector<InstanceMatrices> matrices;
         auto*               commands = &commandList;
         EngineFrameUniforms frame    = View.LightingUniforms.value_or(MakeLightingUniforms(View.Scene));
@@ -497,9 +559,10 @@ namespace Kans
                 frames->Write(frameUpload.Offset + frameRange * frameStride, &frame, sizeof(frame));
                 uploadedDebugView = frame.DebugView;
             }
+            const bool           gpu = cull && draw.GpuCull && bindings == draw.InstanceBindings;
             EngineObjectUniforms object;
             object.Transform      = draw.Transform;
-            object.NormalMatrix   = glm::transpose(glm::inverse(draw.Transform));
+            object.NormalMatrix   = gpu ? glm::mat4(1) : glm::transpose(glm::inverse(draw.Transform));
             object.MaterialRender = {float(render.AlphaMode),
                                      render.AlphaCutoff,
                                      render.DoubleSided ? 1.0f : 0.0f,
@@ -510,7 +573,7 @@ namespace Kans
                 object.MaterialRender.x = 5.0f;
             objects->Write(objectUpload.Offset + range * objectStride, &object, sizeof(object));
             MaterialPassData pass;
-            if (!batch.Rest.empty())
+            if (!gpu && !batch.Rest.empty())
             {
                 pass.Instances = UploadInstanceMatrices(*UniformStorage, *GetDevice(), batch, matrices, [&](size_t i) {
                     const auto& matrix = view.Draws[ready[i].DrawIndex].Transform;
@@ -583,6 +646,15 @@ namespace Kans
                 pass.MaterialGroup = Assets()->GetMaterialGroup(*shader, *instance, &complete, MaterialMipBias);
                 Complete &= complete;
             }
+            if (gpu)
+            {
+                if (!pass.MaterialGroup)
+                {
+                    Complete = false;
+                    continue;
+                }
+                pass.SetCullDraw(AddCameraCullBatch(*cull, batch, *mesh, draw.Section));
+            }
             const auto& images = pass.PrepassCovered ? prepass->Images : instance ? instance->Images : bindings->Images;
             KANS_FRAME_STAT(commands->SetDrawCategory(IsTransparentMaterial(render.AlphaMode) ?
                                                           RenderHardware::DrawCategory::Transparent :
@@ -608,9 +680,12 @@ namespace Kans
             {
                 if (VelocityActive && !suppliedView && !IsTransparentMaterial(render.AlphaMode))
                     VelocitySurfaceDraws.Save(view.Draws.size(), view, batch, {pass.MaterialGroup, images});
-                View.Culling.Drawn += draw.SectionCount;
-                for (auto i : batch.Rest)
-                    View.Culling.Drawn += view.Draws[ready[i].DrawIndex].SectionCount;
+                if (!pass.IndirectCount && !draw.GpuCull)
+                {
+                    View.Culling.Drawn += draw.SectionCount;
+                    for (auto i : batch.Rest)
+                        View.Culling.Drawn += view.Draws[ready[i].DrawIndex].SectionCount;
+                }
                 for (const auto& extra : shader->Passes)
                     if (extra.Tag == "AfterMain" && bindings->PassEnabled(extra.Name))
                     {
@@ -625,7 +700,7 @@ namespace Kans
             if (sampled)
                 for (const auto& image : images)
                     sampled(image);
-            if (calls)
+            if (calls && !pass.IndirectCount)
             {
                 Stats.DrawCalls += calls;
                 Stats.Triangles += triangles;

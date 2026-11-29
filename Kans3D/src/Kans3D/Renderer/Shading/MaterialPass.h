@@ -1,6 +1,6 @@
 #pragma once
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
-#include "MeshInstances.h"
+#include "GpuMeshCulling.h"
 
 namespace Kans
 {
@@ -23,6 +23,14 @@ namespace Kans
         bool                                Wireframe = false, WriteStencil = false;
         bool                                                           ParticleMesh   = false;
         size_t                                                         IndirectOffset = 0;
+        std::optional<size_t>                                          IndirectCount;
+        void                                                           SetCullDraw(const GpuMeshCullPass::Draw& draw)
+        {
+            Instances         = draw.Instances;
+            IndirectArguments = draw.Arguments;
+            IndirectOffset    = draw.ArgumentOffset;
+            IndirectCount     = draw.CountOffset;
+        }
         uint32_t                                                       Samples = 1;
         float                                                          MaterialMipBias = 0;
         MaterialRenderState                 Render;

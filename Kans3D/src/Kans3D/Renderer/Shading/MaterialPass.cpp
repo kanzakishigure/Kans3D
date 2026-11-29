@@ -281,6 +281,8 @@ namespace Kans
                 const auto& instanced = cache.GetInstancedProgram(desc.Program);
                 if (!instanced)
                 {
+                    if (data.IndirectCount)
+                        throw std::logic_error("GPU culling requires an instanced material program");
                     // Some authored programs observe object state in the fragment
                     // stage or the original instance index. Preserve their draw semantics.
                     MaterialPassData single = data;
@@ -526,8 +528,14 @@ namespace Kans
             commands.BindVertexBuffers({{3, data.Instances.Buffer, data.Instances.Offset}});
         commands.BindIndexBuffer(mesh.Indices, IndexType::Uint32);
         const auto& section = mesh.Sections.at(data.Section);
-        const uint32_t instances = data.Instances.Buffer ? uint32_t(data.InstanceData->size()) : 1;
-        commands.DrawIndexed(section.IndexCount, instances, section.FirstIndex);
+        if (data.IndirectCount)
+            commands.DrawIndexedIndirectCount(
+                data.IndirectArguments, data.IndirectOffset, data.IndirectArguments, *data.IndirectCount, 1);
+        else
+        {
+            const uint32_t instances = data.Instances.Buffer ? uint32_t(data.InstanceData->size()) : 1;
+            commands.DrawIndexed(section.IndexCount, instances, section.FirstIndex);
+        }
         if (recorded)
             *recorded = true;
         if (drawCalls)

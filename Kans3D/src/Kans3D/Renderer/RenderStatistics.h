@@ -86,6 +86,7 @@ namespace Kans
         uint64_t BufferBytes         = 0;
         double   PrepareMilliseconds = 0;
     };
+    struct GpuMeshCullFrameStats;
     struct FrameStatistics
     {
         uint64_t Frame                        = 0;
@@ -98,6 +99,8 @@ namespace Kans
         std::optional<RenderHardware::CommandStatistics> Draws;
         std::optional<CompletedGpuFrame>  Gpu; // Latest complete frame for THIS ViewTarget; never partial.
         CullingStatistics                 Culling;
+        std::shared_ptr<const GpuMeshCullFrameStats> GpuCulling;
+        size_t                                       CameraInstanceSlotsUploaded = 0, ShadowInstanceSlotsUploaded = 0;
         StaticBatchStatistics             StaticBatches;
         uint32_t                          DirectionalLights = 0, PointLights = 0, ShadowedLights = 0;
         std::vector<ShadowPassStatistics> Shadows;

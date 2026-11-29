@@ -8,6 +8,37 @@
 
 namespace Kans
 {
+    namespace
+    {
+        template<class... Components>
+        struct ShadowMotion
+        {
+            static bool Contains(Entity entity) { return (entity.HasComponent<Components>() || ...); }
+
+            static void Collect(const entt::registry& registry, std::unordered_set<UUID>& roots)
+            {
+                const auto append = [&](auto component) {
+                    using Component = std::remove_pointer_t<decltype(component)>;
+                    const auto view = registry.view<const Component, const IDComponent>();
+                    for (const auto entity : view)
+                        roots.insert(view.template get<const IDComponent>(entity).ID);
+                };
+                (append(static_cast<Components*>(nullptr)), ...);
+            }
+        };
+
+        using ShadowMotionComponents = ShadowMotion<AnimatorComponent,
+                                                    ModelPoseComponent,
+                                                    SpringBoneComponent,
+                                                    ClothComponent,
+                                                    AimConstraintComponent,
+                                                    IKComponent,
+                                                    ShapeKeysComponent,
+                                                    CharacterControllerComponent,
+                                                    VehicleComponent,
+                                                    RagdollComponent>;
+    } // namespace
+
     bool RenderWorld::IsStaticShadowCaster(const DrawProxy& proxy) const
     {
         if (proxy.RenderMobility != Mobility::Static || proxy.SkinPose || proxy.Mesh.Stream || proxy.Parameters)
@@ -15,11 +46,7 @@ namespace Kans
         if (m_Scene)
             for (auto entity = m_Scene->GetEntityByUUID(proxy.EntityID); entity; entity = m_Scene->GetParent(entity))
             {
-                if (entity.HasComponent<AnimatorComponent>() || entity.HasComponent<ModelPoseComponent>() ||
-                    entity.HasComponent<SpringBoneComponent>() || entity.HasComponent<ClothComponent>() ||
-                    entity.HasComponent<AimConstraintComponent>() || entity.HasComponent<IKComponent>() ||
-                    entity.HasComponent<ShapeKeysComponent>() || entity.HasComponent<CharacterControllerComponent>() ||
-                    entity.HasComponent<VehicleComponent>() || entity.HasComponent<RagdollComponent>())
+                if (ShadowMotionComponents::Contains(entity))
                     return false;
                 if (entity.HasComponent<RigidBodyComponent>() &&
                     entity.GetComponent<RigidBodyComponent>().Type != RigidBodyType::Static)
@@ -27,6 +54,22 @@ namespace Kans
             }
         return true;
     }
+
+    std::unordered_set<UUID> RenderWorld::CollectDynamicShadowEntities() const
+    {
+        KANS_PROFILE_SCOPE("Collect dynamic shadow hierarchies");
+        if (!m_Scene)
+            return {};
+        const auto&              registry = m_Scene->m_Registry;
+        std::unordered_set<UUID> roots;
+        ShadowMotionComponents::Collect(registry, roots);
+        const auto bodies = registry.view<const RigidBodyComponent, const IDComponent>();
+        for (const auto entity : bodies)
+            if (bodies.get<const RigidBodyComponent>(entity).Type != RigidBodyType::Static)
+                roots.insert(bodies.get<const IDComponent>(entity).ID);
+        return ResolveHiddenEntities(roots);
+    }
+
     Vfx::VfxWorld* RenderWorld::GetVfxWorld() const { return m_Scene ? &m_Scene->GetVfxWorld() : nullptr; }
     AssetManager*  RenderWorld::GetAssetManager() const { return m_Scene ? m_Scene->m_PrefabAssets : nullptr; }
     void           RenderWorld::SetAssetManager(AssetManager* assets)

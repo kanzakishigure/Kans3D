@@ -1,0 +1,156 @@
+#pragma once
+
+#include "Kans3D/Renderer/Graph/RenderGraph.h"
+#include "Kans3D/Renderer/Passes/HiZ.h"
+#include "MeshInstances.h"
+
+namespace Kans
+{
+    struct Bounds;
+
+    struct GpuMeshInstance
+    {
+        InstanceMatrices Matrices {};
+        glm::vec4        Lower {0}; // Lower.w marks valid bounds.
+        glm::vec3        Upper {0};
+        uint32_t         Sections = 0;
+
+        static GpuMeshInstance Make(const glm::mat4&       transform,
+                                    const Bounds&          bounds,
+                                    uint32_t               sections,
+                                    const GpuMeshInstance* previous = nullptr);
+    };
+
+    // One device-local source per view and candidate list. The mirror identifies dirty slots.
+    class GpuMeshSource
+    {
+    public:
+        GraphBuffer            Update(RenderGraph&, RenderHardware::Device&, std::vector<GpuMeshInstance>);
+        const GpuMeshInstance* Previous(size_t index) const
+        {
+            return index < m_Mirror.size() ? &m_Mirror[index] : nullptr;
+        }
+        size_t UploadedSlots() const { return m_UploadedSlots; }
+        void   Begin() { m_UploadedSlots = 0; }
+        void   Invalidate() { m_Mirror.clear(); }
+
+    private:
+        RenderHardware::Handle<RenderHardware::Buffer> m_Buffer;
+        std::vector<GpuMeshInstance>                   m_Mirror;
+        size_t                                         m_UploadedSlots = 0;
+    };
+
+    struct GpuMeshCullPassStats
+    {
+        std::string                  Name;
+        uint64_t                     Tested = 0, InFrustum = 0, Visible = 0;
+        uint64_t                     TestedSections = 0, InFrustumSections = 0, VisibleSections = 0;
+        uint64_t                     Draws = 0, Triangles = 0, RecordedDraws = 0;
+        RenderHardware::DrawCategory Category = RenderHardware::DrawCategory::Auxiliary;
+    };
+
+    struct GpuMeshCullFrameStats
+    {
+        uint64_t                                         Frame = 0;
+        CullingStatistics                                Camera;
+        std::optional<RenderHardware::CommandStatistics> Draws;
+        RenderHardware::DrawCategoryTotals               DrawCategories {};
+        std::vector<ShadowPassStatistics>                Shadows;
+        std::vector<GpuMeshCullPassStats>                Passes;
+        bool                                             Detailed = false;
+    };
+
+    class GpuMeshCullPass
+    {
+    public:
+        struct Draw
+        {
+            UniformRange                                   Instances;
+            RenderHardware::Handle<RenderHardware::Buffer> Arguments;
+            size_t                                         ArgumentOffset = 0, CountOffset = 0;
+        };
+        explicit GpuMeshCullPass(size_t capacity = 0, bool reuseBatchTable = false);
+
+        template<class GetSlot>
+        Draw Add(const MeshInstanceBatches::Batch& group, GetSlot slot, uint32_t firstIndex, uint32_t indexCount)
+        {
+            const auto start = m_Instances;
+            m_Instances += group.Count();
+            if (!m_ReusesBatchTable)
+            {
+                m_Slots.push_back(uint32_t(slot(group.First)));
+                for (auto index : group.Rest)
+                    m_Slots.push_back(uint32_t(slot(index)));
+            }
+            return AddDraw(start, group.Count(), firstIndex, indexCount);
+        }
+        bool Empty() const { return m_Batches.empty(); }
+
+    private:
+        struct Batch
+        {
+            uint32_t Start, Count, FirstIndex, IndexCount;
+        };
+        Draw AddDraw(uint32_t start, uint32_t count, uint32_t firstIndex, uint32_t indexCount);
+
+        RenderHardware::Handle<RenderHardware::Buffer> m_Compacted, m_Arguments;
+        std::vector<Batch>                             m_Batches;
+        std::vector<uint32_t>                          m_Slots;
+        uint32_t                                       m_Instances        = 0;
+        bool                                           m_ReusesBatchTable = false;
+        friend class GpuMeshCulling;
+    };
+
+    class GpuMeshCulling
+    {
+    public:
+        void            Begin(uint64_t frame);
+        void            Finish(FrameStatistics& statistics, bool detailed);
+        void            Invalidate();
+        GpuMeshCullPass Prepare(RenderHardware::Device&, size_t capacity, bool reuseBatchTable = false);
+        void            Schedule(RenderGraph&,
+                                 RenderHardware::Device&,
+                                 GpuMeshCullPass,
+                                 GraphBuffer            source,
+                                 const glm::mat4&       frustum,
+                                 std::vector<GraphUse>& drawUses,
+                                 std::string            name,
+                                 RenderHardware::DrawCategory,
+                                 GraphTexture                                    depthPyramid  = GraphTexture(-1),
+                                 const glm::mat4&                                projection    = glm::mat4(1),
+                                 RenderHardware::Handle<RenderHardware::Buffer>* sharedBatches = nullptr);
+        uint64_t        Frame() const { return m_Current.Frame; }
+        const std::shared_ptr<const GpuMeshCullFrameStats>& Latest() const { return m_Latest; }
+
+        GpuMeshSource                                   Camera, Shadows;
+        HiZState                                        OcclusionHiZ;
+        RenderHardware::Handle<RenderHardware::Texture> SeedDepth, SeedColor;
+
+    private:
+        struct Outputs
+        {
+            RenderHardware::Handle<RenderHardware::Buffer> Instances, Arguments;
+        };
+        struct Sample
+        {
+            GpuMeshCullPassStats                           Stats;
+            RenderHardware::Handle<RenderHardware::Buffer> Readback;
+        };
+        struct PendingFrame
+        {
+            uint64_t                                         Frame = 0;
+            CullingStatistics                                Camera;
+            std::optional<RenderHardware::CommandStatistics> Draws;
+            RenderHardware::DrawCategoryTotals               DrawCategories {};
+            std::vector<ShadowPassStatistics>                Shadows;
+            std::vector<Sample>                              Samples;
+            bool                                             Detailed = false;
+        };
+        Outputs                                                                m_Outputs;
+        std::vector<PendingFrame>                                              m_Pending;
+        PendingFrame                                                           m_Current;
+        std::shared_ptr<const GpuMeshCullFrameStats>                           m_Latest;
+        std::array<RenderHardware::Handle<RenderHardware::ComputePipeline>, 2> m_Pipelines;
+        RenderHardware::Handle<RenderHardware::Sampler>                        m_Point;
+    };
+} // namespace Kans

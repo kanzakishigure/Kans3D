@@ -2,7 +2,7 @@
 #include "RenderView.h"
 #include "RenderWorld.h"
 #include "Renderer.h"
-#include "Shading/MeshInstances.h"
+#include "Shading/GpuMeshCulling.h"
 #include "Temporal.h"
 #include "ViewTarget.h"
 
@@ -85,7 +85,17 @@ namespace Kans
                                                                         const MaterialSurfaces* surfaces = nullptr,
                                                                         bool                    requireSurface = false,
                                                                         bool                    uncoveredOnly  = false);
-        void                                            BuildDepthPrepass(RenderGraph& graph);
+        GpuMeshCulling*                                 GpuCulling = nullptr;
+        bool                                            IsStaticShadowCaster(const RenderWorld::DrawProxy&);
+        std::optional<std::unordered_set<UUID>>         DynamicShadowEntities;
+        GraphBuffer                                     CameraCullSource;
+        std::optional<MeshInstanceBatches>              CameraBatches;
+        GraphTexture                                    CameraCullDepth = GraphTexture(-1);
+        void                                            PrepareCameraCulling(RenderGraph&);
+        void      BuildDepthPrepass(RenderGraph& graph, bool occlusionSeed = false);
+        glm::mat4 CameraCullProjection(bool jitter) const;
+        GpuMeshCullPass::Draw
+        AddCameraCullBatch(GpuMeshCullPass&, const MeshInstanceBatches::Batch&, const GpuMesh&, uint32_t section);
         RenderHardware::Handle<RenderHardware::Texture> AmbientOcclusion;
         void                                            BuildGtao(RenderGraph& graph);
         GraphTexture                                    HiZ = uint32_t(-1), ReflectionTrace = uint32_t(-1);
@@ -202,13 +212,14 @@ namespace Kans
         std::optional<std::vector<RenderWorld::DrawProxy>> BatchedShadowDraws;
         void                                    PrepareDrawLists();
         bool                                    HasMaterialPass(const RenderView& view, const std::string& tag);
-        void                                    DrawShaderMaterials(
+        void                                               DrawShaderMaterials(
             RenderHardware::CommandList&                                                       commands,
             const std::function<void(const RenderHardware::Handle<RenderHardware::Texture>&)>& sampled   = {},
             const std::string&                                                                 tag       = {},
             const RenderView*                                                                  view      = nullptr,
             RenderHardware::Handle<RenderHardware::CommandList>*                               finalPost = nullptr,
-            std::optional<bool>                                                                transparentOnly = {});
+            std::optional<bool>                                                                transparentOnly = {},
+            GpuMeshCullPass*                                                                   cull = nullptr);
         void SubmitPrefabPreview(const PrefabPreview& preview);
         void AppendPrefabPreviewDraws(const PrefabPreview& preview, std::vector<MeshDraw>& draws);
         void AppendEntityDraws(UUID entity, uint32_t id, std::vector<MeshDraw>& draws);

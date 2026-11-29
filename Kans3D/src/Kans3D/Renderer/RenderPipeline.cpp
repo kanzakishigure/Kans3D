@@ -383,6 +383,7 @@ namespace Kans
             });
             renderer.PostProcessHDR = true;
         }
+        renderer.PrepareCameraCulling(graph);
         ParticleRenderFeature::Simulate(graph, renderer);
         BuildShadowPasses(graph, renderer);
         PrepareAreaLights(renderer);
@@ -550,6 +551,8 @@ namespace Kans
         if (ssr || contact || view.DepthPrepass || view.Environment.AmbientOcclusion.Enabled ||
             view.DebugBuffer == RenderView::DebugBuffer::NormalRoughness)
             renderer.BuildDepthPrepass(graph);
+        else if (renderer.CameraCullSource.Index != uint32_t(-1))
+            renderer.BuildDepthPrepass(graph, true);
         if (contact)
         {
             renderer.ContactDepth = renderer.Output.EnsureContactDepth();
@@ -609,7 +612,28 @@ namespace Kans
                 renderer.PostProcessHDR = true;
             }
         }
+        const auto beforeOpaque = graph.PassCount();
         Inject(RenderExtensionPoint::BeforeOpaque, featureContext);
+        if (graph.PassCount() != beforeOpaque)
+            renderer.CameraCullDepth = GraphTexture(-1);
+        const auto prepareCull = [&](bool transparent) {
+            return !transparent && renderer.CameraCullSource.Index != uint32_t(-1) ?
+                       renderer.GpuCulling->Prepare(*renderer.GetDevice(), view.Draws.size()) :
+                       GpuMeshCullPass();
+        };
+        const auto scheduleCull = [&](GpuMeshCullPass cull, auto& uses) {
+            if (!cull.Empty())
+                renderer.GpuCulling->Schedule(graph,
+                                              *renderer.GetDevice(),
+                                              std::move(cull),
+                                              renderer.CameraCullSource,
+                                              renderer.CameraCullProjection(false),
+                                              uses,
+                                              "Camera opaque/mask",
+                                              DrawCategory::Opaque,
+                                              renderer.CameraCullDepth,
+                                              renderer.CameraCullProjection(true));
+        };
         if (view.EffectiveAA == AntiAliasing::TAA || HasSpotBeams(renderer) || renderer.AmbientOcclusion || contact ||
             ssr)
         {
@@ -656,16 +680,20 @@ namespace Kans
                 const bool postProcessHDR   = renderer.PostProcessHDR;
                 renderer.DeferToneMapping   = false;
                 renderer.PostProcessHDR     = true;
+                auto cull                   = prepareCull(transparent);
                 renderer.DrawShaderMaterials(
                     *commands,
                     [&](const auto& image) { sampled(uses, image, "MaterialTexture"); },
                     {},
                     nullptr,
                     nullptr,
-                    transparent);
+                    transparent,
+                    !transparent && renderer.CameraCullSource.Index != uint32_t(-1) ? &cull : nullptr);
                 renderer.DeferToneMapping = deferToneMapping;
                 renderer.PostProcessHDR   = postProcessHDR;
-                auto pass = graph.AddRecordedPass(name, std::move(uses), commands, RenderClockMilliseconds() - start);
+                const double recordMilliseconds = RenderClockMilliseconds() - start;
+                scheduleCull(std::move(cull), uses);
+                auto pass = graph.AddRecordedPass(name, std::move(uses), commands, recordMilliseconds);
                 if (pass)
                     graph.OrderAfter(pass, pass - 1);
             };
@@ -723,13 +751,20 @@ namespace Kans
             const auto          recordStart = RenderClockMilliseconds();
             auto                commands = renderer.GetDevice()->CreateCommandList();
             Handle<CommandList> post;
+            auto                cull = prepareCull(false);
             renderer.DrawShaderMaterials(
-                *commands, [&](const auto& image) { sampled(uses, image, "MaterialTexture"); }, {}, nullptr, &post);
-            auto pass = graph.AddRecordedPass("Materials (opaque/mask, blend)",
-                                              std::move(uses),
-                                              commands,
-                                              RenderClockMilliseconds() - recordStart -
-                                                  renderer.FinalPostRecordMilliseconds.value_or(0));
+                *commands,
+                [&](const auto& image) { sampled(uses, image, "MaterialTexture"); },
+                {},
+                nullptr,
+                &post,
+                {},
+                renderer.CameraCullSource.Index != uint32_t(-1) ? &cull : nullptr);
+            const double recordMilliseconds =
+                RenderClockMilliseconds() - recordStart - renderer.FinalPostRecordMilliseconds.value_or(0);
+            scheduleCull(std::move(cull), uses);
+            auto pass =
+                graph.AddRecordedPass("Materials (opaque/mask, blend)", std::move(uses), commands, recordMilliseconds);
             if (pass)
                 graph.OrderAfter(pass, pass - 1);
             if (renderer.VelocityActive)

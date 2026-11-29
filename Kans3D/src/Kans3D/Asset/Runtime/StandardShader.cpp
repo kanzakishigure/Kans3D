@@ -8,7 +8,11 @@
 
 namespace Kans
 {
-    AssetID StandardShaderID() { return AssetID {SourceAssetID::FromString("ffffffffffffffff"), 1}; }
+    AssetID StandardShaderID()
+    {
+        static const AssetID id {SourceAssetID::FromString("ffffffffffffffff"), 1};
+        return id;
+    }
     AssetID SixWaySmokeShaderID() { return AssetID {SourceAssetID::FromString("ffffffffffffffff"), 2}; }
     AssetID SixWaySmokeMaterialID() { return AssetID {SourceAssetID::FromString("ffffffffffffffff"), 3}; }
     Ref<const MaterialDataAsset> GetSixWaySmokeMaterialAsset()

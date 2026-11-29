@@ -18,6 +18,7 @@ namespace Kans::RenderHardware
         std::function<void(const std::string&)> ValidationError;
         bool                                    DebugUtils = true;
         bool                                    AsynchronousHeadlessFrames = false;
+        bool                                    DisableIndirectCount       = false;
     };
     struct VulkanDeviceIdentity
     {

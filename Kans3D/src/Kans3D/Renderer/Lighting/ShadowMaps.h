@@ -22,7 +22,7 @@ namespace Kans
     {
         RenderHardware::Handle<RenderHardware::Texture> Depth;
         StaticShadowKey                                 Key;
-        uint64_t                                        Casters = 0;
+        uint64_t                                        Casters = 0, CasterCullFrame = 0;
         bool                                            Valid   = false;
         uint32_t                                        Face = 0, X = 0, Y = 0;
 #ifndef KS_DIST

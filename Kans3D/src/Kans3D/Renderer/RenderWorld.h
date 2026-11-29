@@ -81,6 +81,7 @@ namespace Kans
         bool                          MatchesSubtree(UUID entity, UUID instanceRoot, UUID subtree) const;
         // Whether a part using `slot` survives the view's isolate list.
         bool IsStaticShadowCaster(const DrawProxy& proxy) const;
+        std::unordered_set<UUID> CollectDynamicShadowEntities() const;
         bool IsIsolated(const ViewHighlights& highlights, UUID entity, UUID instanceRoot, uint32_t slot) const;
         const Stats&                  GetStats() const { return m_Stats; }
         const std::vector<DrawProxy>& GetEntityDraws(entt::entity entity) const;

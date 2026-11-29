@@ -139,6 +139,7 @@ namespace Kans
         const GpuMesh*                        InstanceMesh      = nullptr;
         const GpuMaterialBindings*            InstanceBindings  = nullptr;
         bool                                  InstanceOrdered   = true;
+        bool                                  GpuCull           = false;
     };
     struct ViewGeometryDraw
     {
@@ -282,6 +283,8 @@ namespace Kans
         std::optional<Kans::AntiAliasing>                 AntiAliasing; // nullopt inherits the camera.
         std::optional<UpscalingSettings>                  Upscaling;    // nullopt inherits the camera.
         bool                                              DepthPrepass           = true;
+        // A small view defaults to the direct path. Explicit true enables capable devices at any size.
+        std::optional<bool>                               GpuCulling;
         bool                                              TemporalJitter = false, Velocity = false, CameraCut = false;
         enum class DebugBuffer
         {

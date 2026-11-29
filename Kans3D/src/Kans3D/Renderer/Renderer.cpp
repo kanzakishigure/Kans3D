@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Renderer.h"
+#include <cstdlib>
 #include <iostream>
 #include <mutex>
 #include <unordered_map>
@@ -696,6 +697,19 @@ namespace Kans
         std::shared_ptr<GraphCapture> capture;
         try
         {
+            const auto* gpuCulling    = std::getenv("KANS_GPU_MESH_CULLING");
+            const auto  cullingSwitch = gpuCulling ? std::string_view(gpuCulling) : std::string_view();
+            const bool  useGpuCulling =
+                view.GpuCulling.value_or(cullingSwitch == "1" || rendering->View.Draws.size() >= 128);
+            if (useGpuCulling && view.Pipeline == "Forward" && frame.Samples == 1 && cullingSwitch != "0" &&
+                m_Device->GetIndirectCapabilities().DrawCount)
+            {
+                auto& storage = rendering->Output.GetGpuMeshCulling();
+                if (!storage)
+                    storage = std::make_shared<GpuMeshCulling>();
+                rendering->GpuCulling = storage.get();
+                storage->Begin(statistics.Frame);
+            }
             statistics.StaticBatches = rendering->PrepareStaticBatches(worldDrawCount);
             ParticleRenderFeature particles;
             particles.Prepare(rendering->View, *rendering);
@@ -747,6 +761,8 @@ namespace Kans
         {
             result.Graph.ReleaseRecorders();
             target.GetFrameProfiler().AbortFrame(statistics.Frame);
+            if (rendering->GpuCulling)
+                rendering->GpuCulling->Invalidate();
             target.InvalidateTemporalHistory();
             if (rendering->Output.GetShadowStorage())
                 rendering->Output.GetShadowStorage()->InvalidateStaticCaches();
@@ -790,10 +806,36 @@ namespace Kans
         }
         statistics.Culling               = view.Culling;
         statistics.Shadows               = view.ShadowStats.PerPass;
+        if (auto* culling = rendering->GpuCulling)
+        {
+            if (rendering->CameraCullSource.Index != uint32_t(-1))
+                statistics.CameraInstanceSlotsUploaded = culling->Camera.UploadedSlots();
+            statistics.ShadowInstanceSlotsUploaded = culling->Shadows.UploadedSlots();
+            culling->Finish(statistics, m_Device->IsFrameProfilingEnabled());
+            view.Culling = statistics.Culling;
+            if (statistics.GpuCulling)
+                for (const auto& pass : statistics.GpuCulling->Passes)
+                {
+                    if (pass.Name == "Depth prepass")
+                    {
+                        result.Stats.PrepassDrawCalls += uint32_t(pass.Draws);
+                        result.Stats.PrepassTriangles += pass.Triangles;
+                    }
+                    if (pass.Category == RenderHardware::DrawCategory::Opaque ||
+                        pass.Category == RenderHardware::DrawCategory::Shadow)
+                    {
+                        result.Stats.DrawCalls += uint32_t(pass.Draws);
+                        result.Stats.Triangles += pass.Triangles;
+                    }
+                }
+        }
         statistics.ShadowedLights        = view.ShadowStats.ShadowedLights;
-        statistics.CachedShadowCasters          = view.ShadowStats.CachedCasters;
-        statistics.StaticShadowCastersRendered  = view.ShadowStats.StaticCastersRendered;
-        statistics.MovableShadowCastersRendered = view.ShadowStats.MovableCastersRendered;
+        for (const auto& shadow : statistics.Shadows)
+        {
+            statistics.CachedShadowCasters += shadow.CachedCasters;
+            statistics.StaticShadowCastersRendered += shadow.StaticCastersRendered;
+            statistics.MovableShadowCastersRendered += shadow.MovableCastersRendered;
+        }
         statistics.StaticShadowCacheBytes       = view.ShadowStats.CacheBytes;
         statistics.ShadowCacheHits              = view.ShadowStats.CacheHits;
         statistics.ShadowCacheMisses            = view.ShadowStats.CacheMisses;

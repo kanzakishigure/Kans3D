@@ -197,20 +197,14 @@ void RecordIndirect(const Handle<Buffer>& buffer,
         throw std::logic_error("Indirect draw requires a rendering scope");
     const auto size = indexed ? sizeof(VkDrawIndexedIndirectCommand) : sizeof(VkDrawIndirectCommand);
     Require(stride % 4 == 0 && stride >= size, "Invalid indirect stride");
-    const auto&              limits = Owner->Native.Properties.limits;
-    VkPhysicalDeviceFeatures features {};
-    vkGetPhysicalDeviceFeatures(Owner->Native.Physical, &features);
-    Require(count <= limits.maxDrawIndirectCount && (count <= 1 || features.multiDrawIndirect),
+    const auto& limits = Owner->Native.Properties.limits;
+    Require(count <= limits.maxDrawIndirectCount && (count <= 1 || Owner->Native.MultiDrawIndirect),
             "Multi-draw indirect unavailable or count exceeds device limit");
     auto                      args = IndirectBuffer(buffer, offset, count ? size_t(count - 1) * stride + size : 0);
     std::shared_ptr<VKBuffer> counter;
     if (countBuffer)
     {
-        VkPhysicalDeviceVulkan12Features f12 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-        VkPhysicalDeviceFeatures2        f {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-        f.pNext = &f12;
-        vkGetPhysicalDeviceFeatures2(Owner->Native.Physical, &f);
-        if (!f12.drawIndirectCount)
+        if (!Owner->Native.DrawIndirectCount)
             throw std::runtime_error("Indirect count unavailable");
         counter = IndirectBuffer(countBuffer, countOffset, 4);
     }

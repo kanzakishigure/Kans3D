@@ -9,13 +9,41 @@
 
 namespace Kans
 {
-    void RenderFrame::BuildDepthPrepass(RenderGraph& graph)
+    void RenderFrame::BuildDepthPrepass(RenderGraph& graph, bool occlusionSeed)
     {
         KANS_PROFILE_SCOPE("Record camera depth prepass");
         using namespace RenderHardware;
-        Output.EnsureNormalRoughness();
-        const auto normal = graph.ImportTexture("SceneNormalRoughness", Output.GetNormalRoughness());
-        const bool reflections = View.Environment.ScreenSpaceReflections.Enabled;
+        auto                            device = GetDevice();
+        Handle<RenderHardware::Texture> color, depthImage;
+        if (occlusionSeed)
+        {
+            auto& seedDepth = GpuCulling->SeedDepth;
+            auto& seedColor = GpuCulling->SeedColor;
+            if (!seedDepth || seedDepth->GetDesc().Width != View.Viewport.x ||
+                seedDepth->GetDesc().Height != View.Viewport.y)
+            {
+                TextureDesc desc;
+                desc.Width       = View.Viewport.x;
+                desc.Height      = View.Viewport.y;
+                desc.PixelFormat = Format::Depth24Stencil8;
+                desc.Usage       = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::DepthStencil;
+                seedDepth        = device->CreateTexture(desc);
+                desc.PixelFormat = Format::RGBA16Float;
+                desc.Usage       = RenderHardware::TextureUsage::RenderTarget;
+                seedColor        = device->CreateTexture(desc);
+            }
+            color      = seedColor;
+            depthImage = seedDepth;
+        }
+        else
+        {
+            Output.EnsureNormalRoughness();
+            color      = Output.GetNormalRoughness();
+            depthImage = Output.GetDepth();
+        }
+        const auto normal =
+            graph.ImportTexture(occlusionSeed ? "Occlusion seed scratch" : "SceneNormalRoughness", color);
+        const bool reflections = !occlusionSeed && View.Environment.ScreenSpaceReflections.Enabled;
         if (reflections)
         {
             auto& surface = Output.GetTemporalState().ReflectionSurface;
@@ -30,8 +58,10 @@ namespace Kans
             }
             ReflectionSurface = surface;
         }
-        const auto depth  = graph.ImportTexture("SceneDepthStencil", Output.GetDepth());
-        graph.ExportTexture(normal);
+        const auto depth =
+            graph.ImportTexture(occlusionSeed ? "Occlusion seed depth" : "SceneDepthStencil", depthImage);
+        if (!occlusionSeed)
+            graph.ExportTexture(normal);
         std::vector<GraphUse> uses {{normal, GraphAccess::ColorWrite}, {depth, GraphAccess::DepthReadWrite}};
         if (reflections)
             uses.push_back({graph.ImportTexture("SSR receiver surface", ReflectionSurface), GraphAccess::ColorWrite});
@@ -43,14 +73,16 @@ namespace Kans
                 uses.push_back({id, GraphAccess::SampledRead});
         };
         const auto    start    = RenderClockMilliseconds();
-        auto          device   = GetDevice();
         auto          commands = device->CreateCommandList();
+        auto          cull = CameraCullSource.Index != uint32_t(-1) ? GpuCulling->Prepare(*device, View.Draws.size()) :
+                                                                      GpuMeshCullPass();
         RenderingDesc target;
-        target.Colors.push_back({Output.GetNormalRoughness(), {}, LoadOp::Clear, StoreOp::Store, {0, 0, 0, 0}});
+        target.Colors.push_back(
+            {color, {}, LoadOp::Clear, occlusionSeed ? StoreOp::Discard : StoreOp::Store, {0, 0, 0, 0}});
         if (reflections)
             target.Colors.push_back({ReflectionSurface, {}, LoadOp::Clear});
-        target.Depth.Target = Output.GetDepth();
-        target.Depth.Load   = LoadOp::Load;
+        target.Depth.Target = depthImage;
+        target.Depth.Load   = occlusionSeed ? LoadOp::Clear : LoadOp::Load;
         commands->BeginRendering(target);
         commands->SetViewport({0, 0, float(View.Viewport.x), float(View.Viewport.y), 0, 1});
         commands->SetScissor({0, 0, View.Viewport.x, View.Viewport.y});
@@ -78,8 +110,10 @@ namespace Kans
             const auto   align      = [alignment](size_t n) { return (n + alignment - 1) / alignment * alignment; };
             const size_t frameBytes = align(sizeof(frame)), stride = align(sizeof(EngineObjectUniforms));
             // One upload allocation for this pass; every draw owns immutable aligned ranges.
-            const auto                    batches = MaterialBatches(View);
+            const auto                    localBatches = CameraBatches ? MeshInstanceBatches() : MaterialBatches(View);
+            const auto&                   batches      = CameraBatches ? *CameraBatches : localBatches;
             std::vector<InstanceMatrices> matrices;
+            std::unordered_map<const GpuMaterialBindings*, PrepassDraw> gpuMaterials;
             const auto           upload   = AllocateUniforms(*commands, frameBytes + stride * batches.Groups.size());
             auto                 uniforms = upload.Buffer;
             std::vector<uint8_t> packed(frameBytes + stride * batches.Groups.size());
@@ -92,7 +126,8 @@ namespace Kans
                 if (item.Text || item.UI || item.AlwaysOnTop || IsTransparentMaterial(item.Render.AlphaMode))
                     continue;
                 const auto& draw = View.Draws[item.DrawIndex];
-                if (!draw.Ready || draw.ViewMode != SceneViewMode::Lit)
+                if (!draw.Ready || draw.ViewMode != SceneViewMode::Lit ||
+                    (occlusionSeed && (!draw.GpuCull || item.Render.AlphaMode != MaterialAlphaMode::Opaque)))
                     continue;
                 const auto* mesh     = GetMesh(draw.Mesh);
                 const auto* bindings = GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
@@ -107,7 +142,8 @@ namespace Kans
                     IsStandardShader(bindings->Shader) && draw.Material.IsValid())
                 {
                     auto material = Assets()->GetAssetManager().Request<MaterialDataAsset>(draw.Material);
-                    if (material.IsReady() && !IsStandardShader(material.Asset->GetData().Shader))
+                    if ((occlusionSeed && !material.IsReady()) ||
+                        (material.IsReady() && !IsStandardShader(material.Asset->GetData().Shader)))
                         continue;
                 }
                 size_t selected = SIZE_MAX;
@@ -179,16 +215,18 @@ namespace Kans
                         continue;
                     }
                 }
+                const bool gpu = GpuCulling && draw.GpuCull && standard && bindings == draw.InstanceBindings &&
+                                 Assets()->GetInstancedProgram(data.DepthProgram);
                 EngineObjectUniforms object;
                 object.Transform      = draw.Transform;
-                object.NormalMatrix   = glm::transpose(glm::inverse(draw.Transform));
+                object.NormalMatrix   = gpu ? glm::mat4(1) : glm::transpose(glm::inverse(draw.Transform));
                 object.MaterialRender = {float(item.Render.AlphaMode),
                                          item.Render.AlphaCutoff,
                                          item.Render.DoubleSided ? 1.0f : 0.0f,
                                          item.Render.ReceiveShadows && draw.ReceiveShadows ? 0.0f : 1.0f};
                 data.Frame = data.Object = uniforms;
                 data.UniformStorage      = UniformStorage;
-                if (!batch.Rest.empty())
+                if (!gpu && !batch.Rest.empty())
                 {
                     data.Instances = UploadInstanceMatrices(*UniformStorage, *device, batch, matrices, [&](size_t i) {
                         const auto& matrix = View.Draws[View.MaterialOrder[i].DrawIndex].Transform;
@@ -200,12 +238,33 @@ namespace Kans
                 data.FrameOffset         = upload.Offset;
                 data.ObjectOffset        = upload.Offset + range * stride + frameBytes;
                 std::memcpy(packed.data() + range * stride + frameBytes, &object, sizeof(object));
-                const auto* instance = Assets()->GetInstanceMaterialBindings(*bindings, draw.Parameters);
-                bool        complete = true;
-                data.MaterialGroup   = Assets()->GetMaterialGroup(*shader, *instance, &complete, MaterialMipBias);
-                Complete &= complete;
+                const auto* instance =
+                    gpu ? bindings : Assets()->GetInstanceMaterialBindings(*bindings, draw.Parameters);
+                const auto* images = &instance->Images;
+                if (gpu)
+                {
+                    const auto [snapshot, inserted] = gpuMaterials.try_emplace(bindings);
+                    if (inserted)
+                    {
+                        bool complete = true;
+                        snapshot->second.Material =
+                            Assets()->GetMaterialGroup(*shader, *instance, &complete, MaterialMipBias);
+                        snapshot->second.Images = *images;
+                        Complete &= complete;
+                    }
+                    data.MaterialGroup = snapshot->second.Material;
+                    images             = &snapshot->second.Images;
+                }
+                else
+                {
+                    bool complete      = true;
+                    data.MaterialGroup = Assets()->GetMaterialGroup(*shader, *instance, &complete, MaterialMipBias);
+                    Complete &= complete;
+                }
                 if (!data.MaterialGroup)
                     continue;
+                if (gpu)
+                    data.SetCullDraw(AddCameraCullBatch(cull, batch, *mesh, draw.Section));
                 bool recorded = false;
                 uint32_t calls    = 0;
                 Complete &= RecordMaterialDraw(*Assets(),
@@ -219,12 +278,16 @@ namespace Kans
                                                &calls);
                 if (recorded)
                 {
-                    PrepassDraws.Save(View.Draws.size(), View, batch, {data.MaterialGroup, instance->Images});
-                    Stats.PrepassDrawCalls += calls;
-                    Stats.PrepassTriangles += uint64_t(mesh->Sections[draw.Section].IndexCount / 3) * batch.Count();
+                    if (!occlusionSeed)
+                        PrepassDraws.Save(View.Draws.size(), View, batch, {data.MaterialGroup, *images});
+                    if (!gpu)
+                    {
+                        Stats.PrepassDrawCalls += calls;
+                        Stats.PrepassTriangles += uint64_t(mesh->Sections[draw.Section].IndexCount / 3) * batch.Count();
+                    }
                     ++range;
                 }
-                for (const auto& image : instance->Images)
+                for (const auto& image : *images)
                     sampled(image);
                 for (const auto& image : data.Environment)
                     sampled(image);
@@ -241,9 +304,21 @@ namespace Kans
                 uniforms->Write(upload.Offset, packed.data(), frameBytes + range * stride);
         }
         commands->EndRendering();
-        const auto pass =
-            graph.AddRecordedPass("Depth prepass", std::move(uses), commands, RenderClockMilliseconds() - start);
+        const double recordMilliseconds = RenderClockMilliseconds() - start;
+        const char*  name               = occlusionSeed ? "Occlusion seed" : "Depth prepass";
+        if (GpuCulling && !cull.Empty())
+            GpuCulling->Schedule(graph,
+                                 *device,
+                                 std::move(cull),
+                                 CameraCullSource,
+                                 CameraCullProjection(false),
+                                 uses,
+                                 name,
+                                 DrawCategory::Auxiliary);
+        const auto pass = graph.AddRecordedPass(name, std::move(uses), commands, recordMilliseconds);
         if (pass)
             graph.OrderAfter(pass, pass - 1);
+        if (GpuCulling && CameraCullSource.Index != uint32_t(-1))
+            CameraCullDepth = BuildHiZ(graph, *device, depthImage, GpuCulling->OcclusionHiZ, true);
     }
 } // namespace Kans

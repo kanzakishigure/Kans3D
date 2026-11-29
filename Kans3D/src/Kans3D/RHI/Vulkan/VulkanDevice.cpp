@@ -2479,12 +2479,8 @@ namespace Kans::RenderHardware
             IndirectCapabilities GetIndirectCapabilities() const override
             {
                 Owner->CheckThread();
-                VkPhysicalDeviceVulkan12Features f12 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-                VkPhysicalDeviceFeatures2        f {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-                f.pNext = &f12;
-                vkGetPhysicalDeviceFeatures2(Owner->Native.Physical, &f);
-                return {bool(f.features.multiDrawIndirect),
-                        bool(f12.drawIndirectCount),
+                return {Owner->Native.MultiDrawIndirect,
+                        Owner->Native.DrawIndirectCount,
                         Owner->Native.Properties.limits.maxDrawIndirectCount};
             }
             bool SupportsVertexStorageWrites() const override

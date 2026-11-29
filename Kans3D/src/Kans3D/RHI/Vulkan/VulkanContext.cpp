@@ -209,7 +209,9 @@ namespace Kans::RenderHardware::VulkanDetail
             features12.pNext = &f12;
             vkGetPhysicalDeviceFeatures2(Physical, &features12);
             VkPhysicalDeviceVulkan12Features enabled12 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-            enabled12.drawIndirectCount = f12.drawIndirectCount;
+            enabled12.drawIndirectCount = f12.drawIndirectCount && !options.DisableIndirectCount;
+            MultiDrawIndirect           = graphics.multiDrawIndirect;
+            DrawIndirectCount           = enabled12.drawIndirectCount;
             enabled.pNext               = &enabled12;
             // Match the neutral one-pixel line contract used by the GL path.
             // The optional extension supplies diamond-exit/Bresenham rasterization.

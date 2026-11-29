@@ -10,6 +10,7 @@ namespace Kans
     struct ShadowResources;
     struct StaticBatchCache;
     struct RenderFrame;
+    class GpuMeshCulling;
     struct FogState;
     struct TemporalState;
     class Fsr3Upscaler;
@@ -86,6 +87,8 @@ namespace Kans
         // Compatibility: output indices 2 and 3 select depth with two colors.
         uintptr_t GetOutput(uint32_t index) const;
 
+        std::shared_ptr<GpuMeshCulling>& GetGpuMeshCulling() { return m_GpuMeshCulling; }
+
     private:
         void                                                         RecoverFailedFrame();
         ErrorBoundary                                                m_Error;
@@ -109,6 +112,7 @@ namespace Kans
         std::shared_ptr<TemporalState>                               m_Temporal;
         std::shared_ptr<FogState>                                    m_Fog;
         std::shared_ptr<ShadowResources>                             m_Shadows;
+        std::shared_ptr<GpuMeshCulling>                              m_GpuMeshCulling;
         std::shared_ptr<StaticBatchCache>                            m_StaticBatches;
         friend struct RenderFrame;
         TransientTexturePool                                         m_Pool;

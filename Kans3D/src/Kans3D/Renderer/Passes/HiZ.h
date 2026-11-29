@@ -12,9 +12,11 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::ComputePipeline> Copy, Reduce;
         RenderHardware::Handle<RenderHardware::Sampler>         Point;
     };
-    // Standard-Z min depth; reusable by any graph consumer. All mip views use GENERAL while reducing.
+    // Standard Z. Use separate states for min (ray tracing) and max (conservative occlusion).
+    // All mip views use GENERAL while reducing.
     GraphTexture BuildHiZ(RenderGraph&                                           graph,
                           RenderHardware::Device&                                device,
                           const RenderHardware::Handle<RenderHardware::Texture>& depth,
-                          HiZState&                                              state);
+                          HiZState&                                              state,
+                          bool                                                   maxDepth = false);
 } // namespace Kans

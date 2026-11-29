@@ -18,7 +18,8 @@ namespace Kans
     GraphTexture BuildHiZ(RenderGraph&                                           graph,
                           RenderHardware::Device&                                device,
                           const RenderHardware::Handle<RenderHardware::Texture>& depth,
-                          HiZState&                                              s)
+                          HiZState&                                              s,
+                          bool                                                   maxDepth)
     {
         using namespace RenderHardware;
         const auto sizes = HiZMipSizes({depth->GetDesc().Width, depth->GetDesc().Height});
@@ -54,7 +55,9 @@ void main() {
     if(any(greaterThanEqual(id,imageSize(Result)))) return;
     imageStore(Result,id,vec4(texelFetch(Source,id,0).r));
 })";
-            const std::string reduce                = common + R"(
+            const std::string reduce =
+                common +
+                (maxDepth ? "#define REDUCE max\n#define START 0\n" : "#define REDUCE min\n#define START 1\n") + R"(
 layout(set=0,binding=0,r32f) uniform readonly image2D Source;
 void main() {
     ivec2 id=ivec2(gl_GlobalInvocationID.xy), size=imageSize(Result), srcSize=imageSize(Source);
@@ -62,8 +65,8 @@ void main() {
     ivec2 begin=id*2, end=min(begin+2,srcSize);
     if(id.x==size.x-1) end.x=srcSize.x;
     if(id.y==size.y-1) end.y=srcSize.y;
-    float z=1;
-    for(int y=begin.y;y<end.y;++y) for(int x=begin.x;x<end.x;++x) z=min(z,imageLoad(Source,ivec2(x,y)).r);
+    float z=START;
+    for(int y=begin.y;y<end.y;++y) for(int x=begin.x;x<end.x;++x) z=REDUCE(z,imageLoad(Source,ivec2(x,y)).r);
     imageStore(Result,id,vec4(z));
 })";
             auto              pipeline              = [&](const char* name, const std::string& source, auto layout) {
@@ -74,17 +77,17 @@ void main() {
                     {device.CreateShader(std::get<ShaderData>(built)), {layout}, 0, name});
             };
             s.Copy   = pipeline("Hi-Z copy", copy, s.CopyLayout);
-            s.Reduce = pipeline("Hi-Z reduce", reduce, s.ReduceLayout);
+            s.Reduce = pipeline(maxDepth ? "Hi-Z max reduce" : "Hi-Z reduce", reduce, s.ReduceLayout);
         }
         const auto input   = graph.ImportTexture("SceneDepthStencil", depth);
-        const auto pyramid = graph.ImportTexture("Hi-Z min depth", s.Pyramid);
+        const auto pyramid = graph.ImportTexture(maxDepth ? "Hi-Z max depth" : "Hi-Z min depth", s.Pyramid);
         for (uint32_t mip = 0; mip < sizes.size(); ++mip)
         {
             std::vector<GraphUse> uses {{pyramid, mip ? GraphAccess::StorageReadWrite : GraphAccess::StorageWrite}};
             if (!mip)
                 uses.push_back({input, GraphAccess::SampledRead});
             const auto pass = graph.AddPass(
-                "Hi-Z mip " + std::to_string(mip),
+                std::string(maxDepth ? "Occlusion Hi-Z mip " : "Hi-Z mip ") + std::to_string(mip),
                 GraphPassKind::Compute,
                 uses,
                 [depth,

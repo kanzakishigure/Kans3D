@@ -72,23 +72,34 @@ namespace Kans
         view.Opaque.clear();
         view.Mask.clear();
         view.Blend.clear();
+        std::vector<ViewReadyDraw> transparent;
+        view.MaterialOrder.reserve(view.Draws.size());
         {
             KANS_PROFILE_SCOPE("Visibility and draw list build");
-            KANS_FRAME_STAT(view.Culling.BoundsTested = view.Draws.size();)
             for (size_t i = 0; i < view.Draws.size(); ++i)
             {
                 const auto& draw = view.Draws[i];
                 view.Culling.SectionProxies += draw.SectionCount;
-                if (frustum && !frustum->Intersects(draw.HasWorldBounds ? draw.WorldBounds :
-                                                                          draw.LocalBounds.Transformed(draw.Transform)))
-                    continue;
-                view.Culling.InFrustum += draw.SectionCount;
-                KANS_FRAME_STAT(++view.Culling.BoundsVisible;)
+                if (!draw.GpuCull)
+                {
+                    KANS_FRAME_STAT(++view.Culling.BoundsTested;)
+                    if (frustum &&
+                        !frustum->Intersects(draw.HasWorldBounds ? draw.WorldBounds :
+                                                                   draw.LocalBounds.Transformed(draw.Transform)))
+                        continue;
+                    view.Culling.InFrustum += draw.SectionCount;
+                    KANS_FRAME_STAT(++view.Culling.BoundsVisible;)
+                }
                 if (!draw.Ready)
                     continue;
-                const auto center = glm::vec3(draw.Transform * glm::vec4(draw.LocalBounds.Center(), 1));
-                const auto offset = center - view.Scene.sceneCamera.Position;
-                view.MaterialOrder.push_back({i, draw.Render, glm::dot(offset, offset)});
+                if (IsTransparentMaterial(draw.Render.AlphaMode))
+                {
+                    const auto center = glm::vec3(draw.Transform * glm::vec4(draw.LocalBounds.Center(), 1));
+                    const auto offset = center - view.Scene.sceneCamera.Position;
+                    transparent.push_back({i, draw.Render, glm::dot(offset, offset)});
+                }
+                else
+                    view.MaterialOrder.push_back({i, draw.Render, 0});
             }
             for (size_t i = 0; i < view.Texts.size(); ++i)
             {
@@ -105,7 +116,7 @@ namespace Kans
                 const auto          offset = center - view.Scene.sceneCamera.Position;
                 MaterialRenderState render;
                 render.AlphaMode = MaterialAlphaMode::Blend;
-                view.MaterialOrder.push_back({i, render, glm::dot(offset, offset), true, text.Style.AlwaysOnTop});
+                transparent.push_back({i, render, glm::dot(offset, offset), true, text.Style.AlwaysOnTop});
             }
             for (size_t i = 0; i < view.UIs.size(); ++i)
             {
@@ -115,19 +126,16 @@ namespace Kans
                 auto                offset = ui.WorldBounds.Center() - view.Scene.sceneCamera.Position;
                 MaterialRenderState render;
                 render.AlphaMode = MaterialAlphaMode::Blend;
-                view.MaterialOrder.push_back({i, render, glm::dot(offset, offset), false, ui.AlwaysOnTop, true});
+                transparent.push_back({i, render, glm::dot(offset, offset), false, ui.AlwaysOnTop, true});
             }
         }
         KANS_PROFILE_SCOPE("Sort scene draw lists");
-        std::stable_sort(view.MaterialOrder.begin(), view.MaterialOrder.end(), [](const auto& a, const auto& b) {
+        std::stable_sort(transparent.begin(), transparent.end(), [](const auto& a, const auto& b) {
             if (a.AlwaysOnTop != b.AlwaysOnTop)
                 return !a.AlwaysOnTop;
-            bool aBlend = IsTransparentMaterial(a.Render.AlphaMode);
-            bool bBlend = IsTransparentMaterial(b.Render.AlphaMode);
-            if (aBlend != bBlend)
-                return !aBlend;
-            return aBlend && a.DistanceSquared > b.DistanceSquared;
+            return a.DistanceSquared > b.DistanceSquared;
         });
+        view.MaterialOrder.insert(view.MaterialOrder.end(), transparent.begin(), transparent.end());
         for (const auto& draw : view.MaterialOrder)
         {
             if (draw.Text || draw.UI)
