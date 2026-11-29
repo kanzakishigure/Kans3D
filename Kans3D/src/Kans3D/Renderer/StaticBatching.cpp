@@ -256,7 +256,32 @@ namespace Kans
             candidateDraws.push_back(i);
         }
 
-        const auto                  groups = GroupStaticBatchSections(candidates);
+        auto groups = GroupStaticBatchSections(candidates);
+        // Keep sections in their shared source mesh when baking would produce
+        // multiple copies of that section across cells.
+        using InstanceKey      = std::tuple<MeshKey, AssetID, uint32_t, bool, bool>;
+        const auto instanceKey = [](const StaticBatchSection& section) -> InstanceKey {
+            return {section.Mesh, section.Material, section.Section, section.CastShadows, section.ReceiveShadows};
+        };
+        std::map<InstanceKey, std::pair<const StaticBatchKey*, bool>> cells;
+        for (const auto& [key, indices] : groups)
+            for (auto i : indices)
+            {
+                auto& [first, multiple] = cells[instanceKey(candidates[i])];
+                if (!first)
+                    first = &key;
+                else
+                    multiple |= first != &key;
+            }
+        for (auto it = groups.begin(); it != groups.end();)
+        {
+            auto& indices = it->second;
+            indices.erase(std::remove_if(indices.begin(),
+                                         indices.end(),
+                                         [&](size_t index) { return cells.at(instanceKey(candidates[index])).second; }),
+                          indices.end());
+            it = indices.size() < 2 ? groups.erase(it) : std::next(it);
+        }
         std::vector<bool>           replaced(worldDrawCount);
         std::vector<ViewShaderDraw> batches;
         if (!cache)

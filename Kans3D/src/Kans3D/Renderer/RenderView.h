@@ -136,6 +136,9 @@ namespace Kans
         uint8_t                               CustomStencil     = 0;
         Mobility                              RenderMobility    = Mobility::Movable;
         uint32_t                              SectionCount      = 1;
+        const GpuMesh*                        InstanceMesh      = nullptr;
+        const GpuMaterialBindings*            InstanceBindings  = nullptr;
+        bool                                  InstanceOrdered   = true;
     };
     struct ViewGeometryDraw
     {

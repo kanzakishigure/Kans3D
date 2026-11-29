@@ -730,6 +730,27 @@ namespace Kans::RenderHardware
                               VK_ACCESS_2_MEMORY_WRITE_BIT)) != 0;
         }
         constexpr Access HostRead {VK_PIPELINE_STAGE_2_HOST_BIT, VK_ACCESS_2_HOST_READ_BIT};
+        struct NativeVertexView
+        {
+            VkBuffer     Buffer = VK_NULL_HANDLE;
+            VkDeviceSize Offset = 0;
+
+            bool operator!=(const NativeVertexView& other) const
+            {
+                return Buffer != other.Buffer || Offset != other.Offset;
+            }
+        };
+        struct NativeIndexView
+        {
+            VkBuffer     Buffer = VK_NULL_HANDLE;
+            VkDeviceSize Offset = 0;
+            VkIndexType  Type   = VK_INDEX_TYPE_UINT32;
+
+            bool operator!=(const NativeIndexView& other) const
+            {
+                return Buffer != other.Buffer || Offset != other.Offset || Type != other.Type;
+            }
+        };
         struct Execution
         {
             std::shared_ptr<State>              Owner;
@@ -756,6 +777,17 @@ namespace Kans::RenderHardware
                 BufferBarriers.clear();
                 ImageBarriers.clear();
             }
+            const VKPipeline* GraphicsPipeline = nullptr;
+            struct GraphicsSet
+            {
+                const VKGroup*  Group   = nullptr;
+                const uint32_t* Offsets = nullptr;
+                size_t          Count   = 0;
+            };
+            std::array<GraphicsSet, 4>       GraphicsSets {};
+            std::array<NativeVertexView, 16> GraphicsVertices {};
+            NativeIndexView                  GraphicsIndex;
+            std::array<uint8_t, 128>         GraphicsPush {};
             const char* Label;
             explicit Execution(std::shared_ptr<State> state, const char* label = nullptr) :
                 Owner(std::move(state)), Frame(&Owner->Current()), Label(label)
@@ -779,6 +811,10 @@ namespace Kans::RenderHardware
                     ++Owner->CommandBufferAllocations;
                 }
                 Native = buffers[Frame->NextCommandBuffer++];
+                GraphicsPipeline = nullptr;
+                GraphicsSets     = {};
+                GraphicsVertices = {};
+                GraphicsIndex    = {};
                 VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
                 begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
                 Check(vkBeginCommandBuffer(Native, &begin));
@@ -1180,7 +1216,30 @@ namespace Kans::RenderHardware
                 KANS_FRAME_STAT(CountCategory(instances, triangles, false);)
             }
             uint32_t                                     RenderingWidth = 0, RenderingHeight = 0;
-            std::vector<std::function<void(Execution&)>> Recorded;
+            struct DirectDraw
+            {
+                uint32_t Elements, Instances, First, FirstInstance;
+                int32_t  BaseVertex;
+                bool     Indexed;
+            };
+            struct GraphicsState
+            {
+                const VKPipeline* Pipeline = nullptr;
+                struct Set
+                {
+                    const VKGroup* Group  = nullptr;
+                    size_t         Offset = 0, Count = 0;
+                };
+                std::array<Set, 4>               Sets {};
+                std::array<NativeVertexView, 16> Vertices {};
+                NativeIndexView                  Index;
+                std::array<uint8_t, 128>         Push;
+            };
+            using RecordedCommand = std::variant<std::function<void(Execution&)>, DirectDraw, size_t>;
+            std::vector<RecordedCommand> Recorded;
+            std::vector<GraphicsState>   GraphicsStates;
+            std::vector<uint32_t>        DynamicOffsets;
+            bool                         GraphicsDirty = true, GraphicsUsesValid = false, GraphicsUsesIndex = false;
             std::vector<std::shared_ptr<VKBuffer>>       Readbacks;
             std::vector<std::shared_ptr<VKQueries>>      QueryWrites;
             std::vector<Handle<Resource>>                Temporary;
@@ -1211,6 +1270,8 @@ namespace Kans::RenderHardware
                     --query->PendingWrites;
                 QueryWrites.clear();
                 Recorded.clear();
+                GraphicsStates.clear();
+                DynamicOffsets.clear();
                 Temporary.clear();
                 BoundPipeline.reset();
                 BoundCompute.reset();
@@ -1301,6 +1362,8 @@ namespace Kans::RenderHardware
                 Uses           = std::make_shared<ScopeUses>();
                 RenderingInfo  = desc;
                 StorageWritten = false;
+                GraphicsUsesValid = false;
+                GraphicsDirty     = true;
                 Recorded.push_back([state = Owner, desc, width, height, uses = Uses](Execution& e) {
                     uses->Prepare(e, desc.Depth);
                     std::vector<VkRenderingAttachmentInfo> colors;
@@ -1449,17 +1512,32 @@ namespace Kans::RenderHardware
             void BindPipeline(const Handle<Pipeline>& pipeline) override
             {
                 Inside();
+                if (BoundPipeline && BoundPipeline == pipeline)
+                    return;
                 BoundPipeline = Cast<VKPipeline>(pipeline, Owner);
                 BoundCompute.reset();
+                GraphicsDirty     = true;
+                GraphicsUsesValid = false;
                 RetainedBindings.push_back(pipeline);
             }
             void BindGroup(const Handle<RenderHardware::BindGroup>& group) override
             {
                 Mutable();
-                auto g                                  = Cast<VKGroup>(group, Owner);
-                Groups[g->Desc.Layout->GetDesc().Group] = g;
-                GroupOffsets.erase(g->Desc.Layout->GetDesc().Group);
-                RetainedBindings.push_back(g);
+                auto       g    = Cast<VKGroup>(group, Owner);
+                const auto slot = g->Desc.Layout->GetDesc().Group;
+                SetGroup(slot, g);
+                if (GroupOffsets.erase(slot))
+                    GraphicsDirty = true;
+            }
+            void SetGroup(uint32_t slot, const std::shared_ptr<VKGroup>& group)
+            {
+                auto& bound = Groups[slot];
+                if (bound == group)
+                    return;
+                bound             = group;
+                GraphicsDirty     = true;
+                GraphicsUsesValid = false;
+                RetainedBindings.push_back(group);
             }
             void Retain(const std::shared_ptr<void>& owner) override
             {
@@ -1468,12 +1546,24 @@ namespace Kans::RenderHardware
                 if (RetainedOwners.empty() || RetainedOwners.back() != owner)
                     RetainedOwners.push_back(owner);
             }
-            void BindGroup(const Handle<RenderHardware::BindGroup>& group,
-                           const std::vector<uint32_t>&             offsets) override
+            void
+            BindGroup(const Handle<RenderHardware::BindGroup>& group, const uint32_t* offsets, size_t count) override
             {
                 Mutable();
                 auto g = Cast<VKGroup>(group, Owner);
-                Require(offsets.size() == g->DynamicOffsets.size(), "Dynamic offset count mismatch");
+                Require(count == g->DynamicOffsets.size() && (!count || offsets), "Dynamic offset count mismatch");
+                if (!count)
+                {
+                    BindGroup(group);
+                    return;
+                }
+                const auto slot     = g->Desc.Layout->GetDesc().Group;
+                const auto previous = GroupOffsets.find(slot);
+                if (const auto bound = Groups.find(slot);
+                    bound != Groups.end() && bound->second == g && previous != GroupOffsets.end() &&
+                    previous->second.size() == count &&
+                    std::equal(previous->second.begin(), previous->second.end(), offsets))
+                    return;
                 size_t index = 0;
                 for (size_t i = 0; i < g->Desc.Entries.size(); ++i)
                 {
@@ -1492,8 +1582,10 @@ namespace Kans::RenderHardware
                           bytes);
                     ++index;
                 }
-                BindGroup(group);
-                GroupOffsets[g->Desc.Layout->GetDesc().Group] = offsets;
+                SetGroup(slot, g);
+                auto& dynamic = GroupOffsets[slot];
+                dynamic.assign(offsets, offsets + count);
+                GraphicsDirty = true;
             }
             void PushConstants(uint32_t offset, const void* data, uint32_t bytes) override
             {
@@ -1503,36 +1595,55 @@ namespace Kans::RenderHardware
                 Range(BoundCompute ? BoundCompute->Desc.PushConstantBytes : BoundPipeline->Desc.PushConstantBytes,
                       offset,
                       bytes);
-                std::memcpy(PushData.data() + offset, data, bytes);
+                if (std::memcmp(PushData.data() + offset, data, bytes) != 0)
+                {
+                    std::memcpy(PushData.data() + offset, data, bytes);
+                    GraphicsDirty = true;
+                }
             }
-            void BindVertexBuffers(const std::vector<VertexBufferView>& buffers) override
+            void BindVertexBuffers(const VertexBufferView* buffers, size_t count) override
             {
                 Inside();
-                for (auto view : buffers)
+                for (size_t i = 0; i < count; ++i)
                 {
+                    const auto& view     = buffers[i];
+                    auto        existing = Vertices.find(view.Slot);
+                    if (existing != Vertices.end() && existing->second.Resource == view.Resource &&
+                        existing->second.Offset == view.Offset)
+                        continue;
                     auto b = Cast<VKBuffer>(view.Resource, Owner);
                     Require(Has(b->Desc.Usage, BufferUsage::Vertex) && view.Offset < b->Desc.Bytes && view.Slot < 16,
                             "Invalid vertex buffer view");
+                    if (existing == Vertices.end() || existing->second.Resource != view.Resource)
+                        RetainedBindings.push_back(b);
                     Vertices[view.Slot] = view;
-                    RetainedBindings.push_back(b);
+                    GraphicsDirty       = true;
+                    GraphicsUsesValid   = false;
                 }
             }
             void BindIndexBuffer(const Handle<Buffer>& buffer, IndexType type, size_t offset) override
             {
                 Inside();
+                if (BoundIndex && BoundIndex == buffer && IndexFormat == type && IndexOffset == offset)
+                    return;
                 auto b = Cast<VKBuffer>(buffer, Owner);
                 Require(Has(b->Desc.Usage, BufferUsage::Index) && offset < b->Desc.Bytes &&
                             offset % (type == IndexType::Uint16 ? 2 : 4) == 0,
                         "Invalid index buffer view");
-                BoundIndex  = b;
+                if (BoundIndex != b)
+                    RetainedBindings.push_back(b);
+                BoundIndex        = std::move(b);
                 IndexFormat = type;
                 IndexOffset = offset;
-                RetainedBindings.push_back(b);
+                GraphicsDirty     = true;
+                GraphicsUsesValid = false;
             }
-            void PrepareDraw(bool indexed)
+            void ValidateDrawUses(bool indexed)
             {
                 Inside();
                 Require(bool(BoundPipeline), "Draw requires pipeline");
+                if (GraphicsUsesValid && !StorageWritten && (!indexed || GraphicsUsesIndex))
+                    return;
                 const auto& d = BoundPipeline->Desc;
                 Require(d.Samples ==
                             (RenderingInfo.Colors.empty() ? RenderingInfo.Depth.Target : RenderingInfo.Colors[0].Target)
@@ -1691,62 +1802,127 @@ namespace Kans::RenderHardware
                     Require(bool(BoundIndex), "Indexed draw requires index buffer");
                     Uses->Buffer(BoundIndex, {VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT, VK_ACCESS_2_INDEX_READ_BIT});
                 }
-                Recorded.push_back([pipeline    = BoundPipeline,
-                                    groups      = Groups,
-                                    offsets     = GroupOffsets,
-                                    vertices    = Vertices,
-                                    index       = indexed ? BoundIndex : nullptr,
-                                    indexFormat = IndexFormat,
-                                    indexOffset = IndexOffset,
-                                    push        = PushData](Execution& e) {
+                GraphicsUsesValid = true;
+                GraphicsUsesIndex = indexed;
+            }
+            void PrepareDraw(bool indexed)
+            {
+                ValidateDrawUses(indexed);
+                if (!GraphicsDirty)
+                    return;
+                const auto& desc  = BoundPipeline->Desc;
+                auto&       state = GraphicsStates.emplace_back();
+                state.Pipeline    = BoundPipeline.get();
+                for (const auto& layout : desc.GroupLayouts)
+                {
+                    const auto  slot     = layout->GetDesc().Group;
+                    const auto& group    = Groups.at(slot);
+                    const auto  override = GroupOffsets.find(slot);
+                    const auto& offsets  = override == GroupOffsets.end() ? group->DynamicOffsets : override->second;
+                    state.Sets[slot]     = {group.get(), DynamicOffsets.size(), offsets.size()};
+                    DynamicOffsets.insert(DynamicOffsets.end(), offsets.begin(), offsets.end());
+                }
+                std::copy_n(PushData.begin(), desc.PushConstantBytes, state.Push.begin());
+                for (const auto& binding : desc.VertexBindings)
+                {
+                    const auto& view             = Vertices.at(binding.Slot);
+                    state.Vertices[binding.Slot] = {static_cast<const VKBuffer*>(view.Resource.get())->Native,
+                                                    view.Offset};
+                }
+                if (BoundIndex)
+                    state.Index = {BoundIndex->Native,
+                                   IndexOffset,
+                                   IndexFormat == IndexType::Uint16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32};
+                GraphicsDirty = false;
+                Recorded.emplace_back(GraphicsStates.size() - 1);
+            }
+            void ReplayGraphicsState(Execution& e, const GraphicsState& state) const
+            {
+                const auto* pipeline       = state.Pipeline;
+                const auto& desc           = pipeline->Desc;
+                const auto* previous       = e.GraphicsPipeline;
+                const bool  pushCompatible = previous && previous->Desc.PushConstantBytes == desc.PushConstantBytes;
+                if (previous != pipeline)
+                {
                     vkCmdBindPipeline(e.Native, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->Native);
-                    KANS_FRAME_STAT(if (e.Owner->Native.ProfileFrames) {
-                        ++e.Owner->Native.FrameCounters.PipelineBinds;
-                        e.Owner->Native.FrameCounters.DescriptorSetBinds += pipeline->Desc.GroupLayouts.size();
-                    })
-                    for (const auto& layout : pipeline->Desc.GroupLayouts)
+                    KANS_FRAME_STAT(if (e.Owner->Native.ProfileFrames)++ e.Owner->Native.FrameCounters.PipelineBinds;)
+                    // Conservatively invalidate all sets when the layout changes.
+                    if (!pushCompatible || previous->Desc.GroupLayouts != desc.GroupLayouts)
+                        e.GraphicsSets = {};
+                    e.GraphicsPipeline = pipeline;
+                }
+                for (const auto& layout : desc.GroupLayouts)
+                {
+                    const auto  slot    = layout->GetDesc().Group;
+                    const auto& set     = state.Sets[slot];
+                    const auto  offsets = set.Count ? DynamicOffsets.data() + set.Offset : nullptr;
+                    auto&       bound   = e.GraphicsSets[slot];
+                    if (bound.Group == set.Group && bound.Count == set.Count &&
+                        (!set.Count || std::equal(offsets, offsets + set.Count, bound.Offsets)))
+                        continue;
+                    const auto native = set.Group->Set->Native;
+                    vkCmdBindDescriptorSets(e.Native,
+                                            VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                            pipeline->Layout,
+                                            slot,
+                                            1,
+                                            &native,
+                                            uint32_t(set.Count),
+                                            offsets);
+                    bound = {set.Group, offsets, set.Count};
+                    KANS_FRAME_STAT(
+                        if (e.Owner->Native.ProfileFrames)++ e.Owner->Native.FrameCounters.DescriptorSetBinds;)
+                }
+                const auto bytes = desc.PushConstantBytes;
+                if (bytes && (!pushCompatible || std::memcmp(e.GraphicsPush.data(), state.Push.data(), bytes) != 0))
+                {
+                    vkCmdPushConstants(
+                        e.Native, pipeline->Layout, VK_SHADER_STAGE_ALL_GRAPHICS, 0, bytes, state.Push.data());
+                    std::copy_n(state.Push.begin(), bytes, e.GraphicsPush.begin());
+                }
+                for (const auto& binding : desc.VertexBindings)
+                {
+                    const auto  slot = binding.Slot;
+                    const auto& view = state.Vertices[slot];
+                    if (e.GraphicsVertices[slot] != view)
                     {
-                        auto        slot  = layout->GetDesc().Group;
-                        const auto& group = groups.at(slot);
-                        const auto& dynamic = offsets.count(slot) ? offsets.at(slot) : group->DynamicOffsets;
-                        auto        set   = group->Set->Native;
-                        vkCmdBindDescriptorSets(e.Native,
-                                                VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                                pipeline->Layout,
-                                                slot,
-                                                1,
-                                                &set,
-                                                uint32_t(dynamic.size()),
-                                                dynamic.data());
+                        vkCmdBindVertexBuffers(e.Native, slot, 1, &view.Buffer, &view.Offset);
+                        e.GraphicsVertices[slot] = view;
                     }
-                    if (pipeline->Desc.PushConstantBytes)
-                        vkCmdPushConstants(e.Native,
-                                           pipeline->Layout,
-                                           VK_SHADER_STAGE_ALL_GRAPHICS,
-                                           0,
-                                           pipeline->Desc.PushConstantBytes,
-                                           push.data());
-                    for (auto b : pipeline->Desc.VertexBindings)
+                }
+                if (state.Index.Buffer && e.GraphicsIndex != state.Index)
+                {
+                    vkCmdBindIndexBuffer(e.Native, state.Index.Buffer, state.Index.Offset, state.Index.Type);
+                    e.GraphicsIndex = state.Index;
+                }
+            }
+            void Replay(Execution& e) const
+            {
+                for (const auto& command : Recorded)
+                {
+                    if (const auto* draw = std::get_if<DirectDraw>(&command))
                     {
-                        const auto&  view   = vertices.at(b.Slot);
-                        auto         buffer = Cast<VKBuffer>(view.Resource, e.Owner)->Native;
-                        VkDeviceSize offset = view.Offset;
-                        vkCmdBindVertexBuffers(e.Native, b.Slot, 1, &buffer, &offset);
+                        if (draw->Indexed)
+                            vkCmdDrawIndexed(e.Native,
+                                             draw->Elements,
+                                             draw->Instances,
+                                             draw->First,
+                                             draw->BaseVertex,
+                                             draw->FirstInstance);
+                        else
+                            vkCmdDraw(e.Native, draw->Elements, draw->Instances, draw->First, draw->FirstInstance);
                     }
-                    if (index)
-                        vkCmdBindIndexBuffer(e.Native,
-                                             index->Native,
-                                             indexOffset,
-                                             indexFormat == IndexType::Uint16 ? VK_INDEX_TYPE_UINT16 :
-                                                                                VK_INDEX_TYPE_UINT32);
-                });
+                    else if (const auto* state = std::get_if<size_t>(&command))
+                        ReplayGraphicsState(e, GraphicsStates[*state]);
+                    else
+                        std::get<std::function<void(Execution&)>>(command)(e);
+                }
             }
             void Draw(uint32_t vertices, uint32_t instances, uint32_t firstVertex, uint32_t firstInstance) override
             {
                 PrepareDraw(false);
                 CountDraw(vertices, instances);
-                Recorded.push_back(
-                    [=](Execution& e) { vkCmdDraw(e.Native, vertices, instances, firstVertex, firstInstance); });
+                Recorded.emplace_back(DirectDraw {vertices, instances, firstVertex, firstInstance, 0, false});
             }
             void DrawIndexed(uint32_t indices,
                              uint32_t instances,
@@ -1760,9 +1936,7 @@ namespace Kans::RenderHardware
                       size_t(indices) * (IndexFormat == IndexType::Uint16 ? 2 : 4));
                 PrepareDraw(true);
                 CountDraw(indices, instances);
-                Recorded.push_back([=](Execution& e) {
-                    vkCmdDrawIndexed(e.Native, indices, instances, firstIndex, baseVertex, firstInstance);
-                });
+                Recorded.emplace_back(DirectDraw {indices, instances, firstIndex, firstInstance, baseVertex, true});
             }
 #include "VulkanCompute.inl"
             void CopyBuffer(const Handle<Buffer>& source,
@@ -2483,8 +2657,7 @@ namespace Kans::RenderHardware
                     if (name && Owner->Native.PrepareProfiler(Owner->ForceTracyRecording))
                         zone.emplace(Owner->Native.TracyQueue, execution.Native);
 #endif
-                    for (const auto& command : list->Recorded)
-                        command(execution);
+                    list->Replay(execution);
 #ifdef TRACY_ENABLE
                     if (zone)
                     {

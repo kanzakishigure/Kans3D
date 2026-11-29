@@ -82,19 +82,7 @@ namespace Kans
             return m_IBLSampler;
         }
         EntityPicker&    GetPickingService() { return m_Picker; }
-        std::shared_ptr<FrameUniforms> AcquireFrameUniforms()
-        {
-            for (const auto& storage : m_Uniforms)
-                if (storage.use_count() == 1)
-                {
-                    storage->Begin();
-                    return storage;
-                }
-            auto storage = std::make_shared<FrameUniforms>();
-            storage->Begin();
-            m_Uniforms.push_back(storage);
-            return storage;
-        }
+        std::shared_ptr<FrameUniforms> AcquireFrameUniforms() { return FrameUniforms::Acquire(m_Uniforms); }
         ToneMappingPass& GetToneMapping() { return m_ToneMapping; }
         AntiAliasingPass& GetAntiAliasing() { return m_AntiAliasing; }
         const GpuMesh&   GetCube();

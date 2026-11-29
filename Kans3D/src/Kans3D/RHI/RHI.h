@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -11,6 +12,7 @@
 namespace Kans
 {
     struct ShaderData;
+    struct ShaderProgramCode;
 }
 
 namespace Kans::RenderHardware
@@ -313,6 +315,7 @@ namespace Kans::RenderHardware
     public:
         std::string                     DebugName {};
         virtual uint32_t GetPushConstantBytes() const = 0;
+        virtual const ShaderProgramCode* GetProgramCode() const { return nullptr; }
         virtual std::array<uint32_t, 3> GetWorkgroupSize() const { return {0, 0, 0}; }
     };
     struct BindGroupLayoutEntry
@@ -612,11 +615,19 @@ namespace Kans::RenderHardware
         virtual void BindPipeline(const Handle<Pipeline>& pipeline)                                   = 0;
         virtual void BindGroup(const Handle<BindGroup>& group)                                        = 0;
         // Offsets in ascending buffer-binding order for the dynamic engine set (set 0).
-        virtual void BindGroup(const Handle<RenderHardware::BindGroup>& group, const std::vector<uint32_t>& offsets)
+        virtual void BindGroup(const Handle<RenderHardware::BindGroup>& group, const uint32_t* offsets, size_t count)
         {
-            if (!offsets.empty())
+            if (count)
                 throw std::runtime_error("Dynamic bind offsets unavailable");
             BindGroup(group);
+        }
+        void BindGroup(const Handle<RenderHardware::BindGroup>& group, std::initializer_list<uint32_t> offsets)
+        {
+            BindGroup(group, offsets.begin(), offsets.size());
+        }
+        void BindGroup(const Handle<RenderHardware::BindGroup>& group, const std::vector<uint32_t>& offsets)
+        {
+            BindGroup(group, offsets.data(), offsets.size());
         }
         // CPU ownership associated with this submission, released at command retirement.
         virtual void Retain(const std::shared_ptr<void>&)
@@ -624,7 +635,15 @@ namespace Kans::RenderHardware
             throw std::runtime_error("Submission ownership unavailable");
         }
         virtual void PushConstants(uint32_t offset, const void* data, uint32_t bytes)                 = 0;
-        virtual void BindVertexBuffers(const std::vector<VertexBufferView>& buffers)                  = 0;
+        virtual void BindVertexBuffers(const VertexBufferView* buffers, size_t count)                 = 0;
+        void         BindVertexBuffers(const std::vector<VertexBufferView>& buffers)
+        {
+            BindVertexBuffers(buffers.data(), buffers.size());
+        }
+        void BindVertexBuffers(std::initializer_list<VertexBufferView> buffers)
+        {
+            BindVertexBuffers(buffers.begin(), buffers.size());
+        }
         virtual void BindIndexBuffer(const Handle<Buffer>& buffer, IndexType type, size_t offset = 0) = 0;
         virtual void
         Draw(uint32_t vertices, uint32_t instances = 1, uint32_t firstVertex = 0, uint32_t firstInstance = 0) = 0;

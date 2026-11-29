@@ -78,14 +78,17 @@ namespace Kans
             const auto   align      = [alignment](size_t n) { return (n + alignment - 1) / alignment * alignment; };
             const size_t frameBytes = align(sizeof(frame)), stride = align(sizeof(EngineObjectUniforms));
             // One upload allocation for this pass; every draw owns immutable aligned ranges.
-            const auto           upload = AllocateUniforms(*commands, frameBytes + stride * View.MaterialOrder.size());
+            const auto                    batches = MaterialBatches(View);
+            std::vector<InstanceMatrices> matrices;
+            const auto           upload   = AllocateUniforms(*commands, frameBytes + stride * batches.Groups.size());
             auto                 uniforms = upload.Buffer;
-            std::vector<uint8_t> packed(frameBytes + stride * View.MaterialOrder.size());
+            std::vector<uint8_t> packed(frameBytes + stride * batches.Groups.size());
             std::memcpy(packed.data(), &frame, sizeof(frame));
             size_t               range       = 0;
             const auto           environment = GetMaterialEnvironment();
-            for (const auto& item : View.MaterialOrder)
+            for (const auto& batch : batches.Groups)
             {
+                const auto& item = View.MaterialOrder[batch.First];
                 if (item.Text || item.UI || item.AlwaysOnTop || IsTransparentMaterial(item.Render.AlphaMode))
                     continue;
                 const auto& draw = View.Draws[item.DrawIndex];
@@ -185,6 +188,15 @@ namespace Kans
                                          item.Render.ReceiveShadows && draw.ReceiveShadows ? 0.0f : 1.0f};
                 data.Frame = data.Object = uniforms;
                 data.UniformStorage      = UniformStorage;
+                if (!batch.Rest.empty())
+                {
+                    data.Instances = UploadInstanceMatrices(*UniformStorage, *device, batch, matrices, [&](size_t i) {
+                        const auto& matrix = View.Draws[View.MaterialOrder[i].DrawIndex].Transform;
+                        return InstanceMatrices {matrix, glm::transpose(glm::inverse(matrix))};
+                    });
+                    data.InstanceData   = &matrices;
+                    data.InstanceRender = object.MaterialRender;
+                }
                 data.FrameOffset         = upload.Offset;
                 data.ObjectOffset        = upload.Offset + range * stride + frameBytes;
                 std::memcpy(packed.data() + range * stride + frameBytes, &object, sizeof(object));
@@ -195,6 +207,7 @@ namespace Kans
                 if (!data.MaterialGroup)
                     continue;
                 bool recorded = false;
+                uint32_t calls    = 0;
                 Complete &= RecordMaterialDraw(*Assets(),
                                                *commands,
                                                *shader,
@@ -202,12 +215,13 @@ namespace Kans
                                                *mesh,
                                                data,
                                                selected == SIZE_MAX ? nullptr : &shader->Passes[selected],
-                                               &recorded);
+                                               &recorded,
+                                               &calls);
                 if (recorded)
                 {
-                    PrepassDraws.emplace(item.DrawIndex, PrepassDraw {data.MaterialGroup, instance->Images});
-                    ++Stats.PrepassDrawCalls;
-                    Stats.PrepassTriangles += mesh->Sections[draw.Section].IndexCount / 3;
+                    PrepassDraws.Save(View.Draws.size(), View, batch, {data.MaterialGroup, instance->Images});
+                    Stats.PrepassDrawCalls += calls;
+                    Stats.PrepassTriangles += uint64_t(mesh->Sections[draw.Section].IndexCount / 3) * batch.Count();
                     ++range;
                 }
                 for (const auto& image : instance->Images)

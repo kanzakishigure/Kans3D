@@ -144,7 +144,7 @@ void main() {
     velocity=abs(old.w)>1e-8 ? (old.xy/old.w-currentNDC)*.5 : vec2(0);
 }
 )";
-        std::string ObjectVertex(bool skinned)
+        std::string ObjectVertex(bool skinned, bool instanced)
         {
             std::string source = R"(#version 450
 #include <Kans3D/Engine.glsl>
@@ -156,6 +156,9 @@ layout(location=2) out vec2 uv;
 layout(location=3) out vec4 color;
 invariant gl_Position;
 )";
+            if (instanced)
+                source += "layout(location=8) in mat4 kans_Transform;\n"
+                          "layout(location=12) in mat4 kans_PreviousTransform;\n";
             if (skinned)
             {
                 source += R"(
@@ -185,12 +188,14 @@ vec3 currentPosition() { vec3 p=a_Position;
                       std::string(skinned ? "(previousObject.deformed.x!=0 ? currentPosition() : restPosition)" :
                                             "a_Position") +
                       ";\n";
+            source += instanced ? "vec3 world=vec3(kans_Transform*vec4(position,1));\n" :
+                                  "vec3 world=vec3(u_Object.Transform*vec4(position,1));\n";
             source += R"(
-    vec3 world=vec3(u_Object.Transform*vec4(position,1));
     gl_Position=u_Frame.ViewProjection*vec4(world,1);
     currentClip=u_Frame.ViewProjectionNoJitter*vec4(world,1);
 )";
-            source += "    previousClip=u_Frame.PreviousViewProjectionNoJitter*previousObject.transform*vec4(" +
+            source += std::string("    previousClip=u_Frame.PreviousViewProjectionNoJitter*") +
+                      (instanced ? "kans_PreviousTransform" : "previousObject.transform") + "*vec4(" +
                       std::string(skinned ? "(previousObject.deformed.y!=0 ? previousPosition() : restPosition)" :
                                             "a_Position") +
                       ",1);\n";
@@ -299,12 +304,8 @@ layout(set=1,binding=1) uniform sampler2D BaseColorMap;
         using namespace RenderHardware;
         const bool   drawStatic = pass == VelocityPass::Uncovered;
         const auto&  surfaces   = pass == VelocityPass::Prepass ? PrepassDraws : VelocitySurfaceDraws;
-        const size_t surfaceCount =
-            drawStatic ? std::count_if(surfaces.begin(),
-                                       surfaces.end(),
-                                       [&](const auto& surface) { return !PrepassDraws.count(surface.first); }) :
-                         surfaces.size();
-        if (drawStatic && !surfaceCount)
+        const auto   batches    = MaterialBatches(View, &surfaces, true, drawStatic);
+        if (drawStatic && batches.Groups.empty())
             return;
         if (!drawStatic)
         {
@@ -356,12 +357,13 @@ layout(set=1,binding=1) uniform sampler2D BaseColorMap;
             glm::mat4 Transform;
             glm::vec4 Deformed;
         };
-        const auto           stride = frameBytes + objectBytes + align(sizeof(PreviousObject));
-        std::vector<uint8_t>  packed(stride * surfaceCount);
-        auto   uniforms = packed.empty() ?
-                              Handle<RenderHardware::Buffer>() :
-                              device->CreateBuffer({packed.size(), BufferUsage::Uniform, MemoryUsage::Upload});
-        size_t range    = 0;
+        struct MotionMatrices
+        {
+            glm::mat4 Current, Previous;
+        };
+        static_assert(sizeof(MotionMatrices) == sizeof(InstanceMatrices), "Velocity instance vertex layout");
+        size_t                      drawsRecorded = 0;
+        std::vector<MotionMatrices> motionMatrices;
         std::vector<GraphUse> uses;
         const auto            use = [&](GraphUse added) {
             const auto existing = std::find_if(uses.begin(), uses.end(), [&](const auto& value) {
@@ -387,24 +389,14 @@ layout(set=1,binding=1) uniform sampler2D BaseColorMap;
         frame.ViewProjection = state.Current;
         frame.Projection     = DeviceProjection(state.Projection, device->GetCoordinateConventions());
         ApplyTemporalUniforms(frame);
-        for (const auto& item : View.MaterialOrder)
-        {
-            if (item.Text || item.UI || item.AlwaysOnTop || IsTransparentMaterial(item.Render.AlphaMode))
-                continue;
-            const auto surface = surfaces.find(item.DrawIndex);
-            if (surface == surfaces.end() || (drawStatic && PrepassDraws.count(item.DrawIndex)))
-                continue;
-            const auto& draw     = View.Draws[item.DrawIndex];
-            const auto* mesh     = GetMesh(draw.Mesh);
-            const auto* bindings = GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
-            const auto* shader   = bindings ? GetShader(draw.Material, bindings->Shader) : nullptr;
-            if (!draw.Ready || !mesh || draw.Section >= mesh->Sections.size() || !shader ||
-                shader->Domain != ShaderDomain::Surface)
-                continue;
-            const bool     skinned = bool(mesh->Skin);
-            VelocityObject anonymous;
-            auto*          object = &anonymous;
-            bool           first  = true;
+        const auto frameUpload = AllocateUniforms(*commands, frameBytes);
+        frameUpload.Buffer->Write(frameUpload.Offset, &frame, sizeof(frame));
+        use({graph.ImportBuffer("Velocity frame uniforms", frameUpload.Buffer), GraphAccess::UniformRead});
+        const auto environment = GetMaterialEnvironment();
+        const auto sampler     = Services.GetMaterialEnvironmentSampler();
+        const auto trackObject = [&](const ViewShaderDraw& draw, const GpuMesh* mesh, VelocityObject& anonymous) {
+            VelocityObject* object = &anonymous;
+            bool            first  = true;
             if (draw.EntityID != UUID(0))
             {
                 const TemporalState::Key key {
@@ -422,7 +414,7 @@ layout(set=1,binding=1) uniform sampler2D BaseColorMap;
                 current.LastSeen     = state.Frame;
                 current.Identity     = World.TemporalIdentity(draw.EntityID, draw.InstanceRoot);
                 current.MeshVertices = mesh->Vertices;
-                if (skinned)
+                if (mesh->Skin)
                 {
                     object->SkinPalette = Assets()->GetSkinningPalette(draw.SkinPose, mesh);
                     current.Deformed    = bool(object->SkinPalette);
@@ -440,8 +432,43 @@ layout(set=1,binding=1) uniform sampler2D BaseColorMap;
                     current.CurrentPalette  = history->CurrentPalette;
                 }
             }
+            return object;
+        };
+        for (const auto& batch : batches.Groups)
+        {
+            const auto& item     = View.MaterialOrder[batch.First];
+            const auto* surface  = surfaces.Get(item.DrawIndex);
+            const auto& draw     = View.Draws[item.DrawIndex];
+            const auto* mesh     = GetMesh(draw.Mesh);
+            const auto* bindings = GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
+            const auto* shader   = bindings ? GetShader(draw.Material, bindings->Shader) : nullptr;
+            if (!draw.Ready || !mesh || draw.Section >= mesh->Sections.size() || !shader ||
+                shader->Domain != ShaderDomain::Surface)
+                continue;
+            const bool     skinned   = bool(mesh->Skin);
+            const bool     instanced = !batch.Rest.empty();
+            VelocityObject anonymous;
+            auto*          object   = trackObject(draw, mesh, anonymous);
+            auto&          current  = object->Current;
             const auto& previous = object->Reset ? current : *object->Previous;
-            const auto  upload = [&](Handle<RenderHardware::Buffer>& buffer, const std::vector<glm::mat4>& data) {
+            motionMatrices.clear();
+            if (instanced)
+            {
+                motionMatrices.reserve(batch.Count());
+                if (object->Moving || drawStatic)
+                    motionMatrices.push_back({current.Transform, previous.Transform});
+                for (auto index : batch.Rest)
+                {
+                    VelocityObject otherAnonymous;
+                    const auto&    member = View.Draws[View.MaterialOrder[index].DrawIndex];
+                    const auto*    other  = trackObject(member, mesh, otherAnonymous);
+                    if (other->Moving || drawStatic)
+                        motionMatrices.push_back(
+                            {other->Current.Transform,
+                             other->Reset ? other->Current.Transform : other->Previous->Transform});
+                }
+            }
+            const auto upload = [&](Handle<RenderHardware::Buffer>& buffer, const std::vector<glm::mat4>& data) {
                 if (rendering)
                 {
                     commands->EndRendering();
@@ -470,20 +497,18 @@ layout(set=1,binding=1) uniform sampler2D BaseColorMap;
                 upload(current.PreviousPalette, previous.Palette);
                 object->UploadedPrevious = true;
             }
-            if (object->Moving || drawStatic)
+            if (instanced ? !motionMatrices.empty() : object->Moving || drawStatic)
             {
                 const bool           standard = IsStandardShader(bindings->Shader);
-                const auto           offset   = range * stride;
+                const auto           uniform  = AllocateUniforms(*commands, objectBytes + sizeof(PreviousObject));
                 EngineObjectUniforms objectUniforms;
                 objectUniforms.Transform      = current.Transform;
                 objectUniforms.MaterialRender = {
                     float(item.Render.AlphaMode), item.Render.AlphaCutoff, float(item.Render.DoubleSided), 0};
-                std::memcpy(packed.data() + offset, &frame, sizeof(frame));
-                std::memcpy(packed.data() + offset + frameBytes, &objectUniforms, sizeof(objectUniforms));
+                uniform.Buffer->Write(uniform.Offset, &objectUniforms, sizeof(objectUniforms));
                 const PreviousObject previousUniforms {previous.Transform,
                                                        {float(current.Deformed), float(previous.Deformed), 0, 0}};
-                std::memcpy(
-                    packed.data() + offset + frameBytes + objectBytes, &previousUniforms, sizeof(previousUniforms));
+                uniform.Buffer->Write(uniform.Offset + objectBytes, &previousUniforms, sizeof(previousUniforms));
                 Handle<BindGroup> skinGroup;
                 if (skinned)
                 {
@@ -518,10 +543,11 @@ layout(set=1,binding=1) uniform sampler2D BaseColorMap;
                 }
                 begin();
                 PipelineDesc pipeline;
-                const auto   vertex = ObjectVertex(skinned), fragment = ObjectFragment(standard);
+                const auto   vertex = ObjectVertex(skinned, instanced), fragment = ObjectFragment(standard);
                 pipeline.Program = Services.GetInternalProgram(
-                    skinned ? (standard ? "Skinned Standard velocity" : "Skinned velocity") :
-                              (standard ? "Standard velocity" : "Static velocity"),
+                    skinned   ? (standard ? "Skinned Standard velocity" : "Skinned velocity") :
+                    instanced ? (standard ? "Instanced Standard velocity" : "Instanced velocity") :
+                                (standard ? "Standard velocity" : "Static velocity"),
                     vertex.c_str(),
                     fragment.c_str());
                 pipeline.GroupLayouts = {state.ObjectLayout,
@@ -540,6 +566,8 @@ layout(set=1,binding=1) uniform sampler2D BaseColorMap;
                     pipeline.VertexBindings.resize(1);
                     pipeline.Attributes.resize(5);
                 }
+                if (instanced)
+                    AddInstanceMatrixInput(pipeline);
                 pipeline.ColorFormats              = {Format::RG16Float};
                 pipeline.HasDepthStencil           = true;
                 pipeline.DepthStencilFormat        = Output.GetDepth()->GetDesc().PixelFormat;
@@ -553,25 +581,27 @@ layout(set=1,binding=1) uniform sampler2D BaseColorMap;
                 pipeline.Rasterizer.DepthBiasConstant = -1;
                 pipeline.Blends.resize(1);
                 commands->BindPipeline(Services.CachedPipeline(pipeline));
-                const auto environment = GetMaterialEnvironment();
-                commands->BindGroup(device->CreateBindGroup(
-                    {state.ObjectLayout,
-                     {{0, uniforms, offset, sizeof(frame)},
-                      {1, uniforms, offset + frameBytes, sizeof(objectUniforms)},
-                      {2, {}, 0, 0, environment[0], Services.GetMaterialEnvironmentSampler()},
-                      {3, {}, 0, 0, environment[1], Services.GetMaterialEnvironmentSampler()},
-                      {4, {}, 0, 0, environment[2], Services.GetMaterialEnvironmentSampler()},
-                      {15, uniforms, offset + frameBytes + objectBytes, sizeof(previousUniforms)}}}));
+                commands->BindGroup(
+                    UniformStorage->Group(*device,
+                                          {state.ObjectLayout,
+                                           {{0, frameUpload.Buffer, 0, sizeof(frame)},
+                                            {1, uniform.Buffer, 0, sizeof(objectUniforms)},
+                                            {2, {}, 0, 0, environment[0], sampler},
+                                            {3, {}, 0, 0, environment[1], sampler},
+                                            {4, {}, 0, 0, environment[2], sampler},
+                                            {15, uniform.Buffer, 0, sizeof(previousUniforms)}}}),
+                    {uint32_t(frameUpload.Offset), uint32_t(uniform.Offset), uint32_t(uniform.Offset + objectBytes)});
+                use({graph.ImportBuffer("Velocity object uniforms", uniform.Buffer), GraphAccess::UniformRead});
                 for (const auto& image : environment)
                     use({graph.ImportTexture("Velocity engine input", image), GraphAccess::SampledRead});
                 if (standard)
                 {
-                    commands->BindGroup(surface->second.Material);
-                    for (const auto& image : surface->second.Images)
+                    commands->BindGroup(surface->Material);
+                    for (const auto& image : surface->Images)
                         use({graph.ImportTexture("Velocity alpha input", image), GraphAccess::SampledRead});
                 }
                 else
-                    commands->BindGroup(device->CreateBindGroup({state.EmptyMaterialLayout, {}}));
+                    commands->BindGroup(UniformStorage->Group(*device, {state.EmptyMaterialLayout, {}}));
                 const auto bindVertices = mesh->BindVertices ? mesh->BindVertices : mesh->Vertices;
                 use({graph.ImportBuffer("Velocity bind vertices", bindVertices), GraphAccess::VertexRead});
                 if (skinned)
@@ -583,22 +613,26 @@ layout(set=1,binding=1) uniform sampler2D BaseColorMap;
                 }
                 else
                     commands->BindVertexBuffers({{0, bindVertices, 0}});
+                if (instanced)
+                {
+                    const auto bytes          = motionMatrices.size() * sizeof(MotionMatrices);
+                    const auto instanceUpload = AllocateUniforms(*commands, bytes);
+                    instanceUpload.Buffer->Write(instanceUpload.Offset, motionMatrices.data(), bytes);
+                    // The same upload block can contain both uniform and vertex input.
+                    commands->BindVertexBuffers({{3, instanceUpload.Buffer, instanceUpload.Offset}});
+                }
                 use({graph.ImportBuffer("Velocity indices", mesh->Indices), GraphAccess::IndexRead});
                 commands->BindIndexBuffer(mesh->Indices, IndexType::Uint32);
                 const auto& section = mesh->Sections[draw.Section];
-                commands->DrawIndexed(section.IndexCount, 1, section.FirstIndex);
+                commands->DrawIndexed(
+                    section.IndexCount, instanced ? uint32_t(motionMatrices.size()) : 1, section.FirstIndex);
                 ++Stats.VelocityDrawCalls;
-                ++range;
+                ++drawsRecorded;
             }
-        }
-        if (range)
-        {
-            uniforms->Write(0, packed.data(), range * stride);
-            use({graph.ImportBuffer("Velocity uniforms", uniforms), GraphAccess::UniformRead});
         }
         if (rendering)
             commands->EndRendering();
-        if (!drawStatic || range)
+        if (!drawStatic || drawsRecorded)
             Order(graph,
                   graph.AddRecordedPass(drawStatic ? "Object velocity (post-opaque)" : "Object velocity",
                                         std::move(uses),

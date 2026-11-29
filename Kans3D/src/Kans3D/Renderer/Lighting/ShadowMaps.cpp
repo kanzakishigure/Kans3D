@@ -338,6 +338,7 @@ namespace Kans
             const GpuMesh*                       Mesh;
             MaterialPassData                     Data;
             size_t                               Pass = SIZE_MAX;
+            std::vector<InstanceMatrices>        Matrices;
         };
         std::vector<Draw>     draws;
         std::vector<GraphUse> uses {{target, GraphAccess::DepthWrite}};
@@ -361,13 +362,21 @@ namespace Kans
         auto       buffer          = frameUpload.Buffer;
         buffer->Write(frameUpload.Offset, &uniforms, sizeof(uniforms));
         // MaterialOrder has the main camera's frustum culling, independent of depth visibility.
-        for (const auto& item : frame.View.MaterialOrder)
+        // Keeping adjacent runs preserves stencil precedence at equal depth.
+        MeshInstanceBatches batches;
+        for (size_t i = 0; i < frame.View.MaterialOrder.size(); ++i)
         {
-            if (item.Text || item.UI)
-                continue;
-            const auto& draw = frame.View.Draws[item.DrawIndex];
-            if (!draw.RenderCustomDepth)
-                continue;
+            const auto& item = frame.View.MaterialOrder[i];
+            if (!item.Text && !item.UI)
+            {
+                const auto& draw = frame.View.Draws[item.DrawIndex];
+                if (draw.RenderCustomDepth)
+                    batches.Add(i, {draw.InstanceMesh, draw.InstanceBindings, draw.Section, draw.CustomStencil}, true);
+            }
+        }
+        for (const auto& batch : batches.Groups)
+        {
+            const auto& draw     = frame.View.Draws[frame.View.MaterialOrder[batch.First].DrawIndex];
             const auto* mesh     = frame.GetMesh(draw.Mesh);
             const auto* bindings = frame.GetBindings(draw.Material, false);
             const auto* shader   = bindings ? frame.GetShader(draw.Material, bindings->Shader) : nullptr;
@@ -453,22 +462,35 @@ namespace Kans
                 for (const auto& image : data.Shadows->Points)
                     sampled(image);
             }
+            std::vector<InstanceMatrices> matrices;
+            if (!batch.Rest.empty())
+            {
+                data.Instances =
+                    UploadInstanceMatrices(*frame.UniformStorage, *device, batch, matrices, [&](size_t index) {
+                        const auto& matrix = frame.View.Draws[frame.View.MaterialOrder[index].DrawIndex].Transform;
+                        return InstanceMatrices {matrix, glm::transpose(glm::inverse(matrix))};
+                    });
+                data.InstanceRender = object.MaterialRender;
+            }
             draws.push_back({std::make_shared<GpuShader>(shader->Snapshot()),
                              std::make_shared<GpuMaterialBindings>(instance->Snapshot()),
                              mesh,
                              data,
-                             selected});
+                             selected,
+                             std::move(matrices)});
         }
-        const auto pass =
-            graph.AddPass("Custom depth/stencil", std::move(uses), [&frame, target, draws = std::move(draws)](auto& c) {
+        const auto pass = graph.AddPass(
+            "Custom depth/stencil", std::move(uses), [&frame, target, draws = std::move(draws)](auto& c) mutable {
                 RenderingDesc rendering;
                 rendering.Depth.Target = c.Texture(target);
                 rendering.Depth.Load   = LoadOp::Clear; // Device depth=1, stencil=0.
                 c.Commands.BeginRendering(rendering);
                 c.Commands.SetViewport({0, 0, float(frame.View.Viewport.x), float(frame.View.Viewport.y)});
                 c.Commands.SetScissor({0, 0, frame.View.Viewport.x, frame.View.Viewport.y});
-                for (const auto& draw : draws)
+                for (auto& draw : draws)
                 {
+                    uint32_t calls         = 0;
+                    draw.Data.InstanceData = &draw.Matrices;
                     frame.Complete &=
                         RecordMaterialDraw(*frame.Assets(),
                                            c.Commands,
@@ -476,9 +498,13 @@ namespace Kans
                                            *draw.Bindings,
                                            *draw.Mesh,
                                            draw.Data,
-                                           draw.Pass == SIZE_MAX ? nullptr : &draw.Shader->Passes[draw.Pass]);
-                    ++frame.Stats.DrawCalls;
-                    frame.Stats.Triangles += draw.Mesh->Sections[draw.Data.Section].IndexCount / 3;
+                                           draw.Pass == SIZE_MAX ? nullptr : &draw.Shader->Passes[draw.Pass],
+                                           nullptr,
+                                           &calls);
+                    frame.Stats.DrawCalls += calls;
+                    if (calls)
+                        frame.Stats.Triangles += uint64_t(draw.Mesh->Sections[draw.Data.Section].IndexCount / 3) *
+                                                 (draw.Matrices.empty() ? 1 : draw.Matrices.size());
                 }
                 c.Commands.EndRendering();
             });
@@ -690,7 +716,14 @@ void main() {
         add(frame.MaterialMipBias);
         // Resolve material identity once per frame, never once per light. Custom vertex/shadow programs,
         // parameter drivers and render textures may change without an entity transform notification.
-        std::map<AssetID, bool> staticMaterials;
+        std::unordered_map<AssetID, bool> staticMaterials;
+        std::map<MeshKey, const GpuMesh*> casterMeshes;
+        const auto                        casterMesh = [&](const MeshKey& key) {
+            const auto [entry, inserted] = casterMeshes.try_emplace(key);
+            if (inserted)
+                entry->second = frame.GetMesh(key);
+            return entry->second;
+        };
         for (size_t i = 0; i < proxies.size(); ++i)
         {
             const auto& proxy = proxies[i];
@@ -702,22 +735,20 @@ void main() {
                                         staticFrusta.end(),
                                         [&](const auto& f) { return f.Intersects(proxy.WorldBounds); }) &&
                             frame.World.IsStaticShadowCaster(proxy);
-            const GpuMaterialBindings* bindings = nullptr;
-            const GpuShader*           shader   = nullptr;
-            const GpuMesh*             mesh     = nullptr;
+            const GpuMesh* mesh = eligible ? casterMesh(proxy.Mesh) : nullptr;
+            eligible            = mesh && !mesh->Skin && mesh->MorphTargets.empty();
             if (eligible)
             {
-                bindings = frame.GetBindings(proxy.Material, false);
-                shader   = bindings ? frame.GetShader(proxy.Material, bindings->Shader) : nullptr;
-                mesh     = frame.GetMesh(proxy.Mesh);
-                eligible = bindings && shader && mesh && IsStandardShader(bindings->Shader) && !mesh->Skin &&
-                           mesh->MorphTargets.empty();
-            }
-            if (eligible)
-            {
-                auto found = staticMaterials.find(proxy.Material);
-                if (found == staticMaterials.end())
+                const auto [material, newMaterial] = staticMaterials.try_emplace(proxy.Material, false);
+                if (newMaterial)
                 {
+                    const auto* bindings = frame.GetBindings(proxy.Material, false);
+                    const auto* shader   = bindings ? frame.GetShader(proxy.Material, bindings->Shader) : nullptr;
+                    if (!shader || !IsStandardShader(bindings->Shader))
+                    {
+                        movableCasters.push_back(i);
+                        continue;
+                    }
                     bool stable = true;
                     for (const auto& texture : bindings->Textures)
                         if (texture.second.IsValid())
@@ -732,7 +763,7 @@ void main() {
                             frame.Assets()->GetMaterialGroup(*shader, *bindings, &complete, frame.MaterialMipBias) :
                             nullptr;
                     stable &= complete && bool(group);
-                    found = staticMaterials.emplace(proxy.Material, stable).first;
+                    material->second = stable;
                     if (stable)
                     {
                         resource(shader->Program);
@@ -759,7 +790,7 @@ void main() {
                         add(bindings->Render.DoubleSided);
                     }
                 }
-                eligible = found->second;
+                eligible = material->second;
             }
             if (!eligible)
             {
@@ -832,10 +863,40 @@ void main() {
             const GpuShader*                               Shader   = nullptr;
             const GpuShaderPass*                           Caster   = nullptr;
             UniformRange                                   Object;
+            glm::mat4                                      NormalMatrix {1};
             RenderHardware::Handle<RenderHardware::Buffer> Palette;
+        };
+        struct CasterMaterial
+        {
+            const GpuMaterialBindings* Bindings = nullptr;
+            const GpuShader*           Shader   = nullptr;
+            const GpuShaderPass*       Pass     = nullptr;
+        };
+        std::unordered_map<AssetID, CasterMaterial> casterMaterials;
+        const auto                                  resolveMaterial = [&](AssetID material) -> CasterMaterial {
+            const auto* bindings = frame.GetBindings(material, false);
+            const auto* shader   = bindings ? frame.GetShader(material, bindings->Shader) : nullptr;
+            if (!shader || shader->Domain == ShaderDomain::PostProcess)
+                return {};
+            bool authored = false;
+            for (const auto& pass : shader->Passes)
+                if (pass.Tag == "ShadowCaster")
+                {
+                    authored = true;
+                    if (bindings->PassEnabled(pass.Name))
+                        return {bindings, shader, &pass};
+                }
+            if (authored)
+                return {};
+            // Preserve texture alpha, UV transforms and vertex colour in the Standard fallback.
+            bindings = frame.GetBindings(material, true);
+            shader   = bindings ? frame.GetShader(material, bindings->Shader) : nullptr;
+            return shader ? CasterMaterial {bindings, shader, nullptr} : CasterMaterial {};
         };
         std::vector<PreparedCaster>    prepared(proxies.size());
         Handle<RenderHardware::Shader> depthProgram, skinnedDepthProgram;
+        MeshInstanceBatches            casterBatches;
+        std::vector<InstanceMatrices>  shadowMatrices;
         auto                           recordGeometry = [&](std::string                            name,
                                                             const Handle<RenderHardware::Texture>& texture,
                                                             uint32_t                               face,
@@ -903,6 +964,7 @@ void main() {
             auto                  resource = graph.ImportTexture(name, texture);
             uses.push_back({resource, GraphAccess::DepthReadWrite});
             std::unordered_set<const RenderHardware::Texture*> sampledImages;
+            casterBatches.Clear();
             for (size_t casterIndex : indices)
             {
                 const auto& proxy = proxies[casterIndex];
@@ -918,60 +980,62 @@ void main() {
                 if (!entry.Resolved)
                 {
                     entry.Resolved   = true;
-                    const auto* mesh = frame.GetMesh(proxy.Mesh);
-                    if (!frame.IncludesSection(proxy.EntityID, proxy.InstanceRoot, mesh, proxy.Section))
+                    const auto* mesh = casterMesh(proxy.Mesh);
+                    if (!mesh || proxy.Section >= mesh->Sections.size() ||
+                        !frame.IncludesSection(proxy.EntityID, proxy.InstanceRoot, mesh, proxy.Section))
                         continue;
-                    const auto* bindings = frame.GetBindings(proxy.Material, false);
-                    const auto* shader   = bindings ? frame.GetShader(proxy.Material, bindings->Shader) : nullptr;
-                    if (!mesh || proxy.Section >= mesh->Sections.size() || !bindings || !shader ||
-                        shader->Domain == ShaderDomain::PostProcess)
+                    const auto [material, newMaterial] = casterMaterials.try_emplace(proxy.Material);
+                    if (newMaterial)
+                        material->second = resolveMaterial(proxy.Material);
+                    const auto& [bindings, shader, caster] = material->second;
+                    if (!shader)
                         continue;
-                    const GpuShaderPass* caster    = nullptr;
-                    bool                 hasCaster = false;
-                    for (const auto& pass : shader->Passes)
-                        if (pass.Tag == "ShadowCaster")
-                        {
-                            hasCaster = true;
-                            if (bindings->PassEnabled(pass.Name))
-                            {
-                                caster = &pass;
-                                break;
-                            }
-                        }
-                    if (hasCaster && !caster)
-                        continue;
-                    if (!caster)
-                    {
-                        // Built-in Standard depth path retains texture alpha, UV transforms and vertex colour.
-                        bindings = frame.GetBindings(proxy.Material, true);
-                        shader   = bindings ? frame.GetShader(proxy.Material, bindings->Shader) : nullptr;
-                        if (!bindings || !shader)
-                            continue;
-                    }
-                    EngineObjectUniforms object;
-                    object.Transform        = proxy.Transform;
-                    object.NormalMatrix     = glm::transpose(glm::inverse(proxy.Transform));
-                    object.MaterialRender   = {float(bindings->Render.AlphaMode),
-                                               bindings->Render.AlphaCutoff,
-                                               bindings->Render.DoubleSided ? 1.0f : 0.0f,
-                                               0};
-                    const auto objectUpload = frame.AllocateUniforms(*commands, sizeof(object));
-                    objectUpload.Buffer->Write(objectUpload.Offset, &object, sizeof(object));
                     entry.Mesh     = mesh;
                     entry.Bindings = bindings;
                     entry.Shader   = shader;
                     entry.Caster   = caster;
-                    entry.Object   = objectUpload;
+                    // The built-in caster uses only the world transform. Authored casters
+                    // may read the normal matrix, so compute it once across their faces.
+                    if (caster)
+                        entry.NormalMatrix = glm::transpose(glm::inverse(proxy.Transform));
                     entry.Palette  = mesh->Skin ? frame.Assets()->GetSkinningPalette(proxy.SkinPose, mesh) :
                                                   Handle<RenderHardware::Buffer>();
                 }
-                const auto* mesh     = entry.Mesh;
-                const auto* bindings = entry.Bindings;
-                const auto* shader   = entry.Shader;
-                const auto* caster   = entry.Caster;
-                if (!mesh)
+                if (!entry.Mesh)
                     continue;
+                const bool eligible = !entry.Mesh->Skin && entry.Mesh->MorphTargets.empty() && !proxy.Parameters;
+                casterBatches.Add(casterIndex,
+                                  {eligible ? entry.Mesh : nullptr, entry.Bindings, proxy.Section, 0},
+                                  entry.Caster != nullptr);
+            }
+            for (const auto& batch : casterBatches.Groups)
+            {
+                const auto&     proxy    = proxies[batch.First];
+                auto&           entry    = prepared[batch.First];
+                const auto*     mesh     = entry.Mesh;
+                const auto*     bindings = entry.Bindings;
+                const auto*     shader   = entry.Shader;
+                const auto*     caster   = entry.Caster;
+                const glm::vec4 render {float(bindings->Render.AlphaMode),
+                                        bindings->Render.AlphaCutoff,
+                                        bindings->Render.DoubleSided ? 1.0f : 0.0f,
+                                        0};
+                if (!entry.Object.Buffer)
+                {
+                    const EngineObjectUniforms object {proxy.Transform, entry.NormalMatrix, render};
+                    entry.Object = frame.AllocateUniforms(*commands, sizeof(object));
+                    entry.Object.Buffer->Write(entry.Object.Offset, &object, sizeof(object));
+                }
                 MaterialPassData pass;
+                if (!batch.Rest.empty())
+                {
+                    pass.Instances =
+                        UploadInstanceMatrices(*frame.UniformStorage, *device, batch, shadowMatrices, [&](size_t i) {
+                            return InstanceMatrices {proxies[i].Transform, prepared[i].NormalMatrix};
+                        });
+                    pass.InstanceData   = &shadowMatrices;
+                    pass.InstanceRender = render;
+                }
                 pass.MaterialParameters = frame.View.MaterialParameters;
                 pass.UniformStorage     = frame.UniformStorage;
                 pass.MaterialMipBias    = frame.MaterialMipBias;
@@ -1000,14 +1064,19 @@ void main() {
                 pass.Parameters   = proxy.Parameters;
                 pass.ConstantBias = settings.ConstantBias;
                 pass.SlopeBias    = settings.SlopeBias;
-                bool recorded     = false;
-                frame.Complete &=
-                    RecordMaterialDraw(*frame.Assets(), *commands, *shader, *bindings, *mesh, pass, caster, &recorded);
-                ++view.ShadowStats.DrawCalls;
+                bool     recorded = false;
+                uint32_t calls    = 0;
+                frame.Complete &= RecordMaterialDraw(
+                    *frame.Assets(), *commands, *shader, *bindings, *mesh, pass, caster, &recorded, &calls);
+                view.ShadowStats.DrawCalls += calls;
                 if (recorded)
+                {
                     stats.CastersDrawn += proxy.SectionCount;
-                ++frame.Stats.DrawCalls;
-                frame.Stats.Triangles += mesh->Sections[proxy.Section].IndexCount / 3;
+                    for (auto i : batch.Rest)
+                        stats.CastersDrawn += proxies[i].SectionCount;
+                    frame.Stats.DrawCalls += calls;
+                    frame.Stats.Triangles += uint64_t(mesh->Sections[proxy.Section].IndexCount / 3) * batch.Count();
+                }
                 for (const auto& image : bindings->Images)
                 {
                     if (sampledImages.insert(image.get()).second)

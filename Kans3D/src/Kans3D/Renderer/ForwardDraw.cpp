@@ -90,34 +90,180 @@ namespace Kans
                                [](const auto& item) { return item.Kind != ViewImmediateKind::Skybox; }),
                 View.ImmediateOrder.end());
         }
+        struct MaterialState
+        {
+            const GpuMaterialBindings* Bindings = nullptr;
+            bool                       Surface = true, Instances = false;
+        };
+        std::array<std::unordered_map<AssetID, MaterialState>, 2> materials;
+        std::map<MeshKey, const GpuMesh*>                         meshes;
         for (auto& draw : View.Draws)
         {
-            const auto* mesh     = GetMesh(draw.Mesh);
-            const auto* bindings = GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
-            bool        post     = false;
-            if (const auto assigned = View.MaterialResources.find(draw.Material);
-                assigned != View.MaterialResources.end())
-                post = assigned->second.Shader && assigned->second.Shader->Domain == ShaderDomain::PostProcess;
-            else if (Assets() && draw.Material.IsValid())
+            draw.InstanceMesh          = nullptr;
+            draw.InstanceBindings      = nullptr;
+            draw.InstanceOrdered       = true;
+            const auto [mesh, newMesh] = meshes.try_emplace(draw.Mesh);
+            if (newMesh)
+                mesh->second = GetMesh(draw.Mesh);
+            const bool debug                   = draw.ViewMode != SceneViewMode::Lit;
+            const auto [material, newMaterial] = materials[debug].try_emplace(draw.Material);
+            auto& state                        = material->second;
+            if (newMaterial)
             {
-                // Domain checks must not upload custom surface shaders just for a debug view.
-                auto material = Assets()->GetAssetManager().Request<MaterialDataAsset>(draw.Material);
-                if (material.IsReady() && !IsStandardShader(material.Asset->GetData().Shader))
+                state.Bindings = GetBindings(draw.Material, debug);
+                if (const auto assigned = View.MaterialResources.find(draw.Material);
+                    assigned != View.MaterialResources.end())
+                    state.Surface =
+                        !assigned->second.Shader || assigned->second.Shader->Domain != ShaderDomain::PostProcess;
+                else if (Assets() && draw.Material.IsValid())
                 {
-                    auto shader =
-                        Assets()->GetAssetManager().Request<ShaderDataAsset>(material.Asset->GetData().Shader);
-                    post = shader.IsReady() && shader.Asset->GetData().Domain == ShaderDomain::PostProcess;
+                    // Domain checks must not upload custom surface shaders just for a debug view.
+                    const auto product = Assets()->GetAssetManager().Request<MaterialDataAsset>(draw.Material);
+                    if (product.IsReady() && !IsStandardShader(product.Asset->GetData().Shader))
+                    {
+                        const auto shader =
+                            Assets()->GetAssetManager().Request<ShaderDataAsset>(product.Asset->GetData().Shader);
+                        state.Surface =
+                            !shader.IsReady() || shader.Asset->GetData().Domain != ShaderDomain::PostProcess;
+                    }
+                }
+                if (!state.Surface && Assets())
+                    Assets()->WarnMaterialDomain(draw.Material, false);
+                if (state.Surface && state.Bindings && Assets())
+                {
+                    const auto* shader = GetShader(draw.Material, state.Bindings->Shader);
+                    state.Instances =
+                        shader && shader->Domain == ShaderDomain::Surface &&
+                        std::none_of(shader->Passes.begin(),
+                                     shader->Passes.end(),
+                                     [&](const auto& pass) {
+                                         return pass.Tag == "AfterMain" && state.Bindings->PassEnabled(pass.Name);
+                                     }) &&
+                        Assets()->GetInstancedProgram(shader->Program);
                 }
             }
-            if (post && Assets())
-                Assets()->WarnMaterialDomain(draw.Material, false);
-            draw.Ready = !post && mesh && draw.Section < mesh->Sections.size() && bindings;
-            if (draw.Ready)
+            const auto* geometry = mesh->second;
+            draw.Ready = state.Surface && geometry && draw.Section < geometry->Sections.size() && state.Bindings;
+            if (!draw.Ready)
+                continue;
+            draw.LocalBounds = geometry->Sections[draw.Section].LocalBounds;
+            draw.Render      = state.Bindings->Render;
+            if (state.Instances && !geometry->Skin && geometry->MorphTargets.empty() && !draw.Parameters)
             {
-                draw.LocalBounds = mesh->Sections[draw.Section].LocalBounds;
-                draw.Render      = bindings->Render;
+                draw.InstanceMesh     = geometry;
+                draw.InstanceBindings = state.Bindings;
+                // Display-space shaders can split the rendering scope and tone mapping.
+                draw.InstanceOrdered =
+                    !IsStandardShader(state.Bindings->Shader) || debug || IsTransparentMaterial(draw.Render.AlphaMode);
             }
         }
+    }
+
+    MeshInstanceBatches RenderFrame::MaterialBatches(const RenderView&       view,
+                                                     const MaterialSurfaces* surfaces,
+                                                     bool                    requireSurface,
+                                                     bool                    uncoveredOnly)
+    {
+        KANS_PROFILE_SCOPE("Group scene instances");
+        // Moving a draw across different bindings can change the winner at equal depth.
+        // Find overlapping bounds once and preserve their original submission order.
+        const auto findOverlaps = [&] {
+            MaterialOverlap result;
+            struct Box
+            {
+                Bounds World;
+                size_t Order;
+            };
+            std::vector<Box> boxes;
+            for (size_t i = 0; i < view.MaterialOrder.size(); ++i)
+            {
+                const auto& item = view.MaterialOrder[i];
+                if (item.Text || item.UI || item.AlwaysOnTop)
+                    continue;
+                const auto& draw = view.Draws[item.DrawIndex];
+                if (!draw.InstanceMesh || draw.InstanceOrdered)
+                    continue;
+                const auto bounds =
+                    draw.HasWorldBounds ? draw.WorldBounds : draw.LocalBounds.Transformed(draw.Transform);
+                if (!bounds.IsValid() || !std::isfinite(bounds.Min.x) || !std::isfinite(bounds.Max.x))
+                {
+                    result.KeepOrder = true;
+                    return result;
+                }
+                boxes.push_back({bounds, i});
+            }
+            std::sort(
+                boxes.begin(), boxes.end(), [](const Box& a, const Box& b) { return a.World.Min.x < b.World.Min.x; });
+            // A highly overlapping scene can make a sweep quadratic. In that case
+            // keep submission order and still combine consecutive matches.
+            const auto budget = boxes.size() * 192;
+            size_t     checks = 0;
+            for (size_t i = 0; i < boxes.size(); ++i)
+            {
+                const auto& a = boxes[i];
+                for (size_t j = i + 1; j < boxes.size() && a.World.Max.x >= boxes[j].World.Min.x; ++j)
+                {
+                    if (++checks > budget)
+                    {
+                        result.Pairs.clear();
+                        result.KeepOrder = true;
+                        return result;
+                    }
+                    const auto& b = boxes[j];
+                    if (a.World.Max.y >= b.World.Min.y && b.World.Max.y >= a.World.Min.y &&
+                        a.World.Max.z >= b.World.Min.z && b.World.Max.z >= a.World.Min.z)
+                        result.Pairs.push_back({(std::max)(a.Order, b.Order), (std::min)(a.Order, b.Order)});
+                }
+            }
+            std::sort(result.Pairs.begin(), result.Pairs.end());
+            return result;
+        };
+        MaterialOverlap supplied;
+        if (&view == &View)
+        {
+            if (!DrawOverlaps)
+                DrawOverlaps = findOverlaps();
+        }
+        else
+            supplied = findOverlaps();
+        const auto&         overlaps = &view == &View ? *DrawOverlaps : supplied;
+        auto                pair     = overlaps.Pairs.begin();
+        std::vector<size_t> groupByOrder(view.MaterialOrder.size(), 0);
+        MeshInstanceBatches batches;
+        for (size_t i = 0; i < view.MaterialOrder.size(); ++i)
+        {
+            const auto& item    = view.MaterialOrder[i];
+            const auto* surface = surfaces ? surfaces->Get(item.DrawIndex) : nullptr;
+            const auto  begin   = pair;
+            while (pair != overlaps.Pairs.end() && pair->first == i)
+                ++pair;
+            if (requireSurface &&
+                (!surface || item.Text || item.UI || item.AlwaysOnTop || IsTransparentMaterial(item.Render.AlphaMode) ||
+                 (uncoveredOnly && PrepassDraws.Get(item.DrawIndex))))
+                continue;
+            if (item.Text || item.UI || item.AlwaysOnTop)
+            {
+                batches.Add(i);
+                continue;
+            }
+
+            const auto&    draw  = view.Draws[item.DrawIndex];
+            const uint32_t state = uint32_t(draw.ViewMode) | uint32_t(draw.Stencil) << 8 |
+                                   uint32_t(draw.ReceiveShadows) << 16 | uint32_t(surface != nullptr) << 17;
+            groupByOrder[i]      = batches.Add(i,
+                                               {draw.InstanceMesh,
+                                                draw.InstanceBindings,
+                                                draw.Section,
+                                                state,
+                                                surface ? surface->Material.get() : nullptr},
+                                               draw.InstanceOrdered || overlaps.KeepOrder,
+                                               [&](size_t candidate) {
+                                              return std::none_of(begin, pair, [&](const auto& overlap) {
+                                                  return groupByOrder[overlap.second] > candidate;
+                                              });
+                                               });
+        }
+        return batches;
     }
 
     bool RenderFrame::HasMaterialPass(const RenderView& view, const std::string& tag)
@@ -153,7 +299,9 @@ namespace Kans
         const auto& view = suppliedView ? *suppliedView : View;
         if (view.MaterialOrder.empty())
             return;
-        const auto&         ready    = view.MaterialOrder;
+        const auto& ready   = view.MaterialOrder;
+        auto        batches = MaterialBatches(view, tag.empty() && !suppliedView ? &PrepassDraws : nullptr);
+        std::vector<InstanceMatrices> matrices;
         auto*               commands = &commandList;
         EngineFrameUniforms frame    = View.LightingUniforms.value_or(MakeLightingUniforms(View.Scene));
         // Contact depth is available only for the opaque single-sample scene pass.
@@ -189,8 +337,9 @@ namespace Kans
         // Each draw owns disjoint immutable ranges until command/frame retirement.
         if (ready.empty())
             return;
-        const auto frameUpload  = AllocateUniforms(commandList, frameStride * ready.size(), bool(View.GPUExposure));
-        const auto objectUpload = AllocateUniforms(commandList, objectStride * ready.size());
+        const auto frameUpload =
+            AllocateUniforms(commandList, frameStride * batches.Groups.size(), bool(View.GPUExposure));
+        const auto objectUpload = AllocateUniforms(commandList, objectStride * batches.Groups.size());
         auto       frames = frameUpload.Buffer, objects = objectUpload.Buffer;
         const bool writeTemporalMasks = TemporalMasks != uint32_t(-1) && tag.empty() && !suppliedView;
         const auto materialTarget     = [&](LoadOp load, bool hdr, bool invalidate = false) {
@@ -257,8 +406,9 @@ namespace Kans
         size_t               range = 0, frameRange = 0;
         std::optional<float> uploadedDebugView;
         const auto           litFrame = frame;
-        for (const auto& item : ready)
+        for (const auto& batch : batches.Groups)
         {
+            const auto& item = ready[batch.First];
             if (View.EffectiveAA == AntiAliasing::TAA && item.AlwaysOnTop && (item.Text || item.UI))
                 continue; // Overlay text/UI uses the unjittered display-size continuation.
             if (transparentOnly &&
@@ -314,6 +464,7 @@ namespace Kans
                     return pass.Tag == tag && bindings->PassEnabled(pass.Name);
                 })))
                 continue;
+            const auto* prepass = tag.empty() && !suppliedView ? PrepassDraws.Get(item.DrawIndex) : nullptr;
             const auto& render = item.Render;
             frame              = litFrame;
             frame.DebugView    = draw.ViewMode == SceneViewMode::BaseColor      ? 1.0f :
@@ -359,6 +510,15 @@ namespace Kans
                 object.MaterialRender.x = 5.0f;
             objects->Write(objectUpload.Offset + range * objectStride, &object, sizeof(object));
             MaterialPassData pass;
+            if (!batch.Rest.empty())
+            {
+                pass.Instances = UploadInstanceMatrices(*UniformStorage, *GetDevice(), batch, matrices, [&](size_t i) {
+                    const auto& matrix = view.Draws[ready[i].DrawIndex].Transform;
+                    return InstanceMatrices {matrix, glm::transpose(glm::inverse(matrix))};
+                });
+                pass.InstanceData   = &matrices;
+                pass.InstanceRender = object.MaterialRender;
+            }
             pass.MaterialParameters = View.MaterialParameters;
             pass.MaterialMipBias    = MaterialMipBias;
             pass.Palette            = mesh->Skin ? Assets()->GetSkinningPalette(draw.SkinPose, mesh) :
@@ -370,15 +530,13 @@ namespace Kans
             pass.ObjectOffset       = objectUpload.Offset + range * objectStride;
             pass.Shadows            = View.Shadows;
             pass.Environment        = environment;
-            if (!suppliedView && tag.empty() && PrepassDraws.count(item.DrawIndex) &&
-                !IsTransparentMaterial(item.Render.AlphaMode) &&
+            if (prepass && !IsTransparentMaterial(item.Render.AlphaMode) &&
                 (IsStandardShader(bindings->Shader) ||
                  std::any_of(shader->Passes.begin(), shader->Passes.end(), [&](const auto& p) {
                      return p.Tag == "DepthNormals" && bindings->PassEnabled(p.Name);
                  })))
                 pass.AmbientOcclusion = AmbientOcclusion;
-            if (draw.ViewMode == SceneViewMode::Lit && !suppliedView && tag.empty() &&
-                PrepassDraws.count(item.DrawIndex) && !IsTransparentMaterial(item.Render.AlphaMode))
+            if (draw.ViewMode == SceneViewMode::Lit && prepass && !IsTransparentMaterial(item.Render.AlphaMode))
                 pass.Reflections = Reflections;
             if (!suppliedView && tag.empty() && !IsTransparentMaterial(item.Render.AlphaMode))
                 pass.ContactDepth = ContactDepth;
@@ -392,7 +550,7 @@ namespace Kans
             // Invalidate that older normal in the same draw, after its original
             // fragment/discard logic, without changing its color or depth state.
             const bool invalidate = Output.GetNormalRoughness() && tag.empty() && !suppliedView &&
-                                    !IsTransparentMaterial(render.AlphaMode) && !PrepassDraws.count(item.DrawIndex);
+                                    !IsTransparentMaterial(render.AlphaMode) && !prepass;
             beginTarget(nextHDR, invalidate);
             pass.ColorFormats.clear();
             for (const auto& color : materialTarget(LoadOp::Load, nextHDR, invalidate).Colors)
@@ -409,12 +567,12 @@ namespace Kans
             // admits matching depth. Surface position outputs are Invariant, and authored
             // camera passes must preserve Main's position/clip expressions. Keeping the
             // clip also preserves Mask/Dithered coverage at LessEqual.
-            pass.PrepassCovered = tag.empty() && !suppliedView && PrepassDraws.count(item.DrawIndex);
+            pass.PrepassCovered = prepass != nullptr;
             // Texture requests can finish while shadows are being built. Retain the
             // prepass's exact material descriptor (including instance overrides) so
             // Mask/Dithered coverage cannot change between the two camera draws.
             if (pass.PrepassCovered)
-                pass.MaterialGroup = PrepassDraws.at(item.DrawIndex).Material;
+                pass.MaterialGroup = prepass->Material;
             // Velocity must use the exact alpha descriptor consumed by Main, including
             // the prepass snapshot and instance overrides; asynchronous loads may replace caches.
             const GpuMaterialBindings* instance = nullptr;
@@ -425,44 +583,52 @@ namespace Kans
                 pass.MaterialGroup = Assets()->GetMaterialGroup(*shader, *instance, &complete, MaterialMipBias);
                 Complete &= complete;
             }
-            const auto& images       = pass.PrepassCovered ? PrepassDraws.at(item.DrawIndex).Images :
-                                       instance            ? instance->Images :
-                                                             bindings->Images;
+            const auto& images = pass.PrepassCovered ? prepass->Images : instance ? instance->Images : bindings->Images;
             KANS_FRAME_STAT(commands->SetDrawCategory(IsTransparentMaterial(render.AlphaMode) ?
                                                           RenderHardware::DrawCategory::Transparent :
                                                           RenderHardware::DrawCategory::Opaque);)
-            bool recorded     = false;
+            bool       recorded  = false;
+            uint32_t   calls     = 0;
+            const auto triangles = uint64_t(mesh->Sections[draw.Section].IndexCount / 3) * batch.Count();
             if (tag.empty())
-                Complete &=
-                    RecordMaterialDraw(*Assets(), *commands, *shader, *bindings, *mesh, pass, nullptr, &recorded);
+                Complete &= RecordMaterialDraw(
+                    *Assets(), *commands, *shader, *bindings, *mesh, pass, nullptr, &recorded, &calls);
             else
                 for (const auto& extra : shader->Passes)
                     if (extra.Tag == tag && bindings->PassEnabled(extra.Name))
                     {
-                        Complete &= RecordMaterialDraw(*Assets(), *commands, *shader, *bindings, *mesh, pass, &extra);
-                        ++Stats.DrawCalls;
-                        Stats.Triangles += mesh->Sections[draw.Section].IndexCount / 3;
+                        uint32_t extraCalls = 0;
+                        Complete &= RecordMaterialDraw(
+                            *Assets(), *commands, *shader, *bindings, *mesh, pass, &extra, nullptr, &extraCalls);
+                        Stats.DrawCalls += extraCalls;
+                        if (extraCalls)
+                            Stats.Triangles += triangles;
                     }
             if (tag.empty() && recorded)
             {
                 if (VelocityActive && !suppliedView && !IsTransparentMaterial(render.AlphaMode))
-                    VelocitySurfaceDraws[item.DrawIndex] = {pass.MaterialGroup, images};
+                    VelocitySurfaceDraws.Save(view.Draws.size(), view, batch, {pass.MaterialGroup, images});
                 View.Culling.Drawn += draw.SectionCount;
+                for (auto i : batch.Rest)
+                    View.Culling.Drawn += view.Draws[ready[i].DrawIndex].SectionCount;
                 for (const auto& extra : shader->Passes)
                     if (extra.Tag == "AfterMain" && bindings->PassEnabled(extra.Name))
                     {
-                        Complete &= RecordMaterialDraw(*Assets(), *commands, *shader, *bindings, *mesh, pass, &extra);
-                        ++Stats.DrawCalls;
-                        Stats.Triangles += mesh->Sections[draw.Section].IndexCount / 3;
+                        uint32_t extraCalls = 0;
+                        Complete &= RecordMaterialDraw(
+                            *Assets(), *commands, *shader, *bindings, *mesh, pass, &extra, nullptr, &extraCalls);
+                        Stats.DrawCalls += extraCalls;
+                        if (extraCalls)
+                            Stats.Triangles += triangles;
                     }
             }
             if (sampled)
                 for (const auto& image : images)
                     sampled(image);
-            if (tag.empty())
+            if (calls)
             {
-                ++Stats.DrawCalls;
-                Stats.Triangles += mesh->Sections[draw.Section].IndexCount / 3;
+                Stats.DrawCalls += calls;
+                Stats.Triangles += triangles;
             }
             ++range;
         }

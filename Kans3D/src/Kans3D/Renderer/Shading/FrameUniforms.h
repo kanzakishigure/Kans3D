@@ -1,8 +1,9 @@
 #pragma once
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <string>
-#include <unordered_map>
+#include <string_view>
 #include "Kans3D/RHI/RHI.h"
 
 namespace Kans
@@ -18,12 +19,26 @@ namespace Kans
     class FrameUniforms
     {
     public:
+        static std::shared_ptr<FrameUniforms> Acquire(std::vector<std::shared_ptr<FrameUniforms>>& pool)
+        {
+            for (const auto& storage : pool)
+                if (storage.use_count() == 1)
+                {
+                    storage->Begin();
+                    return storage;
+                }
+            auto storage = std::make_shared<FrameUniforms>();
+            storage->Begin();
+            pool.push_back(storage);
+            return storage;
+        }
+
         void End()
         {
             // A changed view/material must release its obsolete image snapshots
             // even when this slot is not selected again for several frames.
             for (auto it = m_Groups.begin(); it != m_Groups.end();)
-                it = it->second.Epoch != m_Epoch ? m_Groups.erase(it) : std::next(it);
+                it = it->second.Epoch != m_Epoch || it->second.FrameLocal ? m_Groups.erase(it) : std::next(it);
         }
         void Begin()
         {
@@ -42,7 +57,8 @@ namespace Kans
                 throw std::invalid_argument("Uniform allocation size out of range");
             const auto aligned = (bytes + alignment - 1) / alignment * alignment;
             const auto create  = [&](bool writable) {
-                auto usage = BufferUsage::Uniform | BufferUsage::CopyDestination | BufferUsage::CopySource;
+                auto usage =
+                    BufferUsage::Uniform | BufferUsage::Vertex | BufferUsage::CopyDestination | BufferUsage::CopySource;
                 if (writable)
                     usage = usage | BufferUsage::Storage;
                 m_Blocks.push_back(
@@ -75,8 +91,8 @@ namespace Kans
             block.Used += aligned;
             return result;
         }
-        RenderHardware::Handle<RenderHardware::BindGroup> Group(RenderHardware::Device&              device,
-                                                                const RenderHardware::BindGroupDesc& desc)
+        RenderHardware::Handle<RenderHardware::BindGroup>
+        Group(RenderHardware::Device& device, const RenderHardware::BindGroupDesc& desc, bool frameLocal = false)
         {
             // Every resource is strongly held by the cached group. Pointer identities
             // cannot be recycled while a key exists; stale snapshots age out on reuse.
@@ -106,10 +122,11 @@ namespace Kans
             if (!cached.Group)
                 cached.Group = device.CreateBindGroup(desc);
             cached.Epoch = m_Epoch;
+            cached.FrameLocal |= frameLocal;
             return cached.Group;
         }
 
-        RenderHardware::Handle<RenderHardware::BindGroup> FindGroup(const std::string& key)
+        RenderHardware::Handle<RenderHardware::BindGroup> FindGroup(std::string_view key)
         {
             auto found = m_Groups.find(key);
             if (found == m_Groups.end())
@@ -133,10 +150,11 @@ namespace Kans
         {
             RenderHardware::Handle<RenderHardware::BindGroup> Group;
             uint64_t                                          Epoch = 0;
+            bool                                              FrameLocal = false;
         };
         std::vector<Block>                           m_Blocks;
         size_t                                       m_Current = 0;
         uint64_t                                     m_Epoch   = 0;
-        std::unordered_map<std::string, CachedGroup> m_Groups;
+        std::map<std::string, CachedGroup, std::less<>> m_Groups;
     };
 } // namespace Kans

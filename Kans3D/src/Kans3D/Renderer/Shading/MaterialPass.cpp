@@ -19,16 +19,17 @@ namespace Kans
         const auto parameters = hasParameters ? cache.GetMaterialParameterBuffer(data.MaterialParameters) : nullptr;
         if (hasParameters)
             ++last;
-        std::string                         key;
+        std::array<char, 64 * sizeof(const void*) + 1> key;
+        size_t                                         keyBytes = 1;
+        key[0]                                                  = 'E';
         std::shared_ptr<ShadowResources>    shadows;
         std::shared_ptr<AreaLightResources> area;
         if (data.UniformStorage)
         {
-            key.reserve(512);
-            key.push_back('E');
             const auto add = [&](const auto& handle) {
-                auto pointer = handle.get();
-                key.append(reinterpret_cast<const char*>(&pointer), sizeof(pointer));
+                const void* pointer = handle.get();
+                std::memcpy(key.data() + keyBytes, &pointer, sizeof(pointer));
+                keyBytes += sizeof(pointer);
             };
             add(shader.EngineLayout);
             add(data.Frame);
@@ -61,7 +62,7 @@ namespace Kans
                 for (const auto& image : area->Sources)
                     add(image);
             }
-            if (auto group = data.UniformStorage->FindGroup(key))
+            if (auto group = data.UniformStorage->FindGroup({key.data(), keyBytes}))
                 return group;
         }
         BindGroupDesc engine;
@@ -130,7 +131,7 @@ namespace Kans
         }
         auto group = device->CreateBindGroup(engine);
         if (data.UniformStorage)
-            data.UniformStorage->CacheGroup(std::move(key), group);
+            data.UniformStorage->CacheGroup(std::string(key.data(), keyBytes), group);
         return group;
     }
     bool RecordMaterialDraw(RenderAssetCache&            cache,
@@ -140,10 +141,13 @@ namespace Kans
                             const GpuMesh&               mesh,
                             const MaterialPassData&      data,
                             const GpuShaderPass*         extraPass,
-                            bool*                        recorded)
+                            bool*                        recorded,
+                            uint32_t*                    drawCalls)
     {
         if (recorded)
             *recorded = false;
+        if (drawCalls)
+            *drawCalls = 0;
         if (shader.Domain != ShaderDomain::Surface)
         {
             cache.WarnMaterialDomain(bindings.Shader, false);
@@ -191,6 +195,7 @@ namespace Kans
             key |= uint64_t(data.ColorFormats[i]) << (38 + i * 6);
         const bool fog = data.Fog && !data.ShadowDepth && !data.CustomDepth && !data.DepthPrepass;
         key |= uint64_t(fog) << 62;
+        key |= uint64_t(bool(data.Instances.Buffer)) << 63;
         std::string depthKey;
         if (data.ShadowDepth || data.CustomDepth)
         {
@@ -250,7 +255,8 @@ namespace Kans
                     shader.PreparePrepassInvalidation(uint32_t(data.ColorFormats.size() - 1), skinned, smoothFallback);
             if (data.WriteTemporalMasks)
                 desc.Program = shader.PrepareTemporalMasks(
-                    key ^ (uint64_t(extraPass ? size_t(extraPass - shader.Passes.data()) + 1 : 0) << 48),
+                    (key & ~(uint64_t(1) << 63)) ^
+                        (uint64_t(extraPass ? size_t(extraPass - shader.Passes.data()) + 1 : 0) << 48),
                     uint32_t(data.ColorFormats.size() - 1),
                     data.Render,
                     data.VertexSource,
@@ -260,7 +266,8 @@ namespace Kans
                     extraPass);
             if (fog)
                 desc.Program = shader.PrepareFog(
-                    key ^ (uint64_t(extraPass ? size_t(extraPass - shader.Passes.data()) + 1 : 0) << 48),
+                    (key & ~(uint64_t(1) << 63)) ^
+                        (uint64_t(extraPass ? size_t(extraPass - shader.Passes.data()) + 1 : 0) << 48),
                     uint32_t(data.ColorFormats.size() - 1),
                     data.Render,
                     data.VertexSource,
@@ -269,6 +276,39 @@ namespace Kans
                     data.InvalidatePrepassNormals,
                     data.WriteTemporalMasks,
                     extraPass);
+            if (data.Instances.Buffer)
+            {
+                const auto& instanced = cache.GetInstancedProgram(desc.Program);
+                if (!instanced)
+                {
+                    // Some authored programs observe object state in the fragment
+                    // stage or the original instance index. Preserve their draw semantics.
+                    MaterialPassData single = data;
+                    single.Instances        = {};
+                    single.InstanceData     = nullptr;
+                    bool     complete       = true;
+                    uint32_t count          = 0;
+                    for (const auto& matrices : *data.InstanceData)
+                    {
+                        const EngineObjectUniforms object {
+                            matrices.Transform, matrices.NormalMatrix, data.InstanceRender};
+                        const auto upload = data.UniformStorage->Allocate(*device, sizeof(object));
+                        upload.Buffer->Write(upload.Offset, &object, sizeof(object));
+                        single.Object       = upload.Buffer;
+                        single.ObjectOffset = upload.Offset;
+                        uint32_t one        = 0;
+                        complete &= RecordMaterialDraw(
+                            cache, commands, shader, bindings, mesh, single, extraPass, nullptr, &one);
+                        count += one;
+                    }
+                    if (drawCalls)
+                        *drawCalls = count;
+                    if (recorded)
+                        *recorded = count != 0;
+                    return complete;
+                }
+                desc.Program = instanced;
+            }
             desc.DebugName =
                 data.DebugName.empty() ? desc.Program->DebugName : data.DebugName + "/" + desc.Program->DebugName;
             desc.GroupLayouts = {shader.EngineLayout, shader.MaterialLayout};
@@ -282,6 +322,8 @@ namespace Kans
             }
             desc.VertexBindings = mesh.VertexBindings;
             desc.Attributes     = mesh.Attributes;
+            if (data.Instances.Buffer)
+                AddInstanceMatrixInput(desc);
             if (!skinned && mesh.Skin)
             {
                 desc.VertexBindings.resize(1);
@@ -418,13 +460,15 @@ namespace Kans
         if (data.UniformStorage)
         {
             commands.Retain(data.UniformStorage);
-            std::vector<uint32_t> offsets;
+            std::array<uint32_t, 3> offsets;
+            size_t                  count = 0;
             for (const auto& binding : shader.EngineResources)
                 if (binding.Kind == ShaderBindingKind::UniformBuffer)
-                    offsets.push_back(binding.Binding == uint32_t(EngineBinding::Frame)  ? uint32_t(data.FrameOffset) :
-                                      binding.Binding == uint32_t(EngineBinding::Object) ? uint32_t(data.ObjectOffset) :
-                                                                                           0u);
-            commands.BindGroup(engine, offsets);
+                    offsets[count++] = binding.Binding == uint32_t(EngineBinding::Frame) ? uint32_t(data.FrameOffset) :
+                                       binding.Binding == uint32_t(EngineBinding::Object) ?
+                                                                                           uint32_t(data.ObjectOffset) :
+                                                                                           0u;
+            commands.BindGroup(engine, offsets.data(), count);
         }
         else
             commands.BindGroup(engine);
@@ -447,6 +491,8 @@ namespace Kans
                 commands.DrawIndirect(data.IndirectArguments);
             if (recorded)
                 *recorded = true;
+            if (drawCalls)
+                *drawCalls = 1;
             return complete;
         }
         if (skinned)
@@ -455,10 +501,13 @@ namespace Kans
             {
                 auto palette = data.Palette ? data.Palette : mesh.BindPalette;
                 auto morph   = mesh.MorphDeltas ? mesh.MorphDeltas : palette;
+                // The submitted commands keep animated palettes alive through retirement.
+                // Release the cached descriptor at view end so the upload pool can recycle it after that fence.
                 commands.BindGroup(data.UniformStorage->Group(
                     *device,
                     {shader.SkinLayout,
-                     {{0, palette, 0, palette->GetDesc().Bytes}, {1, morph, 0, morph->GetDesc().Bytes}}}));
+                     {{0, palette, 0, palette->GetDesc().Bytes}, {1, morph, 0, morph->GetDesc().Bytes}}},
+                    palette != mesh.BindPalette));
             }
             else
                 BindSkinning(*device,
@@ -473,11 +522,16 @@ namespace Kans
         if (smoothStream)
             commands.BindVertexBuffers(
                 {{2, !skinned && mesh.BindSmoothNormals ? mesh.BindSmoothNormals : mesh.SmoothNormals, 0}});
+        if (data.Instances.Buffer)
+            commands.BindVertexBuffers({{3, data.Instances.Buffer, data.Instances.Offset}});
         commands.BindIndexBuffer(mesh.Indices, IndexType::Uint32);
         const auto& section = mesh.Sections.at(data.Section);
-        commands.DrawIndexed(section.IndexCount, 1, section.FirstIndex);
+        const uint32_t instances = data.Instances.Buffer ? uint32_t(data.InstanceData->size()) : 1;
+        commands.DrawIndexed(section.IndexCount, instances, section.FirstIndex);
         if (recorded)
             *recorded = true;
+        if (drawCalls)
+            *drawCalls = 1;
         return complete;
     }
 } // namespace Kans

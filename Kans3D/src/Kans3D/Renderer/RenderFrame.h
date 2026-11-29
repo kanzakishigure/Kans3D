@@ -2,6 +2,7 @@
 #include "RenderView.h"
 #include "RenderWorld.h"
 #include "Renderer.h"
+#include "Shading/MeshInstances.h"
 #include "Temporal.h"
 #include "ViewTarget.h"
 
@@ -54,7 +55,36 @@ namespace Kans
             RenderHardware::Handle<RenderHardware::BindGroup>            Material;
             std::vector<RenderHardware::Handle<RenderHardware::Texture>> Images;
         };
-        std::unordered_map<size_t, PrepassDraw>         PrepassDraws, VelocitySurfaceDraws;
+        struct MaterialSurfaces
+        {
+            const PrepassDraw* Get(size_t draw) const
+            {
+                return draw < ByDraw.size() && ByDraw[draw] ? &Snapshots[ByDraw[draw] - 1] : nullptr;
+            }
+            void
+            Save(size_t draws, const RenderView& view, const MeshInstanceBatches::Batch& batch, PrepassDraw surface)
+            {
+                if (ByDraw.empty())
+                    ByDraw.resize(draws);
+                Snapshots.push_back(std::move(surface));
+                ByDraw[view.MaterialOrder[batch.First].DrawIndex] = Snapshots.size();
+                for (const auto index : batch.Rest)
+                    ByDraw[view.MaterialOrder[index].DrawIndex] = Snapshots.size();
+            }
+            std::vector<size_t>      ByDraw;
+            std::vector<PrepassDraw> Snapshots;
+        };
+        MaterialSurfaces PrepassDraws, VelocitySurfaceDraws;
+        struct MaterialOverlap
+        {
+            std::vector<std::pair<size_t, size_t>> Pairs;
+            bool                                   KeepOrder = false;
+        };
+        std::optional<MaterialOverlap>                  DrawOverlaps;
+        MeshInstanceBatches                             MaterialBatches(const RenderView&       view,
+                                                                        const MaterialSurfaces* surfaces = nullptr,
+                                                                        bool                    requireSurface = false,
+                                                                        bool                    uncoveredOnly  = false);
         void                                            BuildDepthPrepass(RenderGraph& graph);
         RenderHardware::Handle<RenderHardware::Texture> AmbientOcclusion;
         void                                            BuildGtao(RenderGraph& graph);

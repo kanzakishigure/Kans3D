@@ -6,6 +6,7 @@
 
 namespace Kans
 {
+    class FrameUniforms;
     // One mesh to draw with a model-space transform and an identifier.
     // Borrows its GPU resource. Draw immediately: a result from AppendEntityDraws is only
     // valid until the asset cache is next updated (frame eviction, Clear, or a resolving request).
@@ -56,6 +57,8 @@ namespace Kans
         std::shared_ptr<RenderHardware::Device>          m_Device;
         RenderHardware::Handle<RenderHardware::Pipeline> m_Pipeline, m_SkinnedPipeline;
         RenderHardware::Handle<RenderHardware::Texture>  m_Color, m_Depth;
+        RenderHardware::Handle<RenderHardware::Shader>   m_InstanceProgram;
+        std::vector<std::shared_ptr<FrameUniforms>>      m_Uniforms;
         glm::uvec2 m_Size {0, 0};
     };
 
@@ -99,6 +102,8 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::BindGroupLayout> m_Layout;
         RenderHardware::Handle<RenderHardware::Sampler>         m_Sampler;
         RenderHardware::Handle<RenderHardware::Texture>         m_Texture;
+        RenderHardware::Handle<RenderHardware::Shader>          m_InstanceProgram;
+        std::vector<std::shared_ptr<FrameUniforms>>             m_Uniforms;
         glm::uvec2 m_Size {0, 0};
     };
 } // namespace Kans

@@ -1,5 +1,6 @@
 #pragma once
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
+#include "MeshInstances.h"
 
 namespace Kans
 {
@@ -41,6 +42,9 @@ namespace Kans
         bool                                                           WriteTemporalMasks       = false;
         uint8_t                                                        CustomStencil = 0;
         RenderHardware::Handle<RenderHardware::BindGroup>              MaterialGroup;
+        UniformRange                                                   Instances;
+        const std::vector<InstanceMatrices>*                           InstanceData = nullptr;
+        glm::vec4                                                      InstanceRender {0};
         RenderHardware::FrontFace                      DepthFront = RenderHardware::FrontFace::CounterClockwise;
         RenderHardware::Handle<RenderHardware::Shader> DepthProgram;
         float                                          ConstantBias = 0, SlopeBias = 0;
@@ -57,5 +61,6 @@ namespace Kans
                             const GpuMesh&               mesh,
                             const MaterialPassData&      data,
                             const GpuShaderPass*         extraPass = nullptr,
-                            bool*                        recorded  = nullptr);
+                            bool*                        recorded  = nullptr,
+                            uint32_t*                    drawCalls = nullptr);
 } // namespace Kans

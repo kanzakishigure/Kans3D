@@ -54,12 +54,12 @@ namespace Kans
             return true; // Unavailable bounds must never hide geometry.
         for (const auto& plane : m_Planes)
         {
-            const glm::vec3 support(plane.x >= 0 ? bounds.Max.x : bounds.Min.x,
-                                    plane.y >= 0 ? bounds.Max.y : bounds.Min.y,
-                                    plane.z >= 0 ? bounds.Max.z : bounds.Min.z);
-            const float     distance = glm::dot(glm::vec3(plane), support) + plane.w;
-            const float     tolerance =
-                1e-5f * (glm::dot(glm::abs(glm::vec3(plane)), glm::abs(support)) + std::abs(plane.w) + 1);
+            const float x        = plane.x >= 0 ? bounds.Max.x : bounds.Min.x;
+            const float y        = plane.y >= 0 ? bounds.Max.y : bounds.Min.y;
+            const float z        = plane.z >= 0 ? bounds.Max.z : bounds.Min.z;
+            const float distance = ((plane.x * x + plane.y * y) + plane.z * z) + plane.w;
+            const float tolerance =
+                1e-5f * (std::abs(plane.x * x) + std::abs(plane.y * y) + std::abs(plane.z * z) + std::abs(plane.w) + 1);
             if (std::isfinite(distance) && distance < -tolerance)
                 return false;
         }

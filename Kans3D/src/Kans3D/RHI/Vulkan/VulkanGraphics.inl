@@ -288,6 +288,7 @@ struct VKShader final : Shader
             throw;
         }
     }
+    const Kans::ShaderProgramCode* GetProgramCode() const override { return &DebugCode; }
     uint32_t GetPushConstantBytes() const override { return PushBytes; }
     std::array<uint32_t, 3> GetWorkgroupSize() const override { return Workgroup; }
 };

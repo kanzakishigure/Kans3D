@@ -7,6 +7,7 @@
 #include "Kans3D/Asset/Runtime/MaterialBindings.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/RHI/Backend.h"
+#include "Kans3D/Renderer/Shading/MeshInstances.h"
 
 namespace Kans
 {
@@ -1018,6 +1019,18 @@ namespace Kans
         return bindings.Group;
     }
 
+    const RenderHardware::Handle<RenderHardware::Shader>&
+    RenderAssetCache::GetInstancedProgram(const RenderHardware::Handle<RenderHardware::Shader>& program)
+    {
+        auto& entry = m_InstancedPrograms[program.get()];
+        if (entry.Source.expired())
+        {
+            entry.Variant = MakeInstancedMaterialProgram(*GetDevice(), *program);
+            entry.Source  = program;
+        }
+        return entry.Variant;
+    }
+
     void RenderAssetCache::BeginFrame(uint64_t unusedFrames)
     {
         KANS_PROFILE_SCOPE("Render asset cache frame maintenance");
@@ -1027,6 +1040,9 @@ namespace Kans
                 it = m_InstanceBindings.erase(it);
             else
                 ++it;
+
+        for (auto it = m_InstancedPrograms.begin(); it != m_InstancedPrograms.end();)
+            it = it->second.Source.expired() ? m_InstancedPrograms.erase(it) : std::next(it);
 
         m_PendingRenderTextures.clear();
         // Submitted commands retain immutable resources until their frame fence
@@ -1071,6 +1087,7 @@ namespace Kans
     {
         m_Palettes.clear();
         m_InstanceBindings.clear();
+        m_InstancedPrograms.clear();
 
         m_Models.clear();
         m_Meshes.clear();

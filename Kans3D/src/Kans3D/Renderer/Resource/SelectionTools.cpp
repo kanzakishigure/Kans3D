@@ -2,6 +2,7 @@
 #include "SelectionTools.h"
 #include <cstring>
 #include <iostream>
+#include "Kans3D/Renderer/Shading/FrameUniforms.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 
 namespace Kans
@@ -15,10 +16,22 @@ layout(location = 0) in vec3 a_Position;
 layout(set = 0, binding = 0, std140) uniform Draw { mat4 MVP; uvec4 ID; } p;
 void main() { gl_Position = p.MVP * vec4(a_Position, 1.0); }
 )";
-        const char* const IdFragment        = R"(#version 450
+        const char* const IdFragment             = R"(#version 450
 layout(set = 0, binding = 0, std140) uniform Draw { mat4 MVP; uvec4 ID; } p;
 layout(location = 0) out uint o_ID;
 void main() { o_ID = p.ID.x; }
+)";
+        const char* const InstancePositionVertex = R"(#version 450
+layout(location = 0) in vec3 a_Position;
+layout(location = 8) in mat4 a_MVP;
+layout(location = 12) in uvec4 a_ID;
+layout(location = 0) flat out uint v_ID;
+void main() { gl_Position = a_MVP * vec4(a_Position, 1.0); v_ID = a_ID.x; }
+)";
+        const char* const InstanceIdFragment     = R"(#version 450
+layout(location = 0) flat in uint v_ID;
+layout(location = 0) out uint o_ID;
+void main() { o_ID = v_ID; }
 )";
         const char* const MaskFragment      = R"(#version 450
 layout(location = 0) out float o_Mask;
@@ -91,72 +104,125 @@ void main()
             }
             return std::get<Handle<Shader>>(std::move(result));
         }
-        PipelineDesc MeshPipeline(Device& device, const char* name, const char* fragment, Format format)
+        uint32_t DrawDataStride(Device& device)
         {
+            const auto alignment = device.GetBufferBindingAlignment(BindingType::UniformBuffer);
+            return uint32_t((sizeof(DrawData) + alignment - 1) / alignment * alignment);
+        }
+
+        PipelineDesc MeshPipeline(Device& device, const char* name, Handle<Shader>& program, Format format)
+        {
+            if (!program)
+                program = Build(device,
+                                name,
+                                InstancePositionVertex,
+                                format == Format::R32Uint ? InstanceIdFragment : MaskFragment);
             PipelineDesc desc;
-            desc.Program         = Build(device, name, PositionVertex, fragment);
-            desc.GroupLayouts    = {device.CreateBindGroupLayout({0, {{0, BindingType::UniformBuffer}}})};
-            desc.VertexBindings  = {{0, 64, false}};
-            desc.Attributes      = {{0, 0, 0, VertexFormat::Float3}};
+            desc.Program        = program;
+            desc.VertexBindings = {{0, 64, false}, {3, DrawDataStride(device), true}};
+            desc.Attributes     = {{0, 0, 0, VertexFormat::Float3}};
+            for (uint32_t col = 0; col < 4; ++col)
+                desc.Attributes.push_back({8 + col, 3, col * 16, VertexFormat::Float4});
+            desc.Attributes.push_back({12, 3, uint32_t(offsetof(DrawData, ID)), VertexFormat::Uint4});
             desc.Rasterizer.Cull = CullMode::None;
             desc.ColorFormats    = {format};
             desc.Blends.resize(1);
             return desc;
         }
-        void DrawMeshes(Device&                      device,
-                        CommandList&                 commands,
-                        const Handle<Pipeline>&      pipeline,
-                        Handle<Pipeline>&            skinnedPipeline,
-                        const std::vector<MeshDraw>& draws,
-                        const glm::mat4&             projection,
-                        bool                         pick = false)
+        void DrawMeshes(Device&                                      device,
+                        CommandList&                                 commands,
+                        const Handle<Pipeline>&                      pipeline,
+                        Handle<Pipeline>&                            skinnedPipeline,
+                        std::vector<std::shared_ptr<FrameUniforms>>& pool,
+                        const std::vector<MeshDraw>&                 draws,
+                        const glm::mat4&                             projection,
+                        bool                                         pick = false)
         {
+            if (draws.empty())
+                return;
+            const auto stride  = DrawDataStride(device);
+            auto       storage = FrameUniforms::Acquire(pool);
+            struct Lease
+            {
+                FrameUniforms& Storage;
+                ~Lease() { Storage.End(); }
+            } lease {*storage};
+            const auto range = storage->Allocate(device, stride * draws.size());
+            commands.Retain(storage);
+            std::vector<uint8_t> packed(stride * draws.size());
             for (size_t i = 0; i < draws.size(); ++i)
             {
-                const auto& draw = draws[i];
+                const DrawData data {projection * draws[i].Transform,
+                                     glm::uvec4(pick ? uint32_t(i + 1) : draws[i].ID, 0, 0, 0)};
+                std::memcpy(packed.data() + stride * i, &data, sizeof(data));
+            }
+            range.Buffer->Write(range.Offset, packed.data(), packed.size());
+            Handle<BindGroup>                              group;
+            std::array<std::array<Handle<Pipeline>, 4>, 2> rasterVariants;
+            for (size_t i = 0; i < draws.size();)
+            {
+                const size_t first = i++;
+                const auto&  draw  = draws[first];
                 if (!draw.Mesh || !draw.Mesh->Vertices || !draw.Mesh->Indices ||
                     draw.Section >= draw.Mesh->Sections.size())
                     continue;
+                const bool skinned = draw.Mesh->Skin && draw.Palette;
+                if (!draw.Mesh->Skin && draw.Mesh->MorphTargets.empty())
+                    while (i < draws.size() && draws[i].Mesh == draw.Mesh && draws[i].Section == draw.Section &&
+                           draws[i].IgnoreDepth == draw.IgnoreDepth && draws[i].DoubleSided == draw.DoubleSided)
+                        ++i;
                 auto active = pipeline;
-                if (draw.Mesh->Skin && draw.Palette)
+                if (skinned)
                 {
-                    auto& variant = skinnedPipeline;
+                    if (!skinnedPipeline)
+                    {
+                        auto       desc     = pipeline->GetDesc();
+                        const bool ids      = desc.ColorFormats[0] == Format::R32Uint;
+                        desc.Program        = GetSkinnedInternalProgram(device,
+                                                                        ids ? "SkinnedPick" : "SkinnedMask",
+                                                                        PositionVertex,
+                                                                        ids ? IdFragment : MaskFragment);
+                        desc.GroupLayouts   = {device.CreateBindGroupLayout({0, {{0, BindingType::UniformBuffer}}}),
+                                               device.CreateBindGroupLayout({1, {}}),
+                                               SkinningLayout(device)};
+                        desc.VertexBindings = {{0, 64, false}, {1, 32, false}};
+                        desc.Attributes     = {{0, 0, 0, VertexFormat::Float3},
+                                               {5, 1, 0, VertexFormat::Uint4},
+                                               {6, 1, 16, VertexFormat::Float4}};
+                        skinnedPipeline     = device.CreatePipeline(desc);
+                    }
+                    active = skinnedPipeline;
+                }
+                if (draw.IgnoreDepth || !draw.DoubleSided)
+                {
+                    auto& variant =
+                        rasterVariants[size_t(skinned)][size_t(draw.IgnoreDepth) * 2 + size_t(draw.DoubleSided)];
                     if (!variant)
                     {
-                        auto       desc = pipeline->GetDesc();
-                        const bool ids  = desc.ColorFormats[0] == Format::R32Uint;
-                        desc.Program    = GetSkinnedInternalProgram(device,
-                                                                    ids ? "SkinnedPick" : "SkinnedMask",
-                                                                    PositionVertex,
-                                                                    ids ? IdFragment : MaskFragment);
-                        desc.GroupLayouts.push_back(device.CreateBindGroupLayout({1, {}}));
-                        desc.GroupLayouts.push_back(SkinningLayout(device));
-                        desc.VertexBindings.push_back({1, 32, false});
-                        desc.Attributes.push_back({5, 1, 0, VertexFormat::Uint4});
-                        desc.Attributes.push_back({6, 1, 16, VertexFormat::Float4});
+                        auto desc = active->GetDesc();
+                        if (draw.IgnoreDepth)
+                        {
+                            desc.DepthStencil.DepthTest    = true;
+                            desc.DepthStencil.DepthCompare = CompareOp::Always;
+                        }
+                        if (!draw.DoubleSided)
+                            desc.Rasterizer.Cull = CullMode::Back;
                         variant = device.CreatePipeline(desc);
                     }
                     active = variant;
                 }
-                if (draw.IgnoreDepth || !draw.DoubleSided)
-                {
-                    auto desc = active->GetDesc();
-                    if (draw.IgnoreDepth)
-                    {
-                        desc.DepthStencil.DepthTest    = true;
-                        desc.DepthStencil.DepthCompare = CompareOp::Always;
-                    }
-                    if (!draw.DoubleSided)
-                        desc.Rasterizer.Cull = CullMode::Back;
-                    active = device.CreatePipeline(desc);
-                }
                 commands.BindPipeline(active);
-                const DrawData data {projection * draw.Transform,
-                                     glm::uvec4(pick ? uint32_t(i + 1) : draw.ID, 0, 0, 0)};
-                auto           buffer = device.CreateBuffer({sizeof(data), BufferUsage::Uniform, MemoryUsage::Upload});
-                buffer->Write(0, &data, sizeof(data));
-                commands.BindGroup(device.CreateBindGroup({pipeline->GetDesc().GroupLayouts[0], {{0, buffer}}}));
-                if (draw.Mesh->Skin && draw.Palette)
+                const auto offset = range.Offset + stride * first;
+                if (!skinned)
+                    commands.BindVertexBuffers({{3, range.Buffer, offset}});
+                else
+                {
+                    if (!group)
+                        group = storage->Group(
+                            device, {active->GetDesc().GroupLayouts[0], {{0, range.Buffer, 0, sizeof(DrawData)}}});
+                    commands.BindGroup(group, {uint32_t(offset)});
+                }
+                if (skinned)
                 {
                     commands.BindGroup(device.CreateBindGroup({active->GetDesc().GroupLayouts[1], {}}));
                     BindSkinning(device,
@@ -171,7 +237,7 @@ void main()
                         {{0, draw.Mesh->BindVertices ? draw.Mesh->BindVertices : draw.Mesh->Vertices, 0}});
                 commands.BindIndexBuffer(draw.Mesh->Indices, IndexType::Uint32);
                 const auto& section = draw.Mesh->Sections[draw.Section];
-                commands.DrawIndexed(section.IndexCount, 1, section.FirstIndex);
+                commands.DrawIndexed(section.IndexCount, uint32_t(i - first), section.FirstIndex);
             }
         }
     }
@@ -232,7 +298,7 @@ void main()
         }
         if (!m_Pipeline)
         {
-            auto desc = MeshPipeline(*m_Device, "EntityPicker", IdFragment, Format::R32Uint);
+            auto desc = MeshPipeline(*m_Device, "EntityPicker", m_InstanceProgram, Format::R32Uint);
             if (!desc.Program)
                 return {};
             desc.HasDepthStencil        = true;
@@ -254,6 +320,7 @@ void main()
                    *commands,
                    m_Pipeline,
                    m_SkinnedPipeline,
+                   m_Uniforms,
                    draws,
                    DeviceProjection(projection, coordinates),
                    true);
@@ -334,7 +401,7 @@ void main()
         using namespace RenderHardware;
         if (!m_Mask)
         {
-            auto desc = MeshPipeline(*m_Device, "SelectionMask", MaskFragment, Format::R8Unorm);
+            auto desc = MeshPipeline(*m_Device, "SelectionMask", m_InstanceProgram, Format::R8Unorm);
             if (!desc.Program)
                 return;
             m_Mask   = m_Device->CreatePipeline(desc);
@@ -371,6 +438,7 @@ void main()
                    commands,
                    pipeline,
                    depth ? m_VisibleSkinnedPipeline : m_SkinnedPipeline,
+                   m_Uniforms,
                    draws,
                    DeviceProjection(projection, m_Device->GetCoordinateConventions()));
         commands.EndRendering();

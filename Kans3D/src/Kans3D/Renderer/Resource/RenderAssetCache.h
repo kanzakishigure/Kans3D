@@ -156,6 +156,9 @@ namespace Kans
         const GpuMaterialBindings* GetInstanceMaterialBindings(const GpuMaterialBindings&                   base,
                                                                const Ref<const InstanceMaterialParameters>& parameters);
 
+        const RenderHardware::Handle<RenderHardware::Shader>&
+        GetInstancedProgram(const RenderHardware::Handle<RenderHardware::Shader>& program);
+
         // Evicts resources not used for `unusedFrames` frames.
         void BeginFrame(uint64_t unusedFrames = 600);
         void Clear();
@@ -302,6 +305,12 @@ namespace Kans
         };
         std::map<std::pair<const InstanceMaterialParameters*, const RenderHardware::Buffer*>, InstanceBindingsEntry>
                                                                            m_InstanceBindings;
+        struct InstancedProgram
+        {
+            std::weak_ptr<RenderHardware::Shader>          Source;
+            RenderHardware::Handle<RenderHardware::Shader> Variant;
+        };
+        std::unordered_map<const RenderHardware::Shader*, InstancedProgram> m_InstancedPrograms;
         uint64_t                                                           m_Frame = 0;
         std::unordered_map<AssetID, Entry<ModelAsset, ModelInstances>>     m_Models;
         std::unordered_map<AssetID, Entry<MeshAsset, GpuMesh>>             m_Meshes;
