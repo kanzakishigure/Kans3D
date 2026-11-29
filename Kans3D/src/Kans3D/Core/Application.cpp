@@ -84,11 +84,13 @@ namespace Kans
 
         m_Window->SetEventCallback([](Event& e) {});
 
-        // clear the resource
-        for (Layer* layer : m_LayerStack)
+        // Tear layers down in the reverse of their creation order. The ImGui layer is created first (by this
+        // class's constructor) and owns the ImGui context, which later layers still use while they detach.
+        std::vector<Layer*> layers(m_LayerStack.begin(), m_LayerStack.end());
+        for (auto it = layers.rbegin(); it != layers.rend(); ++it)
         {
-            layer->OnDetach();
-            delete layer;
+            (*it)->OnDetach();
+            delete *it;
         }
 
         m_LayerFailures.clear();
