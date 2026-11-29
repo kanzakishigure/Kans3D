@@ -84,13 +84,11 @@ namespace Kans
 
         m_Window->SetEventCallback([](Event& e) {});
 
-        // Tear layers down in the reverse of their creation order. The ImGui layer is created first (by this
-        // class's constructor) and owns the ImGui context, which later layers still use while they detach.
-        std::vector<Layer*> layers(m_LayerStack.begin(), m_LayerStack.end());
-        for (auto it = layers.rbegin(); it != layers.rend(); ++it)
+        // Bottom to top: overlays (the ImGui layer, which owns the ImGui context) outlive the layers below them.
+        for (Layer* layer : m_LayerStack)
         {
-            (*it)->OnDetach();
-            delete *it;
+            layer->OnDetach();
+            delete layer;
         }
 
         m_LayerFailures.clear();
@@ -218,7 +216,8 @@ namespace Kans
         if (e.Handled)
             return;
 
-        for (auto it = m_LayerStack.begin(); it != m_LayerStack.end(); ++it)
+        // Top to bottom: overlays (the ImGui layer) see an event first and can stop it reaching the layers below.
+        for (auto it = m_LayerStack.rbegin(); it != m_LayerStack.rend(); ++it)
         {
 
             (*it)->OnEvent(
@@ -244,7 +243,7 @@ namespace Kans
     {
         KANS_PROFILE_FUNCTION();
 
-        m_LayerStack.PushLayer(overlay);
+        m_LayerStack.PushOverlay(overlay);
         overlay->OnAttach();
     }
 
