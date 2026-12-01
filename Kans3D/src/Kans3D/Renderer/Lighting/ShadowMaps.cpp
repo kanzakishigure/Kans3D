@@ -275,6 +275,43 @@ void main() {
     KansAlphaClip(alpha);
     KansWriteShadowDepth(v_WorldPosition);
 })";
+        const char*                     OpaqueDepthVertex   = R"(#version 450
+#include <Kans3D/Frame.glsl>
+layout(location=0) in vec3 a_Position;
+layout(location=8) in mat4 a_World;
+layout(location=15) in vec4 a_InstanceFlags;
+layout(location=0) out vec3 v_WorldPosition;
+layout(location=1) flat out float v_DoubleSided;
+void main() {
+    v_WorldPosition = vec3(a_World * vec4(a_Position,1));
+    v_DoubleSided = a_InstanceFlags.w;
+    gl_Position = u_Frame.ViewProjection * vec4(v_WorldPosition,1);
+})";
+        const char*                     OpaqueDepthFragment = R"(#version 450
+#include <Kans3D/Frame.glsl>
+#include <Kans3D/ShadowDepth.glsl>
+layout(location=0) in vec3 v_WorldPosition;
+layout(location=1) flat in float v_DoubleSided;
+void main() {
+    KansWriteShadowDepth(v_WorldPosition);
+    // A mixed submission shares a rasterizer state; the mesh's sidedness travels with its instances.
+    if (!gl_FrontFacing && v_DoubleSided == 0.0) discard;
+})";
+
+        bool UsesCanonicalPosition(const GpuMesh& mesh)
+        {
+            return std::any_of(mesh.VertexBindings.begin(),
+                               mesh.VertexBindings.end(),
+                               [](const auto& binding) {
+                                   return binding.Slot == 0 && binding.Stride == sizeof(MeshVertexData) &&
+                                          !binding.PerInstance;
+                               }) &&
+                   std::any_of(mesh.Attributes.begin(), mesh.Attributes.end(), [](const auto& attribute) {
+                       return attribute.Location == 0 && attribute.BufferSlot == 0 && attribute.Offset == 0 &&
+                              attribute.Type == VertexFormat::Float3;
+                   });
+        }
+
         Handle<RenderHardware::Texture> DepthTexture(Device& device, uint32_t size, bool cube)
         {
             TextureDesc desc;
@@ -680,11 +717,12 @@ void main() {
         const auto           unbatched   = frame.BatchedShadowDraws ? std::vector<RenderWorld::DrawProxy>() :
                                                                       frame.World.CollectDraws(0, view.HiddenHierarchy);
         const auto&          proxies     = frame.BatchedShadowDraws ? *frame.BatchedShadowDraws : unbatched;
+        const bool           gpuShadows  = frame.GpuCulling && GpuMeshCulling::Fits(*device, proxies.size());
         const auto environment = frame.GetMaterialEnvironment();
         std::vector<Frustum> staticFrusta;
-        if (!frame.GpuCulling && view.CacheStaticShadows &&
-            std::any_of(
-                proxies.begin(), proxies.end(), [](const auto& p) { return p.RenderMobility == Mobility::Static; }))
+        if (!gpuShadows && view.CacheStaticShadows && std::any_of(proxies.begin(), proxies.end(), [](const auto& p) {
+                return p.RenderMobility == Mobility::Static;
+            }))
         {
             if (dirEnabled)
             {
@@ -714,7 +752,7 @@ void main() {
         movableCasters.reserve(proxies.size());
         allCasters.reserve(proxies.size());
         std::string casterKey;
-        if (!staticFrusta.empty() || (frame.GpuCulling && view.CacheStaticShadows))
+        if (!staticFrusta.empty() || (gpuShadows && view.CacheStaticShadows))
             casterKey.reserve(proxies.size() * 128);
         std::vector<std::shared_ptr<void>> casterResources;
         std::unordered_set<const void*>    retained;
@@ -746,9 +784,9 @@ void main() {
             allCasters.push_back(i);
             bool eligible =
                 view.CacheStaticShadows && frame.Assets() && proxy.RenderMobility == Mobility::Static &&
-                (frame.GpuCulling || std::any_of(staticFrusta.begin(),
-                                                 staticFrusta.end(),
-                                                 [&](const auto& f) { return f.Intersects(proxy.WorldBounds); })) &&
+                (gpuShadows || std::any_of(staticFrusta.begin(),
+                                           staticFrusta.end(),
+                                           [&](const auto& f) { return f.Intersects(proxy.WorldBounds); })) &&
                 frame.IsStaticShadowCaster(proxy);
             const GpuMesh* mesh = eligible ? casterMesh(proxy.Mesh) : nullptr;
             eligible            = mesh && !mesh->Skin && mesh->MorphTargets.empty();
@@ -878,6 +916,8 @@ void main() {
             const GpuShader*                               Shader   = nullptr;
             const GpuShaderPass*                           Caster   = nullptr;
             UniformRange                                   Object;
+            std::shared_ptr<StaticGeometry>                Geometry;
+            std::shared_ptr<BindlessMaterial>              Bindless;
             glm::mat4                                      NormalMatrix {1};
             RenderHardware::Handle<RenderHardware::Buffer> Palette;
         };
@@ -904,7 +944,7 @@ void main() {
                 }
             if (authored)
                 return {};
-            if (frame.GpuCulling && IsStandardShader(bindings->Shader))
+            if (gpuShadows && IsStandardShader(bindings->Shader))
                 return {bindings, shader, nullptr};
             // Preserve texture alpha, UV transforms and vertex colour in the Standard fallback.
             bindings = frame.GetBindings(material, true);
@@ -913,7 +953,12 @@ void main() {
         };
         std::vector<PreparedCaster>    prepared(proxies.size());
         Handle<RenderHardware::Shader> depthProgram, skinnedDepthProgram, bindlessDepthProgram;
-        const bool                     useBindlessMasks = frame.GpuCulling && device->GetBindlessTextureLimit();
+        const auto                     indirect = device->GetIndirectCapabilities();
+        const bool poolGeometry     = indirect.MultiDraw && indirect.FirstInstance && indirect.MaxDrawCount > 1;
+        const bool useBindlessMasks = gpuShadows && device->GetBindlessTextureLimit();
+        const auto opaque           = [](const PreparedCaster& entry) {
+            return entry.Bindings->Render.AlphaMode == MaterialAlphaMode::Opaque;
+        };
         const auto                     materialFor      = [&](AssetID id) -> const CasterMaterial& {
             const auto [material, inserted] = casterMaterials.try_emplace(id);
             auto& value                     = material->second;
@@ -932,7 +977,10 @@ void main() {
         struct CasterList
         {
             MeshInstanceBatches            Gpu;
+            std::vector<std::vector<size_t>>                              Submissions;
+            std::shared_ptr<std::vector<std::shared_ptr<StaticGeometry>>> Geometry;
             std::vector<size_t>            Cpu;
+            bool                                                          DoubleSidedOpaque = false;
             size_t                         Instances = 0;
             Handle<RenderHardware::Buffer> BatchData;
             std::optional<uint32_t>        BatchTableOffset;
@@ -962,6 +1010,7 @@ void main() {
             entry.Bindings = bindings;
             entry.Shader   = shader;
             entry.Caster   = caster;
+            entry.Bindless = material.Bindless;
             if (caster)
                 entry.NormalMatrix = glm::transpose(glm::inverse(proxy.Transform));
             if (mesh->Skin)
@@ -978,57 +1027,69 @@ void main() {
                 const auto& proxy = proxies[i];
                 if (!proxy.CastShadows || !frame.Assets())
                     continue;
-                if (!frame.GpuCulling)
+                if (!gpuShadows)
                 {
                     list.Cpu.push_back(i);
                     continue;
                 }
                 prepareCaster(i);
-                const auto& entry = prepared[i];
+                auto& entry = prepared[i];
                 if (entry.Mesh && !entry.Caster && !entry.Mesh->Skin && entry.Mesh->MorphTargets.empty() &&
-                    !proxy.Parameters && !entry.Bindings->Blocks.empty() &&
+                    (opaque(entry) ? UsesCanonicalPosition(*entry.Mesh) :
+                                     !proxy.Parameters && !entry.Bindings->Blocks.empty()) &&
                     !IsTransparentMaterial(entry.Bindings->Render.AlphaMode) &&
                     IsStandardShader(entry.Bindings->Shader))
                 {
-                    // Opaque Standard casters share depth state across materials. The mask and dither
-                    // modes still need their individual alpha inputs.
                     const auto& render = entry.Bindings->Render;
-                    const bool  bindless = bool(materialFor(proxy.Material).Bindless);
-                    const auto* alphaMaterial =
-                        render.AlphaMode == MaterialAlphaMode::Opaque || bindless ? nullptr : entry.Bindings;
-                    const uint32_t state = uint32_t(render.DoubleSided) | uint32_t(bindless) << 1;
+                    const bool     bindless      = bool(entry.Bindless);
+                    const auto*    alphaMaterial = opaque(entry) || bindless ? nullptr : entry.Bindings;
+                    const uint32_t state         = uint32_t(render.AlphaMode) |
+                                                   (opaque(entry) ? 0u : uint32_t(render.DoubleSided) << 8) |
+                                                   uint32_t(bindless) << 9;
                     list.Gpu.Add(i, {entry.Mesh, alphaMaterial, proxy.Section, state});
+                    list.DoubleSidedOpaque |= opaque(entry) && render.DoubleSided;
+                    if (poolGeometry && !entry.Geometry)
+                        entry.Geometry = frame.Assets()->GetStaticGeometry(proxy.Mesh, *entry.Mesh);
                     ++list.Instances;
                 }
                 else
                     list.Cpu.push_back(i);
             }
-            if (list.Gpu.Groups.size() > 1)
+
+            // These shaders write depth only. Group their arguments by the buffers and state
+            // that must remain bound across the call, keeping the authored casters on their path.
+            using SubmissionKey = std::tuple<uintptr_t, uintptr_t, uint32_t, uint32_t>;
+            std::map<SubmissionKey, size_t>           submissions;
+            std::unordered_set<const StaticGeometry*> retained;
+            for (size_t i = 0; i < list.Gpu.Groups.size(); ++i)
             {
-                std::unordered_map<const GpuMaterialBindings*, uint32_t> materials;
-                std::unordered_map<const GpuMesh*, uint32_t>             meshes;
-                std::unordered_map<size_t, uint64_t>                     keys;
-                for (const auto& batch : list.Gpu.Groups)
+                const auto& batch         = list.Gpu.Groups[i];
+                const auto& entry         = prepared[batch.First];
+                const auto& render        = entry.Bindings->Render;
+                const bool  bindless      = bool(entry.Bindless);
+                const auto* alphaMaterial = opaque(entry) || bindless ? nullptr : entry.Bindings;
+                const auto  geometry = entry.Geometry ? reinterpret_cast<uintptr_t>(entry.Geometry->Indices.get()) :
+                                                        reinterpret_cast<uintptr_t>(entry.Mesh);
+                uint32_t    cutoff   = 0;
+                if (alphaMaterial)
+                    std::memcpy(&cutoff, &render.AlphaCutoff, sizeof(cutoff));
+                const uint32_t      state = uint32_t(render.AlphaMode) |
+                                            (opaque(entry) ? 0u : uint32_t(render.DoubleSided) << 8) |
+                                            uint32_t(bindless) << 9;
+                const SubmissionKey key {geometry, reinterpret_cast<uintptr_t>(alphaMaterial), state, cutoff};
+                const auto [group, fresh] = submissions.try_emplace(key, list.Submissions.size());
+                if (fresh)
+                    list.Submissions.emplace_back();
+                list.Submissions[group->second].push_back(i);
+                if (entry.Geometry && retained.insert(entry.Geometry.get()).second)
                 {
-                    const auto& entry    = prepared[batch.First];
-                    const auto& render   = entry.Bindings->Render;
-                    const bool  bindless = bool(materialFor(proxies[batch.First].Material).Bindless);
-                    uint32_t    material = 0;
-                    if (render.AlphaMode != MaterialAlphaMode::Opaque && !bindless)
-                        material = materials.try_emplace(entry.Bindings, uint32_t(materials.size()) + 1).first->second;
-                    const auto mesh = meshes.try_emplace(entry.Mesh, uint32_t(meshes.size())).first->second;
-                    keys.emplace(batch.First,
-                                 MaterialSortKey(uint32_t(bindless), uint32_t(render.DoubleSided), material, mesh));
+                    if (!list.Geometry)
+                        list.Geometry = std::make_shared<std::vector<std::shared_ptr<StaticGeometry>>>();
+                    list.Geometry->push_back(entry.Geometry);
                 }
-                std::stable_sort(list.Gpu.Groups.begin(), list.Gpu.Groups.end(), [&](const auto& a, const auto& b) {
-                    return keys.at(a.First) < keys.at(b.First);
-                });
             }
             if (list.Instances && !gpuSource)
             {
-                depthProgram = frame.Services.GetInternalProgram("ShadowDepth", DepthVertex, DepthFragment);
-                if (!frame.Assets()->GetInstancedProgram(depthProgram))
-                    throw std::logic_error("GPU shadow culling requires the instanced depth program");
                 auto&                        source = frame.GpuCulling->Shadows;
                 std::vector<GpuMeshInstance> instances(proxies.size());
                 for (const auto i : allCasters)
@@ -1036,9 +1097,11 @@ void main() {
                     const auto& proxy = proxies[i];
                     instances[i]      = GpuMeshInstance::Make(
                         proxy.Transform, proxy.WorldBounds, proxy.SectionCount, source.Previous(i));
-                    if (useBindlessMasks)
-                        if (const auto& material = materialFor(proxy.Material).Bindless)
-                            instances[i].Matrices.NormalMatrix[3][3] = float(material->Index);
+                    const auto& material = materialFor(proxy.Material);
+                    if (material.Bindless)
+                        instances[i].Matrices.NormalMatrix[3][3] = float(material.Bindless->Index);
+                    else if (material.Bindings && material.Bindings->Render.AlphaMode == MaterialAlphaMode::Opaque)
+                        instances[i].Matrices.NormalMatrix[3][3] = material.Bindings->Render.DoubleSided ? 1.f : 0.f;
                 }
                 gpuSource = source.Update(graph, *device, std::move(instances));
             }
@@ -1071,6 +1134,8 @@ void main() {
             const auto           recordStart = RenderClockMilliseconds();
             const Frustum frustum(matrix);
             auto          commands = device->CreateCommandList();
+            if (list.Geometry)
+                commands->Retain(list.Geometry);
             KANS_FRAME_STAT(commands->SetDrawCategory(DrawCategory::Shadow);)
             RenderingDesc rendering;
             rendering.Depth.Target           = texture;
@@ -1149,7 +1214,19 @@ void main() {
                                   {eligible ? entry.Mesh : nullptr, entry.Bindings, proxy.Section, 0},
                                   entry.Caster != nullptr);
             }
-            const auto drawBatch = [&](const auto& batch, bool gpu) {
+            const auto trackMaterial = [&](size_t index) {
+                const auto& slot = prepared[index].Bindless;
+                if (!slot || !trackedMaterials.insert(slot.get()).second)
+                    return;
+                commands->Retain(slot);
+                for (const auto& image : slot->Images)
+                {
+                    commands->UseBindlessTexture(image);
+                    sample(image);
+                }
+            };
+            const auto drawBatch = [&](const auto& batch, const GpuMeshCullPass::Draw* indirectDraw) {
+                const bool      gpu      = indirectDraw != nullptr;
                 const auto&     proxy    = proxies[batch.First];
                 auto&           entry    = prepared[batch.First];
                 const auto*     mesh     = entry.Mesh;
@@ -1185,13 +1262,8 @@ void main() {
                 MaterialPassData pass;
                 if (gpu)
                 {
-                    const auto& section = mesh->Sections[proxy.Section];
-                    pass.SetCullDraw(cull.Add(
-                        batch,
-                        [](size_t i) { return i; },
-                        section.FirstIndex,
-                        section.IndexCount,
-                        useBindlessMasks && materialFor(proxy.Material).Bindless));
+                    pass.SetCullDraw(*indirectDraw);
+                    pass.Geometry = entry.Geometry;
                 }
                 else if (!batch.Rest.empty())
                 {
@@ -1215,7 +1287,7 @@ void main() {
                 pass.Shadows            = fallback;
                 pass.ShadowDepth        = true;
                 pass.DepthFront         = point ? FrontFace::Clockwise : FrontFace::CounterClockwise;
-                const auto material     = gpu && useBindlessMasks ? materialFor(proxy.Material).Bindless : nullptr;
+                const auto material     = gpu ? entry.Bindless : nullptr;
                 if (material)
                 {
                     if (!bindlessDepthProgram)
@@ -1229,20 +1301,6 @@ void main() {
                     pass.DepthProgram  = bindlessDepthProgram;
                     pass.BindlessGroup = frame.Assets()->GetBindlessMaterialGroup();
                     pass.MaterialGroup = material->ClassicGroup;
-                    const auto track   = [&](size_t index) {
-                        const auto& slot = materialFor(proxies[index].Material).Bindless;
-                        if (!trackedMaterials.insert(slot.get()).second)
-                            return;
-                        commands->Retain(slot);
-                        for (const auto& image : slot->Images)
-                        {
-                            commands->UseBindlessTexture(image);
-                            sample(image);
-                        }
-                    };
-                    track(batch.First);
-                    for (const auto index : batch.Rest)
-                        track(index);
                 }
                 else if (!caster)
                 {
@@ -1277,10 +1335,90 @@ void main() {
                     for (const auto& image : bindings->Images)
                         sample(image);
             };
-            for (const auto& batch : list.Gpu.Groups)
-                drawBatch(batch, true);
+            Handle<RenderHardware::Pipeline> opaquePipeline;
+            const auto drawOpaque = [&](const PreparedCaster& entry, const GpuMeshCullPass::Draw& draw) {
+                if (!opaquePipeline)
+                {
+                    PipelineDesc desc;
+                    desc.Program = frame.Services.GetInternalProgram(
+                        "Opaque shadow depth", OpaqueDepthVertex, OpaqueDepthFragment);
+                    desc.GroupLayouts   = {device->CreateBindGroupLayout({0, {{0, BindingType::UniformBuffer}}})};
+                    desc.VertexBindings = {{0, sizeof(MeshVertexData), false}, {3, sizeof(InstanceMatrices), true}};
+                    desc.Attributes     = {{0, 0, 0, VertexFormat::Float3}, {15, 3, 112, VertexFormat::Float4}};
+                    for (uint32_t column = 0; column < 4; ++column)
+                        desc.Attributes.push_back({8 + column, 3, column * 16, VertexFormat::Float4});
+                    desc.ColorFormats.clear();
+                    desc.HasDepthStencil        = true;
+                    desc.DepthStencilFormat     = Format::Depth32Float;
+                    desc.DepthStencil.DepthTest = desc.DepthStencil.DepthWrite = true;
+                    desc.DepthStencil.DepthCompare                             = CompareOp::LessEqual;
+                    desc.Rasterizer.Front             = point ? FrontFace::Clockwise : FrontFace::CounterClockwise;
+                    desc.Rasterizer.Cull              = list.DoubleSidedOpaque ? CullMode::None : CullMode::Back;
+                    desc.Rasterizer.DepthBiasConstant = settings.ConstantBias;
+                    desc.Rasterizer.DepthBiasSlope    = settings.SlopeBias;
+                    opaquePipeline                    = frame.Services.CachedPipeline(desc);
+                    commands->Retain(frame.UniformStorage);
+                }
+                commands->BindPipeline(opaquePipeline);
+                const auto& layout = opaquePipeline->GetDesc().GroupLayouts[0];
+                const auto  group  = frame.UniformStorage->Group(*device, {layout, {{0, buffer, 0, sizeof(data)}}});
+                const auto  offset = uint32_t(frameUpload.Offset);
+                commands->BindGroup(group, &offset, 1);
+                const auto& mesh     = *entry.Mesh;
+                const auto& vertices = entry.Geometry    ? entry.Geometry->Vertices :
+                                       mesh.BindVertices ? mesh.BindVertices :
+                                                           mesh.Vertices;
+                commands->BindVertexBuffers({{0, vertices, 0}, {3, draw.Instances.Buffer, draw.Instances.Offset}});
+                commands->BindIndexBuffer(entry.Geometry ? entry.Geometry->Indices : entry.Mesh->Indices,
+                                          IndexType::Uint32);
+                commands->DrawIndexedIndirectCount(
+                    draw.Arguments, draw.ArgumentOffset, draw.Arguments, draw.CountOffset, draw.Commands, draw.Stride);
+            };
+            for (const auto& submission : list.Submissions)
+            {
+                const MeshInstanceBatches::Batch* first = nullptr;
+                auto                              draw  = cull.BeginDraw();
+                const auto                        flush = [&] {
+                    if (!first)
+                        return;
+                    const auto& entry     = prepared[first->First];
+                    const auto  arguments = cull.EndDraw(draw);
+                    if (opaque(entry))
+                        drawOpaque(entry, arguments);
+                    else
+                        drawBatch(*first, &arguments);
+                };
+                for (auto index : submission)
+                {
+                    const auto& batch = list.Gpu.Groups[index];
+                    const auto& entry = prepared[batch.First];
+                    if (!first || draw.Commands == cull.MaxDrawCount())
+                    {
+                        flush();
+                        draw  = cull.BeginDraw();
+                        first = &batch;
+                    }
+                    const auto& section = entry.Mesh->Sections[proxies[batch.First].Section];
+                    const bool  split   = opaque(entry) || bool(entry.Bindless);
+                    cull.Append(
+                        draw,
+                        batch,
+                        [](size_t instance) { return instance; },
+                        section.FirstIndex + (entry.Geometry ? entry.Geometry->FirstIndex : 0u),
+                        section.IndexCount,
+                        entry.Geometry ? entry.Geometry->VertexOffset : 0,
+                        split);
+                    if (entry.Bindless)
+                    {
+                        trackMaterial(batch.First);
+                        for (auto instance : batch.Rest)
+                            trackMaterial(instance);
+                    }
+                }
+                flush();
+            }
             for (const auto& batch : casterBatches.Groups)
-                drawBatch(batch, false);
+                drawBatch(batch, nullptr);
             if (!staticOnly)
             {
                 for (const auto& image : frame.Services.GetTextRenderer().Textures())
@@ -1440,7 +1578,7 @@ void main() {
                                    stats);
                     stats.StaticCastersRendered = stats.CastersDrawn;
                     cache.Casters               = stats.CastersDrawn;
-                    cache.CasterCullFrame       = frame.GpuCulling ? frame.GpuCulling->Frame() : 0;
+                    cache.CasterCullFrame       = gpuShadows ? frame.GpuCulling->Frame() : 0;
                     cache.Key                   = key;
                     cache.Valid                 = true;
                     KANS_FRAME_STAT(cache.HasKey = true;)

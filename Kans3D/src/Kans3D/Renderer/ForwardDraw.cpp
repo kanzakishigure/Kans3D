@@ -98,6 +98,7 @@ namespace Kans
         };
         std::array<std::unordered_map<AssetID, MaterialState>, 2> materials;
         std::map<MeshKey, const GpuMesh*>                         meshes;
+        const bool gpuCamera = GpuCulling && GpuMeshCulling::Fits(*GetDevice(), View.Draws.size());
         for (auto& draw : View.Draws)
         {
             draw.InstanceMesh          = nullptr;
@@ -159,7 +160,7 @@ namespace Kans
                 // Authored positions may leave the mesh bounds, and display shaders can split the scope.
                 const bool standard  = IsStandardShader(state.Bindings->Shader);
                 draw.InstanceOrdered = !standard || debug || IsTransparentMaterial(draw.Render.AlphaMode);
-                draw.GpuCull = GpuCulling && standard && !draw.InstanceOrdered && !state.Bindings->Blocks.empty() &&
+                draw.GpuCull = gpuCamera && standard && !draw.InstanceOrdered && !state.Bindings->Blocks.empty() &&
                                draw.Stencil == ModelStencilMode::Disabled &&
                                (draw.Render.AlphaMode == MaterialAlphaMode::Opaque ||
                                 draw.Render.AlphaMode == MaterialAlphaMode::Mask);

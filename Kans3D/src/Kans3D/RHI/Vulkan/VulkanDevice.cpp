@@ -2493,7 +2493,16 @@ namespace Kans::RenderHardware
                 Owner->CheckThread();
                 return {Owner->Native.MultiDrawIndirect,
                         Owner->Native.DrawIndirectCount,
-                        Owner->Native.Properties.limits.maxDrawIndirectCount};
+                        Owner->Native.Properties.limits.maxDrawIndirectCount,
+                        Owner->Native.IndirectFirstInstance};
+            }
+            BufferLimits GetBufferLimits() const override
+            {
+                Owner->CheckThread();
+                const auto& native = Owner->Native;
+                return {native.MaxBufferBytes,
+                        native.Properties.limits.maxStorageBufferRange,
+                        size_t(native.Properties.limits.nonCoherentAtomSize)};
             }
             bool SupportsVertexStorageWrites() const override
             {

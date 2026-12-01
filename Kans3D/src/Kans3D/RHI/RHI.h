@@ -450,6 +450,13 @@ namespace Kans::RenderHardware
     {
         bool     MultiDraw = false, DrawCount = false;
         uint32_t MaxDrawCount = 1;
+        bool     FirstInstance = false;
+    };
+    struct BufferLimits
+    {
+        uint64_t MaxBufferBytes       = 128ull * 1024 * 1024;
+        uint64_t MaxStorageBytes      = 128ull * 1024 * 1024;
+        size_t   NonCoherentAtomBytes = 256;
     };
     struct ColorAttachment
     {
@@ -703,6 +710,7 @@ namespace Kans::RenderHardware
         // Samples is ignored. Unsupported backends report single-sample only.
         virtual uint32_t GetSupportedSampleCounts(const TextureDesc&) const { return 1; }
         virtual ComputeLimits           GetComputeLimits() const { return {}; }
+        virtual BufferLimits            GetBufferLimits() const { return {}; }
         virtual IndirectCapabilities    GetIndirectCapabilities() const { return {}; }
         virtual uint32_t                GetBindlessTextureLimit() const { return 0; }
         virtual bool                    SupportsVertexStorageWrites() const { return false; }

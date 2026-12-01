@@ -277,6 +277,11 @@ vec4 KansNormalRoughness(vec3 worldNormal, float perceptualRoughness)
                 {"Kans3D/ShadowCaster.glsl", R"(#ifndef KANS3D_SHADOW_CASTER_GLSL
 #define KANS3D_SHADOW_CASTER_GLSL
 #include <Kans3D/Alpha.glsl>
+#include <Kans3D/ShadowDepth.glsl>
+#endif
+)"},
+                {"Kans3D/ShadowDepth.glsl", R"(#ifndef KANS3D_SHADOW_DEPTH_GLSL
+#define KANS3D_SHADOW_DEPTH_GLSL
 // ShadowCaster fragments call this after KansAlphaClip, including for point cubes.
 void KansWriteShadowDepth(vec3 worldPos)
 {

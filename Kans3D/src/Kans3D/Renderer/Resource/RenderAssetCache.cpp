@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "RenderAssetCache.h"
 #include <chrono>
+#include <numeric>
 #include <type_traits>
 #include <unordered_set>
 #include <glm/gtc/type_ptr.hpp>
@@ -692,6 +693,192 @@ namespace Kans
         return entry.Value.get();
     }
 
+    class StaticGeometryPool
+    {
+        struct Range
+        {
+            size_t Start, Count;
+        };
+
+        struct Ranges
+        {
+            std::vector<Range> Free;
+
+            explicit Ranges(size_t count) : Free {{0, count}} {}
+
+            auto Find(size_t count)
+            {
+                return std::find_if(Free.begin(), Free.end(), [count](Range range) { return range.Count >= count; });
+            }
+
+            void Take(std::vector<Range>::iterator it, size_t count)
+            {
+                it->Start += count;
+                it->Count -= count;
+                if (!it->Count)
+                    Free.erase(it);
+            }
+
+            void Release(Range range)
+            {
+                auto next = std::lower_bound(
+                    Free.begin(), Free.end(), range.Start, [](Range free, size_t start) { return free.Start < start; });
+                if (next != Free.begin())
+                {
+                    auto previous = std::prev(next);
+                    if (previous->Start + previous->Count == range.Start)
+                    {
+                        range.Start = previous->Start;
+                        range.Count += previous->Count;
+                        next = Free.erase(previous);
+                    }
+                }
+                if (next != Free.end() && range.Start + range.Count == next->Start)
+                {
+                    range.Count += next->Count;
+                    *next = range;
+                }
+                else
+                    Free.insert(next, range);
+            }
+        };
+
+        struct Lease
+        {
+            std::weak_ptr<StaticGeometry> Geometry;
+            Range                         Vertices, Indices;
+        };
+
+        struct Chunk
+        {
+            Ranges                                         VertexRanges, IndexRanges;
+            RenderHardware::Handle<RenderHardware::Buffer> Vertices, Indices, SmoothNormals;
+            std::vector<Lease>                             Leases;
+        };
+
+    public:
+        std::shared_ptr<StaticGeometry> Upload(RenderHardware::Device& device, const MeshData& data)
+        {
+            using namespace RenderHardware;
+            constexpr size_t vertexStride = sizeof(MeshVertexData), indexStride = sizeof(uint32_t);
+            constexpr size_t smoothStride = sizeof(std::array<float, 3>);
+            const auto       limits       = device.GetBufferLimits();
+            const size_t     atom         = limits.NonCoherentAtomBytes;
+            const auto       align        = [atom](size_t count, size_t stride) {
+                // Adjacent leases may be written and read concurrently. Never share a flush atom.
+                const size_t step = atom / std::gcd(atom, stride);
+                return (count + step - 1) / step * step;
+            };
+            const bool smooth = data.HasSmoothNormals();
+            const auto vertices =
+                align(data.Vertices.size(), smooth ? std::gcd(vertexStride, smoothStride) : vertexStride);
+            const auto indices     = align(data.Indices.size(), indexStride);
+            const auto bufferLimit = (std::min<uint64_t>)(limits.MaxBufferBytes, 128ull * 1024 * 1024);
+            if (vertices > bufferLimit / vertexStride || indices > bufferLimit / indexStride)
+                return {};
+
+            const auto place = [&](Chunk& chunk) -> std::shared_ptr<StaticGeometry> {
+                const auto vertex = chunk.VertexRanges.Find(vertices);
+                const auto index  = chunk.IndexRanges.Find(indices);
+                if (vertex == chunk.VertexRanges.Free.end() || index == chunk.IndexRanges.Free.end())
+                    return {};
+                auto geometry = std::make_shared<StaticGeometry>(StaticGeometry {chunk.Vertices,
+                                                                                 chunk.Indices,
+                                                                                 chunk.SmoothNormals,
+                                                                                 uint32_t(index->Start),
+                                                                                 int32_t(vertex->Start)});
+                geometry->Vertices->Write(
+                    vertex->Start * vertexStride, data.Vertices.data(), data.Vertices.size() * vertexStride);
+                geometry->Indices->Write(
+                    index->Start * indexStride, data.Indices.data(), data.Indices.size() * indexStride);
+                if (smooth)
+                    geometry->SmoothNormals->Write(vertex->Start * smoothStride,
+                                                   data.SmoothNormals.data(),
+                                                   data.SmoothNormals.size() * smoothStride);
+                chunk.Leases.push_back({geometry, {vertex->Start, vertices}, {index->Start, indices}});
+                chunk.VertexRanges.Take(vertex, vertices);
+                chunk.IndexRanges.Take(index, indices);
+                return geometry;
+            };
+            auto& chunks = m_Chunks[size_t(smooth)];
+            for (auto& chunk : chunks)
+                if (auto geometry = place(chunk))
+                    return geometry;
+
+            constexpr size_t vertexChunkBytes = 32 * 1024 * 1024, indexChunkBytes = 8 * 1024 * 1024;
+            const auto       vertexCapacity =
+                (std::max)(vertices, size_t((std::min<uint64_t>)(bufferLimit, vertexChunkBytes)) / vertexStride);
+            const auto indexCapacity =
+                (std::max)(indices, size_t((std::min<uint64_t>)(bufferLimit, indexChunkBytes)) / indexStride);
+            Chunk chunk {
+                Ranges(vertexCapacity),
+                Ranges(indexCapacity),
+                device.CreateBuffer({vertexCapacity * vertexStride,
+                                     BufferUsage::Vertex,
+                                     MemoryUsage::Upload,
+                                     "Static geometry vertices"}),
+                device.CreateBuffer(
+                    {indexCapacity * indexStride, BufferUsage::Index, MemoryUsage::Upload, "Static geometry indices"}),
+                smooth ? device.CreateBuffer({vertexCapacity * smoothStride,
+                                              BufferUsage::Vertex,
+                                              MemoryUsage::Upload,
+                                              "Static geometry smooth normals"}) :
+                         nullptr,
+                {}};
+            auto geometry = place(chunk);
+            chunks.push_back(std::move(chunk));
+            return geometry;
+        }
+
+        void Reclaim()
+        {
+            for (auto& chunks : m_Chunks)
+                for (auto& chunk : chunks)
+                    chunk.Leases.erase(std::remove_if(chunk.Leases.begin(),
+                                                      chunk.Leases.end(),
+                                                      [&](const Lease& lease) {
+                                                          if (!lease.Geometry.expired())
+                                                              return false;
+                                                          chunk.VertexRanges.Release(lease.Vertices);
+                                                          chunk.IndexRanges.Release(lease.Indices);
+                                                          return true;
+                                                      }),
+                                       chunk.Leases.end());
+        }
+
+    private:
+        // Each chunk uses the canonical static vertex layout, with or without the smooth-normal stream.
+        std::array<std::vector<Chunk>, 2> m_Chunks;
+    };
+
+    std::shared_ptr<StaticGeometry> RenderAssetCache::GetStaticGeometry(const MeshKey& key, const GpuMesh& mesh)
+    {
+        if (key.Runtime || key.Stream || mesh.Skin || !mesh.MorphTargets.empty())
+            return {};
+        const auto it = m_Meshes.find(key.Asset);
+        if (it == m_Meshes.end() || it->second.Value.get() != &mesh || it->second.ReportedError)
+            return {};
+        auto& cached = *it->second.Value;
+        if (!cached.TriedGeometryUpload)
+        {
+            cached.TriedGeometryUpload = true;
+            const auto* enabled        = std::getenv("KANS_SHARED_GEOMETRY");
+            if (enabled && std::string_view(enabled) == "0")
+                return {};
+            if (!m_StaticGeometry)
+                m_StaticGeometry = std::make_shared<StaticGeometryPool>();
+            try
+            {
+                cached.Geometry = m_StaticGeometry->Upload(*GetDevice(), it->second.Source->GetData());
+            }
+            catch (const std::runtime_error&)
+            {
+                // A shared allocation is optional. The original per-mesh streams already exist.
+            }
+        }
+        return cached.Geometry;
+    }
+
     void RenderAssetCache::WarnMaterialDomain(AssetID id, bool postList)
     {
         auto& warned = postList ? m_WarnedPost : m_WarnedMesh;
@@ -1258,6 +1445,8 @@ namespace Kans
         };
         evict(m_Models);
         evict(m_Meshes);
+        if (m_StaticGeometry)
+            m_StaticGeometry->Reclaim();
         evict(m_Materials);
         evict(m_Textures);
         for (auto it = m_RenderTextures.begin(); it != m_RenderTextures.end();)
@@ -1280,6 +1469,7 @@ namespace Kans
 
         m_Models.clear();
         m_Meshes.clear();
+        m_StaticGeometry.reset();
         m_EditableStats.Releases += m_EditableMeshes.size();
         m_EditableMeshes.clear();
         m_Streams.clear();

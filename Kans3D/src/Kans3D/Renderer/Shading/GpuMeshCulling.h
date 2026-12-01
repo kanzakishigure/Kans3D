@@ -79,6 +79,24 @@ namespace Kans
                  uint32_t                          indexCount,
                  bool                              split = false)
         {
+            auto draw = BeginDraw();
+            Append(draw, group, slot, firstIndex, indexCount, 0, split);
+            return EndDraw(draw);
+        }
+
+        Draw     BeginDraw() const;
+        Draw     EndDraw(Draw);
+        uint32_t MaxDrawCount() const { return m_MaxDrawCount; }
+
+        template<class GetSlot>
+        void Append(Draw&                             draw,
+                    const MeshInstanceBatches::Batch& group,
+                    GetSlot                           slot,
+                    uint32_t                          firstIndex,
+                    uint32_t                          indexCount,
+                    int32_t                           vertexOffset,
+                    bool                              split = false)
+        {
             const auto start = m_Instances;
             m_Instances += group.Count();
             if (!m_ReusesBatchTable)
@@ -87,7 +105,7 @@ namespace Kans
                 for (auto index : group.Rest)
                     m_Slots.push_back(uint32_t(slot(index)));
             }
-            return AddDraw(start, group.Count(), firstIndex, indexCount, split);
+            AppendCommands(draw, start, group.Count(), firstIndex, indexCount, vertexOffset, split);
         }
         bool Empty() const { return m_Batches.empty(); }
 
@@ -95,8 +113,16 @@ namespace Kans
         struct Batch
         {
             uint32_t Start, Count, FirstIndex, IndexCount, FirstInstance;
+            int32_t  VertexOffset;
+            uint32_t SubmissionCount;
         };
-        Draw AddDraw(uint32_t start, uint32_t count, uint32_t firstIndex, uint32_t indexCount, bool split);
+        void AppendCommands(Draw&,
+                            uint32_t start,
+                            uint32_t count,
+                            uint32_t firstIndex,
+                            uint32_t indexCount,
+                            int32_t  vertexOffset,
+                            bool     split);
 
         RenderHardware::Handle<RenderHardware::Buffer> m_Compacted, m_Arguments;
         std::vector<Batch>                             m_Batches;
@@ -113,6 +139,7 @@ namespace Kans
     {
     public:
         struct ShadowBatch;
+        static bool                  Fits(RenderHardware::Device&, size_t instances);
         void            Begin(uint64_t frame);
         void            Finish(FrameStatistics& statistics, bool detailed);
         void            Invalidate();

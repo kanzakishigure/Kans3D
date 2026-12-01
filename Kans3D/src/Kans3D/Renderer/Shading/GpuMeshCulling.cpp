@@ -15,9 +15,10 @@ namespace Kans
             uint32_t IndexCount, InstanceCount, FirstIndex;
             int32_t  VertexOffset;
             uint32_t FirstInstance, DrawCount;
-            uint32_t TestedSections, FrustumSections, VisibleSections, FrustumInstances, TestedInstances;
+            uint32_t TestedSections, FrustumSections, VisibleSections, FrustumInstances, TestedInstances,
+                SubmissionCount;
         };
-        static_assert(sizeof(CullCommand) == 44);
+        static_assert(sizeof(CullCommand) == 48);
         static_assert(sizeof(GpuMeshInstance) == 160);
 
         const char* CullShader = R"(
@@ -28,7 +29,7 @@ struct Command {
     uint indexCount, instanceCount, firstIndex;
     int vertexOffset;
     uint firstInstance, drawCount;
-    uint testedSections, frustumSections, visibleSections, frustumInstances, testedInstances;
+    uint testedSections, frustumSections, visibleSections, frustumInstances, testedInstances, submissionCount;
 };
 layout(std430,set=0,binding=0) readonly buffer Source { Instance source[]; };
 layout(std430,set=0,binding=1) readonly buffer Batches { uint data[]; };
@@ -106,7 +107,7 @@ void main() {
 #endif
     uint batches = data[tableOffset];
     if (batch >= batches) return;
-    uint descriptor = tableOffset + 1 + 5 * batch;
+    uint descriptor = tableOffset + 1 + 7 * batch;
     uint start = data[descriptor], count = data[descriptor+1];
     uint lane = gl_LocalInvocationIndex;
     uint testedSections = 0, frustumSections = 0, visibleSections = 0, frustumCount = 0;
@@ -117,7 +118,7 @@ void main() {
         Instance item;
         uint status = 0, sectionCount = 0;
         if (index < count) {
-            item = source[data[tableOffset + 1 + batches*5 + start + index]];
+            item = source[data[tableOffset + 1 + batches*7 + start + index]];
             sectionCount = item.sectionCount;
             if (inFrustum(item, clip)) {
                 status = 2;
@@ -148,12 +149,21 @@ void main() {
         barrier();
     }
     if (lane == 0) {
-        commands[commandOffset + batch] = Command(data[descriptor+3], emitted, data[descriptor+2], 0, data[descriptor+4],
+        commands[commandOffset + batch] = Command(data[descriptor+3], emitted, data[descriptor+2], int(data[descriptor+5]), data[descriptor+4],
                                                    uint(emitted != 0), testedSections, frustumSections, visibleSections,
-                                                   frustumCount, count);
+                                                   frustumCount, count, data[descriptor+6]);
     }
 }
 )";
+    } // namespace
+
+    namespace
+    {
+        size_t StorageLimit(const Device& device)
+        {
+            const auto limits = device.GetBufferLimits();
+            return size_t((std::min)({limits.MaxBufferBytes, limits.MaxStorageBytes, uint64_t(SIZE_MAX)}));
+        }
     } // namespace
 
     GpuMeshInstance GpuMeshInstance::Make(const glm::mat4&       transform,
@@ -190,7 +200,7 @@ void main() {
         const size_t bytes = instances.size() * sizeof(GpuMeshInstance);
         if (!m_Buffer || m_Buffer->GetDesc().Bytes < bytes)
         {
-            m_Buffer = device.CreateBuffer({bytes + bytes / 2,
+            m_Buffer = device.CreateBuffer({(std::min)(StorageLimit(device), bytes + bytes / 2),
                                             BufferUsage::Storage | BufferUsage::CopyDestination,
                                             MemoryUsage::DeviceLocal,
                                             "GPU mesh culling source"});
@@ -242,29 +252,61 @@ void main() {
             m_Slots.reserve(capacity);
     }
 
-    GpuMeshCullPass::Draw
-    GpuMeshCullPass::AddDraw(uint32_t start, uint32_t count, uint32_t firstIndex, uint32_t indexCount, bool split)
+    GpuMeshCullPass::Draw GpuMeshCullPass::BeginDraw() const
     {
-        const auto   first  = uint32_t(m_Batches.size());
-        const size_t offset = (m_CommandBase + first) * sizeof(CullCommand);
-        // Preserve submission order while letting a large material group cull in parallel.
+        return {{m_Compacted, size_t(m_InstanceBase + m_Instances) * sizeof(InstanceMatrices)},
+                m_Arguments,
+                (m_CommandBase + m_Batches.size()) * sizeof(CullCommand),
+                0,
+                0,
+                sizeof(CullCommand)};
+    }
+
+    void GpuMeshCullPass::AppendCommands(Draw&    draw,
+                                         uint32_t start,
+                                         uint32_t count,
+                                         uint32_t firstIndex,
+                                         uint32_t indexCount,
+                                         int32_t  vertexOffset,
+                                         bool     split)
+    {
+        const uint32_t remaining = m_MaxDrawCount - draw.Commands;
+        // Preserve submission order while letting large instance groups cull in parallel.
         constexpr uint32_t instancesPerWorkgroup = 128;
-        const uint32_t     chunk = split ? (std::max)(instancesPerWorkgroup, (count - 1) / m_MaxDrawCount + 1) : count;
+        const uint32_t     chunk = split ? (std::max)(instancesPerWorkgroup, (count - 1) / remaining + 1) : count;
+        const auto firstInstance = m_InstanceBase + start - uint32_t(draw.Instances.Offset / sizeof(InstanceMatrices));
         for (uint32_t instance = 0; instance < count;)
         {
             const auto size = (std::min)(chunk, count - instance);
-            m_Batches.push_back({start + instance, size, firstIndex, indexCount, instance});
+            m_Batches.push_back(
+                {start + instance, size, firstIndex, indexCount, firstInstance + instance, vertexOffset, 0});
+            ++draw.Commands;
             instance += size;
         }
-        const auto commands = uint32_t(m_Batches.size()) - first;
-        if (commands > 1)
-            m_MultiDraws.emplace_back(first, commands);
-        return {{m_Compacted, size_t(m_InstanceBase + start) * sizeof(InstanceMatrices)},
-                m_Arguments,
-                offset,
-                offset + offsetof(CullCommand, DrawCount),
-                commands,
-                sizeof(CullCommand)};
+    }
+
+    GpuMeshCullPass::Draw GpuMeshCullPass::EndDraw(Draw draw)
+    {
+        const auto first = uint32_t(draw.ArgumentOffset / sizeof(CullCommand)) - m_CommandBase;
+        if (draw.Commands > 1)
+        {
+            // Commands with no visible instances remain in place. Keeping their order also
+            // keeps equal-depth results deterministic in passes that write color or stencil.
+            m_Batches[first].SubmissionCount = draw.Commands;
+            m_MultiDraws.emplace_back(first, draw.Commands);
+            draw.CountOffset = draw.ArgumentOffset + offsetof(CullCommand, SubmissionCount);
+        }
+        else
+            draw.CountOffset = draw.ArgumentOffset + offsetof(CullCommand, DrawCount);
+        return draw;
+    }
+
+    bool GpuMeshCulling::Fits(Device& device, size_t instances)
+    {
+        const auto bytes  = StorageLimit(device);
+        const auto limits = device.GetComputeLimits();
+        return instances <= bytes / sizeof(GpuMeshInstance) &&
+               instances <= uint64_t(limits.MaxGroupCount[0]) * limits.MaxGroupCount[1];
     }
 
     GpuMeshCullPass GpuMeshCulling::Prepare(Device& device, size_t capacity, bool reuseBatchTable)
@@ -277,7 +319,8 @@ void main() {
         auto&      out  = m_Outputs;
         const auto grow = [&](auto& buffer, size_t bytes, BufferUsage usage, const char* name) {
             if (!buffer || buffer->GetDesc().Bytes < bytes)
-                buffer = device.CreateBuffer({bytes + bytes / 2, usage, MemoryUsage::DeviceLocal, name});
+                buffer = device.CreateBuffer(
+                    {(std::min)(StorageLimit(device), bytes + bytes / 2), usage, MemoryUsage::DeviceLocal, name});
         };
         grow(out.Instances,
              capacity * sizeof(InstanceMatrices),
@@ -290,7 +333,7 @@ void main() {
         result.m_Compacted = out.Instances;
         result.m_Arguments = out.Arguments;
         const auto capabilities = device.GetIndirectCapabilities();
-        if (device.GetBindlessTextureLimit() && capabilities.MultiDraw)
+        if (capabilities.MultiDraw && capabilities.FirstInstance)
             result.m_MaxDrawCount = (std::max)(1u, capabilities.MaxDrawCount);
         return result;
     }
@@ -321,9 +364,8 @@ void main() {
                                                                                   size_t       views,
                                                                                   bool         cache)
     {
-        // Vulkan guarantees this storage range. A very large scene can keep using the per-view
-        // path without allocating all views' compacted instances at once.
-        constexpr size_t storageRange = 128 * 1024 * 1024;
+        // Large scenes can keep using the per-view path when all views do not fit together.
+        const auto storageRange = StorageLimit(device);
         if (!views || views * (cache ? 2 : 1) > device.GetComputeLimits().MaxGroupCount[2] ||
             casters > storageRange / sizeof(InstanceMatrices) / views)
             return {};
@@ -333,15 +375,22 @@ void main() {
         if (!outputs.Instances || outputs.Instances->GetDesc().Bytes < capacity * sizeof(InstanceMatrices))
         {
             Outputs larger;
-            larger.Instances = device.CreateBuffer({capacity * sizeof(InstanceMatrices),
-                                                    BufferUsage::Storage | BufferUsage::Vertex,
-                                                    MemoryUsage::DeviceLocal,
-                                                    "Shadow cull compacted instances"});
-            larger.Arguments =
-                device.CreateBuffer({capacity * sizeof(CullCommand),
-                                     BufferUsage::Storage | BufferUsage::Indirect | BufferUsage::CopySource,
-                                     MemoryUsage::DeviceLocal,
-                                     "Shadow cull indirect commands"});
+            try
+            {
+                larger.Instances = device.CreateBuffer({capacity * sizeof(InstanceMatrices),
+                                                        BufferUsage::Storage | BufferUsage::Vertex,
+                                                        MemoryUsage::DeviceLocal,
+                                                        "Shadow cull compacted instances"});
+                larger.Arguments =
+                    device.CreateBuffer({capacity * sizeof(CullCommand),
+                                         BufferUsage::Storage | BufferUsage::Indirect | BufferUsage::CopySource,
+                                         MemoryUsage::DeviceLocal,
+                                         "Shadow cull indirect commands"});
+            }
+            catch (const std::runtime_error&)
+            {
+                return {}; // Allocation pressure can still leave room for the single-view buffers.
+            }
             outputs = std::move(larger);
         }
 
@@ -408,7 +457,7 @@ void main() {
         result.m_InstanceBase   = batch.InstanceCount;
         result.m_CommandBase    = batch.CommandCount;
         const auto capabilities = device.GetIndirectCapabilities();
-        if (device.GetBindlessTextureLimit() && capabilities.MultiDraw)
+        if (capabilities.MultiDraw && capabilities.FirstInstance)
             result.m_MaxDrawCount = (std::max)(1u, capabilities.MaxDrawCount);
         return result;
     }
@@ -424,7 +473,7 @@ void main() {
         if (!tableOffset)
         {
             constexpr auto batchWords = sizeof(GpuMeshCullPass::Batch) / sizeof(uint32_t);
-            static_assert(batchWords == 5);
+            static_assert(batchWords == 7);
             const size_t offset = batch.BatchTables.size();
             tableOffset         = uint32_t(offset);
             batch.BatchTables.resize(offset + 1 + commands * batchWords + pass.m_Slots.size());
@@ -527,7 +576,7 @@ void main() {
             parameters =
                 device.CreateBuffer({bytes, BufferUsage::Storage, MemoryUsage::Upload, "GPU mesh culling batches"});
             constexpr auto batchWords = sizeof(GpuMeshCullPass::Batch) / sizeof(uint32_t);
-            static_assert(batchWords == 5);
+            static_assert(batchWords == 7);
             std::vector<uint32_t> packed(1 + batches * batchWords + pass.m_Slots.size());
             packed[0] = batches;
             std::memcpy(packed.data() + 1, pass.m_Batches.data(), batches * sizeof(GpuMeshCullPass::Batch));

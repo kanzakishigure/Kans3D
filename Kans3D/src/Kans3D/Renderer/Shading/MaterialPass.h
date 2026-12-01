@@ -25,6 +25,7 @@ namespace Kans
         size_t                                                         IndirectOffset = 0;
         std::optional<size_t>                                          IndirectCount;
         uint32_t                                                       IndirectCommands = 1, IndirectStride = 0;
+        std::shared_ptr<StaticGeometry>                                Geometry;
         void                                                           SetCullDraw(const GpuMeshCullPass::Draw& draw)
         {
             Instances         = draw.Instances;

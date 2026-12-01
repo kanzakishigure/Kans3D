@@ -530,7 +530,12 @@ namespace Kans
                 *drawCalls = 1;
             return complete;
         }
-        if (skinned)
+        if (data.Geometry)
+        {
+            commands.Retain(data.Geometry);
+            commands.BindVertexBuffers({{0, data.Geometry->Vertices, 0}});
+        }
+        else if (skinned)
         {
             if (data.UniformStorage)
             {
@@ -555,18 +560,22 @@ namespace Kans
         else
             commands.BindVertexBuffers({{0, mesh.BindVertices ? mesh.BindVertices : mesh.Vertices, 0}});
         if (smoothStream)
-            commands.BindVertexBuffers(
-                {{2, !skinned && mesh.BindSmoothNormals ? mesh.BindSmoothNormals : mesh.SmoothNormals, 0}});
+            commands.BindVertexBuffers({{2,
+                                         data.Geometry                      ? data.Geometry->SmoothNormals :
+                                         !skinned && mesh.BindSmoothNormals ? mesh.BindSmoothNormals :
+                                                                              mesh.SmoothNormals,
+                                         0}});
         if (data.Instances.Buffer)
             commands.BindVertexBuffers({{3, data.Instances.Buffer, data.Instances.Offset}});
-        commands.BindIndexBuffer(mesh.Indices, IndexType::Uint32);
+        commands.BindIndexBuffer(data.Geometry ? data.Geometry->Indices : mesh.Indices, IndexType::Uint32);
         const auto& section = mesh.Sections.at(data.Section);
-        if (data.IndirectCommands > 1)
-            commands.DrawIndexedIndirect(
-                data.IndirectArguments, data.IndirectOffset, data.IndirectCommands, data.IndirectStride);
-        else if (data.IndirectCount)
-            commands.DrawIndexedIndirectCount(
-                data.IndirectArguments, data.IndirectOffset, data.IndirectArguments, *data.IndirectCount, 1);
+        if (data.IndirectCount)
+            commands.DrawIndexedIndirectCount(data.IndirectArguments,
+                                              data.IndirectOffset,
+                                              data.IndirectArguments,
+                                              *data.IndirectCount,
+                                              data.IndirectCommands,
+                                              data.IndirectStride);
         else
         {
             const uint32_t instances = data.Instances.Buffer ? uint32_t(data.InstanceData->size()) : 1;

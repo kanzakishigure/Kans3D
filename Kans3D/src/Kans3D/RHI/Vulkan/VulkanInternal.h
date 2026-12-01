@@ -48,6 +48,8 @@ namespace Kans::RenderHardware::VulkanDetail
 #endif
         VkPhysicalDevice           Physical  = VK_NULL_HANDLE;
         VkPhysicalDeviceProperties Properties {};
+        VkDeviceSize               MaxBufferBytes        = 0;
+        bool                       IndirectFirstInstance = false;
         bool                       MultiDrawIndirect = false, DrawIndirectCount = false;
         uint32_t                   BindlessTextureLimit   = 0;
         VkDevice                   Logical     = VK_NULL_HANDLE;

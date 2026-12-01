@@ -181,6 +181,13 @@ namespace Kans::RenderHardware::VulkanDetail
             }
             Require(Physical != VK_NULL_HANDLE,
                     "No permitted Vulkan 1.3 graphics device (CPU required unless explicitly opted in)");
+            VkPhysicalDeviceMaintenance3Properties memoryLimits {
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
+            VkPhysicalDeviceVulkan13Properties limits {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
+                                                       &memoryLimits};
+            VkPhysicalDeviceProperties2 extendedProperties {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &limits};
+            vkGetPhysicalDeviceProperties2(Physical, &extendedProperties);
+            MaxBufferBytes                   = (std::min)(limits.maxBufferSize, memoryLimits.maxMemoryAllocationSize);
             float                   priority = 1;
             VkDeviceQueueCreateInfo queue {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
             queue.queueFamilyIndex = QueueFamily;
@@ -212,6 +219,7 @@ namespace Kans::RenderHardware::VulkanDetail
             enabled12.drawIndirectCount = f12.drawIndirectCount && !options.DisableIndirectCount;
             MultiDrawIndirect           = graphics.multiDrawIndirect;
             DrawIndirectCount           = enabled12.drawIndirectCount;
+            IndirectFirstInstance       = graphics.drawIndirectFirstInstance;
             const char* disableBindless = std::getenv("KANS_VULKAN_DISABLE_BINDLESS_MATERIAL");
             if (!options.DisableBindlessMaterial && !(disableBindless && std::strcmp(disableBindless, "1") == 0) &&
                 graphics.drawIndirectFirstInstance && f12.descriptorIndexing && f12.runtimeDescriptorArray &&

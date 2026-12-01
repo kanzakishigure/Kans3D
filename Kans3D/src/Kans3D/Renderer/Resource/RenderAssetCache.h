@@ -21,6 +21,13 @@ namespace Kans
     struct VideoFrame;
     struct AreaLightResources;
     struct MaterialParameterUniforms;
+    class StaticGeometryPool;
+    struct StaticGeometry
+    {
+        RenderHardware::Handle<RenderHardware::Buffer> Vertices, Indices, SmoothNormals;
+        uint32_t                                       FirstIndex   = 0;
+        int32_t                                        VertexOffset = 0;
+    };
     struct GpuMesh
     {
         std::shared_ptr<RenderHardware::Device> Device;
@@ -45,6 +52,8 @@ namespace Kans
         Bounds           LocalBounds; // In mesh space.
         std::vector<MeshSection>                       Sections;
         std::vector<MeshMaterialSlot>                  MaterialSlots;
+        std::shared_ptr<StaticGeometry>                Geometry;
+        bool                                           TriedGeometryUpload = false;
     };
 
     struct GpuMaterial
@@ -185,6 +194,7 @@ namespace Kans
 
         const ModelInstances* GetModel(AssetID id);
         const GpuMesh*        GetMesh(const MeshKey& id);
+        std::shared_ptr<StaticGeometry> GetStaticGeometry(const MeshKey&, const GpuMesh&);
         // Exact CPU image of Main's palette, or the rest-pose cancellation palette when Main is unskinned.
         const std::vector<glm::mat4>& GetSkinningPaletteData(const Ref<const SkinningPose>&, const GpuMesh*);
         RenderHardware::Handle<RenderHardware::Buffer> GetSkinningPalette(const Ref<const SkinningPose>&,
@@ -332,6 +342,7 @@ namespace Kans
         uint64_t                                                           m_Frame = 0;
         std::unordered_map<AssetID, Entry<ModelAsset, ModelInstances>>     m_Models;
         std::unordered_map<AssetID, Entry<MeshAsset, GpuMesh>>             m_Meshes;
+        std::shared_ptr<StaticGeometryPool>                                 m_StaticGeometry;
         std::unordered_map<AssetID, Entry<MaterialDataAsset, GpuMaterial>> m_Materials;
         std::unordered_map<AssetID, Entry<TextureAsset, Ref<Texture2D>>>   m_Textures;
         std::unordered_map<AssetID, Entry<ShaderDataAsset, GpuShader>>     m_Shaders;
