@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
+#include <cstring>
 #include <glm/gtc/matrix_transform.hpp>
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Renderer/2D/TextRenderer.h"
@@ -934,9 +935,13 @@ void main() {
             std::vector<size_t>            Cpu;
             size_t                         Instances = 0;
             Handle<RenderHardware::Buffer> BatchData;
+            std::optional<uint32_t>        BatchTableOffset;
         };
         std::unordered_map<const std::vector<size_t>*, CasterList> lists;
         std::optional<GraphBuffer>                                 gpuSource;
+        std::shared_ptr<GpuMeshCulling::ShadowBatch>               shadowBatch;
+        std::map<std::array<uint32_t, 3>, UniformRange>            gpuObjects;
+        bool                                                       triedShadowBatch = false;
         const auto                                                 prepareCaster = [&](size_t casterIndex) {
             const auto& proxy = proxies[casterIndex];
             auto&       entry = prepared[casterIndex];
@@ -1053,6 +1058,14 @@ void main() {
                                   bool                                   loadCache,
                                   ShadowPassStatistics&                  stats) {
             auto& list = prepareList(indices);
+            if (list.Instances && !triedShadowBatch)
+            {
+                const auto views =
+                    (directional.Enabled ? directional.Cascades : 0u) + spots.size() + selected.size() * 6;
+                shadowBatch = frame.GpuCulling->BeginShadowBatch(
+                    graph, *device, *gpuSource, allCasters.size(), views, view.CacheStaticShadows);
+                triedShadowBatch = true;
+            }
             KANS_PROFILE_SCOPE("Record shadow geometry");
             KANS_PROFILE_TEXT(name.data(), name.size());
             const auto           recordStart = RenderClockMilliseconds();
@@ -1112,8 +1125,11 @@ void main() {
                 if (sampledImages.insert(image.get()).second)
                     uses.push_back({graph.ImportTexture("ShadowCasterMaterial", image), GraphAccess::SampledRead});
             };
-            auto cull = list.Instances ? frame.GpuCulling->Prepare(*device, list.Instances, bool(list.BatchData)) :
-                                         GpuMeshCullPass();
+            GpuMeshCullPass cull;
+            if (list.Instances)
+                cull = shadowBatch ? frame.GpuCulling->PrepareShadowView(
+                                         *device, list.Instances, *shadowBatch, list.BatchTableOffset.has_value()) :
+                                     frame.GpuCulling->Prepare(*device, list.Instances, bool(list.BatchData));
             casterBatches.Clear();
             for (const auto casterIndex : list.Cpu)
             {
@@ -1146,9 +1162,25 @@ void main() {
                                         0};
                 if (!entry.Object.Buffer)
                 {
-                    const EngineObjectUniforms object {proxy.Transform, entry.NormalMatrix, render};
-                    entry.Object = frame.AllocateUniforms(*commands, sizeof(object));
-                    entry.Object.Buffer->Write(entry.Object.Offset, &object, sizeof(object));
+                    auto* objectRange = &entry.Object;
+                    if (gpu)
+                    {
+                        // Instanced ShadowDepth reads its matrices from the vertex stream. Only
+                        // shared material render state needs an object uniform for these draws.
+                        const auto& state = bindings->Render;
+                        uint32_t    cutoff;
+                        static_assert(sizeof(cutoff) == sizeof(state.AlphaCutoff));
+                        std::memcpy(&cutoff, &state.AlphaCutoff, sizeof(cutoff));
+                        const std::array key {uint32_t(state.AlphaMode), cutoff, uint32_t(state.DoubleSided)};
+                        objectRange = &gpuObjects[key];
+                    }
+                    if (!objectRange->Buffer)
+                    {
+                        const EngineObjectUniforms object {proxy.Transform, entry.NormalMatrix, render};
+                        *objectRange = frame.AllocateUniforms(*commands, sizeof(object));
+                        objectRange->Buffer->Write(objectRange->Offset, &object, sizeof(object));
+                    }
+                    entry.Object = *objectRange;
                 }
                 MaterialPassData pass;
                 if (gpu)
@@ -1289,7 +1321,10 @@ void main() {
             }
             commands->EndRendering();
             const double recordMilliseconds = RenderClockMilliseconds() - recordStart;
-            if (!cull.Empty())
+            if (!cull.Empty() && shadowBatch)
+                frame.GpuCulling->AddShadowView(
+                    *shadowBatch, std::move(cull), matrix, uses, name, list.BatchTableOffset);
+            else if (!cull.Empty())
                 frame.GpuCulling->Schedule(graph,
                                            *device,
                                            std::move(cull),
@@ -1564,6 +1599,8 @@ void main() {
                        &tile KANS_FRAME_STAT(, 0, light.EntityID, light.Position, light.Direction, light.Up));
             }
         }
+        if (shadowBatch)
+            frame.GpuCulling->ScheduleShadowBatch(graph, *device, *shadowBatch);
         for (auto it = shadows->StaticCaches.begin(); it != shadows->StaticCaches.end();)
             it = usedCaches.count(it->first) ? std::next(it) : shadows->StaticCaches.erase(it);
         for (auto it = shadows->StaticImages.begin(); it != shadows->StaticImages.end();)

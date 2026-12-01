@@ -247,6 +247,11 @@ namespace Kans
         m_Compiled = false;
         m_Passes[pass].Dependencies.push_back(prerequisite);
     }
+    void RenderGraph::AddUse(GraphPass pass, GraphUse use)
+    {
+        m_Passes.at(pass).Uses.push_back(use);
+        m_Compiled = false;
+    }
     void RenderGraph::ExportTexture(GraphTexture texture)
     {
         if (texture >= m_Resources.size() || m_Resources[texture].IsBuffer)

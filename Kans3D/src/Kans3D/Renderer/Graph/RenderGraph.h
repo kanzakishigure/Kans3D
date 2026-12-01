@@ -134,6 +134,7 @@ namespace Kans
                                      std::optional<double>                               cpuRecordMilliseconds = {},
                                      GraphPassKind                                       kind = GraphPassKind::Graphics);
         void         DependsOn(GraphPass pass, GraphPass prerequisite);
+        void         AddUse(GraphPass pass, GraphUse use);
         // A single scheduling predecessor, without keeping its output alive. Replaces the previous one.
         void         OrderAfter(GraphPass pass, GraphPass predecessor);
         void         ExportTexture(GraphTexture texture);

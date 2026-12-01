@@ -103,6 +103,7 @@ namespace Kans
         std::vector<uint32_t>                          m_Slots;
         std::vector<std::pair<uint32_t, uint32_t>>     m_MultiDraws;
         uint32_t                                       m_Instances        = 0;
+        uint32_t                                       m_InstanceBase = 0, m_CommandBase = 0;
         uint32_t                                       m_MaxDrawCount     = 1;
         bool                                           m_ReusesBatchTable = false;
         friend class GpuMeshCulling;
@@ -111,6 +112,7 @@ namespace Kans
     class GpuMeshCulling
     {
     public:
+        struct ShadowBatch;
         void            Begin(uint64_t frame);
         void            Finish(FrameStatistics& statistics, bool detailed);
         void            Invalidate();
@@ -126,6 +128,20 @@ namespace Kans
                                  GraphTexture                                    depthPyramid  = GraphTexture(-1),
                                  const glm::mat4&                                projection    = glm::mat4(1),
                                  RenderHardware::Handle<RenderHardware::Buffer>* sharedBatches = nullptr);
+        std::shared_ptr<ShadowBatch> BeginShadowBatch(RenderGraph&,
+                                                      RenderHardware::Device&,
+                                                      GraphBuffer source,
+                                                      size_t      casters,
+                                                      size_t      views,
+                                                      bool        cache);
+        GpuMeshCullPass PrepareShadowView(RenderHardware::Device&, size_t capacity, const ShadowBatch&, bool reuse);
+        void            AddShadowView(ShadowBatch&,
+                                      GpuMeshCullPass,
+                                      const glm::mat4&         frustum,
+                                      std::vector<GraphUse>&   drawUses,
+                                      std::string              name,
+                                      std::optional<uint32_t>& tableOffset);
+        void            ScheduleShadowBatch(RenderGraph&, RenderHardware::Device&, ShadowBatch&);
         uint64_t        Frame() const { return m_Current.Frame; }
         const std::shared_ptr<const GpuMeshCullFrameStats>& Latest() const { return m_Latest; }
 
@@ -144,6 +160,7 @@ namespace Kans
             RenderHardware::Handle<RenderHardware::Buffer> Readback;
             uint32_t                                       Commands = 0;
             std::vector<std::pair<uint32_t, uint32_t>>     MultiDraws;
+            size_t                                         ReadbackOffset = 0;
         };
         struct PendingFrame
         {
@@ -156,10 +173,12 @@ namespace Kans
             bool                                             Detailed = false;
         };
         Outputs                                                                m_Outputs;
+        Outputs                                                                m_ShadowOutputs;
         std::vector<PendingFrame>                                              m_Pending;
         PendingFrame                                                           m_Current;
         std::shared_ptr<const GpuMeshCullFrameStats>                           m_Latest;
         std::array<RenderHardware::Handle<RenderHardware::ComputePipeline>, 2> m_Pipelines;
+        RenderHardware::Handle<RenderHardware::ComputePipeline>                m_ShadowPipeline;
         RenderHardware::Handle<RenderHardware::Sampler>                        m_Point;
     };
 } // namespace Kans
