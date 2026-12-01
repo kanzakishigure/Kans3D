@@ -20,6 +20,11 @@ namespace Kans
         AssetMetadata   Metadata;
         std::string     Target = "default";
         ProductLocation Location;
+
+        bool IsMeshAlias() const
+        {
+            return Metadata.Type == AssetType::StaticMesh && Location.RelativeFile.GetPath().extension() == ".kmeshref";
+        }
     };
     bool IsProductTarget(const std::string& target);
 } // namespace Kans

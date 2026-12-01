@@ -9,6 +9,32 @@
 
 namespace Kans
 {
+    const MeshData& MeshAsset::GetData() const
+    {
+        if (!m_Geometry)
+            return m_Data;
+        const auto& geometry = GetGeometry();
+        // Preserve the complete MeshData API for callers that need geometry and its authored slots together.
+        std::call_once(m_AliasDataOnce, [&] {
+            const auto sameSlot = [](const auto& a, const auto& b) {
+                return a.Name == b.Name && a.ObjectKey == b.ObjectKey && a.DefaultMaterial == b.DefaultMaterial &&
+                       a.AuthoredMaterial == b.AuthoredMaterial;
+            };
+            if (!std::equal(m_AliasSlots.begin(),
+                            m_AliasSlots.end(),
+                            geometry.MaterialSlots.begin(),
+                            geometry.MaterialSlots.end(),
+                            sameSlot))
+            {
+                m_AliasData                   = geometry;
+                m_AliasData->MaterialSlots    = m_AliasSlots;
+                m_AliasData->Material         = m_AliasSlots.front().DefaultMaterial;
+                m_AliasData->AuthoredMaterial = m_AliasSlots.front().AuthoredMaterial;
+            }
+        });
+        return m_AliasData ? *m_AliasData : geometry;
+    }
+
     void GenerateSmoothNormals(MeshData& mesh)
     {
         // Bit keys preserve the imported representation (including signed zero). Map lookup never

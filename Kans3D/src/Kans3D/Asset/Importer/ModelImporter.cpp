@@ -13,6 +13,8 @@
 #include <fstream>
 #include <map>
 #include <set>
+#include <string_view>
+#include <unordered_map>
 
 namespace Kans
 {
@@ -29,6 +31,16 @@ namespace Kans
             ProductDescriptor      Descriptor;
             std::vector<std::byte> Bytes;
         };
+
+        // KMSH encodes every imported stream and the section layout in a fixed order.
+        // The material slot table is the only per-binding payload in that encoding.
+        using MeshGeometryBytes = std::array<std::string_view, 2>;
+        MeshGeometryBytes MeshGeometry(const std::vector<std::byte>& bytes, MeshProductMaterialRange materials)
+        {
+            const auto* data = reinterpret_cast<const char*>(bytes.data());
+            return {std::string_view(data, materials.Begin),
+                    std::string_view(data + materials.End, bytes.size() - materials.End)};
+        }
 
         struct StagingCleanup
         {
@@ -90,6 +102,7 @@ namespace Kans
             std::optional<bool>            RecomputeMorphNormals;
             std::map<std::string, AssetID> Materials;
             bool Meshes = true, Animations = true, ImportMaterials = true, ImportSkeleton = true, MorphTargets = true;
+            bool DeduplicateMeshes = true;
             std::map<std::string, bool> MeshIncludes, ClipIncludes;
             bool                        IncludeMesh(const std::string& name) const
             {
@@ -111,6 +124,13 @@ namespace Kans
             ModelSettings parsed;
             for (const auto& [key, value] : settings)
             {
+                if (key == "mesh.deduplicate")
+                {
+                    if (value != "true" && value != "false")
+                        return AssetError {AssetErrorCode::InvalidArgument, "Invalid mesh.deduplicate boolean"};
+                    parsed.DeduplicateMeshes = value == "true";
+                    continue;
+                }
                 if (key.compare(0, 8, "include.") == 0)
                 {
                     if (value != "true" && value != "false")
@@ -624,9 +644,16 @@ namespace Kans
                  std::get<std::vector<std::byte>>(std::move(encoded))});
         }
         std::set<size_t> includedGroups;
+        const auto&      options = std::get<ModelSettings>(scale);
+        struct MeshCandidate
+        {
+            size_t                        StagedIndex;
+            MeshProductMaterialRange      MaterialRange;
+            std::vector<MeshMaterialSlot> Slots;
+        };
+        std::vector<MeshCandidate> candidates;
         for (size_t groupIndex = 0; groupIndex < groups.size(); ++groupIndex)
         {
-            const auto& options = std::get<ModelSettings>(scale);
             if (std::none_of(groups[groupIndex].begin(), groups[groupIndex].end(), [&](auto i) {
                     return options.IncludeMesh(source.Meshes[i].Name);
                 }))
@@ -771,10 +798,38 @@ namespace Kans
                 (std::get<ModelSettings>(scale).SmoothNormals == SmoothNormalMode::Source &&
                  data.SmoothNormals.size() != data.Vertices.size()))
                 GenerateSmoothNormals(data);
-            auto encoded          = EncodeMeshProduct(data);
+            MeshProductMaterialRange materialRange;
+            auto                     encoded = EncodeMeshProduct(data, &materialRange);
             if (const auto* error = std::get_if<AssetError>(&encoded))
                 return *error;
+            // Skins can depend on their source node and skeleton binding even when streams match.
+            if (options.DeduplicateMeshes && !skinned)
+                candidates.push_back({staged.size(), materialRange, std::move(data.MaterialSlots)});
             staged.push_back({std::move(descriptor), std::get<std::vector<std::byte>>(std::move(encoded))});
+        }
+
+        // Existing LocalIDs survive reordering or adding nodes. The lowest one owns the geometry.
+        std::sort(candidates.begin(), candidates.end(), [&](const auto& a, const auto& b) {
+            return staged[a.StagedIndex].Descriptor.LocalID < staged[b.StagedIndex].Descriptor.LocalID;
+        });
+        std::unordered_map<size_t, std::vector<std::pair<MeshGeometryBytes, AssetID>>> geometryBuckets;
+        for (const auto& candidate : candidates)
+        {
+            auto&                             product  = staged[candidate.StagedIndex];
+            const auto                        geometry = MeshGeometry(product.Bytes, candidate.MaterialRange);
+            const std::hash<std::string_view> hash;
+            auto&                             bucket = geometryBuckets[hash(geometry[0]) ^ (hash(geometry[1]) << 1)];
+            const auto                        matching =
+                std::find_if(bucket.begin(), bucket.end(), [&](const auto& entry) { return entry.first == geometry; });
+            auto& descriptor = product.Descriptor;
+            if (matching == bucket.end())
+                bucket.emplace_back(geometry, AssetID(context.SourceID, descriptor.LocalID));
+            else
+            {
+                descriptor.StagedFile = std::to_string(descriptor.LocalID) + ".kmeshref";
+                descriptor.Dependencies.insert(descriptor.Dependencies.begin(), matching->second);
+                product.Bytes = EncodeMeshProductAlias(matching->second, candidate.Slots);
+            }
         }
 
         ProductDescriptor descriptor {result.LocalIDs.at("model:root"), AssetType::Model, {}, {}};

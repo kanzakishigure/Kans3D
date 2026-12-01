@@ -38,6 +38,12 @@ namespace Kans
         s.push_back(Setting("scale", T::Float, "1", "Scale", "Mesh", "Positive uniform model scale."));
         s.back().Min  = 0;
         s.back().Step = .1;
+        s.push_back(Setting("mesh.deduplicate",
+                            T::Bool,
+                            "true",
+                            "Share identical meshes",
+                            "Mesh",
+                            "Share bit-identical static geometry across model nodes."));
         s.push_back(Setting("cloth.max_distance.color_set",
                             T::Int,
                             "-1",

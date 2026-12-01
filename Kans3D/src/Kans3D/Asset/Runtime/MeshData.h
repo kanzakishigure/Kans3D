@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <mutex>
+#include <optional>
 #include <variant>
 #include <vector>
 #include "Kans3D/Asset/Asset.h"
@@ -101,11 +103,24 @@ namespace Kans
     {
     public:
         explicit MeshAsset(MeshData data) : m_Data(std::move(data)) {}
+        MeshAsset(Ref<const MeshAsset> geometry, std::vector<MeshMaterialSlot> slots) :
+            m_Geometry(std::move(geometry)), m_AliasSlots(std::move(slots))
+        {}
         static AssetType GetStaticType() { return AssetType::StaticMesh; }
         AssetType        GetAssetType() const override { return GetStaticType(); }
-        const MeshData&  GetData() const { return m_Data; }
+        AssetID          GetGeometryID() const { return m_Geometry ? m_Geometry->assetID : assetID; }
+        const MeshData&  GetGeometry() const { return m_Geometry ? m_Geometry->m_Data : m_Data; }
+        const std::vector<MeshMaterialSlot>& GetMaterialSlots() const
+        {
+            return m_Geometry ? m_AliasSlots : m_Data.MaterialSlots;
+        }
+        const MeshData& GetData() const;
 
     private:
         MeshData m_Data;
+        Ref<const MeshAsset>            m_Geometry;
+        std::vector<MeshMaterialSlot>   m_AliasSlots;
+        mutable std::once_flag          m_AliasDataOnce;
+        mutable std::optional<MeshData> m_AliasData;
     };
 } // namespace Kans

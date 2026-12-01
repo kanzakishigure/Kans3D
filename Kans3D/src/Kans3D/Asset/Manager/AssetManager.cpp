@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "AssetManager.h"
+#include "Kans3D/Asset/Product/MeshProduct.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
@@ -239,11 +240,11 @@ namespace Kans
                     }
                     m_Changed.notify_all();
                 }
-                const auto& shared = source->GetData();
+                const auto& shared = source->GetGeometry();
                 if (part->Section >= shared.Sections.size())
                     return AssetError {AssetErrorCode::InvalidData, "Model part refers to a missing mesh section"};
                 const auto& section = shared.Sections[part->Section];
-                const auto& slot    = shared.MaterialSlots[section.MaterialSlot];
+                const auto& slot    = source->GetMaterialSlots()[section.MaterialSlot];
                 MeshData    view;
                 view.VertexFormat      = shared.VertexFormat;
                 view.Skeleton          = shared.Skeleton;
@@ -289,6 +290,30 @@ namespace Kans
             if (auto* error = std::get_if<AssetError>(&bytes))
                 return std::move(*error);
             const auto&      data = std::get<std::vector<std::byte>>(bytes);
+            if (record->IsMeshAlias())
+            {
+                auto decoded = DecodeMeshProductAlias(data.data(), data.size());
+                if (const auto* error = std::get_if<AssetError>(&decoded))
+                    return *error;
+                auto&       alias        = std::get<MeshProductAlias>(decoded);
+                const auto  target       = registry->Find(alias.Geometry, m_Target);
+                const auto& dependencies = record->Metadata.Dependencies;
+                // Aliases point directly to concrete geometry in the same import generation.
+                if (alias.Geometry.GetSourceID() != id.GetSourceID() || !target || target->IsMeshAlias() ||
+                    target->Metadata.Type != AssetType::StaticMesh || dependencies.empty() ||
+                    dependencies.front() != alias.Geometry)
+                    return AssetError {AssetErrorCode::InvalidData, "Invalid mesh alias target"};
+                auto loaded = LoadBlocking(alias.Geometry, type, &*target);
+                if (const auto* error = std::get_if<AssetError>(&loaded))
+                    return *error;
+                auto geometry = std::static_pointer_cast<const MeshAsset>(std::get<Ref<const Asset>>(loaded));
+                if (geometry->GetMaterialSlots().size() != alias.MaterialSlots.size() ||
+                    !geometry->GetGeometry().Skin.empty())
+                    return AssetError {AssetErrorCode::InvalidData, "Incompatible mesh alias target"};
+                auto asset     = CreateRef<MeshAsset>(std::move(geometry), std::move(alias.MaterialSlots));
+                asset->assetID = id;
+                return Ref<const Asset>(std::move(asset));
+            }
             AssetLoadContext context {id, type, data.data(), data.size()};
             auto             decoded = [&] {
                 KANS_PROFILE_SCOPE("Decode asset product");
@@ -348,8 +373,10 @@ namespace Kans
         {
             std::lock_guard             lock(m_Mutex);
             const auto                  found = m_Entries.find(id);
-            if (found == m_Entries.end() || found->second.Ticket != ticket)
+            if (found == m_Entries.end() || found->second.Ticket != ticket || found->second.Running ||
+                found->second.State != AssetLoadState::Loading)
                 return;
+            found->second.Running = true;
             type = found->second.Type;
         }
         auto             result = ReadAndDecode(id, type);
@@ -378,7 +405,8 @@ namespace Kans
         m_Changed.notify_all();
     }
 
-    std::variant<Ref<const Asset>, AssetError> AssetManager::LoadBlocking(AssetID id, AssetType type)
+    std::variant<Ref<const Asset>, AssetError>
+    AssetManager::LoadBlocking(AssetID id, AssetType type, const ProductRecord* expectedGeometry)
     {
         if (!id.IsValid())
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid asset ID"};
@@ -386,6 +414,12 @@ namespace Kans
         std::unique_lock             lock(m_Mutex);
         while (true)
         {
+            if (expectedGeometry)
+            {
+                const auto current = m_Registry->Find(id, m_Target);
+                if (!current || current->IsMeshAlias() || !SameProductContent(*expectedGeometry, *current))
+                    return AssetError {AssetErrorCode::InvalidData, "Mesh alias target changed during load"};
+            }
             auto found = m_Entries.find(id);
             if (found != m_Entries.end())
             {
@@ -398,10 +432,20 @@ namespace Kans
                     return entry.Value;
                 if (entry.State == AssetLoadState::Loading)
                 {
-                    m_Changed.wait(lock);
+                    // An alias loader can claim a queued canonical job. Waiting for a
+                    // queued dependency could deadlock if all workers are loading aliases.
+                    if (expectedGeometry && !entry.Running)
+                    {
+                        attempted = entry.Ticket;
+                        lock.unlock();
+                        RunLoad(id, attempted);
+                        lock.lock();
+                    }
+                    else
+                        m_Changed.wait(lock);
                     continue;
                 }
-                if (entry.Type == type && (entry.Ticket == attempted ||
+                if (entry.Type == type && (entry.Ticket == attempted || expectedGeometry ||
                                            (entry.Error && entry.Error->Code == AssetErrorCode::StaleShaderContract)))
                     return *entry.Error;
             }
@@ -497,6 +541,18 @@ namespace Kans
             if (auto* error = std::get_if<AssetError>(&compared))
                 return std::move(*error);
             changes    = std::get<ProductChangeSet>(std::move(compared));
+            if (!changes.Modified.empty() || !changes.Removed.empty())
+            {
+                std::unordered_set<AssetID> changed(changes.Modified.begin(), changes.Modified.end());
+                changed.insert(changes.Removed.begin(), changes.Removed.end());
+                const std::unordered_set<AssetID> added(changes.Added.begin(), changes.Added.end());
+                for (const auto& record : registry->GetAllProducts())
+                    if (record.Target == m_Target && record.IsMeshAlias() && !record.Metadata.Dependencies.empty() &&
+                        changed.count(record.Metadata.Dependencies.front()) &&
+                        !changed.count(record.Metadata.assetID) && !added.count(record.Metadata.assetID))
+                        changes.Modified.push_back(record.Metadata.assetID);
+                std::sort(changes.Modified.begin(), changes.Modified.end());
+            }
             auto evict = [&](AssetID id) {
                 NotifyChange(id);
                 const auto found = m_Entries.find(id);

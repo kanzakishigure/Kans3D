@@ -150,7 +150,10 @@ namespace Kans
             record.MeshSource = m_Scene->ResolveMesh(entity);
             if (record.MeshSource)
             {
-                const auto&             data = record.MeshSource->GetData();
+                if (record.Key.Asset.IsValid() && record.MeshSource->assetID == record.Key.Asset)
+                    record.Key.Asset = record.MeshSource->GetGeometryID();
+                const auto&             data  = record.MeshSource->GetGeometry();
+                const auto&             slots = record.MeshSource->GetMaterialSlots();
                 Ref<const SkinningPose> skin;
                 auto                    geometryWorld = world;
                 Bounds                  animatedBounds;
@@ -176,7 +179,7 @@ namespace Kans
                     const auto  slot        = section.MaterialSlot;
                     const auto  material    = slot < component.Materials.size() && component.Materials[slot].IsValid() ?
                                                   component.Materials[slot] :
-                                                  data.MaterialSlots.at(slot).DefaultMaterial;
+                                                  slots.at(slot).DefaultMaterial;
                     const auto  bindBounds  = !skin || data.Skin.empty() ?
                                                   section.LocalBounds :
                                                   section.LocalBounds.Transformed(data.SkinBindTransform);
@@ -350,9 +353,10 @@ namespace Kans
                     for (size_t i = first; i < result.size(); ++i)
                     {
                         const auto& drivers = root.GetComponent<MaterialParameterDriversComponent>();
-                        uint32_t slot  = record.MeshSource ?
-                                             record.MeshSource->GetData().Sections.at(result[i].Section).MaterialSlot :
-                                             0;
+                        uint32_t    slot =
+                            record.MeshSource ?
+                                record.MeshSource->GetGeometry().Sections.at(result[i].Section).MaterialSlot :
+                                0;
                         auto     found = drivers.SlotValues.find(slot);
                         result[i].Parameters = found == drivers.SlotValues.end() ? drivers.Values : found->second;
                     }
@@ -876,9 +880,10 @@ namespace Kans
                 for (size_t i = output.Draws.size() - record.Draws.size(); i < output.Draws.size(); ++i)
                 {
                     const auto& drivers = root.GetComponent<MaterialParameterDriversComponent>();
-                    uint32_t slot = record.MeshSource ?
-                                        record.MeshSource->GetData().Sections.at(output.Draws[i].Section).MaterialSlot :
-                                        0;
+                    uint32_t    slot =
+                        record.MeshSource ?
+                            record.MeshSource->GetGeometry().Sections.at(output.Draws[i].Section).MaterialSlot :
+                            0;
                     auto     found             = drivers.SlotValues.find(slot);
                     output.Draws[i].Parameters = found == drivers.SlotValues.end() ? drivers.Values : found->second;
                 }

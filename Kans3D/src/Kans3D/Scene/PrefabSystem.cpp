@@ -441,11 +441,13 @@ namespace Kans
             MeshComponent mesh {node.Mesh, node.Materials, node.Section};
             if (node.Mesh.IsValid())
             {
-                const auto& data = instance.MeshSources.at(node.Mesh)->GetData();
-                mesh.Materials.resize(std::max(mesh.Materials.size(), data.MaterialSlots.size()));
-                for (size_t slot = 0; slot < data.MaterialSlots.size(); ++slot)
+                const auto& source = instance.MeshSources.at(node.Mesh);
+                const auto& data   = source->GetGeometry();
+                const auto& slots  = source->GetMaterialSlots();
+                mesh.Materials.resize((std::max)(mesh.Materials.size(), slots.size()));
+                for (size_t slot = 0; slot < slots.size(); ++slot)
                     if (!mesh.Materials[slot].IsValid())
-                        mesh.Materials[slot] = data.MaterialSlots[slot].DefaultMaterial;
+                        mesh.Materials[slot] = slots[slot].DefaultMaterial;
                 // Old precedence: part -> mesh -> authored slot -> bound material.
                 if (instance.LegacyPending)
                     for (size_t section = 0; section < data.Sections.size(); ++section)
@@ -453,7 +455,7 @@ namespace Kans
                         if (node.Section && *node.Section != section)
                             continue;
                         const auto  slot     = data.Sections[section].MaterialSlot;
-                        const auto& material = data.MaterialSlots.at(slot);
+                        const auto& material = slots.at(slot);
                         AssetID     oldPart;
                         if (const auto parts = oldParts.find(node.Mesh);
                             parts != oldParts.end() && section < parts->second.size())
@@ -971,20 +973,20 @@ namespace Kans
                                           std::optional<uint32_t>();
                 auto       world    = GetWorldTransform(entity);
                 Bounds     animated;
-                if (!mesh->GetData().MorphTargets.empty())
-                    animated = DeformedBounds(mesh->GetData());
+                if (!mesh->GetGeometry().MorphTargets.empty())
+                    animated = DeformedBounds(mesh->GetGeometry());
                 const auto root = GetDeformationRoot(entity);
-                if ((!mesh->GetData().Skin.empty() || !mesh->GetData().MorphTargets.empty()) && root)
+                if ((!mesh->GetGeometry().Skin.empty() || !mesh->GetGeometry().MorphTargets.empty()) && root)
                 {
                     const auto skin = GetSkinningPose(entity);
                     if (skin)
                     {
-                        animated = DeformedBounds(mesh->GetData(), skin.get());
-                        if (!mesh->GetData().Skin.empty())
+                        animated = DeformedBounds(mesh->GetGeometry(), skin.get());
+                        if (!mesh->GetGeometry().Skin.empty())
                             world = GetWorldTransform(root);
                     }
                 }
-                const auto& sections = mesh->GetData().Sections;
+                const auto& sections = mesh->GetGeometry().Sections;
                 for (size_t i = 0; i < sections.size(); ++i)
                     if (!selected || *selected == i)
                     {
@@ -1036,12 +1038,13 @@ namespace Kans
             auto mesh = m_PrefabAssets->Request<MeshAsset>(node.Mesh);
             if (!mesh.IsReady())
                 return {};
-            const auto& sections = mesh.Asset->GetData().Sections;
+            const auto& sections = mesh.Asset->GetGeometry().Sections;
             for (size_t section = 0; section < sections.size(); ++section)
                 if (!node.Section || *node.Section == section)
                     bounds.Expand(sections[section].LocalBounds.Transformed(
-                        transform *
-                        (mesh.Asset->GetData().Skin.empty() ? world[i] : mesh.Asset->GetData().SkinBindTransform)));
+                        transform * (mesh.Asset->GetGeometry().Skin.empty() ?
+                                         world[i] :
+                                         mesh.Asset->GetGeometry().SkinBindTransform)));
         }
         return bounds;
     }
@@ -1054,7 +1057,7 @@ namespace Kans
             return slots;
         };
         if (entity && entity.HasComponent<EditableMeshComponent>())
-            return named(ResolveMesh(entity)->GetData().MaterialSlots);
+            return named(ResolveMesh(entity)->GetMaterialSlots());
         if (!entity || !entity.HasComponent<MeshComponent>())
             return {};
         const auto id = entity.GetComponent<MeshComponent>().Mesh;
@@ -1062,14 +1065,14 @@ namespace Kans
         {
             const auto mesh = m_PrefabAssets->Request<MeshAsset>(id);
             if (mesh.IsReady())
-                return named(mesh.Asset->GetData().MaterialSlots);
+                return named(mesh.Asset->GetMaterialSlots());
         }
         if (auto root = GetPrefabInstanceRoot(entity))
         {
             const auto& sources = root.GetComponent<PrefabInstanceComponent>().MeshSources;
             auto        mesh    = sources.find(id);
             if (mesh != sources.end())
-                return named(mesh->second->GetData().MaterialSlots);
+                return named(mesh->second->GetMaterialSlots());
         }
         return {};
     }

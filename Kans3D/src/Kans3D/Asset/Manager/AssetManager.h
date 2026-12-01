@@ -156,9 +156,11 @@ namespace Kans
             Ref<const Asset>          Value;
             std::optional<AssetError> Error;
             uint64_t                  Ticket = 0;
+            bool                      Running = false;
         };
 
-        std::variant<Ref<const Asset>, AssetError> LoadBlocking(AssetID id, AssetType type);
+        std::variant<Ref<const Asset>, AssetError>
+        LoadBlocking(AssetID id, AssetType type, const ProductRecord* expectedGeometry = nullptr);
         AssetLoadStatus<Asset>                     RequestUntyped(AssetID id, AssetType type);
         AssetLoadStatus<Asset>                     RequestEntry(AssetID id, AssetType type);
         Ref<const Asset>                           GetLoadedUntyped(AssetID id, AssetType type) const;

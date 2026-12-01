@@ -293,10 +293,30 @@ namespace Kans
                         auto at = c.ProductBytes.find(id);
                         if (at == c.ProductBytes.end())
                             throw std::invalid_argument("Missing mesh asset");
+                        std::optional<MeshProductAlias> alias;
+                        if (IsMeshProductAlias(at->second.data(), at->second.size()))
+                        {
+                            auto binding = DecodeMeshProductAlias(at->second.data(), at->second.size());
+                            if (auto error = std::get_if<AssetError>(&binding))
+                                throw std::invalid_argument(error->Message);
+                            alias = std::get<MeshProductAlias>(std::move(binding));
+                            at    = c.ProductBytes.find(alias->Geometry);
+                            if (at == c.ProductBytes.end() || alias->Geometry.GetSourceID() != id.GetSourceID())
+                                throw std::invalid_argument("Missing mesh alias geometry");
+                        }
                         auto decoded = DecodeMeshProduct(at->second.data(), at->second.size());
                         if (auto error = std::get_if<AssetError>(&decoded))
                             throw std::invalid_argument(error->Message);
-                        return std::get<MeshData>(std::move(decoded));
+                        auto mesh = std::get<MeshData>(std::move(decoded));
+                        if (alias)
+                        {
+                            if (mesh.MaterialSlots.size() != alias->MaterialSlots.size() || !mesh.Skin.empty())
+                                throw std::invalid_argument("Incompatible mesh alias target");
+                            mesh.MaterialSlots    = std::move(alias->MaterialSlots);
+                            mesh.Material         = mesh.MaterialSlots.front().DefaultMaterial;
+                            mesh.AuthoredMaterial = mesh.MaterialSlots.front().AuthoredMaterial;
+                        }
+                        return mesh;
                     },
                     [&](AssetID id) {
                         auto at = c.ProductBytes.find(id);

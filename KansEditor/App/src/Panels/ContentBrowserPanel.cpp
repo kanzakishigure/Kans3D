@@ -447,7 +447,7 @@ namespace Kans
         {
             std::unordered_map<SourceAssetID, size_t> products;
             for (const auto& record : m_Registry->GetAllProducts())
-                if (record.Target == EditorAssetTarget)
+                if (record.Target == EditorAssetTarget && !record.IsMeshAlias())
                     ++products[record.Metadata.assetID.GetSourceID()];
             for (auto& [path, status] : m_Sources)
                 if (const auto found = products.find(status.Source.sourceAssetID); found != products.end())
@@ -1646,7 +1646,7 @@ namespace Kans
         if (status->Products && m_Registry && ImGui::TreeNode("Products"))
         {
             for (const auto& record : m_Registry->GetAllProducts())
-                if (record.Target == EditorAssetTarget &&
+                if (record.Target == EditorAssetTarget && !record.IsMeshAlias() &&
                     record.Metadata.assetID.GetSourceID() == source.sourceAssetID)
                 {
                     ImGui::BulletText("%s  #%llu",

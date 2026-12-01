@@ -719,7 +719,19 @@ namespace Kans
         {
             const auto* mesh = Resolve(
                 m_Meshes, id.Asset, [&](const Ref<const MeshAsset>& asset) -> std::variant<GpuMesh, AssetError> {
-                    const auto& data = asset->GetData();
+                    if (const auto geometryID = asset->GetGeometryID(); geometryID != id.Asset)
+                    {
+                        const auto* geometry = GetMesh(geometryID, false);
+                        if (!geometry)
+                            return AssetError {AssetErrorCode::NotFound, "Mesh alias geometry is unavailable"};
+                        geometry->EnsureBuffers(true);
+                        auto mesh             = *geometry;
+                        mesh.MaterialSlots    = asset->GetMaterialSlots();
+                        mesh.Material         = mesh.MaterialSlots.front().DefaultMaterial;
+                        mesh.AuthoredMaterial = mesh.MaterialSlots.front().AuthoredMaterial;
+                        return mesh;
+                    }
+                    const auto& data = asset->GetGeometry();
                     if (!data.Skin.empty() || !data.MorphTargets.empty())
                         return UploadMesh(data, GetDevice());
                     auto valid = ValidateMeshData(data);

@@ -804,6 +804,9 @@ namespace Kans
                 // A copied ProductRecord leases its immutable generation. Only
                 // repairs need serialization, so the loader workers can read and
                 // verify different products concurrently.
+                // Mesh aliases and their geometry must come from the same snapshot.
+                if (record.Metadata.Type == AssetType::StaticMesh)
+                    return ReadRegisteredProduct(Owner.GetProductDirectory(), record);
                 const auto current = Owner.GetRuntimeAssetRegistry()->Find(record.Metadata.assetID, record.Target);
                 if (!current)
                     return AssetError {AssetErrorCode::NotFound, "Project product is no longer published"};

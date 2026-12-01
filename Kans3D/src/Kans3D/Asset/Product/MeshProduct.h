@@ -7,6 +7,23 @@
 
 namespace Kans
 {
-    [[nodiscard]] std::variant<std::vector<std::byte>, AssetError> EncodeMeshProduct(const MeshData& mesh);
+    struct MeshProductMaterialRange
+    {
+        size_t Begin = 0, End = 0;
+    };
+
+    struct MeshProductAlias
+    {
+        AssetID                       Geometry;
+        std::vector<MeshMaterialSlot> MaterialSlots;
+    };
+
+    [[nodiscard]] std::variant<std::vector<std::byte>, AssetError>
+    EncodeMeshProduct(const MeshData& mesh, MeshProductMaterialRange* materials = nullptr);
     [[nodiscard]] std::variant<MeshData, AssetError> DecodeMeshProduct(const std::byte* bytes, size_t size);
+    [[nodiscard]] std::vector<std::byte>             EncodeMeshProductAlias(AssetID                              geometry,
+                                                                            const std::vector<MeshMaterialSlot>& slots);
+    [[nodiscard]] bool                               IsMeshProductAlias(const std::byte* bytes, size_t size);
+    [[nodiscard]] std::variant<MeshProductAlias, AssetError> DecodeMeshProductAlias(const std::byte* bytes,
+                                                                                    size_t           size);
 } // namespace Kans

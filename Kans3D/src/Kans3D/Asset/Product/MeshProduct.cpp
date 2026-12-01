@@ -12,6 +12,7 @@ namespace Kans
     namespace
     {
         constexpr uint32_t kMagic        = 0x48534d4b; // KMSH, little endian
+        constexpr uint32_t kAliasMagic   = 0x414d534b; // KSMA, little endian
         constexpr uint32_t kVersion      = 8;
         constexpr size_t   kMaximumBytes = 512 * 1024 * 1024;
         static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
@@ -52,6 +53,13 @@ namespace Kans
             Write(out, uint32_t(value.size()));
             for (unsigned char c : value)
                 out.push_back(std::byte(c));
+        }
+        void WriteSlot(std::vector<std::byte>& out, const MeshMaterialSlot& slot)
+        {
+            WriteString(out, slot.Name);
+            WriteString(out, slot.ObjectKey);
+            WriteID(out, slot.DefaultMaterial);
+            WriteID(out, slot.AuthoredMaterial);
         }
         struct Reader
         {
@@ -107,10 +115,12 @@ namespace Kans
                 Remaining -= count;
                 return result;
             }
+            MeshMaterialSlot Slot() { return {String(), String(), ID(), ID()}; }
         };
     } // namespace
 
-    std::variant<std::vector<std::byte>, AssetError> EncodeMeshProduct(const MeshData& mesh)
+    std::variant<std::vector<std::byte>, AssetError> EncodeMeshProduct(const MeshData&           mesh,
+                                                                       MeshProductMaterialRange* materials)
     {
         auto valid = ValidateMeshData(mesh);
         if (auto* error = std::get_if<AssetError>(&valid))
@@ -151,13 +161,11 @@ namespace Kans
             Write(bytes, section.MaterialSlot);
             WriteBounds(bytes, section.LocalBounds);
         }
+        const auto slotsBegin = bytes.size();
         for (const auto& slot : mesh.MaterialSlots)
-        {
-            WriteString(bytes, slot.Name);
-            WriteString(bytes, slot.ObjectKey);
-            WriteID(bytes, slot.DefaultMaterial);
-            WriteID(bytes, slot.AuthoredMaterial);
-        }
+            WriteSlot(bytes, slot);
+        if (materials)
+            *materials = {slotsBegin, bytes.size()};
         if (mesh.VertexFormat == MeshVertexFormat::Skinned)
         {
             WriteID(bytes, mesh.Skeleton);
@@ -208,6 +216,57 @@ namespace Kans
             WriteFloats(bytes, mesh.ImportedClothMaxDistance);
         }
         return bytes;
+    }
+
+    std::vector<std::byte> EncodeMeshProductAlias(AssetID geometry, const std::vector<MeshMaterialSlot>& slots)
+    {
+        std::vector<std::byte> bytes;
+        Write(bytes, kAliasMagic);
+        Write(bytes, 1u);
+        WriteID(bytes, geometry);
+        Write(bytes, uint32_t(slots.size()));
+        for (const auto& slot : slots)
+            WriteSlot(bytes, slot);
+        return bytes;
+    }
+
+    bool IsMeshProductAlias(const std::byte* bytes, size_t size)
+    {
+        return bytes && size >= sizeof(uint32_t) && Reader {bytes, size}.Read<uint32_t>() == kAliasMagic;
+    }
+
+    std::variant<MeshProductAlias, AssetError> DecodeMeshProductAlias(const std::byte* bytes, size_t size)
+    {
+        if (!bytes || size < 28 || size > kMaximumBytes)
+            return AssetError {AssetErrorCode::InvalidData, "Invalid mesh alias size"};
+        try
+        {
+            Reader reader {bytes, size};
+            if (reader.Read<uint32_t>() != kAliasMagic || reader.Read<uint32_t>() != 1)
+                return AssetError {AssetErrorCode::InvalidData, "Invalid mesh alias header"};
+            MeshProductAlias alias;
+            alias.Geometry   = reader.ID();
+            const auto count = reader.Read<uint32_t>();
+            if (!alias.Geometry.IsValid() || count == 0 || count > 1000000 || count > reader.Remaining / 40)
+                return AssetError {AssetErrorCode::InvalidData, "Invalid mesh alias geometry or slot count"};
+            alias.MaterialSlots.reserve(count);
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                auto slot = reader.Slot();
+                if (slot.Name.find('\0') != std::string::npos || slot.ObjectKey.find('\0') != std::string::npos ||
+                    (!slot.DefaultMaterial.IsValid() && slot.DefaultMaterial != AssetID {}) ||
+                    (!slot.AuthoredMaterial.IsValid() && slot.AuthoredMaterial != AssetID {}))
+                    return AssetError {AssetErrorCode::InvalidData, "Invalid mesh alias material slot"};
+                alias.MaterialSlots.push_back(std::move(slot));
+            }
+            if (reader.Remaining)
+                return AssetError {AssetErrorCode::InvalidData, "Trailing mesh alias data"};
+            return alias;
+        }
+        catch (const std::exception& error)
+        {
+            return AssetError {AssetErrorCode::InvalidData, error.what()};
+        }
     }
 
     std::variant<MeshData, AssetError> DecodeMeshProduct(const std::byte* bytes, size_t size)

@@ -5,6 +5,7 @@
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Loader/AssetLoaderRegistry.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
+#include "Kans3D/Asset/Product/MeshProduct.h"
 
 namespace Kans
 {
@@ -369,6 +370,8 @@ namespace Kans
         const auto                          loaders = AssetLoaderRegistry::CreateDefault();
         std::vector<std::vector<std::byte>> payloads;
         std::set<AssetID>                   produced;
+        std::map<AssetID, size_t>               geometrySlots;
+        std::vector<std::pair<AssetID, size_t>> aliasTargets;
         for (const auto& product : request.Imported.Products)
             produced.insert({request.Source, product.LocalID});
         for (const auto& product : request.Imported.Products)
@@ -380,12 +383,29 @@ namespace Kans
             if (data.empty())
                 return AssetError {AssetErrorCode::InvalidData, "Staged Product is empty"};
             const AssetID id {request.Source, product.LocalID};
-            if (const auto* decode = loaders.Find(product.Type))
+            if (product.Type == AssetType::StaticMesh && product.StagedFile.extension() == ".kmeshref")
+            {
+                auto decoded = DecodeMeshProductAlias(data.data(), data.size());
+                if (const auto* error = std::get_if<AssetError>(&decoded))
+                    return *error;
+                const auto& alias = std::get<MeshProductAlias>(decoded);
+                if (alias.Geometry.GetSourceID() != request.Source || alias.Geometry == id ||
+                    product.Dependencies.empty() || product.Dependencies.front() != alias.Geometry)
+                    return AssetError {AssetErrorCode::InvalidData, "Invalid staged mesh alias dependency"};
+                aliasTargets.emplace_back(alias.Geometry, alias.MaterialSlots.size());
+            }
+            else if (const auto* decode = loaders.Find(product.Type))
             {
                 auto decoded = (*decode)({id, product.Type, data.data(), data.size()});
                 if (auto* error = std::get_if<AssetError>(&decoded))
                     return AssetError {AssetErrorCode::InvalidData,
                                        "Staged Product " + id.ToString() + " is invalid: " + error->Message};
+                if (product.Type == AssetType::StaticMesh)
+                {
+                    const auto mesh = std::static_pointer_cast<MeshAsset>(std::get<Ref<Asset>>(decoded));
+                    if (mesh->GetGeometry().Skin.empty())
+                        geometrySlots.emplace(id, mesh->GetMaterialSlots().size());
+                }
             }
             else
                 return AssetError {AssetErrorCode::NotImplemented, "No loader for staged Product type"};
@@ -396,6 +416,9 @@ namespace Kans
                                        "Product dependency " + dependency.ToString() + " is not published"};
             payloads.push_back(std::move(data));
         }
+        for (const auto& [id, slots] : aliasTargets)
+            if (const auto target = geometrySlots.find(id); target == geometrySlots.end() || target->second != slots)
+                return AssetError {AssetErrorCode::InvalidData, "Incompatible staged mesh alias target"};
         if (!progress(PublicationPhase::Validated))
             return AssetError {AssetErrorCode::Cancelled, "Publication cancelled"};
 
