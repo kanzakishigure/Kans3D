@@ -1,4 +1,5 @@
 #pragma once
+#include <unordered_set>
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
 #include "GpuMeshCulling.h"
 
@@ -62,6 +63,33 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Shader> DepthProgram;
         float                                          ConstantBias = 0, SlopeBias = 0;
     };
+    struct RenderFrame;
+    // Join adjacent GPU batches without changing the order chosen by MaterialBatches.
+    class CameraCullSubmission
+    {
+    public:
+        CameraCullSubmission(RenderFrame& frame, RenderHardware::CommandList& commands, GpuMeshCullPass* cull) :
+            m_Frame(frame), m_Commands(commands), m_Cull(cull)
+        {}
+
+        void Append(const MeshInstanceBatches::Batch&,
+                    const GpuMesh&,
+                    const GpuShader&,
+                    MaterialPassData&,
+                    const glm::vec4& objectRender);
+        void Flush();
+
+    private:
+        RenderFrame&                              m_Frame;
+        RenderHardware::CommandList&              m_Commands;
+        GpuMeshCullPass*                          m_Cull;
+        const GpuShader*                          m_Shader = nullptr;
+        MaterialPassData                          m_Data;
+        glm::vec4                                 m_ObjectRender {0};
+        GpuMeshCullPass::Draw                     m_Draw;
+        std::unordered_set<const StaticGeometry*> m_Retained;
+    };
+
     RenderHardware::Handle<RenderHardware::BindGroup>
     CreateMaterialEngineGroup(RenderAssetCache&, const GpuShader&, const MaterialPassData&);
     // Shared immutable pipeline/engine group/material group binding for scene and previews.
@@ -76,4 +104,9 @@ namespace Kans
                             const GpuShaderPass*         extraPass = nullptr,
                             bool*                        recorded  = nullptr,
                             uint32_t*                    drawCalls = nullptr);
+    bool RecordBoundMaterialDraw(RenderAssetCache&,
+                                 RenderHardware::CommandList&,
+                                 const GpuShader&,
+                                 const GpuMesh&,
+                                 const MaterialPassData&);
 } // namespace Kans

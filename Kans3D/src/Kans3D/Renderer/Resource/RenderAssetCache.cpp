@@ -31,6 +31,91 @@ namespace Kans
         return m_WhiteAO;
     }
 
+    namespace
+    {
+        GpuMesh MeshMetadata(const MeshData& data, std::shared_ptr<RenderHardware::Device> device)
+        {
+            GpuMesh mesh;
+            mesh.Device           = std::move(device);
+            mesh.VertexCount      = uint32_t(data.Vertices.size());
+            mesh.IndexCount       = uint32_t(data.Indices.size());
+            mesh.LocalBounds      = data.LocalBounds;
+            mesh.Sections         = data.Sections;
+            mesh.MaterialSlots    = data.MaterialSlots;
+            mesh.Material         = data.Material;
+            mesh.AuthoredMaterial = data.AuthoredMaterial;
+            mesh.HasSkeletonSkin  = !data.Skin.empty();
+            return mesh;
+        }
+
+        std::vector<float>
+        UploadNormalLines(const GpuMesh& mesh, const MeshData& data, const std::vector<MeshVertexData>& vertices)
+        {
+            using namespace RenderHardware;
+            // Two endpoints per indexed vertex preserve the legacy per-triangle normal lines.
+            std::vector<float> lines(data.Indices.size() * 14);
+            size_t             cursor = 0;
+            for (uint32_t index : data.Indices)
+                for (float end : {0.0f, 1.0f})
+                {
+                    const auto& v = vertices[index];
+                    for (auto value : v.Position)
+                        lines[cursor++] = value;
+                    for (auto value : v.Normal)
+                        lines[cursor++] = value;
+                    lines[cursor++] = end;
+                }
+            auto buffer =
+                mesh.Device->CreateBuffer({lines.size() * sizeof(float), BufferUsage::Vertex, MemoryUsage::Upload});
+            buffer->Write(0, lines.data(), lines.size() * sizeof(float));
+            mesh.NormalLines = std::move(buffer);
+            return lines;
+        }
+
+        void UploadMeshStreams(const GpuMesh&                           mesh,
+                               const MeshData&                          data,
+                               const std::vector<MeshVertexData>&       vertices,
+                               const std::vector<std::array<float, 3>>& smooth)
+        {
+            using namespace RenderHardware;
+            const auto upload = [&](const auto& stream, BufferUsage usage) {
+                const auto bytes  = stream.size() * sizeof(stream[0]);
+                auto       buffer = mesh.Device->CreateBuffer({bytes, usage, MemoryUsage::Upload});
+                buffer->Write(0, stream.data(), bytes);
+                return buffer;
+            };
+            auto vertexBuffer  = upload(vertices, BufferUsage::Vertex);
+            auto indexBuffer   = upload(data.Indices, BufferUsage::Index);
+            auto smoothBuffer  = data.HasSmoothNormals() ? upload(smooth, BufferUsage::Vertex) : nullptr;
+            mesh.Vertices      = std::move(vertexBuffer);
+            mesh.Indices       = std::move(indexBuffer);
+            mesh.SmoothNormals = std::move(smoothBuffer);
+        }
+    } // namespace
+
+    void GpuMesh::EnsureBuffers(bool normalLines) const
+    {
+        if (!DeferredSource)
+            return;
+        const auto& data = DeferredSource->GetData();
+        if (!Vertices)
+            UploadMeshStreams(*this, data, data.Vertices, data.SmoothNormals);
+        if (normalLines && !NormalLines)
+            UploadNormalLines(*this, data, data.Vertices);
+    }
+
+    bool GpuMesh::HasSmoothNormals() const
+    {
+        return SmoothNormals || (DeferredSource && DeferredSource->GetData().HasSmoothNormals());
+    }
+
+    std::shared_ptr<const void> GpuMesh::GeometryIdentity() const
+    {
+        if (DeferredSource)
+            return DeferredSource;
+        return Vertices;
+    }
+
     std::variant<GpuMesh, AssetError> UploadMesh(const MeshData& data, std::shared_ptr<RenderHardware::Device> device)
     {
         KANS_PROFILE_SCOPE("Complete and upload mesh asset");
@@ -72,10 +157,7 @@ namespace Kans
             vertices = &canonical;
         }
         static_assert(sizeof(MeshVertexData) == 64 && std::is_standard_layout_v<MeshVertexData>);
-        GpuMesh mesh;
-        mesh.Device = device;
-        mesh.VertexCount     = uint32_t(data.Vertices.size());
-        mesh.HasSkeletonSkin = !data.Skin.empty();
+        auto                        mesh = MeshMetadata(data, device);
         std::vector<MeshSkinVertex> morphSkin;
         const auto*                 skinStream = &data.Skin;
         if (data.Skin.empty() && !data.MorphTargets.empty())
@@ -158,61 +240,32 @@ namespace Kans
                                                      RenderHardware::MemoryUsage::Upload});
             mesh.MorphDeltas->Write(0, sparse.data(), sparse.size() * sizeof(uint32_t));
         }
-        mesh.LocalBounds   = data.LocalBounds;
-        mesh.Sections      = data.Sections;
-        mesh.MaterialSlots = data.MaterialSlots;
-        mesh.Vertices      = device->CreateBuffer({data.Vertices.size() * sizeof(MeshVertexData),
-                                                   RenderHardware::BufferUsage::Vertex,
-                                                   RenderHardware::MemoryUsage::Upload});
-        mesh.Vertices->Write(0, vertices->data(), vertices->size() * sizeof(MeshVertexData));
-        if (data.HasSmoothNormals())
+        const auto*                       smooth = &data.SmoothNormals;
+        std::vector<std::array<float, 3>> canonicalSmooth;
+        if (data.HasSmoothNormals() && !data.Skin.empty())
         {
-            auto smooth = data.SmoothNormals;
-            if (!data.Skin.empty())
+            canonicalSmooth         = data.SmoothNormals;
+            const auto normalMatrix = glm::transpose(glm::inverse(glm::mat3(data.SkinBindTransform)));
+            for (auto& n : canonicalSmooth)
             {
-                const auto normalMatrix = glm::transpose(glm::inverse(glm::mat3(data.SkinBindTransform)));
-                for (auto& n : smooth)
-                {
-                    const auto transformed = glm::normalize(normalMatrix * glm::vec3(n[0], n[1], n[2]));
-                    n                      = {transformed.x, transformed.y, transformed.z};
-                }
-                mesh.BindSmoothNormals = device->CreateBuffer({smooth.size() * sizeof(smooth[0]),
-                                                               RenderHardware::BufferUsage::Vertex,
-                                                               RenderHardware::MemoryUsage::Upload});
-                mesh.BindSmoothNormals->Write(0, data.SmoothNormals.data(), smooth.size() * sizeof(smooth[0]));
+                const auto transformed = glm::normalize(normalMatrix * glm::vec3(n[0], n[1], n[2]));
+                n                      = {transformed.x, transformed.y, transformed.z};
             }
-            mesh.SmoothNormals = device->CreateBuffer({smooth.size() * sizeof(smooth[0]),
-                                                       RenderHardware::BufferUsage::Vertex,
-                                                       RenderHardware::MemoryUsage::Upload});
-            mesh.SmoothNormals->Write(0, smooth.data(), smooth.size() * sizeof(smooth[0]));
+            smooth                 = &canonicalSmooth;
+            mesh.BindSmoothNormals = device->CreateBuffer({smooth->size() * sizeof((*smooth)[0]),
+                                                           RenderHardware::BufferUsage::Vertex,
+                                                           RenderHardware::MemoryUsage::Upload});
+            mesh.BindSmoothNormals->Write(0, data.SmoothNormals.data(), smooth->size() * sizeof((*smooth)[0]));
         }
-        mesh.Indices = device->CreateBuffer({data.Indices.size() * sizeof(uint32_t),
-                                             RenderHardware::BufferUsage::Index,
-                                             RenderHardware::MemoryUsage::Upload});
-        mesh.Indices->Write(0, data.Indices.data(), data.Indices.size() * sizeof(uint32_t));
-        // Two endpoints per indexed vertex preserve the legacy per-triangle normal lines.
-        std::vector<float> lines(data.Indices.size() * 14);
-        size_t             cursor = 0;
-        for (uint32_t index : data.Indices)
-            for (float end : {0.0f, 1.0f})
-            {
-                const auto& v = (*vertices)[index];
-                for (auto value : v.Position)
-                    lines[cursor++] = value;
-                for (auto value : v.Normal)
-                    lines[cursor++] = value;
-                lines[cursor++] = end;
-            }
-        mesh.NormalLines = device->CreateBuffer(
-            {lines.size() * sizeof(float), RenderHardware::BufferUsage::Vertex, RenderHardware::MemoryUsage::Upload});
-        mesh.NormalLines->Write(0, lines.data(), lines.size() * sizeof(float));
+        UploadMeshStreams(mesh, data, *vertices, *smooth);
+        auto lines = UploadNormalLines(mesh, data, *vertices);
         if (!skinStream->empty())
         {
             mesh.BindVertices = device->CreateBuffer({data.Vertices.size() * sizeof(MeshVertexData),
                                                       RenderHardware::BufferUsage::Vertex,
                                                       RenderHardware::MemoryUsage::Upload});
             mesh.BindVertices->Write(0, data.Vertices.data(), data.Vertices.size() * sizeof(MeshVertexData));
-            cursor = 0;
+            size_t cursor = 0;
             for (uint32_t index : data.Indices)
                 for (float end : {0.0f, 1.0f})
                 {
@@ -276,9 +329,6 @@ namespace Kans
             mesh.BindPalette->Write(0, identity.data(), identity.size() * sizeof(glm::mat4));
             mesh.BindPaletteData = identity;
         }
-        mesh.IndexCount  = static_cast<uint32_t>(data.Indices.size());
-        mesh.Material    = data.Material;
-        mesh.AuthoredMaterial = data.AuthoredMaterial;
         return mesh;
     }
 
@@ -578,7 +628,12 @@ namespace Kans
         if (status.State == AssetLoadState::Ready && status.Asset != entry.Source)
         {
             entry.Source = status.Asset;
-            auto built   = build(*status.Asset);
+            auto built   = [&] {
+                if constexpr (std::is_invocable_v<Build, const Ref<const T>&>)
+                    return build(status.Asset);
+                else
+                    return build(*status.Asset);
+            }();
             if (auto* error = std::get_if<AssetError>(&built))
                 status.Error = std::move(*error);
             else
@@ -602,7 +657,7 @@ namespace Kans
         return Resolve(m_Models, id, [](const ModelAsset& asset) { return FlattenModel(asset.GetMeshData()); });
     }
 
-    const GpuMesh* RenderAssetCache::GetMesh(const MeshKey& id)
+    const GpuMesh* RenderAssetCache::GetMesh(const MeshKey& id, bool requireBuffers)
     {
         if (id.Stream)
         {
@@ -661,8 +716,23 @@ namespace Kans
             return e.Current;
         }
         if (!id.Runtime)
-            return Resolve(
-                m_Meshes, id.Asset, [&](const MeshAsset& asset) { return UploadMesh(asset.GetData(), GetDevice()); });
+        {
+            const auto* mesh = Resolve(
+                m_Meshes, id.Asset, [&](const Ref<const MeshAsset>& asset) -> std::variant<GpuMesh, AssetError> {
+                    const auto& data = asset->GetData();
+                    if (!data.Skin.empty() || !data.MorphTargets.empty())
+                        return UploadMesh(data, GetDevice());
+                    auto valid = ValidateMeshData(data);
+                    if (auto* error = std::get_if<AssetError>(&valid))
+                        return *error;
+                    auto metadata           = MeshMetadata(data, GetDevice());
+                    metadata.DeferredSource = asset;
+                    return metadata;
+                });
+            if (mesh && requireBuffers)
+                mesh->EnsureBuffers(true);
+            return mesh;
+        }
         if (id.Runtime->Source->GetData().Indices.empty())
             return nullptr;
         auto& entry = m_EditableMeshes[id.Runtime->Identity];
@@ -805,7 +875,11 @@ namespace Kans
                 if (auto geometry = place(chunk))
                     return geometry;
 
-            constexpr size_t vertexChunkBytes = 32 * 1024 * 1024, indexChunkBytes = 8 * 1024 * 1024;
+            // Start small and double per chunk up to 32 MiB / 8 MiB, so a small scene does not
+            // reserve far more pool memory than its geometry needs.
+            const size_t     growth           = size_t(1) << (std::min)(chunks.size(), size_t(3));
+            const size_t     vertexChunkBytes = size_t(4) * 1024 * 1024 * growth;
+            const size_t     indexChunkBytes  = size_t(1) * 1024 * 1024 * growth;
             const auto       vertexCapacity =
                 (std::max)(vertices, size_t((std::min<uint64_t>)(bufferLimit, vertexChunkBytes)) / vertexStride);
             const auto indexCapacity =
@@ -873,7 +947,7 @@ namespace Kans
             }
             catch (const std::runtime_error&)
             {
-                // A shared allocation is optional. The original per-mesh streams already exist.
+                // A shared allocation is optional. Draws can use the per-mesh streams.
             }
         }
         return cached.Geometry;
@@ -1008,7 +1082,7 @@ namespace Kans
         Bounds bounds;
         if (const auto* instances = GetModel(model))
             for (const auto& instance : instances->Instances)
-                if (const auto* mesh = GetMesh(instance.Mesh))
+                if (const auto* mesh = GetMesh(instance.Mesh, false))
                 {
                     // Preserve the former per-part bounds used for drop placement
                     // and camera focus. Transforming the union AABB first adds

@@ -414,7 +414,7 @@ namespace Kans
         for (const auto& batch : batches.Groups)
         {
             const auto& draw     = frame.View.Draws[frame.View.MaterialOrder[batch.First].DrawIndex];
-            const auto* mesh     = frame.GetMesh(draw.Mesh);
+            const auto* mesh     = frame.GetMesh(draw.Mesh, false);
             const auto* bindings = frame.GetBindings(draw.Material, false);
             const auto* shader   = bindings ? frame.GetShader(draw.Material, bindings->Shader) : nullptr;
             if (!mesh || !bindings || !shader || shader->Domain != ShaderDomain::Surface)
@@ -754,7 +754,7 @@ void main() {
         std::string casterKey;
         if (!staticFrusta.empty() || (gpuShadows && view.CacheStaticShadows))
             casterKey.reserve(proxies.size() * 128);
-        std::vector<std::shared_ptr<void>> casterResources;
+        std::vector<std::shared_ptr<const void>> casterResources;
         std::unordered_set<const void*>    retained;
         const auto                         add = [&](const auto& value) {
             casterKey.append(reinterpret_cast<const char*>(&value), sizeof(value));
@@ -773,7 +773,7 @@ void main() {
         const auto                        casterMesh = [&](const MeshKey& key) {
             const auto [entry, inserted] = casterMeshes.try_emplace(key);
             if (inserted)
-                entry->second = frame.GetMesh(key);
+                entry->second = frame.GetMesh(key, false);
             return entry->second;
         };
         for (size_t i = 0; i < proxies.size(); ++i)
@@ -879,8 +879,11 @@ void main() {
                     add(attribute.Offset);
                     add(attribute.Type);
                 }
-                resource(mesh->Vertices);
-                resource(mesh->Indices);
+                // Keep the product generation (or supplied buffer) alive without
+                // materializing per-mesh streams just to build the shadow cache key.
+                resource(mesh->GeometryIdentity());
+                if (!mesh->DeferredSource)
+                    resource(mesh->Indices);
                 add(mesh->Sections.size());
                 for (const auto& section : mesh->Sections)
                 {
@@ -1365,6 +1368,8 @@ void main() {
                 const auto  offset = uint32_t(frameUpload.Offset);
                 commands->BindGroup(group, &offset, 1);
                 const auto& mesh     = *entry.Mesh;
+                if (!entry.Geometry)
+                    mesh.EnsureBuffers();
                 const auto& vertices = entry.Geometry    ? entry.Geometry->Vertices :
                                        mesh.BindVertices ? mesh.BindVertices :
                                                            mesh.Vertices;

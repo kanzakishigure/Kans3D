@@ -121,6 +121,7 @@ namespace Kans
             std::memcpy(packed.data(), &frame, sizeof(frame));
             size_t               range       = 0;
             const auto           environment = GetMaterialEnvironment();
+            CameraCullSubmission submissions(*this, *commands, &cull);
             for (const auto& batch : batches.Groups)
             {
                 const auto& item = View.MaterialOrder[batch.First];
@@ -130,7 +131,7 @@ namespace Kans
                 if (!draw.Ready || draw.ViewMode != SceneViewMode::Lit ||
                     (occlusionSeed && (!draw.GpuCull || item.Render.AlphaMode != MaterialAlphaMode::Opaque)))
                     continue;
-                const auto* mesh     = GetMesh(draw.Mesh);
+                const auto* mesh     = GetMesh(draw.Mesh, false);
                 const auto* bindings = GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
                 const auto* shader   = bindings ? GetShader(draw.Material, bindings->Shader) : nullptr;
                 if (!mesh || draw.Section >= mesh->Sections.size() || !shader ||
@@ -191,7 +192,7 @@ namespace Kans
                 data.Palette =
                     mesh->Skin ? Assets()->GetSkinningPalette(draw.SkinPose, mesh) : Handle<RenderHardware::Buffer>();
                 const bool smooth = selected != SIZE_MAX && shader->Passes[selected].UsesSmoothNormals;
-                if (data.Palette && !shader->PrepareSkinning(smooth && !mesh->SmoothNormals))
+                if (data.Palette && !shader->PrepareSkinning(smooth && !mesh->HasSmoothNormals()))
                 {
                     Complete = false;
                     continue;
@@ -208,8 +209,8 @@ namespace Kans
                 }
                 else if (shader->Passes[selected].Tag != "DepthNormals")
                 {
-                    data.DepthProgram =
-                        shader->PrepareDepthOnlyPrepass(selected, bool(data.Palette), smooth && !mesh->SmoothNormals);
+                    data.DepthProgram = shader->PrepareDepthOnlyPrepass(
+                        selected, bool(data.Palette), smooth && !mesh->HasSmoothNormals());
                     if (!data.DepthProgram)
                     {
                         Complete = false;
@@ -217,7 +218,7 @@ namespace Kans
                     }
                 }
                 const bool gpu = GpuCulling && draw.GpuCull && standard && bindings == draw.InstanceBindings &&
-                                 Assets()->GetInstancedProgram(data.DepthProgram);
+                                 shader == draw.InstanceShader && Assets()->GetInstancedProgram(data.DepthProgram);
                 const auto*          bindless = gpu ? CameraMaterial(item.DrawIndex) : nullptr;
                 EngineObjectUniforms object;
                 object.Transform      = draw.Transform;
@@ -281,19 +282,26 @@ namespace Kans
                 }
                 if (!data.MaterialGroup)
                     continue;
-                if (gpu)
-                    data.SetCullDraw(AddCameraCullBatch(cull, batch, *mesh, draw.Section));
                 bool recorded = false;
                 uint32_t calls    = 0;
-                Complete &= RecordMaterialDraw(*Assets(),
-                                               *commands,
-                                               *shader,
-                                               *instance,
-                                               *mesh,
-                                               data,
-                                               selected == SIZE_MAX ? nullptr : &shader->Passes[selected],
-                                               &recorded,
-                                               &calls);
+                if (gpu)
+                {
+                    submissions.Append(batch, *mesh, *shader, data, object.MaterialRender);
+                    recorded = true;
+                }
+                else
+                {
+                    submissions.Flush();
+                    Complete &= RecordMaterialDraw(*Assets(),
+                                                   *commands,
+                                                   *shader,
+                                                   *instance,
+                                                   *mesh,
+                                                   data,
+                                                   selected == SIZE_MAX ? nullptr : &shader->Passes[selected],
+                                                   &recorded,
+                                                   &calls);
+                }
                 if (recorded)
                 {
                     if (!occlusionSeed)
@@ -326,6 +334,7 @@ namespace Kans
                 for (const auto& image : data.Shadows->Points)
                     sampled(image);
             }
+            submissions.Flush();
             if (range)
                 uniforms->Write(upload.Offset, packed.data(), frameBytes + range * stride);
         }

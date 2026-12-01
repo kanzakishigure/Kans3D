@@ -135,15 +135,15 @@ namespace Kans
             data.UniformStorage->CacheGroup(std::string(key.data(), keyBytes), group);
         return group;
     }
-    bool RecordMaterialDraw(RenderAssetCache&            cache,
-                            RenderHardware::CommandList& commands,
-                            const GpuShader&             shader,
-                            const GpuMaterialBindings&   bindings,
-                            const GpuMesh&               mesh,
-                            const MaterialPassData&      data,
-                            const GpuShaderPass*         extraPass,
-                            bool*                        recorded,
-                            uint32_t*                    drawCalls)
+    static bool RecordMaterialDrawImpl(RenderAssetCache&            cache,
+                                       RenderHardware::CommandList& commands,
+                                       const GpuShader&             shader,
+                                       const GpuMaterialBindings*   bindings,
+                                       const GpuMesh&               mesh,
+                                       const MaterialPassData&      data,
+                                       const GpuShaderPass*         extraPass,
+                                       bool*                        recorded,
+                                       uint32_t*                    drawCalls)
     {
         if (recorded)
             *recorded = false;
@@ -151,14 +151,16 @@ namespace Kans
             *drawCalls = 0;
         if (shader.Domain != ShaderDomain::Surface)
         {
-            cache.WarnMaterialDomain(bindings.Shader, false);
+            if (bindings)
+                cache.WarnMaterialDomain(bindings->Shader, false);
             return true;
         }
         using namespace RenderHardware;
         auto       device         = cache.GetDevice();
         const bool skinned        = bool(mesh.Skin && data.Palette);
         const bool smoothNormals  = extraPass ? extraPass->UsesSmoothNormals : shader.UsesSmoothNormals;
-        const bool smoothStream   = smoothNormals && bool(mesh.SmoothNormals);
+        const bool smoothStream =
+            smoothNormals && (data.Geometry ? bool(data.Geometry->SmoothNormals) : mesh.HasSmoothNormals());
         const bool smoothFallback = smoothNormals && !smoothStream;
         if (skinned && !shader.PrepareSkinning(smoothFallback))
             return false;
@@ -294,7 +296,16 @@ namespace Kans
                     smoothFallback,
                     data.InvalidatePrepassNormals,
                     extraPass);
-            if (fog)
+            if (fog && data.BindlessGroup)
+            {
+                const auto mode =
+                    uint32_t(data.Render.AlphaMode) | (shader.OutputSpace == ShaderOutputSpace::Display ? 256u : 0u);
+                auto variant = MakeFogShader(*desc.Program->GetProgramCode(), mode);
+                if (const auto* error = std::get_if<AssetError>(&variant))
+                    throw std::runtime_error(error->Message);
+                desc.Program = device->CreateShader(std::get<ShaderData>(variant));
+            }
+            else if (fog)
                 desc.Program = shader.PrepareFog(
                     (key & ~(uint64_t(1) << 63)) ^
                         (uint64_t(extraPass ? size_t(extraPass - shader.Passes.data()) + 1 : 0) << 48),
@@ -329,7 +340,7 @@ namespace Kans
                         single.Object       = upload.Buffer;
                         single.ObjectOffset = upload.Offset;
                         uint32_t one        = 0;
-                        complete &= RecordMaterialDraw(
+                        complete &= RecordMaterialDrawImpl(
                             cache, commands, shader, bindings, mesh, single, extraPass, nullptr, &one);
                         count += one;
                     }
@@ -484,13 +495,16 @@ namespace Kans
         }
         auto        engine   = CreateMaterialEngineGroup(cache, shader, data);
         bool        complete = true;
-        const auto* instance =
-            data.MaterialGroup ? &bindings : cache.GetInstanceMaterialBindings(bindings, data.Parameters);
-        auto material = data.BindlessGroup ? data.BindlessGroup :
-                        data.MaterialGroup ? data.MaterialGroup :
-                                             cache.GetMaterialGroup(shader, *instance, &complete, data.MaterialMipBias);
+        auto        material = data.BindlessGroup ? data.BindlessGroup : data.MaterialGroup;
+        if (!material && bindings)
+        {
+            const auto* instance = cache.GetInstanceMaterialBindings(*bindings, data.Parameters);
+            material             = cache.GetMaterialGroup(shader, *instance, &complete, data.MaterialMipBias);
+        }
         if (!material)
             return false;
+        if (!data.Geometry && (!data.VertexSource || data.ParticleMesh))
+            mesh.EnsureBuffers();
         commands.BindPipeline(pipeline);
         if (data.UniformStorage)
         {
@@ -568,7 +582,6 @@ namespace Kans
         if (data.Instances.Buffer)
             commands.BindVertexBuffers({{3, data.Instances.Buffer, data.Instances.Offset}});
         commands.BindIndexBuffer(data.Geometry ? data.Geometry->Indices : mesh.Indices, IndexType::Uint32);
-        const auto& section = mesh.Sections.at(data.Section);
         if (data.IndirectCount)
             commands.DrawIndexedIndirectCount(data.IndirectArguments,
                                               data.IndirectOffset,
@@ -579,6 +592,7 @@ namespace Kans
         else
         {
             const uint32_t instances = data.Instances.Buffer ? uint32_t(data.InstanceData->size()) : 1;
+            const auto&    section   = mesh.Sections.at(data.Section);
             commands.DrawIndexed(section.IndexCount, instances, section.FirstIndex);
         }
         if (recorded)
@@ -586,5 +600,27 @@ namespace Kans
         if (drawCalls)
             *drawCalls = 1;
         return complete;
+    }
+
+    bool RecordMaterialDraw(RenderAssetCache&            cache,
+                            RenderHardware::CommandList& commands,
+                            const GpuShader&             shader,
+                            const GpuMaterialBindings&   bindings,
+                            const GpuMesh&               mesh,
+                            const MaterialPassData&      data,
+                            const GpuShaderPass*         extraPass,
+                            bool*                        recorded,
+                            uint32_t*                    drawCalls)
+    {
+        return RecordMaterialDrawImpl(cache, commands, shader, &bindings, mesh, data, extraPass, recorded, drawCalls);
+    }
+
+    bool RecordBoundMaterialDraw(RenderAssetCache&            cache,
+                                 RenderHardware::CommandList& commands,
+                                 const GpuShader&             shader,
+                                 const GpuMesh&               mesh,
+                                 const MaterialPassData&      data)
+    {
+        return RecordMaterialDrawImpl(cache, commands, shader, nullptr, mesh, data, nullptr, nullptr, nullptr);
     }
 } // namespace Kans

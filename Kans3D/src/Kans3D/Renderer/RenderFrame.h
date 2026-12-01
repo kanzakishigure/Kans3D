@@ -54,6 +54,7 @@ namespace Kans
         {
             RenderHardware::Handle<RenderHardware::BindGroup>            Material;
             std::vector<RenderHardware::Handle<RenderHardware::Texture>> Images;
+            const BindlessMaterial*                                      Bindless = nullptr;
         };
         struct MaterialSurfaces
         {
@@ -80,7 +81,8 @@ namespace Kans
                     ByDraw.resize(draws);
                 const auto [it, inserted] = BindlessSnapshots.try_emplace(&material, Snapshots.size() + 1);
                 if (inserted)
-                    Snapshots.push_back({material.ClassicGroup, {material.Images.begin(), material.Images.end()}});
+                    Snapshots.push_back(
+                        {material.ClassicGroup, {material.Images.begin(), material.Images.end()}, &material});
                 ByDraw[index] = it->second;
             }
         };
@@ -118,8 +120,6 @@ namespace Kans
         void                                            PrepareCameraCulling(RenderGraph&);
         void      BuildDepthPrepass(RenderGraph& graph, bool occlusionSeed = false);
         glm::mat4 CameraCullProjection(bool jitter) const;
-        GpuMeshCullPass::Draw
-        AddCameraCullBatch(GpuMeshCullPass&, const MeshInstanceBatches::Batch&, const GpuMesh&, uint32_t section);
         RenderHardware::Handle<RenderHardware::Texture> AmbientOcclusion;
         void                                            BuildGtao(RenderGraph& graph);
         GraphTexture                                    HiZ = uint32_t(-1), ReflectionTrace = uint32_t(-1);
@@ -203,7 +203,7 @@ namespace Kans
                 colors.push_back(SceneGraph->Texture(id));
             return colors;
         }
-        const GpuMesh*                GetMesh(const MeshKey& id) const;
+        const GpuMesh*                GetMesh(const MeshKey& id, bool requireBuffers = true) const;
         const GpuMaterialBindings*    GetBindings(AssetID id, bool debug) const;
         const GpuShader*              GetShader(AssetID material, AssetID shader) const;
         RenderAssetCache*             Assets() const { return View.Assets.get(); }

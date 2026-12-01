@@ -186,6 +186,14 @@ namespace Kans
             m_Passes.at(pass).DrawCategory = category;
         }
 #endif
+        // Only for indirect arguments authored by the CPU. The RHI counts the submission.
+        void SetPassIndirectGeometry(GraphPass pass, uint64_t triangles, uint64_t instances)
+        {
+            auto& recorded             = m_Passes.at(pass);
+            recorded.IndirectTriangles = triangles;
+            recorded.IndirectInstances = instances;
+        }
+
         size_t                                    PassCount() const { return m_Passes.size(); }
         const std::vector<GraphPass>&             ExecutionOrder() const { return m_Order; }
         const std::vector<CompiledGraphResource>& Resources() const { return m_CompiledResources; }
@@ -225,6 +233,7 @@ namespace Kans
             GraphPassKind                                       Kind = GraphPassKind::Graphics;
             std::function<void(const std::string&)>             PipelineFailure;
             std::function<bool()>                               Skip;
+            uint64_t                                            IndirectTriangles = 0, IndirectInstances = 0;
         };
         std::vector<Resource>                    m_Resources;
         std::vector<Pass>                        m_Passes;

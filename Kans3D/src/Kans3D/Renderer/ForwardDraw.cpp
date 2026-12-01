@@ -65,14 +65,16 @@ namespace Kans
             View.Draws.erase(std::remove_if(View.Draws.begin(),
                                             View.Draws.end(),
                                             [&](const auto& draw) {
-                                                return !IncludesSection(
-                                                    draw.EntityID, draw.InstanceRoot, GetMesh(draw.Mesh), draw.Section);
+                                                return !IncludesSection(draw.EntityID,
+                                                                        draw.InstanceRoot,
+                                                                        GetMesh(draw.Mesh, false),
+                                                                        draw.Section);
                                             }),
                              View.Draws.end());
             // Legacy geometry submissions may cover all sections: split before filtering.
             std::vector<ViewGeometryDraw> geometry;
             for (const auto& draw : View.Geometry)
-                if (const auto* mesh = GetMesh(draw.Mesh))
+                if (const auto* mesh = GetMesh(draw.Mesh, false))
                     for (uint32_t section = 0; section < mesh->Sections.size(); ++section)
                         if ((!draw.Section || *draw.Section == section) &&
                             IncludesSection(draw.EntityID, 0, mesh, section))
@@ -108,7 +110,7 @@ namespace Kans
             draw.GpuCull               = false;
             const auto [mesh, newMesh] = meshes.try_emplace(draw.Mesh);
             if (newMesh)
-                mesh->second = GetMesh(draw.Mesh);
+                mesh->second = GetMesh(draw.Mesh, false);
             const bool debug                   = draw.ViewMode != SceneViewMode::Lit;
             const auto [material, newMaterial] = materials[debug].try_emplace(draw.Material);
             auto& state                        = material->second;
@@ -186,7 +188,7 @@ namespace Kans
             std::none_of(View.Draws.begin(), View.Draws.end(), [](const auto& draw) { return draw.GpuCull; }))
             return;
         auto&                        source = GpuCulling->Camera;
-        if (Assets() && GetDevice()->GetBindlessTextureLimit() && !View.Environment.Fog.Enabled)
+        if (Assets() && GetDevice()->GetBindlessTextureLimit())
         {
             CameraMaterials = std::make_shared<CameraMaterialSlots>(View.Draws.size());
             std::unordered_map<AssetID, std::shared_ptr<BindlessMaterial>> slots;
@@ -231,18 +233,72 @@ namespace Kans
         CameraBatches    = MaterialBatches(View, nullptr, false, false, true);
     }
 
-    GpuMeshCullPass::Draw RenderFrame::AddCameraCullBatch(GpuMeshCullPass&                  cull,
-                                                          const MeshInstanceBatches::Batch& batch,
-                                                          const GpuMesh&                    mesh,
-                                                          uint32_t                          section)
+    void CameraCullSubmission::Flush()
     {
-        const auto& range = mesh.Sections[section];
-        return cull.Add(
+        if (!m_Shader)
+            return;
+        // Pool chunks contain the canonical static layout. The commands already
+        // carry each mesh's section range, so no cached mesh pointer is needed.
+        static const GpuMesh canonicalMesh;
+        m_Data.SetCullDraw(m_Cull->EndDraw(m_Draw));
+        m_Frame.Complete &= RecordBoundMaterialDraw(*m_Frame.Assets(), m_Commands, *m_Shader, canonicalMesh, m_Data);
+        m_Shader = nullptr;
+    }
+
+    void CameraCullSubmission::Append(const MeshInstanceBatches::Batch& batch,
+                                      const GpuMesh&                    mesh,
+                                      const GpuShader&                  shader,
+                                      MaterialPassData&                 data,
+                                      const glm::vec4&                  objectRender)
+    {
+        const auto& view    = m_Frame.View;
+        const auto& item    = view.MaterialOrder[batch.First];
+        const auto& meshKey = view.Draws[item.DrawIndex].Mesh;
+        auto geometry       = m_Cull->MaxDrawCount() > 1 ? m_Frame.Assets()->GetStaticGeometry(meshKey, mesh) : nullptr;
+        const auto& section = mesh.Sections[data.Section];
+        if (!geometry)
+        {
+            Flush();
+            data.SetCullDraw(m_Cull->Add(
+                batch,
+                [&](size_t i) { return view.MaterialOrder[i].DrawIndex; },
+                section.FirstIndex,
+                section.IndexCount,
+                bool(data.BindlessGroup)));
+            m_Frame.Complete &= RecordBoundMaterialDraw(*m_Frame.Assets(), m_Commands, shader, mesh, data);
+            return;
+        }
+        const bool bindless = bool(data.BindlessGroup);
+        auto       render   = objectRender;
+        if (bindless)
+            render.y = 0; // The shader reads the cutoff from each instance's material row.
+        // Shader, chunk, descriptor and all varying pipeline/engine state must agree.
+        // The remaining engine resources and attachment formats are fixed in a rendering scope.
+        if (!m_Shader || m_Data.Geometry->Indices != geometry->Indices || m_Shader != &shader ||
+            m_Draw.Commands == m_Cull->MaxDrawCount() || m_Data.BindlessGroup != data.BindlessGroup ||
+            (!bindless && m_Data.MaterialGroup != data.MaterialGroup) || m_ObjectRender != render ||
+            m_Data.Render.TemporalResponse != data.Render.TemporalResponse || m_Data.FrameOffset != data.FrameOffset ||
+            m_Data.DepthProgram != data.DepthProgram || m_Data.PrepassCovered != data.PrepassCovered ||
+            m_Data.AmbientOcclusion != data.AmbientOcclusion || m_Data.Reflections != data.Reflections ||
+            m_Data.WriteStencil != data.WriteStencil)
+        {
+            Flush();
+            m_Shader        = &shader;
+            m_Data          = data;
+            m_Data.Geometry = geometry;
+            m_ObjectRender  = render;
+            m_Draw          = m_Cull->BeginDraw();
+        }
+        if (m_Retained.insert(geometry.get()).second)
+            m_Commands.Retain(geometry);
+        m_Cull->Append(
+            m_Draw,
             batch,
-            [&](size_t i) { return View.MaterialOrder[i].DrawIndex; },
-            range.FirstIndex,
-            range.IndexCount,
-            CameraMaterial(View.MaterialOrder[batch.First].DrawIndex) != nullptr);
+            [&](size_t i) { return view.MaterialOrder[i].DrawIndex; },
+            section.FirstIndex + geometry->FirstIndex,
+            section.IndexCount,
+            geometry->VertexOffset,
+            bindless);
     }
 
     MeshInstanceBatches RenderFrame::MaterialBatches(const RenderView&       view,
@@ -527,9 +583,11 @@ namespace Kans
                     RenderHardware::Handle<RenderHardware::Texture> {},
                 View.GPUExposure);
         };
+        CameraCullSubmission submissions(*this, *commands, cull);
         auto beginTarget = [&](bool nextHDR, bool invalidate = false) {
             if (rendering && nextHDR == hdr && invalidatingNormals == invalidate)
                 return;
+            submissions.Flush();
             if (rendering)
                 commands->EndRendering();
             if (hdr && !nextHDR)
@@ -576,6 +634,7 @@ namespace Kans
             {
                 if (!tag.empty())
                     continue;
+                submissions.Flush();
                 beginTarget(true);
                 KANS_FRAME_STAT(commands->SetDrawCategory(RenderHardware::DrawCategory::UI);)
                 Services.GetUIRenderer().Draw(*commands,
@@ -589,6 +648,7 @@ namespace Kans
             {
                 if (!tag.empty())
                     continue;
+                submissions.Flush();
                 beginTarget(true);
                 KANS_FRAME_STAT(commands->SetDrawCategory(RenderHardware::DrawCategory::Transparent);)
                 auto text      = view.Texts[item.DrawIndex];
@@ -611,7 +671,7 @@ namespace Kans
             const auto& draw = view.Draws[item.DrawIndex];
             // Requests may finish during this pass. Snapshot the state used for sorting,
             // but acquire GPU resources at the draw so a cache replacement cannot dangle a queued pointer.
-            const auto* mesh     = GetMesh(draw.Mesh);
+            const auto* mesh     = GetMesh(draw.Mesh, false);
             const auto* bindings = GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
             const auto* shader   = bindings ? GetShader(draw.Material, bindings->Shader) : nullptr;
             if (!mesh || draw.Section >= mesh->Sections.size() || !bindings || !shader ||
@@ -655,7 +715,7 @@ namespace Kans
                 frames->Write(frameUpload.Offset + frameRange * frameStride, &frame, sizeof(frame));
                 uploadedDebugView = frame.DebugView;
             }
-            const bool           gpu = cull && draw.GpuCull && bindings == draw.InstanceBindings;
+            const bool gpu = cull && draw.GpuCull && bindings == draw.InstanceBindings && shader == draw.InstanceShader;
             const auto*          bindless = gpu ? CameraMaterial(item.DrawIndex) : nullptr;
             EngineObjectUniforms object;
             object.Transform      = draw.Transform;
@@ -767,16 +827,22 @@ namespace Kans
                     Complete = false;
                     continue;
                 }
-                pass.SetCullDraw(AddCameraCullBatch(*cull, batch, *mesh, draw.Section));
             }
             const auto& images = pass.PrepassCovered ? prepass->Images : instance ? instance->Images : bindings->Images;
+            if (!gpu)
+                submissions.Flush();
             KANS_FRAME_STAT(commands->SetDrawCategory(IsTransparentMaterial(render.AlphaMode) ?
                                                           RenderHardware::DrawCategory::Transparent :
                                                           RenderHardware::DrawCategory::Opaque);)
             bool       recorded  = false;
             uint32_t   calls     = 0;
             const auto triangles = uint64_t(mesh->Sections[draw.Section].IndexCount / 3) * batch.Count();
-            if (tag.empty())
+            if (gpu)
+            {
+                submissions.Append(batch, *mesh, *shader, pass, object.MaterialRender);
+                recorded = true;
+            }
+            else if (tag.empty())
                 Complete &= RecordMaterialDraw(
                     *Assets(), *commands, *shader, *bindings, *mesh, pass, nullptr, &recorded, &calls);
             else
@@ -801,7 +867,7 @@ namespace Kans
                     else
                         VelocitySurfaceDraws.Save(view.Draws.size(), view, batch, {pass.MaterialGroup, images});
                 }
-                if (!pass.IndirectCount && !draw.GpuCull)
+                if (!draw.GpuCull)
                 {
                     View.Culling.Drawn += draw.SectionCount;
                     for (auto i : batch.Rest)
@@ -821,13 +887,14 @@ namespace Kans
             if (sampled && !bindless)
                 for (const auto& image : images)
                     sampled(image);
-            if (calls && !pass.IndirectCount)
+            if (calls && !gpu)
             {
                 Stats.DrawCalls += calls;
                 Stats.Triangles += triangles;
             }
             ++range;
         }
+        submissions.Flush();
         if (rendering)
             commands->EndRendering();
         if (View.GPUExposure && uploadedDebugView)
@@ -951,7 +1018,7 @@ void main() {
                                    {3, 0, 32, VertexFormat::Float4},
                                    {4, 0, 48, VertexFormat::Float4}};
         }
-        const auto* geometryMesh = GetMesh(draw.Mesh);
+        const auto* geometryMesh = GetMesh(draw.Mesh, false);
         if (geometryMesh && geometryMesh->Skin && draw.SkinPose)
         {
             desc.Program = GetSkinnedInternalProgram(*Services.GetDevice(), draw.ShaderName, vertex, fragmentSource);
@@ -975,8 +1042,9 @@ void main() {
             data.Settings.w = ToneMappingPass::EffectiveExposure(View.GetPostProcessSettings().Exposure);
             data.Settings.z = reconstruct ? float(View.GetPostProcessSettings().ToneMapping) : 0;
         }
-        if (const GpuMesh* mesh = GetMesh(draw.Mesh))
+        if (const GpuMesh* mesh = geometryMesh)
             ForEachSection(instance, *mesh, [&](const auto& part, const auto& section) {
+                mesh->EnsureBuffers(normals);
                 data.Transform = draw.Transform;
                 BindDrawGroup(*this, *commands, desc.GroupLayouts[0], data);
                 if (mesh->Skin && draw.SkinPose)
@@ -1016,7 +1084,7 @@ void main() {
             return;
         if (const auto* instances = Assets()->GetModel(preview.Prefab))
             for (const auto& instance : instances->Instances)
-                if (const auto* mesh = GetMesh(instance.Mesh))
+                if (const auto* mesh = GetMesh(instance.Mesh, false))
                     ForEachSection(instance, *mesh, [&](const auto& part, const auto&) {
                         ExtractMeshDraws(View,
                                          {{part.Mesh, {}, part.Section}, preview.Transform * part.Transform},
@@ -1031,7 +1099,7 @@ void main() {
             return;
         if (const auto* instances = Assets()->GetModel(preview.Prefab))
             for (const auto& instance : instances->Instances)
-                if (const auto* mesh = GetMesh(instance.Mesh))
+                if (const auto* mesh = GetMesh(instance.Mesh, false))
                     ForEachSection(instance, *mesh, [&](const auto& part, const auto&) {
                         draws.push_back({mesh, preview.Transform * part.Transform, 0, part.Section});
                     });
@@ -1115,10 +1183,12 @@ void main() {
     {
         Services.AppendEntityDraws(World, View, entity, id, draws);
     }
-    const GpuMesh* RenderFrame::GetMesh(const MeshKey& id) const
+    const GpuMesh* RenderFrame::GetMesh(const MeshKey& id, bool requireBuffers) const
     {
         auto it = View.MeshResources.find(id);
-        return it != View.MeshResources.end() ? it->second.get() : Assets() ? Assets()->GetMesh(id) : nullptr;
+        return it != View.MeshResources.end() ? it->second.get() :
+               Assets()                       ? Assets()->GetMesh(id, requireBuffers) :
+                                                nullptr;
     }
     const GpuMaterialBindings* RenderFrame::GetBindings(AssetID id, bool debug) const
     {

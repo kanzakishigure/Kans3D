@@ -553,7 +553,14 @@ namespace Kans
             }
             pass.CpuRecordMilliseconds = RenderClockMilliseconds() - start;
         }
-        pass.Draws                  = commands->GetStatistics();
+        pass.Draws = commands->GetStatistics();
+        if (pass.Draws && pass.Draws->IndirectDraws && pass.IndirectInstances)
+        {
+            pass.Draws->Triangles += pass.IndirectTriangles;
+            KANS_FRAME_STAT(auto& auxiliary = pass.Draws->Categories[size_t(RenderHardware::DrawCategory::Auxiliary)];
+                            auxiliary.Triangles += pass.IndirectTriangles;
+                            auxiliary.Instances += pass.IndirectInstances;)
+        }
 #ifndef KS_DIST
         if (pass.Draws && pass.DrawCategory != RenderHardware::DrawCategory::Auxiliary)
         {

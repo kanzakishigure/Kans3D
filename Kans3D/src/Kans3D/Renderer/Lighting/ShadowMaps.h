@@ -45,7 +45,7 @@ namespace Kans
         std::map<std::string, StaticShadowCache>                                StaticCaches;
         std::map<const RenderHardware::Texture*, StaticShadowImage>             StaticImages;
         std::string                                                             StaticCasterKey;
-        std::vector<std::shared_ptr<void>>                                      StaticCasterResources;
+        std::vector<std::shared_ptr<const void>>                                StaticCasterResources;
         uint64_t                                                                StaticRevision = 0;
         void                                                                    InvalidateStaticCaches()
         {

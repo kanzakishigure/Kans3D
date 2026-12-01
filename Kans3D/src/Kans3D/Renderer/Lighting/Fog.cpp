@@ -1050,6 +1050,7 @@ namespace Kans
     {
         try
         {
+            bool       bindless = false;
             const bool display = (alphaMode & 256) != 0;
             alphaMode &= 255;
             ShaderData result;
@@ -1065,7 +1066,13 @@ namespace Kans
                 options.vulkan_semantics          = true;
                 cross.set_common_options(options);
                 std::string output;
-                for (const auto& r : cross.get_shader_resources().stage_outputs)
+                const auto  resources = cross.get_shader_resources();
+                for (const auto& image : resources.sampled_images)
+                {
+                    const auto& shape = cross.get_type(image.type_id).array;
+                    bindless |= !shape.empty() && shape.front() == 0;
+                }
+                for (const auto& r : resources.stage_outputs)
                     if (cross.get_decoration(r.id, spv::DecorationLocation) == 0 &&
                         cross.get_type(r.base_type_id).vecsize == 4)
                     {
@@ -1100,10 +1107,15 @@ namespace Kans
                     throw std::runtime_error(compiled.GetErrorMessage());
                 module.Words = {compiled.cbegin(), compiled.cend()};
             }
-            auto reflection = InspectShaderProgram(result.Code);
-            if (auto e = std::get_if<AssetError>(&reflection))
-                return *e;
-            result.Reflection = std::get<std::vector<ShaderStageReflection>>(std::move(reflection));
+            // The Vulkan shader constructor validates internal bindless modules and their descriptor layouts.
+            // Asset reflection is restricted to the published material interface.
+            if (!bindless)
+            {
+                auto reflection = InspectShaderProgram(result.Code);
+                if (auto e = std::get_if<AssetError>(&reflection))
+                    return *e;
+                result.Reflection = std::get<std::vector<ShaderStageReflection>>(std::move(reflection));
+            }
             return result;
         }
         catch (const std::exception& e)

@@ -30,9 +30,15 @@ namespace Kans
     };
     struct GpuMesh
     {
+        void                        EnsureBuffers(bool normalLines = false) const;
+        bool                        HasSmoothNormals() const;
+        std::shared_ptr<const void> GeometryIdentity() const;
+
+        Ref<const MeshAsset>                                   DeferredSource;
         std::shared_ptr<RenderHardware::Device> Device;
-        RenderHardware::Handle<RenderHardware::Buffer> Vertices, Indices, NormalLines, Skin, NormalSkin, BindPalette;
-        RenderHardware::Handle<RenderHardware::Buffer> SmoothNormals, BindSmoothNormals;
+        mutable RenderHardware::Handle<RenderHardware::Buffer> Vertices, Indices, NormalLines, SmoothNormals;
+        RenderHardware::Handle<RenderHardware::Buffer>         Skin, NormalSkin, BindPalette;
+        RenderHardware::Handle<RenderHardware::Buffer>         BindSmoothNormals;
         // Original mesh-local streams for submissions without an animator palette.
         RenderHardware::Handle<RenderHardware::Buffer> BindVertices, BindNormalLines;
         std::vector<RenderHardware::VertexBinding>     VertexBindings {{0, 64, false}};
@@ -193,7 +199,7 @@ namespace Kans
         std::shared_ptr<AreaLightResources> GetAreaLightFallback();
 
         const ModelInstances* GetModel(AssetID id);
-        const GpuMesh*        GetMesh(const MeshKey& id);
+        const GpuMesh*                  GetMesh(const MeshKey& id, bool requireBuffers = true);
         std::shared_ptr<StaticGeometry> GetStaticGeometry(const MeshKey&, const GpuMesh&);
         // Exact CPU image of Main's palette, or the rest-pose cancellation palette when Main is unskinned.
         const std::vector<glm::mat4>& GetSkinningPaletteData(const Ref<const SkinningPose>&, const GpuMesh*);

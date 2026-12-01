@@ -903,17 +903,20 @@ namespace Kans
         {
             const auto  resource = view.MeshResources.find(proxy.Mesh);
             const auto* mesh     = resource != view.MeshResources.end() ? resource->second.get() :
-                                   cache                                ? cache->GetMesh(proxy.Mesh) :
+                                   cache                                ? cache->GetMesh(proxy.Mesh, false) :
                                                                           nullptr;
             if (mesh && proxy.Section < mesh->Sections.size() &&
                 world.IsIsolated(
                     view.Highlights, proxy.EntityID, proxy.InstanceRoot, mesh->Sections[proxy.Section].MaterialSlot))
+            {
+                mesh->EnsureBuffers();
                 draws.push_back({mesh,
                                  proxy.Transform,
                                  id,
                                  proxy.Section,
                                  cache ? cache->GetSkinningPalette(proxy.SkinPose, mesh) :
                                          RenderHardware::Handle<RenderHardware::Buffer>()});
+            }
         }
     }
     ScenePickHit Renderer::PickSceneSurface(RenderWorld& world, const RenderView& view, glm::uvec2 pixel)
@@ -931,19 +934,22 @@ namespace Kans
         {
             const auto  resource = view.MeshResources.find(proxies[i].Mesh);
             const auto* mesh     = resource != view.MeshResources.end() ? resource->second.get() :
-                                   cache                                ? cache->GetMesh(proxies[i].Mesh) :
+                                   cache                                ? cache->GetMesh(proxies[i].Mesh, false) :
                                                                           nullptr;
             if (mesh && proxies[i].Section < mesh->Sections.size() &&
                 world.IsIsolated(view.Highlights,
                                  proxies[i].EntityID,
                                  proxies[i].InstanceRoot,
                                  mesh->Sections[proxies[i].Section].MaterialSlot))
+            {
+                mesh->EnsureBuffers();
                 draws.push_back({mesh,
                                  proxies[i].Transform,
                                  uint32_t(i + 1),
                                  proxies[i].Section,
                                  cache ? cache->GetSkinningPalette(proxies[i].SkinPose, mesh) :
                                          RenderHardware::Handle<RenderHardware::Buffer>()});
+            }
         }
         const auto texts = world.CollectTexts(hidden);
         for (size_t i = 0; i < texts.size(); ++i)
