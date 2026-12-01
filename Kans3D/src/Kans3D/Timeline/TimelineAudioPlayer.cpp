@@ -47,6 +47,7 @@ namespace Kans
         m_Playing = false;
         m_Time    = 0;
         m_GamePauseFrame.reset();
+        m_LastDriftResync.reset();
     }
 
     void TimelineAudioPlayer::Pause()
@@ -103,6 +104,7 @@ namespace Kans
         if (!m_Source || !std::isfinite(time))
             return;
         m_Time = std::clamp(time, 0.0, m_Source->GetData().Length);
+        m_LastDriftResync.reset();
         Reanchor();
         Schedule();
         Measure();
@@ -146,9 +148,12 @@ namespace Kans
         }
         Schedule();
         Measure();
-        if (std::abs(m_Stats.DriftSeconds) > SeekDriftSeconds && (!m_MasterTrack || !GetClockTime(*m_MasterTrack)))
+        if (std::abs(m_Stats.DriftSeconds) > SeekDriftSeconds && (!m_MasterTrack || !GetClockTime(*m_MasterTrack)) &&
+            (!m_LastDriftResync || HeardFrame() - *m_LastDriftResync >= MinDriftResyncSeconds * rate ||
+             std::abs(m_Stats.DriftSeconds) > ImmediateResyncDriftSeconds))
         {
-            const auto drift = m_Stats.DriftSeconds;
+            m_LastDriftResync = HeardFrame();
+            const auto drift  = m_Stats.DriftSeconds;
             Reanchor();
             // The corrected sample will be heard when the listener clock reaches the mixer frame.
             m_AnchorTime += std::max(0.0, m_AnchorFrame - HeardFrame()) / m_Engine.GetSampleRate() * m_Speed;

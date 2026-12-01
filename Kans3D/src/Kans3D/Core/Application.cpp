@@ -115,7 +115,7 @@ namespace Kans
             ++m_FrameNumber;
             float time      = GetTime();
             m_Frametime     = TimeStep(float(glfwGetTime() - m_LastFrameTime));
-            m_TimeStep      = glm::min<float>(m_Frametime, 0.0333f);
+            m_TimeStep      = glm::min<float>(m_Frametime, MaxTimeStepSeconds);
             m_LastFrameTime = time;
 
             RunApplicationFrame(

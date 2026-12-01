@@ -73,6 +73,10 @@ namespace Kans
 #endif
         float    GetTime() const;
         TimeStep GetTimestep() const { return m_TimeStep; }
+        // Game time follows real time down to 10 fps and slows only below that. The former 33 ms cap
+        // made game-clocked timelines fall behind their audio below 30 fps. 0.1 s stays inside the
+        // physics substep budget (8 x 1/60 s), the VFX step cap and the 250 ms audio cue look-ahead.
+        static constexpr float MaxTimeStepSeconds = .1f;
         TimeStep GetFrametime() const { return m_Frametime; }
 
     public:
