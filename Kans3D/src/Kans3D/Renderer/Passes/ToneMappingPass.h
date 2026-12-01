@@ -21,9 +21,10 @@ namespace Kans
                             const ColorGradingSettings&                                         grading      = {},
                             const RenderHardware::Handle<RenderHardware::Texture>&              userLut      = {},
                             const RenderHardware::Handle<RenderHardware::Texture>&              autoExposure = {});
-        // Same result as Record(..., inverse = true, ...) when every source pixel holds the
-        // same value (e.g. the TAA clear): the inverse is solved once into a 1x1 texel of the
-        // target format and copied, instead of per pixel.
+        // Same bytes as Record(..., inverse = true, ...) when every source pixel holds the same
+        // value (e.g. the TAA clear): the inverse is solved once into a 1x1 texel of the target
+        // format and copied. Multisampled, non-float or differently sized targets fall back to
+        // the per-pixel program.
         void         RecordUniformInverse(RenderHardware::Device&                                device,
                                           RenderHardware::CommandList&                           commands,
                                           const RenderHardware::Handle<RenderHardware::Texture>& source,
@@ -47,7 +48,8 @@ namespace Kans
                           const RenderHardware::Handle<RenderHardware::Texture>&              userLut,
                           const RenderHardware::Handle<RenderHardware::Texture>&              autoExposure,
                           uint32_t                                                            width,
-                          uint32_t                                                            height);
+                          uint32_t                                                            height,
+                          const RenderHardware::Handle<RenderHardware::Texture>&              gradingKey);
         RenderHardware::Handle<RenderHardware::Texture>         m_Texel;
         RenderHardware::Handle<RenderHardware::Shader>          m_FillProgram;
         RenderHardware::Handle<RenderHardware::BindGroupLayout> m_FillLayout;

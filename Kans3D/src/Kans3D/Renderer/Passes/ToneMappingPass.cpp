@@ -30,7 +30,8 @@ namespace Kans
                      userLut,
                      autoExposure,
                      source->GetDesc().Width,
-                     source->GetDesc().Height);
+                     source->GetDesc().Height,
+                     targets.at(0));
     }
 
     void ToneMappingPass::RecordUniformInverse(RenderHardware::Device&                                device,
@@ -45,9 +46,13 @@ namespace Kans
     {
         using namespace RenderHardware;
         const auto& desc = target->GetDesc();
-        if (source->GetDesc().Samples > 1)
+        const auto& input = source->GetDesc();
+        // The copy is exact only for float targets covering the same pixels as the source
+        // (a per-sample MSAA read, a different extent or a UNORM/sRGB re-encode are not).
+        const bool floatTarget = desc.PixelFormat == Format::RGBA16Float || desc.PixelFormat == Format::RGBA32Float;
+        if (input.Samples > 1 || desc.Samples > 1 || !floatTarget || input.Width != desc.Width ||
+            input.Height != desc.Height)
         {
-            // A multisampled source is read per sample; keep the per-pixel program.
             Record(device, commands, source, {target}, exposure, true, mode, grading, userLut, autoExposure);
             return;
         }
@@ -59,9 +64,8 @@ namespace Kans
             texel.DebugName   = "Uniform inverse tone mapping texel";
             m_Texel           = device.CreateTexture(texel);
         }
-        // The fragment at (0.5, 0.5) reads source texel (0, 0) and runs the same inverse program,
-        // so the texel holds exactly the value every pixel of the full-size pass would write.
-        RecordExtent(device, commands, source, {m_Texel}, exposure, true, mode, grading, userLut, autoExposure, 1, 1);
+        // Create everything that can fail before recording, so a failed setup leaves no
+        // recorded grading LUT bake behind in the cache.
         if (!m_FillProgram)
         {
             auto built = CreateInternalShader(device,
@@ -93,6 +97,10 @@ void main() { Color = texelFetch(Value, ivec2(0), 0); })");
             fill.Blends.resize(1);
             pipeline = device.CreatePipeline(fill);
         }
+        // The fragment at (0.5, 0.5) reads source texel (0, 0) and runs the same inverse program,
+        // so the texel holds exactly the value every pixel of the full-size pass would write.
+        RecordExtent(
+            device, commands, source, {m_Texel}, exposure, true, mode, grading, userLut, autoExposure, 1, 1, target);
         RenderingDesc render;
         render.Colors.push_back({target, {}, LoadOp::Load});
         BindGroupDesc group;
@@ -118,11 +126,12 @@ void main() { Color = texelFetch(Value, ivec2(0), 0); })");
                                        const RenderHardware::Handle<RenderHardware::Texture>&              userLut,
                                        const RenderHardware::Handle<RenderHardware::Texture>&              autoExposure,
                                        uint32_t                                                            width,
-                                       uint32_t                                                            height)
+                                       uint32_t                                                            height,
+                                       const RenderHardware::Handle<RenderHardware::Texture>&              gradingKey)
     {
         using namespace RenderHardware;
         const auto samples = source->GetDesc().Samples;
-        const auto lut     = m_Grading.Record(device, commands, targets.at(0), grading, userLut);
+        const auto lut     = m_Grading.Record(device, commands, gradingKey, grading, userLut);
         const bool graded  = bool(lut);
         auto&      layout  = m_Layouts[graded][bool(autoExposure)];
         auto&      program = m_Programs[samples > 1][graded][bool(autoExposure)];
