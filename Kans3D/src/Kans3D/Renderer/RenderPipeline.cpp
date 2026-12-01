@@ -115,13 +115,13 @@ namespace Kans
             {
                 // The compatibility clear is display-space .02. Decode it with the same
                 // exposure/tone curve used at existing display-to-HDR batch boundaries.
-                renderer.Services.GetToneMapping().Record(
+                // Every pixel holds the clear value, so the inverse is solved once.
+                renderer.Services.GetToneMapping().RecordUniformInverse(
                     context.Device,
                     context.Commands,
                     renderer.Output.GetColors()[0],
-                    {renderer.Output.GetHDR()},
+                    renderer.Output.GetHDR(),
                     renderer.View.GetPostProcessSettings().Exposure,
-                    true,
                     renderer.View.GetPostProcessSettings().ToneMapping,
                     renderer.View.GetPostProcessSettings().ColorGrading,
                     renderer.View.Assets && renderer.View.GetPostProcessSettings().ColorGrading.LUT.IsValid() ?

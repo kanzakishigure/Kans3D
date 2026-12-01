@@ -19,6 +19,107 @@ namespace Kans
                                  const RenderHardware::Handle<RenderHardware::Texture>&              userLut,
                                  const RenderHardware::Handle<RenderHardware::Texture>&              autoExposure)
     {
+        RecordExtent(device,
+                     commands,
+                     source,
+                     targets,
+                     exposure,
+                     inverse,
+                     mode,
+                     grading,
+                     userLut,
+                     autoExposure,
+                     source->GetDesc().Width,
+                     source->GetDesc().Height);
+    }
+
+    void ToneMappingPass::RecordUniformInverse(RenderHardware::Device&                                device,
+                                               RenderHardware::CommandList&                           commands,
+                                               const RenderHardware::Handle<RenderHardware::Texture>& source,
+                                               const RenderHardware::Handle<RenderHardware::Texture>& target,
+                                               float                                                  exposure,
+                                               ToneMappingMode                                        mode,
+                                               const ColorGradingSettings&                            grading,
+                                               const RenderHardware::Handle<RenderHardware::Texture>& userLut,
+                                               const RenderHardware::Handle<RenderHardware::Texture>& autoExposure)
+    {
+        using namespace RenderHardware;
+        const auto& desc = target->GetDesc();
+        if (source->GetDesc().Samples > 1)
+        {
+            // A multisampled source is read per sample; keep the per-pixel program.
+            Record(device, commands, source, {target}, exposure, true, mode, grading, userLut, autoExposure);
+            return;
+        }
+        if (!m_Texel || m_Texel->GetDesc().PixelFormat != desc.PixelFormat)
+        {
+            TextureDesc texel;
+            texel.PixelFormat = desc.PixelFormat;
+            texel.Usage       = TextureUsage::RenderTarget | TextureUsage::Sampled;
+            texel.DebugName   = "Uniform inverse tone mapping texel";
+            m_Texel           = device.CreateTexture(texel);
+        }
+        // The fragment at (0.5, 0.5) reads source texel (0, 0) and runs the same inverse program,
+        // so the texel holds exactly the value every pixel of the full-size pass would write.
+        RecordExtent(device, commands, source, {m_Texel}, exposure, true, mode, grading, userLut, autoExposure, 1, 1);
+        if (!m_FillProgram)
+        {
+            auto built = CreateInternalShader(device,
+                                              "Uniform inverse tone mapping fill",
+                                              R"(#version 450
+void main() {
+    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    gl_Position = vec4(p * 2 - 1, 0, 1);
+})",
+                                              R"(#version 450
+layout(set=0,binding=0) uniform sampler2D Value;
+layout(location=0) out vec4 Color;
+void main() { Color = texelFetch(Value, ivec2(0), 0); })");
+            if (auto* error = std::get_if<AssetError>(&built))
+                throw std::runtime_error(error->Message);
+            m_FillProgram = std::get<Handle<RenderHardware::Shader>>(std::move(built));
+            m_FillLayout  = device.CreateBindGroupLayout({0, {{0, BindingType::CombinedTextureSampler}}});
+            m_FillSampler = device.CreateSampler({});
+        }
+        auto& pipeline = m_FillPipelines[{desc.PixelFormat, desc.Samples}];
+        if (!pipeline)
+        {
+            PipelineDesc fill;
+            fill.Program         = m_FillProgram;
+            fill.Samples         = desc.Samples;
+            fill.GroupLayouts    = {m_FillLayout};
+            fill.ColorFormats    = {desc.PixelFormat};
+            fill.Rasterizer.Cull = CullMode::None;
+            fill.Blends.resize(1);
+            pipeline = device.CreatePipeline(fill);
+        }
+        RenderingDesc render;
+        render.Colors.push_back({target, {}, LoadOp::Load});
+        BindGroupDesc group;
+        group.Layout  = m_FillLayout;
+        group.Entries = {{0, {}, 0, 0, m_Texel, m_FillSampler}};
+        commands.BeginRendering(render);
+        commands.SetViewport({0, 0, float(desc.Width), float(desc.Height)});
+        commands.SetScissor({0, 0, desc.Width, desc.Height});
+        commands.BindPipeline(pipeline);
+        commands.BindGroup(device.CreateBindGroup(group));
+        commands.Draw(3);
+        commands.EndRendering();
+    }
+
+    void ToneMappingPass::RecordExtent(RenderHardware::Device&                                             device,
+                                       RenderHardware::CommandList&                                        commands,
+                                       const RenderHardware::Handle<RenderHardware::Texture>&              source,
+                                       const std::vector<RenderHardware::Handle<RenderHardware::Texture>>& targets,
+                                       float                                                               exposure,
+                                       bool                                                                inverse,
+                                       ToneMappingMode                                                     mode,
+                                       const ColorGradingSettings&                                         grading,
+                                       const RenderHardware::Handle<RenderHardware::Texture>&              userLut,
+                                       const RenderHardware::Handle<RenderHardware::Texture>&              autoExposure,
+                                       uint32_t                                                            width,
+                                       uint32_t                                                            height)
+    {
         using namespace RenderHardware;
         const auto samples = source->GetDesc().Samples;
         const auto lut     = m_Grading.Record(device, commands, targets.at(0), grading, userLut);
@@ -219,8 +320,8 @@ vec3 grade(vec3 c) {
         if (autoExposure)
             group.Entries.push_back({3, {}, 0, 0, autoExposure, m_Sampler});
         commands.BeginRendering(render);
-        commands.SetViewport({0, 0, float(source->GetDesc().Width), float(source->GetDesc().Height)});
-        commands.SetScissor({0, 0, source->GetDesc().Width, source->GetDesc().Height});
+        commands.SetViewport({0, 0, float(width), float(height)});
+        commands.SetScissor({0, 0, width, height});
         commands.BindPipeline(pipeline);
         commands.BindGroup(device.CreateBindGroup(group));
         commands.Draw(3);
