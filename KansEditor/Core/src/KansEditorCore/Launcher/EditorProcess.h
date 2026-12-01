@@ -18,6 +18,8 @@ namespace Kans::EditorProcess
     // True when a project chosen in the Hub should open in this process instead of a new one:
     // a debugger is attached (it would not follow a child process), or KANS_EDITOR_IN_PROCESS=1.
     bool OpensInProcess();
+    // Opens `folder` in the system file manager. Returns an error if the opener could not be started.
+    std::optional<std::string> OpenInFileManager(const std::filesystem::path& folder);
 
     // A process this one starts and owns (a benchmark run): stdout and stderr go to `log`, it has
     // no console window and no other handle of ours, and it is killed when the owner goes away

@@ -1285,7 +1285,18 @@ namespace Kans
         bool wrapped = false;
         while (m_Playing && remaining > 0)
         {
-            double step = std::min(remaining, length - m_Time), from = m_Time;
+            // The zero step at the exact end must wrap before reducing the advance.
+            if (m_Time != length && remaining - length == remaining && Component() && Component()->Loop)
+            {
+                // Collapse whole passes whose duration is below the precision of the advance.
+                // The current pass is a new one, so its markers are armed again as after a wrap.
+                wrapped   = true;
+                remaining = std::fmod(remaining, length);
+                m_Fired.clear();
+                if (remaining == 0)
+                    break;
+            }
+            double step = (std::min)(remaining, length - m_Time), from = m_Time;
             m_Time += step;
             remaining -= step;
             // Scene advances the live Animator before timelines. Preserve script parameters,

@@ -43,7 +43,7 @@ namespace Kans
             if (!Map.empty())
             {
                 Map = Map.lexically_normal();
-                if (Map.is_absolute() || Map.has_root_name() || *Map.begin() == "..")
+                if (Map.is_absolute() || Map.has_root_name() || Map.has_root_directory() || *Map.begin() == "..")
                     throw std::invalid_argument("Environment Map must be project-relative");
             }
         }

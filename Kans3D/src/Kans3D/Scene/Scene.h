@@ -514,6 +514,7 @@ namespace Kans
         friend class Vfx::VfxWorld;
         std::unique_ptr<Vfx::VfxWorld> m_VfxWorld;
         entt::registry                 m_Registry;
+        std::unordered_set<entt::entity> m_DestroyingEntities;
         TimeStep                       m_FrameTimeDelta {1.f / 60.f};
         uint32_t                       m_ViewportWidth = 0, m_ViewportHeight = 0;
         std::string                    m_Name;

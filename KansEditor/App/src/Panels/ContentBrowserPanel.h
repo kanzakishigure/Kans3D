@@ -110,6 +110,7 @@ namespace Kans
             return {m_Selection.Items().begin(), m_Selection.Items().end()};
         }
         // Re-reads folders and sources on the next frame.
+        uint64_t GetAssetListingGeneration() const { return m_Cache.Generation(); }
         void Refresh();
         // Opens the file's folder, selects the file, scrolls to it and focuses the panel.
         void Reveal(const std::filesystem::path& file);

@@ -47,6 +47,8 @@ namespace Kans::Benchmark
                                           const std::filesystem::path& progress);
 
     std::filesystem::path BenchmarksDirectory(const std::filesystem::path& projectRoot);
+    std::optional<std::string> RemoveHistoryResult(const std::filesystem::path& projectRoot,
+                                                   const std::filesystem::path& folder);
     // "<yyyymmdd-hhmmss>-<scene>" in local time; the scene's file stem, with characters that
     // cannot be in a folder name replaced by '-'.
     std::string ResultFolderName(int64_t unixTime, std::string_view scene);

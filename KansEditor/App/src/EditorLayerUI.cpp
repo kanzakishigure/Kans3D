@@ -54,7 +54,7 @@ namespace Kans
                           [this] { m_HierarchyPanel.Draw(); });
         m_Panels.Register(
             spec(PanelID::Properties, "Properties", ICON_FA_SLIDERS, PanelCategory::Scene, PanelDock::Right, true),
-            [this] { m_PropertiesPanel.Draw(); });
+            [this] { m_PropertiesPanel.Draw(m_ContentBrowserPanel.GetAssetListingGeneration()); });
 
         auto browser     = spec(PanelID::ContentBrowser, "Content Browser", ICON_FA_FOLDER_TREE, PanelCategory::Assets,
                             PanelDock::Bottom, true);

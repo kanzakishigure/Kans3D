@@ -3,6 +3,28 @@ bool IsVectorFieldOperation(const std::string& op)
 {
     return op == "SampleVectorField" || op == "VectorFieldBounds" || op == "VectorFieldResolution";
 }
+namespace
+{
+    bool ValidVectorFieldDimension(float dimension)
+    {
+        return std::isfinite(dimension) && dimension >= 2 && dimension <= 128 && std::floor(dimension) == dimension;
+    }
+} // namespace
+
+std::optional<glm::ivec3> VectorFieldGridResolution(const InterfaceBinding& b)
+{
+    if (!b.Geometry || b.Geometry->Values.size() < 3)
+        return std::nullopt;
+    const auto& values     = b.Geometry->Values;
+    const auto& dimensions = values[2];
+    if (!ValidVectorFieldDimension(dimensions.x) || !ValidVectorFieldDimension(dimensions.y) ||
+        !ValidVectorFieldDimension(dimensions.z))
+        return std::nullopt;
+    const glm::ivec3 resolution(dimensions);
+    const auto       count = size_t(resolution.x) * size_t(resolution.y) * size_t(resolution.z);
+    return values.size() == count + 3 ? std::optional<glm::ivec3>(resolution) : std::nullopt;
+}
+
 void ValidateVectorField(const InterfaceBinding& b)
 {
     Check(b.Kind == "VectorField" && b.Geometry && b.Geometry->Values.size() >= 3, "VectorField requires a baked grid");
@@ -12,8 +34,7 @@ void ValidateVectorField(const InterfaceBinding& b)
     {
         Check(std::isfinite(d[0][a]) && std::isfinite(d[1][a]) && d[1][a] > d[0][a] && std::isfinite(d[1][a] - d[0][a]),
               "VectorField bounds require finite positive extents");
-        Check(std::isfinite(d[2][a]) && d[2][a] >= 2 && d[2][a] <= 128 && std::floor(d[2][a]) == d[2][a],
-              "VectorField resolution must be 2-128");
+        Check(ValidVectorFieldDimension(d[2][a]), "VectorField resolution must be 2-128");
         count *= uint32_t(d[2][a]);
     }
     Check(d.size() == count + 3, "VectorField grid value count mismatch");
@@ -233,16 +254,33 @@ InterfaceBinding DecodeVectorFieldProduct(const std::byte* data, size_t size)
 }
 glm::vec3 SampleVectorField(const InterfaceBinding& b, glm::vec3 p)
 {
+    const auto resolution = VectorFieldGridResolution(b);
+    if (!resolution || !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z))
+        return glm::vec3(0);
+    const auto  res  = *resolution;
     const auto& d = b.Geometry->Values;
-    glm::ivec3  res(d[2]);
-    auto        uv = (p - glm::vec3(d[0])) / (glm::vec3(d[1]) - glm::vec3(d[0]));
-    for (int a = 0; a < 3; ++a)
-        // Corner-grid convention. Outside a clamp axis, hold its border value.
-        uv[a] = b.Tiling[a] ? uv[a] - std::floor(uv[a]) : std::clamp(uv[a], 0.f, 1.f);
+    const auto  span = glm::vec3(d[1]) - glm::vec3(d[0]);
+    glm::vec3   uv;
+    for (int axis = 0; axis < 3; ++axis)
+    {
+        if (!(span[axis] > 0.f) || !std::isfinite(span[axis]))
+            return glm::vec3(0);
+        if (!b.Tiling[axis] && p[axis] <= d[0][axis])
+            uv[axis] = 0;
+        else if (!b.Tiling[axis] && p[axis] >= d[1][axis])
+            uv[axis] = 1;
+        else
+        {
+            const float coordinate = (p[axis] - d[0][axis]) / span[axis];
+            if (!std::isfinite(coordinate))
+                return glm::vec3(0);
+            uv[axis] = b.Tiling[axis] ? coordinate - std::floor(coordinate) : std::clamp(coordinate, 0.f, 1.f);
+        }
+    }
     auto      grid = uv * glm::vec3(res - 1);
-    auto      lo   = glm::ivec3(glm::floor(grid));
-    auto      hi   = glm::min(lo + 1, res - 1);
-    auto      f    = glm::fract(grid);
+    auto      lo   = glm::clamp(glm::ivec3(glm::floor(grid)), glm::ivec3(0), res - 1);
+    auto      hi   = glm::clamp(lo + 1, glm::ivec3(0), res - 1);
+    auto      f    = glm::clamp(glm::fract(grid), glm::vec3(0), glm::vec3(1));
     glm::vec3 value(0);
     for (int z = 0; z < 2; ++z)
         for (int y = 0; y < 2; ++y)

@@ -6,6 +6,8 @@
 #include <sstream>
 #include <glm/gtc/matrix_inverse.hpp>
 #include <shaderc/shaderc.hpp>
+#include <spirv-tools/libspirv.hpp>
+#include <spirv_cross/spirv_cross.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
@@ -2488,13 +2490,15 @@ namespace Kans::Vfx
             return EvaluateMesh(i, r, c);
         if (IsVectorFieldOperation(op))
         {
-            const auto& d = i.Interface.Geometry->Values;
             if (op == "SampleVectorField")
                 out.Data = glm::vec4(SampleVectorField(i.Interface, glm::vec3(x.Data)), 0);
-            else if (op == "VectorFieldBounds")
-                out.Data = d[i.Output == "Max" ? 1 : 0];
-            else
-                out = Value::Int(int(d[2][i.Output == "X" ? 0 : i.Output == "Y" ? 1 : 2]));
+            else if (const auto dimensions = VectorFieldGridResolution(i.Interface))
+            {
+                if (op == "VectorFieldBounds")
+                    out.Data = i.Interface.Geometry->Values[i.Output == "Max" ? 1 : 0];
+                else
+                    out = Value::Int((*dimensions)[i.Output == "X" ? 0 : i.Output == "Y" ? 1 : 2]);
+            }
             return out;
         }
         if (op == "FieldPosition" || op == "FieldVector")
@@ -2581,7 +2585,7 @@ namespace Kans::Vfx
             return Value::Int(0);
         }
         if (op == "Mod")
-            return Value::Int(y.Integer ? x.Integer % y.Integer : 0);
+            return Value::Int(y.Integer ? int32_t(int64_t(x.Integer) % int64_t(y.Integer)) : 0);
         if (op == "OwnerMatrixColumn")
             return Value::Vector(c.LocalToWorld[i.Parameter], Type::Vec4);
         if (op == "Constant")
@@ -3336,8 +3340,11 @@ namespace Kans::Vfx
                 }
             }
             else if (op == "Mod")
-                e = ShaderText::OpenParen + b + ShaderText::Vfx_Punctuation_45 + a + ShaderText::Vfx_Punctuation_46 +
-                    b + ShaderText::CloseParen;
+                e = ShaderText::OpenParen + b + ShaderText::Vfx_Punctuation_49 + Literal(Value::Int(-1)) +
+                    ShaderText::Question + ShaderText::Vfx_Punctuation_36 + ShaderText::Colon + ShaderText::OpenParen +
+                    b + ShaderText::Vfx_Punctuation_45 + a + ShaderText::Subtract + ShaderText::OpenParen + a +
+                    ShaderText::Divide + b + ShaderText::CloseParen + ShaderText::Multiply + b +
+                    ShaderText::CloseParen + ShaderText::CloseParen;
             else if (op == "OwnerMatrixColumn")
                 e = ShaderText::Vfx_owner_2 + std::to_string(i.Parameter) + ShaderText::Vfx_Punctuation_19;
             else if (op == "Get")
@@ -3789,6 +3796,384 @@ namespace Kans::Vfx
             }
             return out;
         }
+        void RequireBytecode(bool valid, const std::string& message)
+        {
+            if (!valid)
+                throw std::invalid_argument("Invalid VFX bytecode " + message);
+        }
+
+        bool UsesGridResource(const std::string& op) { return op != "GridExecutionIndex" && op.rfind("Grid", 0) == 0; }
+
+        bool UsesGridAttribute(const std::string& op)
+        {
+            return op == "GridGet" || op == "GridSet" || op == "GridSample" || op == "GridAddFloat" ||
+                   op == "GridLightMarch";
+        }
+
+        bool ReadsParticles(const std::string& op)
+        {
+            return op == "ParticleCount" || op == "ReadAttribute" || op == "ReadAttributeByID";
+        }
+
+        bool HasInterfaceTable(const Instruction& instruction)
+        {
+            return instruction.Op == "Sample" || IsMeshOperation(instruction.Op) ||
+                   IsVectorFieldOperation(instruction.Op);
+        }
+
+        std::optional<uint32_t> ProductArity(const Instruction& instruction)
+        {
+            const auto& op = instruction.Op;
+            if (op == "Make")
+                return Components(instruction.Kind);
+            if (const auto it = Arity.find(op); it != Arity.end())
+                return it->second;
+
+            static const std::map<std::string, uint32_t> special {
+                {"Constant", 0},
+                {"Get", 0},
+                {"Set", 1},
+                {"SpawnBoundary", 0},
+                {"OwnerMatrixColumn", 0},
+                {"ParticleCount", 0},
+                {"ReadAttribute", 1},
+                {"ReadAttributeByID", 1},
+                {"GridExecutionIndex", 0},
+                {"GridNumCells", 0},
+                {"GridCellSize", 0},
+                {"GridIndexToWorld", 1},
+                {"GridWorldToIndex", 1},
+                {"GridWorldToCell", 1},
+                {"GridGet", 1},
+                {"GridSet", 2},
+                {"GridSample", 1},
+                {"GridAddFloat", 3},
+                {"GridLightMarch", 5},
+                {"RandomTriangle", 0},
+                {"TriangleCount", 0},
+                {"SampleTriangle", 2},
+                {"RandomVertex", 0},
+                {"VertexCount", 0},
+                {"SampleVertex", 1},
+                {"SampleSkinnedTriangle", 2},
+                {"RandomBone", 0},
+                {"BoneCount", 0},
+                {"SampleBone", 1},
+                {"BoneByName", 0},
+            };
+            if (const auto it = special.find(op); it != special.end())
+                return it->second;
+            return std::nullopt;
+        }
+
+        void ValidateParticleReaderOffsets(const Program&                                program,
+                                           const std::map<uint32_t, std::set<uint32_t>>& expected)
+        {
+            if (expected.empty())
+                return;
+            std::unordered_map<uint32_t, uint32_t> constants, indexOffsets;
+            std::map<uint32_t, std::set<uint32_t>> actual;
+            for (const auto& [id, offsets] : expected)
+                actual.try_emplace(id);
+            const auto& words = program.SpirV;
+            for (size_t cursor = 5; cursor < words.size(); cursor += words[cursor] >> 16)
+            {
+                const auto  opcode      = words[cursor] & 0xffffu;
+                const auto  count       = words[cursor] >> 16;
+                const auto* instruction = words.data() + cursor;
+                // Shaderc folds attributeOffset * sourceCapacity into the constant term of
+                // the array index. The reflected ArrayStride only covers a single uvec4.
+                if (opcode == spv::OpConstant && count == 4)
+                    constants.emplace(instruction[2], instruction[3]);
+                else if (opcode == spv::OpIAdd)
+                {
+                    auto constant = constants.find(instruction[3]);
+                    if (constant == constants.end())
+                        constant = constants.find(instruction[4]);
+                    if (constant != constants.end())
+                        indexOffsets.emplace(instruction[2], constant->second);
+                }
+                else if ((opcode == spv::OpAccessChain || opcode == spv::OpInBoundsAccessChain) && count >= 6)
+                {
+                    const auto reader = actual.find(instruction[3]);
+                    if (reader == actual.end())
+                        continue;
+                    const auto offset = indexOffsets.find(instruction[5]);
+                    if (offset == indexOffsets.end())
+                        throw std::invalid_argument("Invalid VFX product SPIR-V particle reader index");
+                    reader->second.insert(offset->second);
+                }
+            }
+            if (actual != expected)
+                throw std::invalid_argument("Invalid VFX product SPIR-V particle reader offsets or stride");
+        }
+
+        void ValidateShaderLayout(const Program& program)
+        {
+            spirv_cross::Compiler reflection(program.SpirV);
+            reflection.set_entry_point("main", spv::ExecutionModelGLCompute);
+            const auto resources = reflection.get_shader_resources();
+            // Match the set-zero storage buffers and optional collision sampler bound by GpuEmitter.
+            std::set<uint32_t> expectedBuffers = {0, 1, 2, 3, 4, 5, 6};
+            for (const auto& resource : program.Resources)
+            {
+                // GpuEmitter binds these buffers in resource order, starting at slot seven.
+                if (resource.Binding != expectedBuffers.size())
+                    throw std::invalid_argument("Invalid VFX product GPU descriptor binding order");
+                expectedBuffers.insert(resource.Binding);
+                if (resource.Kind == "Grid3D" || resource.Kind == "ParticleReader")
+                {
+                    expectedBuffers.insert(resource.Binding + 1);
+                    expectedBuffers.insert(resource.Binding + 2);
+                }
+            }
+            for (const auto& entry : MeshGpuBindings(program))
+                expectedBuffers.insert(entry.second);
+            if (UsesForceFields(program))
+                expectedBuffers.insert(ForceFieldsGpuBinding(program));
+            const bool collision = UsesCollision(program);
+            if (collision)
+                expectedBuffers.insert(CollisionGpuBinding(program));
+
+            const auto binding = [&](const spirv_cross::Resource& resource) {
+                if (!reflection.has_decoration(resource.id, spv::DecorationDescriptorSet) ||
+                    !reflection.has_decoration(resource.id, spv::DecorationBinding) ||
+                    reflection.get_decoration(resource.id, spv::DecorationDescriptorSet) != 0 ||
+                    !reflection.get_type(resource.type_id).array.empty())
+                    throw std::invalid_argument("Invalid VFX product SPIR-V descriptor set or array");
+                return reflection.get_decoration(resource.id, spv::DecorationBinding);
+            };
+            std::map<uint32_t, const spirv_cross::Resource*> mappedBuffers;
+            for (const auto& resource : resources.storage_buffers)
+            {
+                const auto slot = binding(resource);
+                if (!expectedBuffers.erase(slot))
+                    throw std::invalid_argument("Invalid VFX product SPIR-V storage buffer descriptor binding");
+                mappedBuffers.emplace(slot, &resource);
+            }
+            if (!expectedBuffers.empty() || resources.sampled_images.size() != size_t(collision) ||
+                (collision && binding(resources.sampled_images.front()) != CollisionGpuBinding(program) + 1))
+                throw std::invalid_argument("Invalid VFX product SPIR-V descriptor layout");
+            // Include descriptor types that the VFX runtime cannot bind.
+            size_t      descriptors = 0;
+            const auto& words       = program.SpirV;
+            for (size_t cursor = 5; cursor < words.size(); cursor += words[cursor] >> 16)
+                if ((words[cursor] & 0xffffu) == spv::OpDecorate && words[cursor + 2] == spv::DecorationBinding)
+                    ++descriptors;
+            if (descriptors != mappedBuffers.size() + resources.sampled_images.size())
+                throw std::invalid_argument("Invalid VFX product SPIR-V descriptor type");
+
+            std::vector<std::set<uint32_t>> bases(program.Resources.size());
+            for (const auto& instruction : program.Code)
+                if (instruction.Op == "ReadAttribute" || instruction.Op == "ReadAttributeByID")
+                {
+                    const auto& reader  = program.Resources[instruction.Resource];
+                    auto&       offsets = bases[instruction.Resource];
+                    if (instruction.Op == "ReadAttributeByID")
+                        offsets.insert(reader.IDOffset * reader.Capacity);
+                    if (instruction.Output != "Found")
+                        offsets.insert(instruction.Parameter * reader.Capacity);
+                }
+            std::map<uint32_t, std::set<uint32_t>> expectedOffsets;
+            for (size_t index = 0; index < program.Resources.size(); ++index)
+            {
+                const auto& reader = program.Resources[index];
+                if (reader.Kind != "ParticleReader")
+                    continue;
+                const std::array<const char*, 3> blocks = {"ReaderAttributes", "ReaderAlive", "ReaderCounters"};
+                for (uint32_t offset = 0; offset < blocks.size(); ++offset)
+                {
+                    const auto&    buffer     = *mappedBuffers.at(reader.Binding + offset);
+                    const auto&    type       = reflection.get_type(buffer.base_type_id);
+                    const uint32_t components = offset == 0 ? 4 : 1;
+                    if (reflection.get_name(buffer.base_type_id) != blocks[offset] + std::to_string(index) ||
+                        type.member_types.size() != 1)
+                        throw std::invalid_argument("Invalid VFX product SPIR-V particle reader buffer order");
+                    const auto& array = reflection.get_type(type.member_types.front());
+                    if (array.basetype != spirv_cross::SPIRType::UInt || array.width != 32 ||
+                        array.vecsize != components || array.columns != 1 || array.array.size() != 1 ||
+                        array.array.front() != 0 || reflection.type_struct_member_offset(type, 0) != 0 ||
+                        reflection.type_struct_member_array_stride(type, 0) != 4 * components)
+                        throw std::invalid_argument("Invalid VFX product SPIR-V particle reader buffer stride");
+                }
+                expectedOffsets.emplace(mappedBuffers.at(reader.Binding)->id, std::move(bases[index]));
+            }
+            ValidateParticleReaderOffsets(program, expectedOffsets);
+        }
+
+        void ValidateProductShader(const Program& program)
+        {
+            if (program.Target != SimTarget::GPU && program.SpirV.empty())
+                return;
+            const auto& words = program.SpirV;
+            if (words.size() < 5 || words[0] != 0x07230203u)
+                throw std::invalid_argument("Invalid VFX product SPIR-V header");
+            spvtools::SpirvTools validator(SPV_ENV_VULKAN_1_2);
+            if (!validator.IsValid() || !validator.Validate(words))
+                throw std::invalid_argument("Invalid VFX product SPIR-V instructions");
+            for (size_t cursor = 5; cursor < words.size(); cursor += words[cursor] >> 16)
+                if ((words[cursor] & 0xffffu) == spv::OpEntryPoint && (words[cursor] >> 16) >= 5 &&
+                    words[cursor + 1] == spv::ExecutionModelGLCompute && words[cursor + 3] == 0x6e69616du &&
+                    (words[cursor + 4] & 0xffu) == 0) // "main"
+                {
+                    if (program.Target == SimTarget::GPU)
+                    {
+                        try
+                        {
+                            ValidateShaderLayout(program);
+                        }
+                        catch (const spirv_cross::CompilerError& error)
+                        {
+                            throw std::invalid_argument("Cannot reflect VFX product SPIR-V: " +
+                                                        std::string(error.what()));
+                        }
+                    }
+                    return;
+                }
+            throw std::invalid_argument("Invalid VFX product SPIR-V compute entry point");
+        }
+
+        void ValidateResourceBindings(const Program& program)
+        {
+            std::set<uint32_t> occupied;
+            for (const auto& resource : program.Resources)
+            {
+                const auto& kind = resource.Kind;
+                if (kind != "Grid3D" && kind != "ParticleReader" && kind != "EventInput" && kind != "EventOutput" &&
+                    kind != "EmitterState")
+                    throw std::invalid_argument("Invalid VFX product resource kind: " + kind);
+                const uint32_t slots = kind == "Grid3D" || kind == "ParticleReader" ? 3u : 1u;
+                if (resource.Binding < 7 || resource.Binding > UINT32_MAX - slots)
+                    throw std::invalid_argument("Invalid VFX product resource binding range");
+                for (uint32_t slot = 0; slot < slots; ++slot)
+                    if (!occupied.insert(resource.Binding + slot).second)
+                        throw std::invalid_argument("Overlapping VFX product resource bindings");
+            }
+            if (!occupied.empty() && uint64_t(*occupied.rbegin()) != uint64_t(occupied.size()) + 6)
+                throw std::invalid_argument("Invalid VFX product resource binding layout");
+        }
+
+        void ValidateSampleTable(const Instruction& instruction)
+        {
+            const auto& table = instruction.Interface;
+            if (IsVectorFieldOperation(instruction.Op))
+            {
+                ValidateVectorField(table);
+                return;
+            }
+            if (instruction.Op != "Sample")
+                return;
+            static const InterfaceRegistry interfaces;
+            const auto*                    info = interfaces.Find(table.Kind);
+            RequireBytecode(info && info->Implemented && info->Result == instruction.Kind && !table.Values.empty(),
+                            "sample table kind or values");
+            if (table.Kind == "Texture2D")
+                RequireBytecode(table.Width && table.Height &&
+                                    uint64_t(table.Width) * table.Height == table.Values.size() &&
+                                    table.Values.size() <= size_t(INT32_MAX),
+                                "Texture2D sample table extent");
+            else if (table.Kind == "Curve" || table.Kind == "Gradient")
+                RequireBytecode(table.Values.size() == table.Times.size(), "curve sample table extent");
+        }
+
+        void ValidateInstructions(const Program& program)
+        {
+            for (size_t index = 0; index < program.Code.size(); ++index)
+            {
+                const auto& instruction = program.Code[index];
+                const auto& op          = instruction.Op;
+                const auto& args        = instruction.Args;
+                if (const auto arity = ProductArity(instruction))
+                    RequireBytecode(args.size() == *arity, "arity for " + op);
+                else
+                    RequireBytecode(op == "WriteEvent" || (op == "CustomGLSL" && program.Target == SimTarget::GPU),
+                                    "opcode: " + op);
+
+                if (op == "OwnerMatrixColumn")
+                    RequireBytecode(instruction.Parameter < 4 && instruction.Kind == Type::Vec4, "owner matrix column");
+                if (op == "Get" || op == "Set" || op == "SpawnBoundary")
+                {
+                    RequireBytecode(instruction.Parameter < program.Parameters.size(), "parameter for " + op);
+                    const auto& parameter = program.Parameters[instruction.Parameter];
+                    if (op == "SpawnBoundary")
+                        RequireBytecode(parameter.Name == "Particles.Velocity" && parameter.Kind == Type::Vec3,
+                                        "spawn boundary parameter");
+                    else
+                        RequireBytecode(instruction.Kind == parameter.Kind &&
+                                            (op != "Set" || program.Code[args[0]].Kind == instruction.Kind),
+                                        "parameter type for " + op);
+                }
+                if (op == "Constant")
+                    RequireBytecode(instruction.Literal.Kind == instruction.Kind, "constant type");
+                if (op == "Mod")
+                    RequireBytecode(instruction.Kind == Type::Int && program.Code[args[0]].Kind == Type::Int &&
+                                        program.Code[args[1]].Kind == Type::Int,
+                                    "integer operand type for Mod");
+                if (HasInterfaceTable(instruction))
+                {
+                    RequireBytecode(instruction.Parameter < program.Interfaces.size() &&
+                                        program.Interfaces[instruction.Parameter].Instruction == index,
+                                    "interface slot for " + op);
+                    ValidateSampleTable(instruction);
+                }
+                const char* resourceKind = UsesGridResource(op) ? "Grid3D" :
+                                           ReadsParticles(op)   ? "ParticleReader" :
+                                           op == "WriteEvent"   ? "EventOutput" :
+                                                                  nullptr;
+                if (!resourceKind)
+                    continue;
+                RequireBytecode(instruction.Resource < program.Resources.size() &&
+                                    program.Resources[instruction.Resource].Kind == resourceKind,
+                                "resource for " + op);
+                const auto& resource = program.Resources[instruction.Resource];
+                if (op == "WriteEvent")
+                {
+                    const auto fields = resource.Layout.Fields.size();
+                    RequireBytecode(args.size() == fields + 1 || args.size() == fields + 2, "arity for WriteEvent");
+                    RequireBytecode(program.Code[args.front()].Kind == Type::Int &&
+                                        (args.size() == fields + 1 || program.Code[args.back()].Kind == Type::Int),
+                                    "event count or limit type");
+                    for (size_t i = 0; i < fields; ++i)
+                        RequireBytecode(program.Code[args[i + 1]].Kind == resource.Layout.Fields[i].Kind,
+                                        "event payload field type");
+                    RequireBytecode(instruction.Interface.Channel == resource.Channel, "event output channel");
+                }
+                else if (ReadsParticles(op))
+                {
+                    RequireBytecode(instruction.Interface.Kind == "EmitterParticles" &&
+                                        instruction.Interface.SourceEmitter == resource.SourceHandle,
+                                    "particle reader source");
+                    RequireBytecode(op == "ParticleCount" ? instruction.Kind == Type::Int :
+                                                            program.Code[args[0]].Kind == Type::Int,
+                                    "particle reader index or count type");
+                }
+                else
+                {
+                    RequireBytecode(instruction.Interface.Kind == "Grid3D" &&
+                                        instruction.Interface.Source == resource.Channel,
+                                    "Grid3D resource name");
+                    if (UsesGridAttribute(op))
+                    {
+                        const auto& attributes = resource.Grid.GridAttributes;
+                        RequireBytecode(
+                            instruction.Parameter < attributes.size() &&
+                                attributes[instruction.Parameter].Name == instruction.Code &&
+                                (op == "GridAddFloat" || attributes[instruction.Parameter].Kind == instruction.Kind),
+                            "Grid3D attribute");
+                        if (op == "GridAddFloat")
+                        {
+                            const auto& component = program.Code[args[1]];
+                            RequireBytecode(component.Op == "Constant" && component.Kind == Type::Int &&
+                                                component.Literal.Integer >= 0 &&
+                                                uint32_t(component.Literal.Integer) <
+                                                    Components(attributes[instruction.Parameter].Kind),
+                                            "Grid3D atomic attribute component");
+                        }
+                    }
+                }
+            }
+        }
+
         std::map<Stage, Program> ReadPrograms(const YAML::Node& in)
         {
             std::map<Stage, Program> out;
@@ -3821,8 +4206,12 @@ namespace Kans::Vfx
                 p.Target        = SimTarget(n["Target"].as<int>());
                 p.GLSL          = n["GLSL"].as<std::string>();
                 p.SpirV         = n["SpirV"].as<std::vector<uint32_t>>();
-                if (p.StageKind > Stage::SimulationStage || p.Target > SimTarget::GPU)
+                if (p.StageKind < Stage::SystemSpawn || p.StageKind > Stage::SimulationStage ||
+                    p.Target < SimTarget::CPU || p.Target > SimTarget::GPU || p.Mode < EventMode::SpawnedParticles ||
+                    p.Mode > EventMode::EveryParticle)
                     throw std::invalid_argument("Invalid VFX product stage");
+                ValidateResourceBindings(p);
+                std::set<std::string> parameterNames;
                 for (const auto& a : n["Parameters"])
                 {
                     Parameter v;
@@ -3833,6 +4222,9 @@ namespace Kans::Vfx
                     v.Kind = Type(t);
                     if (a["Default"])
                         v.Default = DecodeValue(a["Default"]);
+                    RequireBytecode(!v.Name.empty() && parameterNames.insert(v.Name).second &&
+                                        (!v.Default || v.Default->Kind == v.Kind),
+                                    "parameter layout");
                     p.Parameters.push_back(v);
                 }
                 for (const auto& a : n["Reads"])
@@ -3854,6 +4246,8 @@ namespace Kans::Vfx
                             throw std::invalid_argument("Invalid VFX bytecode register");
                     i.Literal       = DecodeValue(a["Literal"]);
                     i.PositionSpace = Space(a["PositionSpace"].as<int>(0));
+                    RequireBytecode(i.PositionSpace == Space::Local || i.PositionSpace == Space::World,
+                                    "position space");
                     i.Parameter     = a["Parameter"].as<uint32_t>();
                     if ((i.Op == "Get" || i.Op == "Set" || i.Op == "SpawnBoundary") &&
                         i.Parameter >= p.Parameters.size())
@@ -3865,29 +4259,292 @@ namespace Kans::Vfx
                     i.CustomDeclarations = a["CustomDeclarations"].as<std::string>("");
                     p.Code.push_back(i);
                 }
-                uint32_t offset = 0;
+                uint64_t           offset = 0;
+                std::set<uint32_t> boundInstructions;
                 for (const auto& b : n["InterfaceBindings"])
                 {
                     InterfaceLayout binding {b["Instruction"].as<uint32_t>(),
                                              b["Binding"].as<uint32_t>(),
                                              b["ValueOffset"].as<uint32_t>(),
                                              b["ValueCount"].as<uint32_t>()};
-                    if (binding.Instruction >= p.Code.size() ||
-                        (p.Code[binding.Instruction].Op != "Sample" &&
-                         !IsMeshOperation(p.Code[binding.Instruction].Op) &&
-                         !IsVectorFieldOperation(p.Code[binding.Instruction].Op)) ||
-                        binding.Binding != 6 || binding.ValueOffset != offset ||
+                    if (binding.Instruction >= p.Code.size() || !HasInterfaceTable(p.Code[binding.Instruction]) ||
+                        !boundInstructions.insert(binding.Instruction).second ||
+                        p.Code[binding.Instruction].Parameter != p.Interfaces.size() || binding.Binding != 6 ||
+                        binding.ValueOffset != offset ||
                         binding.ValueCount != ((IsMeshOperation(p.Code[binding.Instruction].Op) ||
                                                 IsVectorFieldOperation(p.Code[binding.Instruction].Op)) ?
                                                    1u :
                                                    p.Code[binding.Instruction].Interface.Values.size()))
                         throw std::invalid_argument("Invalid VFX data interface binding");
                     offset += binding.ValueCount;
+                    RequireBytecode(offset <= uint64_t(INT32_MAX), "interface table extent");
                     p.Interfaces.push_back(binding);
                 }
-                out.emplace(p.StageKind, std::move(p));
+                ValidateInstructions(p);
+                ValidateProductShader(p);
+                if (!out.emplace(p.StageKind, std::move(p)).second)
+                    throw std::invalid_argument("Duplicate VFX product stage");
             }
             return out;
+        }
+
+        void RequireStage(const std::map<Stage, Program>& programs, Stage stage, SimTarget target)
+        {
+            const auto at = programs.find(stage);
+            if (at == programs.end() || at->second.Target != target)
+                throw std::invalid_argument("Missing or mismatched VFX product stage " + std::string(StageName(stage)));
+        }
+
+        Program ReadRequiredProgram(const YAML::Node& node, Stage stage, SimTarget target)
+        {
+            auto programs = ReadPrograms(node);
+            RequireStage(programs, stage, target);
+            return std::move(programs.at(stage));
+        }
+
+        bool SameGridLayout(const InterfaceBinding& first, const InterfaceBinding& second)
+        {
+            return first.Kind == "Grid3D" && second.Kind == "Grid3D" && first.Resolution == second.Resolution &&
+                   first.WorldBounds == second.WorldBounds &&
+                   first.GridAttributes.size() == second.GridAttributes.size() &&
+                   std::equal(first.GridAttributes.begin(),
+                              first.GridAttributes.end(),
+                              second.GridAttributes.begin(),
+                              [](const GridAttribute& left, const GridAttribute& right) {
+                                  return left.Name == right.Name && left.Kind == right.Kind;
+                              });
+        }
+
+        bool SameEventLayout(const EventLayout& left, const EventLayout& right)
+        {
+            return left.Name == right.Name && left.Fields.size() == right.Fields.size() &&
+                   std::equal(
+                       left.Fields.begin(),
+                       left.Fields.end(),
+                       right.Fields.begin(),
+                       [](const Parameter& a, const Parameter& b) { return a.Name == b.Name && a.Kind == b.Kind; });
+        }
+
+        void ValidateMeshTable(const InterfaceBinding& binding)
+        {
+            RequireBytecode(binding.Kind == "StaticMesh" || binding.Kind == "SkeletalMesh", "mesh table kind");
+            if (!binding.Geometry)
+            {
+                RequireBytecode(binding.Source == "Owner" || binding.Source == "Entity", "missing mesh sample table");
+                return;
+            }
+            const auto& values = binding.Geometry->Values;
+            RequireBytecode(values.size() >= 12, "mesh table header");
+            const auto index = [](float value) -> uint64_t {
+                RequireBytecode(value >= 0 && double(value) <= double(INT32_MAX) && std::floor(value) == value,
+                                "mesh table index");
+                return uint64_t(value);
+            };
+            const auto region = [&](float start, uint64_t count, uint64_t stride) {
+                const auto offset = index(start);
+                RequireBytecode(offset >= 12 && offset + count * stride <= values.size(), "mesh table extent");
+                return offset;
+            };
+            const auto vertices       = index(values[0].x);
+            const auto triangles      = index(values[0].y);
+            const auto joints         = index(values[0].z);
+            const auto bones          = index(values[0].w);
+            const auto selected       = index(values[3].w);
+            const auto vertexStart    = region(values[1].x, vertices, 7);
+            const auto triangleStart  = region(values[1].y, triangles, 1);
+            const auto boneStart      = region(values[1].z, bones, 1);
+            const auto selectionStart = region(values[3].z, selected, 1);
+            region(values[2].y, joints, 4);
+            RequireBytecode(values[1].w == 12 && index(values[2].x) == 12 + joints * 4 &&
+                                (values[3].y == 0 || (values[3].y == 1 && binding.Kind == "SkeletalMesh")) &&
+                                (triangles || values[2].z == 0),
+                            "mesh table palette layout");
+            for (uint64_t row = triangleStart; row < triangleStart + triangles; ++row)
+                for (int axis = 0; axis < 3; ++axis)
+                    RequireBytecode(index(values[size_t(row)][axis]) < vertices, "mesh table triangle index");
+            for (uint64_t row = selectionStart; row < selectionStart + selected; ++row)
+                RequireBytecode(index(values[size_t(row)].x) < vertices, "mesh table vertex index");
+            for (uint64_t row = boneStart; row < boneStart + bones; ++row)
+                RequireBytecode(index(values[size_t(row)].x) < joints, "mesh table bone index");
+            if (values[3].y != 0)
+                for (uint64_t vertex = 0; vertex < vertices; ++vertex)
+                {
+                    const auto offset = size_t(vertexStart + vertex * 7);
+                    for (int lane = 0; lane < 4; ++lane)
+                        if (values[offset + 6][lane] > 0)
+                            RequireBytecode(index(values[offset + 5][lane]) < joints, "mesh table skin joint");
+                }
+        }
+
+        void ValidateEmitterBindings(const CompiledEmitter& emitter)
+        {
+            const auto hasAttribute = [&](const std::string& name, Type kind) {
+                return std::any_of(emitter.Attributes.begin(), emitter.Attributes.end(), [&](const auto& attribute) {
+                    return attribute.Name == name && attribute.Kind == kind;
+                });
+            };
+            RequireBytecode(hasAttribute("Particles.Alive", Type::Bool) &&
+                                hasAttribute("Particles.UniqueID", Type::Int),
+                            "required particle attributes");
+            for (const auto& channel : emitter.Settings.Channels)
+                RequireBytecode(emitter.EventLayouts.count(channel.Layout) != 0, "event channel layout");
+
+            for (const auto& renderer : emitter.Settings.Renderers)
+            {
+                const auto requireBinding = [&](const char* name, Type kind) {
+                    const auto at = renderer.Bindings.find(name);
+                    RequireBytecode(at != renderer.Bindings.end() && hasAttribute(at->second, kind),
+                                    "required renderer binding");
+                };
+                requireBinding("Position", Type::Position);
+                if (renderer.Kind == RendererKind::Sprite)
+                    requireBinding("SpriteSize", Type::Vec2);
+                if (renderer.Kind == RendererKind::Mesh)
+                {
+                    requireBinding("Scale", Type::Vec3);
+                    requireBinding("MeshIndex", Type::Int);
+                }
+                if (renderer.Kind == RendererKind::Ribbon)
+                {
+                    requireBinding("RibbonWidth", Type::Float);
+                    requireBinding("RibbonID", Type::Int);
+                    requireBinding("RibbonLinkOrder", Type::Float);
+                }
+                if (renderer.Sorting == Sort::Custom)
+                    requireBinding("SortKey", Type::Float);
+            }
+        }
+
+        void ValidateProductReferences(const CompiledSystem& product)
+        {
+            std::vector<size_t> order(product.Emitters.size());
+            for (size_t index = 0; index < product.TickOrder.size(); ++index)
+                order[product.TickOrder[index]] = index;
+            std::set<const MeshSamplingGeometry*> meshTables;
+            auto                                  check = [&](const Program&         program,
+                                                              const CompiledEmitter* emitter,
+                                                              size_t                 owner,
+                                                              const CompiledHandler* handler) {
+                RequireBytecode(program.Handler == bool(handler), "handler stage flag");
+                size_t eventInputs   = 0;
+                size_t emitterStates = 0;
+                for (const auto& resource : program.Resources)
+                {
+                    RequireBytecode(emitter != nullptr, "system stage resource");
+                    if (resource.Kind == "Grid3D")
+                    {
+                        const auto layout = emitter->Settings.DataInterfaces.find(resource.Channel);
+                        RequireBytecode(layout != emitter->Settings.DataInterfaces.end() &&
+                                            SameGridLayout(resource.Grid, layout->second),
+                                        "Grid3D resource layout");
+                        continue;
+                    }
+                    if (resource.Kind == "EmitterState")
+                    {
+                        RequireBytecode(program.StageKind == Stage::EmitterUpdate && program.Target == SimTarget::GPU &&
+                                            ++emitterStates == 1,
+                                        "emitter state resource");
+                        continue;
+                    }
+                    RequireBytecode(resource.Source < product.Emitters.size(), "resource emitter source");
+                    const auto& source = product.Emitters[resource.Source];
+                    RequireBytecode(source.Handle == resource.SourceHandle &&
+                                        source.Settings.SimulationSpace == resource.PositionSpace,
+                                    "resource emitter layout");
+                    if (resource.Kind == "EventOutput")
+                        RequireBytecode(resource.Source == owner && program.StageKind == Stage::ParticleUpdate,
+                                        "event output emitter source");
+                    else
+                        RequireBytecode(order[resource.Source] < order[owner] &&
+                                            source.Settings.Target == emitter->Settings.Target,
+                                        "resource emitter order or target");
+
+                    if (resource.Kind == "ParticleReader")
+                    {
+                        RequireBytecode(resource.Capacity == source.Settings.Capacity &&
+                                            resource.IDOffset < source.Attributes.size() &&
+                                            source.Attributes[resource.IDOffset].Name == "Particles.UniqueID" &&
+                                            source.Attributes[resource.IDOffset].Kind == Type::Int,
+                                        "particle reader resource layout");
+                        continue;
+                    }
+                    const auto& channels = source.Settings.Channels;
+                    const auto  channel  = std::find_if(channels.begin(), channels.end(), [&](const auto& candidate) {
+                        return candidate.Name == resource.Channel;
+                    });
+                    RequireBytecode(channel != channels.end() && resource.Capacity == channel->Capacity,
+                                    "event resource channel");
+                    const auto layout = source.EventLayouts.find(channel->Layout);
+                    RequireBytecode(layout != source.EventLayouts.end() &&
+                                        SameEventLayout(resource.Layout, layout->second),
+                                    "event resource layout");
+                    if (resource.Kind == "EventInput")
+                        RequireBytecode(handler && resource.Source == handler->Source &&
+                                            resource.Channel == handler->Settings.Channel &&
+                                            resource.SourceHandle == handler->Settings.SourceEmitter &&
+                                            &resource == &program.Resources.front() && ++eventInputs == 1,
+                                        "handler event input resource");
+                }
+                RequireBytecode(eventInputs == (handler ? 1u : 0u), "missing handler event input resource");
+                if (!program.IterationGrid.empty())
+                    RequireBytecode(program.StageKind == Stage::SimulationStage && !program.Resources.empty() &&
+                                        program.Resources.front().Kind == "Grid3D" &&
+                                        program.Resources.front().Channel == program.IterationGrid,
+                                    "iteration grid resource layout");
+
+                for (const auto& instruction : program.Code)
+                {
+                    const auto& op = instruction.Op;
+                    if (IsMeshOperation(op) && (!instruction.Interface.Geometry ||
+                                                meshTables.insert(instruction.Interface.Geometry.get()).second))
+                        ValidateMeshTable(instruction.Interface);
+                    if (UsesGridResource(op))
+                    {
+                        const auto& grid = program.Resources[instruction.Resource].Grid;
+                        RequireBytecode(SameGridLayout(instruction.Interface, grid),
+                                        "Grid3D instruction resource layout");
+                    }
+                    if (op == "ReadAttribute" || op == "ReadAttributeByID")
+                    {
+                        const auto& source = product.Emitters[program.Resources[instruction.Resource].Source];
+                        RequireBytecode(instruction.Parameter < source.Attributes.size(),
+                                        "particle reader attribute offset");
+                        const auto& attribute = source.Attributes[instruction.Parameter];
+                        const auto  kind      = instruction.Output == "Found" ? Type::Bool : attribute.Kind;
+                        RequireBytecode(attribute.Name == instruction.Code && instruction.Kind == kind,
+                                        "particle reader attribute layout");
+                    }
+                }
+            };
+            for (const auto& [stage, program] : product.Programs)
+                check(program, nullptr, 0, nullptr);
+            for (size_t index = 0; index < product.Emitters.size(); ++index)
+            {
+                const auto& emitter = product.Emitters[index];
+                RequireStage(emitter.Programs, Stage::ParticleSpawn, emitter.Settings.Target);
+                if (emitter.Settings.Target == SimTarget::GPU)
+                    RequireStage(emitter.Programs, Stage::ParticleUpdate, SimTarget::GPU);
+                ValidateEmitterBindings(emitter);
+                for (const auto& [stage, program] : emitter.Programs)
+                {
+                    if (stage == Stage::ParticleUpdate)
+                        RequireBytecode(program.Target == emitter.Settings.Target, "particle update target");
+                    if (stage == Stage::EmitterUpdate && program.Target == SimTarget::GPU)
+                        RequireBytecode(emitter.Settings.Target == SimTarget::GPU, "emitter update target");
+                    check(program, &emitter, index, nullptr);
+                }
+                for (const auto& handler : emitter.Handlers)
+                {
+                    RequireBytecode(handler.Source < product.Emitters.size() &&
+                                        handler.Bytecode.Mode == handler.Settings.Mode &&
+                                        handler.Bytecode.SpawnNumber == handler.Settings.SpawnNumber &&
+                                        handler.Bytecode.MaxEventsPerFrame == handler.Settings.MaxEventsPerFrame,
+                                    "handler source or mode");
+                    check(handler.Bytecode, &emitter, index, &handler);
+                }
+                for (const auto& stage : emitter.SimulationStages)
+                    check(stage.Bytecode, &emitter, index, nullptr);
+            }
         }
     } // namespace
     YAML::Node EncodeProduct(const CompiledSystem& p)
@@ -3970,7 +4627,7 @@ namespace Kans::Vfx
                     throw std::invalid_argument("Invalid VFX product handler GUID");
                 handler.Settings = *at;
                 handler.Source   = h["Source"].as<uint32_t>();
-                handler.Bytecode = ReadPrograms(h["Programs"]).at(Stage::EventHandler);
+                handler.Bytecode = ReadRequiredProgram(h["Programs"], Stage::EventHandler, e.Settings.Target);
                 e.Handlers.push_back(handler);
             }
             for (const auto& s : a["SimulationStages"])
@@ -3981,7 +4638,8 @@ namespace Kans::Vfx
                                                [&](const auto& x) { return x.Guid == guid; });
                 if (at == e.Settings.SimulationStages.end())
                     throw std::invalid_argument("Invalid VFX product simulation stage GUID");
-                e.SimulationStages.push_back({*at, ReadPrograms(s["Programs"]).at(Stage::SimulationStage)});
+                e.SimulationStages.push_back(
+                    {*at, ReadRequiredProgram(s["Programs"], Stage::SimulationStage, e.Settings.Target)});
             }
             e.Programs = ReadPrograms(a["Programs"]);
             std::set<std::string> names;
@@ -4004,10 +4662,7 @@ namespace Kans::Vfx
                 throw std::invalid_argument("Invalid VFX product tick order");
         if (order.size() != p.Emitters.size())
             throw std::invalid_argument("Incomplete VFX product tick order");
-        for (const auto& e : p.Emitters)
-            for (const auto& h : e.Handlers)
-                if (h.Source >= p.Emitters.size())
-                    throw std::invalid_argument("Invalid VFX product handler source");
+        ValidateProductReferences(p);
         return p;
     }
 } // namespace Kans::Vfx

@@ -300,20 +300,30 @@ namespace Kans
     // can't be serialize
     struct NativeScriptComponent
     {
-        ScriptableEntity* Instance = nullptr;
+        using Factory = ScriptableEntity* (*)();
 
-        ScriptableEntity* (*InstantiateFunction)();
-        void (*DestoryInstanceFunction)(NativeScriptComponent*);
+        NativeScriptComponent() = default;
+        NativeScriptComponent(const NativeScriptComponent&);
+        NativeScriptComponent(NativeScriptComponent&&) noexcept;
+        NativeScriptComponent& operator=(const NativeScriptComponent&);
+        NativeScriptComponent& operator=(NativeScriptComponent&&) noexcept;
+        ~NativeScriptComponent();
+
+        ScriptableEntity* Instance            = nullptr;
+        Factory           InstantiateFunction = nullptr;
 
         template<typename T>
         void Bind()
         {
-            InstantiateFunction     = []() { return static_cast<ScriptableEntity*>(new T()); };
-            DestoryInstanceFunction = [](NativeScriptComponent* nsc) {
-                delete nsc->Instance;
-                nsc->Instance = nullptr;
-            };
+            Rebind([]() { return static_cast<ScriptableEntity*>(new T()); });
         }
+
+    private:
+        void Rebind(Factory factory);
+        void DestroyInstance() noexcept;
+
+        friend class Entity;
+        friend class Scene;
     };
 
     struct DirLightComponent : LightEmission

@@ -7,10 +7,12 @@
 #include <fstream>
 #include "Kans3D/Asset/Importer/ImporterRegistry.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "KansEditorCore/Audio/AudioEditing.h"
 #include "KansEditorCore/Audio/AudioSpatialEditing.h"
 #include "KansEditorCore/EditorResources.h"
+#include "KansEditorCore/Launcher/EditorProcess.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
 #include "UI/Widgets.h"
@@ -122,20 +124,8 @@ namespace Kans
         {
             std::error_code error;
             const auto      folder = fs::is_directory(path, error) ? path : path.parent_path();
-#ifdef _WIN32
-            const std::string command = "explorer \"" + folder.string() + "\"";
-#else
-            std::string quoted = "'";
-            for (char c : folder.u8string())
-                quoted += c == '\'' ? std::string("'\\''") : std::string(1, c);
-            quoted += "'";
-#ifdef __APPLE__
-            const std::string command = "open " + quoted + " &";
-#else
-            const std::string command = "xdg-open " + quoted + " >/dev/null 2>&1 &";
-#endif
-#endif
-            std::system(command.c_str());
+            if (const auto launchError = EditorProcess::OpenInFileManager(folder))
+                CLIENT_WARN_TAG("Content Browser", "{}", *launchError);
         }
 
         const ImporterRegistry& Importers()

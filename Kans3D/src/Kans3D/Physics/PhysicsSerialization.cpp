@@ -1031,6 +1031,7 @@ namespace Kans::PhysicsYaml
         Validate(next);
         c = next;
     }
+    void       ValidateJoint(const JointComponent& c) { Validate(c); }
     YAML::Node Encode(const JointComponent& c)
     {
         Validate(c);

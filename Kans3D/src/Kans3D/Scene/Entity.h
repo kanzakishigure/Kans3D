@@ -42,12 +42,17 @@ namespace Kans
         template<typename T, typename F>
         void PatchComponent(F&& edit)
         {
-            if constexpr (std::is_same_v<T, TransformComponent> || std::is_same_v<T, MeshComponent> ||
-                          std::is_same_v<T, UIScreenComponent> || std::is_same_v<T, UIWorldComponent> ||
-                          std::is_same_v<T, TextComponent> || std::is_same_v<T, EditableMeshComponent> ||
-                          std::is_same_v<T, SpriteRendererComponent> || std::is_same_v<T, DirLightComponent> ||
-                          std::is_same_v<T, PointLightComponent> || std::is_same_v<T, SpotLightComponent> ||
-                          std::is_same_v<T, AreaLightComponent> || std::is_same_v<T, FogVolumeComponent>)
+            if constexpr (std::is_same_v<T, NativeScriptComponent>)
+            {
+                // Rebinding can run user code that removes this component or its entity.
+                edit(GetComponent<T>());
+            }
+            else if constexpr (std::is_same_v<T, TransformComponent> || std::is_same_v<T, MeshComponent> ||
+                               std::is_same_v<T, UIScreenComponent> || std::is_same_v<T, UIWorldComponent> ||
+                               std::is_same_v<T, TextComponent> || std::is_same_v<T, EditableMeshComponent> ||
+                               std::is_same_v<T, SpriteRendererComponent> || std::is_same_v<T, DirLightComponent> ||
+                               std::is_same_v<T, PointLightComponent> || std::is_same_v<T, SpotLightComponent> ||
+                               std::is_same_v<T, AreaLightComponent> || std::is_same_v<T, FogVolumeComponent>)
             {
                 auto&   component = GetComponent<T>();
                 const T before    = component;
@@ -89,9 +94,19 @@ namespace Kans
         template<typename T>
         void RemoveComponent()
         {
-            CORE_ASSERT(HasComponent<T>(), "Entity don't Have component ");
-            // remove方法只有在组件存在是会进行擦除，若组件不存在，则不会执行
-            m_Scene->m_Registry.remove<T>(m_EntityHandle);
+            if constexpr (std::is_same_v<T, NativeScriptComponent>)
+            {
+                if (auto* script = m_Scene->m_Registry.try_get<T>(m_EntityHandle))
+                {
+                    T detached(std::move(*script));
+                    m_Scene->m_Registry.remove<T>(m_EntityHandle);
+                }
+            }
+            else
+            {
+                CORE_ASSERT(HasComponent<T>(), "Entity don't Have component ");
+                m_Scene->m_Registry.remove<T>(m_EntityHandle);
+            }
         }
         UUID GetUUID() const { return GetComponent<IDComponent>().ID; }
 

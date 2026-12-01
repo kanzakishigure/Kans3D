@@ -29,8 +29,30 @@ namespace Kans
         virtual void OnDestory() {}
 
     private:
-        Entity m_Entity;
+        static void Destroy(ScriptableEntity* instance) noexcept;
+
+        template<typename Callback>
+        bool RunCallback(Callback&& callback)
+        {
+            ++m_CallbackDepth;
+            struct CallbackGuard
+            {
+                ScriptableEntity* Instance;
+                ~CallbackGuard()
+                {
+                    if (--Instance->m_CallbackDepth == 0 && Instance->m_DestroyPending)
+                        Destroy(Instance);
+                }
+            } guard {this};
+            std::forward<Callback>(callback)();
+            return !m_DestroyPending;
+        }
+
+        Entity   m_Entity;
+        unsigned m_CallbackDepth  = 0;
+        bool     m_DestroyPending = false;
         friend class Scene;
+        friend struct NativeScriptComponent;
     };
 
 } // namespace Kans

@@ -610,7 +610,7 @@ void RefreshJoint(UUID id)
     auto c = e.GetComponent<JointComponent>();
     try
     {
-        PhysicsYaml::Encode(c);
+        PhysicsYaml::ValidateJoint(c);
     }
     catch (const std::exception& ex)
     {

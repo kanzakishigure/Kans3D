@@ -74,7 +74,7 @@ namespace Kans
 
     // ---------------------------------------------------------------------- layout
 
-    void PropertiesPanel::Draw()
+    void PropertiesPanel::Draw(uint64_t assetListingGeneration)
     {
         // Rows set the hover again while drawn; pinned and isolated rows belong to one entity.
         m_HoveredSlot.clear();
@@ -92,7 +92,7 @@ namespace Kans
         DrawSearch();
         PropertyGrid::SetFilter(m_Search, m_ModifiedOnly);
         if (ImGui::BeginChild("##Cards", {0, 0}, ImGuiChildFlags_None))
-            DrawContents();
+            DrawContents(assetListingGeneration);
         ImGui::EndChild();
         PropertyGrid::ClearFilter();
     }
@@ -113,14 +113,14 @@ namespace Kans
         ImGui::Dummy({0, EditorTheme::Px(2.0f)});
     }
 
-    void PropertiesPanel::DrawContents()
+    void PropertiesPanel::DrawContents(uint64_t assetListingGeneration)
     {
         Entity entity = m_Hierarchy.GetSelected();
         if (!entity)
         {
             if (Scene* scene = GetScene())
             {
-                DrawSceneSettings(*scene);
+                DrawSceneSettings(*scene, assetListingGeneration);
                 DrawPostProcess(*scene);
             }
             ImGui::Spacing();
@@ -137,10 +137,10 @@ namespace Kans
         DrawAddComponent(entity);
     }
 
-    void PropertiesPanel::DrawSceneSettings(Scene& scene)
+    void PropertiesPanel::DrawSceneSettings(Scene& scene, uint64_t assetListingGeneration)
     {
         if (PropertyGrid::BeginCard("Environment", ICON_FA_GLOBE, "Environment"))
-            DrawEnvironmentGroups(scene);
+            DrawEnvironmentGroups(scene, assetListingGeneration);
         PropertyGrid::EndCard();
         if (PropertyGrid::BeginCard("MaterialParameterCollections", ICON_FA_SLIDERS, "Material Parameter Collections"))
         {
@@ -235,20 +235,12 @@ namespace Kans
         PropertyGrid::EndCard();
     }
 
-    void PropertiesPanel::DrawEnvironmentGroups(Scene& scene)
+    void PropertiesPanel::DrawEnvironmentGroups(Scene& scene, uint64_t assetListingGeneration)
     {
-        // The project's HDR images, listed once per panel open is enough; rescan on demand.
-        if (m_EnvironmentMaps.empty() || ImGui::IsWindowAppearing())
-        {
-            m_EnvironmentMaps.clear();
-            std::error_code error;
-            const auto&     root = KansFileSystem::GetProjectRoot();
-            for (auto it = std::filesystem::recursive_directory_iterator(KansFileSystem::GetAssetFolder(), error);
-                 !error && it != std::filesystem::recursive_directory_iterator(); it.increment(error))
-                if (it->is_regular_file(error) && it->path().extension() == ".hdr")
-                    m_EnvironmentMaps.push_back(it->path().lexically_relative(root));
-            std::sort(m_EnvironmentMaps.begin(), m_EnvironmentMaps.end());
-        }
+        if (ImGui::IsWindowAppearing())
+            m_EnvironmentMaps.Invalidate();
+        const auto& maps = m_EnvironmentMaps.List(
+            KansFileSystem::GetProjectRoot(), KansFileSystem::GetAssetFolder(), assetListingGeneration);
         static const EnvironmentSettings defaults;
         const bool authored = scene.HasEnvironmentSettings();
         auto       settings = scene.GetEnvironmentSettings();
@@ -271,7 +263,7 @@ namespace Kans
                         settings.Map.clear();
                         scene.SetEnvironmentSettings(settings);
                     }
-                    for (const auto& map : m_EnvironmentMaps)
+                    for (const auto& map : maps)
                         if (ImGui::Selectable(map.generic_u8string().c_str(), authored && settings.Map == map))
                         {
                             settings.Map = map;
@@ -378,7 +370,10 @@ namespace Kans
             {
                 auto map = AuthoredEnvironmentMap(m_DefaultEnvironment);
                 if (map)
+                {
                     settings.Map = *map;
+                    m_EnvironmentMaps.Invalidate();
+                }
                 scene.SetEnvironmentSettings(settings);
             }
             else

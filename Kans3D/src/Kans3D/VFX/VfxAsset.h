@@ -164,6 +164,7 @@ namespace Kans::Vfx
     std::vector<std::byte> EncodeVectorFieldProduct(const InterfaceBinding&);
     InterfaceBinding       DecodeVectorFieldProduct(const std::byte*, size_t);
     void                   ValidateVectorField(const InterfaceBinding&);
+    std::optional<glm::ivec3> VectorFieldGridResolution(const InterfaceBinding&);
     glm::vec3              SampleVectorField(const InterfaceBinding&, glm::vec3);
     bool                   IsVectorFieldOperation(const std::string&);
     struct Input

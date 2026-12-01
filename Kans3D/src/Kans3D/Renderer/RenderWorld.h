@@ -43,6 +43,8 @@ namespace Kans
         uint64_t GetIdentity() const { return m_Identity; }
 
     private:
+        static void                         RefreshSpotTransform(SpotLight&, const glm::mat4&);
+        static void                         RefreshAreaTransform(AreaLight&, const glm::mat4&);
         inline static std::atomic<uint64_t> s_Identity {1};
         uint64_t                            m_Identity = s_Identity.fetch_add(1);
 

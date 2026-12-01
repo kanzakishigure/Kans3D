@@ -43,7 +43,8 @@ namespace Kans::ScriptInput
                 if (!path)
                     return -1;
                 const std::filesystem::path p = std::filesystem::u8path(path);
-                if (p.empty() || p.is_absolute() || p.has_root_name() || p.extension() != ".kans")
+                if (p.empty() || p.is_absolute() || p.has_root_name() || p.has_root_directory() ||
+                    p.extension() != ".kans")
                     return -1;
                 for (const auto& part : p.lexically_normal())
                     if (part == "..")

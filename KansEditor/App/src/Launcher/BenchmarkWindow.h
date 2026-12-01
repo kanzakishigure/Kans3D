@@ -36,6 +36,7 @@ namespace Kans
         bool Poll() { return m_Session.Poll(); }
         // Shows a summary.json (or any report) as the result.
         void ShowResult(const std::filesystem::path& summary);
+        bool DeleteResult(const std::filesystem::path& folder);
         // Draws `status` as the run in progress instead of the session's (layout tests).
         void PreviewRunning(std::optional<RunStatus> status) { m_Preview = std::move(status); }
 

@@ -336,6 +336,7 @@ namespace Kans
             if (choice.Type == AssetType::AudioEvent)
                 m_AudioEventNames[choice.ID] = std::filesystem::u8path(choice.Name).stem().u8string();
         m_PropertiesPanel.SetAssetChoices(std::move(choices));
+        m_PropertiesPanel.InvalidateEnvironmentMaps();
         if (m_Assets)
         {
             auto changed = m_Assets->SetRegistry(std::move(snapshot));

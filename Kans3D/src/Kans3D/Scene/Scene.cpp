@@ -23,6 +23,55 @@
 namespace Kans
 {
 
+    NativeScriptComponent::NativeScriptComponent(const NativeScriptComponent& other) :
+        InstantiateFunction(other.InstantiateFunction)
+    {}
+    NativeScriptComponent::NativeScriptComponent(NativeScriptComponent&& other) noexcept :
+        Instance(std::exchange(other.Instance, nullptr)), InstantiateFunction(other.InstantiateFunction)
+    {}
+    NativeScriptComponent& NativeScriptComponent::operator=(const NativeScriptComponent& other)
+    {
+        if (this != &other)
+            Rebind(other.InstantiateFunction);
+        return *this;
+    }
+    NativeScriptComponent& NativeScriptComponent::operator=(NativeScriptComponent&& other) noexcept
+    {
+        if (this != &other)
+        {
+            NativeScriptComponent detached(std::move(*this));
+            Instance            = std::exchange(other.Instance, nullptr);
+            InstantiateFunction = other.InstantiateFunction;
+        }
+        return *this;
+    }
+    NativeScriptComponent::~NativeScriptComponent() { DestroyInstance(); }
+
+    void NativeScriptComponent::Rebind(Factory factory)
+    {
+        NativeScriptComponent detached(std::move(*this));
+        InstantiateFunction = factory;
+    }
+
+    void NativeScriptComponent::DestroyInstance() noexcept
+    {
+        auto* instance = std::exchange(Instance, nullptr);
+        if (!instance)
+            return;
+        // Unlink now, but let the outermost callback on this instance finish before teardown.
+        if (instance->m_CallbackDepth != 0)
+            instance->m_DestroyPending = true;
+        else
+            ScriptableEntity::Destroy(instance);
+    }
+
+    void ScriptableEntity::Destroy(ScriptableEntity* instance) noexcept
+    {
+        std::unique_ptr<ScriptableEntity> detached(instance);
+        ErrorBoundary                     cleanup;
+        cleanup.Try("Play script OnDestroy", [&] { detached->OnDestory(); });
+    }
+
     template<>
     void Scene::OnComponentAdd<VideoPlayerComponent>(Entity, VideoPlayerComponent&)
     {}
@@ -160,6 +209,7 @@ namespace Kans
         if (ScriptEngine::GetSceneContext() == this)
             ScriptEngine::OnRuntimeEnd();
         StopAudio();
+        DestroyNativeScriptInstances();
         m_SuppressNotifications = true;
         m_Registry.clear();
     }
@@ -481,20 +531,32 @@ namespace Kans
         {
             KANS_PROFILE_SCOPE("Native scripts on-update");
 
-            m_Registry.view<NativeScriptComponent>().each([=](auto entity, auto& nsc) {
-                if (!m_RuntimeOptions.RunScripts || !IsEntityActive(Entity {entity, this}))
-                    return;
-                if (!nsc.Instance)
+            if (m_RuntimeOptions.RunScripts)
+            {
+                const auto                      view = m_Registry.view<NativeScriptComponent>();
+                const std::vector<entt::entity> scripts(view.begin(), view.end());
+                for (const auto handle : scripts)
                 {
-                    nsc.Instance           = nsc.InstantiateFunction();
-                    nsc.Instance->m_Entity = Entity {entity, this};
-                    nsc.Instance->OnCreate();
+                    if (!m_Registry.valid(handle) || !IsEntityActive(Entity {handle, this}))
+                        continue;
+                    auto* script = m_Registry.try_get<NativeScriptComponent>(handle);
+                    if (!script || !script->InstantiateFunction)
+                        continue;
+                    if (!script->Instance)
+                    {
+                        auto* instance     = script->InstantiateFunction();
+                        script->Instance   = instance;
+                        instance->m_Entity = Entity {handle, this};
+                        if (!instance->RunCallback([&] { instance->OnCreate(); }))
+                            continue;
+                        script = m_Registry.valid(handle) ? m_Registry.try_get<NativeScriptComponent>(handle) : nullptr;
+                        if (!script || script->Instance != instance)
+                            continue;
+                    }
+                    auto* instance = script->Instance;
+                    instance->RunCallback([&] { instance->OnUpdate(ts); });
                 }
-
-                nsc.Instance->OnUpdate(ts);
-                nsc.Instance->OnDestory();
-                nsc.DestoryInstanceFunction(&nsc);
-            });
+            }
         }
         if (ScriptEngine::GetSceneContext() == this)
             ScriptEngine::OnUpdate(ts);
@@ -549,15 +611,22 @@ namespace Kans
     }
     void Scene::DestroyEntity(Entity entity)
     {
-        if (entity)
-            m_VfxWorld->Remove(entity.GetUUID());
-        if (!entity || !m_Registry.valid(entt::entity(entity)))
+        const auto handle = entt::entity(entity);
+        if (!entity || entity.m_Scene != this || !m_Registry.valid(handle) || m_DestroyingEntities.count(handle))
             return;
+        m_VfxWorld->Remove(entity.GetUUID());
         if (m_PhysicsWorld && m_PhysicsWorld->DeferMutation([this, id = entity.GetUUID()] {
                 if (auto e = GetEntityByUUID(id))
                     DestroyEntity(e);
             }))
             return;
+        m_DestroyingEntities.insert(handle);
+        struct DestructionGuard
+        {
+            std::unordered_set<entt::entity>& Entities;
+            entt::entity                      Handle;
+            ~DestructionGuard() { Entities.erase(Handle); }
+        } guard {m_DestroyingEntities, handle};
         if (entity.HasComponent<TimelinePlayerComponent>())
         {
             auto player = entity.GetComponent<TimelinePlayerComponent>().Player;
@@ -570,6 +639,8 @@ namespace Kans
             Entity     root  = GetEntityByUUID(owned.Instance);
             if (root && root.HasComponent<PrefabInstanceComponent>())
             {
+                // Reconciliation destroys the prefab node through this same entry point.
+                m_DestroyingEntities.erase(handle);
                 SetPrefabNodeRemoved(root, owned.NodeKey, true);
                 UpdateBounds();
                 return;
@@ -585,6 +656,8 @@ namespace Kans
                 DestroyEntity(value);
         if (ScriptEngine::GetSceneContext() == this)
             ScriptEngine::OnDestroyEntity(entity);
+        if (auto* script = m_Registry.try_get<NativeScriptComponent>(handle))
+            script->DestroyInstance();
         DirtyBounds(entity);
         m_RenderWorld->Dirty(entity);
         m_DirtyPrefabs.erase(entity);
@@ -1099,15 +1172,12 @@ namespace Kans
 
     void Scene::DestroyNativeScriptInstances()
     {
-        m_Registry.view<NativeScriptComponent>().each([](auto& nsc) {
-            if (nsc.Instance)
-            {
-                ErrorBoundary cleanup;
-                cleanup.Try("Play script OnDestroy", [&] { nsc.Instance->OnDestory(); });
-                nsc.DestoryInstanceFunction(&nsc);
-                nsc.Instance = nullptr;
-            }
-        });
+        const auto                      view = m_Registry.view<NativeScriptComponent>();
+        const std::vector<entt::entity> scripts(view.begin(), view.end());
+        for (const auto handle : scripts)
+            if (m_Registry.valid(handle))
+                if (auto* script = m_Registry.try_get<NativeScriptComponent>(handle))
+                    script->DestroyInstance();
     }
 
     void Scene::OnRuntimeStop()

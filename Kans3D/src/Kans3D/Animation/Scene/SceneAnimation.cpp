@@ -399,6 +399,10 @@ namespace Kans
                 }
                 if (r.Point)
                     r.Point->Position = glm::vec3(world[3]);
+                if (r.Spot)
+                    RenderWorld::RefreshSpotTransform(*r.Spot, world);
+                if (r.Area)
+                    RenderWorld::RefreshAreaTransform(*r.Area, world);
                 if (r.Sprite)
                     r.Sprite->Transform = world;
                 m_RenderWorld->m_PendingStats.Updated += r.Draws.size();

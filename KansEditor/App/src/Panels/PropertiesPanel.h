@@ -12,6 +12,7 @@
 #include "Components/ComponentRegistry.h"
 #include "HierarchyPanel.h"
 #include "KansEditorCore/EditorAssetChoice.h"
+#include "KansEditorCore/Panels/EnvironmentMapCache.h"
 #include "KansEditorCore/Physics/SecondaryMotionEditing.h"
 
 namespace Kans
@@ -25,7 +26,8 @@ namespace Kans
     public:
         explicit PropertiesPanel(HierarchyPanel& hierarchy) : m_Hierarchy(hierarchy) {}
 
-        void Draw();
+        void Draw(uint64_t assetListingGeneration = 0);
+        void InvalidateEnvironmentMaps() { m_EnvironmentMaps.Invalidate(); }
         // Project-relative map the editor lights scenes without environment settings with.
         void SetDefaultEnvironment(std::filesystem::path map) { m_DefaultEnvironment = std::move(map); }
         void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_AssetChoices = std::move(choices); }
@@ -163,11 +165,11 @@ namespace Kans
 
     private:
         // Scene-wide settings, shown when no entity is selected.
-        void DrawContents();
+        void DrawContents(uint64_t assetListingGeneration);
         void DrawSearch();
         bool m_MaterialCollectionConflict = false;
-        void DrawSceneSettings(Scene& scene);
-        void DrawEnvironmentGroups(Scene& scene);
+        void DrawSceneSettings(Scene& scene, uint64_t assetListingGeneration);
+        void DrawEnvironmentGroups(Scene& scene, uint64_t assetListingGeneration);
         void DrawPostProcess(Scene& scene);
         void DrawHeader(Entity entity);
         void DrawPrefabPart(Entity entity);
@@ -188,7 +190,7 @@ namespace Kans
         // Copied component values (Copy/Paste in a section's menu).
         std::type_index m_ClipboardType = typeid(void);
         std::any        m_Clipboard;
-        std::vector<std::filesystem::path> m_EnvironmentMaps;
+        EnvironmentMapCache                                 m_EnvironmentMaps;
         std::filesystem::path              m_DefaultEnvironment;
         ThumbnailProvider                                   m_Thumbnail;
         std::function<std::vector<std::filesystem::path>()> m_BrowserSelection;

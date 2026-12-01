@@ -328,7 +328,7 @@ struct VKLayout final : BindGroupLayout
                 {entry.Slot,
                  LayoutDescriptorType(Desc.Group, entry.Type),
                  entry.BindlessCount ? entry.BindlessCount : 1,
-                 entry.BindlessCount ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_ALL,
+                 VkShaderStageFlags(entry.BindlessCount ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_ALL),
                  nullptr});
             flags.push_back(entry.BindlessCount ?
                                 VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |

@@ -276,6 +276,8 @@ namespace Kans
                     const auto relative = target.lexically_relative(base);
                     if (!std::filesystem::is_directory(target))
                         throw std::runtime_error(path.u8string() + " is not a directory");
+                    if (relative.empty() || relative.is_absolute())
+                        throw std::runtime_error(path.u8string() + " escapes the plugin directory");
                     for (const auto& part : relative)
                         if (part == "..")
                             throw std::runtime_error(path.u8string() + " escapes the plugin directory");

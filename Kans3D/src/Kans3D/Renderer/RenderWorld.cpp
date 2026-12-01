@@ -72,7 +72,26 @@ namespace Kans
 
     Vfx::VfxWorld* RenderWorld::GetVfxWorld() const { return m_Scene ? &m_Scene->GetVfxWorld() : nullptr; }
     AssetManager*  RenderWorld::GetAssetManager() const { return m_Scene ? m_Scene->m_PrefabAssets : nullptr; }
-    void           RenderWorld::SetAssetManager(AssetManager* assets)
+    void           RenderWorld::RefreshSpotTransform(SpotLight& light, const glm::mat4& world)
+    {
+        light.Position = glm::vec3(world[3]);
+        // Aim follows the full parent transform, but scale never changes range.
+        const auto direction = -glm::vec3(world[2]);
+        light.Direction      = glm::length(direction) > 1e-6f ? glm::normalize(direction) : glm::vec3(0, 0, -1);
+        const auto up        = glm::vec3(world[1]);
+        light.Up             = glm::length(up) > 1e-6f ? glm::normalize(up) : glm::vec3(0, 1, 0);
+    }
+
+    void RenderWorld::RefreshAreaTransform(AreaLight& light, const glm::mat4& world)
+    {
+        light.Position = glm::vec3(world[3]);
+        // Match spot local -Z, including mirrored transforms; metric size ignores scale/shear.
+        auto [right, up] = AreaLightAxes(world);
+        light.Right      = right;
+        light.Up         = up;
+    }
+
+    void RenderWorld::SetAssetManager(AssetManager* assets)
     {
         if (m_Scene)
             m_Scene->SetPrefabAssetManager(assets);
@@ -215,26 +234,17 @@ namespace Kans
         {
             SpotLight light;
             static_cast<SpotLightComponent&>(light) = entity.GetComponent<SpotLightComponent>();
-            light.Position                          = glm::vec3(world[3]);
-            // Aim follows the full parent transform, but scale never changes range.
-            auto direction  = -glm::vec3(world[2]);
-            light.Direction = glm::length(direction) > 1e-6f ? glm::normalize(direction) : glm::vec3(0, 0, -1);
-            light.Up =
-                glm::length(glm::vec3(world[1])) > 1e-6f ? glm::normalize(glm::vec3(world[1])) : glm::vec3(0, 1, 0);
-            light.EntityID  = id;
-            record.Spot     = light;
+            RefreshSpotTransform(light, world);
+            light.EntityID = id;
+            record.Spot    = light;
         }
         if (entity.HasComponent<AreaLightComponent>())
         {
             AreaLight light;
             static_cast<AreaLightComponent&>(light) = entity.GetComponent<AreaLightComponent>();
-            light.Position                          = glm::vec3(world[3]);
-            // Match spot local -Z, including mirrored transforms; metric size ignores scale/shear.
-            auto [right, up] = AreaLightAxes(world);
-            light.Right      = right;
-            light.Up         = up;
-            light.EntityID   = id;
-            record.Area      = light;
+            RefreshAreaTransform(light, world);
+            light.EntityID = id;
+            record.Area    = light;
         }
         if (entity.HasComponent<SpriteRendererComponent>())
         {
@@ -1043,8 +1053,12 @@ namespace Kans
                  !(static_cast<const DirLightComponent&>(*actual.Directional) == *expected.Directional)))
                 stale(expected.Sort.EntityID);
         }
-        const auto sprites =
-            m_Scene->m_Registry.group_if_exists<TransformComponent>(entt::get<SpriteRendererComponent>);
+        using SpriteGroup = decltype(m_Scene->m_Registry.group<TransformComponent>(entt::get<SpriteRendererComponent>));
+        const auto sprites = [&] {
+            if (!m_SpriteOrder.empty() || !m_Scene->m_Registry.view<SpriteRendererComponent>().empty())
+                return m_Scene->m_Registry.group<TransformComponent>(entt::get<SpriteRendererComponent>);
+            return SpriteGroup {};
+        }();
         auto actualSprite = m_SpriteOrder.rbegin();
         for (auto handle : sprites)
         {

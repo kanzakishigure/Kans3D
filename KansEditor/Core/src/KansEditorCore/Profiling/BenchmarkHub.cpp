@@ -294,6 +294,79 @@ namespace Kans::Benchmark
 
     fs::path BenchmarksDirectory(const fs::path& projectRoot) { return projectRoot / "Benchmarks"; }
 
+    std::optional<std::string> RemoveHistoryResult(const fs::path& projectRoot, const fs::path& folder)
+    {
+        const auto reportError = [&](const std::string& reason) {
+            return "Cannot delete " + folder.u8string() + ": " + reason;
+        };
+        const auto name = folder.filename();
+        if (projectRoot.empty() || folder.parent_path() != BenchmarksDirectory(projectRoot) || name.empty() ||
+            name == "." || name == "..")
+            return reportError("expected a result folder in this project's Benchmarks directory");
+
+        std::error_code error;
+        const auto      owner = fs::canonical(projectRoot, error);
+        if (error)
+            return reportError(error.message());
+        const auto root = BenchmarksDirectory(owner);
+        if (!fs::is_directory(fs::symlink_status(root, error)) || error)
+            return reportError(error ? error.message() : "invalid Benchmarks directory");
+        const auto resolvedRoot = fs::canonical(root, error);
+        if (error || resolvedRoot.parent_path() != owner)
+            return reportError(error ? error.message() : "Benchmarks directory is outside the project");
+
+        const auto target = root / name;
+        if (!fs::is_directory(fs::symlink_status(target, error)) || error)
+            return reportError(error ? error.message() : "invalid benchmark result folder");
+        const auto resolved = fs::canonical(target, error);
+        if (error || resolved.parent_path() != resolvedRoot)
+            return reportError(error ? error.message() : "benchmark result folder is outside Benchmarks");
+        const auto checkDirectories = [&] {
+            return fs::is_directory(fs::symlink_status(root, error)) && !error &&
+                   fs::is_directory(fs::symlink_status(target, error)) && !error;
+        };
+        if (!checkDirectories())
+            return reportError(error ? error.message() : "benchmark directory was replaced");
+        for (fs::directory_iterator it(target, error), end; !error && it != end; it.increment(error))
+        {
+            const auto status = fs::symlink_status(it->path(), error);
+            if (error)
+                break;
+            if (!checkDirectories())
+                return reportError(error ? error.message() : "benchmark directory was replaced");
+            if (fs::is_directory(status))
+                fs::remove_all(it->path(), error);
+            else
+                fs::remove(it->path(), error);
+            if (error)
+                break;
+        }
+        if (error)
+            return reportError(error.message());
+        if (!checkDirectories() || !fs::remove(target, error))
+            return reportError(error ? error.message() : "benchmark result folder disappeared or was replaced");
+        return std::nullopt;
+    }
+
+    namespace
+    {
+        bool IsResultNameCharacter(unsigned char byte)
+        {
+            return byte >= 0x80 || std::isalnum(byte) || byte == '_' || byte == '-';
+        }
+
+        bool HasResultFolderName(std::string_view name)
+        {
+            // ResultFolderName supplies the timestamp and scene stem. BenchmarkSession may append -<repeat>.
+            if (name.size() <= 16 || name[8] != '-' || name[15] != '-')
+                return false;
+            const auto digit = [](char value) { return value >= '0' && value <= '9'; };
+            return std::all_of(name.begin(), name.begin() + 8, digit) &&
+                   std::all_of(name.begin() + 9, name.begin() + 15, digit) &&
+                   std::all_of(name.begin() + 16, name.end(), IsResultNameCharacter);
+        }
+    } // namespace
+
     std::string ResultFolderName(int64_t unixTime, std::string_view scene)
     {
         const std::time_t time = static_cast<std::time_t>(unixTime);
@@ -310,7 +383,7 @@ namespace Kans::Benchmark
         for (auto& c : name)
         {
             const auto byte = static_cast<unsigned char>(c);
-            if (byte < 0x80 && !std::isalnum(byte) && c != '_' && c != '-')
+            if (!IsResultNameCharacter(byte))
                 c = '-';
         }
         return std::string(stamp) + "-" + (name.empty() ? std::string("scene") : name);
@@ -513,31 +586,59 @@ namespace Kans::Benchmark
         return comparison;
     }
 
+    namespace
+    {
+        bool Missing(fs::file_status status, const std::error_code& error)
+        {
+            return status.type() == fs::file_type::not_found &&
+                   (!error || error == std::errc::no_such_file_or_directory);
+        }
+
+        bool IsOrphanCandidate(const fs::path& folder)
+        {
+            if (!HasResultFolderName(folder.filename().u8string()))
+                return false;
+            std::error_code lockError, runError;
+            const auto      lock        = fs::symlink_status(folder / LiveRunLockFile, lockError);
+            const auto      run         = fs::symlink_status(folder / "run-1.json", runError);
+            const bool      regularLock = !lockError && fs::is_regular_file(lock);
+            const bool      regularRun  = !runError && fs::is_regular_file(run);
+            return (regularLock || regularRun) && (regularLock || Missing(lock, lockError)) &&
+                   (regularRun || Missing(run, runError));
+        }
+    } // namespace
+
     std::vector<HistoryEntry> ListHistory(const fs::path& benchmarksDirectory)
     {
         std::vector<HistoryEntry> entries;
         std::error_code           error;
-        if (!fs::is_directory(benchmarksDirectory, error))
+        if (!fs::is_directory(fs::symlink_status(benchmarksDirectory, error)) || error)
             return entries;
         for (fs::directory_iterator it(benchmarksDirectory, error), end; !error && it != end; it.increment(error))
         {
             std::error_code entryError;
-            if (!fs::is_directory(it->symlink_status(entryError)))
+            if (!fs::is_directory(it->symlink_status(entryError)) || entryError)
                 continue;
             HistoryEntry entry;
             entry.Folder  = it->path();
             entry.Summary = it->path() / "summary.json";
-            if (fs::symlink_status(entry.Summary, entryError).type() == fs::file_type::not_found)
+            const auto summaryStatus = fs::symlink_status(entry.Summary, entryError);
+            if (Missing(summaryStatus, entryError))
             {
+                if (!IsOrphanCandidate(entry.Folder))
+                    continue;
                 const auto historyLock = ProductStoreLock::Acquire(benchmarksDirectory / HistoryLockFile);
-                if (std::holds_alternative<Scope<ProductStoreLock>>(historyLock))
+                if (std::holds_alternative<Scope<ProductStoreLock>>(historyLock) &&
+                    fs::is_directory(fs::symlink_status(entry.Folder, entryError)) && !entryError &&
+                    IsOrphanCandidate(entry.Folder))
                 {
                     auto liveRun = ProductStoreLock::Acquire(entry.Folder / LiveRunLockFile);
                     if (auto* lock = std::get_if<Scope<ProductStoreLock>>(&liveRun))
                     {
                         // A live session can publish a summary before releasing the run lock.
                         lock->reset();
-                        if (fs::symlink_status(entry.Summary, entryError).type() == fs::file_type::not_found)
+                        const auto status = fs::symlink_status(entry.Summary, entryError);
+                        if (Missing(status, entryError))
                         {
                             fs::remove_all(entry.Folder, entryError);
                             continue;
@@ -545,6 +646,8 @@ namespace Kans::Benchmark
                     }
                 }
             }
+            if (!fs::is_regular_file(fs::symlink_status(entry.Summary, entryError)) || entryError)
+                continue;
             try
             {
                 const YAML::Node summary = ReadReport(entry.Summary);

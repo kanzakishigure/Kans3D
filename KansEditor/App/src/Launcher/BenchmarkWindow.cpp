@@ -6,8 +6,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Project/ProjectFile.h"
+#include "KansEditorCore/Launcher/EditorProcess.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
 #include "UI/Widgets.h"
@@ -129,20 +131,8 @@ namespace Kans
         // Opens the system file manager at `folder`.
         void Reveal(const fs::path& folder)
         {
-#ifdef _WIN32
-            const std::string command = "explorer \"" + folder.string() + "\"";
-#else
-            std::string quoted = "'";
-            for (char c : folder.u8string())
-                quoted += c == '\'' ? std::string("'\\''") : std::string(1, c);
-            quoted += "'";
-#ifdef __APPLE__
-            const std::string command = "open " + quoted + " &";
-#else
-            const std::string command = "xdg-open " + quoted + " >/dev/null 2>&1 &";
-#endif
-#endif
-            std::system(command.c_str());
+            if (const auto error = EditorProcess::OpenInFileManager(folder))
+                CLIENT_WARN_TAG("Benchmark", "{}", *error);
         }
 
         void CellText(const std::string& text, ImVec4 color)
@@ -215,6 +205,28 @@ namespace Kans
             m_ResultFile.clear();
             m_Error = error.what();
         }
+    }
+
+    bool BenchmarkWindow::DeleteResult(const fs::path& folder)
+    {
+        if (auto error = Benchmark::RemoveHistoryResult(m_ProjectRoot, folder))
+        {
+            m_Error = std::move(*error);
+            return false;
+        }
+        const auto summary = folder / "summary.json";
+        if (m_ResultFile == summary)
+        {
+            m_Result.reset();
+            m_ResultFile.clear();
+        }
+        if (m_Settings.Baseline == summary)
+        {
+            m_Settings.Baseline.clear();
+            SaveSettings();
+        }
+        RefreshHistory();
+        return true;
     }
 
     void BenchmarkWindow::Start()
@@ -1115,27 +1127,7 @@ namespace Kans
             ImGui::PopStyleColor(2);
             if (confirmed)
             {
-                // Only a folder of this project's Benchmarks directory is ever removed.
-                const auto      root = Benchmark::BenchmarksDirectory(m_ProjectRoot);
-                std::error_code error;
-                if (m_PendingDelete.parent_path() == root && !m_PendingDelete.filename().empty())
-                {
-                    const auto summary = m_PendingDelete / "summary.json";
-                    if (m_ResultFile == summary)
-                    {
-                        m_Result.reset();
-                        m_ResultFile.clear();
-                    }
-                    if (m_Settings.Baseline == summary)
-                    {
-                        m_Settings.Baseline.clear();
-                        SaveSettings();
-                    }
-                    fs::remove_all(m_PendingDelete, error);
-                    if (error)
-                        m_Error = "Cannot delete " + m_PendingDelete.u8string() + ": " + error.message();
-                }
-                RefreshHistory();
+                DeleteResult(m_PendingDelete);
                 ImGui::CloseCurrentPopup();
             }
             ImGui::SameLine();

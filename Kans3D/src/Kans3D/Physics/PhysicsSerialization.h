@@ -19,6 +19,7 @@ namespace Kans::PhysicsYaml
     void       Decode(const YAML::Node&, MotionColliderComponent&);
     YAML::Node Encode(const CharacterControllerComponent&);
     void       Decode(const YAML::Node&, CharacterControllerComponent&);
+    void       ValidateJoint(const JointComponent&);
     YAML::Node Encode(const JointComponent&);
     void       Decode(const YAML::Node&, JointComponent&);
     YAML::Node Encode(const RigidBodyComponent&);

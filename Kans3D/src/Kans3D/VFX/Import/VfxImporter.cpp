@@ -201,13 +201,42 @@ namespace Kans
                                 const auto& texture = std::get<TextureData>(decoded);
                                 if (texture.Kind != TextureKind::Texture2D)
                                     throw std::invalid_argument("VFX Texture2D interface requires a 2D texture");
-                                binding.Width       = texture.Width;
-                                binding.Height      = texture.Height;
-                                uint32_t components = texture.Format == TexturePixelFormat::R8  ? 1 :
-                                                      texture.Format == TexturePixelFormat::RG8 ? 2 :
-                                                                                                  4;
-                                auto&    pixels     = texture.Mips.at(0).Pixels;
-                                for (uint32_t j = 0; j < texture.Width * texture.Height; ++j)
+                                if (texture.Mips.empty())
+                                    throw std::invalid_argument("VFX Texture2D has no mip data");
+                                uint32_t components    = 0;
+                                size_t   bytesPerPixel = 0;
+                                switch (texture.Format)
+                                {
+                                    case TexturePixelFormat::R8:
+                                        components    = 1;
+                                        bytesPerPixel = 1;
+                                        break;
+                                    case TexturePixelFormat::RG8:
+                                        components    = 2;
+                                        bytesPerPixel = 2;
+                                        break;
+                                    case TexturePixelFormat::RGBA8:
+                                        components    = 4;
+                                        bytesPerPixel = 4;
+                                        break;
+                                    case TexturePixelFormat::RGBA32Float:
+                                        components    = 4;
+                                        bytesPerPixel = 16;
+                                        break;
+                                    default:
+                                        throw std::invalid_argument("VFX Texture2D requires an uncompressed R8, RG8, "
+                                                                    "RGBA8, or RGBA32Float texture");
+                                }
+                                const size_t pixelCount = size_t(texture.Width) * size_t(texture.Height);
+                                auto&        pixels     = texture.Mips.at(0).Pixels;
+                                if (texture.Width == 0 || texture.Height == 0 ||
+                                    pixelCount / size_t(texture.Width) != size_t(texture.Height) ||
+                                    pixels.size() / bytesPerPixel < pixelCount)
+                                    throw std::invalid_argument("VFX Texture2D pixel data is truncated or invalid");
+                                binding.Width  = texture.Width;
+                                binding.Height = texture.Height;
+                                binding.Values.reserve(pixelCount);
+                                for (size_t j = 0; j < pixelCount; ++j)
                                 {
                                     glm::vec4 value(0, 0, 0, 1);
                                     for (uint32_t k = 0; k < components; ++k)

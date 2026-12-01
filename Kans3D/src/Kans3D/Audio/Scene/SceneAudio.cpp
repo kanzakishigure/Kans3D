@@ -296,8 +296,8 @@ namespace Kans
                      filter.Triggers     = QueryTriggerInteraction::Ignore;
                      std::array<BoundedRaycastHit, MaxAudioTransmissionHits> hits;
                      const auto                                              delta = ray.End - ray.Start;
-                     const size_t                                            count =
-                         world->RaycastBounded(ray.Start, delta, glm::length(delta), filter, hits.data(), capacity);
+                     const size_t                                            count = world->RaycastBounded(
+                         ray.Start, delta, glm::length(delta), filter, hits.data(), std::min(capacity, hits.size()));
                      for (size_t hit = 0; hit < count; ++hit)
                          output[hit] = {hits[hit].Point, hits[hit].Acoustics.Transmission};
                      return count;
