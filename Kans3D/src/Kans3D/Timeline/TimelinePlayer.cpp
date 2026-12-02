@@ -135,7 +135,17 @@ namespace Kans
         std::set<UUID>                                    EvaluatedAnimators;
         bool                                              LiveAdvance = false;
         std::map<std::string, glm::vec4>                  MaterialParameters;
-        std::map<std::pair<UUID, std::string>, glm::vec4> Properties;
+        // Paths refer to the immutable tracks in the player's source asset.
+        std::map<std::pair<UUID, std::string_view>, glm::vec4> Properties;
+        std::vector<UUID>                                      RestoredLights;
+        std::vector<std::pair<std::string, UUID>>              Bindings;
+        struct AnimationBinding
+        {
+            Ref<const SkeletonAsset>      Skeleton;
+            Ref<const AnimationClipAsset> Source;
+            BoundAnimationClip            Clip;
+        };
+        std::map<const TimelineAnimationSection*, AnimationBinding> AnimationBindings;
     };
     TimelinePlayerComponent::TimelinePlayerComponent(const TimelinePlayerComponent& c) :
         Timeline(c.Timeline), Bindings(c.Bindings), PlayOnStart(c.PlayOnStart), Loop(c.Loop), Speed(c.Speed),
@@ -580,20 +590,16 @@ namespace Kans
                 if (weight <= 0)
                     continue;
                 AnimationPose sample;
-                auto          bound = BindAnimationClip(skeleton->GetData(), clip);
-                SampleAnimation(skeleton->GetData(),
-                                bound,
-                                std::clamp(section.ClipIn + (t - section.Start) * section.Speed, section.ClipIn, out),
-                                false,
-                                sample);
+                auto&         binding = m_State->AnimationBindings[&section];
+                if (binding.Skeleton != skeleton || binding.Source != source)
+                    binding = {skeleton, source, BindAnimationClip(skeleton->GetData(), clip)};
+                const auto& bound = binding.Clip;
+                const auto  clipTime =
+                    std::clamp(section.ClipIn + (t - section.Start) * section.Speed, section.ClipIn, out);
+                SampleAnimation(skeleton->GetData(), bound, clipTime, false, sample);
                 if (animator)
                     if (auto settings = FindClipRetarget(animator->Retargets, bound.Clip))
-                        ApplyClipRetarget(
-                            skeleton->GetData(),
-                            bound,
-                            *settings,
-                            std::clamp(section.ClipIn + (t - section.Start) * section.Speed, section.ClipIn, out),
-                            sample);
+                        ApplyClipRetarget(skeleton->GetData(), bound, *settings, clipTime, sample);
                 if (total == 0)
                     mixed = std::move(sample);
                 else
@@ -767,8 +773,10 @@ namespace Kans
         if (!component)
             return false;
         using Binding = std::pair<std::string, UUID>;
-        std::vector<Binding> bindings(component->Bindings.begin(), component->Bindings.end());
-        auto                 findBinding = [&](const std::string& id) {
+        auto& bindings = m_State->Bindings;
+        bindings.resize(component->Bindings.size());
+        std::copy(component->Bindings.begin(), component->Bindings.end(), bindings.begin());
+        auto findBinding = [&](const std::string& id) {
             return std::lower_bound(bindings.begin(), bindings.end(), id, [](const Binding& entry, const auto& key) {
                 return entry.first < key;
             });
@@ -923,69 +931,77 @@ namespace Kans
                    path.rfind("DirLight.", 0) == 0 || path.rfind("SpotLight.", 0) == 0 ||
                    path.rfind("AreaLight.", 0) == 0;
         };
-        std::vector<UUID> restoredLights;
-        for (const auto& tr : data.Properties)
-            if (lightPath(tr.Path))
-                if (auto e = entity(tr.Binding); e)
-                {
-                    const auto id = e.GetUUID();
-                    if (std::find(restoredLights.begin(), restoredLights.end(), id) != restoredLights.end())
-                        continue;
-                    restoredLights.push_back(id);
-                    if (auto captured = m_State->Entities.find(e.GetUUID()); captured != m_State->Entities.end())
+        {
+            KANS_PROFILE_SCOPE("Evaluate timeline properties");
+            auto& restoredLights = m_State->RestoredLights;
+            restoredLights.clear();
+            for (const auto& tr : data.Properties)
+                if (lightPath(tr.Path))
+                    if (auto e = entity(tr.Binding); e)
                     {
-                        if (captured->second.Point)
-                            e.SetComponent<PointLightComponent>(*captured->second.Point);
-                        if (captured->second.Directional)
-                            e.SetComponent<DirLightComponent>(*captured->second.Directional);
-                        if (captured->second.Spot)
-                            e.SetComponent<SpotLightComponent>(*captured->second.Spot);
-                        if (captured->second.Area)
-                            e.SetComponent<AreaLightComponent>(*captured->second.Area);
+                        const auto id = e.GetUUID();
+                        if (std::find(restoredLights.begin(), restoredLights.end(), id) != restoredLights.end())
+                            continue;
+                        restoredLights.push_back(id);
+                        if (auto captured = m_State->Entities.find(e.GetUUID()); captured != m_State->Entities.end())
+                        {
+                            if (captured->second.Point)
+                                e.SetComponent<PointLightComponent>(*captured->second.Point);
+                            if (captured->second.Directional)
+                                e.SetComponent<DirLightComponent>(*captured->second.Directional);
+                            if (captured->second.Spot)
+                                e.SetComponent<SpotLightComponent>(*captured->second.Spot);
+                            if (captured->second.Area)
+                                e.SetComponent<AreaLightComponent>(*captured->second.Area);
+                        }
                     }
-                }
-        for (const auto& tr : data.Properties)
-            if (lightPath(tr.Path))
-                if (auto e = entity(tr.Binding))
+            for (const auto& tr : data.Properties)
+                if (lightPath(tr.Path))
+                    if (auto e = entity(tr.Binding))
+                    {
+                        const auto key = std::make_pair(e.GetUUID(), std::string_view(tr.Path));
+                        if (!m_State->Properties.count(key))
+                        {
+                            glm::vec4 base;
+                            if (!TimelineProperty(m_Scene, e, tr.Path, base, false))
+                                return Fail("unknown property " + tr.Path);
+                            m_State->Properties.emplace(key, base);
+                        }
+                    }
+            for (const auto& tr : data.Properties)
+            {
+                if (tr.Binding.empty())
                 {
-                    auto key = std::make_pair(e.GetUUID(), tr.Path);
-                    if (!m_State->Properties.count(key))
+                    auto value = tr.UseTimelineTime ? glm::vec4(float(t), 0, 0, 0) :
+                                                      tr.Curve.Sample(t, m_State->MaterialParameters.at(tr.Path));
+                    if (!TimelineProperty(m_Scene, {}, tr.Path, value, true))
+                        return Fail("cannot write property " + tr.Path);
+                }
+                else if (auto e = entity(tr.Binding))
+                {
+                    const auto key      = std::make_pair(e.GetUUID(), std::string_view(tr.Path));
+                    auto       baseline = m_State->Properties.find(key);
+                    if (baseline == m_State->Properties.end())
                     {
                         glm::vec4 base;
                         if (!TimelineProperty(m_Scene, e, tr.Path, base, false))
                             return Fail("unknown property " + tr.Path);
-                        m_State->Properties[key] = base;
+                        baseline = m_State->Properties.emplace(key, base).first;
                     }
+                    auto value = tr.Curve.Sample(t, baseline->second);
+                    if (!TimelineProperty(m_Scene, e, tr.Path, value, true))
+                        return Fail("cannot write property " + tr.Path);
                 }
-        for (const auto& tr : data.Properties)
-        {
-            if (tr.Binding.empty())
-            {
-                auto value = tr.UseTimelineTime ? glm::vec4(float(t), 0, 0, 0) :
-                                                  tr.Curve.Sample(t, m_State->MaterialParameters.at(tr.Path));
-                if (!TimelineProperty(m_Scene, {}, tr.Path, value, true))
-                    return Fail("cannot write property " + tr.Path);
-            }
-            else if (auto e = entity(tr.Binding))
-            {
-                auto key = std::make_pair(e.GetUUID(), tr.Path);
-                if (!m_State->Properties.count(key))
-                {
-                    glm::vec4 base;
-                    if (!TimelineProperty(m_Scene, e, tr.Path, base, false))
-                        return Fail("unknown property " + tr.Path);
-                    m_State->Properties[key] = base;
-                }
-                auto value = tr.Curve.Sample(t, m_State->Properties.at(key));
-                if (!TimelineProperty(m_Scene, e, tr.Path, value, true))
-                    return Fail("cannot write property " + tr.Path);
             }
         }
         m_State->EvaluatedAnimators.clear();
-        for (const auto& tr : data.Animations)
-            if (auto e = entity(tr.Binding))
-                if (!EvaluateAnimation(tr, e.GetUUID(), t))
-                    return false;
+        {
+            KANS_PROFILE_SCOPE("Evaluate timeline animations");
+            for (const auto& tr : data.Animations)
+                if (auto e = entity(tr.Binding))
+                    if (!EvaluateAnimation(tr, e.GetUUID(), t))
+                        return false;
+        }
         if (!m_Scene.m_DeferIK)
         {
             bool           models = false;

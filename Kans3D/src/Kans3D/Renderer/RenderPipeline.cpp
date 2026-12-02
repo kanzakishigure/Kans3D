@@ -632,7 +632,10 @@ namespace Kans
                                               "Camera opaque/mask",
                                               DrawCategory::Opaque,
                                               renderer.CameraCullDepth,
-                                              renderer.CameraCullProjection(true));
+                                              renderer.CameraCullProjection(true),
+                                              nullptr,
+                                              &renderer.CameraCullTable,
+                                              renderer.UniformStorage);
         };
         if (view.EffectiveAA == AntiAliasing::TAA || HasSpotBeams(renderer) || renderer.AmbientOcclusion || contact ||
             ssr)

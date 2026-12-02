@@ -102,7 +102,16 @@ namespace Kans
         bool                                            IsStaticShadowCaster(const RenderWorld::DrawProxy&);
         std::optional<std::unordered_set<UUID>>         DynamicShadowEntities;
         GraphBuffer                                     CameraCullSource;
+        GpuMeshCullPass::BatchTable                     CameraCullTable;
+        const MeshInstanceBatches&                      GetCameraBatches();
         std::optional<MeshInstanceBatches>              CameraBatches;
+        struct CameraDrawGeometry
+        {
+            const GpuMesh*                  Mesh = nullptr;
+            std::shared_ptr<StaticGeometry> Geometry;
+        };
+        std::vector<CameraDrawGeometry>        CameraGeometry;
+        const std::shared_ptr<StaticGeometry>& GetCameraGeometry(size_t index, const GpuMesh& mesh) const;
         using CameraMaterialSlots = std::vector<std::shared_ptr<BindlessMaterial>>;
         std::shared_ptr<CameraMaterialSlots> CameraMaterials;
         const BindlessMaterial*              CameraMaterial(size_t index) const

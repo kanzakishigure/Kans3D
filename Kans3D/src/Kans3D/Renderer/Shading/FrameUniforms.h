@@ -4,6 +4,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include "Kans3D/RHI/RHI.h"
 
 namespace Kans
@@ -39,6 +40,8 @@ namespace Kans
             // even when this slot is not selected again for several frames.
             for (auto it = m_Groups.begin(); it != m_Groups.end();)
                 it = it->second.Epoch != m_Epoch || it->second.FrameLocal ? m_Groups.erase(it) : std::next(it);
+            for (auto it = m_Buffers.begin(); it != m_Buffers.end();)
+                it = it->second.Epoch + 1 < m_Epoch ? m_Buffers.erase(it) : std::next(it);
         }
         void Begin()
         {
@@ -91,6 +94,21 @@ namespace Kans
             block.Used += aligned;
             return result;
         }
+        // Each allocation is a whole buffer, with a separate graph resource and access state.
+        RenderHardware::Handle<RenderHardware::Buffer> AcquireBuffer(RenderHardware::Device&           device,
+                                                                     const RenderHardware::BufferDesc& desc)
+        {
+            auto& buffers = m_Buffers[{desc.DebugName, desc.Usage, desc.Memory, desc.Bytes}];
+            if (buffers.Epoch != m_Epoch)
+            {
+                buffers.Epoch = m_Epoch;
+                buffers.Used  = 0;
+            }
+            if (buffers.Used == buffers.Allocations.size())
+                buffers.Allocations.push_back(device.CreateBuffer(desc));
+            return buffers.Allocations[buffers.Used++];
+        }
+
         RenderHardware::Handle<RenderHardware::BindGroup>
         Group(RenderHardware::Device& device, const RenderHardware::BindGroupDesc& desc, bool frameLocal = false)
         {
@@ -152,6 +170,15 @@ namespace Kans
             uint64_t                                          Epoch = 0;
             bool                                              FrameLocal = false;
         };
+        struct ScratchBuffers
+        {
+            std::vector<RenderHardware::Handle<RenderHardware::Buffer>> Allocations;
+            uint64_t                                                    Epoch = 0;
+            size_t                                                      Used  = 0;
+        };
+        std::map<std::tuple<std::string, RenderHardware::BufferUsage, RenderHardware::MemoryUsage, size_t>,
+                 ScratchBuffers>
+                                                        m_Buffers;
         std::vector<Block>                           m_Blocks;
         size_t                                       m_Current = 0;
         uint64_t                                     m_Epoch   = 0;

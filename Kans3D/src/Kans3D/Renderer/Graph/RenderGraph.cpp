@@ -148,13 +148,14 @@ namespace Kans
     {
         if (!buffer)
             throw std::invalid_argument("RenderGraph: null imported buffer");
-        for (uint32_t i = 0; i < m_Resources.size(); ++i)
-            if (m_Resources[i].Imported && m_Resources[i].Data == buffer)
-                return {i};
+        const auto* identity = buffer.get();
+        if (const auto existing = m_ImportedBuffers.find(identity); existing != m_ImportedBuffers.end())
+            return existing->second;
         auto  handle      = CreateBuffer(std::move(name), buffer->GetDesc());
         auto& resource    = m_Resources[handle.Index];
         resource.Imported = true;
         resource.Data     = std::move(buffer);
+        m_ImportedBuffers.emplace(identity, handle);
         return handle;
     }
     GraphBuffer RenderGraph::CreateBuffer(std::string name, RenderHardware::BufferDesc description)
@@ -192,13 +193,15 @@ namespace Kans
         if (!image)
             throw std::invalid_argument("RenderGraph: null imported texture '" + name + "'");
         // One logical identity for an imported image, so repeated sampling creates real dependencies.
-        for (uint32_t i = 0; i < m_Resources.size(); ++i)
-            if (m_Resources[i].Imported && m_Resources[i].Image == image)
-                return i;
+        const auto* identity = image.get();
+        if (const auto existing = m_ImportedTextures.find(identity); existing != m_ImportedTextures.end())
+            return existing->second;
         m_Compiled = false;
-        auto desc  = image->GetDesc();
+        const auto handle = uint32_t(m_Resources.size());
+        auto       desc   = image->GetDesc();
         m_Resources.push_back({std::move(name), desc, std::move(image), true, false});
-        return uint32_t(m_Resources.size() - 1);
+        m_ImportedTextures.emplace(identity, handle);
+        return handle;
     }
     GraphTexture RenderGraph::CreateTexture(std::string name, RenderHardware::TextureDesc desc)
     {

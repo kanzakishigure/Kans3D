@@ -1,6 +1,7 @@
 #pragma once
 #include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include "Kans3D/RHI/RHI.h"
 #include "Kans3D/Renderer/RenderStatistics.h"
@@ -236,6 +237,8 @@ namespace Kans
             uint64_t                                            IndirectTriangles = 0, IndirectInstances = 0;
         };
         std::vector<Resource>                    m_Resources;
+        std::unordered_map<const RenderHardware::Buffer*, GraphBuffer>   m_ImportedBuffers;
+        std::unordered_map<const RenderHardware::Texture*, GraphTexture> m_ImportedTextures;
         std::vector<Pass>                        m_Passes;
         std::vector<GraphPass>                   m_Order;
         std::vector<CompiledGraphResource>       m_CompiledResources;

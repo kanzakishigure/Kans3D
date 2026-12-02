@@ -116,6 +116,17 @@ namespace Kans
             int32_t  VertexOffset;
             uint32_t SubmissionCount;
         };
+
+    public:
+        class BatchTable
+        {
+            std::vector<Batch>                             Batches;
+            std::vector<uint32_t>                          Slots;
+            RenderHardware::Handle<RenderHardware::Buffer> Buffer;
+            friend class GpuMeshCulling;
+        };
+
+    private:
         void AppendCommands(Draw&,
                             uint32_t start,
                             uint32_t count,
@@ -144,17 +155,19 @@ namespace Kans
         void            Finish(FrameStatistics& statistics, bool detailed);
         void            Invalidate();
         GpuMeshCullPass Prepare(RenderHardware::Device&, size_t capacity, bool reuseBatchTable = false);
-        void            Schedule(RenderGraph&,
-                                 RenderHardware::Device&,
-                                 GpuMeshCullPass,
-                                 GraphBuffer            source,
-                                 const glm::mat4&       frustum,
-                                 std::vector<GraphUse>& drawUses,
-                                 std::string            name,
-                                 RenderHardware::DrawCategory,
-                                 GraphTexture                                    depthPyramid  = GraphTexture(-1),
-                                 const glm::mat4&                                projection    = glm::mat4(1),
-                                 RenderHardware::Handle<RenderHardware::Buffer>* sharedBatches = nullptr);
+        void                         Schedule(RenderGraph&,
+                                              RenderHardware::Device&,
+                                              GpuMeshCullPass,
+                                              GraphBuffer            source,
+                                              const glm::mat4&       frustum,
+                                              std::vector<GraphUse>& drawUses,
+                                              std::string            name,
+                                              RenderHardware::DrawCategory,
+                                              GraphTexture                                    depthPyramid = GraphTexture(-1),
+                                              const glm::mat4&                                projection = glm::mat4(1),
+                                              RenderHardware::Handle<RenderHardware::Buffer>* sharedBatches = nullptr,
+                                              GpuMeshCullPass::BatchTable*                    cameraTable   = nullptr,
+                                              std::shared_ptr<FrameUniforms>                  storage       = {});
         std::shared_ptr<ShadowBatch> BeginShadowBatch(RenderGraph&,
                                                       RenderHardware::Device&,
                                                       GraphBuffer source,

@@ -290,7 +290,11 @@ void main() {
             auto  device = frame.GetDevice();
             auto& state  = frame.Output.GetTemporalState();
             PrepareResources(state, *device);
-            auto buffer = device->CreateBuffer({bytes, BufferUsage::Uniform, MemoryUsage::Upload});
+            if (!frame.UniformStorage)
+                frame.UniformStorage = frame.Services.AcquireFrameUniforms();
+            const auto storage = frame.UniformStorage;
+            const auto buffer =
+                storage->AcquireBuffer(*device, {bytes, BufferUsage::Uniform, MemoryUsage::Upload, name});
             buffer->Write(0, data, bytes);
             PipelineDesc pipeline;
             pipeline.Program         = frame.Services.GetInternalProgram(name, FullscreenVertex, fragment);
@@ -299,9 +303,10 @@ void main() {
             pipeline.Rasterizer.Cull = CullMode::None;
             pipeline.Blends.resize(1);
             auto gpuPipeline = frame.Services.CachedPipeline(pipeline);
-            auto group       = device->CreateBindGroup(
-                {state.FullscreenLayout, {{0, buffer, 0, bytes}, {1, {}, 0, 0, input, state.PointSampler}}});
-            Order(graph, graph.AddPass(name, std::move(uses), [gpuPipeline, group, output](auto& c) {
+            auto group       = storage->Group(
+                *device, {state.FullscreenLayout, {{0, buffer, 0, bytes}, {1, {}, 0, 0, input, state.PointSampler}}});
+            Order(graph, graph.AddPass(name, std::move(uses), [gpuPipeline, group, output, storage](auto& c) {
+                c.Commands.Retain(storage);
                 RenderingDesc target;
                 target.Colors.push_back({output, {}, LoadOp::Discard});
                 c.Commands.BeginRendering(target);
@@ -324,7 +329,12 @@ void main() {
         using namespace RenderHardware;
         const bool   drawStatic = pass == VelocityPass::Uncovered;
         const auto&  surfaces   = pass == VelocityPass::Prepass ? PrepassDraws : VelocitySurfaceDraws;
-        const auto   batches    = MaterialBatches(View, &surfaces, true, drawStatic);
+        if (drawStatic && std::none_of(View.MaterialOrder.begin(), View.MaterialOrder.end(), [&](const auto& item) {
+                return !item.Text && !item.UI && !item.AlwaysOnTop && !IsTransparentMaterial(item.Render.AlphaMode) &&
+                       surfaces.Get(item.DrawIndex) && !PrepassDraws.Get(item.DrawIndex);
+            }))
+            return;
+        const auto batches = MaterialBatches(View, &surfaces, true, drawStatic);
         if (drawStatic && batches.Groups.empty())
             return;
         if (!drawStatic)
@@ -385,20 +395,26 @@ void main() {
         size_t                      drawsRecorded = 0;
         std::vector<MotionMatrices> motionMatrices;
         std::vector<GraphUse> uses;
-        const auto            use = [&](GraphUse added) {
-            const auto existing = std::find_if(uses.begin(), uses.end(), [&](const auto& value) {
-                return value.IsBuffer == added.IsBuffer && value.Texture == added.Texture;
-            });
-            if (existing == uses.end())
+        std::vector<size_t>         useIndices;
+        const auto                  use = [&](GraphUse added) {
+            if (added.Texture >= useIndices.size())
+                useIndices.resize(size_t(added.Texture) + 1, SIZE_MAX);
+            auto& index = useIndices[added.Texture];
+            if (index == SIZE_MAX)
+            {
+                index = uses.size();
                 uses.push_back(added);
-            else if (existing->Access != added.Access)
+                return;
+            }
+            auto& existing = uses[index];
+            if (existing.Access != added.Access)
             {
                 const auto storage = [](GraphAccess access) {
                     return access == GraphAccess::StorageRead || access == GraphAccess::StorageWrite ||
                            access == GraphAccess::StorageReadWrite;
                 };
-                if (storage(existing->Access) && storage(added.Access))
-                    existing->Access = GraphAccess::StorageReadWrite;
+                if (storage(existing.Access) && storage(added.Access))
+                    existing.Access = GraphAccess::StorageReadWrite;
                 else
                     throw std::invalid_argument("Object velocity: incompatible resource accesses");
             }
@@ -445,6 +461,7 @@ void main() {
         std::unordered_set<const StaticGeometry*>   retainedGeometry;
         std::unordered_set<const BindlessMaterial*> trackedMaterials;
 
+        bool       environmentImported = false;
         const auto bindObject = [&](const UniformRange& uniform) {
             commands->BindGroup(
                 UniformStorage->Group(*device,
@@ -457,19 +474,55 @@ void main() {
                                         {15, uniform.Buffer, 0, sizeof(PreviousObject)}}}),
                 {uint32_t(frameUpload.Offset), uint32_t(uniform.Offset), uint32_t(uniform.Offset + objectBytes)});
             use({graph.ImportBuffer("Velocity object uniforms", uniform.Buffer), GraphAccess::UniformRead});
-            for (const auto& image : environment)
-                use({graph.ImportTexture("Velocity engine input", image), GraphAccess::SampledRead});
+            if (!environmentImported)
+            {
+                for (const auto& image : environment)
+                    use({graph.ImportTexture("Velocity engine input", image), GraphAccess::SampledRead});
+                environmentImported = true;
+            }
         };
+        std::array<Handle<Shader>, 8>                                                classicPrograms;
         Handle<Shader> bindlessVelocity;
-        const auto     bindPipeline = [&](const GpuMesh&             mesh,
-                                          const GpuShader&           shader,
-                                          const MaterialRenderState& render,
-                                          bool                       standard,
-                                          bool                       skinned,
-                                          bool                       instanced,
-                                          bool                       wireframe,
-                                          bool                       pooled,
-                                          bool                       bindless) {
+        Handle<Pipeline>                                                             lastPipeline;
+        std::vector<VertexBinding>                                                   lastBindings;
+        std::vector<VertexAttribute>                                                 lastAttributes;
+        std::tuple<const BindGroupLayout*, bool, bool, bool, bool, bool, bool, bool> lastState {};
+        const auto bindPipeline = [&](const GpuMesh&             mesh,
+                                      const GpuShader&           shader,
+                                      const MaterialRenderState& render,
+                                      bool                       standard,
+                                      bool                       skinned,
+                                      bool                       instanced,
+                                      bool                       wireframe,
+                                      bool                       pooled,
+                                      bool                       bindless) {
+            const auto layout        = bindless ? Assets()->GetBindlessMaterialLayout() :
+                                       standard ? shader.MaterialLayout :
+                                                  state.EmptyMaterialLayout;
+            const auto pipelineState = std::make_tuple(
+                layout.get(), standard, skinned, instanced, wireframe, pooled, bindless, render.DoubleSided);
+            const auto sameBinding = [](const auto& a, const auto& b) {
+                return a.Slot == b.Slot && a.Stride == b.Stride && a.PerInstance == b.PerInstance;
+            };
+            const auto sameAttribute = [](const auto& a, const auto& b) {
+                return a.Location == b.Location && a.BufferSlot == b.BufferSlot && a.Offset == b.Offset &&
+                       a.Type == b.Type;
+            };
+            if (lastPipeline && lastState == pipelineState &&
+                std::equal(lastBindings.begin(),
+                           lastBindings.end(),
+                           mesh.VertexBindings.begin(),
+                           mesh.VertexBindings.end(),
+                           sameBinding) &&
+                std::equal(lastAttributes.begin(),
+                           lastAttributes.end(),
+                           mesh.Attributes.begin(),
+                           mesh.Attributes.end(),
+                           sameAttribute))
+            {
+                commands->BindPipeline(lastPipeline);
+                return;
+            }
             PipelineDesc pipeline;
             if (bindless)
             {
@@ -479,18 +532,20 @@ void main() {
             }
             else
             {
-                const auto vertex = ObjectVertex(skinned, instanced), fragment = ObjectFragment(standard);
-                pipeline.Program = Services.GetInternalProgram(
-                    skinned   ? (standard ? "Skinned Standard velocity" : "Skinned velocity") :
-                    instanced ? (standard ? "Instanced Standard velocity" : "Instanced velocity") :
-                                (standard ? "Standard velocity" : "Static velocity"),
-                    vertex.c_str(),
-                    fragment.c_str());
+                auto& program = classicPrograms[4 * skinned + 2 * instanced + standard];
+                if (!program)
+                {
+                    const auto vertex = ObjectVertex(skinned, instanced), fragment = ObjectFragment(standard);
+                    program = Services.GetInternalProgram(
+                        skinned   ? (standard ? "Skinned Standard velocity" : "Skinned velocity") :
+                        instanced ? (standard ? "Instanced Standard velocity" : "Instanced velocity") :
+                                    (standard ? "Standard velocity" : "Static velocity"),
+                        vertex.c_str(),
+                        fragment.c_str());
+                }
+                pipeline.Program = program;
             }
-            pipeline.GroupLayouts = {state.ObjectLayout,
-                                     bindless ? Assets()->GetBindlessMaterialLayout() :
-                                     standard ? shader.MaterialLayout :
-                                                state.EmptyMaterialLayout};
+            pipeline.GroupLayouts = {state.ObjectLayout, layout};
             if (skinned)
                 pipeline.GroupLayouts.push_back(state.SkinLayout);
             pipeline.VertexBindings = mesh.VertexBindings;
@@ -522,21 +577,27 @@ void main() {
             // One D24 quantization step, no slope term: cannot reach meaningfully occluded geometry.
             pipeline.Rasterizer.DepthBiasConstant = -1;
             pipeline.Blends.resize(1);
-            commands->BindPipeline(Services.CachedPipeline(pipeline));
+            lastPipeline   = Services.CachedPipeline(pipeline);
+            lastState      = pipelineState;
+            lastBindings   = mesh.VertexBindings;
+            lastAttributes = mesh.Attributes;
+            commands->BindPipeline(lastPipeline);
         };
         const auto flush = [&] {
             if (!pendingGeometry)
                 return;
             if (!motionArgs)
             {
-                motionArgs     = device->CreateBuffer({View.Draws.size() * sizeof(MotionCommand),
-                                                       BufferUsage::Indirect,
-                                                       MemoryUsage::Upload,
-                                                       "Velocity indirect arguments"});
-                motionVertices = device->CreateBuffer({View.Draws.size() * sizeof(PooledMotion),
-                                                       BufferUsage::Vertex,
-                                                       MemoryUsage::Upload,
-                                                       "Velocity motion instances"});
+                motionArgs     = UniformStorage->AcquireBuffer(*device,
+                                                               {View.Draws.size() * sizeof(MotionCommand),
+                                                                BufferUsage::Indirect,
+                                                                MemoryUsage::Upload,
+                                                                "Velocity indirect arguments"});
+                motionVertices = UniformStorage->AcquireBuffer(*device,
+                                                               {View.Draws.size() * sizeof(PooledMotion),
+                                                                BufferUsage::Vertex,
+                                                                MemoryUsage::Upload,
+                                                                "Velocity motion instances"});
                 use({graph.ImportBuffer("Velocity indirect arguments", motionArgs), GraphAccess::IndirectRead});
                 use({graph.ImportBuffer("Velocity motion instances", motionVertices), GraphAccess::VertexRead});
             }
@@ -679,7 +740,7 @@ void main() {
             {
                 const auto geometry =
                     poolVelocity && draw.GpuCull && bindings == draw.InstanceBindings && shader == draw.InstanceShader ?
-                        Assets()->GetStaticGeometry(draw.Mesh, *mesh) :
+                        GetCameraGeometry(item.DrawIndex, *mesh) :
                         nullptr;
                 if (geometry)
                 {

@@ -477,8 +477,11 @@ namespace Kans
         RenderResult result;
         auto&        statistics = result.FrameStats;
         statistics.Frame        = target.NextFrameNumber();
-        result.View = input;
-        auto& view  = result.View;
+        {
+            KANS_PROFILE_SCOPE("Copy render view inputs");
+            result.View = input;
+        }
+        auto& view = result.View;
         if (!view.Features)
             view.Features = &target.GetDefaultFeatures();
         if (view.Viewport == glm::uvec2(0))
@@ -494,7 +497,10 @@ namespace Kans
             world.SetAssetManager(&view.Assets->GetAssetManager());
         }
         const auto extractStart = RenderClockMilliseconds();
-        world.Synchronize();
+        {
+            KANS_PROFILE_SCOPE("Synchronize render world");
+            world.Synchronize();
+        }
         AssetRequestScope loadRequests(view.Assets ? &view.Assets->GetAssetManager() : nullptr, result.MissingAssets);
         const auto hidden    = world.ResolveHiddenEntities(view.HiddenEntities);
         view.HiddenHierarchy = hidden;
@@ -520,6 +526,7 @@ namespace Kans
         size_t worldDrawCount = 0;
         if (view.ExtractWorld)
         {
+            KANS_PROFILE_SCOPE("Extract render view");
             world.Extract(view, world.Settings, hidden);
             if (view.Assets)
                 for (auto id : view.UnresolvedMeshes)
@@ -555,189 +562,209 @@ namespace Kans
         statistics.ProxiesCreated               = world.GetStats().Created;
         statistics.ProxiesUpdated               = world.GetStats().Updated;
         statistics.ProxiesRemoved               = world.GetStats().Removed;
-        if (view.ExtractWorld)
         {
-            auto uis = world.CollectUIs(view.Scene.sceneCamera, view.HiddenHierarchy);
-            view.UIs.insert(view.UIs.end(), uis.begin(), uis.end());
-        }
-        std::stable_sort(view.UIs.begin(), view.UIs.end(), [](auto& a, auto& b) { return a.SortOrder < b.SortOrder; });
-        if (!view.UIs.empty())
-        {
-            if (texts.empty())
-                GetTextRenderer().BeginFrame();
-            result.Complete &= GetUIRenderer().Prepare(view.UIs, view.Assets.get(), view.Viewport);
-        }
-        for (auto& sprite : view.Sprites)
-            if (sprite.TextureAsset.IsValid() && view.Assets)
+            KANS_PROFILE_SCOPE("Prepare render view UI and sprites");
+            if (view.ExtractWorld)
             {
-                auto status = view.Assets->GetAssetManager().Request<TextureAsset>(sprite.TextureAsset);
-                result.Complete &= status.State != AssetLoadState::Loading;
-                sprite.Texture = view.Assets->GetTexture(sprite.TextureAsset);
+                auto uis = world.CollectUIs(view.Scene.sceneCamera, view.HiddenHierarchy);
+                view.UIs.insert(view.UIs.end(), uis.begin(), uis.end());
             }
-        // SortingOrder precedes back-to-front distance; equal distances retain submission order.
-        std::stable_sort(view.Sprites.begin(), view.Sprites.end(), [&](auto& a, auto& b) {
-            if (a.SortingOrder != b.SortingOrder)
-                return a.SortingOrder < b.SortingOrder;
-            auto da = glm::vec3(a.Transform[3]) - view.Scene.sceneCamera.Position,
-                 db = glm::vec3(b.Transform[3]) - view.Scene.sceneCamera.Position;
-            return glm::dot(da, da) > glm::dot(db, db);
-        });
-        const auto buildStart                   = RenderClockMilliseconds();
-        const bool sceneEnvironment = view.UseWorldEnvironment && world.Environment.has_value();
-        if (view.UseWorldEnvironment)
-            view.Environment = world.Environment.value_or(EnvironmentSettings {});
-        const auto path = view.EnvironmentPath.value_or(
-            sceneEnvironment ? (world.Environment->Map.empty() ? std::filesystem::path {} :
-                                                                 world.EnvironmentRoot / world.Environment->Map) :
-            view.UseWorldEnvironment ? world.EnvironmentPath :
-                                       std::filesystem::path {});
-        // A scene that explicitly disables the map also suppresses caller-submitted skyboxes.
-        if (sceneEnvironment && path.empty())
-            view.Environment.ShowSkybox = false;
-        const bool reuseEnvironment = !path.empty() && view.EnvironmentMaps.IrradianceMap &&
-                                      !view.EnvironmentMaps.Source.empty() &&
-                                      std::filesystem::absolute(path).lexically_normal() ==
-                                          std::filesystem::absolute(view.EnvironmentMaps.Source).lexically_normal();
-        const bool knownWorldMap    = view.UseWorldEnvironment && !path.empty() && !view.EnvironmentMaps.Source.empty();
-        if ((sceneEnvironment || view.EnvironmentPath.has_value() || knownWorldMap) && !reuseEnvironment)
-        {
-            // An explicit empty map or failed replacement must not reuse the previous scene's maps.
-            view.EnvironmentMaps = {};
-            view.BrdfLUT.reset();
-        }
-        if (!path.empty() && !reuseEnvironment &&
-            (sceneEnvironment || view.EnvironmentPath.has_value() || !view.EnvironmentMaps.IrradianceMap))
-        {
-            if (auto environment = PrepareEnvironment(path))
+            std::stable_sort(
+                view.UIs.begin(), view.UIs.end(), [](auto& a, auto& b) { return a.SortOrder < b.SortOrder; });
+            if (!view.UIs.empty())
             {
-                view.EnvironmentMaps = {environment->Maps.IrradianceMap, environment->Maps.RadianceMap, path};
-                view.BrdfLUT         = environment->BrdfLUT;
+                if (texts.empty())
+                    GetTextRenderer().BeginFrame();
+                result.Complete &= GetUIRenderer().Prepare(view.UIs, view.Assets.get(), view.Viewport);
             }
+            for (auto& sprite : view.Sprites)
+                if (sprite.TextureAsset.IsValid() && view.Assets)
+                {
+                    auto status = view.Assets->GetAssetManager().Request<TextureAsset>(sprite.TextureAsset);
+                    result.Complete &= status.State != AssetLoadState::Loading;
+                    sprite.Texture = view.Assets->GetTexture(sprite.TextureAsset);
+                }
+            // SortingOrder precedes back-to-front distance; equal distances retain submission order.
+            std::stable_sort(view.Sprites.begin(), view.Sprites.end(), [&](auto& a, auto& b) {
+                if (a.SortingOrder != b.SortingOrder)
+                    return a.SortingOrder < b.SortingOrder;
+                auto da = glm::vec3(a.Transform[3]) - view.Scene.sceneCamera.Position,
+                     db = glm::vec3(b.Transform[3]) - view.Scene.sceneCamera.Position;
+                return glm::dot(da, da) > glm::dot(db, db);
+            });
         }
-        if (view.DrawEnvironment && view.Environment.ShowSkybox && view.EnvironmentMaps.IrradianceMap)
+        const auto buildStart = RenderClockMilliseconds();
         {
-            view.ImmediateOrder.push_back({ViewImmediateKind::Skybox, view.Skyboxes.size()});
-            view.Skyboxes.push_back({view.EnvironmentMaps.IrradianceMap, {}});
+            KANS_PROFILE_SCOPE("Prepare render view environment");
+            const bool sceneEnvironment = view.UseWorldEnvironment && world.Environment.has_value();
+            if (view.UseWorldEnvironment)
+                view.Environment = world.Environment.value_or(EnvironmentSettings {});
+            const auto path = view.EnvironmentPath.value_or(
+                sceneEnvironment ? (world.Environment->Map.empty() ? std::filesystem::path {} :
+                                                                     world.EnvironmentRoot / world.Environment->Map) :
+                view.UseWorldEnvironment ? world.EnvironmentPath :
+                                           std::filesystem::path {});
+            // A scene that explicitly disables the map also suppresses caller-submitted skyboxes.
+            if (sceneEnvironment && path.empty())
+                view.Environment.ShowSkybox = false;
+            const bool reuseEnvironment = !path.empty() && view.EnvironmentMaps.IrradianceMap &&
+                                          !view.EnvironmentMaps.Source.empty() &&
+                                          std::filesystem::absolute(path).lexically_normal() ==
+                                              std::filesystem::absolute(view.EnvironmentMaps.Source).lexically_normal();
+            const bool knownWorldMap =
+                view.UseWorldEnvironment && !path.empty() && !view.EnvironmentMaps.Source.empty();
+            if ((sceneEnvironment || view.EnvironmentPath.has_value() || knownWorldMap) && !reuseEnvironment)
+            {
+                // An explicit empty map or failed replacement must not reuse the previous scene's maps.
+                view.EnvironmentMaps = {};
+                view.BrdfLUT.reset();
+            }
+            if (!path.empty() && !reuseEnvironment &&
+                (sceneEnvironment || view.EnvironmentPath.has_value() || !view.EnvironmentMaps.IrradianceMap))
+            {
+                if (auto environment = PrepareEnvironment(path))
+                {
+                    view.EnvironmentMaps = {environment->Maps.IrradianceMap, environment->Maps.RadianceMap, path};
+                    view.BrdfLUT         = environment->BrdfLUT;
+                }
+            }
+            if (view.DrawEnvironment && view.Environment.ShowSkybox && view.EnvironmentMaps.IrradianceMap)
+            {
+                view.ImmediateOrder.push_back({ViewImmediateKind::Skybox, view.Skyboxes.size()});
+                view.Skyboxes.push_back({view.EnvironmentMaps.IrradianceMap, {}});
+            }
         }
         RenderFrame frame {world, view, target, *this, result.Stats, result.SpriteStats, result.Complete};
         auto        pipeline = RenderPipelineRegistry::Create(view.Pipeline);
-        const auto  requestedAA = view.AntiAliasing.value_or(view.Scene.sceneCamera.camera.GetAntiAliasing());
-        uint32_t    supportedAA = 15;
-        for (const auto& color : target.GetColors())
-            supportedAA &= m_Device->GetSupportedSampleCounts(color->GetDesc());
-        supportedAA &= m_Device->GetSupportedSampleCounts(target.GetHDR()->GetDesc());
-        supportedAA &= m_Device->GetSupportedSampleCounts(target.GetDepth()->GetDesc());
-        if (AntiAliasingSamples(requestedAA) > 1 && !m_Device->SupportsSampleRateShading())
-            supportedAA = 1;
-        view.EffectiveAA            = EffectiveAntiAliasing(requestedAA, supportedAA);
-        frame.Samples               = AntiAliasingSamples(view.EffectiveAA);
-        // Upscaling is meaningful only for TAA; every other AA mode ignores this camera/view setting.
-        const float ratio       = view.EffectiveAA == AntiAliasing::TAA ?
-                                      view.Upscaling.value_or(view.Scene.sceneCamera.camera.GetUpscaling()).Ratio() :
-                                      1.f;
-        const auto  renderSize  = UpscalingRenderSize(view.Viewport, ratio);
-        auto&       sceneTarget = target.ConfigureRenderTarget(renderSize, ratio);
         std::optional<RenderView>    sceneView;
         std::unique_ptr<RenderFrame> sceneFrame;
         RenderFrame*                 rendering = &frame;
-        if (&sceneTarget != &target)
         {
-            sceneView           = view;
-            sceneView->Viewport = renderSize;
-            sceneFrame          = std::make_unique<RenderFrame>(
-                RenderFrame {world, *sceneView, sceneTarget, *this, result.Stats, result.SpriteStats, result.Complete});
-            sceneFrame->DisplayFrame = &frame;
-            frame.RenderSource       = sceneFrame.get();
-            // A one-pixel-wide display can still upscale vertically; the SDK's extra -1 applies there too.
-            sceneFrame->MaterialMipBias =
-                renderSize.x == view.Viewport.x ? -1.f : UpscalingMipBias(renderSize.x, view.Viewport.x);
-            sceneTarget.NextFrameNumber();
-            rendering = sceneFrame.get();
-        }
-        statistics.RenderSize  = renderSize;
-        statistics.DisplaySize = view.Viewport;
-        if (view.EffectiveAA != AntiAliasing::TAA && target.GetFsr3Upscaler())
-        {
-            target.ReleaseFsr3Upscaler();
-            // The general pool intentionally retains allocations on empty graphs. An AA-mode
-            // transition must also release the FSR scratch images it cached for this view.
-            target.GetTransientPool() = {};
-        }
-        statistics.EffectiveAA      = view.EffectiveAA;
-        statistics.EffectiveSamples = frame.Samples;
-        if (frame.Samples == 1)
-            target.GetTransientPool().DiscardMultisampled();
-        m_Device->BeginFrame();
-        view.GPUExposure    = {};
-        const auto exposure = view.GetPostProcessSettings().Exposure;
-        if (exposure.Mode == ExposureMode::Automatic)
-        {
-            auto previous = target.GetAutoExposure();
-            if (!previous || previous->NeedsReset(world.GetIdentity(), view.CameraCut))
+            KANS_PROFILE_SCOPE("Prepare render view targets");
+            const auto requestedAA = view.AntiAliasing.value_or(view.Scene.sceneCamera.camera.GetAntiAliasing());
+            uint32_t   supportedAA = 15;
+            for (const auto& color : target.GetColors())
+                supportedAA &= m_Device->GetSupportedSampleCounts(color->GetDesc());
+            supportedAA &= m_Device->GetSupportedSampleCounts(target.GetHDR()->GetDesc());
+            supportedAA &= m_Device->GetSupportedSampleCounts(target.GetDepth()->GetDesc());
+            if (AntiAliasingSamples(requestedAA) > 1 && !m_Device->SupportsSampleRateShading())
+                supportedAA = 1;
+            view.EffectiveAA = EffectiveAntiAliasing(requestedAA, supportedAA);
+            frame.Samples    = AntiAliasingSamples(view.EffectiveAA);
+            // Upscaling is meaningful only for TAA; every other AA mode ignores this camera/view setting.
+            const float ratio      = view.EffectiveAA == AntiAliasing::TAA ?
+                                         view.Upscaling.value_or(view.Scene.sceneCamera.camera.GetUpscaling()).Ratio() :
+                                         1.f;
+            const auto  renderSize = UpscalingRenderSize(view.Viewport, ratio);
+            auto&       sceneTarget = target.ConfigureRenderTarget(renderSize, ratio);
+            if (&sceneTarget != &target)
             {
-                target.InvalidateTemporalHistory();
-                target.GetAutoExposure() = previous;
+                sceneView                = view;
+                sceneView->Viewport      = renderSize;
+                sceneFrame               = std::make_unique<RenderFrame>(RenderFrame {
+                    world, *sceneView, sceneTarget, *this, result.Stats, result.SpriteStats, result.Complete});
+                sceneFrame->DisplayFrame = &frame;
+                frame.RenderSource       = sceneFrame.get();
+                // A one-pixel-wide display can still upscale vertically; the SDK's extra -1 applies there too.
+                sceneFrame->MaterialMipBias =
+                    renderSize.x == view.Viewport.x ? -1.f : UpscalingMipBias(renderSize.x, view.Viewport.x);
+                sceneTarget.NextFrameNumber();
+                rendering = sceneFrame.get();
             }
-            auto& automatic = target.GetAutoExposure();
-            if (!automatic)
-                automatic = std::make_shared<AutoExposurePass>();
-            automatic->Prepare(*m_Device,
-                               world.GetIdentity(),
-                               view.CameraCut,
-                               std::clamp(exposure.ManualEV100, exposure.Automatic.MinEV, exposure.Automatic.MaxEV),
-                               exposure.Compensation);
-            view.GPUExposure            = automatic->Input();
-            result.Stats.AutoExposureEV = automatic->CurrentEV();
+            statistics.RenderSize  = renderSize;
+            statistics.DisplaySize = view.Viewport;
+            if (view.EffectiveAA != AntiAliasing::TAA && target.GetFsr3Upscaler())
+            {
+                target.ReleaseFsr3Upscaler();
+                // The general pool intentionally retains allocations on empty graphs. An AA-mode
+                // transition must also release the FSR scratch images it cached for this view.
+                target.GetTransientPool() = {};
+            }
+            statistics.EffectiveAA      = view.EffectiveAA;
+            statistics.EffectiveSamples = frame.Samples;
+            if (frame.Samples == 1)
+                target.GetTransientPool().DiscardMultisampled();
         }
-        else
-            target.GetAutoExposure().reset();
-        if (sceneView)
-            sceneView->GPUExposure = view.GPUExposure;
-
+        {
+            KANS_PROFILE_SCOPE("Begin render device frame");
+            m_Device->BeginFrame();
+        }
+        {
+            KANS_PROFILE_SCOPE("Prepare view exposure");
+            view.GPUExposure    = {};
+            const auto exposure = view.GetPostProcessSettings().Exposure;
+            if (exposure.Mode == ExposureMode::Automatic)
+            {
+                auto previous = target.GetAutoExposure();
+                if (!previous || previous->NeedsReset(world.GetIdentity(), view.CameraCut))
+                {
+                    target.InvalidateTemporalHistory();
+                    target.GetAutoExposure() = previous;
+                }
+                auto& automatic = target.GetAutoExposure();
+                if (!automatic)
+                    automatic = std::make_shared<AutoExposurePass>();
+                automatic->Prepare(*m_Device,
+                                   world.GetIdentity(),
+                                   view.CameraCut,
+                                   std::clamp(exposure.ManualEV100, exposure.Automatic.MinEV, exposure.Automatic.MaxEV),
+                                   exposure.Compensation);
+                view.GPUExposure            = automatic->Input();
+                result.Stats.AutoExposureEV = automatic->CurrentEV();
+            }
+            else
+                target.GetAutoExposure().reset();
+            if (sceneView)
+                sceneView->GPUExposure = view.GPUExposure;
+        }
         double                        executeStart = 0;
         std::shared_ptr<GraphCapture> capture;
         try
         {
-            const auto* gpuCulling    = std::getenv("KANS_GPU_MESH_CULLING");
-            const auto  cullingSwitch = gpuCulling ? std::string_view(gpuCulling) : std::string_view();
-            const bool  useGpuCulling =
-                view.GpuCulling.value_or(cullingSwitch == "1" || rendering->View.Draws.size() >= 128);
-            if (useGpuCulling && view.Pipeline == "Forward" && frame.Samples == 1 && cullingSwitch != "0" &&
-                m_Device->GetIndirectCapabilities().DrawCount)
             {
-                auto& storage = rendering->Output.GetGpuMeshCulling();
-                if (!storage)
-                    storage = std::make_shared<GpuMeshCulling>();
-                rendering->GpuCulling = storage.get();
-                storage->Begin(statistics.Frame);
-            }
-            statistics.StaticBatches = rendering->PrepareStaticBatches(worldDrawCount);
-            ParticleRenderFeature particles;
-            particles.Prepare(rendering->View, *rendering);
-            if (view.Features)
-                view.Features->Prepare(rendering->View, *rendering);
-            rendering->PrepareDrawLists();
-            rendering->PrepareTemporal();
-            pipeline->Prepare(rendering->View);
-            if (sceneView)
-            {
-                view          = *sceneView;
-                view.Viewport = target.GetSize();
-                pipeline->Prepare(view);
-            }
-            if (view.Debug.CaptureGraph)
-            {
-                capture = target.GetGraphCapture();
-                capture->BeginFrame(view.Debug,
-                                    statistics.Frame,
-                                    DeviceProjection(view.Scene.sceneCamera.camera.GetProjectionMatrix(),
-                                                     m_Device->GetCoordinateConventions()));
+                KANS_PROFILE_SCOPE("Prepare view pipeline and features");
+                const auto* gpuCulling    = std::getenv("KANS_GPU_MESH_CULLING");
+                const auto  cullingSwitch = gpuCulling ? std::string_view(gpuCulling) : std::string_view();
+                const bool  useGpuCulling =
+                    view.GpuCulling.value_or(cullingSwitch == "1" || rendering->View.Draws.size() >= 128);
+                if (useGpuCulling && view.Pipeline == "Forward" && frame.Samples == 1 && cullingSwitch != "0" &&
+                    m_Device->GetIndirectCapabilities().DrawCount)
+                {
+                    auto& storage = rendering->Output.GetGpuMeshCulling();
+                    if (!storage)
+                        storage = std::make_shared<GpuMeshCulling>();
+                    rendering->GpuCulling = storage.get();
+                    storage->Begin(statistics.Frame);
+                }
+                statistics.StaticBatches = rendering->PrepareStaticBatches(worldDrawCount);
+                ParticleRenderFeature particles;
+                particles.Prepare(rendering->View, *rendering);
+                if (view.Features)
+                    view.Features->Prepare(rendering->View, *rendering);
+                rendering->PrepareDrawLists();
+                rendering->PrepareTemporal();
+                pipeline->Prepare(rendering->View);
+                if (sceneView)
+                {
+                    view          = *sceneView;
+                    view.Viewport = target.GetSize();
+                    pipeline->Prepare(view);
+                }
+                if (view.Debug.CaptureGraph)
+                {
+                    capture = target.GetGraphCapture();
+                    capture->BeginFrame(view.Debug,
+                                        statistics.Frame,
+                                        DeviceProjection(view.Scene.sceneCamera.camera.GetProjectionMatrix(),
+                                                         m_Device->GetCoordinateConventions()));
+                }
             }
             result.Graph.SetExecutionDebug(&target.GetFrameProfiler(), statistics.Frame, capture.get());
             pipeline->Build(result.Graph, *rendering);
             // Graphs are per view. Shared material textures render once before this graph's views sample them.
             if (view.Assets)
             {
+                KANS_PROFILE_SCOPE("Update material render textures");
                 const auto* application = Application::TryGet();
                 const auto  token       = view.RenderTextureFrame.value_or(
                     application ? application->GetFrameNumber() : uint64_t(std::hash<float> {}(view.Time)));
@@ -772,32 +799,43 @@ namespace Kans
             m_Device->EndFrame();
             throw;
         }
-        m_Device->EndFrame();
-        statistics.ExecuteSubmitMilliseconds = RenderClockMilliseconds() - executeStart;
-        statistics.PassRecordMilliseconds    = result.Graph.PassRecordMilliseconds();
-        statistics.Passes                    = result.Graph.Statistics();
-        statistics.Gpu                       = target.GetFrameProfiler().Latest();
-        statistics.Draws                     = RenderHardware::CommandStatistics {};
-        for (auto& pass : statistics.Passes)
         {
-            if (pass.Culled)
-                continue;
-            if (!pass.Draws)
-                statistics.Draws.reset();
-            else if (statistics.Draws)
+            KANS_PROFILE_SCOPE("End render device frame");
+            m_Device->EndFrame();
+        }
+        statistics.ExecuteSubmitMilliseconds = RenderClockMilliseconds() - executeStart;
+        {
+            KANS_PROFILE_SCOPE("Collect render view pass statistics");
+            statistics.PassRecordMilliseconds = result.Graph.PassRecordMilliseconds();
+            statistics.Passes                 = result.Graph.Statistics();
+            statistics.Gpu                    = target.GetFrameProfiler().Latest();
+            statistics.Draws                  = RenderHardware::CommandStatistics {};
+            std::unordered_map<GraphDebugID, double> gpuTimings;
+            if (statistics.Gpu)
             {
-                statistics.Draws->DrawCalls += pass.Draws->DrawCalls;
-                statistics.Draws->Triangles += pass.Draws->Triangles;
-                statistics.Draws->IndirectDraws += pass.Draws->IndirectDraws;
+                gpuTimings.reserve(statistics.Gpu->Passes.size());
+                for (const auto& gpu : statistics.Gpu->Passes)
+                    gpuTimings[gpu.ID] = gpu.EndMilliseconds - gpu.BeginMilliseconds;
+            }
+            for (auto& pass : statistics.Passes)
+            {
+                if (pass.Culled)
+                    continue;
+                if (!pass.Draws)
+                    statistics.Draws.reset();
+                else if (statistics.Draws)
+                {
+                    statistics.Draws->DrawCalls += pass.Draws->DrawCalls;
+                    statistics.Draws->Triangles += pass.Draws->Triangles;
+                    statistics.Draws->IndirectDraws += pass.Draws->IndirectDraws;
 #ifndef KS_DIST
                 for (size_t category = 0; category < statistics.DrawCategories.size(); ++category)
                     statistics.DrawCategories[category] += pass.Draws->Categories[category];
 #endif
+                }
+                if (const auto gpu = gpuTimings.find(pass.ID); gpu != gpuTimings.end())
+                    pass.GpuMilliseconds = gpu->second;
             }
-            if (statistics.Gpu)
-                for (auto& gpu : statistics.Gpu->Passes)
-                    if (gpu.ID == pass.ID)
-                        pass.GpuMilliseconds = gpu.EndMilliseconds - gpu.BeginMilliseconds;
         }
         if (sceneView)
         {

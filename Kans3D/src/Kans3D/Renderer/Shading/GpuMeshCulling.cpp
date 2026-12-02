@@ -536,7 +536,9 @@ void main() {
                                   DrawCategory                    category,
                                   GraphTexture                    depthPyramid,
                                   const glm::mat4&                projection,
-                                  Handle<RenderHardware::Buffer>* sharedBatches)
+                                  Handle<RenderHardware::Buffer>* sharedBatches,
+                                  GpuMeshCullPass::BatchTable*    cameraTable,
+                                  std::shared_ptr<FrameUniforms>  storage)
     {
         if (pass.Empty())
             return;
@@ -569,14 +571,19 @@ void main() {
         }
         const uint32_t batches    = uint32_t(pass.m_Batches.size());
         auto           parameters = sharedBatches ? *sharedBatches : Handle<RenderHardware::Buffer>();
+        constexpr auto batchWords = sizeof(GpuMeshCullPass::Batch) / sizeof(uint32_t);
+        static_assert(sizeof(GpuMeshCullPass::Batch) == 7 * sizeof(uint32_t));
+        if (cameraTable && cameraTable->Buffer && cameraTable->Batches.size() == batches &&
+            cameraTable->Slots == pass.m_Slots &&
+            std::memcmp(cameraTable->Batches.data(), pass.m_Batches.data(), batches * sizeof(GpuMeshCullPass::Batch)) ==
+                0)
+            parameters = cameraTable->Buffer;
         if (!parameters)
         {
             const size_t bytes =
                 sizeof(batches) + batches * sizeof(GpuMeshCullPass::Batch) + pass.m_Slots.size() * sizeof(uint32_t);
-            parameters =
-                device.CreateBuffer({bytes, BufferUsage::Storage, MemoryUsage::Upload, "GPU mesh culling batches"});
-            constexpr auto batchWords = sizeof(GpuMeshCullPass::Batch) / sizeof(uint32_t);
-            static_assert(batchWords == 7);
+            const BufferDesc desc {bytes, BufferUsage::Storage, MemoryUsage::Upload, "GPU mesh culling batches"};
+            parameters = storage ? storage->AcquireBuffer(device, desc) : device.CreateBuffer(desc);
             std::vector<uint32_t> packed(1 + batches * batchWords + pass.m_Slots.size());
             packed[0] = batches;
             std::memcpy(packed.data() + 1, pass.m_Batches.data(), batches * sizeof(GpuMeshCullPass::Batch));
@@ -584,6 +591,12 @@ void main() {
             parameters->Write(0, packed.data(), bytes);
             if (sharedBatches)
                 *sharedBatches = parameters;
+            if (cameraTable && !cameraTable->Buffer)
+            {
+                cameraTable->Batches = std::move(pass.m_Batches);
+                cameraTable->Slots   = std::move(pass.m_Slots);
+                cameraTable->Buffer  = parameters;
+            }
         }
 
         const auto            batchData = graph.ImportBuffer("GPU mesh culling batches", parameters);
@@ -607,6 +620,8 @@ void main() {
             GraphPassKind::Compute,
             std::move(uses),
             [=, point = m_Point](auto& c) {
+                if (storage)
+                    c.Commands.Retain(storage);
                 BindGroupDesc                    group {pipeline->GetDesc().GroupLayouts.front()};
                 const std::array<GraphBuffer, 4> buffers {source, batchData, vertices, args};
                 for (uint32_t i = 0; i < buffers.size(); ++i)

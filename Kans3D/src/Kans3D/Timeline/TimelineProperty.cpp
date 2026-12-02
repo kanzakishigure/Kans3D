@@ -82,18 +82,17 @@ namespace Kans
             return false;
         if (ApplyPluginTimelineProperty(scene, e, path, value, write))
             return true;
-        std::string field   = path;
+        std::string_view field   = path;
         int         channel = -1;
         if (path.size() > 2 && path[path.size() - 2] == '.')
         {
-            std::string suffix = "xyzw";
-            auto        i      = suffix.find(path.back());
-            if (i == std::string::npos)
-                i = std::string("rgba").find(path.back());
-            if (i != std::string::npos)
+            auto i = std::string_view("xyzw").find(path.back());
+            if (i == std::string_view::npos)
+                i = std::string_view("rgba").find(path.back());
+            if (i != std::string_view::npos)
             {
                 channel = int(i);
-                field   = path.substr(0, path.size() - 2);
+                field.remove_suffix(2);
             }
         }
         if (field.rfind("Material.", 0) == 0)
@@ -105,7 +104,7 @@ namespace Kans
             auto     result = std::from_chars(field.data() + 9, field.data() + dot, slot);
             if (result.ec != std::errc() || result.ptr != field.data() + dot)
                 return false;
-            std::string name = field.substr(dot + 1);
+            const auto name = field.substr(dot + 1);
             if (!e.HasComponent<MaterialParameterDriversComponent>())
             {
                 if (!write)

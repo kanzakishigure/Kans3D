@@ -416,12 +416,18 @@ namespace Kans
             };
 
         public:
-            ShadowSkinning(RenderGraph& graph, Device& device, ShadowResources& shadows, ShadowStatistics& stats) :
-                m_Graph(graph), m_Device(device), m_Shadows(shadows), m_Stats(stats)
+            ShadowSkinning(RenderGraph&      graph,
+                           RenderFrame&      frame,
+                           Device&           device,
+                           ShadowResources&  shadows,
+                           ShadowStatistics& stats) :
+                m_Graph(graph), m_Frame(frame), m_Device(device), m_Shadows(shadows), m_Stats(stats)
             {}
 
-            const ShadowDeformation&
-            Get(const GpuMesh& mesh, const Handle<RenderHardware::Buffer>& palette, bool attributes)
+            const ShadowDeformation& Get(const GpuMesh&                        mesh,
+                                         const Handle<RenderHardware::Buffer>& palette,
+                                         const Ref<const SkinningPose>&        pose,
+                                         bool                                  attributes)
             {
                 const auto [entry, inserted] = m_Meshes.try_emplace({&mesh, palette.get()});
                 auto& deformation            = entry->second;
@@ -429,12 +435,11 @@ namespace Kans
                     return deformation;
 
                 const bool                                          smooth = attributes && bool(mesh.SmoothNormals);
-                const std::array<Handle<RenderHardware::Buffer>, 5> inputs {mesh.Vertices,
-                                                                            mesh.Skin,
-                                                                            palette,
-                                                                            mesh.MorphDeltas ? mesh.MorphDeltas :
-                                                                                               palette,
-                                                                            smooth ? mesh.SmoothNormals : palette};
+                std::array<Handle<RenderHardware::Buffer>, 5> inputs {mesh.Vertices,
+                                                                      mesh.Skin,
+                                                                      palette,
+                                                                      mesh.MorphDeltas ? mesh.MorphDeltas : palette,
+                                                                      smooth ? mesh.SmoothNormals : palette};
                 const auto                                          limit = m_Device.GetBufferLimits();
                 const auto stride = attributes ? ShadowDeformedStride : ShadowPositionStride;
                 const auto bytes  = uint64_t(mesh.VertexCount) * stride;
@@ -474,10 +479,35 @@ namespace Kans
                 Handle<RenderHardware::Buffer> output;
                 try
                 {
-                    output = m_Device.CreateBuffer({size_t(bytes),
-                                                    BufferUsage::Vertex | BufferUsage::Storage,
-                                                    MemoryUsage::DeviceLocal,
-                                                    "Shadow deformed vertices"});
+                    if (!m_Frame.UniformStorage)
+                        m_Frame.UniformStorage = m_Frame.Services.AcquireFrameUniforms();
+                    output = m_Frame.UniformStorage->AcquireBuffer(m_Device,
+                                                                   {size_t(bytes),
+                                                                    BufferUsage::Vertex | BufferUsage::Storage,
+                                                                    MemoryUsage::DeviceLocal,
+                                                                    "Shadow deformed vertices"});
+                    if (palette != mesh.BindPalette)
+                    {
+                        // A retained compute descriptor must not pin the mutable palette in the asset cache.
+                        // Snapshot the packed palette into this lease and reuse its descriptor after the fence.
+                        auto& snapshot = m_Palettes[palette.get()];
+                        if (!snapshot)
+                        {
+                            const auto& data   = m_Frame.Assets()->GetSkinningPaletteData(pose, &mesh);
+                            auto        upload = m_Frame.UniformStorage->AcquireBuffer(m_Device,
+                                                                                       {palette->GetDesc().Bytes,
+                                                                                        BufferUsage::Storage,
+                                                                                        MemoryUsage::Upload,
+                                                                                        "Shadow skinning palette"});
+                            upload->Write(0, data.data(), data.size() * sizeof(glm::mat4));
+                            snapshot = std::move(upload);
+                        }
+                        inputs[2] = snapshot;
+                        if (!mesh.MorphDeltas)
+                            inputs[3] = snapshot;
+                        if (!smooth)
+                            inputs[4] = snapshot;
+                    }
                 }
                 catch (const std::runtime_error&)
                 {
@@ -487,16 +517,19 @@ namespace Kans
                 if (!m_Dispatches)
                 {
                     m_Dispatches = std::make_shared<std::vector<Dispatch>>();
-                    m_Pass =
-                        m_Graph.AddPass("Shadow skinning", GraphPassKind::Compute, {}, [jobs = m_Dispatches](auto& c) {
-                            for (const auto& job : *jobs)
-                            {
-                                c.Commands.BindComputePipeline(job.Pipeline);
-                                c.Commands.BindGroup(job.Group);
-                                c.Commands.PushConstants(0, &job.Vertices, sizeof(job.Vertices));
-                                c.Commands.Dispatch(job.Width, job.Height, 1);
-                            }
-                        });
+                    m_Pass       = m_Graph.AddPass("Shadow skinning",
+                                                   GraphPassKind::Compute,
+                                                   {},
+                                                   [jobs = m_Dispatches, storage = m_Frame.UniformStorage](auto& c) {
+                                                 c.Commands.Retain(storage);
+                                                 for (const auto& job : *jobs)
+                                                 {
+                                                     c.Commands.BindComputePipeline(job.Pipeline);
+                                                     c.Commands.BindGroup(job.Group);
+                                                     c.Commands.PushConstants(0, &job.Vertices, sizeof(job.Vertices));
+                                                     c.Commands.Dispatch(job.Width, job.Height, 1);
+                                                 }
+                                                   });
                 }
                 BindGroupDesc group {pipeline->GetDesc().GroupLayouts.front()};
                 for (uint32_t i = 0; i < inputs.size(); ++i)
@@ -509,8 +542,11 @@ namespace Kans
                 }
                 m_Graph.AddUse(m_Pass, {deformation.Resource, GraphAccess::StorageWrite});
                 group.Entries.push_back({uint32_t(inputs.size()), output, 0, size_t(bytes)});
-                m_Dispatches->push_back(
-                    {pipeline, m_Device.CreateBindGroup(group), mesh.VertexCount, width, 1 + (groups - 1) / width});
+                m_Dispatches->push_back({pipeline,
+                                         m_Frame.UniformStorage->Group(m_Device, group),
+                                         mesh.VertexCount,
+                                         width,
+                                         1 + (groups - 1) / width});
                 ++m_Stats.SkinningDispatches;
                 m_Stats.SkinningBytes += bytes;
                 return deformation;
@@ -518,6 +554,8 @@ namespace Kans
 
         private:
             RenderGraph&                                                                          m_Graph;
+            RenderFrame&                                                                          m_Frame;
+            std::unordered_map<const RenderHardware::Buffer*, Handle<RenderHardware::Buffer>>     m_Palettes;
             Device&                                                                               m_Device;
             ShadowResources&                                                                      m_Shadows;
             ShadowStatistics&                                                                     m_Stats;
@@ -1231,6 +1269,7 @@ void main() {
         struct PreparedCaster
         {
             bool                                           Resolved = false;
+            InstanceDrawKey                                InstanceKey;
             const GpuMesh*                                 Mesh     = nullptr;
             const GpuMaterialBindings*                     Bindings = nullptr;
             const GpuShader*                               Shader   = nullptr;
@@ -1294,7 +1333,7 @@ void main() {
         };
         MeshInstanceBatches            casterBatches;
         std::vector<InstanceMatrices>  shadowMatrices;
-        ShadowSkinning                     skinning(graph, *device, *shadows, view.ShadowStats);
+        ShadowSkinning                     skinning(graph, frame, *device, *shadows, view.ShadowStats);
         const auto*                        skinningSwitch = std::getenv("KANS_SHADOW_SKINNING");
         const bool                         shareSkinning  = !skinningSwitch || std::string_view(skinningSwitch) != "0";
         std::unordered_set<const GpuMesh*> authoredDeformation;
@@ -1347,6 +1386,8 @@ void main() {
                 entry.NormalMatrix = glm::transpose(glm::inverse(proxy.Transform));
             if (mesh->Skin)
                 entry.Palette = frame.Assets()->GetSkinningPalette(proxy.SkinPose, mesh);
+            if (!mesh->Skin && mesh->MorphTargets.empty() && !proxy.Parameters)
+                entry.InstanceKey = {mesh, bindings, proxy.Section, 0};
         };
         const auto prepareList = [&](const std::vector<size_t>& indices) -> CasterList& {
             const auto [it, inserted] = lists.try_emplace(&indices);
@@ -1439,6 +1480,7 @@ void main() {
             }
             return list;
         };
+        const auto environmentSampler = frame.Services.GetMaterialEnvironmentSampler();
         auto recordGeometry = [&](std::string                            name,
                                   const Handle<RenderHardware::Texture>& texture,
                                   uint32_t                               face,
@@ -1546,10 +1588,7 @@ void main() {
                 const auto& entry = prepared[casterIndex];
                 if (!entry.Mesh)
                     continue;
-                const bool eligible = !entry.Mesh->Skin && entry.Mesh->MorphTargets.empty() && !proxy.Parameters;
-                casterBatches.Add(casterIndex,
-                                  {eligible ? entry.Mesh : nullptr, entry.Bindings, proxy.Section, 0},
-                                  entry.Caster != nullptr);
+                casterBatches.Add(casterIndex, entry.InstanceKey, entry.Caster != nullptr);
             }
             const auto trackMaterial = [&](size_t index) {
                 const auto& slot = prepared[index].Bindless;
@@ -1620,13 +1659,14 @@ void main() {
                 pass.Object             = entry.Object.Buffer;
                 pass.ObjectOffset       = entry.Object.Offset;
                 pass.Environment        = environment;
-                pass.EnvironmentSampler = frame.Services.GetMaterialEnvironmentSampler();
+                pass.EnvironmentSampler = environmentSampler;
                 pass.Shadows            = fallback;
                 pass.ShadowDepth        = true;
                 pass.DepthFront         = point ? FrontFace::Clockwise : FrontFace::CounterClockwise;
                 if (shareSkinning && pass.Palette)
                 {
-                    const auto& deformation = skinning.Get(*mesh, pass.Palette, authoredDeformation.count(mesh) != 0);
+                    const auto& deformation =
+                        skinning.Get(*mesh, pass.Palette, proxy.SkinPose, authoredDeformation.count(mesh) != 0);
                     if (deformation.Vertices)
                     {
                         pass.Palette                = {};

@@ -88,7 +88,7 @@ namespace Kans
         commands->SetScissor({0, 0, View.Viewport.x, View.Viewport.y});
         if (Assets() && !View.MaterialOrder.empty())
         {
-            auto frame            = View.LightingUniforms.value_or(MakeLightingUniforms(View.Scene));
+            auto frame            = View.LightingUniforms ? *View.LightingUniforms : MakeLightingUniforms(View.Scene);
             frame.View            = View.Scene.sceneCamera.viewMatrix;
             const auto projection = View.Scene.sceneCamera.camera.GetProjectionMatrix();
             // Keep the multiplication order identical to DrawShaderMaterials.
@@ -110,8 +110,7 @@ namespace Kans
             const auto   align      = [alignment](size_t n) { return (n + alignment - 1) / alignment * alignment; };
             const size_t frameBytes = align(sizeof(frame)), stride = align(sizeof(EngineObjectUniforms));
             // One upload allocation for this pass; every draw owns immutable aligned ranges.
-            const auto                    localBatches = CameraBatches ? MeshInstanceBatches() : MaterialBatches(View);
-            const auto&                   batches      = CameraBatches ? *CameraBatches : localBatches;
+            const auto&                                                 batches = GetCameraBatches();
             std::vector<InstanceMatrices> matrices;
             std::unordered_map<const GpuMaterialBindings*, PrepassDraw> gpuMaterials;
             std::unordered_set<const BindlessMaterial*>                 bindlessTextures;
@@ -120,7 +119,10 @@ namespace Kans
             std::vector<uint8_t> packed(frameBytes + stride * batches.Groups.size());
             std::memcpy(packed.data(), &frame, sizeof(frame));
             size_t               range       = 0;
-            const auto           environment = GetMaterialEnvironment();
+            const auto           environment        = GetMaterialEnvironment();
+            const auto           environmentSampler = Services.GetMaterialEnvironmentSampler();
+            const auto           areaFallback       = Assets()->GetAreaLightFallback();
+            const auto           shadowFallback     = Assets()->GetShadowFallback();
             CameraCullSubmission submissions(*this, *commands, &cull);
             for (const auto& batch : batches.Groups)
             {
@@ -186,9 +188,9 @@ namespace Kans
                 data.Section            = draw.Section;
                 data.Parameters         = draw.Parameters;
                 data.Environment        = environment;
-                data.EnvironmentSampler = Services.GetMaterialEnvironmentSampler();
-                data.AreaLighting       = Assets()->GetAreaLightFallback();
-                data.Shadows            = Assets()->GetShadowFallback();
+                data.EnvironmentSampler = environmentSampler;
+                data.AreaLighting       = areaFallback;
+                data.Shadows            = shadowFallback;
                 data.Palette =
                     mesh->Skin ? Assets()->GetSkinningPalette(draw.SkinPose, mesh) : Handle<RenderHardware::Buffer>();
                 const bool smooth = selected != SIZE_MAX && shader->Passes[selected].UsesSmoothNormals;
@@ -349,7 +351,12 @@ namespace Kans
                                  CameraCullProjection(false),
                                  uses,
                                  name,
-                                 DrawCategory::Auxiliary);
+                                 DrawCategory::Auxiliary,
+                                 GraphTexture(-1),
+                                 glm::mat4(1),
+                                 nullptr,
+                                 &CameraCullTable,
+                                 UniformStorage);
         const auto pass = graph.AddRecordedPass(name, std::move(uses), commands, recordMilliseconds);
         if (pass)
             graph.OrderAfter(pass, pass - 1);

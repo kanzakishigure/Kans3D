@@ -60,6 +60,12 @@ namespace Kans
     void RenderFrame::PrepareDrawLists()
     {
         KANS_PROFILE_SCOPE("Prepare scene draw lists");
+        CameraBatches.reset();
+        DrawOverlaps.reset();
+        CameraGeometry.clear();
+        CameraMaterials.reset();
+        CameraCullSource = {};
+        CameraCullTable  = {};
         if (!View.Highlights.Isolate.empty())
         {
             View.Draws.erase(std::remove_if(View.Draws.begin(),
@@ -98,11 +104,19 @@ namespace Kans
             const GpuShader*           Shader   = nullptr;
             bool                       Surface = true, Instances = false;
         };
-        std::array<std::unordered_map<AssetID, MaterialState>, 2> materials;
-        std::map<MeshKey, const GpuMesh*>                         meshes;
-        const bool gpuCamera = GpuCulling && GpuMeshCulling::Fits(*GetDevice(), View.Draws.size());
-        for (auto& draw : View.Draws)
+        struct PreparedMesh
         {
+            const GpuMesh*                  Mesh = nullptr;
+            std::shared_ptr<StaticGeometry> Geometry;
+            bool                            GeometryResolved = false;
+        };
+        std::array<std::unordered_map<AssetID, MaterialState>, 2> materials;
+        std::map<MeshKey, PreparedMesh>                           meshes;
+        const bool gpuCamera = GpuCulling && GpuMeshCulling::Fits(*GetDevice(), View.Draws.size());
+        const bool poolGeometry = gpuCamera && GetDevice()->GetIndirectCapabilities().MaxDrawCount > 1;
+        for (size_t i = 0; i < View.Draws.size(); ++i)
+        {
+            auto& draw                 = View.Draws[i];
             draw.InstanceMesh          = nullptr;
             draw.InstanceBindings      = nullptr;
             draw.InstanceShader        = nullptr;
@@ -110,7 +124,7 @@ namespace Kans
             draw.GpuCull               = false;
             const auto [mesh, newMesh] = meshes.try_emplace(draw.Mesh);
             if (newMesh)
-                mesh->second = GetMesh(draw.Mesh, false);
+                mesh->second.Mesh = GetMesh(draw.Mesh, false);
             const bool debug                   = draw.ViewMode != SceneViewMode::Lit;
             const auto [material, newMaterial] = materials[debug].try_emplace(draw.Material);
             auto& state                        = material->second;
@@ -148,7 +162,7 @@ namespace Kans
                         Assets()->GetInstancedProgram(shader->Program);
                 }
             }
-            const auto* geometry = mesh->second;
+            const auto* geometry = mesh->second.Mesh;
             draw.Ready = state.Surface && geometry && draw.Section < geometry->Sections.size() && state.Bindings;
             if (!draw.Ready)
                 continue;
@@ -166,6 +180,18 @@ namespace Kans
                                draw.Stencil == ModelStencilMode::Disabled &&
                                (draw.Render.AlphaMode == MaterialAlphaMode::Opaque ||
                                 draw.Render.AlphaMode == MaterialAlphaMode::Mask);
+                if (poolGeometry && draw.GpuCull)
+                {
+                    auto& prepared = mesh->second;
+                    if (!prepared.GeometryResolved)
+                    {
+                        prepared.Geometry         = Assets()->GetStaticGeometry(draw.Mesh, *geometry);
+                        prepared.GeometryResolved = true;
+                    }
+                    if (CameraGeometry.empty())
+                        CameraGeometry.resize(View.Draws.size());
+                    CameraGeometry[i] = {geometry, prepared.Geometry};
+                }
             }
         }
     }
@@ -184,12 +210,14 @@ namespace Kans
 
     void RenderFrame::PrepareCameraCulling(RenderGraph& graph)
     {
+        KANS_PROFILE_SCOPE("Prepare camera culling");
         if (!GpuCulling ||
             std::none_of(View.Draws.begin(), View.Draws.end(), [](const auto& draw) { return draw.GpuCull; }))
             return;
         auto&                        source = GpuCulling->Camera;
         if (Assets() && GetDevice()->GetBindlessTextureLimit())
         {
+            CameraBatches.reset();
             CameraMaterials = std::make_shared<CameraMaterialSlots>(View.Draws.size());
             std::unordered_map<AssetID, std::shared_ptr<BindlessMaterial>> slots;
             for (size_t i = 0; i < View.Draws.size(); ++i)
@@ -230,7 +258,20 @@ namespace Kans
                 instances[i].Matrices.NormalMatrix[3][3] = 1.0f;
         }
         CameraCullSource = source.Update(graph, *GetDevice(), std::move(instances));
-        CameraBatches    = MaterialBatches(View, nullptr, false, false, true);
+    }
+
+    const MeshInstanceBatches& RenderFrame::GetCameraBatches()
+    {
+        if (!CameraBatches)
+            CameraBatches = MaterialBatches(View, nullptr, false, false, bool(CameraMaterials));
+        return *CameraBatches;
+    }
+
+    const std::shared_ptr<StaticGeometry>& RenderFrame::GetCameraGeometry(size_t index, const GpuMesh& mesh) const
+    {
+        static const std::shared_ptr<StaticGeometry> empty;
+        return index < CameraGeometry.size() && CameraGeometry[index].Mesh == &mesh ? CameraGeometry[index].Geometry :
+                                                                                      empty;
     }
 
     void CameraCullSubmission::Flush()
@@ -253,8 +294,8 @@ namespace Kans
     {
         const auto& view    = m_Frame.View;
         const auto& item    = view.MaterialOrder[batch.First];
-        const auto& meshKey = view.Draws[item.DrawIndex].Mesh;
-        auto geometry       = m_Cull->MaxDrawCount() > 1 ? m_Frame.Assets()->GetStaticGeometry(meshKey, mesh) : nullptr;
+        const auto& shared   = m_Frame.GetCameraGeometry(item.DrawIndex, mesh);
+        const auto* geometry = m_Cull->MaxDrawCount() > 1 ? shared.get() : nullptr;
         const auto& section = mesh.Sections[data.Section];
         if (!geometry)
         {
@@ -285,12 +326,12 @@ namespace Kans
             Flush();
             m_Shader        = &shader;
             m_Data          = data;
-            m_Data.Geometry = geometry;
+            m_Data.Geometry = shared;
             m_ObjectRender  = render;
             m_Draw          = m_Cull->BeginDraw();
         }
-        if (m_Retained.insert(geometry.get()).second)
-            m_Commands.Retain(geometry);
+        if (m_Retained.insert(geometry).second)
+            m_Commands.Retain(shared);
         m_Cull->Append(
             m_Draw,
             batch,
@@ -508,14 +549,31 @@ namespace Kans
         if (view.MaterialOrder.empty())
             return;
         const auto& ready   = view.MaterialOrder;
-        const auto  localBatches = cull && CameraBatches ?
+        const bool  primary = !suppliedView && tag.empty();
+        bool        shared  = primary && (cull || transparentOnly == true || PrepassDraws.ByDraw.empty());
+        if (primary && !shared && !CameraMaterials)
+        {
+            // Mixed prepass coverage changes the pipeline sort key for opaque draws.
+            // Uniform coverage gives the same groups and relative order as the prepass.
+            bool covered = false, uncovered = false;
+            for (const auto& item : ready)
+            {
+                if (item.Text || item.UI || item.AlwaysOnTop || view.Draws[item.DrawIndex].InstanceOrdered)
+                    continue;
+                if (PrepassDraws.Get(item.DrawIndex))
+                    covered = true;
+                else
+                    uncovered = true;
+            }
+            shared = !covered || !uncovered;
+        }
+        const auto  localBatches = shared ?
                                        MeshInstanceBatches() :
                                        MaterialBatches(view, tag.empty() && !suppliedView ? &PrepassDraws : nullptr);
-        // The prepass assigns one material snapshot to every member of an existing group.
-        const auto&                   batches = cull && CameraBatches ? *CameraBatches : localBatches;
+        const auto& batches      = shared ? GetCameraBatches() : localBatches;
         std::vector<InstanceMatrices> matrices;
         auto*               commands = &commandList;
-        EngineFrameUniforms frame    = View.LightingUniforms.value_or(MakeLightingUniforms(View.Scene));
+        EngineFrameUniforms frame = View.LightingUniforms ? *View.LightingUniforms : MakeLightingUniforms(View.Scene);
         // Contact depth is available only for the opaque single-sample scene pass.
         if (!ContactDepth)
         {
@@ -546,12 +604,29 @@ namespace Kans
         const size_t alignment   = Services.GetDevice()->GetBufferBindingAlignment(BindingType::UniformBuffer);
         const auto   align       = [alignment](size_t n) { return (n + alignment - 1) / alignment * alignment; };
         const size_t frameStride = align(sizeof(frame)), objectStride = align(sizeof(EngineObjectUniforms));
+        const auto   inPhase = [&](const ViewReadyDraw& item) {
+            return !transparentOnly ||
+                   *transparentOnly == (item.Text || item.UI || IsTransparentMaterial(item.Render.AlphaMode));
+        };
+        size_t                       frameSlots = 0, objectSlots = 0;
+        std::optional<SceneViewMode> previousMode;
+        for (const auto& batch : batches.Groups)
+        {
+            const auto& item = ready[batch.First];
+            if (item.Text || item.UI || !inPhase(item))
+                continue;
+            ++objectSlots;
+            const auto mode = view.Draws[item.DrawIndex].ViewMode;
+            if (!previousMode || *previousMode != mode)
+                ++frameSlots;
+            previousMode = mode;
+        }
         // Each draw owns disjoint immutable ranges until command/frame retirement.
-        if (ready.empty())
-            return;
-        const auto frameUpload =
-            AllocateUniforms(commandList, frameStride * batches.Groups.size(), bool(View.GPUExposure));
-        const auto objectUpload = AllocateUniforms(commandList, objectStride * batches.Groups.size());
+        const auto frameUpload = frameSlots ?
+                                     AllocateUniforms(commandList, frameStride * frameSlots, bool(View.GPUExposure)) :
+                                     UniformRange {};
+        const auto objectUpload =
+            objectSlots ? AllocateUniforms(commandList, objectStride * objectSlots) : UniformRange {};
         auto       frames = frameUpload.Buffer, objects = objectUpload.Buffer;
         const bool writeTemporalMasks = TemporalMasks != uint32_t(-1) && tag.empty() && !suppliedView;
         const auto materialTarget     = [&](LoadOp load, bool hdr, bool invalidate = false) {
@@ -627,8 +702,7 @@ namespace Kans
             const auto& item = ready[batch.First];
             if (View.EffectiveAA == AntiAliasing::TAA && item.AlwaysOnTop && (item.Text || item.UI))
                 continue; // Overlay text/UI uses the unjittered display-size continuation.
-            if (transparentOnly &&
-                *transparentOnly != (item.Text || item.UI || IsTransparentMaterial(item.Render.AlphaMode)))
+            if (!inPhase(item))
                 continue;
             if (item.UI)
             {
@@ -684,32 +758,33 @@ namespace Kans
                 continue;
             const auto* prepass = tag.empty() && !suppliedView ? PrepassDraws.Get(item.DrawIndex) : nullptr;
             const auto& render = item.Render;
-            frame              = litFrame;
-            frame.DebugView    = draw.ViewMode == SceneViewMode::BaseColor      ? 1.0f :
-                                 draw.ViewMode == SceneViewMode::Normals        ? 2.0f :
-                                 draw.ViewMode == SceneViewMode::Wireframe      ? 3.0f :
-                                 draw.ViewMode == SceneViewMode::ShadowCascades ? 4.0f :
-                                                                                  0.0f;
-            if (draw.ViewMode == SceneViewMode::Wireframe)
+            const float debugView = draw.ViewMode == SceneViewMode::BaseColor      ? 1.0f :
+                                    draw.ViewMode == SceneViewMode::Normals        ? 2.0f :
+                                    draw.ViewMode == SceneViewMode::Wireframe      ? 3.0f :
+                                    draw.ViewMode == SceneViewMode::ShadowCascades ? 4.0f :
+                                                                                     0.0f;
+            if (!uploadedDebugView || *uploadedDebugView != debugView)
             {
-                // The wireframe diagnostic intentionally retains its phase-one appearance.
-                frame.LightingInfo.x = EngineLightCount;
-                frame.LightingInfo.z = 0;
-                for (uint32_t i = 0; i < EngineLightCount; ++i)
+                frame           = litFrame;
+                frame.DebugView = debugView;
+                if (draw.ViewMode == SceneViewMode::Wireframe)
                 {
-                    frame.PointPositions[i] = glm::vec4(View.Scene.pointLight.Position, 1);
-                    frame.PointRadiance[i] =
-                        glm::vec4(LightRadiance(View.Scene.pointLight,
-                                                ToCandela(View.Scene.pointLight.Intensity, View.Scene.pointLight.Unit)),
-                                  0);
-                    frame.PointRanges[i / 4][i % 4]        = 0;
-                    frame.PointDiffuseScales[i / 4][i % 4] = 1;
-                    frame.PointSpecular[i]  = glm::vec4(1);
+                    // The wireframe diagnostic intentionally retains its phase-one appearance.
+                    frame.LightingInfo.x = EngineLightCount;
+                    frame.LightingInfo.z = 0;
+                    for (uint32_t i = 0; i < EngineLightCount; ++i)
+                    {
+                        frame.PointPositions[i] = glm::vec4(View.Scene.pointLight.Position, 1);
+                        frame.PointRadiance[i]  = glm::vec4(
+                            LightRadiance(View.Scene.pointLight,
+                                          ToCandela(View.Scene.pointLight.Intensity, View.Scene.pointLight.Unit)),
+                            0);
+                        frame.PointRanges[i / 4][i % 4]        = 0;
+                        frame.PointDiffuseScales[i / 4][i % 4] = 1;
+                        frame.PointSpecular[i]                 = glm::vec4(1);
+                    }
+                    frame.DirectionalDirection = frame.DirectionalAmbient = glm::vec4(0);
                 }
-                frame.DirectionalDirection = frame.DirectionalAmbient = glm::vec4(0);
-            }
-            if (!uploadedDebugView || *uploadedDebugView != frame.DebugView)
-            {
                 if (uploadedDebugView)
                     ++frameRange;
                 frames->Write(frameUpload.Offset + frameRange * frameStride, &frame, sizeof(frame));
