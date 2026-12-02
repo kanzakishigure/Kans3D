@@ -221,6 +221,7 @@ namespace Kans
             add(data.DepthFront);
             add(data.ConstantBias);
             add(data.SlopeBias);
+            add(data.DeformedPositionStride);
             add(mesh.VertexBindings.size());
             for (const auto& binding : mesh.VertexBindings)
             {
@@ -377,9 +378,23 @@ namespace Kans
                                                      [](const auto& a) { return a.BufferSlot == 1; }),
                                       desc.Attributes.end());
             }
+            if (data.DeformedPositions)
+            {
+                desc.VertexBindings.push_back({1, data.DeformedPositionStride, false});
+                for (auto& attribute : desc.Attributes)
+                    if (attribute.Location == 0 || (extraPass && (attribute.Location == 1 || attribute.Location == 4)))
+                    {
+                        attribute.BufferSlot = 1;
+                        attribute.Offset     = attribute.Location == 0 ? 0 : attribute.Location == 1 ? 12 : 24;
+                    }
+                if (extraPass)
+                    desc.Attributes.push_back({5, 0, 0, VertexFormat::Float3}); // Authored rest position.
+            }
             if (smoothNormals)
             {
-                if (smoothStream)
+                if (data.DeformedPositions && extraPass)
+                    desc.Attributes.push_back({7, 1, 40, VertexFormat::Float3});
+                else if (smoothStream)
                 {
                     desc.VertexBindings.push_back({2, 12, false});
                     desc.Attributes.push_back({7, 2, 0, VertexFormat::Float3});
@@ -572,8 +587,13 @@ namespace Kans
             commands.BindVertexBuffers({{0, mesh.Vertices, 0}, {1, mesh.Skin, 0}});
         }
         else
-            commands.BindVertexBuffers({{0, mesh.BindVertices ? mesh.BindVertices : mesh.Vertices, 0}});
-        if (smoothStream)
+        {
+            commands.BindVertexBuffers(
+                {{0, data.DeformedPositions || !mesh.BindVertices ? mesh.Vertices : mesh.BindVertices, 0}});
+            if (data.DeformedPositions)
+                commands.BindVertexBuffers({{1, data.DeformedPositions, 0}});
+        }
+        if (smoothStream && !(data.DeformedPositions && extraPass))
             commands.BindVertexBuffers({{2,
                                          data.Geometry                      ? data.Geometry->SmoothNormals :
                                          !skinned && mesh.BindSmoothNormals ? mesh.BindSmoothNormals :

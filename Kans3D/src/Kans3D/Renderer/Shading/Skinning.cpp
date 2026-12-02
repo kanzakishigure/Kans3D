@@ -8,14 +8,14 @@
 #include "Kans3D/Renderer/Shading/SkinningSource.h"
 namespace Kans
 {
-    std::string
-    SkinningEvaluationGLSL(bool normal, bool tangent, bool smoothNormal, bool smoothNormalFallback, bool normalLines)
+    static std::string
+    SkinningEvaluation(bool normal, bool tangent, bool smoothNormal, bool smoothNormalFallback, const char* vertex)
     {
         std::string source;
         // Palette matrices retain their A1 ABI. A tagged final matrix describes the active
         // list appended after the joints. Untagged legacy palettes have no morphs.
         source += ShaderText::Skinning_mat4_header_kans_Palette;
-        source += normalLines ? ShaderText::Skinning_uint_vertex_kans_Deltas : ShaderText::Skinning_uint_vertex_uint_gl;
+        source += vertex;
         source += ShaderText::Skinning_for_uint_i_i;
         // An absent stream aliases the ordinary normal, including its morph deltas.
         // Authored welded streams deliberately retain their bind-pose direction.
@@ -28,16 +28,93 @@ namespace Kans
         source += ShaderText::Skinning_mat4_skin_mat4_if;
         return source;
     }
-    std::variant<ShaderData, AssetError> MakeSkinnedShader(const ShaderData& data, bool smoothNormalFallback)
+    std::string
+    SkinningEvaluationGLSL(bool normal, bool tangent, bool smoothNormal, bool smoothNormalFallback, bool normalLines)
+    {
+        return SkinningEvaluation(normal,
+                                  tangent,
+                                  smoothNormal,
+                                  smoothNormalFallback,
+                                  normalLines ? ShaderText::Skinning_uint_vertex_kans_Deltas :
+                                                ShaderText::Skinning_uint_vertex_uint_gl);
+    }
+
+    std::string ShadowSkinningComputeGLSL(bool attributes, bool smoothStream)
+    {
+        auto source = std::string(R"(#version 450
+layout(local_size_x=)") +
+                      std::to_string(ShadowSkinningGroupSize) + R"() in;
+layout(push_constant) uniform Work { uint VertexCount; };
+layout(set=1,binding=0,std430) readonly buffer RawVertices { float rawVertices[]; };
+struct Influence { uvec4 Joints; vec4 Weights; };
+layout(set=1,binding=1,std430) readonly buffer Influences { Influence influences[]; };
+layout(set=1,binding=2,std430) readonly buffer Palette { mat4 kans_Palette[]; };
+layout(set=1,binding=3,std430) readonly buffer Deltas { uint kans_Deltas[]; };
+layout(set=1,binding=4,std430) readonly buffer SmoothNormals { float smoothNormals[]; };
+layout(set=1,binding=5,std430) writeonly buffer Deformed { float deformed[]; };
+)";
+        source += SkinningMorphVectorGLSL;
+        source += R"(
+void writeVector(uint base, vec3 v) {
+    deformed[base] = v.x;
+    deformed[base+1] = v.y;
+    deformed[base+2] = v.z;
+}
+void main() {
+    uint index = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
+    if (index >= VertexCount) return;
+    uint src = index * 16;
+    vec3 p = vec3(rawVertices[src], rawVertices[src+1], rawVertices[src+2]);
+    uvec4 kans_Joints = influences[index].Joints;
+    vec4 kans_Weights = influences[index].Weights;
+)";
+        if (attributes)
+        {
+            source += R"(
+    vec3 n = vec3(rawVertices[src+3], rawVertices[src+4], rawVertices[src+5]);
+    vec4 kans_RawTangent = vec4(rawVertices[src+12], rawVertices[src+13], rawVertices[src+14], rawVertices[src+15]);
+    vec3 t = kans_RawTangent.xyz;
+    vec3 kans_Normal, kans_SmoothNormal;
+    vec4 kans_Tangent;
+)";
+            source += smoothStream ?
+                          "uint s=index*3; vec3 sn=vec3(smoothNormals[s],smoothNormals[s+1],smoothNormals[s+2]);\n" :
+                          "vec3 sn=n;\n";
+        }
+        source += SkinningEvaluation(attributes, attributes, attributes, !smoothStream, "uint vertex=index;\n");
+        if (attributes)
+        {
+            source += ShaderText::Skinning_kans_Normal_normalize_transpose;
+            source += ShaderText::Skinning_kans_SmoothNormal_normalize_transpose;
+            source += ShaderText::Skinning_kans_Tangent_vec4_normalize;
+            source += R"(
+    uint dst = index * 13;
+    writeVector(dst, kans_DeformedPosition);
+    writeVector(dst+3, kans_Normal);
+    writeVector(dst+6, kans_Tangent.xyz);
+    deformed[dst+9] = kans_Tangent.w;
+    writeVector(dst+10, kans_SmoothNormal);
+)";
+        }
+        else
+            source += "writeVector(index*3, kans_DeformedPosition);\n";
+        source += "}\n";
+        return source;
+    }
+
+    static std::variant<ShaderData, AssetError>
+    MakeDeformedShader(const ShaderData& data, bool smoothNormalFallback, bool precomputed)
     {
         try
         {
             ShaderData result  = data;
             if (!result.DebugName.empty())
-                result.DebugName += smoothNormalFallback ? "/SkinnedNormalFallback" : "/Skinned";
+                result.DebugName += precomputed          ? "/DeformedShadow" :
+                                    smoothNormalFallback ? "/SkinnedNormalFallback" :
+                                                           "/Skinned";
             result.DebugSources.erase(ShaderProductStage::Vertex);
-            auto convert = [smoothNormalFallback, &result](ShaderProgramCode&                         code,
-                                                           std::map<ShaderProductStage, std::string>& sources) {
+            auto convert = [smoothNormalFallback, precomputed, &result](
+                               ShaderProgramCode& code, std::map<ShaderProductStage, std::string>& sources) {
                 for (auto& module : code.Modules)
                     if (module.Stage == ShaderProductStage::Vertex)
                     {
@@ -80,33 +157,6 @@ namespace Kans
                         if (!position)
                             throw std::runtime_error("Skinned vertex shader requires position at location 0");
                         std::string source = compiler.compile();
-                        auto        input  = [&](const char* type, const char* name, const char* raw) {
-                            const std::string declaration = std::string(ShaderText::Skinning_in) + type +
-                                                            ShaderText::Space + name + ShaderText::Semicolon;
-                            const auto        at          = source.find(declaration);
-                            if (at == std::string::npos)
-                                throw std::runtime_error("Cannot build skinning vertex prologue");
-                            source.replace(at,
-                                           declaration.size(),
-                                           std::string(ShaderText::Skinning_in) + type + ShaderText::Space + raw +
-                                               ShaderText::EndStatement + type + ShaderText::Space + name +
-                                               ShaderText::Semicolon);
-                        };
-                        input(ShaderText::Vec3,
-                              ShaderText::Skinning_kans_Position,
-                              ShaderText::Skinning_kans_RawPosition);
-                        if (normal)
-                            input(ShaderText::Vec3,
-                                  ShaderText::Skinning_kans_Normal,
-                                  ShaderText::Skinning_kans_RawNormal);
-                        if (smoothNormal)
-                            input(ShaderText::Vec3,
-                                  ShaderText::Skinning_kans_SmoothNormal,
-                                  ShaderText::Skinning_kans_RawSmoothNormal);
-                        if (tangent)
-                            input(ShaderText::Vec4,
-                                  ShaderText::Skinning_kans_Tangent,
-                                  ShaderText::Skinning_kans_RawTangent);
                         // SPIRV-Cross lowers the vertex include's private initializer into main.
                         // Keep its source at the raw input, before both morph accumulation and skinning.
                         const std::string rest = ShaderText::Skinning_kans_RestPosition_kans_Position;
@@ -115,26 +165,58 @@ namespace Kans
                         const auto main = source.find("void main()");
                         if (main == std::string::npos)
                             throw std::runtime_error("Missing shader main");
-                        source.replace(main, 11, ShaderText::Skinning_void_kans_MaterialMain);
-                        source += ShaderText::Skinning_layout_location_in_uvec4;
-                        source += SkinningMorphVectorGLSL;
-                        source += ShaderText::Skinning_void_main_vec3_p;
-                        if (smoothNormal)
-                            source += ShaderText::Skinning_vec3_sn_kans_RawSmoothNormal;
-                        if (normal)
-                            source += ShaderText::Skinning_vec3_kans_RawNormal;
-                        if (tangent)
-                            source += ShaderText::Skinning_vec3_t_kans_RawTangent;
-                        source +=
-                            SkinningEvaluationGLSL(normal, tangent, smoothNormal, smoothNormalFallback, normalLines);
-                        source += ShaderText::Skinning_kans_Position_kans_DeformedPosition;
-                        if (smoothNormal)
-                            source += ShaderText::Skinning_kans_SmoothNormal_normalize_transpose;
-                        if (normal)
-                            source += ShaderText::Skinning_kans_Normal_normalize_transpose;
-                        if (tangent)
-                            source += ShaderText::Skinning_kans_Tangent_vec4_normalize;
-                        source += ShaderText::Skinning_kans_MaterialMain;
+                        if (precomputed)
+                            source.insert(main, "layout(location=5) in vec3 kans_RawPosition;\n");
+                        else
+                        {
+                            auto input = [&](const char* type, const char* name, const char* raw) {
+                                const std::string declaration = std::string(ShaderText::Skinning_in) + type +
+                                                                ShaderText::Space + name + ShaderText::Semicolon;
+                                const auto        at          = source.find(declaration);
+                                if (at == std::string::npos)
+                                    throw std::runtime_error("Cannot build skinning vertex prologue");
+                                source.replace(at,
+                                               declaration.size(),
+                                               std::string(ShaderText::Skinning_in) + type + ShaderText::Space + raw +
+                                                   ShaderText::EndStatement + type + ShaderText::Space + name +
+                                                   ShaderText::Semicolon);
+                            };
+                            input(ShaderText::Vec3,
+                                  ShaderText::Skinning_kans_Position,
+                                  ShaderText::Skinning_kans_RawPosition);
+                            if (normal)
+                                input(ShaderText::Vec3,
+                                      ShaderText::Skinning_kans_Normal,
+                                      ShaderText::Skinning_kans_RawNormal);
+                            if (smoothNormal)
+                                input(ShaderText::Vec3,
+                                      ShaderText::Skinning_kans_SmoothNormal,
+                                      ShaderText::Skinning_kans_RawSmoothNormal);
+                            if (tangent)
+                                input(ShaderText::Vec4,
+                                      ShaderText::Skinning_kans_Tangent,
+                                      ShaderText::Skinning_kans_RawTangent);
+                            source.replace(source.find("void main()"), 11, ShaderText::Skinning_void_kans_MaterialMain);
+                            source += ShaderText::Skinning_layout_location_in_uvec4;
+                            source += SkinningMorphVectorGLSL;
+                            source += ShaderText::Skinning_void_main_vec3_p;
+                            if (smoothNormal)
+                                source += ShaderText::Skinning_vec3_sn_kans_RawSmoothNormal;
+                            if (normal)
+                                source += ShaderText::Skinning_vec3_kans_RawNormal;
+                            if (tangent)
+                                source += ShaderText::Skinning_vec3_t_kans_RawTangent;
+                            source += SkinningEvaluationGLSL(
+                                normal, tangent, smoothNormal, smoothNormalFallback, normalLines);
+                            source += ShaderText::Skinning_kans_Position_kans_DeformedPosition;
+                            if (smoothNormal)
+                                source += ShaderText::Skinning_kans_SmoothNormal_normalize_transpose;
+                            if (normal)
+                                source += ShaderText::Skinning_kans_Normal_normalize_transpose;
+                            if (tangent)
+                                source += ShaderText::Skinning_kans_Tangent_vec4_normalize;
+                            source += ShaderText::Skinning_kans_MaterialMain;
+                        }
                         shaderc::Compiler       shaderCompiler;
                         shaderc::CompileOptions compileOptions;
                         compileOptions.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
@@ -159,6 +241,16 @@ namespace Kans
         {
             return AssetError {AssetErrorCode::InvalidData, e.what()};
         }
+    }
+
+    std::variant<ShaderData, AssetError> MakeSkinnedShader(const ShaderData& data, bool smoothNormalFallback)
+    {
+        return MakeDeformedShader(data, smoothNormalFallback, false);
+    }
+
+    std::variant<ShaderData, AssetError> MakeDeformedShadowShader(const ShaderData& data)
+    {
+        return MakeDeformedShader(data, false, true);
     }
     RenderHardware::Handle<RenderHardware::BindGroupLayout> SkinningLayout(RenderHardware::Device& device)
     {

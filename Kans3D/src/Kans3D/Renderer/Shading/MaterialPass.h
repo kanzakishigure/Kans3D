@@ -13,6 +13,8 @@ namespace Kans
         std::shared_ptr<FrameUniforms>                                 UniformStorage;
         RenderHardware::Handle<RenderHardware::Buffer>                 Frame, Object;
         RenderHardware::Handle<RenderHardware::Buffer>                 Palette;
+        RenderHardware::Handle<RenderHardware::Buffer>                 DeformedPositions;
+        uint32_t                                                       DeformedPositionStride = 0;
         size_t                                                         FrameOffset = 0, ObjectOffset = 0;
         RenderHardware::Handle<RenderHardware::Texture>                AmbientOcclusion;
         RenderHardware::Handle<RenderHardware::Texture>                ContactDepth;

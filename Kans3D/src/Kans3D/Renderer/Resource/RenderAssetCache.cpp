@@ -84,9 +84,12 @@ namespace Kans
                 buffer->Write(0, stream.data(), bytes);
                 return buffer;
             };
-            auto vertexBuffer  = upload(vertices, BufferUsage::Vertex);
+            const auto vertexUsage   = data.Skin.empty() && data.MorphTargets.empty() ?
+                                           BufferUsage::Vertex :
+                                           BufferUsage::Vertex | BufferUsage::Storage;
+            auto       vertexBuffer  = upload(vertices, vertexUsage);
             auto indexBuffer   = upload(data.Indices, BufferUsage::Index);
-            auto smoothBuffer  = data.HasSmoothNormals() ? upload(smooth, BufferUsage::Vertex) : nullptr;
+            auto       smoothBuffer  = data.HasSmoothNormals() ? upload(smooth, vertexUsage) : nullptr;
             mesh.Vertices      = std::move(vertexBuffer);
             mesh.Indices       = std::move(indexBuffer);
             mesh.SmoothNormals = std::move(smoothBuffer);
@@ -280,9 +283,10 @@ namespace Kans
                                                          RenderHardware::BufferUsage::Vertex,
                                                          RenderHardware::MemoryUsage::Upload});
             mesh.BindNormalLines->Write(0, lines.data(), lines.size() * sizeof(float));
-            mesh.Skin = device->CreateBuffer({skinStream->size() * sizeof(MeshSkinVertex),
-                                              RenderHardware::BufferUsage::Vertex,
-                                              RenderHardware::MemoryUsage::Upload});
+            mesh.Skin =
+                device->CreateBuffer({skinStream->size() * sizeof(MeshSkinVertex),
+                                      RenderHardware::BufferUsage::Vertex | RenderHardware::BufferUsage::Storage,
+                                      RenderHardware::MemoryUsage::Upload});
             mesh.Skin->Write(0, skinStream->data(), skinStream->size() * sizeof(MeshSkinVertex));
             std::vector<MeshSkinVertex> normalSkin;
             normalSkin.reserve(data.Indices.size() * 2);

@@ -750,7 +750,10 @@ float KansSpotShadow(int light, vec3 worldPos, vec3 normal)
     #endif
     mat2 rotation = mat2(cos(angle), sin(angle), -sin(angle), cos(angle));
     vec4 texel = u_Frame.CascadeTexel[cascade];
-    float searchRadius = clamp(texel.y * u_Frame.ShadowInfo.w / texel.x, 1.0, 64.0);
+    // The depth range includes a snapping guard of half the max distance plus one texel.
+    // Exclude it from the search radius and retain the blocker threshold in world units.
+    float fittedDepthRange = (texel.y + texel.w - texel.x) * (2.0 / 3.0);
+    float searchRadius = clamp(fittedDepthRange * u_Frame.ShadowInfo.w / texel.x, 1.0, 64.0);
     float blockers = 0.0, depthSum = 0.0;
     // A dense inner disk prevents thin casters from disappearing between wide search samples.
     // Both radii are independent of the camera-relative light depth, preserving the stabilized grid.
@@ -765,7 +768,11 @@ float KansSpotShadow(int light, vec3 worldPos, vec3 normal)
             float depth = textureLod(u_DirectionalShadowRaw, uv, 0.0).r;
             float receiver = p.z + dot(gradient, KansShadowLocalUV(cascade, uv) - p.xy);
             float separation = receiver - depth;
-            if (depth < 1.0 && separation > 0.00001) { depthSum += p.z - separation; blockers += 1.0; }
+            if (depth < 1.0 && separation * texel.y > 0.00001 * fittedDepthRange)
+            {
+                depthSum += p.z - separation;
+                blockers += 1.0;
+            }
         }
     if (blockers == 0.0) return 1.0;
     float penumbra = clamp((p.z - depthSum / blockers) * texel.y * u_Frame.ShadowInfo.w / texel.x, 0.0, 64.0);

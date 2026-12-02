@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
+#include <cstdlib>
 #include <cstring>
 #include <glm/gtc/matrix_transform.hpp>
 #include "Kans3D/Asset/Runtime/StandardShader.h"
@@ -94,18 +95,24 @@ namespace Kans
             // Radius is computed in camera space: camera rotation cannot change the texel scale.
             radius = std::ceil(radius * 16.0) / 16.0;
             radius *= double(s.Resolution) / (s.Resolution - 2.0); // One texel guard for snapping.
-            double texel = 2.0 * radius / s.Resolution;
-            auto   c     = glm::dvec3(lightView * inverseView * glm::dvec4(center, 1));
-            const auto texelCenter = glm::floor(c / texel + .5);
-            c                      = texelCenter * texel;
-            double nearZ = c.z + radius + s.MaxDistance, farZ = c.z - radius;
-            auto   projection      = glm::ortho(c.x - radius, c.x + radius, c.y - radius, c.y + radius, -nearZ, -farZ);
+            const double texel       = 2.0 * radius / s.Resolution;
+            const auto   c           = glm::dvec3(lightView * inverseView * glm::dvec4(center, 1));
+            const auto   texelCenter = glm::floor(glm::dvec2(c) / texel + .5);
+            const auto   xy          = texelCenter * texel;
+            const double depthStep   = double(s.MaxDistance) / 2.0;
+            const double depthIndex  = std::floor(c.z / depthStep + .5);
+            const double depthCenter = depthIndex * depthStep;
+            // Cover both the unsnapped slice and the old texel-rounded caster range.
+            const double guard = (depthStep + texel) * .5;
+            const double nearZ = depthCenter + radius + s.MaxDistance + guard;
+            const double farZ  = depthCenter - radius - guard;
+            auto   projection  = glm::ortho(xy.x - radius, xy.x + radius, xy.y - radius, xy.y + radius, -nearZ, -farZ);
             auto&  cascade         = result[i];
             cascade.ViewProjection = DeviceProjection(glm::mat4(projection * lightView),
                                                       {RenderHardware::ClipYDirection::Down,
                                                        RenderHardware::DepthRange::ZeroToOne,
                                                        RenderHardware::FramebufferOrigin::UpperLeft});
-            cascade.TexelCenter    = texelCenter;
+            cascade.TexelCenter    = glm::dvec3(texelCenter, depthIndex);
             cascade.Split          = splits[i];
             cascade.BlendStart     = splits[i] - (splits[i] - start) * s.Blend;
             cascade.Radius         = float(radius);
@@ -368,9 +375,9 @@ namespace Kans
             if (!(translated == key))
                 return {};
 
-            // The Vulkan projection flips light-space Y. A depth-axis snap changes both the stored
+            // The Vulkan projection flips light-space Y. A depth step changes both the stored
             // values and the clipped caster set and is rejected by the key comparison above.
-            const auto delta = key.TexelCenter - cache.Key.TexelCenter;
+            const auto delta = glm::dvec2(key.TexelCenter) - glm::dvec2(cache.Key.TexelCenter);
             if (!(std::abs(delta.x) < key.Settings.Resolution && std::abs(delta.y) < key.Settings.Resolution))
                 return {};
             const glm::ivec2 offset(-int(delta.x), int(delta.y));
@@ -391,6 +398,134 @@ namespace Kans
             crop[3][1] = (float(size) - 2.f * border.Y - border.Height) / border.Height;
             return crop * matrix;
         }
+
+        struct ShadowDeformation
+        {
+            Handle<RenderHardware::Buffer> Vertices;
+            GraphBuffer                    Resource;
+            uint32_t                       Stride = 0;
+        };
+
+        class ShadowSkinning
+        {
+            struct Dispatch
+            {
+                Handle<ComputePipeline> Pipeline;
+                Handle<BindGroup>       Group;
+                uint32_t                Vertices, Width, Height;
+            };
+
+        public:
+            ShadowSkinning(RenderGraph& graph, Device& device, ShadowResources& shadows, ShadowStatistics& stats) :
+                m_Graph(graph), m_Device(device), m_Shadows(shadows), m_Stats(stats)
+            {}
+
+            const ShadowDeformation&
+            Get(const GpuMesh& mesh, const Handle<RenderHardware::Buffer>& palette, bool attributes)
+            {
+                const auto [entry, inserted] = m_Meshes.try_emplace({&mesh, palette.get()});
+                auto& deformation            = entry->second;
+                if (!inserted)
+                    return deformation;
+
+                const bool                                          smooth = attributes && bool(mesh.SmoothNormals);
+                const std::array<Handle<RenderHardware::Buffer>, 5> inputs {mesh.Vertices,
+                                                                            mesh.Skin,
+                                                                            palette,
+                                                                            mesh.MorphDeltas ? mesh.MorphDeltas :
+                                                                                               palette,
+                                                                            smooth ? mesh.SmoothNormals : palette};
+                const auto                                          limit = m_Device.GetBufferLimits();
+                const auto stride = attributes ? ShadowDeformedStride : ShadowPositionStride;
+                const auto bytes  = uint64_t(mesh.VertexCount) * stride;
+                if (!bytes || bytes > (std::min)(limit.MaxBufferBytes, limit.MaxStorageBytes) ||
+                    std::any_of(inputs.begin(), inputs.end(), [&](const auto& buffer) {
+                        return !buffer || !(uint32_t(buffer->GetDesc().Usage) & uint32_t(BufferUsage::Storage)) ||
+                               buffer->GetDesc().Bytes > limit.MaxStorageBytes;
+                    }))
+                    return deformation;
+
+                const auto groups = 1 + (mesh.VertexCount - 1) / ShadowSkinningGroupSize;
+                const auto count  = m_Device.GetComputeLimits().MaxGroupCount;
+                if (!count[0] || !count[1] || uint64_t(groups) > uint64_t(count[0]) * count[1])
+                    return deformation;
+                const auto width = (std::min)(groups, count[0]);
+
+                auto& pipeline = m_Shadows.SkinningPipelines[attributes ? (smooth ? 2 : 1) : 0];
+                if (!pipeline)
+                {
+                    const auto* name = !attributes ? "Shadow skinning positions" :
+                                       smooth      ? "Shadow skinning with smooth normals" :
+                                                     "Shadow skinning attributes";
+                    const auto& shader =
+                        GetInternalComputeShaderData(name, ShadowSkinningComputeGLSL(attributes, smooth));
+                    if (const auto* error = std::get_if<AssetError>(&shader))
+                        throw std::runtime_error(error->Message);
+                    // These buffers are bound whole. Set 1 avoids consuming dynamic descriptor slots.
+                    BindGroupLayoutDesc layout {1};
+                    for (uint32_t i = 0; i < inputs.size(); ++i)
+                        layout.Entries.push_back({i, BindingType::ReadOnlyStorageBuffer});
+                    layout.Entries.push_back({uint32_t(inputs.size()), BindingType::StorageBuffer});
+                    pipeline = m_Device.CreateComputePipeline({m_Device.CreateShader(std::get<ShaderData>(shader)),
+                                                               {m_Device.CreateBindGroupLayout(layout)},
+                                                               sizeof(uint32_t),
+                                                               name});
+                }
+                Handle<RenderHardware::Buffer> output;
+                try
+                {
+                    output = m_Device.CreateBuffer({size_t(bytes),
+                                                    BufferUsage::Vertex | BufferUsage::Storage,
+                                                    MemoryUsage::DeviceLocal,
+                                                    "Shadow deformed vertices"});
+                }
+                catch (const std::runtime_error&)
+                {
+                    return deformation;
+                }
+                deformation = {output, m_Graph.ImportBuffer("Shadow deformed vertices", output), stride};
+                if (!m_Dispatches)
+                {
+                    m_Dispatches = std::make_shared<std::vector<Dispatch>>();
+                    m_Pass =
+                        m_Graph.AddPass("Shadow skinning", GraphPassKind::Compute, {}, [jobs = m_Dispatches](auto& c) {
+                            for (const auto& job : *jobs)
+                            {
+                                c.Commands.BindComputePipeline(job.Pipeline);
+                                c.Commands.BindGroup(job.Group);
+                                c.Commands.PushConstants(0, &job.Vertices, sizeof(job.Vertices));
+                                c.Commands.Dispatch(job.Width, job.Height, 1);
+                            }
+                        });
+                }
+                BindGroupDesc group {pipeline->GetDesc().GroupLayouts.front()};
+                for (uint32_t i = 0; i < inputs.size(); ++i)
+                {
+                    const auto& buffer = inputs[i];
+                    const auto  id     = m_Graph.ImportBuffer("Shadow skinning input", buffer);
+                    if (m_Inputs.insert(id.Index).second)
+                        m_Graph.AddUse(m_Pass, {id, GraphAccess::StorageRead});
+                    group.Entries.push_back({i, buffer, 0, buffer->GetDesc().Bytes});
+                }
+                m_Graph.AddUse(m_Pass, {deformation.Resource, GraphAccess::StorageWrite});
+                group.Entries.push_back({uint32_t(inputs.size()), output, 0, size_t(bytes)});
+                m_Dispatches->push_back(
+                    {pipeline, m_Device.CreateBindGroup(group), mesh.VertexCount, width, 1 + (groups - 1) / width});
+                ++m_Stats.SkinningDispatches;
+                m_Stats.SkinningBytes += bytes;
+                return deformation;
+            }
+
+        private:
+            RenderGraph&                                                                          m_Graph;
+            Device&                                                                               m_Device;
+            ShadowResources&                                                                      m_Shadows;
+            ShadowStatistics&                                                                     m_Stats;
+            GraphPass                                                                             m_Pass = 0;
+            std::shared_ptr<std::vector<Dispatch>>                                                m_Dispatches;
+            std::unordered_set<uint32_t>                                                          m_Inputs;
+            std::map<std::pair<const GpuMesh*, const RenderHardware::Buffer*>, ShadowDeformation> m_Meshes;
+        };
 
         const char*                     DepthVertex   = R"(#version 450
 #include <Kans3D/Engine.glsl>
@@ -1158,6 +1293,18 @@ void main() {
         };
         MeshInstanceBatches            casterBatches;
         std::vector<InstanceMatrices>  shadowMatrices;
+        ShadowSkinning                     skinning(graph, *device, *shadows, view.ShadowStats);
+        const auto*                        skinningSwitch = std::getenv("KANS_SHADOW_SKINNING");
+        const bool                         shareSkinning  = !skinningSwitch || std::string_view(skinningSwitch) != "0";
+        std::unordered_set<const GpuMesh*> authoredDeformation;
+        if (shareSkinning)
+            for (auto i : movableCasters)
+            {
+                const auto& proxy = proxies[i];
+                const auto* mesh  = casterMesh(proxy.Mesh);
+                if (mesh && mesh->Skin && materialFor(proxy.Material).Pass)
+                    authoredDeformation.insert(mesh);
+            }
         struct CasterList
         {
             MeshInstanceBatches            Gpu;
@@ -1374,6 +1521,7 @@ void main() {
             uses.push_back({resource, GraphAccess::DepthReadWrite});
             std::unordered_set<const RenderHardware::Texture*> sampledImages;
             std::unordered_set<const BindlessMaterial*>        trackedMaterials;
+            std::unordered_set<uint32_t>                       deformedInputs;
             const auto sample = [&](const Handle<RenderHardware::Texture>& image) {
                 if (sampledImages.insert(image.get()).second)
                     uses.push_back({graph.ImportTexture("ShadowCasterMaterial", image), GraphAccess::SampledRead});
@@ -1475,6 +1623,32 @@ void main() {
                 pass.Shadows            = fallback;
                 pass.ShadowDepth        = true;
                 pass.DepthFront         = point ? FrontFace::Clockwise : FrontFace::CounterClockwise;
+                if (shareSkinning && pass.Palette)
+                {
+                    const auto& deformation = skinning.Get(*mesh, pass.Palette, authoredDeformation.count(mesh) != 0);
+                    if (deformation.Vertices)
+                    {
+                        pass.Palette                = {};
+                        pass.DeformedPositions      = deformation.Vertices;
+                        pass.DeformedPositionStride = deformation.Stride;
+                        if (deformedInputs.insert(deformation.Resource.Index).second)
+                            uses.push_back({deformation.Resource, GraphAccess::VertexRead});
+                        if (caster)
+                        {
+                            if (!caster->DeformedShadowProgram)
+                            {
+                                ShaderData source;
+                                source.DebugName    = caster->Program->DebugName;
+                                source.Code         = *caster->Program->GetProgramCode();
+                                const auto deformed = MakeDeformedShadowShader(source);
+                                if (const auto* error = std::get_if<AssetError>(&deformed))
+                                    throw std::runtime_error(error->Message);
+                                caster->DeformedShadowProgram = device->CreateShader(std::get<ShaderData>(deformed));
+                            }
+                            pass.DepthProgram = caster->DeformedShadowProgram;
+                        }
+                    }
+                }
                 const auto material     = gpu ? entry.Bindless : nullptr;
                 if (material)
                 {
@@ -1521,7 +1695,7 @@ void main() {
                     frame.Stats.Triangles += triangles;
                     if (!staticOnly)
                         stats.MovableTriangles += triangles;
-                    if (pass.Palette)
+                    if (entry.Palette)
                     {
                         stats.SkinnedCasters += proxy.SectionCount;
                         stats.SkinnedTriangles += triangles;
@@ -1815,8 +1989,6 @@ void main() {
                 if (!cache.Matches(key))
                 {
                     stats.CacheUpdated = true;
-                    KANS_FRAME_STAT(stats.CacheMissReason = cache.MissReason(key, directionalCascade != nullptr);)
-                    ++view.ShadowStats.CacheMisses;
                     const auto offset = directionalCascade ? CascadeScroll(cache, key, staticDithered) : glm::ivec2(0);
                     if (offset != glm::ivec2(0))
                     {
@@ -1861,6 +2033,8 @@ void main() {
                     }
                     else
                     {
+                        KANS_FRAME_STAT(stats.CacheMissReason = cache.MissReason(key, directionalCascade != nullptr);)
+                        ++view.ShadowStats.CacheMisses;
                         const auto rendered = recordGeometry(name + " static cache",
                                                              spot ? texture : cache.Depth,
                                                              face,

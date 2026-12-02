@@ -43,6 +43,7 @@ namespace Kans
         ShaderPassState                                                              State;
         RenderHardware::Handle<RenderHardware::Shader>                               Program;
         mutable RenderHardware::Handle<RenderHardware::Shader>                       SkinnedProgram;
+        mutable RenderHardware::Handle<RenderHardware::Shader>                       DeformedShadowProgram;
         mutable std::map<uint64_t, RenderHardware::Handle<RenderHardware::Pipeline>> Pipelines;
 
         mutable std::unordered_map<std::string, RenderHardware::Handle<RenderHardware::Pipeline>> DepthPipelines;

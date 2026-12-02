@@ -12,7 +12,7 @@ namespace Kans
         glm::vec4      Position {0};
         ShadowSettings Settings;
         float          Split = 0;
-        glm::dvec3     TexelCenter {0};
+        glm::dvec3     TexelCenter {0}; // XY texel indices and Z depth-step index.
         glm::vec3 LightPosition {0}, LightDirection {0}, LightUp {0};
         uint64_t  Light = 0;
         bool           operator==(const StaticShadowKey& b) const;
@@ -68,6 +68,7 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Sampler>                         Compare, Raw, CookieSampler;
         RenderHardware::Handle<RenderHardware::Texture>                         Spots, Cookies;
         std::map<std::string, RenderHardware::Handle<RenderHardware::Pipeline>> DepthPipelines;
+        std::array<RenderHardware::Handle<RenderHardware::ComputePipeline>, 3>  SkinningPipelines;
         std::map<std::string, StaticShadowCache>                                StaticCaches;
         std::map<const RenderHardware::Texture*, StaticShadowImage>             StaticImages;
         SpotShadowSelection                                                     SpotSelection;
@@ -100,7 +101,7 @@ namespace Kans
     struct ShadowCascade
     {
         glm::mat4 ViewProjection {1};
-        glm::dvec3 TexelCenter {0};
+        glm::dvec3 TexelCenter {0}; // XY texel indices and Z depth-step index.
         float     Split = 0, BlendStart = 0, Radius = 0, TexelSize = 0, DepthRange = 0;
     };
     std::array<float, 4> ShadowSplits(float nearPlane, float farPlane, uint32_t count, float lambda);
