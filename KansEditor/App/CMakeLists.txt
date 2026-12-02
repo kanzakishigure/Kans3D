@@ -32,9 +32,6 @@ if(WIN32)
     target_link_libraries(KansEditor PRIVATE comdlg32)
 endif()
 
-# ---- assimp DLL is now linked via Kans3D -> assimp (IMPORTED) target ----
-# (KansEditor still needs to copy the DLL at post-build)
-
 # ---- Output & properties ----
 kans_set_output_dirs(KansEditor)
 set_target_properties(KansEditor PROPERTIES
@@ -48,16 +45,6 @@ set_target_properties(KansEditor PROPERTIES
     VS_DEBUGGER_WORKING_DIRECTORY "${OUTDIR_BASE_Debug}/KansEditor"
 )
 
-# ---- Post-build: copy assimp DLL to output (Windows only) ----
-if(WIN32)
-    add_custom_command(TARGET KansEditor POST_BUILD 
-        # assimp DLL
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            $<$<CONFIG:Debug>:${VENDOR_DIR}/assimp/bin/Debug/assimp-vc142-mtd.dll>
-            $<$<OR:$<CONFIG:Release>,$<CONFIG:Dist>>:${VENDOR_DIR}/assimp/bin/Release/assimp-vc142-mt.dll>
-            "$<TARGET_FILE_DIR:KansEditor>"
-    )
-endif()   
 # Templates and resources are editor data and must refresh on every build.
 add_custom_target(KansEditorData ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory

@@ -33,3 +33,7 @@
 [submodule "Kans3D/vendor/tracy"]
 	path = Kans3D/vendor/tracy
 	url = https://github.com/wolfpld/tracy.git
+[submodule "Kans3D/vendor/assimp"]
+	path = Kans3D/vendor/assimp
+	url = https://github.com/assimp/assimp
+	shallow = true

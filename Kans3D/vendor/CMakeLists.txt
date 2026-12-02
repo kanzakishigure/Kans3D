@@ -140,32 +140,63 @@ if(UNIX)
 endif()
 
 # ============================================================
-# assimp — Pre-built IMPORTED library (Windows) / system (Linux)
+# assimp — pinned source build
 # ============================================================
-if(WIN32)
-    add_library(assimp INTERFACE)                                                                                                                                                                                              
-    target_include_directories(assimp INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/assimp/include)                                                                                                                                    
-    target_link_libraries(assimp INTERFACE                                                                                                                                                                                     
-        "$<$<CONFIG:Debug>:${CMAKE_CURRENT_SOURCE_DIR}/assimp/bin/Debug/assimp-vc142-mtd.lib>"                                                                                                                                 
-        "$<$<OR:$<CONFIG:Release>,$<CONFIG:Dist>>:${CMAKE_CURRENT_SOURCE_DIR}/assimp/bin/Release/assimp-vc142-mt.lib>"                                                                                                         
-    )
-else()
-    find_library(ASSIMP_LIBRARY assimp)
-    find_path(ASSIMP_INCLUDE_DIR assimp/Importer.hpp)
-    if(ASSIMP_LIBRARY AND ASSIMP_INCLUDE_DIR)
-        add_library(assimp INTERFACE)
-        target_include_directories(assimp INTERFACE ${ASSIMP_INCLUDE_DIR})
-        target_link_libraries(assimp INTERFACE ${ASSIMP_LIBRARY})
-    else()
-        message(WARNING "assimp not found. Install: sudo pacman -S assimp")
-        add_library(assimp INTERFACE)
-    endif()
-endif()
+function(kans_add_assimp)
+    set(BUILD_SHARED_LIBS OFF)
+    set(ASSIMP_BUILD_FRAMEWORK OFF)
+    set(ASSIMP_BUILD_ZLIB ON)
+    set(ZLIB_FOUND FALSE)
+    set(UNZIP_FOUND FALSE)
+    set(ASSIMP_HUNTER_ENABLED OFF)
+    set(ASSIMP_BUILD_DRACO OFF)
+    set(ASSIMP_BUILD_DRACO_STATIC OFF)
+    set(ASSIMP_BUILD_USE_CCACHE OFF)
+    set(ASSIMP_BUILD_ASSIMP_TOOLS OFF)
+    set(ASSIMP_BUILD_TESTS OFF)
+    set(ASSIMP_BUILD_SAMPLES OFF)
+    set(ASSIMP_BUILD_DOCS OFF)
+    set(ASSIMP_WARNINGS_AS_ERRORS OFF)
+    set(ASSIMP_INSTALL OFF)
+    set(ASSIMP_INSTALL_PDB OFF)
+    set(ASSIMP_DOUBLE_PRECISION OFF)
 
-set_target_properties(assimp PROPERTIES
-    FOLDER "Dependencies"
-    CXX_STANDARD 17
-)
+    # The asset registry uses OBJ, FBX, glTF/GLB, Collada and 3DS. The browser also lists PMX and Blend.
+    set(ASSIMP_BUILD_ALL_IMPORTERS_BY_DEFAULT OFF)
+    foreach(importer IN ITEMS OBJ FBX GLTF COLLADA 3DS MMD BLEND)
+        set(ASSIMP_BUILD_${importer}_IMPORTER ON)
+    endforeach()
+
+    # The import tests generate binary and ASCII FBX fixtures with aiExportScene.
+    set(ASSIMP_NO_EXPORT ON)
+    if(KANS_BUILD_TESTS AND EXISTS "${PROJECT_SOURCE_DIR}/test/CMakeLists.txt")
+        set(ASSIMP_NO_EXPORT OFF)
+        set(ASSIMP_BUILD_ALL_EXPORTERS_BY_DEFAULT OFF)
+        set(ASSIMP_BUILD_FBX_EXPORTER ON)
+    endif()
+
+    set(USE_STATIC_CRT OFF)
+    add_subdirectory(assimp EXCLUDE_FROM_ALL)
+    set_target_properties(assimp zlibstatic PROPERTIES
+        FOLDER "Dependencies"
+        # Keep bundled zlib and minizip symbols private when FFmpeg also loads system zlib.
+        C_VISIBILITY_PRESET hidden
+        POSITION_INDEPENDENT_CODE ON
+        MSVC_RUNTIME_LIBRARY "${CMAKE_MSVC_RUNTIME_LIBRARY}"
+    )
+
+    if(MSVC)
+        # Upstream defines _DEBUG even with /MD, which would select the debug STL ABI.
+        target_compile_options(assimp PRIVATE $<$<CONFIG:Debug>:/U_DEBUG>)
+        # Visual Studio inherits the root's capped /MP<N>. Ninja schedules each file itself.
+        foreach(target IN ITEMS assimp zlibstatic)
+            get_target_property(compile_options ${target} COMPILE_OPTIONS)
+            list(REMOVE_ITEM compile_options /MP)
+            set_property(TARGET ${target} PROPERTY COMPILE_OPTIONS "${compile_options}")
+        endforeach()
+    endif()
+endfunction()
+kans_add_assimp()
 
 # ============================================================
 # Vulkan SDK — INTERFACE library bundling shaderc, spirv-cross, vulkan

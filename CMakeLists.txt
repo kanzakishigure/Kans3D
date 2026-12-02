@@ -208,6 +208,7 @@ set(CMAKE_SHARED_LINKER_FLAGS_DIST "${CMAKE_SHARED_LINKER_FLAGS_RELEASE}" CACHE 
 # ============================================================
 # Dependencies - vendor static libraries (centralized in vendor/CMakeLists.txt)
 # ============================================================
+option(KANS_BUILD_TESTS "Build the Kans3D-tests submodule when it is present" ON)
 add_subdirectory(${VENDOR_DIR})
 
 # ============================================================
@@ -230,7 +231,6 @@ add_subdirectory(${KANSEDITOR_DIR})
 
 # Tests live in the Kans3D-tests submodule; the engine builds without it
 # (submodule not pulled, KANS_BUILD_TESTS=OFF, or GoogleTest not installed).
-option(KANS_BUILD_TESTS "Build the Kans3D-tests submodule when it is present" ON)
 if(KANS_BUILD_TESTS)
     # enable_testing() only: include(CTest) would add unused dashboard targets
     # (Continuous, Experimental, Nightly, NightlyMemoryCheck) and a BUILD_TESTING option.

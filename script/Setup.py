@@ -335,8 +335,6 @@ def linux_dependencies():
                    {"pacman": "spirv-cross", "apt": "libspirv-cross-c-shared-dev spirv-cross", "dnf": "spirv-cross-devel"}),
         Dependency("SPIRV-Tools", check_library("libSPIRV-Tools.so", "libSPIRV-Tools.a"),
                    {"pacman": "spirv-tools", "apt": "spirv-tools", "dnf": "spirv-tools-devel"}),
-        Dependency("Assimp", check_header("assimp/Importer.hpp"),
-                   {"pacman": "assimp", "apt": "libassimp-dev", "dnf": "assimp-devel"}),
         Dependency("X11 (GLFW)", check_pkgconfig("x11"),
                    {"pacman": "libx11 libxrandr libxinerama libxcursor libxi",
                     "apt": "libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev",
