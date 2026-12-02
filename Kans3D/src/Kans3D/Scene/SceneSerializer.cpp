@@ -2288,6 +2288,7 @@ namespace Kans
     }
     std::variant<Ref<Scene>, AssetError> SceneSerializer::DeserializeChecked(const std::filesystem::path& path)
     {
+        KANS_PROFILE_SCOPE("Deserialize scene file");
         auto input = ReadProductFile(path, SceneBytes);
         if (auto error = std::get_if<AssetError>(&input))
             return *error;

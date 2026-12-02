@@ -498,6 +498,7 @@ namespace Kans
                             const ShaderData&                       shader,
                             std::shared_ptr<RenderHardware::Device> device)
     {
+        KANS_PROFILE_SCOPE("Reflect material bindings");
         if (!material.Bindings)
             return AssetError {AssetErrorCode::InvalidArgument, "Material has no Shader bindings"};
         auto packed = PackMaterialUniforms(material, shader.Code, *material.Bindings, 64 * 1024 * 1024, shader.Domain);

@@ -414,6 +414,7 @@ namespace Kans
 
     void ContentBrowserPanel::UpdateSources(bool force)
     {
+        KANS_PROFILE_SCOPE("Content browser source refresh");
         if (!m_Service)
             return;
         auto       registry        = m_Service->GetRuntimeAssetRegistry();

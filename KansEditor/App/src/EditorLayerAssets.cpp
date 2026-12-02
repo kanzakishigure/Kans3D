@@ -316,6 +316,7 @@ namespace Kans
 
     std::variant<std::monostate, AssetError> EditorLayer::RefreshProductAssets(Ref<const AssetRegistry> snapshot)
     {
+        KANS_PROFILE_SCOPE("Refresh editor product assets");
         if (!m_AssetImports || !m_Viewport)
             return AssetError {AssetErrorCode::NotFound, "Project/scene renderer is unavailable"};
         if (!snapshot)
@@ -376,6 +377,7 @@ namespace Kans
 
     std::vector<EditorAssetChoice> EditorLayer::CollectAssetChoices(const AssetRegistry& registry) const
     {
+        KANS_PROFILE_SCOPE("Collect editor asset choices");
         std::unordered_map<SourceAssetID, std::filesystem::path> sources;
         bool                                                     listed = false;
         if (auto  all  = m_AssetImports->GetSources();
@@ -707,6 +709,7 @@ namespace Kans
 
     Ref<Texture2D> EditorLayer::MaterialThumbnail(const std::filesystem::path& file, uint32_t size)
     {
+        KANS_PROFILE_SCOPE("Material thumbnail");
         if (!m_AssetImports || !m_Assets || !m_ThumbnailRenderer)
             return nullptr;
         std::error_code error;
@@ -935,6 +938,7 @@ namespace Kans
 
     std::variant<std::monostate, AssetError> EditorLayer::ActivateScene(Ref<Scene> scene, std::filesystem::path path)
     {
+        KANS_PROFILE_SCOPE("Activate scene");
         if (!scene || !m_Viewport)
             return AssetError {AssetErrorCode::InvalidArgument, "Scene/renderer unavailable"};
         const auto viewport = m_Viewport->GetSize();
@@ -989,6 +993,7 @@ namespace Kans
 
     std::variant<std::monostate, AssetError> EditorLayer::OpenScene(const std::filesystem::path& path)
     {
+        KANS_PROFILE_SCOPE("Open scene");
         auto resolved = SceneFilePath(m_AssetImports.get(), path);
         if (const auto* error = std::get_if<AssetError>(&resolved))
             return *error;
@@ -1013,6 +1018,7 @@ namespace Kans
 
     void EditorLayer::QueueMissingSceneAssets()
     {
+        KANS_PROFILE_SCOPE("Queue missing scene assets");
         if (!m_AssetImports || !m_ActiveScene)
             return;
         Record(m_SceneAssetImports.Collect(*m_AssetImports, *m_ActiveScene));

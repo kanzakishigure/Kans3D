@@ -64,6 +64,7 @@ namespace Kans
     std::variant<std::unique_ptr<Project>, AssetError> Project::Open(const ProjectConfig&      config,
                                                                      const ProjectOpenOptions& options)
     {
+        KANS_PROFILE_SCOPE("Open project");
         if (config.Name.empty() || !config.RootDirectory.is_absolute() || config.AssetDirectory.empty() ||
             config.CacheDirectory.empty() ||
             (!options.SourceAssetCachePath.empty() && !options.SourceAssetCachePath.is_absolute()))
@@ -159,6 +160,7 @@ namespace Kans
 
     std::variant<std::monostate, AssetError> Project::ScanAssets()
     {
+        KANS_PROFILE_SCOPE("Scan project source assets");
         auto scanned = AssetScanner::Scan(m_Config.AssetDirectory);
         if (auto* error = std::get_if<AssetError>(&scanned))
             return std::move(*error);

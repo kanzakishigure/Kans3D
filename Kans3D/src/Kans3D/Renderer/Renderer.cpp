@@ -271,6 +271,7 @@ namespace Kans
     std::shared_ptr<EnvironmentLighting>
     Renderer::PrepareEnvironment(const std::filesystem::path& path, EnvironmentPrecomputeSizes sizes, bool refresh)
     {
+        KANS_PROFILE_SCOPE("Prepare image-based lighting");
         using namespace RenderHardware;
         if (!sizes.Cubemap || !sizes.Irradiance || sizes.Prefilter < 16 || !sizes.BrdfLUT)
             throw std::invalid_argument("IBL sizes must be positive; prefilter needs five mips (at least 16 texels)");

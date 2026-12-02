@@ -67,6 +67,7 @@ namespace Kans
 
     MeshData BakeStaticBatch(const std::vector<StaticBatchSection>& sections)
     {
+        KANS_PROFILE_SCOPE("Bake static batch");
         MeshData           baked;
         constexpr uint32_t unmapped   = std::numeric_limits<uint32_t>::max();
         uint64_t           indexCount = 0;

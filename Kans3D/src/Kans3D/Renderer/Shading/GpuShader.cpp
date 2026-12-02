@@ -39,6 +39,7 @@ namespace Kans
     std::variant<GpuShader, AssetError> GpuShader::Create(const ShaderData&                       data,
                                                           std::shared_ptr<RenderHardware::Device> device)
     {
+        KANS_PROFILE_SCOPE("Create GPU shader");
         if (!device)
         {
             try

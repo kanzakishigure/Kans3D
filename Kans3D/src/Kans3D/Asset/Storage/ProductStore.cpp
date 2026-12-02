@@ -218,6 +218,7 @@ namespace Kans
 
     std::variant<Scope<ProductStore>, AssetError> ProductStore::Open(const fs::path& root)
     {
+        KANS_PROFILE_SCOPE("Open product store");
         if (!root.is_absolute())
             return AssetError {AssetErrorCode::InvalidArgument, "Product store root must be absolute"};
         try
@@ -512,6 +513,7 @@ namespace Kans
 
     size_t ProductStore::CollectGarbage()
     {
+        KANS_PROFILE_SCOPE("Collect unused products");
         const auto            catalog = Current();
         std::set<std::string> published;
         for (const auto& [source, state] : catalog->Sources)

@@ -190,6 +190,7 @@ namespace Kans
 
     SceneSnapshot Scene::Capture() const
     {
+        KANS_PROFILE_SCOPE("Capture scene snapshot");
         const_cast<Scene*>(this)->UpdatePrefabs();
         SceneSnapshot snapshot;
         snapshot.Name        = m_Name;

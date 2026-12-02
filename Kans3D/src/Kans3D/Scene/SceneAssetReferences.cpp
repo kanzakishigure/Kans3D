@@ -7,6 +7,7 @@ namespace Kans
 {
     std::set<AssetID> CollectSceneAssetReferences(const Scene& scene)
     {
+        KANS_PROFILE_SCOPE("Collect scene asset references");
         std::set<AssetID> references;
         // Use the persistence encoder rather than a second component/field list:
         // every future component serializing an AssetID is automatically covered,

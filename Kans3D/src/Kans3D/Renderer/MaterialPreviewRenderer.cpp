@@ -358,6 +358,7 @@ void main() {
     std::optional<MaterialThumbnail> MaterialPreviewRenderer::RenderThumbnail(AssetID                       material,
                                                                               const MaterialPreviewOptions& options)
     {
+        KANS_PROFILE_SCOPE("Render material thumbnail");
         const auto        rendered = RenderImage(material, options);
         if (!rendered.Target || !rendered.Complete)
             return std::nullopt;

@@ -1,6 +1,7 @@
 #include "KansEditorCore/EditorStartup.h"
 #include <algorithm>
 #include <exception>
+#include "Kans3D/Core/Debug/Profiler.h"
 
 namespace Kans
 {
@@ -14,6 +15,8 @@ namespace Kans
         if (!Running())
             return false;
         const auto&                stage = m_Stages[m_Next];
+        KANS_PROFILE_SCOPE("Editor startup stage");
+        KANS_PROFILE_TEXT(stage.Label.data(), stage.Label.size());
         std::optional<std::string> error;
         try
         {

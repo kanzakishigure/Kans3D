@@ -531,6 +531,7 @@ namespace Kans
 
     std::variant<ProductChangeSet, AssetError> AssetManager::SetRegistry(Ref<const AssetRegistry> registry)
     {
+        KANS_PROFILE_SCOPE("Swap asset registry");
         if (!registry)
             return AssetError {AssetErrorCode::InvalidArgument, "Cannot set a null Registry"};
         std::vector<Ref<const Asset>> retired;
