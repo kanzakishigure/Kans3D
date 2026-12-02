@@ -34,7 +34,19 @@ namespace Kans::Vfx
     class GpuEmitter
     {
     public:
-        GpuEmitter(RenderHardware::Device&, const CompiledEmitter&, std::string debugName = {});
+        struct Kernel
+        {
+            RenderHardware::Handle<RenderHardware::ComputePipeline> Pipeline;
+            RenderHardware::Handle<RenderHardware::BindGroupLayout> Layout;
+        };
+        using Programs = std::map<std::string, Kernel>;
+        GpuEmitter(RenderHardware::Device&,
+                   const CompiledEmitter&,
+                   std::string debugName           = {},
+                   std::shared_ptr<const Programs> = {});
+        static std::shared_ptr<const Programs>
+        Prewarm(RenderHardware::Device&, const CompiledEmitter&, std::string debugName);
+
         void AddPasses(RenderGraph&, EmitterInstance&, bool readback = true);
         void Poll(EmitterInstance&);
         void Reset()
@@ -43,7 +55,8 @@ namespace Kans::Vfx
             LatestSequence = SubmittedSequence + 1;
         }
         bool        NeedsInitialization() const { return !Initialized || ResetPending; }
-        static void AddSystemPasses(RenderGraph&, SystemInstance&, RenderHardware::Device&);
+        static void
+        AddSystemPasses(RenderGraph&, SystemInstance&, RenderHardware::Device&, const GpuSystemPrograms* = nullptr);
         std::map<std::string, RenderHardware::Handle<RenderHardware::Buffer>> EventBuffers;
         RenderHardware::Handle<RenderHardware::Buffer>                        EventDispatchArgs;
         void                                           UploadCpu(RenderGraph&, const EmitterInstance&);
@@ -115,11 +128,16 @@ namespace Kans::Vfx
             InterfaceWorkspaces;
         RenderHardware::Handle<RenderHardware::Buffer> BoundsPartials;
         Workspace&                                     Acquire(std::vector<Workspace>&, RenderGraph&);
-        struct Kernel
-        {
-            RenderHardware::Handle<RenderHardware::ComputePipeline> Pipeline;
-            RenderHardware::Handle<RenderHardware::BindGroupLayout> Layout;
-        };
+        void                                           PrepareSort();
+        void                                           PrepareBins();
+        void                                           PrepareRibbon();
+        Programs*                                      BuildingPrograms = nullptr;
+        std::shared_ptr<const Programs>                CachedPrograms;
+        GpuEmitter(RenderHardware::Device&,
+                   const CompiledEmitter&,
+                   std::string,
+                   std::shared_ptr<const Programs>,
+                   Programs*);
         Kernel SortPrepare, SortKeys, SortStep, SortOutput, BinCount, BinScan, BinScatter, BinArguments;
         Kernel RibbonDetect, RibbonScan, RibbonVertices;
         Kernel Spawn, Update, Prepare, PrepareEvent, Compact, BoundsKernel, BoundsFinish;
@@ -146,6 +164,11 @@ namespace Kans::Vfx
                     const std::vector<RenderHardware::BindGroupLayoutEntry>&,
                     uint32_t,
                     const std::vector<uint32_t>* spirv = nullptr);
+    };
+    struct GpuSystemPrograms
+    {
+        Ref<const VfxSystemAsset>                                Source;
+        std::vector<std::shared_ptr<const GpuEmitter::Programs>> Emitters;
     };
     glm::uvec4 Pack(const Value&);
     Value      Unpack(glm::uvec4, Type);

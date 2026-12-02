@@ -70,6 +70,9 @@ namespace Kans::Vfx
                                         uint32_t                                 push,
                                         const std::vector<uint32_t>*             spirv)
     {
+        if (CachedPrograms)
+            if (const auto found = CachedPrograms->find(name); found != CachedPrograms->end())
+                return found->second;
         const auto     namePath = DebugName + "/" + name;
         Handle<Shader> shader;
         if (spirv)
@@ -88,13 +91,48 @@ namespace Kans::Vfx
             shader = Device.CreateShader(std::get<ShaderData>(data));
         }
         auto layout = Device.CreateBindGroupLayout({0, bindings});
-        return {Device.CreateComputePipeline({shader, {layout}, push, namePath}), layout};
+        Kernel kernel {Device.CreateComputePipeline({shader, {layout}, push, namePath}), layout};
+        if (BuildingPrograms)
+            BuildingPrograms->emplace(name, kernel);
+        return kernel;
     }
-    GpuEmitter::GpuEmitter(RenderHardware::Device& device, const CompiledEmitter& compiled, std::string debugName) :
-        Device(device), Compiled(compiled),
+
+    std::shared_ptr<const GpuEmitter::Programs>
+    GpuEmitter::Prewarm(RenderHardware::Device& device, const CompiledEmitter& compiled, std::string debugName)
+    {
+        auto       programs = std::make_shared<Programs>();
+        GpuEmitter emitter(device, compiled, std::move(debugName), {}, programs.get());
+        for (const auto& renderer : compiled.Settings.Renderers)
+        {
+            if (compiled.Settings.Target == SimTarget::GPU &&
+                (renderer.Sorting > Sort::EmitterOrder || renderer.Kind == RendererKind::Ribbon))
+                emitter.PrepareSort();
+            if (renderer.Kind == RendererKind::Mesh)
+                emitter.PrepareBins();
+            if (renderer.Kind == RendererKind::Ribbon)
+                emitter.PrepareRibbon();
+        }
+        return programs;
+    }
+
+    GpuEmitter::GpuEmitter(RenderHardware::Device&         device,
+                           const CompiledEmitter&          compiled,
+                           std::string                     debugName,
+                           std::shared_ptr<const Programs> programs) :
+        GpuEmitter(device, compiled, std::move(debugName), std::move(programs), nullptr)
+    {}
+
+    GpuEmitter::GpuEmitter(RenderHardware::Device&         device,
+                           const CompiledEmitter&          compiled,
+                           std::string                     debugName,
+                           std::shared_ptr<const Programs> programs,
+                           Programs*                       building) :
+        Device(device), BuildingPrograms(building), CachedPrograms(std::move(programs)), Compiled(compiled),
         DebugName(debugName.empty() ? "VFX/" + compiled.Settings.Name : std::move(debugName))
     {
-        auto buffer = [&](size_t bytes, BufferUsage extra = BufferUsage(0)) {
+        auto buffer = [&](size_t bytes, BufferUsage extra = BufferUsage(0)) -> Handle<Buffer> {
+            if (BuildingPrograms)
+                return {};
             return Device.CreateBuffer(
                 {bytes,
                  BufferUsage::Storage | BufferUsage::CopySource | BufferUsage::CopyDestination | extra,
@@ -176,7 +214,7 @@ void main(){uint i=gl_GlobalInvocationID.x;if(i>=p.words)return;nextValues[i]=pr
             {
                 bindings.push_back({CollisionGpuBinding(program), BindingType::ReadOnlyStorageBuffer});
                 bindings.push_back({CollisionGpuBinding(program) + 1, BindingType::CombinedTextureSampler});
-                if (!EmptyDepth)
+                if (!BuildingPrograms && !EmptyDepth)
                 {
                     TextureDesc desc;
                     desc.PixelFormat = Format::R32Float;
@@ -187,9 +225,12 @@ void main(){uint i=gl_GlobalInvocationID.x;if(i>=p.words)return;nextValues[i]=pr
                     CollisionSampler      = Device.CreateSampler(sampler);
                 }
             }
-            auto& data                 = InterfaceData[&program];
-            data                       = GpuInterfaceTable(program, {});
-            InterfaceBuffers[&program] = buffer(data.size() * 16);
+            if (!BuildingPrograms)
+            {
+                auto& data                 = InterfaceData[&program];
+                data                       = GpuInterfaceTable(program, {});
+                InterfaceBuffers[&program] = buffer(data.size() * 16);
+            }
             return Make(name, program.GLSL, bindings, 24, &program.SpirV);
         };
         for (const auto& [stage, program] : compiled.Programs)
@@ -232,14 +273,22 @@ args[0]=(n+63u)/64u;args[1]=1u;args[2]=1u;}
 )",
             {{0, BindingType::StorageBuffer}, {1, BindingType::ReadOnlyStorageBuffer}, {2, BindingType::StorageBuffer}},
             12);
-        auto program = CreateBuiltinComputeShader(device, "CompactAlive");
-        auto layout  = device.CreateBindGroupLayout({0,
-                                                     {{0, BindingType::ReadOnlyStorageBuffer},
-                                                      {1, BindingType::StorageBuffer},
-                                                      {2, BindingType::StorageBuffer},
-                                                      {3, BindingType::StorageBuffer},
-                                                      {4, BindingType::StorageBuffer}}});
-        Compact      = {device.CreateComputePipeline({program, {layout}, 4, DebugName + "/CompactAlive"}), layout};
+        const auto compact = CachedPrograms ? CachedPrograms->find("CompactAlive") : Programs::const_iterator {};
+        if (CachedPrograms && compact != CachedPrograms->end())
+            Compact = compact->second;
+        else
+        {
+            auto program = CreateBuiltinComputeShader(device, "CompactAlive");
+            auto layout  = device.CreateBindGroupLayout({0,
+                                                         {{0, BindingType::ReadOnlyStorageBuffer},
+                                                          {1, BindingType::StorageBuffer},
+                                                          {2, BindingType::StorageBuffer},
+                                                          {3, BindingType::StorageBuffer},
+                                                          {4, BindingType::StorageBuffer}}});
+            Compact      = {device.CreateComputePipeline({program, {layout}, 4, DebugName + "/CompactAlive"}), layout};
+            if (BuildingPrograms)
+                BuildingPrograms->emplace("CompactAlive", Compact);
+        }
         auto source  = std::string(R"(#version 450
 layout(local_size_x=64) in;
 layout(set=0,binding=0,std430) readonly buffer Counters{uint c[];};
@@ -312,8 +361,9 @@ for(uint stride=32;stride>0;stride/=2){if(lane<stride){lower[lane].xyz=min(lower
 if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=floatBitsToUint(upper[0][k]);}c[14]=floatBitsToUint(lower[0].w);}})",
                               {{0, BindingType::StorageBuffer}, {1, BindingType::ReadOnlyStorageBuffer}},
                               4);
-        for (auto& r : Readbacks)
-            r = device.CreateBuffer({64, BufferUsage::CopyDestination, MemoryUsage::Readback});
+        if (!BuildingPrograms)
+            for (auto& r : Readbacks)
+                r = device.CreateBuffer({64, BufferUsage::CopyDestination, MemoryUsage::Readback});
     }
     Handle<Buffer> GpuEmitter::ColliderBuffer(RenderGraph& graph, const ExecutionContext& context)
     {
@@ -927,7 +977,10 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
             ReadbackCursor                         = (ReadbackCursor + 1) % 3;
         }
     }
-    void GpuEmitter::AddSystemPasses(RenderGraph& graph, SystemInstance& instance, RenderHardware::Device& device)
+    void GpuEmitter::AddSystemPasses(RenderGraph&             graph,
+                                     SystemInstance&          instance,
+                                     RenderHardware::Device&  device,
+                                     const GpuSystemPrograms* programs)
     {
         auto&                             emitters = instance.Emitters();
         std::vector<std::vector<GpuTick>> ticks(emitters.size());
@@ -944,7 +997,8 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
                     e.GPU = std::make_unique<GpuEmitter>(device,
                                                          *e.Compiled,
                                                          "VFX/" + instance.Asset()->assetID.ToString() + "/" +
-                                                             e.Compiled->Settings.Name);
+                                                             e.Compiled->Settings.Name,
+                                                         programs ? programs->Emitters.at(i) : nullptr);
                 }
                 catch (const std::exception& error)
                 {
@@ -1100,6 +1154,72 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
         pool.back().Graph = graph.Lifetime();
         return pool.back();
     }
+    void GpuEmitter::PrepareSort()
+    {
+        if (SortPrepare.Pipeline)
+            return;
+        SortPrepare = Make("SortPrepare",
+                           R"(#version 450
+layout(local_size_x=1) in;
+layout(set=0,binding=0,std430) readonly buffer Count{uint count[];};
+layout(set=0,binding=1,std430) buffer Dispatch{uint args[];};
+void main(){uint n=count[1],padded=1;while(padded<n)padded*=2;args[0]=n==0?0:(padded+63)/64;args[1]=1;args[2]=1;args[3]=padded;}
+)",
+                           {{0, BindingType::ReadOnlyStorageBuffer}, {1, BindingType::StorageBuffer}},
+                           0);
+        SortKeys    = Make("SortKeys",
+                           R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer Attributes{uvec4 a[];};
+layout(set=0,binding=1,std430) readonly buffer Alive{uint alive[];};
+layout(set=0,binding=2,std430) readonly buffer Count{uint count[];};
+layout(set=0,binding=3,std430) buffer Pairs{uvec4 pairs[];};
+layout(set=0,binding=4,std140) uniform Params{mat4 owner;mat4 view;vec4 camera;uvec4 data;uvec4 options;}p;
+void main(){uint padded=1;while(padded<count[1])padded*=2;uint i=gl_GlobalInvocationID.x;if(i>=padded)return;
+if(i>=count[1]){pairs[i]=p.options.w!=0?uvec4(0,0,0xffffffffu,0):uvec4(0,0xffffffffu,0,1);return;}
+uint slot=alive[i];float key;
+if(p.options.w!=0){key=uintBitsToFloat(a[p.data.z*p.data.x+slot]).x;if(isnan(key))key=0;
+pairs[i]=uvec4(floatBitsToUint(key),a[p.data.w*p.data.x+slot].x,slot,a[p.data.y*p.data.x+slot].x);return;}
+if(p.options.x==4)key=uintBitsToFloat(a[p.data.z*p.data.x+slot]).x;
+else{vec4 pos=vec4(uintBitsToFloat(a[p.data.y*p.data.x+slot]).xyz,1);if(p.options.z!=0)pos=p.owner*pos;
+key=p.options.x==3?dot(pos.xyz-p.camera.xyz,pos.xyz-p.camera.xyz):-(p.view*pos).z;}
+if(isnan(key))key=0; if(p.options.y==0)key=-key;
+pairs[i]=uvec4(floatBitsToUint(key),i,slot,0);}
+)",
+                           {{0, BindingType::ReadOnlyStorageBuffer},
+                            {1, BindingType::ReadOnlyStorageBuffer},
+                            {2, BindingType::ReadOnlyStorageBuffer},
+                            {3, BindingType::StorageBuffer},
+                            {4, BindingType::UniformBuffer}},
+                           0);
+        SortStep    = Make("SortStep",
+                           R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) buffer Pairs{uvec4 pairs[];};
+layout(set=0,binding=1,std430) readonly buffer Count{uint count[];};
+layout(push_constant) uniform P{uint width;uint stride;uint ribbon;}p;
+bool before(uvec4 a,uvec4 b){if(p.ribbon!=0){if(a.z==0xffffffffu||b.z==0xffffffffu)return a.z!=0xffffffffu;
+if(a.w!=b.w)return int(a.w)<int(b.w);float x=uintBitsToFloat(a.x),y=uintBitsToFloat(b.x);
+return x<y||(x==y&&(a.y>b.y||(a.y==b.y&&a.z<b.z)));}
+if(a.w!=b.w)return a.w<b.w;float x=uintBitsToFloat(a.x),y=uintBitsToFloat(b.x);return x<y||(x==y&&a.y<b.y);}
+void main(){uint padded=1;while(padded<count[1])padded*=2;uint i=gl_GlobalInvocationID.x,j=i^p.stride;if(i>=padded||j<=i||j>=padded)return;
+uvec4 a=pairs[i],b=pairs[j];if(before(b,a)==((i&p.width)==0)){pairs[i]=b;pairs[j]=a;}}
+)",
+                           {{0, BindingType::StorageBuffer}, {1, BindingType::ReadOnlyStorageBuffer}},
+                           12);
+        SortOutput  = Make("SortOutput",
+                           R"(#version 450
+layout(local_size_x=64) in;
+layout(set=0,binding=0,std430) readonly buffer Pairs{uvec4 pairs[];};
+layout(set=0,binding=1,std430) readonly buffer Count{uint count[];};
+layout(set=0,binding=2,std430) buffer Output{uint indices[];};
+void main(){uint i=gl_GlobalInvocationID.x;if(i<count[1])indices[i]=pairs[i].z;}
+)",
+                           {{0, BindingType::ReadOnlyStorageBuffer},
+                            {1, BindingType::ReadOnlyStorageBuffer},
+                            {2, BindingType::StorageBuffer}},
+                           0);
+    }
     Handle<Buffer> GpuEmitter::SortForView(RenderGraph&           graph,
                                            const EmitterInstance& emitter,
                                            const Renderer&        renderer,
@@ -1134,70 +1254,7 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
                 true);
             return output;
         }
-        if (!SortPrepare.Pipeline)
-        {
-            SortPrepare = Make("SortPrepare",
-                               R"(#version 450
-layout(local_size_x=1) in;
-layout(set=0,binding=0,std430) readonly buffer Count{uint count[];};
-layout(set=0,binding=1,std430) buffer Dispatch{uint args[];};
-void main(){uint n=count[1],padded=1;while(padded<n)padded*=2;args[0]=n==0?0:(padded+63)/64;args[1]=1;args[2]=1;args[3]=padded;}
-)",
-                               {{0, BindingType::ReadOnlyStorageBuffer}, {1, BindingType::StorageBuffer}},
-                               0);
-            SortKeys    = Make("SortKeys",
-                               R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) readonly buffer Attributes{uvec4 a[];};
-layout(set=0,binding=1,std430) readonly buffer Alive{uint alive[];};
-layout(set=0,binding=2,std430) readonly buffer Count{uint count[];};
-layout(set=0,binding=3,std430) buffer Pairs{uvec4 pairs[];};
-layout(set=0,binding=4,std140) uniform Params{mat4 owner;mat4 view;vec4 camera;uvec4 data;uvec4 options;}p;
-void main(){uint padded=1;while(padded<count[1])padded*=2;uint i=gl_GlobalInvocationID.x;if(i>=padded)return;
-if(i>=count[1]){pairs[i]=p.options.w!=0?uvec4(0,0,0xffffffffu,0):uvec4(0,0xffffffffu,0,1);return;}
-uint slot=alive[i];float key;
-if(p.options.w!=0){key=uintBitsToFloat(a[p.data.z*p.data.x+slot]).x;if(isnan(key))key=0;
-pairs[i]=uvec4(floatBitsToUint(key),a[p.data.w*p.data.x+slot].x,slot,a[p.data.y*p.data.x+slot].x);return;}
-if(p.options.x==4)key=uintBitsToFloat(a[p.data.z*p.data.x+slot]).x;
-else{vec4 pos=vec4(uintBitsToFloat(a[p.data.y*p.data.x+slot]).xyz,1);if(p.options.z!=0)pos=p.owner*pos;
-key=p.options.x==3?dot(pos.xyz-p.camera.xyz,pos.xyz-p.camera.xyz):-(p.view*pos).z;}
-if(isnan(key))key=0; if(p.options.y==0)key=-key;
-pairs[i]=uvec4(floatBitsToUint(key),i,slot,0);}
-)",
-                               {{0, BindingType::ReadOnlyStorageBuffer},
-                                {1, BindingType::ReadOnlyStorageBuffer},
-                                {2, BindingType::ReadOnlyStorageBuffer},
-                                {3, BindingType::StorageBuffer},
-                                {4, BindingType::UniformBuffer}},
-                               0);
-            SortStep    = Make("SortStep",
-                               R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) buffer Pairs{uvec4 pairs[];};
-layout(set=0,binding=1,std430) readonly buffer Count{uint count[];};
-layout(push_constant) uniform P{uint width;uint stride;uint ribbon;}p;
-bool before(uvec4 a,uvec4 b){if(p.ribbon!=0){if(a.z==0xffffffffu||b.z==0xffffffffu)return a.z!=0xffffffffu;
-if(a.w!=b.w)return int(a.w)<int(b.w);float x=uintBitsToFloat(a.x),y=uintBitsToFloat(b.x);
-return x<y||(x==y&&(a.y>b.y||(a.y==b.y&&a.z<b.z)));}
-if(a.w!=b.w)return a.w<b.w;float x=uintBitsToFloat(a.x),y=uintBitsToFloat(b.x);return x<y||(x==y&&a.y<b.y);}
-void main(){uint padded=1;while(padded<count[1])padded*=2;uint i=gl_GlobalInvocationID.x,j=i^p.stride;if(i>=padded||j<=i||j>=padded)return;
-uvec4 a=pairs[i],b=pairs[j];if(before(b,a)==((i&p.width)==0)){pairs[i]=b;pairs[j]=a;}}
-)",
-                               {{0, BindingType::StorageBuffer}, {1, BindingType::ReadOnlyStorageBuffer}},
-                               12);
-            SortOutput  = Make("SortOutput",
-                               R"(#version 450
-layout(local_size_x=64) in;
-layout(set=0,binding=0,std430) readonly buffer Pairs{uvec4 pairs[];};
-layout(set=0,binding=1,std430) readonly buffer Count{uint count[];};
-layout(set=0,binding=2,std430) buffer Output{uint indices[];};
-void main(){uint i=gl_GlobalInvocationID.x;if(i<count[1])indices[i]=pairs[i].z;}
-)",
-                               {{0, BindingType::ReadOnlyStorageBuffer},
-                                {1, BindingType::ReadOnlyStorageBuffer},
-                                {2, BindingType::StorageBuffer}},
-                               0);
-        }
+        PrepareSort();
         uint32_t padded = 1;
         while (padded < cap)
             padded *= 2;
@@ -1312,16 +1369,12 @@ void main(){uint i=gl_GlobalInvocationID.x;if(i<count[1])indices[i]=pairs[i].z;}
             true);
         return output;
     }
-    GpuEmitter::MeshBin GpuEmitter::BinMesh(RenderGraph&                    graph,
-                                            const Renderer&                 renderer,
-                                            uint32_t                        entry,
-                                            const std::vector<MeshSection>& sections,
-                                            Handle<Buffer>                  indices)
+    void GpuEmitter::PrepareBins()
     {
-        if (!BinCount.Pipeline)
-        {
-            BinCount     = Make("BinCount",
-                                R"(#version 450
+        if (BinCount.Pipeline)
+            return;
+        BinCount     = Make("BinCount",
+                            R"(#version 450
 layout(local_size_x=64) in;
 layout(set=0,binding=0,std430) readonly buffer Attributes{uvec4 a[];};
 layout(set=0,binding=1,std430) readonly buffer Alive{uint alive[];};
@@ -1333,23 +1386,23 @@ void main(){uint lane=gl_LocalInvocationID.x,i=gl_GlobalInvocationID.x;
 selected[lane]=i<count[1]?uint(clamp(int(a[p.attributeOffset*p.capacity+alive[i]].x),0,int(p.entries)-1)):0xffffffffu;
 barrier();for(uint e=lane;e<p.entries;e+=64){uint n=0;for(uint j=0;j<64;++j)n+=uint(selected[j]==e);counts[e*p.groups+gl_WorkGroupID.x]=n;}}
 )",
-                                {{0, BindingType::ReadOnlyStorageBuffer},
-                                 {1, BindingType::ReadOnlyStorageBuffer},
-                                 {2, BindingType::ReadOnlyStorageBuffer},
-                                 {3, BindingType::StorageBuffer}},
-                                16);
-            BinScan      = Make("BinScan",
-                                R"(#version 450
+                            {{0, BindingType::ReadOnlyStorageBuffer},
+                             {1, BindingType::ReadOnlyStorageBuffer},
+                             {2, BindingType::ReadOnlyStorageBuffer},
+                             {3, BindingType::StorageBuffer}},
+                            16);
+        BinScan      = Make("BinScan",
+                            R"(#version 450
 layout(local_size_x=64) in;
 layout(set=0,binding=0,std430) readonly buffer Input{uint inputCounts[];};
 layout(set=0,binding=1,std430) buffer Output{uint outputCounts[];};
 layout(push_constant) uniform P{uint groups;uint entries;uint stride;}p;
 void main(){uint i=gl_GlobalInvocationID.x;if(i>=p.groups*p.entries)return;outputCounts[i]=inputCounts[i]+(i%p.groups>=p.stride?inputCounts[i-p.stride]:0);}
 )",
-                                {{0, BindingType::ReadOnlyStorageBuffer}, {1, BindingType::StorageBuffer}},
-                                12);
-            BinScatter   = Make("BinScatter",
-                                R"(#version 450
+                            {{0, BindingType::ReadOnlyStorageBuffer}, {1, BindingType::StorageBuffer}},
+                            12);
+        BinScatter   = Make("BinScatter",
+                            R"(#version 450
 layout(local_size_x=64) in;
 layout(set=0,binding=0,std430) readonly buffer Attributes{uvec4 a[];};
 layout(set=0,binding=1,std430) readonly buffer Alive{uint alive[];};
@@ -1363,23 +1416,30 @@ if(i<count[1]){slot=alive[i];e=uint(clamp(int(a[p.attributeOffset*p.capacity+slo
 selected[lane]=e;barrier();if(i>=count[1])return;uint rank=0;for(uint j=0;j<lane;++j)rank+=uint(selected[j]==e);
 uint group=gl_WorkGroupID.x;uint base=group==0?0:counts[e*p.groups+group-1];outputSlots[e*p.capacity+base+rank]=slot;}
 )",
-                                {{0, BindingType::ReadOnlyStorageBuffer},
-                                 {1, BindingType::ReadOnlyStorageBuffer},
-                                 {2, BindingType::ReadOnlyStorageBuffer},
-                                 {3, BindingType::ReadOnlyStorageBuffer},
-                                 {4, BindingType::StorageBuffer}},
-                                16);
-            BinArguments = Make("BinArguments",
-                                R"(#version 450
+                            {{0, BindingType::ReadOnlyStorageBuffer},
+                             {1, BindingType::ReadOnlyStorageBuffer},
+                             {2, BindingType::ReadOnlyStorageBuffer},
+                             {3, BindingType::ReadOnlyStorageBuffer},
+                             {4, BindingType::StorageBuffer}},
+                            16);
+        BinArguments = Make("BinArguments",
+                            R"(#version 450
 layout(local_size_x=64) in;
 layout(set=0,binding=0,std430) readonly buffer Counts{uint counts[];};
 layout(set=0,binding=1,std430) buffer Args{uint args[];};
 layout(push_constant) uniform P{uint groups;uint entry;uint sections;}p;
 void main(){uint s=gl_GlobalInvocationID.x;if(s<p.sections)args[s*5+1]=counts[(p.entry+1)*p.groups-1];}
 )",
-                                {{0, BindingType::ReadOnlyStorageBuffer}, {1, BindingType::StorageBuffer}},
-                                12);
-        }
+                            {{0, BindingType::ReadOnlyStorageBuffer}, {1, BindingType::StorageBuffer}},
+                            12);
+    }
+    GpuEmitter::MeshBin GpuEmitter::BinMesh(RenderGraph&                    graph,
+                                            const Renderer&                 renderer,
+                                            uint32_t                        entry,
+                                            const std::vector<MeshSection>& sections,
+                                            Handle<Buffer>                  indices)
+    {
+        PrepareBins();
         auto       lifetime  = graph.Lifetime();
         Workspace* workspace = nullptr;
         for (auto& w : BinWorkspaces)
@@ -1526,62 +1586,10 @@ void main(){uint s=gl_GlobalInvocationID.x;if(s<p.sections)args[s*5+1]=counts[(p
             true);
         return out;
     }
-    GpuEmitter::RibbonData GpuEmitter::BuildRibbon(RenderGraph&           graph,
-                                                   const EmitterInstance& emitter,
-                                                   const Renderer&        renderer,
-                                                   const glm::mat4&       view,
-                                                   const glm::mat4&       owner)
+    void GpuEmitter::PrepareRibbon()
     {
-        auto           indices = SortForView(graph, emitter, renderer, view, owner, true);
-        const uint32_t cap = Compiled.Settings.Capacity, factor = renderer.TessellationFactor;
-        auto&          w      = Acquire(RibbonWorkspaces, graph);
-        const auto     ensure = [&](Handle<Buffer>& b, size_t bytes, BufferUsage usage) {
-            if (!b || b->GetDesc().Bytes < bytes)
-                b = Device.CreateBuffer({bytes, usage});
-        };
-        ensure(w.Output, size_t(cap) * factor * 6 * 96, BufferUsage::Storage | BufferUsage::CopySource);
-        ensure(w.Dispatch, 32, BufferUsage::Storage | BufferUsage::Indirect | BufferUsage::CopySource);
-        ensure(w.Counts, size_t(cap) * 16, BufferUsage::Storage);
-        ensure(w.Scan, size_t(cap) * 16, BufferUsage::Storage);
-        struct Params
-        {
-            glm::mat4  Owner, InverseView;
-            glm::uvec4 Offsets0, Offsets1, Config;
-            glm::vec4  Curve;
-            glm::vec4  UV[6];
-        } params {};
-        const auto offset = [&](const char* name) {
-            auto b = renderer.Bindings.find(name);
-            if (b != renderer.Bindings.end())
-                for (const auto& a : Compiled.Attributes)
-                    if (a.Name == b->second)
-                        return a.Offset;
-            return 0u;
-        };
-        params.Owner       = owner;
-        params.InverseView = glm::inverse(view);
-        params.Offsets0    = {offset("Position"), offset("RibbonWidth"), offset("RibbonTwist"), offset("RibbonFacing")};
-        params.Offsets1    = {offset("Color"), offset("DynamicMaterialParameter"), offset("RibbonUVDistance"), cap};
-        params.Config      = {offset("RibbonID"),
-                              factor,
-                              uint32_t(renderer.RibbonFacingMode),
-                              uint32_t(Compiled.Settings.SimulationSpace == Space::Local)};
-        params.Curve       = {renderer.CurveTension, float(renderer.Bindings.count("RibbonUVDistance")), 0, 0};
-        for (uint32_t c = 0; c < 2; ++c)
-        {
-            const auto& uv       = renderer.UVChannels[c];
-            params.UV[c * 3]     = {float(uv.Mode), uv.TileSize, uv.LeadingEdge, uv.TrailingEdge};
-            params.UV[c * 3 + 1] = {uv.Offset, uv.Scale};
-        }
-        ensure(w.Uniform, sizeof(params), BufferUsage::Uniform | BufferUsage::CopyDestination);
-        auto uniform   = w.Uniform;
-        auto uniformId = graph.ImportBuffer("VFX ribbon parameters", uniform);
-        graph.AddPass(
-            "VFX ribbon parameters",
-            GraphPassKind::Transfer,
-            {{uniformId, GraphAccess::TransferWrite}},
-            [uniform, params](auto& c) { c.Commands.UpdateBuffer(uniform, 0, &params, sizeof(params)); },
-            true);
+        if (RibbonDetect.Pipeline)
+            return;
         const std::string common = R"(
 layout(set=0,binding=0,std430) readonly buffer Attributes{uvec4 a[];};
 layout(set=0,binding=1,std430) readonly buffer Indices{uint indices[];};
@@ -1592,8 +1600,6 @@ uint id(uint i){return a[p.config.x*p.offsets1.w+indices[i]].x;}
 vec3 position(uint i){return particle(p.offsets0.x,i).xyz;}
 struct Scan{uint start;uint end;uint segments;float distance;};
 )";
-        if (!RibbonDetect.Pipeline)
-        {
             std::vector<BindGroupLayoutEntry> base {{0, BindingType::ReadOnlyStorageBuffer},
                                                     {1, BindingType::ReadOnlyStorageBuffer},
                                                     {2, BindingType::ReadOnlyStorageBuffer},
@@ -1678,7 +1684,64 @@ vertices[at+5]=vec4(tangent,1);}}
 )",
                                   base,
                                   0);
+    }
+    GpuEmitter::RibbonData GpuEmitter::BuildRibbon(RenderGraph&           graph,
+                                                   const EmitterInstance& emitter,
+                                                   const Renderer&        renderer,
+                                                   const glm::mat4&       view,
+                                                   const glm::mat4&       owner)
+    {
+        auto           indices = SortForView(graph, emitter, renderer, view, owner, true);
+        const uint32_t cap = Compiled.Settings.Capacity, factor = renderer.TessellationFactor;
+        auto&          w      = Acquire(RibbonWorkspaces, graph);
+        const auto     ensure = [&](Handle<Buffer>& b, size_t bytes, BufferUsage usage) {
+            if (!b || b->GetDesc().Bytes < bytes)
+                b = Device.CreateBuffer({bytes, usage});
+        };
+        ensure(w.Output, size_t(cap) * factor * 6 * 96, BufferUsage::Storage | BufferUsage::CopySource);
+        ensure(w.Dispatch, 32, BufferUsage::Storage | BufferUsage::Indirect | BufferUsage::CopySource);
+        ensure(w.Counts, size_t(cap) * 16, BufferUsage::Storage);
+        ensure(w.Scan, size_t(cap) * 16, BufferUsage::Storage);
+        struct Params
+        {
+            glm::mat4  Owner, InverseView;
+            glm::uvec4 Offsets0, Offsets1, Config;
+            glm::vec4  Curve;
+            glm::vec4  UV[6];
+        } params {};
+        const auto offset = [&](const char* name) {
+            auto b = renderer.Bindings.find(name);
+            if (b != renderer.Bindings.end())
+                for (const auto& a : Compiled.Attributes)
+                    if (a.Name == b->second)
+                        return a.Offset;
+            return 0u;
+        };
+        params.Owner       = owner;
+        params.InverseView = glm::inverse(view);
+        params.Offsets0    = {offset("Position"), offset("RibbonWidth"), offset("RibbonTwist"), offset("RibbonFacing")};
+        params.Offsets1    = {offset("Color"), offset("DynamicMaterialParameter"), offset("RibbonUVDistance"), cap};
+        params.Config      = {offset("RibbonID"),
+                              factor,
+                              uint32_t(renderer.RibbonFacingMode),
+                              uint32_t(Compiled.Settings.SimulationSpace == Space::Local)};
+        params.Curve       = {renderer.CurveTension, float(renderer.Bindings.count("RibbonUVDistance")), 0, 0};
+        for (uint32_t c = 0; c < 2; ++c)
+        {
+            const auto& uv       = renderer.UVChannels[c];
+            params.UV[c * 3]     = {float(uv.Mode), uv.TileSize, uv.LeadingEdge, uv.TrailingEdge};
+            params.UV[c * 3 + 1] = {uv.Offset, uv.Scale};
         }
+        ensure(w.Uniform, sizeof(params), BufferUsage::Uniform | BufferUsage::CopyDestination);
+        auto uniform   = w.Uniform;
+        auto uniformId = graph.ImportBuffer("VFX ribbon parameters", uniform);
+        graph.AddPass(
+            "VFX ribbon parameters",
+            GraphPassKind::Transfer,
+            {{uniformId, GraphAccess::TransferWrite}},
+            [uniform, params](auto& c) { c.Commands.UpdateBuffer(uniform, 0, &params, sizeof(params)); },
+            true);
+        PrepareRibbon();
         auto           attrs = Attributes, count = DrawArgs, scan = w.Counts, scratch = w.Scan;
         auto           vertices = w.Output, args = w.Dispatch;
         auto           attrId    = graph.ImportBuffer("VFX attributes", attrs),

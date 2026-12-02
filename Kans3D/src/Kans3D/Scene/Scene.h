@@ -71,9 +71,12 @@ namespace Kans
     {
         std::vector<std::pair<UUID, AssetID>> Prefabs;
         AssetLoadRequests                     Assets;
+        size_t                                PendingVfx = 0;
+        std::optional<AssetError>             VfxError;
+
         size_t                                PendingCount() const;
         bool                                  HasFailures() const;
-        bool                                  IsReady() const { return Prefabs.empty() && Assets.Items.empty(); }
+        bool IsReady() const { return Prefabs.empty() && Assets.Items.empty() && !PendingVfx && !VfxError; }
         std::string                           Describe() const;
     };
 
@@ -135,10 +138,10 @@ namespace Kans
         Entity DuplicateEntity(Entity entity);
 
         // Nonblocking; also called by rendering and runtime updates.
-        // Scene-thread snapshot of outstanding CPU work. GPU readiness is reported by RenderResult.
+        // Scene-thread snapshot of outstanding Product loads, prefab expansion and VFX pipeline preparation.
         SceneLoadState GetLoadState() const;
         // Prime authored Product references and pump scene dependencies without advancing simulation.
-        void                      BeginLoad();
+        void                      BeginLoad(std::shared_ptr<RenderHardware::Device> device = {});
         void                      PumpLoad();
         std::optional<AssetError> LoadAll(std::chrono::steady_clock::duration timeout = std::chrono::seconds(120));
         AssetRequestScope         TrackLoadRequests() const { return {m_PrefabAssets, m_LoadRequests}; }

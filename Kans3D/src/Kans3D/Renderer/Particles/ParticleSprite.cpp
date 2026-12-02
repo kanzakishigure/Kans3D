@@ -3,6 +3,7 @@
 #include <shaderc/shaderc.hpp>
 #include <spirv_cross/spirv_glsl.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
+#include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 namespace Kans
@@ -227,21 +228,15 @@ namespace Kans
                             source += ShaderText::Particle_if_sprite_options_y;
                         source += ShaderText::Particle_Punctuation_7;
                     }
-                    shaderc::Compiler       compiler;
-                    shaderc::CompileOptions compileOptions;
-                    compileOptions.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
                     sources[module.Stage] = source;
-                    auto compiled         = ProfileShaderCompile("ParticleSprite", [&] {
-                        return compiler.CompileGlslToSpv(source,
-                                                         module.Stage == ShaderProductStage::Vertex ?
-                                                             shaderc_vertex_shader :
-                                                             shaderc_fragment_shader,
-                                                         ShaderText::Particle_ParticleSprite,
-                                                         compileOptions);
-                    });
-                    if (compiled.GetCompilationStatus() != shaderc_compilation_status_success)
-                        throw std::invalid_argument(compiled.GetErrorMessage());
-                    module.Words.assign(compiled.cbegin(), compiled.cend());
+                    auto compiled         = CompileRuntimeShader(
+                        source,
+                        module.Stage == ShaderProductStage::Vertex ? shaderc_vertex_shader : shaderc_fragment_shader,
+                        ShaderText::Particle_ParticleSprite,
+                        "ParticleSprite");
+                    if (compiled.Words.empty())
+                        throw std::invalid_argument(compiled.Error);
+                    module.Words      = std::move(compiled.Words);
                     module.EntryPoint = ShaderText::Main;
                 }
             };

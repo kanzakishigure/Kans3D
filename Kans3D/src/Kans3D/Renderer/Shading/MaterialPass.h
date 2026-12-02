@@ -106,6 +106,7 @@ namespace Kans
                             const GpuShaderPass*         extraPass = nullptr,
                             bool*                        recorded  = nullptr,
                             uint32_t*                    drawCalls = nullptr);
+    bool PrepareParticleMaterialPipeline(RenderAssetCache&, const GpuShader&, const GpuMesh&, const MaterialPassData&);
     bool RecordBoundMaterialDraw(RenderAssetCache&,
                                  RenderHardware::CommandList&,
                                  const GpuShader&,

@@ -44,6 +44,8 @@ namespace Kans::ProgressUI
             for (const auto& [key, error] : scene->Assets.Items)
                 if (error)
                     return "Scene load failed: " + key.first.ToString() + " (" + error->Message + ")";
+            if (scene->VfxError)
+                return "Scene load failed: " + scene->VfxError->Message;
             if (const auto pending = scene->PendingCount())
                 return "Loading scene: " + std::to_string(pending) + (pending == 1 ? " item" : " items");
         }

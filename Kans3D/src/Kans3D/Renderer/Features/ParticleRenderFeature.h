@@ -1,12 +1,21 @@
 #pragma once
+#include <set>
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 #include "Kans3D/Renderer/RenderFeature.h"
 namespace Kans
 {
+    class RenderAssetCache;
+    class VfxSystemAsset;
+
     class ParticleRenderFeature final : public RenderFeature
     {
     public:
         void        Prepare(RenderView&, RenderFrame&) override;
+        static void PrewarmMaterials(RenderAssetCache&,
+                                     const VfxSystemAsset&,
+                                     bool                      fog,
+                                     const std::set<uint32_t>& samples,
+                                     std::set<AssetID>&        shaders);
         static void Simulate(RenderGraph&, RenderFrame&);
         static void RecordMeshShadows(RenderGraph&,
                                       RenderFrame&,

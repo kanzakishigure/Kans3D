@@ -4,6 +4,7 @@
 #include "Kans3D/Core/Debug/FatalError.h"
 #include "Kans3D/Physics/PhysicsSettings.h"
 #include "Kans3D/Script/ScriptInput.h"
+#include "Kans3D/VFX/VfxWorld.h"
 #include "Scene.h"
 #include "SceneSerializer.h"
 
@@ -166,6 +167,7 @@ namespace Kans
         const auto loaded = next->Capture();
         scene.OnRuntimeStop();
         scene.Restore(loaded);
+        scene.GetVfxWorld().TransferPrewarmFrom(next->GetVfxWorld());
         scene.UI().Reset();
         scene.BeginRuntime({});
         m_LoadedScene = std::move(*request);

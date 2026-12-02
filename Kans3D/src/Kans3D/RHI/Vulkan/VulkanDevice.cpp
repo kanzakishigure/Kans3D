@@ -14,6 +14,7 @@
 #include "Kans3D/Asset/Runtime/ShaderData.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/Core/FileSystem/UserCache.h"
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Core/Window.h"
 #include "Kans3D/RHI/DeferredDestruction.h"
@@ -33,6 +34,25 @@ namespace Kans::RenderHardware
         struct VKTexture;
         struct State;
         void NameObject(const State&, VkObjectType, uint64_t, const std::string&);
+        constexpr size_t   PipelineCacheMaximumBytes = 32 * 1024 * 1024;
+        constexpr uint32_t PipelineCacheFormat       = 1;
+        constexpr size_t   PipelineCachePrefixBytes  = 2 * sizeof(uint32_t);
+        constexpr size_t   VulkanCacheHeaderBytes    = 4 * sizeof(uint32_t) + VK_UUID_SIZE;
+
+        uint32_t CacheWord(const std::byte* data)
+        {
+            return std::to_integer<uint32_t>(data[0]) | (std::to_integer<uint32_t>(data[1]) << 8) |
+                   (std::to_integer<uint32_t>(data[2]) << 16) | (std::to_integer<uint32_t>(data[3]) << 24);
+        }
+
+        bool MatchesVulkanCache(const std::byte* data, const VkPhysicalDeviceProperties& properties)
+        {
+            return CacheWord(data) == VulkanCacheHeaderBytes &&
+                   CacheWord(data + 4) == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+                   CacheWord(data + 8) == properties.vendorID && CacheWord(data + 12) == properties.deviceID &&
+                   std::memcmp(data + 16, properties.pipelineCacheUUID, VK_UUID_SIZE) == 0;
+        }
+
         struct State
         {
             Context         Native;
@@ -40,6 +60,9 @@ namespace Kans::RenderHardware
             VkDescriptorSetLayout                                   UISamplerLayout = VK_NULL_HANDLE;
             std::unordered_map<uintptr_t, std::weak_ptr<VKTexture>> UITextures;
             VkPipelineCache                                       PipelineCache = VK_NULL_HANDLE;
+            std::filesystem::path                                   PipelineCacheFile;
+            uint64_t                                                SavedPipelineCreations   = 0;
+            size_t                                                  LoadedPipelineCacheBytes = 0;
             std::vector<VkDescriptorPool>                         DescriptorPools;
             std::unordered_map<std::string, std::weak_ptr<VKSet>> DescriptorCache;
             uint64_t        PipelineCreations = 0, DescriptorAllocations = 0, GroupCreationNanoseconds = 0;
@@ -102,14 +125,62 @@ namespace Kans::RenderHardware
                     Check(vkCreateDescriptorSetLayout(Native.Logical, &layout, nullptr, &UITextureLayout));
                     binding.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
                     Check(vkCreateDescriptorSetLayout(Native.Logical, &layout, nullptr, &UISamplerLayout));
-                    VkPipelineCacheCreateInfo cache {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-                    Check(vkCreatePipelineCache(Native.Logical, &cache, nullptr, &PipelineCache));
+                    CreatePipelineCache();
                 }
                 catch (...)
                 {
                     DestroyFrames();
                     throw;
                 }
+            }
+            void CreatePipelineCache()
+            {
+                const auto& properties = Native.Properties;
+                if (const auto directory = GetUserCacheDirectory(); !directory.empty())
+                    PipelineCacheFile = directory / "vulkan" /
+                                        fmt::format("{:08x}-{:08x}.bin", properties.vendorID, properties.deviceID);
+                VkPipelineCacheCreateInfo cache {VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
+                const auto                bytes = ReadUserCacheEntry(PipelineCacheFile, PipelineCacheMaximumBytes);
+                if (bytes && bytes->size() >= PipelineCachePrefixBytes + VulkanCacheHeaderBytes &&
+                    CacheWord(bytes->data()) == PipelineCacheFormat &&
+                    CacheWord(bytes->data() + 4) == properties.driverVersion &&
+                    MatchesVulkanCache(bytes->data() + PipelineCachePrefixBytes, properties))
+                {
+                    cache.initialDataSize = bytes->size() - PipelineCachePrefixBytes;
+                    cache.pInitialData    = bytes->data() + PipelineCachePrefixBytes;
+                    if (vkCreatePipelineCache(Native.Logical, &cache, nullptr, &PipelineCache) == VK_SUCCESS)
+                    {
+                        LoadedPipelineCacheBytes = cache.initialDataSize;
+                        return;
+                    }
+                    cache.initialDataSize = 0;
+                    cache.pInitialData    = nullptr;
+                }
+                Check(vkCreatePipelineCache(Native.Logical, &cache, nullptr, &PipelineCache));
+            }
+
+            void SavePipelineCache()
+            {
+                CheckThread();
+                if (PipelineCacheFile.empty() || SavedPipelineCreations == PipelineCreations)
+                    return;
+                size_t bytes = 0;
+                if (vkGetPipelineCacheData(Native.Logical, PipelineCache, &bytes, nullptr) != VK_SUCCESS ||
+                    bytes < VulkanCacheHeaderBytes || bytes > PipelineCacheMaximumBytes - PipelineCachePrefixBytes - 64)
+                    return;
+                std::vector<std::byte> entry(PipelineCachePrefixBytes + bytes);
+                if (vkGetPipelineCacheData(
+                        Native.Logical, PipelineCache, &bytes, entry.data() + PipelineCachePrefixBytes) != VK_SUCCESS ||
+                    bytes < VulkanCacheHeaderBytes)
+                    return;
+                entry.resize(PipelineCachePrefixBytes + bytes);
+                for (size_t i = 0; i < sizeof(uint32_t); ++i)
+                {
+                    entry[i]                    = std::byte((PipelineCacheFormat >> (i * 8)) & 0xff);
+                    entry[sizeof(uint32_t) + i] = std::byte((Native.Properties.driverVersion >> (i * 8)) & 0xff);
+                }
+                if (WriteUserCacheEntry(PipelineCacheFile, entry))
+                    SavedPipelineCreations = PipelineCreations;
             }
             void CheckThread() const
             {
@@ -2406,12 +2477,24 @@ namespace Kans::RenderHardware
             ~VKDevice() override
             {
                 // Destructors cannot throw. Normal WaitIdle reports device loss.
-                vkDeviceWaitIdle(Owner->Native.Logical);
+                if (vkDeviceWaitIdle(Owner->Native.Logical) == VK_SUCCESS)
+                    FlushPipelineCache();
                 Owner->Retire();
 #ifdef TRACY_ENABLE
                 Owner->Native.DestroyProfiler();
 #endif
                 Owner->Alive = false;
+            }
+            void FlushPipelineCache() noexcept
+            {
+                try
+                {
+                    Owner->SavePipelineCache();
+                }
+                catch (...)
+                {
+                    // A disk cache is optional even when the filesystem is unavailable.
+                }
             }
             const Context&        GetContext() const { return Owner->Native; }
             const State&          GetState() const { return *Owner; }
@@ -3051,6 +3134,12 @@ namespace Kans::RenderHardware
 #endif
         return CreateVulkanDevice(desc, options);
     }
+    void FlushVulkanPipelineCache(Device& device) noexcept
+    {
+        if (auto* vulkan = dynamic_cast<VKDevice*>(&device))
+            vulkan->FlushPipelineCache();
+    }
+
     std::unique_ptr<Device> CreateVulkanDevice(const DeviceDesc& desc, const VulkanDeviceOptions& options)
     {
         return std::make_unique<VKDevice>(desc, options);
@@ -3137,6 +3226,11 @@ namespace Kans::RenderHardware::VulkanTestProbes
                 state.GroupCreations,
                 state.CommandBufferAllocations,
                 state.FrameSlotWaits};
+    }
+    PipelineCacheInfo InspectPipelineCache(const Device& device)
+    {
+        const auto& state = dynamic_cast<const VKDevice&>(device).GetState();
+        return {state.PipelineCacheFile, state.LoadedPipelineCacheBytes};
     }
     VkPhysicalDeviceDriverProperties DriverProperties(const Device& device)
     {

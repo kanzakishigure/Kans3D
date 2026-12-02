@@ -5,6 +5,7 @@
 #include <spirv_cross/spirv_glsl.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
+#include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 
@@ -103,16 +104,10 @@ namespace Kans
                 source += "\nvoid main(){" + mask + "=vec2(0); kans_TemporalMain(); " + mask + "=max(clamp(" + mask +
                           ",vec2(0),vec2(1)),vec2(" + reactive + "," +
                           (response == MaterialTemporalResponse::Composition ? "1.0" : "0.0") + "));}\n";
-                shaderc::Compiler       compiler;
-                shaderc::CompileOptions compileOptions;
-                compileOptions.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
-                auto compiled = ProfileShaderCompile("TemporalMasks.frag", [&] {
-                    return compiler.CompileGlslToSpv(
-                        source, shaderc_fragment_shader, "TemporalMasks.frag", compileOptions);
-                });
-                if (compiled.GetCompilationStatus() != shaderc_compilation_status_success)
-                    throw std::runtime_error(compiled.GetErrorMessage());
-                module.Words.assign(compiled.cbegin(), compiled.cend());
+                auto compiled = CompileRuntimeShader(source, shaderc_fragment_shader, "TemporalMasks.frag");
+                if (compiled.Words.empty())
+                    throw std::runtime_error(compiled.Error);
+                module.Words      = std::move(compiled.Words);
                 module.EntryPoint = "main";
             }
             return result;
@@ -189,20 +184,21 @@ namespace Kans
         auto& cached = variants[reflections ? 1 : 0];
         if (!cached)
             cached = [&]() -> std::variant<ShaderModuleCode, AssetError> {
-                shaderc::Compiler       compiler;
                 shaderc::CompileOptions options;
                 options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
                 options.SetWarningsAsErrors();
                 options.AddMacroDefinition(ShaderText::Depth_KANS_FRAGMENT_STAGE);
                 options.SetIncluder(std::make_unique<EngineIncludes>());
-                const auto product = ProfileShaderCompile("StandardDepthNormals.frag", [&] {
-                    return compiler.CompileGlslToSpv(
-                        fragment, shaderc_fragment_shader, "StandardDepthNormals.frag", options);
-                });
-                if (product.GetCompilationStatus() != shaderc_compilation_status_success)
-                    return AssetError {AssetErrorCode::InvalidData, product.GetErrorMessage()};
-                return ShaderModuleCode {
-                    ShaderProductStage::Fragment, ShaderText::Main, {product.cbegin(), product.cend()}};
+                auto product = CompileRuntimeShader(fragment,
+                                                    shaderc_fragment_shader,
+                                                    "StandardDepthNormals.frag",
+                                                    {},
+                                                    options,
+                                                    "vulkan1.2;warnings-as-errors;KANS_FRAGMENT_STAGE",
+                                                    {});
+                if (product.Words.empty())
+                    return AssetError {AssetErrorCode::InvalidData, product.Error};
+                return ShaderModuleCode {ShaderProductStage::Fragment, ShaderText::Main, std::move(product.Words)};
             }();
         const auto& compiled = *cached;
         if (const auto* error = std::get_if<AssetError>(&compiled))
@@ -222,19 +218,19 @@ namespace Kans
     {
         ShaderData result;
         result.DebugName = std::move(name);
-        shaderc::Compiler       compiler;
         shaderc::CompileOptions options;
         options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
         options.SetWarningsAsErrors();
         options.AddMacroDefinition("KANS_BINDLESS_STANDARD");
         options.SetIncluder(std::make_unique<EngineIncludes>());
         const auto compile = [&](const std::string& text, ShaderProductStage stage, shaderc_shader_kind kind) {
-            const auto product = ProfileShaderCompile(result.DebugName, [&] {
-                return compiler.CompileGlslToSpv(text, kind, result.DebugName.c_str(), options);
-            });
-            if (product.GetCompilationStatus() != shaderc_compilation_status_success)
-                return std::optional<AssetError> {AssetError {AssetErrorCode::InvalidData, product.GetErrorMessage()}};
-            result.Code.Modules.push_back({stage, "main", {product.cbegin(), product.cend()}});
+            const auto optionsKey = stage == ShaderProductStage::Fragment ?
+                                        "vulkan1.2;warnings-as-errors;KANS_BINDLESS_STANDARD;KANS_FRAGMENT_STAGE" :
+                                        "vulkan1.2;warnings-as-errors;KANS_BINDLESS_STANDARD";
+            auto product = CompileRuntimeShader(text, kind, result.DebugName.c_str(), {}, options, optionsKey, {});
+            if (product.Words.empty())
+                return std::optional<AssetError> {AssetError {AssetErrorCode::InvalidData, product.Error}};
+            result.Code.Modules.push_back({stage, "main", std::move(product.Words)});
             return std::optional<AssetError> {};
         };
         if (auto error = compile(vertex, ShaderProductStage::Vertex, shaderc_vertex_shader))
@@ -301,16 +297,10 @@ namespace Kans
                     // exists in the material interface from which to derive a shading normal.
                     source += replace ? ShaderText::Depth_nvoid_main_kans_DepthMain :
                                         ShaderText::Depth_nvoid_main_kans_DepthMain2;
-                    shaderc::Compiler       compiler;
-                    shaderc::CompileOptions compileOptions;
-                    compileOptions.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
-                    auto compiled = ProfileShaderCompile("DepthOnlyPrepass.frag", [&] {
-                        return compiler.CompileGlslToSpv(
-                            source, shaderc_fragment_shader, "DepthOnlyPrepass.frag", compileOptions);
-                    });
-                    if (compiled.GetCompilationStatus() != shaderc_compilation_status_success)
-                        throw std::runtime_error(compiled.GetErrorMessage());
-                    module.Words.assign(compiled.cbegin(), compiled.cend());
+                    auto compiled = CompileRuntimeShader(source, shaderc_fragment_shader, "DepthOnlyPrepass.frag");
+                    if (compiled.Words.empty())
+                        throw std::runtime_error(compiled.Error);
+                    module.Words                      = std::move(compiled.Words);
                     module.EntryPoint                 = ShaderText::Main;
                     result.DebugSources[module.Stage] = std::move(source);
                 }

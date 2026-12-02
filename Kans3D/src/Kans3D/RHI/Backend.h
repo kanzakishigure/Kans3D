@@ -34,6 +34,7 @@ namespace Kans::RenderHardware
     // Installs a caller-created headless device (including test validation policy).
     void                    InitializeHeadlessDevice(Backend backend, std::shared_ptr<Device> device);
     std::shared_ptr<Device> GetSharedDevice();
+    std::shared_ptr<Device> FindSharedDevice();
     void                    ShutdownDevice();
     void                    PresentWindow(Window& window);
     void                    SetWindowVSync(Window& window, bool enabled);

@@ -1495,6 +1495,11 @@ namespace Kans
         return entry.Variant;
     }
 
+    void RenderAssetCache::KeepShadersResident(const std::shared_ptr<const std::set<AssetID>>& shaders)
+    {
+        m_ResidentShaderSets.emplace_back(shaders);
+    }
+
     void RenderAssetCache::BeginFrame(uint64_t unusedFrames)
     {
         KANS_PROFILE_SCOPE("Render asset cache frame maintenance");
@@ -1544,7 +1549,21 @@ namespace Kans
             it = !m_Textures.count(it->first) ? m_RenderTextures.erase(it) : std::next(it);
         for (auto it = m_VideoTextures.begin(); it != m_VideoTextures.end();)
             it = !m_Textures.count(it->first) ? m_VideoTextures.erase(it) : std::next(it);
-        evict(m_Shaders);
+        m_ResidentShaderSets.erase(std::remove_if(m_ResidentShaderSets.begin(),
+                                                  m_ResidentShaderSets.end(),
+                                                  [](const auto& shaders) { return shaders.expired(); }),
+                                   m_ResidentShaderSets.end());
+        for (auto it = m_Shaders.begin(); it != m_Shaders.end();)
+        {
+            if (m_Frame - it->second.LastUsedFrame <= unusedFrames ||
+                std::any_of(m_ResidentShaderSets.begin(), m_ResidentShaderSets.end(), [&](const auto& resident) {
+                    auto shaders = resident.lock();
+                    return shaders && shaders->count(it->first);
+                }))
+                ++it;
+            else
+                it = m_Shaders.erase(it);
+        }
         evict(m_Bindings);
         evict(m_StandardBindings);
         if (m_BindlessMaterials)

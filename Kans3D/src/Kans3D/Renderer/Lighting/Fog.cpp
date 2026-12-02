@@ -3,6 +3,7 @@
 #include <shaderc/shaderc.hpp>
 #include <spirv_cross/spirv_glsl.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
+#include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Renderer/Passes/ExposureBinding.h"
 #include "Kans3D/Renderer/RenderFrame.h"
@@ -119,6 +120,13 @@ namespace Kans
         };
         std::vector<Light> Lights;
     };
+    RenderHardware::Handle<RenderHardware::BindGroupLayout> CreateFogSampleLayout(RenderHardware::Device& device)
+    {
+        using namespace RenderHardware;
+        return device.CreateBindGroupLayout(
+            {3, {{0, BindingType::UniformBuffer}, {1, BindingType::CombinedTextureSampler}}});
+    }
+
     namespace
     {
         struct Parameters
@@ -232,8 +240,7 @@ namespace Kans
         }
         void Initialize(Device& device, FogState& state)
         {
-            state.SampleLayout = device.CreateBindGroupLayout(
-                {3, {{0, BindingType::UniformBuffer}, {1, BindingType::CombinedTextureSampler}}});
+            state.SampleLayout = CreateFogSampleLayout(device);
             SamplerDesc linear;
             linear.U = linear.V = linear.W = AddressMode::ClampToEdge;
             state.Linear                   = device.CreateSampler(linear);
@@ -1097,15 +1104,10 @@ namespace Kans
                     source +=
                         std::string("kans_FogSurface.rgb+=fog.rgb*") + (alphaMode == 7 ? "kans_FogSurface.a;" : "1.0;");
                 source += "}\n";
-                shaderc::Compiler       compiler;
-                shaderc::CompileOptions compile;
-                compile.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
-                auto compiled = ProfileShaderCompile("FogSurface.frag", [&] {
-                    return compiler.CompileGlslToSpv(source, shaderc_fragment_shader, "FogSurface.frag", compile);
-                });
-                if (compiled.GetCompilationStatus() != shaderc_compilation_status_success)
-                    throw std::runtime_error(compiled.GetErrorMessage());
-                module.Words = {compiled.cbegin(), compiled.cend()};
+                auto compiled = CompileRuntimeShader(source, shaderc_fragment_shader, "FogSurface.frag");
+                if (compiled.Words.empty())
+                    throw std::runtime_error(compiled.Error);
+                module.Words = std::move(compiled.Words);
             }
             // The Vulkan shader constructor validates internal bindless modules and their descriptor layouts.
             // Asset reflection is restricted to the published material interface.

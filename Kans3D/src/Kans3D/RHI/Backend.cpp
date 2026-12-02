@@ -166,6 +166,7 @@ namespace Kans::RenderHardware
         Surface  = nullptr;
         Shared   = std::move(device);
     }
+    std::shared_ptr<Device> FindSharedDevice() { return Shared; }
     std::shared_ptr<Device> GetSharedDevice()
     {
         if (!Shared)

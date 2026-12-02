@@ -10,6 +10,108 @@
 #include "Kans3D/VFX/VfxGpu.h"
 namespace Kans
 {
+    namespace
+    {
+        using namespace RenderHardware;
+
+        bool PrepareParticleShader(const GpuShader& shader, Vfx::RendererKind kind, MaterialPassData& pass)
+        {
+            if (kind == Vfx::RendererKind::Ribbon)
+            {
+                if (!shader.PrepareParticleRibbon())
+                    return false;
+                pass.VertexSource = shader.RibbonProgram;
+                pass.VertexLayout = shader.RibbonLayout;
+            }
+            else if (kind == Vfx::RendererKind::Mesh)
+            {
+                if (!shader.PrepareParticleMesh())
+                    return false;
+                pass.VertexSource = shader.MeshProgram;
+                pass.VertexLayout = shader.MeshLayout;
+                pass.ParticleMesh = true;
+            }
+            else
+            {
+                if (!shader.PrepareParticleSprite())
+                    return false;
+                pass.VertexSource = shader.SpriteProgram;
+                pass.VertexLayout = shader.SpriteLayout;
+            }
+            return true;
+        }
+
+        AssetID MeshMaterial(const Vfx::Renderer& renderer, uint32_t entry, const GpuMesh& mesh, uint32_t section)
+        {
+            const auto  slot      = mesh.Sections[section].MaterialSlot;
+            const auto& overrides = renderer.Meshes[entry].MaterialOverrides;
+            const auto  material  = overrides.find(slot);
+            return material != overrides.end()      ? material->second :
+                   slot < mesh.MaterialSlots.size() ? mesh.MaterialSlots[slot].DefaultMaterial :
+                                                      mesh.Material;
+        }
+    } // namespace
+
+    void ParticleRenderFeature::PrewarmMaterials(RenderAssetCache&         cache,
+                                                 const VfxSystemAsset&     source,
+                                                 bool                      fog,
+                                                 const std::set<uint32_t>& samples,
+                                                 std::set<AssetID>&        shaders)
+    {
+        std::shared_ptr<FogState> fogLayout;
+        if (fog)
+        {
+            fogLayout               = std::make_shared<FogState>();
+            fogLayout->SampleLayout = CreateFogSampleLayout(*cache.GetDevice());
+        }
+        const GpuMesh empty;
+        for (const auto& emitter : source.GetData().Emitters)
+            for (const auto& renderer : emitter.Settings.Renderers)
+            {
+                const auto prepare = [&](AssetID material, const GpuMesh& mesh) {
+                    const auto* bindings = cache.GetMaterialBindings(material);
+                    const auto* shader   = bindings ? cache.GetShader(bindings->Shader) : nullptr;
+                    if (!shader || shader->Domain != ShaderDomain::Surface)
+                        return;
+                    MaterialPassData pass;
+                    if (!PrepareParticleShader(*shader, renderer.Kind, pass))
+                        return;
+                    shaders.insert(bindings->Shader);
+                    pass.Render = bindings->Render;
+                    pass.DebugName =
+                        "VFX/" + source.assetID.ToString() + "/" + emitter.Settings.Name + "/Renderer/" + renderer.Guid;
+                    // Warm the single-output scene target for each authored sample count and both temporal modes.
+                    for (const auto samplesForView : samples)
+                    {
+                        pass.Samples = samplesForView;
+                        for (const auto& fogVariant : {fogLayout, std::shared_ptr<FogState> {}})
+                        {
+                            pass.Fog                = fogVariant;
+                            const bool hdr          = shader->OutputSpace == ShaderOutputSpace::LinearHDR || pass.Fog;
+                            pass.ColorFormats       = {hdr ? Format::RGBA16Float : Format::RGBA8Unorm};
+                            pass.WriteTemporalMasks = false;
+                            PrepareParticleMaterialPipeline(cache, *shader, mesh, pass);
+                            if (samplesForView == 1)
+                            {
+                                pass.WriteTemporalMasks = true;
+                                pass.ColorFormats.push_back(Format::RG8Unorm);
+                                PrepareParticleMaterialPipeline(cache, *shader, mesh, pass);
+                            }
+                            if (!fogLayout)
+                                break;
+                        }
+                    }
+                };
+                if (renderer.Kind == Vfx::RendererKind::Sprite || renderer.Kind == Vfx::RendererKind::Ribbon)
+                    prepare(renderer.Material, empty);
+                else if (renderer.Kind == Vfx::RendererKind::Mesh)
+                    for (uint32_t entry = 0; entry < renderer.Meshes.size(); ++entry)
+                        if (const auto* mesh = cache.GetMesh(renderer.Meshes[entry].Mesh, false))
+                            for (uint32_t section = 0; section < mesh->Sections.size(); ++section)
+                                prepare(MeshMaterial(renderer, entry, *mesh, section), *mesh);
+            }
+    }
+
     void ParticleRenderFeature::Prepare(RenderView&, RenderFrame& frame)
     {
         auto world = frame.World.GetVfxWorld();
@@ -25,7 +127,10 @@ namespace Kans
         for (const auto& [id, instance] : world->Instances())
         {
             instance->Depth = world->Depth;
-            Vfx::GpuEmitter::AddSystemPasses(graph, *instance, *frame.GetDevice());
+            Vfx::GpuEmitter::AddSystemPasses(graph,
+                                             *instance,
+                                             *frame.GetDevice(),
+                                             world->GetPrewarmedPrograms(*instance->Asset(), *frame.GetDevice()));
             for (const auto& e : instance->Emitters())
                 frame.Stats.SimulatedParticles += e.ParticleCount;
         }
@@ -409,12 +514,7 @@ namespace Kans
                                 continue;
                             for (uint32_t section = 0; section < mesh->Sections.size(); ++section)
                             {
-                                auto    slot     = mesh->Sections[section].MaterialSlot;
-                                auto    override = item.MaterialOverrides.find(slot);
-                                AssetID material =
-                                    override != item.MaterialOverrides.end() ? override->second :
-                                    slot < mesh->MaterialSlots.size() ? mesh->MaterialSlots[slot].DefaultMaterial :
-                                                                        mesh->Material;
+                                const auto material = MeshMaterial(renderer, entry, *mesh, section);
                                 auto bindings = frame->GetBindings(material, false);
                                 if (!bindings || IsTransparentMaterial(bindings->Render.AlphaMode) !=
                                                      (point == RenderExtensionPoint::AfterTransparent))
@@ -500,9 +600,8 @@ namespace Kans
                     continue;
                 auto       shader = frame->GetShader(draw.Material, bindings->Shader);
                 const bool ribbon = r.Kind == Vfx::RendererKind::Ribbon;
-                if (!shader || !(ribbon    ? shader->PrepareParticleRibbon() :
-                                 draw.Mesh ? shader->PrepareParticleMesh() :
-                                             shader->PrepareParticleSprite()))
+                MaterialPassData pass;
+                if (!shader || !PrepareParticleShader(*shader, r.Kind, pass))
                     continue;
                 auto                   gpu = draw.Emitter->GPU.get();
                 ParticleSpriteUniforms uniforms;
@@ -576,7 +675,6 @@ namespace Kans
                 const auto upload     = [&](const void* data, size_t bytes) {
                     return gpu->UploadUniform(graph, data, bytes);
                 };
-                MaterialPassData pass;
                 pass.MaterialParameters = frame->View.MaterialParameters;
                 pass.Fog       = frame->Fog;
                 pass.DebugName = "VFX/" + draw.System->Asset()->assetID.ToString() + "/" +
@@ -600,14 +698,7 @@ namespace Kans
                                                camera.viewMatrix,
                                                draw.System->OwnerTransform(),
                                                IsTransparentMaterial(bindings->Render.AlphaMode));
-                pass.VertexSource      = ribbon    ? shader->RibbonProgram :
-                                         draw.Mesh ? shader->MeshProgram :
-                                                     shader->SpriteProgram;
-                pass.VertexLayout      = ribbon    ? shader->RibbonLayout :
-                                         draw.Mesh ? shader->MeshLayout :
-                                                     shader->SpriteLayout;
                 pass.IndirectArguments = gpu->DrawArgs;
-                pass.ParticleMesh      = bool(draw.Mesh);
                 pass.Section           = draw.Section;
                 if (draw.Mesh)
                 {

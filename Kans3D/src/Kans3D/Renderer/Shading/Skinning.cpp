@@ -3,6 +3,7 @@
 #include <shaderc/shaderc.hpp>
 #include <spirv_cross/spirv_glsl.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
+#include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Renderer/Shading/DepthNormals.h"
 #include "Kans3D/Renderer/Shading/SkinningSource.h"
@@ -217,17 +218,12 @@ void main() {
                                 source += ShaderText::Skinning_kans_Tangent_vec4_normalize;
                             source += ShaderText::Skinning_kans_MaterialMain;
                         }
-                        shaderc::Compiler       shaderCompiler;
-                        shaderc::CompileOptions compileOptions;
-                        compileOptions.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
                         sources[module.Stage] = source;
-                        auto compiled         = ProfileShaderCompile(result.DebugName, [&] {
-                            return shaderCompiler.CompileGlslToSpv(
-                                source, shaderc_vertex_shader, "KansSkinning.vert", compileOptions);
-                        });
-                        if (compiled.GetCompilationStatus() != shaderc_compilation_status_success)
-                            throw std::runtime_error(compiled.GetErrorMessage());
-                        module.Words.assign(compiled.cbegin(), compiled.cend());
+                        auto compiled =
+                            CompileRuntimeShader(source, shaderc_vertex_shader, "KansSkinning.vert", result.DebugName);
+                        if (compiled.Words.empty())
+                            throw std::runtime_error(compiled.Error);
+                        module.Words      = std::move(compiled.Words);
                         module.EntryPoint = ShaderText::Main;
                     }
             };

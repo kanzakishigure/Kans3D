@@ -35,6 +35,7 @@ namespace Kans
     };
     struct FogInjectionState;
     struct FogLightHistory;
+    RenderHardware::Handle<RenderHardware::BindGroupLayout> CreateFogSampleLayout(RenderHardware::Device&);
     struct FogState
     {
         std::shared_ptr<BeamState>                                             Beams;

@@ -28,6 +28,7 @@ namespace Kans::RenderHardware
     };
     // Retire the slot before scene update and return the time spent waiting on its fence.
     double                  PrepareVulkanHeadlessFrame(Device& device);
+    void                    FlushVulkanPipelineCache(Device&) noexcept;
     VulkanDeviceIdentity    GetVulkanDeviceIdentity(const Device& device);
     std::unique_ptr<Device> CreateVulkanDevice(const DeviceDesc& desc = {});
     std::unique_ptr<Device> CreateVulkanDevice(const DeviceDesc& desc, const VulkanDeviceOptions& options);

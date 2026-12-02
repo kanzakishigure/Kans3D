@@ -330,7 +330,7 @@ namespace Kans::Benchmark
                 throw std::invalid_argument("Benchmark device must match the requested frames in flight");
             const glm::uvec2 resolution {options.Width, options.Height};
             scene.SetPrefabAssetManager(&assets);
-            scene.BeginLoad(); // Queues registered Products (including Model prefabs) and their dependencies.
+            scene.BeginLoad(device); // Queues registered Products (including Model prefabs) and their dependencies.
             scene.OnViewportResize(resolution.x, resolution.y);
             CameraPath path;
             auto&      world                             = scene.GetRenderWorld();
@@ -404,6 +404,7 @@ namespace Kans::Benchmark
                 if (!ready)
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
+            RH::FlushVulkanPipelineCache(*device);
             const double loadSeconds       = std::chrono::duration<double>(LoadClock::now() - loadStart).count();
             const size_t loadedAssets      = assets.GetResidentCount();
             uint32_t     firstWarmupDraws  = 0;

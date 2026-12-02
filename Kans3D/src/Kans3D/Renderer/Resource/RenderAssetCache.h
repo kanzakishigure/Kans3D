@@ -193,6 +193,8 @@ namespace Kans
 
         // Evicts resources not used for `unusedFrames` frames.
         void BeginFrame(uint64_t unusedFrames = 600);
+        void KeepShadersResident(const std::shared_ptr<const std::set<AssetID>>& shaders);
+
         void Clear();
         std::shared_ptr<ShadowResources> GetShadowFallback();
         RenderHardware::Handle<RenderHardware::Texture> GetWhiteAO();
@@ -351,6 +353,7 @@ namespace Kans
         std::shared_ptr<StaticGeometryPool>                                 m_StaticGeometry;
         std::unordered_map<AssetID, Entry<MaterialDataAsset, GpuMaterial>> m_Materials;
         std::unordered_map<AssetID, Entry<TextureAsset, Ref<Texture2D>>>   m_Textures;
+        std::vector<std::weak_ptr<const std::set<AssetID>>>                 m_ResidentShaderSets;
         std::unordered_map<AssetID, Entry<ShaderDataAsset, GpuShader>>     m_Shaders;
         std::unordered_map<AssetID, BindingsEntry>                         m_Bindings;
         std::unordered_map<AssetID, BindingsEntry>                         m_StandardBindings;

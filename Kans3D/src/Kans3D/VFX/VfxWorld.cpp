@@ -3,6 +3,9 @@
 #include <glm/gtx/matrix_decompose.hpp>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/Log/Log.h"
+#include "Kans3D/RHI/Vulkan/VulkanDevice.h"
+#include "Kans3D/Renderer/Features/ParticleRenderFeature.h"
+#include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
 #include "Kans3D/Scene/Entity.h"
 #include "VfxGpu.h"
@@ -780,6 +783,156 @@ namespace Kans::Vfx
             ++context.EmitterIndex;
         }
     }
+    void VfxWorld::TransferPrewarmFrom(VfxWorld& loaded)
+    {
+        m_PrewarmDevice     = std::move(loaded.m_PrewarmDevice);
+        m_PrewarmAssets     = std::move(loaded.m_PrewarmAssets);
+        m_PrewarmedShaders  = std::move(loaded.m_PrewarmedShaders);
+        m_PrewarmedPrograms = std::move(loaded.m_PrewarmedPrograms);
+        m_PendingPrewarm.clear();
+        m_PrewarmError.reset();
+    }
+
+    void VfxWorld::SetPrewarmDevice(std::shared_ptr<RenderHardware::Device> device)
+    {
+        if (device && m_PrewarmDevice.lock() == device)
+            return;
+        m_PrewarmDevice = device;
+        m_PrewarmAssets.reset();
+        m_PrewarmedShaders.reset();
+        m_PrewarmedPrograms.clear();
+        m_PendingPrewarm.clear();
+        m_PrewarmError.reset();
+    }
+
+    void VfxWorld::QueuePrewarm(const std::vector<AssetID>& roots)
+    {
+        auto* assets = m_Scene.GetAssetManager();
+        if (!assets || m_PrewarmDevice.expired())
+            return;
+        const auto        registry = assets->GetRegistry();
+        std::set<AssetID> visited, systems;
+        const auto        visit = [&](const auto& self, AssetID id) -> void {
+            if (!visited.insert(id).second)
+                return;
+            if (const auto record = registry->Find(id, assets->GetTarget()))
+            {
+                if (record->Metadata.Type == AssetType::VfxSystem)
+                    systems.insert(id);
+                // Timeline-spawned systems arrive through product dependencies.
+                for (const auto dependency : record->Metadata.Dependencies)
+                    self(self, dependency);
+            }
+        };
+        for (const auto id : roots)
+            visit(visit, id);
+        m_PendingPrewarm = std::move(systems);
+        m_PrewarmError.reset();
+        for (auto it = m_PrewarmedPrograms.begin(); it != m_PrewarmedPrograms.end();)
+            it = m_PendingPrewarm.count(it->first) ? std::next(it) : m_PrewarmedPrograms.erase(it);
+    }
+
+    void VfxWorld::PumpPrewarm()
+    {
+        KANS_PROFILE_SCOPE("Prewarm scene VFX pipelines");
+        auto  device = m_PrewarmDevice.lock();
+        auto* assets = m_Scene.GetAssetManager();
+        if (!device || !assets)
+        {
+            m_PendingPrewarm.clear();
+            return;
+        }
+        if (!m_PrewarmAssets)
+        {
+            m_PrewarmAssets    = Kans::Renderer::Acquire(device)->AcquireAssetCache(*assets);
+            m_PrewarmedShaders = std::make_shared<std::set<AssetID>>();
+            m_PrewarmAssets->KeepShadersResident(m_PrewarmedShaders);
+        }
+
+        using namespace RenderHardware;
+        std::set<uint32_t> samples {1};
+        if (device->SupportsSampleRateShading())
+        {
+            TextureDesc target;
+            target.Usage       = RenderHardware::TextureUsage::RenderTarget | RenderHardware::TextureUsage::Sampled;
+            auto supported     = device->GetSupportedSampleCounts(target);
+            target.PixelFormat = Format::RGBA16Float;
+            supported &= device->GetSupportedSampleCounts(target);
+            target.PixelFormat = Format::Depth24Stencil8;
+            target.Usage       = RenderHardware::TextureUsage::DepthStencil | RenderHardware::TextureUsage::Sampled;
+            supported &= device->GetSupportedSampleCounts(target);
+            for (const auto entity : m_Scene.m_Registry.view<CameraComponent>())
+            {
+                const auto aa = m_Scene.m_Registry.get<CameraComponent>(entity).SceneCamera.GetAntiAliasing();
+                samples.insert(AntiAliasingSamples(EffectiveAntiAliasing(aa, supported)));
+            }
+        }
+
+        const auto        system = m_PendingPrewarm.begin();
+        const auto        id     = *system;
+        AssetLoadRequests requests;
+        try
+        {
+            AssetRequestScope tracking(assets, requests);
+            const auto        source = assets->Request<VfxSystemAsset>(id);
+            if (source.IsReady())
+            {
+                auto& programs = m_PrewarmedPrograms[id];
+                if (!programs || programs->Source != source.Asset)
+                {
+                    auto prepared    = std::make_shared<GpuSystemPrograms>();
+                    prepared->Source = source.Asset;
+                    for (const auto& emitter : source.Asset->GetData().Emitters)
+                        prepared->Emitters.push_back(GpuEmitter::Prewarm(
+                            *device, emitter, "VFX/" + id.ToString() + "/" + emitter.Settings.Name));
+                    programs = std::move(prepared);
+                }
+                const bool fog = m_Scene.GetEnvironmentSettings().Fog.Enabled;
+                ParticleRenderFeature::PrewarmMaterials(
+                    *m_PrewarmAssets, *source.Asset, fog, samples, *m_PrewarmedShaders);
+            }
+        }
+        catch (const std::exception& error)
+        {
+            // Prewarming is an optimisation: a system that cannot be prepared now is built (or reports
+            // its error) on first spawn, as before, instead of blocking the whole scene load.
+            CORE_WARN("VFX {} prewarm skipped: {}", id.ToString(), error.what());
+            m_PrewarmedPrograms.erase(id);
+            m_PendingPrewarm.erase(system);
+            if (m_PendingPrewarm.empty())
+                FlushVulkanPipelineCache(*device);
+            return;
+        }
+        // A nonblocking render asset lookup can use a fallback while its product loads.
+        // Retry that system even if the request finishes during material pipeline creation.
+        if (!requests.Items.empty())
+        {
+            for (const auto& [asset, error] : requests.Items)
+                if (error)
+                {
+                    m_PrewarmError = AssetError {error->Code,
+                                                 "VFX " + id.ToString() + " prewarm dependency " +
+                                                     asset.first.ToString() + ": " + error->Message};
+                    return;
+                }
+            m_Scene.m_LoadRequests.Items.merge(requests.Items);
+            return;
+        }
+        m_PendingPrewarm.erase(system);
+        if (m_PendingPrewarm.empty())
+            FlushVulkanPipelineCache(*device);
+    }
+
+    const GpuSystemPrograms* VfxWorld::GetPrewarmedPrograms(const VfxSystemAsset&   source,
+                                                            RenderHardware::Device& device) const
+    {
+        if (m_PrewarmDevice.lock().get() == &device)
+            if (const auto found = m_PrewarmedPrograms.find(source.assetID);
+                found != m_PrewarmedPrograms.end() && found->second && found->second->Source.get() == &source)
+                return found->second.get();
+        return nullptr;
+    }
+
     SystemInstance* VfxWorld::Find(UUID id)
     {
         auto p = m_Instances.find(id);

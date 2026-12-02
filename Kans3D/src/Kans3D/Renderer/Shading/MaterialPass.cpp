@@ -136,7 +136,7 @@ namespace Kans
         return group;
     }
     static bool RecordMaterialDrawImpl(RenderAssetCache&            cache,
-                                       RenderHardware::CommandList& commands,
+                                       RenderHardware::CommandList* commands,
                                        const GpuShader&             shader,
                                        const GpuMaterialBindings*   bindings,
                                        const GpuMesh&               mesh,
@@ -508,6 +508,8 @@ namespace Kans
             else
                 pipeline = device->CreatePipeline(desc);
         }
+        if (!commands)
+            return true;
         auto        engine   = CreateMaterialEngineGroup(cache, shader, data);
         bool        complete = true;
         auto        material = data.BindlessGroup ? data.BindlessGroup : data.MaterialGroup;
@@ -520,10 +522,10 @@ namespace Kans
             return false;
         if (!data.Geometry && (!data.VertexSource || data.ParticleMesh))
             mesh.EnsureBuffers();
-        commands.BindPipeline(pipeline);
+        commands->BindPipeline(pipeline);
         if (data.UniformStorage)
         {
-            commands.Retain(data.UniformStorage);
+            commands->Retain(data.UniformStorage);
             std::array<uint32_t, 3> offsets;
             size_t                  count = 0;
             for (const auto& binding : shader.EngineResources)
@@ -532,27 +534,27 @@ namespace Kans
                                        binding.Binding == uint32_t(EngineBinding::Object) ?
                                                                                            uint32_t(data.ObjectOffset) :
                                                                                            0u;
-            commands.BindGroup(engine, offsets.data(), count);
+            commands->BindGroup(engine, offsets.data(), count);
         }
         else
-            commands.BindGroup(engine);
-        commands.BindGroup(material);
+            commands->BindGroup(engine);
+        commands->BindGroup(material);
         if (fog)
-            commands.BindGroup(data.Fog->SampleGroup);
+            commands->BindGroup(data.Fog->SampleGroup);
         if (data.VertexSource)
         {
-            commands.BindGroup(data.VertexGroup);
+            commands->BindGroup(data.VertexGroup);
             if (data.ParticleMesh)
             {
-                commands.BindVertexBuffers({{0, mesh.BindVertices ? mesh.BindVertices : mesh.Vertices, 0}});
+                commands->BindVertexBuffers({{0, mesh.BindVertices ? mesh.BindVertices : mesh.Vertices, 0}});
                 if (smoothStream)
-                    commands.BindVertexBuffers(
+                    commands->BindVertexBuffers(
                         {{2, mesh.BindSmoothNormals ? mesh.BindSmoothNormals : mesh.SmoothNormals, 0}});
-                commands.BindIndexBuffer(mesh.Indices, IndexType::Uint32);
-                commands.DrawIndexedIndirect(data.IndirectArguments, data.IndirectOffset);
+                commands->BindIndexBuffer(mesh.Indices, IndexType::Uint32);
+                commands->DrawIndexedIndirect(data.IndirectArguments, data.IndirectOffset);
             }
             else
-                commands.DrawIndirect(data.IndirectArguments);
+                commands->DrawIndirect(data.IndirectArguments);
             if (recorded)
                 *recorded = true;
             if (drawCalls)
@@ -561,8 +563,8 @@ namespace Kans
         }
         if (data.Geometry)
         {
-            commands.Retain(data.Geometry);
-            commands.BindVertexBuffers({{0, data.Geometry->Vertices, 0}});
+            commands->Retain(data.Geometry);
+            commands->BindVertexBuffers({{0, data.Geometry->Vertices, 0}});
         }
         else if (skinned)
         {
@@ -572,7 +574,7 @@ namespace Kans
                 auto morph   = mesh.MorphDeltas ? mesh.MorphDeltas : palette;
                 // The submitted commands keep animated palettes alive through retirement.
                 // Release the cached descriptor at view end so the upload pool can recycle it after that fence.
-                commands.BindGroup(data.UniformStorage->Group(
+                commands->BindGroup(data.UniformStorage->Group(
                     *device,
                     {shader.SkinLayout,
                      {{0, palette, 0, palette->GetDesc().Bytes}, {1, morph, 0, morph->GetDesc().Bytes}}},
@@ -580,46 +582,54 @@ namespace Kans
             }
             else
                 BindSkinning(*device,
-                             commands,
+                             *commands,
                              shader.SkinLayout,
                              data.Palette ? data.Palette : mesh.BindPalette,
                              mesh.MorphDeltas);
-            commands.BindVertexBuffers({{0, mesh.Vertices, 0}, {1, mesh.Skin, 0}});
+            commands->BindVertexBuffers({{0, mesh.Vertices, 0}, {1, mesh.Skin, 0}});
         }
         else
         {
-            commands.BindVertexBuffers(
+            commands->BindVertexBuffers(
                 {{0, data.DeformedPositions || !mesh.BindVertices ? mesh.Vertices : mesh.BindVertices, 0}});
             if (data.DeformedPositions)
-                commands.BindVertexBuffers({{1, data.DeformedPositions, 0}});
+                commands->BindVertexBuffers({{1, data.DeformedPositions, 0}});
         }
         if (smoothStream && !(data.DeformedPositions && extraPass))
-            commands.BindVertexBuffers({{2,
-                                         data.Geometry                      ? data.Geometry->SmoothNormals :
-                                         !skinned && mesh.BindSmoothNormals ? mesh.BindSmoothNormals :
-                                                                              mesh.SmoothNormals,
-                                         0}});
+            commands->BindVertexBuffers({{2,
+                                          data.Geometry                      ? data.Geometry->SmoothNormals :
+                                          !skinned && mesh.BindSmoothNormals ? mesh.BindSmoothNormals :
+                                                                               mesh.SmoothNormals,
+                                          0}});
         if (data.Instances.Buffer)
-            commands.BindVertexBuffers({{3, data.Instances.Buffer, data.Instances.Offset}});
-        commands.BindIndexBuffer(data.Geometry ? data.Geometry->Indices : mesh.Indices, IndexType::Uint32);
+            commands->BindVertexBuffers({{3, data.Instances.Buffer, data.Instances.Offset}});
+        commands->BindIndexBuffer(data.Geometry ? data.Geometry->Indices : mesh.Indices, IndexType::Uint32);
         if (data.IndirectCount)
-            commands.DrawIndexedIndirectCount(data.IndirectArguments,
-                                              data.IndirectOffset,
-                                              data.IndirectArguments,
-                                              *data.IndirectCount,
-                                              data.IndirectCommands,
-                                              data.IndirectStride);
+            commands->DrawIndexedIndirectCount(data.IndirectArguments,
+                                               data.IndirectOffset,
+                                               data.IndirectArguments,
+                                               *data.IndirectCount,
+                                               data.IndirectCommands,
+                                               data.IndirectStride);
         else
         {
             const uint32_t instances = data.Instances.Buffer ? uint32_t(data.InstanceData->size()) : 1;
             const auto&    section   = mesh.Sections.at(data.Section);
-            commands.DrawIndexed(section.IndexCount, instances, section.FirstIndex);
+            commands->DrawIndexed(section.IndexCount, instances, section.FirstIndex);
         }
         if (recorded)
             *recorded = true;
         if (drawCalls)
             *drawCalls = 1;
         return complete;
+    }
+
+    bool PrepareParticleMaterialPipeline(RenderAssetCache&       cache,
+                                         const GpuShader&        shader,
+                                         const GpuMesh&          mesh,
+                                         const MaterialPassData& data)
+    {
+        return RecordMaterialDrawImpl(cache, nullptr, shader, nullptr, mesh, data, nullptr, nullptr, nullptr);
     }
 
     bool RecordMaterialDraw(RenderAssetCache&            cache,
@@ -632,7 +642,7 @@ namespace Kans
                             bool*                        recorded,
                             uint32_t*                    drawCalls)
     {
-        return RecordMaterialDrawImpl(cache, commands, shader, &bindings, mesh, data, extraPass, recorded, drawCalls);
+        return RecordMaterialDrawImpl(cache, &commands, shader, &bindings, mesh, data, extraPass, recorded, drawCalls);
     }
 
     bool RecordBoundMaterialDraw(RenderAssetCache&            cache,
@@ -641,6 +651,6 @@ namespace Kans
                                  const GpuMesh&               mesh,
                                  const MaterialPassData&      data)
     {
-        return RecordMaterialDrawImpl(cache, commands, shader, nullptr, mesh, data, nullptr, nullptr, nullptr);
+        return RecordMaterialDrawImpl(cache, &commands, shader, nullptr, mesh, data, nullptr, nullptr, nullptr);
     }
 } // namespace Kans

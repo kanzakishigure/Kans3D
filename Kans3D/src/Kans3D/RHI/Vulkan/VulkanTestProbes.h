@@ -1,5 +1,6 @@
 #pragma once
 #include <vulkan/vulkan.h>
+#include <filesystem>
 #include <functional>
 #include "Kans3D/RHI/RHI.h"
 namespace Kans::RenderHardware::VulkanTestProbes
@@ -41,6 +42,12 @@ namespace Kans::RenderHardware::VulkanTestProbes
     void             ForceTracyRecording(const Device& device);
     TracyDiagnostics InspectTracy(const Device& device);
 #endif
+    struct PipelineCacheInfo
+    {
+        std::filesystem::path File;
+        size_t                LoadedBytes = 0;
+    };
+    PipelineCacheInfo                InspectPipelineCache(const Device&);
     VkPhysicalDeviceDriverProperties DriverProperties(const Device& device);
     void                             ReportDeviceOnce(const Device& device);
     // Test-only injection at the native pipeline creation boundary; empty disables it.

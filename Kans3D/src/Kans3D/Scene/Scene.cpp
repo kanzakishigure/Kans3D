@@ -8,6 +8,7 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/Math/Math.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
+#include "Kans3D/RHI/Backend.h"
 #include "Kans3D/Renderer/DebugDraw.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/VFX/VfxWorld.h"
@@ -308,6 +309,7 @@ namespace Kans
         if (m_PrefabAssets == assets)
             return;
         m_RenderWorld->m_UIRecords.clear();
+        m_VfxWorld->SetPrewarmDevice({});
         m_PrefabAssets = assets;
         m_LoadRequests.Items.clear();
         m_QueuedPrefabProducts.clear();
@@ -330,14 +332,15 @@ namespace Kans
     }
     size_t SceneLoadState::PendingCount() const
     {
-        return Prefabs.size() +
+        return Prefabs.size() + PendingVfx +
                std::count_if(Assets.Items.begin(), Assets.Items.end(), [](const auto& item) { return !item.second; });
     }
 
     bool SceneLoadState::HasFailures() const
     {
-        return std::any_of(
-            Assets.Items.begin(), Assets.Items.end(), [](const auto& item) { return item.second.has_value(); });
+        return VfxError.has_value() || std::any_of(Assets.Items.begin(), Assets.Items.end(), [](const auto& item) {
+                   return item.second.has_value();
+               });
     }
 
     std::string SceneLoadState::Describe() const
@@ -347,6 +350,10 @@ namespace Kans
             message += fmt::format("\nPrefab {} (instance {}) awaiting expansion", id.ToString(), uint64_t(entity));
         for (const auto& [key, error] : Assets.Items)
             message += fmt::format("\nAsset {} ({})", key.first.ToString(), error ? error->Message : "loading");
+        if (VfxError)
+            message += "\n" + VfxError->Message;
+        else if (PendingVfx)
+            message += fmt::format("\n{} VFX systems awaiting pipeline preparation", PendingVfx);
         return message;
     }
 
@@ -356,6 +363,8 @@ namespace Kans
         if (m_PrefabAssets)
             m_PrefabAssets->RefreshLoadRequests(m_LoadRequests);
         state.Assets = m_LoadRequests;
+        state.PendingVfx = m_VfxWorld->PendingPrewarm();
+        state.VfxError   = m_VfxWorld->PrewarmError();
         for (const auto handle : m_PendingPrefabs)
         {
             if (!m_Registry.valid(handle))
@@ -379,16 +388,28 @@ namespace Kans
             return;
         auto scope            = TrackLoadRequests();
         m_PrefabLoadExpansion = m_PrefabExpansion;
-        m_PrefabAssets->RequestProducts(GetReferencedAssets());
+        const auto roots      = GetReferencedAssets();
+        m_PrefabAssets->RequestProducts(roots);
+        m_VfxWorld->QueuePrewarm(roots);
     }
 
-    void Scene::BeginLoad() { QueueReferencedProducts(); }
+    void Scene::BeginLoad(std::shared_ptr<RenderHardware::Device> device)
+    {
+        m_VfxWorld->SetPrewarmDevice(device ? std::move(device) : RenderHardware::FindSharedDevice());
+        QueueReferencedProducts();
+    }
 
     void Scene::PumpLoad()
     {
         UpdatePrefabs();
         if (m_PrefabExpansion != m_PrefabLoadExpansion)
             QueueReferencedProducts();
+        if (m_VfxWorld->PendingPrewarm())
+        {
+            const auto state = GetLoadState();
+            if (!state.HasFailures() && state.Assets.Items.empty() && state.Prefabs.empty())
+                m_VfxWorld->PumpPrewarm();
+        }
     }
 
     std::optional<AssetError> Scene::LoadAll(std::chrono::steady_clock::duration timeout)

@@ -2,6 +2,7 @@
 #include "RenderTextureShader.h"
 #include <shaderc/shaderc.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
+#include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 namespace Kans
 {
@@ -49,16 +50,11 @@ namespace Kans
                 assignments += name + "=" + value + ";\n";
             }
         vertex += std::string(ShaderText::RenderTextureVertexMain) + assignments + ShaderText::RenderTextureVertexEnd;
-        shaderc::Compiler       compiler;
-        shaderc::CompileOptions options;
-        options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
-        const auto compiled = ProfileShaderCompile("RenderTexture.vert", [&] {
-            return compiler.CompileGlslToSpv(vertex, shaderc_vertex_shader, "RenderTexture.vert", options);
-        });
-        if (compiled.GetCompilationStatus() != shaderc_compilation_status_success)
-            return AssetError {AssetErrorCode::InvalidData, compiled.GetErrorMessage()};
+        auto compiled = CompileRuntimeShader(vertex, shaderc_vertex_shader, "RenderTexture.vert");
+        if (compiled.Words.empty())
+            return AssetError {AssetErrorCode::InvalidData, compiled.Error};
         data.Code.Modules.insert(data.Code.Modules.begin(),
-                                 {ShaderProductStage::Vertex, "main", {compiled.cbegin(), compiled.cend()}});
+                                 {ShaderProductStage::Vertex, "main", std::move(compiled.Words)});
         return GpuShader::Create(data, std::move(device));
     }
 } // namespace Kans

@@ -7,6 +7,7 @@
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
+#include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/Hash.h"
@@ -220,8 +221,9 @@ namespace Kans
         // parameter defaults).
         std::variant<ShaderData, AssetError> CompileShader(const ImportContext& context,
                                                            ShaderInputs&        inputs,
-                                                           bool                 discoverOnly = false,
-                                                           std::string_view     profileName  = {})
+                                                           bool                 discoverOnly   = false,
+                                                           std::string_view     profileName    = {},
+                                                           std::string_view     embeddedInputs = {})
         {
             auto extension = context.SourceFile.extension().u8string();
             std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) {
@@ -344,25 +346,40 @@ namespace Kans
                 }
                 const auto* sourceName   = name.c_str();
                 const auto  label        = profileName.empty() ? std::string_view(name) : profileName;
-                const auto  compileStage = [&] { return compiler.CompileGlslToSpv(*text, kind, sourceName, options); };
-                const auto  compiled     = ProfileShaderCompile(label, compileStage);
-                if (compiled.GetCompilationStatus() != shaderc_compilation_status_success)
+                std::string optionsKey   = "vulkan1.2;warnings-as-errors";
+                if (stage == ShaderProductStage::Fragment)
+                    optionsKey += ";KANS_FRAGMENT_STAGE";
+                const auto compileStage = [&](bool variant) -> RuntimeShaderCompilation {
+                    if (!embeddedInputs.empty())
+                    {
+                        auto key = optionsKey;
+                        if (variant)
+                            key += ";KANS_RENDER_TEXTURE=1";
+                        return CompileRuntimeShader(*text, kind, sourceName, label, options, key, embeddedInputs);
+                    }
+                    const auto compiled = ProfileShaderCompile(
+                        label, [&] { return compiler.CompileGlslToSpv(*text, kind, sourceName, options); });
+                    if (compiled.GetCompilationStatus() != shaderc_compilation_status_success)
+                        return {{}, compiled.GetErrorMessage()};
+                    return {{compiled.cbegin(), compiled.cend()}, {}};
+                };
+                auto compiled = compileStage(false);
+                if (compiled.Words.empty())
                 {
                     if (!inputs.Undeclared().empty())
                         return AssetError {AssetErrorCode::NotFound,
                                            "Shader input is not declared: " + inputs.Undeclared().u8string()};
                     return AssetError {AssetErrorCode::InvalidData,
-                                       "Shader compilation failed: " + compiled.GetErrorMessage().substr(0, 4096)};
+                                       "Shader compilation failed: " + compiled.Error.substr(0, 4096)};
                 }
-                code->Modules.push_back({stage, "main", {compiled.cbegin(), compiled.cend()}});
+                code->Modules.push_back({stage, "main", std::move(compiled.Words)});
                 if (renderTexture)
                 {
                     options.AddMacroDefinition("KANS_RENDER_TEXTURE", "1");
-                    const auto variant = ProfileShaderCompile(label, compileStage);
-                    if (variant.GetCompilationStatus() != shaderc_compilation_status_success)
-                        return AssetError {AssetErrorCode::InvalidData,
-                                           "RenderTexture fragment: " + variant.GetErrorMessage()};
-                    shader.RenderTextureCode.Modules.push_back({stage, "main", {variant.cbegin(), variant.cend()}});
+                    auto variant = compileStage(true);
+                    if (variant.Words.empty())
+                        return AssetError {AssetErrorCode::InvalidData, "RenderTexture fragment: " + variant.Error};
+                    shader.RenderTextureCode.Modules.push_back({stage, "main", std::move(variant.Words)});
                 }
                 if (code == &shader.Code)
                     shader.DebugSources[stage] = *text;
@@ -395,9 +412,13 @@ namespace Kans
         context.SourceFile = context.AssetRoot / "Standard.shaderprog";
         ShaderInputs inputs(context, false, true);
         inputs.Add("Standard.shaderprog", manifest);
+        std::string embeddedInputs = fmt::format("{}:{}", manifest.size(), manifest);
         for (const auto& [name, source] : stages)
+        {
             inputs.Add(name, source);
-        auto compiled = CompileShader(context, inputs, false, profileName);
+            embeddedInputs += fmt::format("{}:{}{}:{}", name.size(), name, source.size(), source);
+        }
+        auto compiled = CompileShader(context, inputs, false, profileName, embeddedInputs);
         if (auto* error = std::get_if<AssetError>(&compiled))
             return *error;
         const auto& shader = std::get<ShaderData>(compiled);

@@ -9,7 +9,9 @@ namespace Kans
     class Scene;
     class AssetRegistry;
     class Entity;
+    class RenderAssetCache;
 } // namespace Kans
+
 namespace Kans::Vfx
 {
     class GpuEmitter;
@@ -143,6 +145,8 @@ namespace Kans::Vfx
     ParameterMap MatchUserParameters(const CompiledSystem&,
                                      const ParameterMap&       parameters,
                                      std::vector<std::string>* dropped = nullptr);
+    struct GpuSystemPrograms;
+
     class VfxWorld
     {
     public:
@@ -160,6 +164,13 @@ namespace Kans::Vfx
         void                                                   NotifyAssetChanged(AssetID);
         void                                                   Start();
         bool IsPlaying() const { return m_Playing; } // Started for play mode (not the edit-mode preview).
+        void   TransferPrewarmFrom(VfxWorld&);
+        void   SetPrewarmDevice(std::shared_ptr<RenderHardware::Device>);
+        void   QueuePrewarm(const std::vector<AssetID>&);
+        void   PumpPrewarm();
+        size_t PendingPrewarm() const { return m_PendingPrewarm.size(); }
+        const std::optional<AssetError>& PrewarmError() const { return m_PrewarmError; }
+        const GpuSystemPrograms*         GetPrewarmedPrograms(const VfxSystemAsset&, RenderHardware::Device&) const;
         Entity                                                 Spawn(AssetID, glm::vec3, glm::quat, bool);
 
     private:
@@ -175,5 +186,11 @@ namespace Kans::Vfx
         std::map<UUID, Ref<const VfxSystemAsset>>       m_Overrides;
         std::set<UUID>                                  m_AutoDestroy;
         bool                                            m_Playing = false;
+        std::weak_ptr<RenderHardware::Device>                 m_PrewarmDevice;
+        std::shared_ptr<RenderAssetCache>                     m_PrewarmAssets;
+        std::shared_ptr<std::set<AssetID>>                    m_PrewarmedShaders;
+        std::map<AssetID, std::shared_ptr<GpuSystemPrograms>> m_PrewarmedPrograms;
+        std::set<AssetID>                                     m_PendingPrewarm;
+        std::optional<AssetError>                             m_PrewarmError;
     };
 } // namespace Kans::Vfx
