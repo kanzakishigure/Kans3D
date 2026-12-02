@@ -12,10 +12,9 @@ namespace Kans
         glm::vec4      Position {0};
         ShadowSettings Settings;
         float          Split = 0;
-#ifndef KS_DIST
+        glm::dvec3     TexelCenter {0};
         glm::vec3 LightPosition {0}, LightDirection {0}, LightUp {0};
         uint64_t  Light = 0;
-#endif
         bool           operator==(const StaticShadowKey& b) const;
     };
     struct StaticShadowCache
@@ -24,7 +23,10 @@ namespace Kans
         StaticShadowKey                                 Key;
         uint64_t                                        Casters = 0, CasterCullFrame = 0;
         bool                                            Valid   = false;
-        uint32_t                                        Face = 0, X = 0, Y = 0;
+        bool                                            Spot         = false;
+        uint64_t                                        LastSelected = 0;
+        std::string                                     CullName;
+        uint32_t                                        Face = 0;
 #ifndef KS_DIST
         bool                  HasKey = false;
         ShadowCacheMissReason MissReason(const StaticShadowKey& key, bool directional) const;
@@ -35,6 +37,30 @@ namespace Kans
     {
         RenderHardware::Handle<RenderHardware::Texture> Live, Depth;
     };
+    struct SpotShadowTile
+    {
+        uint32_t Light = 0, X = 0, Y = 0, Resolution = 0;
+        uint64_t Entity = 0;
+        bool     operator==(const SpotShadowTile& b) const
+        {
+            return Light == b.Light && X == b.X && Y == b.Y && Resolution == b.Resolution && Entity == b.Entity;
+        }
+    };
+    struct SpotShadowSelection
+    {
+        uint32_t                    AtlasSize = 0;
+        std::vector<SpotShadowTile> Tiles;
+    };
+    std::vector<SpotShadowTile> AllocateSpotShadows(const SceneInfo&,
+                                                    uint32_t             size    = 2048,
+                                                    uint32_t             cap     = 8,
+                                                    SpotShadowSelection* history = nullptr);
+    using ShadowLightId = std::pair<uint64_t, uint32_t>;
+    struct ShadowLightMotion
+    {
+        glm::vec3 Position, Direction, Up;
+        uint32_t  StillFrames;
+    };
     struct ShadowResources
     {
         RenderHardware::Handle<RenderHardware::Texture>                         Directional;
@@ -44,6 +70,9 @@ namespace Kans
         std::map<std::string, RenderHardware::Handle<RenderHardware::Pipeline>> DepthPipelines;
         std::map<std::string, StaticShadowCache>                                StaticCaches;
         std::map<const RenderHardware::Texture*, StaticShadowImage>             StaticImages;
+        SpotShadowSelection                                                     SpotSelection;
+        std::map<ShadowLightId, ShadowLightMotion>                              PointMotion, SpotMotion;
+        uint64_t                                                                World = 0, Frame = 0;
         std::string                                                             StaticCasterKey;
         std::vector<std::shared_ptr<const void>>                                StaticCasterResources;
         uint64_t                                                                StaticRevision = 0;
@@ -62,29 +91,22 @@ namespace Kans
                     bytes += uint64_t(d.Width) * d.Height * 4 *
                              (d.Dimension == RenderHardware::TextureDimension::Cube ? 6 : 1);
                 }
+            for (const auto& [name, cache] : StaticCaches)
+                if (cache.Spot)
+                    bytes += uint64_t(cache.Key.Settings.Resolution) * cache.Key.Settings.Resolution * 4;
             return bytes;
         }
     };
     struct ShadowCascade
     {
         glm::mat4 ViewProjection {1};
+        glm::dvec3 TexelCenter {0};
         float     Split = 0, BlendStart = 0, Radius = 0, TexelSize = 0, DepthRange = 0;
     };
     std::array<float, 4> ShadowSplits(float nearPlane, float farPlane, uint32_t count, float lambda);
     std::array<ShadowCascade, 4>
                           BuildShadowCascades(const RenderCamera& camera, glm::vec3 direction, ShadowSettings settings);
     std::vector<uint32_t> SelectPointShadows(const SceneInfo& scene, uint32_t cap = 4);
-    struct SpotShadowTile
-    {
-        uint32_t Light = 0, X = 0, Y = 0, Resolution = 0;
-        bool     operator==(const SpotShadowTile& b) const
-        {
-            return Light == b.Light && X == b.X && Y == b.Y && Resolution == b.Resolution;
-        }
-    };
-    // Screen coverage, distance, UUID priority. A bounded power-of-two atlas reduces the
-    // lowest-priority large tiles first; never allocates more than eight maps per view.
-    std::vector<SpotShadowTile> AllocateSpotShadows(const SceneInfo&, uint32_t size = 2048, uint32_t cap = 8);
     glm::mat4                   SpotViewProjection(const SpotLight& light);
     // Initialized all-lit descriptors; no render pass is needed for the immutable fallback.
     std::shared_ptr<ShadowResources> CreateShadowFallback(RenderHardware::Device& device);

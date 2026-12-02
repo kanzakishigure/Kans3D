@@ -126,13 +126,20 @@ namespace Kans::FrameProfiling
             m_Start = (m_Start + 1) % m_Samples.size();
         }
         FrameSample& sample = m_Samples[slot];
+        // Keep the shadow pass storage of the reused slot: copy assignment of a steady frame's passes
+        // over the kept elements reuses the vector and name capacity instead of allocating.
+        auto shadows        = std::move(sample.Shadows);
         sample              = FrameSample {};
+        sample.Shadows      = std::move(shadows);
         sample.Frame        = frame;
         // The view keeps its last statistics when it does not render: a repeated frame number is no render.
         const bool rendered = statistics && statistics->Frame != 0 &&
                               (statistics->Frame != m_LastRenderFrame || statistics->Frame == replacedRender);
         if (!rendered)
+        {
+            sample.Shadows.clear();
             return true;
+        }
         const auto& s = *statistics;
         if (s.Frame < m_LastRenderFrame)
             ++m_Epoch; // A new view target counts from 1 again.
@@ -170,8 +177,14 @@ namespace Kans::FrameProfiling
         sample.SpotLights           = s.SpotLights;
         sample.AreaLights           = s.AreaLights;
         sample.ShadowFullRedraws    = s.ShadowFullRedraws;
+        if (s.DetailedCounters)
+            sample.Shadows = s.Shadows;
+        else
+            sample.Shadows.clear();
         sample.ShadowMissReasons    = s.ShadowMissReasons;
         sample.Memory               = s.Memory;
+#else
+        sample.Shadows.clear();
 #endif
         // Passes, without their GPU times: those belong to the completed frame, attached below.
         PassSample* passes     = &m_Passes[slot * m_MaxPasses];

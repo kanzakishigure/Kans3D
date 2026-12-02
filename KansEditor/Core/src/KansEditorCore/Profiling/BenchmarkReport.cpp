@@ -105,6 +105,11 @@ namespace Kans::Benchmark
             std::map<std::string, uint64_t>                                                                 Work;
             std::array<RenderHardware::CategoryDrawStatistics, size_t(RenderHardware::DrawCategory::Count)> Draws {};
             std::array<uint64_t, size_t(ShadowCacheMissReason::Count)>                                      Misses {};
+            struct ShadowWork
+            {
+                uint64_t Views = 0, Casters = 0, Triangles = 0, SkinnedCasters = 0, SkinnedTriangles = 0;
+            };
+            std::map<std::string, std::array<ShadowWork, 2>> ShadowViews;
             uint64_t VramPeak = 0;
 
             void Add(const FrameSample& frame)
@@ -124,6 +129,17 @@ namespace Kans::Benchmark
                 Work["shadow_cache_hits"] += frame.ShadowCacheHits;
                 Work["shadow_cache_misses"] += frame.ShadowCacheMisses;
                 Work["shadow_full_redraws"] += frame.ShadowFullRedraws;
+                for (const auto& shadow : frame.Shadows)
+                {
+                    Work["shadow_cache_scrolls"] += shadow.CacheScrolled;
+                    Work["shadow_cache_bypasses"] += shadow.CacheBypassed;
+                    auto& view = ShadowViews[shadow.Name][shadow.DirectDraw ? 1 : 0];
+                    ++view.Views;
+                    view.Casters += shadow.MovableCastersRendered;
+                    view.Triangles += shadow.MovableTriangles;
+                    view.SkinnedCasters += shadow.SkinnedCasters;
+                    view.SkinnedTriangles += shadow.SkinnedTriangles;
+                }
                 Work["pipeline_binds"] += work.PipelineBinds;
                 Work["descriptor_set_binds"] += work.DescriptorSetBinds;
                 Work["buffer_uploads"] += work.BufferUploads;
@@ -155,6 +171,19 @@ namespace Kans::Benchmark
                 for (size_t i = 1; i < Misses.size(); ++i)
                     fields["shadow_miss_reasons"][MissReasonLabel(ShadowCacheMissReason(i))] =
                         double(Misses[i]) / count;
+                for (const auto& [name, views] : ShadowViews)
+                    for (size_t i = 0; i < views.size(); ++i)
+                    {
+                        const auto& view = views[i];
+                        if (!view.Views)
+                            continue;
+                        auto fieldsForView         = fields["shadow_views"][name][i ? "direct" : "cached_overlay"];
+                        fieldsForView["views"]     = view.Views;
+                        fieldsForView["casters"]   = double(view.Casters) / view.Views;
+                        fieldsForView["triangles"] = double(view.Triangles) / view.Views;
+                        fieldsForView["skinned_casters"]   = double(view.SkinnedCasters) / view.Views;
+                        fieldsForView["skinned_triangles"] = double(view.SkinnedTriangles) / view.Views;
+                    }
                 return fields;
             }
         };

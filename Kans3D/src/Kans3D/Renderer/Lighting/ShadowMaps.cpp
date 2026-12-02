@@ -16,7 +16,8 @@ namespace Kans
     bool StaticShadowKey::operator==(const StaticShadowKey& b) const
     {
         return World == b.World && Casters == b.Casters && Matrix == b.Matrix && Position == b.Position &&
-               Settings == b.Settings && Split == b.Split;
+               Settings == b.Settings && Split == b.Split && Light == b.Light && LightPosition == b.LightPosition &&
+               LightDirection == b.LightDirection && LightUp == b.LightUp && TexelCenter == b.TexelCenter;
     }
 #ifndef KS_DIST
     ShadowCacheMissReason StaticShadowCache::MissReason(const StaticShadowKey& key, bool directional) const
@@ -95,8 +96,8 @@ namespace Kans
             radius *= double(s.Resolution) / (s.Resolution - 2.0); // One texel guard for snapping.
             double texel = 2.0 * radius / s.Resolution;
             auto   c     = glm::dvec3(lightView * inverseView * glm::dvec4(center, 1));
-            for (unsigned axis = 0; axis < 3; ++axis)
-                c[axis] = std::floor(c[axis] / texel + .5) * texel;
+            const auto texelCenter = glm::floor(c / texel + .5);
+            c                      = texelCenter * texel;
             double nearZ = c.z + radius + s.MaxDistance, farZ = c.z - radius;
             auto   projection      = glm::ortho(c.x - radius, c.x + radius, c.y - radius, c.y + radius, -nearZ, -farZ);
             auto&  cascade         = result[i];
@@ -104,6 +105,7 @@ namespace Kans
                                                       {RenderHardware::ClipYDirection::Down,
                                                        RenderHardware::DepthRange::ZeroToOne,
                                                        RenderHardware::FramebufferOrigin::UpperLeft});
+            cascade.TexelCenter    = texelCenter;
             cascade.Split          = splits[i];
             cascade.BlendStart     = splits[i] - (splits[i] - start) * s.Blend;
             cascade.Radius         = float(radius);
@@ -156,19 +158,42 @@ namespace Kans
                                  RenderHardware::FramebufferOrigin::UpperLeft}) *
                glm::lookAt(light.Position, light.Position + direction, up);
     }
-    std::vector<SpotShadowTile> AllocateSpotShadows(const SceneInfo& scene, uint32_t size, uint32_t cap)
+    namespace
     {
-        auto power = [](uint32_t v) {
-            uint32_t p = 1;
-            while (p <= v / 2)
-                p *= 2;
-            return p;
-        };
-        size = power(std::clamp(size, 64u, 4096u));
+        uint32_t ShadowPowerOfTwo(uint32_t value)
+        {
+            uint32_t power = 1;
+            while (power <= value / 2)
+                power *= 2;
+            return power;
+        }
+        ShadowLightId LightId(uint64_t entity, uint32_t index) { return {entity, entity ? 0u : index}; }
+        template<class Light>
+        uint64_t UniqueShadowEntity(const std::vector<Light>& lights, uint32_t index, uint32_t cap)
+        {
+            const auto id = uint64_t(lights[index].EntityID);
+            if (!id)
+                return 0;
+            const auto end  = lights.begin() + std::min(lights.size(), size_t(cap));
+            const auto same = [&](const auto& light) { return uint64_t(light.EntityID) == id; };
+            return std::count_if(lights.begin(), end, same) == 1 ? id : 0;
+        }
+        std::string SpotCacheName(ShadowLightId id)
+        {
+            return "Spot cache " + std::to_string(id.first) + "/" + std::to_string(id.second);
+        }
+    } // namespace
+    std::vector<SpotShadowTile>
+    AllocateSpotShadows(const SceneInfo& scene, uint32_t size, uint32_t cap, SpotShadowSelection* history)
+    {
+        size = ShadowPowerOfTwo(std::clamp(size, 64u, 4096u));
         struct Candidate
         {
             uint32_t Index, Resolution;
-            float    Coverage, Distance;
+            uint64_t              Entity;
+            double                Coverage;
+            float                 Distance;
+            const SpotShadowTile* Previous;
         };
         std::vector<Candidate> candidates;
         for (uint32_t i = 0; i < std::min(scene.spotLights.size(), size_t(EngineSpotLightLimit)); ++i)
@@ -183,7 +208,23 @@ namespace Kans
             float coverage = radius * radius / std::max(distance, .01f);
             if (!std::isfinite(distance) || !std::isfinite(coverage))
                 continue;
-            candidates.push_back({i, power(std::min(size, light.Shadows.Validated().Resolution)), coverage, distance});
+            const auto            entity   = UniqueShadowEntity(scene.spotLights, i, EngineSpotLightLimit);
+            const SpotShadowTile* previous = nullptr;
+            if (history && history->AtlasSize == size)
+                for (const auto& tile : history->Tiles)
+                    if (LightId(tile.Entity, tile.Light) == LightId(entity, i))
+                    {
+                        previous = &tile;
+                        break;
+                    }
+            const auto resolution = ShadowPowerOfTwo(std::min(size, light.Shadows.Validated().Resolution));
+            // An entrant needs 20% more projected coverage to displace a selected light.
+            candidates.push_back({i,
+                                  resolution,
+                                  entity,
+                                  double(coverage) * (previous ? 1.2 : 1.0),
+                                  distance,
+                                  previous && previous->Resolution <= resolution ? previous : nullptr});
         }
         std::sort(candidates.begin(), candidates.end(), [&](auto a, auto b) {
             if (a.Coverage != b.Coverage)
@@ -194,61 +235,163 @@ namespace Kans
             return x != y ? x < y : a.Index < b.Index;
         });
         candidates.resize(std::min(candidates.size(), size_t(std::min(cap, 8u))));
-        auto area = [&] {
-            uint64_t sum = 0;
-            for (auto c : candidates)
-                sum += uint64_t(c.Resolution) * c.Resolution;
-            return sum;
-        };
-        while (area() > uint64_t(size) * size)
-        {
-            // Reduce the largest tile, with reverse priority breaking ties. Power-of-two
-            // squares fit exactly when their total area fits this quadtree.
-            size_t largest = 0;
-            for (size_t i = 0; i < candidates.size(); ++i)
-                if (candidates[i].Resolution >= candidates[largest].Resolution)
-                    largest = i;
-            if (candidates[largest].Resolution <= 64)
-            {
-                candidates.pop_back();
-                continue;
-            }
-            candidates[largest].Resolution /= 2;
-        }
         struct Square
         {
             uint32_t X, Y, Size;
         };
-        std::vector<Square>   free {{0, 0, size}};
-        std::vector<uint32_t> order;
-        for (uint32_t i = 0; i < candidates.size(); ++i)
-            order.push_back(i);
+        std::vector<Square> free {{0, 0, size}};
+        const auto          split = [&](Square square, uint32_t x, uint32_t y, uint32_t resolution) {
+            while (square.Size > resolution)
+            {
+                const auto half  = square.Size / 2;
+                const auto keepX = x < square.X + half ? square.X : square.X + half;
+                const auto keepY = y < square.Y + half ? square.Y : square.Y + half;
+                for (auto cy : {square.Y, square.Y + half})
+                    for (auto cx : {square.X, square.X + half})
+                        if (cx != keepX || cy != keepY)
+                            free.push_back({cx, cy, half});
+                square = {keepX, keepY, half};
+            }
+            return square;
+        };
+        std::vector<SpotShadowTile> result(candidates.size());
+        std::vector<size_t>         order;
+        uint64_t                    available = uint64_t(size) * size;
+        uint64_t                    requested = 0;
+        for (size_t i = 0; i < candidates.size(); ++i)
+        {
+            const auto& c = candidates[i];
+            if (!c.Previous)
+            {
+                order.push_back(i);
+                requested += uint64_t(c.Resolution) * c.Resolution;
+                continue;
+            }
+            auto tile         = *c.Previous;
+            tile.Light        = c.Index;
+            result[i]         = tile;
+            const auto region = std::find_if(free.begin(), free.end(), [&](const auto& square) {
+                return tile.X >= square.X && tile.Y >= square.Y && tile.X < square.X + square.Size &&
+                       tile.Y < square.Y + square.Size;
+            });
+            const auto square = *region;
+            free.erase(region);
+            split(square, tile.X, tile.Y, tile.Resolution);
+            available -= uint64_t(tile.Resolution) * tile.Resolution;
+        }
+        while (requested > available)
+        {
+            // Reduce the largest entrant, with reverse priority breaking ties.
+            const auto largest    = std::max_element(order.rbegin(), order.rend(), [&](auto a, auto b) {
+                return candidates[a].Resolution < candidates[b].Resolution;
+            });
+            auto&      resolution = candidates[*largest].Resolution;
+            requested -= uint64_t(resolution) * resolution;
+            if (resolution == 64)
+                order.erase(std::next(largest).base());
+            else
+            {
+                resolution /= 2;
+                requested += uint64_t(resolution) * resolution;
+            }
+        }
         std::stable_sort(order.begin(), order.end(), [&](auto a, auto b) {
             return candidates[a].Resolution > candidates[b].Resolution;
         });
-        std::vector<SpotShadowTile> result(candidates.size());
         for (auto index : order)
         {
-            const auto c      = candidates[index];
-            auto       it     = std::min_element(free.begin(), free.end(), [](auto a, auto b) {
-                return std::tie(a.Size, a.Y, a.X) < std::tie(b.Size, b.Y, b.X);
+            const auto& c      = candidates[index];
+            const auto  region = std::min_element(free.begin(), free.end(), [&](auto a, auto b) {
+                // Prefer the smallest square that fits, then the largest remaining square.
+                const auto key = [&](const auto& square) {
+                    const bool tooSmall = square.Size < c.Resolution;
+                    return std::tuple(tooSmall, tooSmall ? size - square.Size : square.Size, square.Y, square.X);
+                };
+                return key(a) < key(b);
             });
-            auto       square = *it;
-            free.erase(it);
-            while (square.Size > c.Resolution)
-            {
-                square.Size /= 2;
-                free.push_back({square.X + square.Size, square.Y, square.Size});
-                free.push_back({square.X, square.Y + square.Size, square.Size});
-                free.push_back({square.X + square.Size, square.Y + square.Size, square.Size});
-            }
-            result[index] = {c.Index, square.X, square.Y, c.Resolution};
+            if (region == free.end())
+                break;
+            const auto square = *region;
+            free.erase(region);
+            const auto tile = split(square, square.X, square.Y, std::min(square.Size, c.Resolution));
+            result[index]   = {c.Index, tile.X, tile.Y, tile.Size, c.Entity};
         }
+        result.erase(std::remove_if(result.begin(), result.end(), [](auto t) { return t.Resolution == 0; }),
+                     result.end());
+        if (history)
+            *history = {size, result};
         return result;
     }
     namespace
     {
         using namespace RenderHardware;
+        constexpr uint32_t ShadowStillFrames        = 2;
+        constexpr uint64_t SpotCacheRetentionFrames = 8;
+        constexpr uint64_t SpotCacheRetentionBytes  = 16ull * 1024 * 1024;
+
+        template<class Light, class Pose>
+        void UpdateShadowMotion(std::map<ShadowLightId, ShadowLightMotion>& history,
+                                const std::vector<Light>&                   lights,
+                                uint32_t                                    count,
+                                Pose                                        pose)
+        {
+            std::map<ShadowLightId, ShadowLightMotion> next;
+            for (uint32_t i = 0; i < std::min(lights.size(), size_t(count)); ++i)
+            {
+                const auto& light = lights[i];
+                if (!light.Shadows.Enabled)
+                    continue;
+                const auto id      = LightId(UniqueShadowEntity(lights, i, count), i);
+                auto       current = pose(light);
+                if (const auto last = history.find(id); last != history.end())
+                {
+                    const auto& previous = last->second;
+                    current.StillFrames = previous.Position == current.Position &&
+                                                  previous.Direction == current.Direction && previous.Up == current.Up ?
+                                              std::min(previous.StillFrames + 1, ShadowStillFrames) :
+                                              0;
+                }
+                next.emplace(id, current);
+            }
+            history = std::move(next);
+        }
+
+        glm::ivec2 CascadeScroll(const StaticShadowCache& cache, const StaticShadowKey& key, bool dithered)
+        {
+            if (!cache.Valid)
+                return {};
+            auto translated          = cache.Key;
+            translated.Matrix[3].x   = key.Matrix[3].x;
+            translated.Matrix[3].y   = key.Matrix[3].y;
+            translated.TexelCenter.x = key.TexelCenter.x;
+            translated.TexelCenter.y = key.TexelCenter.y;
+            if (!(translated == key))
+                return {};
+
+            // The Vulkan projection flips light-space Y. A depth-axis snap changes both the stored
+            // values and the clipped caster set and is rejected by the key comparison above.
+            const auto delta = key.TexelCenter - cache.Key.TexelCenter;
+            if (!(std::abs(delta.x) < key.Settings.Resolution && std::abs(delta.y) < key.Settings.Resolution))
+                return {};
+            const glm::ivec2 offset(-int(delta.x), int(delta.y));
+            const auto       projectedOffset =
+                glm::dvec2(key.Matrix[3] - cache.Key.Matrix[3]) * (0.5 * key.Settings.Resolution);
+            if (glm::any(glm::greaterThan(glm::abs(projectedOffset - glm::dvec2(offset)), glm::dvec2(1.0 / 32))))
+                return {};
+            // Standard dither is anchored to the atlas on a 4-by-4 lattice.
+            return dithered && (offset.x % 4 || offset.y % 4) ? glm::ivec2(0) : offset;
+        }
+
+        glm::mat4 ShadowBorderFrustum(const glm::mat4& matrix, const Scissor& border, uint32_t size)
+        {
+            glm::mat4 crop(1);
+            crop[0][0] = float(size) / border.Width;
+            crop[1][1] = float(size) / border.Height;
+            crop[3][0] = (float(size) - 2.f * border.X - border.Width) / border.Width;
+            crop[3][1] = (float(size) - 2.f * border.Y - border.Height) / border.Height;
+            return crop * matrix;
+        }
+
         const char*                     DepthVertex   = R"(#version 450
 #include <Kans3D/Engine.glsl>
 #include <Kans3D/VertexInput.glsl>
@@ -648,7 +791,13 @@ void main() {
             view.Scene.pointLights.push_back(view.Scene.pointLight);
         const auto directional = view.Scene.dirLight.Shadows.Validated();
         const auto selected    = SelectPointShadows(view.Scene, view.MaxShadowedPointLights);
-        const auto spots       = AllocateSpotShadows(view.Scene, view.SpotShadowAtlasSize, view.MaxShadowedSpotLights);
+        auto&      storage     = frame.Output.GetShadowStorage();
+        if (storage && storage->World != frame.World.GetIdentity())
+            storage.reset();
+        const auto spots       = AllocateSpotShadows(view.Scene,
+                                                     view.SpotShadowAtlasSize,
+                                                     view.MaxShadowedSpotLights,
+                                                     storage ? &storage->SpotSelection : nullptr);
         const bool cookies = std::any_of(view.Scene.spotLights.begin(), view.Scene.spotLights.end(), [](const auto& l) {
             return l.Cookie.IsValid();
         });
@@ -674,9 +823,21 @@ void main() {
         }
         auto       device   = frame.GetDevice();
         const auto fallback = frame.Assets() ? frame.Assets()->GetShadowFallback() : CreateShadowFallback(*device);
-        auto&      storage  = frame.Output.GetShadowStorage();
         if (!storage)
+        {
             storage = std::make_shared<ShadowResources>(*fallback);
+            storage->World         = frame.World.GetIdentity();
+            storage->SpotSelection = {ShadowPowerOfTwo(std::clamp(view.SpotShadowAtlasSize, 64u, 4096u)), spots};
+        }
+        ++storage->Frame;
+        UpdateShadowMotion(
+            storage->SpotMotion, view.Scene.spotLights, EngineSpotLightLimit, [](const SpotLight& light) {
+                return ShadowLightMotion {light.Position, light.Direction, light.Up, ShadowStillFrames};
+            });
+        UpdateShadowMotion(
+            storage->PointMotion, view.Scene.pointLights, EnginePointLightLimit, [](const PointLight& light) {
+                return ShadowLightMotion {light.Position, {}, {}, ShadowStillFrames};
+            });
         if (!dirEnabled)
             storage->Directional = fallback->Directional;
         for (size_t slot = selected.size(); slot < storage->Points.size(); ++slot)
@@ -689,18 +850,20 @@ void main() {
         if (frame.GpuCulling && frame.GpuCulling->Latest())
         {
             const auto& sample = *frame.GpuCulling->Latest();
-            for (const auto& counts : sample.Shadows)
-            {
-                const auto cache = shadows->StaticCaches.find(counts.Name);
-                if (cache != shadows->StaticCaches.end() && cache->second.CasterCullFrame == sample.Frame)
+            for (auto& [key, cache] : shadows->StaticCaches)
+                if (cache.CasterCullFrame == sample.Frame)
                 {
-                    cache->second.Casters         = counts.StaticCastersRendered;
-                    cache->second.CasterCullFrame = 0;
+                    const auto counts = std::find_if(sample.Shadows.begin(),
+                                                     sample.Shadows.end(),
+                                                     [&](const auto& pass) { return cache.CullName == pass.Name; });
+                    if (counts != sample.Shadows.end())
+                        cache.Casters = counts->StaticCastersRendered;
+                    cache.CasterCullFrame = 0;
                 }
-            }
         }
         view.Shadows               = shadows;
-        auto       uniforms        = view.LightingUniforms.value_or(MakeLightingUniforms(view.Scene));
+        const auto shadowUniforms  = MakeLightingUniforms(view.Scene);
+        auto       uniforms        = view.LightingUniforms.value_or(shadowUniforms);
         const auto row             = glm::transpose(view.Scene.sceneCamera.viewMatrix);
         uniforms.ShadowCameraDepth = -row[2];
         uniforms.ShadowInfo        = glm::vec4(0);
@@ -719,6 +882,11 @@ void main() {
         const auto&          proxies     = frame.BatchedShadowDraws ? *frame.BatchedShadowDraws : unbatched;
         const bool           gpuShadows  = frame.GpuCulling && GpuMeshCulling::Fits(*device, proxies.size());
         const auto environment = frame.GetMaterialEnvironment();
+        const auto           cascades =
+            dirEnabled ? BuildShadowCascades(view.Scene.sceneCamera, view.Scene.dirLight.Dirction, directional) :
+                         std::array<ShadowCascade, 4> {};
+        const glm::vec3      directions[] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+        const glm::vec3      ups[]        = {{0, -1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, -1, 0}};
         std::vector<Frustum> staticFrusta;
         if (!gpuShadows && view.CacheStaticShadows && std::any_of(proxies.begin(), proxies.end(), [](const auto& p) {
                 return p.RenderMobility == Mobility::Static;
@@ -726,15 +894,16 @@ void main() {
         {
             if (dirEnabled)
             {
-                const auto cascades =
-                    BuildShadowCascades(view.Scene.sceneCamera, view.Scene.dirLight.Dirction, directional);
                 for (uint32_t i = 0; i < directional.Cascades && cascades[i].Split > 0; ++i)
                     staticFrusta.emplace_back(cascades[i].ViewProjection);
             }
-            for (const auto& tile : spots)
-                staticFrusta.emplace_back(uniforms.SpotViewProjection[tile.Light]);
-            const glm::vec3 directions[] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-            const glm::vec3 ups[]        = {{0, -1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, -1, 0}};
+            // Static depth survives spot reselection. Keep the caster signature independent of
+            // the current winners while still rejecting geometry before resolving its bindings.
+            if (!spots.empty())
+                for (uint32_t i = 0; i < std::min(view.Scene.spotLights.size(), size_t(EngineSpotLightLimit)); ++i)
+                    if (const auto& light = view.Scene.spotLights[i];
+                        light.Shadows.Enabled && std::isfinite(glm::dot(light.Position, light.Position)))
+                        staticFrusta.emplace_back(uniforms.SpotViewProjection[i]);
             for (const auto index : selected)
             {
                 const auto& light    = view.Scene.pointLights[index];
@@ -776,6 +945,7 @@ void main() {
                 entry->second = frame.GetMesh(key, false);
             return entry->second;
         };
+        bool staticDithered = false;
         for (size_t i = 0; i < proxies.size(); ++i)
         {
             const auto& proxy = proxies[i];
@@ -819,6 +989,7 @@ void main() {
                     material->second = stable;
                     if (stable)
                     {
+                        staticDithered |= bindings->Render.AlphaMode == MaterialAlphaMode::Dithered;
                         resource(shader->Program);
                         resource(group);
                         add(bindings->Images.size());
@@ -891,6 +1062,16 @@ void main() {
                     add(section.IndexCount);
                 }
             }
+        }
+        Bounds   movableBounds;
+        uint64_t movableSections    = 0;
+        bool     movableBoundsKnown = true;
+        for (const auto index : movableCasters)
+        {
+            const auto& proxy = proxies[index];
+            movableBounds.Expand(proxy.WorldBounds);
+            movableBoundsKnown &= proxy.WorldBounds.IsValid();
+            movableSections += proxy.SectionCount;
         }
         if (casterKey != shadows->StaticCasterKey)
         {
@@ -1121,13 +1302,13 @@ void main() {
                                   const SpotShadowTile*                  spot,
                                   const std::vector<size_t>&             indices,
                                   bool                                   staticOnly,
-                                  bool                                   loadCache,
-                                  ShadowPassStatistics&                  stats) {
+                                  bool                                   preserveDepth,
+                                  ShadowPassStatistics&                  stats,
+                                  const Scissor*                         border = nullptr) {
             auto& list = prepareList(indices);
             if (list.Instances && !triedShadowBatch)
             {
-                const auto views =
-                    (directional.Enabled ? directional.Cascades : 0u) + spots.size() + selected.size() * 6;
+                const auto views = (dirEnabled ? directional.Cascades * 2u : 0u) + spots.size() + selected.size() * 6;
                 shadowBatch = frame.GpuCulling->BeginShadowBatch(
                     graph, *device, *gpuSource, allCasters.size(), views, view.CacheStaticShadows);
                 triedShadowBatch = true;
@@ -1135,7 +1316,8 @@ void main() {
             KANS_PROFILE_SCOPE("Record shadow geometry");
             KANS_PROFILE_TEXT(name.data(), name.size());
             const auto           recordStart = RenderClockMilliseconds();
-            const Frustum frustum(matrix);
+            const auto    cullMatrix = border ? ShadowBorderFrustum(matrix, *border, settings.Resolution) : matrix;
+            const Frustum frustum(cullMatrix);
             auto          commands = device->CreateCommandList();
             if (list.Geometry)
                 commands->Retain(list.Geometry);
@@ -1143,14 +1325,17 @@ void main() {
             RenderingDesc rendering;
             rendering.Depth.Target           = texture;
             rendering.Depth.Subresource.Face = face;
-            rendering.Depth.Load = staticOnly ? (point ? LoadOp::Clear : LoadOp::Load) :
-                                                (!loadCache && (point || cascade == 0) ? LoadOp::Clear : LoadOp::Load);
-            commands->BeginRendering(rendering);
             const uint32_t x = spot ? spot->X : point ? 0 : (cascade & 1) * settings.Resolution;
             const uint32_t y = spot ? spot->Y : point ? 0 : (cascade >> 1) * settings.Resolution;
+            rendering.Depth.Load =
+                !preserveDepth && !border && (point || (staticOnly ? spot != nullptr : cascade == 0)) ? LoadOp::Clear :
+                                                                                                        LoadOp::Load;
+            commands->BeginRendering(rendering);
             commands->SetViewport({float(x), float(y), float(settings.Resolution), float(settings.Resolution)});
-            commands->SetScissor({int32_t(x), int32_t(y), settings.Resolution, settings.Resolution});
-            if (staticOnly && !point)
+            commands->SetScissor(
+                border ? Scissor {int32_t(x) + border->X, int32_t(y) + border->Y, border->Width, border->Height} :
+                         Scissor {int32_t(x), int32_t(y), settings.Resolution, settings.Resolution});
+            if (staticOnly && !point && (!spot || preserveDepth))
             {
                 // A scissored far-depth draw clears only the dirty tile, preserving its neighbours.
                 KANS_FRAME_STAT(commands->SetDrawCategory(DrawCategory::Auxiliary);)
@@ -1175,7 +1360,7 @@ void main() {
                 KANS_FRAME_STAT(commands->SetDrawCategory(DrawCategory::Shadow);)
                 ++frame.Stats.DrawCalls;
             }
-            auto data               = MakeLightingUniforms(view.Scene);
+            auto data               = shadowUniforms;
             data.ViewProjection     = matrix;
             data.Time               = view.Time;
             data.CameraPosition     = glm::vec4(view.Scene.sceneCamera.Position, 1);
@@ -1332,7 +1517,15 @@ void main() {
                     for (auto i : batch.Rest)
                         stats.CastersDrawn += proxies[i].SectionCount;
                     frame.Stats.DrawCalls += calls;
-                    frame.Stats.Triangles += uint64_t(mesh->Sections[proxy.Section].IndexCount / 3) * batch.Count();
+                    const auto triangles = uint64_t(mesh->Sections[proxy.Section].IndexCount / 3) * batch.Count();
+                    frame.Stats.Triangles += triangles;
+                    if (!staticOnly)
+                        stats.MovableTriangles += triangles;
+                    if (pass.Palette)
+                    {
+                        stats.SkinnedCasters += proxy.SectionCount;
+                        stats.SkinnedTriangles += triangles;
+                    }
                 }
                 if (!material)
                     for (const auto& image : bindings->Images)
@@ -1451,28 +1644,32 @@ void main() {
                     ++view.ShadowStats.DrawCalls;
                     ++stats.CastersDrawn;
                     ++frame.Stats.DrawCalls;
-                    frame.Stats.Triangles += text.Layout->Get().Glyphs.size() * 2;
+                    const auto triangles = text.Layout->Get().Glyphs.size() * 2;
+                    frame.Stats.Triangles += triangles;
+                    stats.MovableTriangles += triangles;
                 }
                 const auto& particleDepth = GetInternalShaderData("ShadowDepth", DepthVertex, DepthFragment);
                 if (auto source = std::get_if<ShaderData>(&particleDepth))
                 {
                     const auto before = view.ShadowStats.DrawCalls;
+                    const auto triangles = frame.Stats.Triangles;
                     ParticleRenderFeature::RecordMeshShadows(
                         graph, frame, *commands, data, *source, uses, point, settings.ConstantBias, settings.SlopeBias);
                     stats.CastersDrawn += view.ShadowStats.DrawCalls - before;
+                    stats.MovableTriangles += frame.Stats.Triangles - triangles;
                 }
             }
             commands->EndRendering();
             const double recordMilliseconds = RenderClockMilliseconds() - recordStart;
             if (!cull.Empty() && shadowBatch)
                 frame.GpuCulling->AddShadowView(
-                    *shadowBatch, std::move(cull), matrix, uses, name, list.BatchTableOffset);
+                    *shadowBatch, std::move(cull), cullMatrix, uses, name, list.BatchTableOffset);
             else if (!cull.Empty())
                 frame.GpuCulling->Schedule(graph,
                                            *device,
                                            std::move(cull),
                                            *gpuSource,
-                                           matrix,
+                                           cullMatrix,
                                            uses,
                                            name,
                                            DrawCategory::Shadow,
@@ -1480,6 +1677,32 @@ void main() {
                                            glm::mat4(1),
                                            &list.BatchData);
             auto pass = graph.AddRecordedPass(std::move(name), std::move(uses), commands, recordMilliseconds);
+            if (pass)
+                graph.OrderAfter(pass, pass - 1);
+            return pass;
+        };
+        const auto copyDepth = [&](const std::string&                     name,
+                                   const Handle<RenderHardware::Texture>& source,
+                                   const Handle<RenderHardware::Texture>& destination,
+                                   uint32_t                               face,
+                                   TextureCopyRegion                      region,
+                                   bool                                   clearDestination) {
+            const auto start    = RenderClockMilliseconds();
+            auto       commands = device->CreateCommandList();
+            if (clearDestination)
+            {
+                RenderingDesc clear;
+                clear.Depth.Target = destination;
+                commands->BeginRendering(clear);
+                commands->EndRendering();
+            }
+            commands->CopyTextureRegion(source, {0, face}, destination, {0, face}, region);
+            auto pass = graph.AddRecordedPass(name,
+                                              {{graph.ImportTexture(name, source), GraphAccess::TransferRead},
+                                               {graph.ImportTexture(name, destination), GraphAccess::TransferWrite}},
+                                              commands,
+                                              RenderClockMilliseconds() - start,
+                                              GraphPassKind::Transfer);
             if (pass)
                 graph.OrderAfter(pass, pass - 1);
             return pass;
@@ -1492,98 +1715,181 @@ void main() {
                           ShadowSettings                         settings,
                           glm::vec4                              position,
                           bool                                   point,
-                          const SpotShadowTile*                  spot  = nullptr,
-                          float                                  split = 0
-#ifndef KS_DIST
-                          ,
-                          uint64_t  light          = 0,
-                          glm::vec3 lightPosition  = {},
-                          glm::vec3 lightDirection = {},
-                          glm::vec3 lightUp        = {}
-#endif
-                      ) {
+                          const SpotShadowTile*                  spot,
+                          ShadowLightId                          light,
+                          ShadowLightMotion                      motion,
+                          const ShadowCascade*                   directionalCascade = nullptr) {
             ShadowPassStatistics stats {name, point, cascade, face};
-            KANS_FRAME_STAT(stats.Light = light;)
-            if (staticCasters.empty())
+            KANS_FRAME_STAT(stats.Light = light.first;)
+            const bool direct    = !directionalCascade && motion.StillFrames < ShadowStillFrames;
+            const auto previous  = previousLivePass.find(texture.get());
+            const bool clearLive = !point && previous == previousLivePass.end() && (spot || directional.Cascades < 4);
+            GraphPass  firstLive, lastLive;
+            if (staticCasters.empty() || direct)
             {
-                recordGeometry(name,
-                               texture,
-                               face,
-                               cascade,
-                               matrix,
-                               settings,
-                               position,
-                               point,
-                               spot,
-                               allCasters,
-                               false,
-                               false,
-                               stats);
+                stats.DirectDraw = true;
+                firstLive = lastLive         = recordGeometry(name,
+                                                              texture,
+                                                              face,
+                                                              cascade,
+                                                              matrix,
+                                                              settings,
+                                                              position,
+                                                              point,
+                                                              spot,
+                                                              allCasters,
+                                                              false,
+                                                              false,
+                                                              stats);
                 stats.MovableCastersRendered = stats.CastersDrawn;
+                if (direct && !staticCasters.empty())
+                {
+                    stats.CacheBypassed = true;
+                    KANS_FRAME_STAT(stats.CacheMissReason = ShadowCacheMissReason::LightMoved;)
+                    ++view.ShadowStats.CacheMisses;
+                }
             }
             else
             {
-                usedCaches.insert(name);
+                const auto cacheName = spot ? SpotCacheName(light) : name;
+                usedCaches.insert(cacheName);
+                auto&          cache      = shadows->StaticCaches[cacheName];
                 const uint32_t x = spot ? spot->X : point ? 0 : (cascade & 1) * settings.Resolution;
                 const uint32_t y = spot ? spot->Y : point ? 0 : (cascade >> 1) * settings.Resolution;
-                usedImages.insert(texture.get());
-                auto& image = shadows->StaticImages[texture.get()];
-                if (!image.Depth)
+                const auto     resolution = settings.Resolution;
+                uint32_t       sourceX = 0, sourceY = 0;
+                if (spot)
                 {
-                    image.Live      = texture;
-                    image.Depth     = DepthTexture(*device, texture->GetDesc().Width, point);
-                    const auto recordStart = RenderClockMilliseconds();
-                    auto initialize = device->CreateCommandList();
-                    for (uint32_t layer = 0; layer < (point ? 6u : 1u); ++layer)
+                    if (!cache.Depth || cache.Depth->GetDesc().Width != resolution)
                     {
-                        RenderingDesc clear;
-                        clear.Depth.Target           = image.Depth;
-                        clear.Depth.Subresource.Face = layer;
-                        initialize->BeginRendering(clear);
-                        initialize->EndRendering();
+                        cache.Depth = DepthTexture(*device, resolution, false);
+                        cache.Valid = false;
                     }
-                    auto pass = graph.AddRecordedPass(
-                        name + " cache initialize",
-                        {{graph.ImportTexture(name + " static atlas", image.Depth), GraphAccess::DepthWrite}},
-                        initialize,
-                        RenderClockMilliseconds() - recordStart);
-                    if (pass)
-                        graph.OrderAfter(pass, pass - 1);
+                    cache.Spot         = true;
+                    cache.LastSelected = shadows->Frame;
                 }
-                auto&           cache = shadows->StaticCaches[name];
-                StaticShadowKey key {frame.World.GetIdentity(),
-                                     shadows->StaticRevision,
-                                     matrix,
-                                     position,
-                                     settings,
-                                     split KANS_FRAME_STAT(, lightPosition, lightDirection, lightUp, light)};
-                if (cache.Depth != image.Depth || cache.Face != face || cache.X != x || cache.Y != y)
-                    cache.Valid = false;
-                cache.Depth = image.Depth;
-                cache.Face  = face;
-                cache.X     = x;
-                cache.Y     = y;
+                else
+                {
+                    usedImages.insert(texture.get());
+                    auto& image = shadows->StaticImages[texture.get()];
+                    if (!image.Depth)
+                    {
+                        image.Live            = texture;
+                        image.Depth           = DepthTexture(*device, texture->GetDesc().Width, point);
+                        const auto start      = RenderClockMilliseconds();
+                        auto       initialize = device->CreateCommandList();
+                        for (uint32_t layer = 0; layer < (point ? 6u : 1u); ++layer)
+                        {
+                            RenderingDesc clear;
+                            clear.Depth.Target           = image.Depth;
+                            clear.Depth.Subresource.Face = layer;
+                            initialize->BeginRendering(clear);
+                            initialize->EndRendering();
+                        }
+                        auto pass = graph.AddRecordedPass(
+                            name + " cache initialize",
+                            {{graph.ImportTexture(name + " static atlas", image.Depth), GraphAccess::DepthWrite}},
+                            initialize,
+                            RenderClockMilliseconds() - start);
+                        if (pass)
+                            graph.OrderAfter(pass, pass - 1);
+                    }
+                    if (cache.Depth != image.Depth)
+                        cache.Valid = false;
+                    cache.Depth = image.Depth;
+                    sourceX     = x;
+                    sourceY     = y;
+                    cache.Face  = face;
+                }
+                const StaticShadowKey key {frame.World.GetIdentity(),
+                                           shadows->StaticRevision,
+                                           matrix,
+                                           position,
+                                           settings,
+                                           directionalCascade ? directionalCascade->Split : 0.f,
+                                           directionalCascade ? directionalCascade->TexelCenter : glm::dvec3(0),
+                                           motion.Position,
+                                           motion.Direction,
+                                           motion.Up,
+                                           light.first};
                 if (!cache.Matches(key))
                 {
                     stats.CacheUpdated = true;
-                    KANS_FRAME_STAT(stats.CacheMissReason = cache.MissReason(key, !point && !spot);)
+                    KANS_FRAME_STAT(stats.CacheMissReason = cache.MissReason(key, directionalCascade != nullptr);)
                     ++view.ShadowStats.CacheMisses;
-                    recordGeometry(name + " static cache",
-                                   cache.Depth,
-                                   face,
-                                   cascade,
-                                   matrix,
-                                   settings,
-                                   position,
-                                   point,
-                                   spot,
-                                   staticCasters,
-                                   true,
-                                   false,
-                                   stats);
+                    const auto offset = directionalCascade ? CascadeScroll(cache, key, staticDithered) : glm::ivec2(0);
+                    if (offset != glm::ivec2(0))
+                    {
+                        // Use the live atlas as the second image for the scroll. Copy back before
+                        // drawing movable casters, so they never accumulate in the static image.
+                        const auto dx    = uint32_t(std::abs(offset.x));
+                        const auto dy    = uint32_t(std::abs(offset.y));
+                        const auto dstX  = offset.x > 0 ? dx : 0u;
+                        const auto dstY  = offset.y > 0 ? dy : 0u;
+                        const auto width = resolution - dx, height = resolution - dy;
+                        firstLive = copyDepth(name + " cache scroll",
+                                              cache.Depth,
+                                              texture,
+                                              face,
+                                              {x + dx - dstX, y + dy - dstY, x + dstX, y + dstY, width, height},
+                                              clearLive);
+                        const Scissor vertical {offset.x > 0 ? 0 : int32_t(width), 0, dx, resolution};
+                        const Scissor horizontal {int32_t(dstX), offset.y > 0 ? 0 : int32_t(height), width, dy};
+                        for (const auto& border : {vertical, horizontal})
+                            if (border.Width && border.Height)
+                                recordGeometry(name + " static cache",
+                                               texture,
+                                               face,
+                                               cascade,
+                                               matrix,
+                                               settings,
+                                               position,
+                                               false,
+                                               nullptr,
+                                               staticCasters,
+                                               true,
+                                               true,
+                                               stats,
+                                               &border);
+                        lastLive            = copyDepth(name + " cache store",
+                                                        texture,
+                                                        cache.Depth,
+                                                        face,
+                                                        {x, y, x, y, resolution, resolution},
+                                                        false);
+                        stats.CacheScrolled = true;
+                    }
+                    else
+                    {
+                        const auto rendered = recordGeometry(name + " static cache",
+                                                             spot ? texture : cache.Depth,
+                                                             face,
+                                                             cascade,
+                                                             matrix,
+                                                             settings,
+                                                             position,
+                                                             point,
+                                                             spot,
+                                                             staticCasters,
+                                                             true,
+                                                             spot && !clearLive,
+                                                             stats);
+                        if (spot)
+                        {
+                            // Rasterize with the live atlas viewport, including its pixel phase.
+                            firstLive = rendered;
+                            lastLive  = copyDepth(name + " cache store",
+                                                  texture,
+                                                  cache.Depth,
+                                                  face,
+                                                  {x, y, 0, 0, resolution, resolution},
+                                                  false);
+                        }
+                        cache.Casters         = stats.CastersDrawn;
+                        cache.CasterCullFrame = gpuShadows ? frame.GpuCulling->Frame() : 0;
+                        cache.CullName        = name;
+                    }
                     stats.StaticCastersRendered = stats.CastersDrawn;
-                    cache.Casters               = stats.CastersDrawn;
-                    cache.CasterCullFrame       = gpuShadows ? frame.GpuCulling->Frame() : 0;
                     cache.Key                   = key;
                     cache.Valid                 = true;
                     KANS_FRAME_STAT(cache.HasKey = true;)
@@ -1595,36 +1901,22 @@ void main() {
                     stats.CachedCasters = cache.Casters;
                     ++view.ShadowStats.CacheHits;
                 }
-                const auto start    = RenderClockMilliseconds();
-                auto       commands = device->CreateCommandList();
-                // Full cube faces and four-cascade atlases are completely overwritten by their copies.
-                // Clear unused atlas pixels when only a subset of its tiles is occupied.
-                if (!point && cascade == 0 && (spot || directional.Cascades < 4))
+                if (!stats.CacheScrolled && !(spot && stats.CacheUpdated))
+                    firstLive = lastLive = copyDepth(name + " cache copy",
+                                                     cache.Depth,
+                                                     texture,
+                                                     face,
+                                                     {sourceX, sourceY, x, y, resolution, resolution},
+                                                     clearLive);
+                const auto before = stats.CastersDrawn;
+                const bool culled = !movableExtras && movableBoundsKnown && !Frustum(matrix).Intersects(movableBounds);
+                if (culled)
                 {
-                    RenderingDesc clear;
-                    clear.Depth.Target           = texture;
-                    clear.Depth.Subresource.Face = face;
-                    commands->BeginRendering(clear);
-                    commands->EndRendering();
+                    stats.CastersCulled += movableSections;
+                    view.ShadowStats.CastersCulled += movableSections;
                 }
-                commands->CopyTextureRegion(
-                    cache.Depth, {0, face}, texture, {0, face}, {x, y, x, y, settings.Resolution, settings.Resolution});
-                auto pass = graph.AddRecordedPass(
-                    name + " cache copy",
-                    {{graph.ImportTexture(name + " static depth", cache.Depth), GraphAccess::TransferRead},
-                     {graph.ImportTexture(name, texture), GraphAccess::TransferWrite}},
-                    commands,
-                    RenderClockMilliseconds() - start,
-                    GraphPassKind::Transfer);
-                if (pass)
-                    graph.OrderAfter(pass, pass - 1);
-                // Partial copies preserve earlier tiles, including their movable overlays.
-                if (const auto previous = previousLivePass.find(texture.get()); previous != previousLivePass.end())
-                    graph.DependsOn(pass, previous->second);
-                GraphPass  livePass = pass;
-                const auto before   = stats.CastersDrawn;
-                if (!movableCasters.empty() || movableExtras)
-                    livePass = recordGeometry(name,
+                if ((!movableCasters.empty() && !culled) || movableExtras)
+                    lastLive = recordGeometry(name,
                                               texture,
                                               face,
                                               cascade,
@@ -1637,9 +1929,12 @@ void main() {
                                               false,
                                               true,
                                               stats);
-                previousLivePass[texture.get()] = livePass;
-                stats.MovableCastersRendered    = stats.CastersDrawn - before;
+                stats.MovableCastersRendered = stats.CastersDrawn - before;
             }
+            // Atlas operations affect only a tile. Preserve the other live tiles and their overlays.
+            if (previous != previousLivePass.end())
+                graph.DependsOn(firstLive, previous->second);
+            previousLivePass[texture.get()] = lastLive;
             view.ShadowStats.CachedCasters += stats.CachedCasters;
             view.ShadowStats.StaticCastersRendered += stats.StaticCastersRendered;
             view.ShadowStats.MovableCastersRendered += stats.MovableCastersRendered;
@@ -1649,8 +1944,6 @@ void main() {
         if (dirEnabled)
         {
             KANS_PROFILE_SCOPE("Directional light shadow setup");
-            const auto cascades =
-                BuildShadowCascades(view.Scene.sceneCamera, view.Scene.dirLight.Dirction, directional);
             if (cascades[0].Split > 0)
             {
                 if (shadows->Directional->GetDesc().Width != directional.Resolution * 2)
@@ -1676,12 +1969,12 @@ void main() {
                            {},
                            false,
                            nullptr,
-                           c.Split KANS_FRAME_STAT(, view.Scene.dirLight.EntityID, {}, view.Scene.dirLight.Dirction));
+                           LightId(view.Scene.dirLight.EntityID, 0),
+                           {{}, view.Scene.dirLight.Dirction, {}, ShadowStillFrames},
+                           &c);
                 }
             }
         }
-        const glm::vec3 directions[] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
-        const glm::vec3 ups[]        = {{0, -1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, -1, 0}};
         for (uint32_t slot = 0; slot < selected.size(); ++slot)
         {
             KANS_PROFILE_SCOPE("Point light shadow setup");
@@ -1701,6 +1994,7 @@ void main() {
             const auto projection =
                 DeviceTextureProjection(glm::perspective(glm::radians(90.0f), 1.0f, .01f, settings.MaxDistance),
                                         device->GetCoordinateConventions());
+            const auto id = LightId(UniqueShadowEntity(view.Scene.pointLights, index, EnginePointLightLimit), index);
             for (uint32_t face = 0; face < 6; ++face)
                 record("Point shadow " + std::to_string(slot) + " face " + std::to_string(face),
                        shadows->Points[slot],
@@ -1709,14 +2003,14 @@ void main() {
                        projection * glm::lookAt(light.Position, light.Position + directions[face], ups[face]),
                        settings,
                        {light.Position, settings.MaxDistance},
-                       true KANS_FRAME_STAT(, nullptr, 0, light.EntityID, light.Position));
+                       true,
+                       nullptr,
+                       id,
+                       shadows->PointMotion.at(id));
         }
         if (!spots.empty())
         {
-            uint32_t   atlasSize = 1;
-            const auto requested = std::clamp(view.SpotShadowAtlasSize, 64u, 4096u);
-            while (atlasSize <= requested / 2)
-                atlasSize *= 2;
+            const auto atlasSize = shadows->SpotSelection.AtlasSize;
             if (shadows->Spots->GetDesc().Width != atlasSize)
                 shadows->Spots = DepthTexture(*device, atlasSize, false);
             for (uint32_t slot = 0; slot < spots.size(); ++slot)
@@ -1731,6 +2025,7 @@ void main() {
                 uniforms.SpotShadowParams[tile.Light] = {
                     settings.NormalOffset, 1.f / tile.Resolution, float(settings.Filter), settings.SourceRadius};
                 ++view.ShadowStats.ShadowedLights;
+                const auto id = LightId(tile.Entity, tile.Light);
                 record("Spot shadow " + std::to_string(tile.Light),
                        shadows->Spots,
                        0,
@@ -1739,13 +2034,45 @@ void main() {
                        settings,
                        {},
                        false,
-                       &tile KANS_FRAME_STAT(, 0, light.EntityID, light.Position, light.Direction, light.Up));
+                       &tile,
+                       id,
+                       shadows->SpotMotion.at(id));
             }
         }
         if (shadowBatch)
             frame.GpuCulling->ScheduleShadowBatch(graph, *device, *shadowBatch);
+        std::unordered_set<std::string> keepableSpots;
+        for (const auto& [id, motion] : shadows->SpotMotion)
+            if (motion.StillFrames >= ShadowStillFrames)
+                keepableSpots.insert(SpotCacheName(id));
+        std::vector<decltype(shadows->StaticCaches)::iterator> idleSpots;
         for (auto it = shadows->StaticCaches.begin(); it != shadows->StaticCaches.end();)
-            it = usedCaches.count(it->first) ? std::next(it) : shadows->StaticCaches.erase(it);
+        {
+            if (usedCaches.count(it->first))
+            {
+                ++it;
+                continue;
+            }
+            const auto& cache = it->second;
+            if (cache.Spot && cache.Valid && keepableSpots.count(it->first) &&
+                shadows->Frame - cache.LastSelected <= SpotCacheRetentionFrames)
+                idleSpots.push_back(it++);
+            else
+                it = shadows->StaticCaches.erase(it);
+        }
+        std::stable_sort(idleSpots.begin(), idleSpots.end(), [](auto a, auto b) {
+            return a->second.LastSelected > b->second.LastSelected;
+        });
+        uint64_t remaining = SpotCacheRetentionBytes;
+        for (const auto it : idleSpots)
+        {
+            const auto resolution = it->second.Key.Settings.Resolution;
+            const auto bytes      = uint64_t(resolution) * resolution * 4;
+            if (bytes > remaining)
+                shadows->StaticCaches.erase(it);
+            else
+                remaining -= bytes;
+        }
         for (auto it = shadows->StaticImages.begin(); it != shadows->StaticImages.end();)
             it = usedImages.count(it->first) ? std::next(it) : shadows->StaticImages.erase(it);
         view.ShadowStats.CacheBytes = shadows->StaticCacheBytes();

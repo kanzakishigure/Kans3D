@@ -873,9 +873,9 @@ namespace Kans
             statistics.SpotLights     = uint32_t(view.Scene.spotLights.size());
             statistics.AreaLights     = uint32_t(view.Scene.areaLights.size());
             for (const auto& shadow : statistics.Shadows)
-                if (shadow.CacheUpdated)
+                if (shadow.CacheUpdated || shadow.CacheBypassed)
                 {
-                    ++statistics.ShadowFullRedraws;
+                    statistics.ShadowFullRedraws += shadow.CacheUpdated && !shadow.CacheScrolled;
                     ++statistics.ShadowMissReasons[size_t(shadow.CacheMissReason)];
                 }
             PlotFrameStatistics(statistics);

@@ -74,7 +74,9 @@ namespace Kans
         uint32_t    Cascade = 0, Face = 0;
         uint64_t    CastersDrawn = 0, CastersCulled = 0;
         uint64_t    CachedCasters = 0, StaticCastersRendered = 0, MovableCastersRendered = 0;
-        bool        CacheHit = false, CacheUpdated = false;
+        bool        CacheHit = false, CacheUpdated = false, CacheBypassed = false, CacheScrolled = false;
+        bool        DirectDraw       = false;
+        uint64_t    MovableTriangles = 0, SkinnedCasters = 0, SkinnedTriangles = 0;
 #ifndef KS_DIST
         ShadowCacheMissReason CacheMissReason = ShadowCacheMissReason::None;
         uint64_t              Light           = 0; // Scene light ID, when available.

@@ -66,6 +66,7 @@ namespace Kans::FrameProfiling
         uint64_t                           DrawCalls = 0, Triangles = 0;
         uint64_t SectionProxies = 0, InFrustum = 0, Drawn = 0, BoundsTested = 0, BoundsVisible = 0;
         uint32_t DirectionalLights = 0, PointLights = 0, SpotLights = 0, AreaLights = 0, ShadowedLights = 0;
+        std::vector<ShadowPassStatistics>  Shadows;
         uint32_t ShadowPasses = 0, ShadowCacheHits = 0, ShadowCacheMisses = 0, ShadowFullRedraws = 0;
         std::array<uint32_t, size_t(ShadowCacheMissReason::Count)> ShadowMissReasons {};
         RenderHardware::DeviceMemoryProfile                        Memory;

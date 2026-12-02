@@ -708,6 +708,8 @@ void main() {
                                 shadow.CastersCulled += stats.TestedSections - stats.VisibleSections;
                                 (staticPass ? shadow.StaticCastersRendered : shadow.MovableCastersRendered) +=
                                     stats.VisibleSections;
+                                if (!staticPass)
+                                    shadow.MovableTriangles += stats.Triangles;
                                 break;
                             }
                         }
