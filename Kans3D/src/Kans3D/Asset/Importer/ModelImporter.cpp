@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ModelImporter.h"
+#include <assimp/version.h>
 #include <glm/gtc/type_ptr.hpp>
 #include "Kans3D/Animation/AnimationProduct.h"
 #include "Kans3D/Asset/Product/MeshProduct.h"
@@ -241,6 +242,15 @@ namespace Kans
             return parsed;
         }
     } // namespace
+
+    std::string ModelImporter::GetEnvironmentFingerprint() const
+    {
+        // Mesh streams can vary between Assimp builds. Do not reuse products
+        // built by a different revision or ABI in a shared derived cache.
+        return GetEngineShaderDigest() + ";assimp=" + std::to_string(aiGetVersionMajor()) + "." +
+               std::to_string(aiGetVersionMinor()) + "." + std::to_string(aiGetVersionPatch()) + "." +
+               std::to_string(aiGetVersionRevision()) + "." + std::to_string(aiGetCompileFlags());
+    }
 
     std::variant<std::monostate, AssetError>
     ModelImporter::ValidateSettings(const std::map<std::string, std::string>& settings) const

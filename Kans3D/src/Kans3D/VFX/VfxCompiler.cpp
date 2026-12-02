@@ -3145,17 +3145,26 @@ namespace Kans::Vfx
                                   ShaderText::CloseParen;
                 const auto  bounds = Literal(Value::Vector(glm::vec4(g.WorldBounds, 0), Type::Vec3));
                 // Local grids follow the complete owner transform. World grids follow owner translation.
-                auto toLocal = [&](std::string v) {
-                    return ShaderText::Vfx_pc_worldSpace_u_inverseOwner + v + ShaderText::Vfx_xyz_5 + v +
-                           ShaderText::Vfx_owner_xyz;
+                auto toLocal = [&](const std::string& v) {
+                    const auto relative = "(" + v + "-owner[3].xyz)";
+                    return "(pc.worldSpace==0u?inverse(mat3(owner))*" + relative + ":" + relative + ")";
                 };
                 auto toWorld = [&](std::string v) {
                     return ShaderText::Vfx_pc_worldSpace_u_owner2 + v + ShaderText::Vfx_xyz_5 + v +
                            ShaderText::Vfx_owner_xyz_2;
                 };
-                auto coordinate = [&](std::string v) {
-                    return ShaderText::Vfx_Punctuation_21 + toLocal(v) + ShaderText::Divide + bounds +
+                auto coordinate = [&](const std::string& local) {
+                    return ShaderText::Vfx_Punctuation_21 + local + ShaderText::Divide + bounds +
                            ShaderText::Vfx_vec3_2 + res + ShaderText::Vfx_Punctuation_14;
+                };
+                auto gridPosition = [&] {
+                    // The compiler converts Position inputs to world space. Recover the local operand
+                    // before translation discards low bits, particularly far from the world origin.
+                    const auto& position = p.Code[i.Args[0]];
+                    if (position.Op != "TransformPosition")
+                        return toLocal(a);
+                    const auto local = ShaderText::RegisterPrefix + std::to_string(position.Args[0]);
+                    return "(pc.worldSpace==0u?" + local + ":mat3(owner)*" + local + ")";
                 };
                 auto offset = ShaderText::Vfx_gridOffset_2 + id + ShaderText::OpenParen + attr + ShaderText::Comma + a +
                               ShaderText::CloseParen;
@@ -3171,15 +3180,15 @@ namespace Kans::Vfx
                     e = toWorld(ShaderText::Vfx_vec3_4 + a + ShaderText::Vfx_vec3_5 + res +
                                 ShaderText::Vfx_Punctuation_23 + bounds);
                 else if (op == "GridWorldToCell")
-                    e = coordinate(a) + ShaderText::Vfx_Punctuation_24;
+                    e = coordinate(gridPosition()) + ShaderText::Vfx_Punctuation_24;
                 else if (op == "GridWorldToIndex")
-                    e = ShaderText::Vfx_ivec3_floor + coordinate(a) + ShaderText::Vfx_Punctuation_14;
+                    e = ShaderText::Vfx_ivec3_floor + coordinate(gridPosition()) + ShaderText::Vfx_Punctuation_14;
                 else if (op == "GridGet")
                     e = ShaderText::Vfx_gridRead + id + ShaderText::Vfx_Punctuation_25 + offset +
                         ShaderText::Vfx_Punctuation_19 + swizzle;
                 else if (op == "GridSample")
                     e = ShaderText::Vfx_gridSample + id + ShaderText::OpenParen + attr + ShaderText::Comma +
-                        coordinate(a) + ShaderText::Vfx_Punctuation_26 + swizzle;
+                        coordinate(gridPosition()) + ShaderText::Vfx_Punctuation_26 + swizzle;
                 else if (op == "GridLightMarch")
                 {
                     // March world-space distances even for rotated/scaled local grids.
@@ -3204,7 +3213,7 @@ namespace Kans::Vfx
                     s += ShaderText::Vfx_float + tau + ShaderText::Vfx_if + b + ShaderText::Vfx_w_for_int_stepIndex +
                          arg(3) + ShaderText::Vfx_stepIndex_vec3_samplePos + cell + ShaderText::Add + b +
                          ShaderText::Vfx_xyz_float_stepIndex + h + ShaderText::Vfx_vec3_q +
-                         coordinate(ShaderText::Vfx_samplePos) + ShaderText::Vfx_if_any_lessThan_q + res +
+                         coordinate(toLocal(ShaderText::Vfx_samplePos)) + ShaderText::Vfx_if_any_lessThan_q + res +
                          ShaderText::Vfx_break + tau + ShaderText::Vfx_gridSample_2 + id + ShaderText::OpenParen +
                          attr + ShaderText::Vfx_q_x_max + c + ShaderText::Vfx_Punctuation_29 + h +
                          ShaderText::Vfx_Punctuation_30;

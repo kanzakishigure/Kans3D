@@ -148,7 +148,7 @@ namespace Kans
         if (!std::isfinite(weight) || weight <= 0)
             return;
         for (size_t i = 0; i < 4; ++i)
-            if (weight > vertex.Weights[i])
+            if (weight > vertex.Weights[i] || (weight == vertex.Weights[i] && joint < vertex.Joints[i]))
             {
                 for (size_t k = 3; k > i; --k)
                 {

@@ -527,13 +527,14 @@ namespace Kans
             std::map<std::pair<const GpuMesh*, const RenderHardware::Buffer*>, ShadowDeformation> m_Meshes;
         };
 
-        const char*                     DepthVertex   = R"(#version 450
+        const char*                     DepthVertex         = R"(#version 450
 #include <Kans3D/Engine.glsl>
 #include <Kans3D/VertexInput.glsl>
 #include <Kans3D/MaterialInstance.glsl>
 layout(location=0) out vec2 v_UV;
 layout(location=1) out vec3 v_WorldPosition;
 layout(location=2) out vec4 v_Color;
+invariant gl_Position;
 void main() {
     v_UV = a_UV; v_Color = a_Color;
     KansSetMaterialIndex();

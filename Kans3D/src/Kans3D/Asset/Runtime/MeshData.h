@@ -45,7 +45,7 @@ namespace Kans
         // Includes zero, so untouched vertices are covered as well.
         Bounds PositionBounds;
     };
-    // Inserts strongest influences in descending order; ties preserve source order.
+    // Inserts strongest influences in descending order, preferring lower joint indices for equal weights.
     void InsertSkinInfluence(MeshSkinVertex&, uint32_t joint, float weight);
     bool NormalizeSkinWeights(MeshSkinVertex&);
 

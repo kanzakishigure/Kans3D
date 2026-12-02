@@ -168,6 +168,8 @@ namespace Kans
 
         while (std::getline(config_file, config_line))
         {
+            if (!config_line.empty() && config_line.back() == '\r')
+                config_line.pop_back();
             size_t spos = config_line.find_first_of('=');
             if (spos != config_line.npos)
             {

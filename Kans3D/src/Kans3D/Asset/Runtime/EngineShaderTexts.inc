@@ -276,11 +276,11 @@ KANS_SHADER_TEXT(Skinning_if_kans_Deltas_key3,
 KANS_SHADER_TEXT(Skinning_mat4_skin_mat4_if, "Skinning/mat4_skin_mat4_if_dot", R"(
         }
     }
-    mat4 skin=mat4(1);
+    precise mat4 skin=mat4(1);
     if(dot(kans_Weights,vec4(1))>0)
         skin=kans_Palette[kans_Joints.x]*kans_Weights.x+kans_Palette[kans_Joints.y]*kans_Weights.y+
              kans_Palette[kans_Joints.z]*kans_Weights.z+kans_Palette[kans_Joints.w]*kans_Weights.w;
-    vec3 kans_DeformedPosition=(skin*vec4(p,1)).xyz;
+    precise vec3 kans_DeformedPosition=(skin*vec4(p,1)).xyz;
 )")
 KANS_SHADER_TEXT(Skinning_kans_Position, "Skinning/kans_Position", "kans_Position")
 KANS_SHADER_TEXT(Skinning_kans_Normal, "Skinning/kans_Normal", "kans_Normal")
@@ -311,7 +311,7 @@ layout(set=2,binding=1,std430) readonly buffer KansMorphDeltas { uint kans_Delta
 )")
 KANS_SHADER_TEXT(Skinning_void_main_vec3_p, "Skinning/void_main_vec3_p_kans_RawPosition", R"(
 void main() {
-    vec3 p=kans_RawPosition;
+    precise vec3 p=kans_RawPosition;
 )")
 KANS_SHADER_TEXT(Skinning_vec3_sn_kans_RawSmoothNormal,
                  "Skinning/vec3_sn_kans_RawSmoothNormal",

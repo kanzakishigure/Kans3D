@@ -9,6 +9,7 @@
 #include <fstream>
 #include <limits>
 #include <mutex>
+#include <string_view>
 #include <assimp/cfileio.h>
 #include <assimp/cimport.h>
 #include <assimp/config.h>
@@ -183,6 +184,286 @@ namespace Kans
                 return nullptr;
             }
         }
+        // The Windows Assimp build only imports JOINTS_0/WEIGHTS_0. For meshes with
+        // additional sets, consume the original accessors before selecting the strongest four.
+        class GltfSkinBuffers
+        {
+        public:
+            GltfSkinBuffers(const std::filesystem::path&              path,
+                            const YAML::Node&                         document,
+                            std::streamoff                            binary,
+                            const std::vector<std::filesystem::path>& inputs) :
+                Path(path), Document(document), Binary(binary), Inputs(inputs)
+            {}
+
+            std::vector<uint32_t> Accessor(size_t      index,
+                                           const char* type,
+                                           size_t      components,
+                                           size_t      count,
+                                           uint32_t&   componentType,
+                                           bool&       normalized)
+            {
+                const auto accessor = Document["accessors"][index];
+                if (accessor["type"].as<std::string>() != type || accessor["count"].as<size_t>() != count ||
+                    count > ByteBudget / sizeof(uint32_t) / components)
+                    throw std::runtime_error("Invalid glTF skin accessor dimensions");
+                componentType                        = accessor["componentType"].as<uint32_t>();
+                normalized                           = accessor["normalized"].as<bool>(false);
+                const size_t          componentBytes = ComponentBytes(componentType);
+                const auto            element        = componentBytes * components;
+                std::vector<uint32_t> values(count * components);
+                const auto            read = [&](const View& view, size_t offset, size_t vertex) {
+                    for (size_t i = 0; i < components; ++i)
+                        values[vertex * components + i] =
+                            Unsigned(view.Data + offset + i * componentBytes, componentBytes);
+                };
+                if (accessor["bufferView"])
+                {
+                    const auto view = ReadView(accessor, count, element);
+                    for (size_t v = 0; v < count; ++v)
+                        read(view, v * view.Stride, v);
+                }
+                if (const auto sparse = accessor["sparse"])
+                {
+                    const auto used      = sparse["count"].as<size_t>();
+                    const auto indices   = sparse["indices"];
+                    const auto indexType = indices["componentType"].as<uint32_t>();
+                    if (used > count || indexType == 5126)
+                        throw std::runtime_error("Invalid sparse glTF skin accessor");
+                    const auto indexBytes = ComponentBytes(indexType);
+                    const auto keys       = ReadView(indices, used, indexBytes);
+                    const auto data       = ReadView(sparse["values"], used, element);
+                    for (size_t i = 0; i < used; ++i)
+                    {
+                        const auto vertex = Unsigned(keys.Data + i * keys.Stride, indexBytes);
+                        if (vertex >= count)
+                            throw std::runtime_error("Invalid sparse glTF skin index");
+                        read(data, i * data.Stride, vertex);
+                    }
+                }
+                return values;
+            }
+
+        private:
+            static constexpr size_t ByteBudget = 512 * 1024 * 1024;
+            struct View
+            {
+                const uint8_t* Data;
+                size_t         Stride;
+            };
+            static size_t ComponentBytes(uint32_t type)
+            {
+                switch (type)
+                {
+                    case 5121:
+                        return 1;
+                    case 5123:
+                        return 2;
+                    case 5125:
+                    case 5126:
+                        return 4;
+                    default:
+                        throw std::runtime_error("Invalid glTF skin accessor component type");
+                }
+            }
+            static uint32_t Unsigned(const uint8_t* data, size_t bytes)
+            {
+                uint32_t value = 0;
+                for (size_t i = 0; i < bytes; ++i)
+                    value |= uint32_t(data[i]) << (8 * i);
+                return value;
+            }
+            View ReadView(const YAML::Node& reference, size_t count, size_t element)
+            {
+                const auto  view   = Document["bufferViews"][reference["bufferView"].as<size_t>()];
+                const auto& bytes  = Buffer(view["buffer"].as<size_t>());
+                const auto  offset = view["byteOffset"].as<size_t>(0);
+                const auto  length = view["byteLength"].as<size_t>();
+                const auto  first  = reference["byteOffset"].as<size_t>(0);
+                const auto  stride = view["byteStride"].as<size_t>(element);
+                if (offset > bytes.size() || length > bytes.size() - offset || first > length || stride < element ||
+                    (count && (element > length - first || count - 1 > (length - first - element) / stride)))
+                    throw std::runtime_error("Invalid glTF skin buffer range");
+                return {bytes.data() + offset + first, stride};
+            }
+            const std::vector<uint8_t>& Buffer(size_t index)
+            {
+                if (const auto found = Buffers.find(index); found != Buffers.end())
+                    return found->second;
+                const auto buffer = Document["buffers"][index];
+                const auto length = buffer["byteLength"].as<size_t>();
+                if (length > ByteBudget - LoadedBytes)
+                    throw std::runtime_error("glTF skin buffers exceed input budget");
+                auto&      bytes = Buffers[index];
+                const auto uri   = buffer["uri"].as<std::string>("");
+                if (uri.compare(0, 5, "data:") == 0)
+                {
+                    constexpr std::string_view alphabet =
+                        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                    const auto comma = uri.find(',');
+                    if (comma == std::string::npos || comma < 7 || uri.compare(comma - 7, 7, ";base64") != 0)
+                        throw std::runtime_error("Unsupported glTF skin buffer data URI");
+                    bytes.reserve(length);
+                    uint32_t bits    = 0;
+                    unsigned pending = 0;
+                    for (size_t i = comma + 1; i < uri.size() && uri[i] != '='; ++i)
+                    {
+                        const auto digit = alphabet.find(uri[i]);
+                        if (digit == std::string_view::npos || bytes.size() == length)
+                            throw std::runtime_error("Invalid glTF skin buffer base64");
+                        bits = (bits << 6) | uint32_t(digit);
+                        pending += 6;
+                        if (pending >= 8)
+                        {
+                            pending -= 8;
+                            bytes.push_back(uint8_t(bits >> pending));
+                        }
+                    }
+                }
+                else
+                {
+                    auto file = Path;
+                    if (!uri.empty())
+                    {
+                        std::string decoded;
+                        for (size_t i = 0; i < uri.size(); ++i)
+                        {
+                            if (uri[i] != '%')
+                                decoded += uri[i];
+                            else
+                            {
+                                constexpr std::string_view digits = "0123456789abcdef";
+                                if (uri.size() - i < 3)
+                                    throw std::runtime_error("Invalid glTF skin buffer URI escape");
+                                const auto hi = digits.find(char(std::tolower(static_cast<unsigned char>(uri[++i]))));
+                                const auto lo = digits.find(char(std::tolower(static_cast<unsigned char>(uri[++i]))));
+                                if (hi == std::string_view::npos || lo == std::string_view::npos ||
+                                    (hi == 0 && lo == 0))
+                                    throw std::runtime_error("Invalid glTF skin buffer URI escape");
+                                decoded += char(hi * 16 + lo);
+                            }
+                        }
+                        file = std::filesystem::absolute(Path.parent_path() / std::filesystem::u8path(decoded))
+                                   .lexically_normal();
+                        if (std::find(Inputs.begin(), Inputs.end(), file) == Inputs.end())
+                            throw std::runtime_error("glTF skin buffer is outside the imported inputs");
+                    }
+                    std::ifstream input(file, std::ios::binary);
+                    if (uri.empty())
+                    {
+                        if (Binary <= 0 || index != 0)
+                            throw std::runtime_error("Missing GLB skin buffer");
+                        input.seekg(Binary);
+                        uint8_t chunk[8] {};
+                        input.read(reinterpret_cast<char*>(chunk), sizeof(chunk));
+                        if (!input || Unsigned(chunk + 4, 4) != 0x004e4942 || length > Unsigned(chunk, 4))
+                            throw std::runtime_error("Invalid GLB skin buffer chunk");
+                    }
+                    bytes.resize(length);
+                    input.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(length));
+                    if (!input)
+                        throw std::runtime_error("Cannot read glTF skin buffer");
+                }
+                if (bytes.size() != length)
+                    throw std::runtime_error("Invalid glTF skin buffer size");
+                LoadedBytes += length;
+                return bytes;
+            }
+
+            const std::filesystem::path&              Path;
+            const YAML::Node&                         Document;
+            std::streamoff                            Binary;
+            const std::vector<std::filesystem::path>& Inputs;
+            std::map<size_t, std::vector<uint8_t>>    Buffers;
+            size_t                                    LoadedBytes = 0;
+        };
+
+        template<class Bind, class Influence>
+        void ReadGltfSkin(GltfSkinBuffers&    buffers,
+                          const YAML::Node&   document,
+                          size_t              sourceMesh,
+                          const YAML::Node&   primitive,
+                          const std::string&  meshNode,
+                          const SkeletonData& skeleton,
+                          size_t              count,
+                          Bind                bind,
+                          Influence           apply)
+        {
+            const auto nodes = document["nodes"];
+            YAML::Node skin;
+            for (size_t i = 0; i < nodes.size(); ++i)
+            {
+                const auto node = nodes[i];
+                if (node["mesh"].as<size_t>(SIZE_MAX) == sourceMesh && node["skin"] &&
+                    node["name"].as<std::string>("nodes[" + std::to_string(i) + "]") == meshNode)
+                {
+                    skin = document["skins"][node["skin"].as<size_t>()];
+                    break;
+                }
+            }
+            if (!skin["joints"])
+                throw std::runtime_error("Cannot match glTF skin to imported mesh node");
+            std::vector<uint32_t> joints;
+            const auto            sourceJoints = skin["joints"];
+            uint32_t              type         = 0;
+            bool                  normalized   = false;
+            std::vector<uint32_t> inverseBinds;
+            if (const auto matrices = skin["inverseBindMatrices"])
+            {
+                inverseBinds =
+                    buffers.Accessor(matrices.as<size_t>(), "MAT4", 16, sourceJoints.size(), type, normalized);
+                if (type != 5126 || normalized)
+                    throw std::runtime_error("Invalid glTF inverse bind accessor");
+            }
+            for (size_t i = 0; i < sourceJoints.size(); ++i)
+            {
+                const auto nodeIndex = sourceJoints[i].as<size_t>();
+                const auto node      = nodes[nodeIndex];
+                const auto name      = node["name"].as<std::string>("nodes[" + std::to_string(nodeIndex) + "]");
+                const auto joint     = skeleton.FindJoint(name);
+                if (joint < 0)
+                    throw std::runtime_error("Missing or ambiguous glTF skin bone: " + name);
+                glm::mat4 matrix(1);
+                if (!inverseBinds.empty())
+                {
+                    std::array<float, 16> values;
+                    std::memcpy(values.data(), inverseBinds.data() + i * 16, sizeof(values));
+                    if (!std::all_of(values.begin(), values.end(), [](float v) { return std::isfinite(v); }))
+                        throw std::runtime_error("Non-finite glTF inverse bind matrix");
+                    matrix = glm::make_mat4(values.data());
+                }
+                bind(joint, matrix);
+                joints.push_back(uint32_t(joint));
+            }
+
+            const auto attributes = primitive["attributes"];
+            for (size_t set = 0; set < attributes.size(); ++set)
+            {
+                const auto suffix         = std::to_string(set);
+                const auto jointAccessor  = attributes["JOINTS_" + suffix];
+                const auto weightAccessor = attributes["WEIGHTS_" + suffix];
+                if (!jointAccessor && !weightAccessor)
+                    break;
+                const auto indices = buffers.Accessor(jointAccessor.as<size_t>(), "VEC4", 4, count, type, normalized);
+                if ((type != 5121 && type != 5123) || normalized)
+                    throw std::runtime_error("Invalid glTF joint accessor");
+                const auto weights = buffers.Accessor(weightAccessor.as<size_t>(), "VEC4", 4, count, type, normalized);
+                if (type == 5126 ? normalized : (!normalized || (type != 5121 && type != 5123)))
+                    throw std::runtime_error("Invalid glTF weight accessor");
+                for (size_t i = 0; i < indices.size(); ++i)
+                {
+                    float weight = 0;
+                    if (type == 5126)
+                        std::memcpy(&weight, &weights[i], sizeof(weight));
+                    else
+                        weight = float(weights[i]) / (type == 5121 ? 255.f : 65535.f);
+                    if (indices[i] >= joints.size())
+                        throw std::runtime_error("Out-of-range glTF skin joint");
+                    apply(uint32_t(i / 4), joints[indices[i]], weight);
+                }
+            }
+        }
+
     } // namespace
 
     // All material sections of a Geometry contribute in original polygon order. Assimp's
@@ -382,6 +663,61 @@ namespace Kans
                 return AssetError {AssetErrorCode::InvalidData, std::string("Binary FBX: ") + error.what()};
             }
         }
+        const bool              gltfSource = extensionText == ".gltf" || extensionText == ".glb";
+        YAML::Node              gltf;
+        std::vector<YAML::Node> gltfMeshes, gltfPrimitives;
+        std::vector<size_t>     gltfMeshIndices;
+        std::vector<bool>       gltfExtraWeights;
+        std::streamoff          glbBinary = 0;
+        if (gltfSource && !inputsOnly &&
+            (!allowedFiles || std::find(allowedFiles->begin(), allowedFiles->end(), normalized) != allowedFiles->end()))
+        {
+            try
+            {
+                std::ifstream input(path, std::ios::binary);
+                std::string   json;
+                if (extensionText == ".gltf")
+                    json.assign(std::istreambuf_iterator<char>(input), {});
+                else
+                {
+                    uint32_t header[5] {};
+                    input.read(reinterpret_cast<char*>(header), sizeof(header));
+                    if (!input || header[0] != 0x46546c67 || header[4] != 0x4e4f534a || header[3] > 64 * 1024 * 1024)
+                        throw std::runtime_error("Invalid glTF JSON chunk");
+                    json.resize(header[3]);
+                    input.read(json.data(), json.size());
+                    glbBinary = input.tellg();
+                    if (!input)
+                        throw std::runtime_error("Truncated glTF JSON chunk");
+                }
+                if (!input)
+                    throw std::runtime_error("Cannot read glTF JSON");
+                gltf             = YAML::Load(json);
+                size_t meshIndex = 0;
+                for (const auto& m : gltf["meshes"])
+                {
+                    for (const auto& primitive : m["primitives"])
+                    {
+                        gltfMeshes.push_back(m);
+                        gltfPrimitives.push_back(primitive);
+                        gltfMeshIndices.push_back(meshIndex);
+                        const auto attributes = primitive["attributes"];
+                        const auto extensions = primitive["extensions"];
+                        // Compressed geometry must keep using Assimp's decoder.
+                        const bool compressed = extensions && extensions["KHR_draco_mesh_compression"];
+                        gltfExtraWeights.push_back(!compressed && attributes &&
+                                                   (attributes["JOINTS_1"] || attributes["WEIGHTS_1"]));
+                    }
+                    ++meshIndex;
+                }
+            }
+            catch (const std::exception& e)
+            {
+                return AssetError {AssetErrorCode::InvalidData, e.what()};
+            }
+        }
+        const bool extraWeights =
+            std::find(gltfExtraWeights.begin(), gltfExtraWeights.end(), true) != gltfExtraWeights.end();
         std::unique_ptr<aiPropertyStore, decltype(&aiReleasePropertyStore)> properties(aiCreatePropertyStore(),
                                                                                        aiReleasePropertyStore);
         if (!context.Prepared.empty())
@@ -394,8 +730,9 @@ namespace Kans
         std::string       parseError;
         {
             std::lock_guard             lock(importMutex);
-            const unsigned              flags = aiProcess_Triangulate | aiProcess_JoinIdenticalVertices |
-                                                aiProcess_GenSmoothNormals | aiProcess_CalcTangentSpace;
+            // Keep accessor vertex order for the explicit glTF skin-weight reader below.
+            const unsigned flags = aiProcess_Triangulate | aiProcess_GenSmoothNormals | aiProcess_CalcTangentSpace |
+                                   (extraWeights ? 0u : unsigned(aiProcess_JoinIdenticalVertices));
             rawScene = aiImportFileExWithProperties(path.u8string().c_str(),
                                                     flags | (singleRead ? 0 : aiProcess_ValidateDataStructure),
                                                     &io,
@@ -449,49 +786,6 @@ namespace Kans
         result.SourceFiles = context.Files;
         if (scene->HasTextures())
             result.Warnings.push_back(std::to_string(scene->mNumTextures) + " embedded texture(s) were not imported");
-        auto extension = path.extension().u8string();
-        std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-        const bool gltfSource = extension == ".gltf" || extension == ".glb";
-        YAML::Node              gltf;
-        std::vector<YAML::Node> gltfMeshes, gltfPrimitives;
-        std::vector<size_t>     gltfMeshIndices;
-        if (gltfSource && !inputsOnly)
-        {
-            try
-            {
-                std::ifstream input(path, std::ios::binary);
-                std::string   json;
-                if (extension == ".gltf")
-                    json.assign(std::istreambuf_iterator<char>(input), {});
-                else
-                {
-                    uint32_t header[5] {};
-                    input.read(reinterpret_cast<char*>(header), sizeof(header));
-                    if (!input || header[0] != 0x46546c67 || header[4] != 0x4e4f534a || header[3] > 64 * 1024 * 1024)
-                        throw std::runtime_error("Invalid glTF JSON chunk");
-                    json.resize(header[3]);
-                    input.read(json.data(), json.size());
-                }
-                gltf             = YAML::Load(json);
-                size_t meshIndex = 0;
-                for (const auto& m : gltf["meshes"])
-                {
-                    for (const auto& primitive : m["primitives"])
-                    {
-                        gltfMeshes.push_back(m);
-                        gltfPrimitives.push_back(primitive);
-                        gltfMeshIndices.push_back(meshIndex);
-                    }
-                    ++meshIndex;
-                }
-            }
-            catch (const std::exception& e)
-            {
-                return AssetError {AssetErrorCode::InvalidData, e.what()};
-            }
-        }
         for (uint32_t i = 0; i < scene->mNumMaterials; ++i)
         {
             const auto*          material = scene->mMaterials[i];
@@ -680,7 +974,7 @@ namespace Kans
                 target.Name = source.mName.length ? source.mName.C_Str() : "ShapeKey" + std::to_string(t);
                 // Assimp FBX joins channel and shape names with a dot; Blender commonly repeats the
                 // same name on both. Collapse "Smile.Smile" while preserving authored names such as "Blink.L".
-                if (extension == ".fbx" && target.Name.size() % 2 == 1)
+                if (extensionText == ".fbx" && target.Name.size() % 2 == 1)
                 {
                     const auto half = target.Name.size() / 2;
                     if (half && target.Name[half] == '.' &&
@@ -689,7 +983,7 @@ namespace Kans
                 }
                 // FBX aiAnimMesh::mWeight describes the full blend-shape endpoint (usually 1),
                 // rather than an initial expression. glTF authored defaults are restored below.
-                target.DefaultWeight = extension == ".fbx" ? 0.f : source.mWeight;
+                target.DefaultWeight = extensionText == ".fbx" ? 0.f : source.mWeight;
                 bool hasNormals      = source.mNormals != nullptr;
                 if (gltfSource && i < gltfMeshes.size())
                 {
@@ -789,7 +1083,9 @@ namespace Kans
             for (uint32_t i = entry.first->mNumChildren; i > 0; --i)
                 pending.emplace_back(entry.first->mChildren[i - 1], index);
         }
-        bool animated = scene->HasAnimations();
+        if (extraWeights && gltfPrimitives.size() != scene->mNumMeshes)
+            return AssetError {AssetErrorCode::InvalidData, "Cannot match glTF skin accessors to imported primitives"};
+        bool animated = scene->HasAnimations() || extraWeights;
         for (uint32_t i = 0; i < scene->mNumMeshes; ++i)
             animated |= scene->mMeshes[i]->HasBones() || scene->mMeshes[i]->mNumAnimMeshes > 0;
         if (animated)
@@ -838,6 +1134,7 @@ namespace Kans
                         result.Meshes[mesh].BindToModel = world[i];
                     }
             }
+            GltfSkinBuffers   gltfSkin(path, gltf, glbBinary, context.Files);
             std::vector<bool> bound(skeleton.Joints.size());
             auto              matrix = [](const aiMatrix4x4& m) {
                 const float values[] = {
@@ -848,48 +1145,69 @@ namespace Kans
             {
                 const auto* mesh = scene->mMeshes[i];
                 auto&       data = result.Meshes[i];
-                if (!mesh->HasBones())
+                const bool  readSourceWeights = extraWeights && gltfExtraWeights[i];
+                if (!mesh->HasBones() && !readSourceWeights)
                     continue;
                 if (data.Node < 0)
                     return AssetError {AssetErrorCode::InvalidData, "Skinned mesh has no source node"};
-                const auto meshWorld = world[data.Node];
+                const auto inverseMeshWorld = glm::inverse(world[data.Node]);
                 data.Skin.resize(data.Vertices.size());
                 std::vector<uint32_t> counts(data.Vertices.size());
-                for (uint32_t b = 0; b < mesh->mNumBones; ++b)
+                const auto            bind = [&](int joint, const glm::mat4& sourceBind) {
+                    const auto inverseBind = sourceBind * inverseMeshWorld;
+                    if (!bound[joint])
+                    {
+                        skeleton.Joints[joint].InverseBind = inverseBind;
+                        bound[joint]                       = true;
+                        return;
+                    }
+                    float difference = 0;
+                    for (int c = 0; c < 4; ++c)
+                        for (int r = 0; r < 4; ++r)
+                            difference = std::max(
+                                difference, std::abs(inverseBind[c][r] - skeleton.Joints[joint].InverseBind[c][r]));
+                    if (difference > 0.01f)
+                        throw std::runtime_error("Meshes have incompatible bind poses for joint: " +
+                                                 skeleton.Joints[joint].Name);
+                };
+                const auto influence = [&](uint32_t vertex, uint32_t joint, float weight) {
+                    if (vertex >= data.Skin.size() || !std::isfinite(weight) || weight < 0)
+                        throw std::runtime_error("Invalid source skin influence");
+                    if (weight > 0)
+                        ++counts[vertex];
+                    InsertSkinInfluence(data.Skin[vertex], joint, weight);
+                };
+                try
                 {
-                    const auto* bone = mesh->mBones[b];
-                    const auto  j    = skeleton.FindJoint(bone->mName.C_Str());
-                    if (j < 0)
-                        return AssetError {AssetErrorCode::InvalidData,
-                                           "Missing or ambiguous skin bone: " + std::string(bone->mName.C_Str())};
-                    const auto inverseBind = matrix(bone->mOffsetMatrix) * glm::inverse(meshWorld);
-                    if (!bound[j])
-                    {
-                        skeleton.Joints[j].InverseBind = inverseBind;
-                        bound[j]                       = true;
-                    }
+                    if (readSourceWeights)
+                        ReadGltfSkin(gltfSkin,
+                                     gltf,
+                                     gltfMeshIndices[i],
+                                     gltfPrimitives[i],
+                                     result.Nodes[data.Node].Name,
+                                     skeleton,
+                                     data.Skin.size(),
+                                     bind,
+                                     influence);
                     else
-                    {
-                        float difference = 0;
-                        for (int c = 0; c < 4; ++c)
-                            for (int r = 0; r < 4; ++r)
-                                difference = std::max(
-                                    difference, std::abs(inverseBind[c][r] - skeleton.Joints[j].InverseBind[c][r]));
-                        if (difference > 0.01f)
-                            return AssetError {AssetErrorCode::InvalidData,
-                                               "Meshes have incompatible bind poses for joint: " +
-                                                   skeleton.Joints[j].Name};
-                    }
-                    for (uint32_t w = 0; w < bone->mNumWeights; ++w)
-                    {
-                        const auto& influence = bone->mWeights[w];
-                        if (influence.mVertexId >= data.Skin.size() || !std::isfinite(influence.mWeight) ||
-                            influence.mWeight < 0)
-                            return AssetError {AssetErrorCode::InvalidData, "Invalid source skin influence"};
-                        if (influence.mWeight > 0)
-                            ++counts[influence.mVertexId];
-                        InsertSkinInfluence(data.Skin[influence.mVertexId], uint32_t(j), influence.mWeight);
-                    }
+                        for (uint32_t b = 0; b < mesh->mNumBones; ++b)
+                        {
+                            const auto* bone  = mesh->mBones[b];
+                            const auto  joint = skeleton.FindJoint(bone->mName.C_Str());
+                            if (joint < 0)
+                                throw std::runtime_error("Missing or ambiguous skin bone: " +
+                                                         std::string(bone->mName.C_Str()));
+                            bind(joint, matrix(bone->mOffsetMatrix));
+                            for (uint32_t w = 0; w < bone->mNumWeights; ++w)
+                            {
+                                const auto& weight = bone->mWeights[w];
+                                influence(weight.mVertexId, uint32_t(joint), weight.mWeight);
+                            }
+                        }
+                }
+                catch (const std::exception& e)
+                {
+                    return AssetError {AssetErrorCode::InvalidData, e.what()};
                 }
                 size_t truncated = 0, unweighted = 0;
                 for (size_t v = 0; v < data.Skin.size(); ++v)
@@ -1042,20 +1360,7 @@ namespace Kans
         {
             try
             {
-                std::ifstream input(path, std::ios::binary);
-                std::string   json;
-                if (extension == ".gltf")
-                    json.assign(std::istreambuf_iterator<char>(input), {});
-                else
-                {
-                    uint32_t header[5] {};
-                    input.read(reinterpret_cast<char*>(header), sizeof(header));
-                    if (!input || header[0] != 0x46546c67 || header[4] != 0x4e4f534a || header[3] > 64 * 1024 * 1024)
-                        return AssetError {AssetErrorCode::InvalidData, "Invalid glTF JSON chunk"};
-                    json.resize(header[3]);
-                    input.read(json.data(), json.size());
-                }
-                const auto document   = YAML::Load(json);
+                const auto& document   = gltf;
                 const auto animations = document["animations"];
                 for (size_t a = 0; a < result.Clips.size() && a < animations.size(); ++a)
                 {
@@ -1233,17 +1538,63 @@ namespace Kans
         if (!referenced.is_absolute() && !referenced.has_root_name() && !referenced.has_root_directory())
             candidates.push_back((directory / referenced).lexically_normal());
         candidates.push_back((directory / referenced.filename()).lexically_normal());
-        for (const auto& candidate : candidates)
-            if (fs::is_regular_file(fs::symlink_status(candidate, error)))
-                return candidate;
-
-        // Case-insensitive file name search below the model directory (bounded).
+        // Exact spelling wins when the file system has distinct names differing only by case.
         const auto lower = [](std::string text) {
             std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) {
                 return static_cast<char>(c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c);
             });
             return text;
         };
+        const auto resolveSpelling = [&](const fs::path& candidate) -> fs::path {
+            const auto relative = candidate.lexically_relative(directory);
+            if (relative.empty() || *relative.begin() == "..")
+                return {};
+            auto actual = directory;
+            for (const auto& part : relative)
+            {
+                fs::path   match;
+                const auto wanted  = lower(part.u8string());
+                auto       entries = fs::directory_iterator(actual.empty() ? fs::path(".") : actual, error);
+                for (const auto end = fs::directory_iterator(); !error && entries != end; entries.increment(error))
+                {
+                    const auto name = entries->path().filename();
+                    if (name == part)
+                    {
+                        match = name;
+                        break;
+                    }
+                    if (lower(name.u8string()) == wanted && (match.empty() || name < match))
+                        match = name;
+                }
+                if (match.empty())
+                    return {};
+                actual /= match;
+            }
+            return fs::is_regular_file(fs::symlink_status(actual, error)) ? actual : fs::path {};
+        };
+        for (const auto& candidate : candidates)
+        {
+#ifndef _WIN32
+            if (fs::is_regular_file(fs::symlink_status(candidate, error)))
+                return candidate;
+#endif
+            // Compare the complete relative path first. On case-insensitive file systems,
+            // also recover the directory entries' spelling for dependency identity.
+            const auto actual = resolveSpelling(candidate);
+            if (!actual.empty())
+                return actual;
+#ifdef _WIN32
+            // Existing explicit paths outside the model directory still resolve normally.
+            if (fs::is_regular_file(fs::symlink_status(candidate, error)))
+            {
+                const auto canonical = fs::canonical(candidate, error);
+                if (!error)
+                    return canonical;
+            }
+#endif
+        }
+
+        // Case-insensitive file name search below the model directory (bounded).
         const auto            wanted = lower(referenced.filename().u8string());
         std::vector<fs::path> matches;
         size_t                visited = 0;

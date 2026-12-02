@@ -15,13 +15,22 @@ namespace Kans
         // Last, so the handles draw over every other overlay.
         features.Register("TransformGizmo", std::make_unique<TransformGizmoFeature>());
     }
+    void EditorGridFeature::Prepare(RenderView& view, RenderFrame& frame)
+    {
+        if (view.Grid.Enabled && !view.Grids.empty())
+            frame.Output.EnsureSampledDepth();
+    }
     void EditorGridFeature::AddPasses(RenderExtensionPoint point, const RenderFeatureContext& context)
     {
         if (!context.View.Grid.Enabled || context.View.Grids.empty())
             return;
         auto&       renderer = *context.Frame;
         const auto& view     = context.View;
-        context.Graph.AddPass("Grid", context.Target, [&renderer, &view](auto& pass) {
+        auto        uses     = context.Target;
+        for (auto& use : uses)
+            if (use.Access == GraphAccess::DepthReadWrite)
+                use.Access = GraphAccess::SampledRead;
+        context.Graph.AddPass("Grid", std::move(uses), [&renderer, &view](auto& pass) {
             for (const auto& grid : view.Grids)
                 EditorGridPass::Record(
                     renderer.Services, pass.Commands, view, grid, renderer.SceneTarget(RenderHardware::LoadOp::Load));

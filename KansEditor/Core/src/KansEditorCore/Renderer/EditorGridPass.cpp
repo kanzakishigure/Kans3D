@@ -21,6 +21,7 @@ layout(set=0,binding=0,std140) uniform GridParameters {
     vec4 Settings; // cell size, major interval, pixel width, fade radius
     vec4 Minor; vec4 Major; vec4 AxisU; vec4 AxisV; vec4 DepthPlane;
 } p;
+layout(set=0,binding=1) uniform sampler2D SceneDepth;
 layout(location=0) out vec4 Color;
 vec3 unproject(vec2 xy, float z) {
     vec4 h = p.InverseVP * vec4(xy,z,1);
@@ -85,9 +86,43 @@ void main() {
     // the procedural position/coverage stays on the exact selected plane.
     float nearW = (p.VP*vec4(start,1)).w;
     float weight = 2e-5*nearW/mix(clip.w,nearW,2e-5);
-    // Four D24 quanta bound rasterization/float interpolation roundoff. Use the
-    // larger of that precision floor and the relative view-depth adjustment.
-    gl_FragDepth = max(0,windowDepth-max(windowDepth*weight,4.0/16777215.0));
+    const float depthQuantum = 1.0/16777215.0;
+    float testDepth = max(0,windowDepth-max(windowDepth*weight, 4.0*depthQuantum));
+    ivec2 pixel = ivec2(gl_FragCoord.xy);
+    float storedDepth = texelFetch(SceneDepth,pixel,0).r;
+    float difference = windowDepth-storedDepth;
+    vec2 slope = 2.0*p.DepthPlane.xy/p.ViewportDepth.xy;
+    // A coplanar surface can be slightly closer after rasterization snaps its
+    // vertices. Accept that larger tolerance only along a matching depth plane.
+    float subpixelDepth = (abs(slope.x)+abs(slope.y))/16.0;
+    if (storedDepth<=testDepth+2.0*depthQuantum && difference<=4.0*depthQuantum+subpixelDepth) {
+        ivec2 last = textureSize(SceneDepth,0)-1;
+        // At a silhouette the opposite neighbor can lie on an occluder.
+        // A one-sided fit needs two samples on the same line and a tighter
+        // residual bound, so the foot of the occluder cannot borrow the
+        // ground's slope from a single adjacent texel.
+        const ivec2 offsets[4] = ivec2[](ivec2(-1,0),ivec2(1,0),ivec2(0,-1),ivec2(0,1));
+        vec4 errors;
+        for (int i=0; i<4; ++i) {
+            ivec2 neighbor = clamp(pixel+offsets[i],ivec2(0),last);
+            float measured = texelFetch(SceneDepth,neighbor,0).r-storedDepth;
+            errors[i] = abs(measured-dot(slope,vec2(neighbor-pixel)));
+        }
+        bool centered = all(lessThanEqual(errors,vec4(16.0*depthQuantum)));
+        bvec2 oneSided = bvec2(false);
+        if (!centered) {
+            for (int i=0; i<4; ++i) {
+                ivec2 next = pixel+2*offsets[i];
+                if (errors[i]>2.0*depthQuantum ||
+                    any(lessThan(next,ivec2(0))) || any(greaterThan(next,last))) continue;
+                float measured = texelFetch(SceneDepth,next,0).r-storedDepth;
+                oneSided[i/2] = oneSided[i/2] ||
+                    abs(measured-dot(slope,vec2(2*offsets[i])))<=2.0*depthQuantum;
+            }
+        }
+        if (centered || all(oneSided)) testDepth = max(0,storedDepth-2.0*depthQuantum);
+    }
+    gl_FragDepth = testDepth;
     Color = vec4(grid.rgb/max(grid.a,1e-8),grid.a*fade);
 }
 )glsl";
@@ -109,7 +144,7 @@ void main() {
         if (!view.Grid.Enabled || !view.Viewport.x || !view.Viewport.y)
             return;
         auto device = renderer.GetDevice();
-        auto desc   = renderer.ScenePipeline("Infinite editor grid", Vertex, Fragment, false);
+        auto desc   = renderer.ScenePipeline("Infinite editor grid", Vertex, Fragment, true);
         desc.ColorFormats.clear();
         desc.Blends.clear();
         for (size_t i = 0; i < target.Colors.size(); ++i)
@@ -168,6 +203,9 @@ void main() {
         BindGroupDesc group;
         group.Layout = desc.GroupLayouts[0];
         group.Entries.push_back({0, buffer, 0, sizeof(data)});
+        SamplerDesc depthSampler;
+        depthSampler.Min = depthSampler.Mag = depthSampler.Mip = Filter::Nearest;
+        group.Entries.push_back({1, {}, 0, 0, target.Depth.Target, device->CreateSampler(depthSampler)});
         commands.BeginRendering(target);
         commands.SetViewport({0, 0, float(view.Viewport.x), float(view.Viewport.y)});
         commands.SetScissor({0, 0, view.Viewport.x, view.Viewport.y});

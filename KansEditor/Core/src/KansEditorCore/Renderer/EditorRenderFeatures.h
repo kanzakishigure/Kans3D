@@ -6,6 +6,7 @@ namespace Kans
     class EditorGridFeature final : public RenderFeature
     {
     public:
+        void Prepare(RenderView& view, RenderFrame& frame) override;
         bool RunsAt(RenderExtensionPoint point) const override { return point == RenderExtensionPoint::Overlay; }
         void AddPasses(RenderExtensionPoint point, const RenderFeatureContext& context) override;
     };

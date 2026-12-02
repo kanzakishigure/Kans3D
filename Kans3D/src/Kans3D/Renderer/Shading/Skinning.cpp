@@ -26,6 +26,8 @@ namespace Kans
             source += ShaderText::Skinning_if_kans_Deltas_key2;
         if (tangent)
             source += ShaderText::Skinning_if_kans_Deltas_key3;
+        // Match the compute stream's storage rounding in the inline vertex path by
+        // prohibiting contraction across the shared morph and position arithmetic.
         source += ShaderText::Skinning_mat4_skin_mat4_if;
         return source;
     }
@@ -65,7 +67,7 @@ void main() {
     uint index = gl_GlobalInvocationID.x + gl_GlobalInvocationID.y * gl_NumWorkGroups.x * gl_WorkGroupSize.x;
     if (index >= VertexCount) return;
     uint src = index * 16;
-    vec3 p = vec3(rawVertices[src], rawVertices[src+1], rawVertices[src+2]);
+    precise vec3 p = vec3(rawVertices[src], rawVertices[src+1], rawVertices[src+2]);
     uvec4 kans_Joints = influences[index].Joints;
     vec4 kans_Weights = influences[index].Weights;
 )";
