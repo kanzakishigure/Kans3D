@@ -92,6 +92,10 @@ namespace Kans
     {
         size_t OverlapBuilds = 0, BatchBuilds = 0, ObjectBuilds = 0;
         size_t OverlapHits = 0, BatchHits = 0, ObjectHits = 0;
+        size_t DepthAssetHits = 0, VelocityAssetHits = 0, ForwardAssetHits = 0;
+        size_t VelocityHistoryHits = 0, VelocityHistoryUpdates = 0;
+        size_t ShadowViewHits = 0, ShadowViewBuilds = 0, ShadowPipelineHits = 0, ShadowPipelineBuilds = 0;
+        size_t ShadowCasterKeyHits = 0, ShadowCasterKeyBuilds = 0;
     };
     struct GpuMeshCullFrameStats;
     struct FrameStatistics

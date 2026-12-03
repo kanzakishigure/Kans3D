@@ -135,35 +135,18 @@ namespace Kans
             data.UniformStorage->CacheGroup(std::string(key.data(), keyBytes), group);
         return group;
     }
-    static bool RecordMaterialDrawImpl(RenderAssetCache&            cache,
-                                       RenderHardware::CommandList* commands,
-                                       const GpuShader&             shader,
-                                       const GpuMaterialBindings*   bindings,
-                                       const GpuMesh&               mesh,
-                                       const MaterialPassData&      data,
-                                       const GpuShaderPass*         extraPass,
-                                       bool*                        recorded,
-                                       uint32_t*                    drawCalls)
+    static RenderHardware::Handle<RenderHardware::Pipeline> PrepareMaterialPipeline(RenderAssetCache&       cache,
+                                                                                    const GpuShader&        shader,
+                                                                                    const GpuMesh&          mesh,
+                                                                                    const MaterialPassData& data,
+                                                                                    const GpuShaderPass*    extraPass,
+                                                                                    bool                    skinned,
+                                                                                    bool smoothNormals,
+                                                                                    bool smoothStream,
+                                                                                    bool smoothFallback)
     {
-        if (recorded)
-            *recorded = false;
-        if (drawCalls)
-            *drawCalls = 0;
-        if (shader.Domain != ShaderDomain::Surface)
-        {
-            if (bindings)
-                cache.WarnMaterialDomain(bindings->Shader, false);
-            return true;
-        }
         using namespace RenderHardware;
-        auto       device         = cache.GetDevice();
-        const bool skinned        = bool(mesh.Skin && data.Palette);
-        const bool smoothNormals  = extraPass ? extraPass->UsesSmoothNormals : shader.UsesSmoothNormals;
-        const bool smoothStream =
-            smoothNormals && (data.Geometry ? bool(data.Geometry->SmoothNormals) : mesh.HasSmoothNormals());
-        const bool smoothFallback = smoothNormals && !smoothStream;
-        if (skinned && !shader.PrepareSkinning(smoothFallback))
-            return false;
+        auto       device      = cache.GetDevice();
         const bool coverage    = data.Samples > 1 && (data.Render.AlphaMode == MaterialAlphaMode::Mask ||
                                                       data.Render.AlphaMode == MaterialAlphaMode::Dithered);
         const bool transparent = IsTransparentMaterial(data.Render.AlphaMode);
@@ -322,35 +305,7 @@ namespace Kans
             {
                 const auto& instanced = cache.GetInstancedProgram(desc.Program);
                 if (!instanced)
-                {
-                    if (data.IndirectCount)
-                        throw std::logic_error("GPU culling requires an instanced material program");
-                    // Some authored programs observe object state in the fragment
-                    // stage or the original instance index. Preserve their draw semantics.
-                    MaterialPassData single = data;
-                    single.Instances        = {};
-                    single.InstanceData     = nullptr;
-                    bool     complete       = true;
-                    uint32_t count          = 0;
-                    for (const auto& matrices : *data.InstanceData)
-                    {
-                        const EngineObjectUniforms object {
-                            matrices.Transform, matrices.NormalMatrix, data.InstanceRender};
-                        const auto upload = data.UniformStorage->Allocate(*device, sizeof(object));
-                        upload.Buffer->Write(upload.Offset, &object, sizeof(object));
-                        single.Object       = upload.Buffer;
-                        single.ObjectOffset = upload.Offset;
-                        uint32_t one        = 0;
-                        complete &= RecordMaterialDrawImpl(
-                            cache, commands, shader, bindings, mesh, single, extraPass, nullptr, &one);
-                        count += one;
-                    }
-                    if (drawCalls)
-                        *drawCalls = count;
-                    if (recorded)
-                        *recorded = count != 0;
-                    return complete;
-                }
+                    return {};
                 desc.Program = instanced;
             }
             desc.DebugName =
@@ -508,6 +463,75 @@ namespace Kans
             else
                 pipeline = device->CreatePipeline(desc);
         }
+        return pipeline;
+    }
+    static bool RecordMaterialDrawImpl(RenderAssetCache&            cache,
+                                       RenderHardware::CommandList* commands,
+                                       const GpuShader&             shader,
+                                       const GpuMaterialBindings*   bindings,
+                                       const GpuMesh&               mesh,
+                                       const MaterialPassData&      data,
+                                       const GpuShaderPass*         extraPass,
+                                       bool*                        recorded,
+                                       uint32_t*                    drawCalls)
+    {
+        if (recorded)
+            *recorded = false;
+        if (drawCalls)
+            *drawCalls = 0;
+        if (shader.Domain != ShaderDomain::Surface)
+        {
+            if (bindings)
+                cache.WarnMaterialDomain(bindings->Shader, false);
+            return true;
+        }
+        using namespace RenderHardware;
+        auto       device        = cache.GetDevice();
+        const bool skinned       = bool(mesh.Skin && data.Palette);
+        const bool smoothNormals = extraPass ? extraPass->UsesSmoothNormals : shader.UsesSmoothNormals;
+        const bool smoothStream =
+            smoothNormals && (data.Geometry ? bool(data.Geometry->SmoothNormals) : mesh.HasSmoothNormals());
+        const bool smoothFallback = smoothNormals && !smoothStream;
+        if (skinned && !shader.PrepareSkinning(smoothFallback))
+            return false;
+        auto pipeline = data.PreparedPipeline ? *data.PreparedPipeline : Handle<Pipeline>();
+        if (!pipeline)
+        {
+            pipeline = PrepareMaterialPipeline(
+                cache, shader, mesh, data, extraPass, skinned, smoothNormals, smoothStream, smoothFallback);
+            if (data.PreparedPipeline)
+                *data.PreparedPipeline = pipeline;
+        }
+        if (!pipeline)
+        {
+            if (data.IndirectCount)
+                throw std::logic_error("GPU culling requires an instanced material program");
+            // Some authored programs observe object state in the fragment
+            // stage or the original instance index. Preserve their draw semantics.
+            MaterialPassData single = data;
+            single.Instances        = {};
+            single.InstanceData     = nullptr;
+            single.PreparedPipeline = nullptr;
+            bool     complete       = true;
+            uint32_t count          = 0;
+            for (const auto& matrices : *data.InstanceData)
+            {
+                const EngineObjectUniforms object {matrices.Transform, matrices.NormalMatrix, data.InstanceRender};
+                const auto                 upload = data.UniformStorage->Allocate(*device, sizeof(object));
+                upload.Buffer->Write(upload.Offset, &object, sizeof(object));
+                single.Object       = upload.Buffer;
+                single.ObjectOffset = upload.Offset;
+                uint32_t one        = 0;
+                complete &=
+                    RecordMaterialDrawImpl(cache, commands, shader, bindings, mesh, single, extraPass, nullptr, &one);
+                count += one;
+            }
+            if (drawCalls)
+                *drawCalls = count;
+            if (recorded)
+                *recorded = count != 0;
+            return complete;
+        }
         if (!commands)
             return true;
         auto        engine   = CreateMaterialEngineGroup(cache, shader, data);
@@ -516,7 +540,8 @@ namespace Kans
         if (!material && bindings)
         {
             const auto* instance = cache.GetInstanceMaterialBindings(*bindings, data.Parameters);
-            material             = cache.GetMaterialGroup(shader, *instance, &complete, data.MaterialMipBias);
+            material             = cache.GetMaterialGroup(
+                shader, *instance, &complete, data.MaterialMipBias, nullptr, data.ReuseMaterialPreparation);
         }
         if (!material)
             return false;
@@ -539,7 +564,7 @@ namespace Kans
         else
             commands->BindGroup(engine);
         commands->BindGroup(material);
-        if (fog)
+        if (data.Fog && !data.ShadowDepth && !data.CustomDepth && !data.DepthPrepass)
             commands->BindGroup(data.Fog->SampleGroup);
         if (data.VertexSource)
         {

@@ -94,6 +94,15 @@ namespace Kans
         };
         DrawPreparationCache*     DrawCache = nullptr;
         DrawPreparationStatistics DrawPreparation;
+        struct DrawAssets
+        {
+            const GpuMesh*             Mesh     = nullptr;
+            const GpuMaterialBindings* Bindings = nullptr;
+            const GpuShader*           Shader   = nullptr;
+        };
+        std::vector<DrawAssets> PreparedDrawAssets;
+        uint64_t                DrawAssetRevision = 0;
+        DrawAssets              GetDrawAssets(const RenderView&, size_t index, size_t& hits) const;
         UniformRange CachedObjectUniforms(size_t index, bool gpu, size_t stride, const glm::vec4& materialRender);
         std::shared_ptr<const MaterialOverlap> DrawOverlaps;
         struct MaterialBatchList
@@ -148,6 +157,7 @@ namespace Kans
         FogFrameResources                               FogGrid;
         bool                                            TemporalActive = false, VelocityActive = false;
         std::vector<TemporalState::ObjectHistory*>      VelocityObjects;
+        std::vector<TemporalState::ObjectHistory*>      StationaryVelocityObjects;
         enum class VelocityPass
         {
             Full,

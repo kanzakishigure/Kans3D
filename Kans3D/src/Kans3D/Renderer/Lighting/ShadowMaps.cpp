@@ -24,15 +24,11 @@ namespace Kans
             uintptr_t       Geometry;
             uint32_t        Cutoff;
             bool            Gpu, DoubleSidedOpaque;
-            Bounds          World;
-            uint32_t        SectionCount = 0;
 
             bool operator==(const CasterInput& other) const
             {
                 return Index == other.Index && GpuKey == other.GpuKey && Geometry == other.Geometry &&
-                       Cutoff == other.Cutoff && Gpu == other.Gpu && DoubleSidedOpaque == other.DoubleSidedOpaque &&
-                       World.Min == other.World.Min && World.Max == other.World.Max &&
-                       SectionCount == other.SectionCount;
+                       Cutoff == other.Cutoff && Gpu == other.Gpu && DoubleSidedOpaque == other.DoubleSidedOpaque;
             }
         };
         struct CasterTopology
@@ -46,11 +42,102 @@ namespace Kans
             size_t                                                        Instances         = 0;
         };
         std::array<std::shared_ptr<const CasterTopology>, 3> Lists;
+        struct CpuBounds
+        {
+            struct Input
+            {
+                Bounds   World;
+                uint32_t Sections;
+
+                bool Matches(const RenderWorld::DrawProxy& proxy) const
+                {
+                    return World.Min == proxy.WorldBounds.Min && World.Max == proxy.WorldBounds.Max &&
+                           Sections == proxy.SectionCount;
+                }
+            };
+            std::vector<Input> Inputs;
+            uint64_t           Revision = 0;
+        };
+        std::array<CpuBounds, 3> BoundsByList;
+        struct StaticCasterInput
+        {
+            size_t    Index;
+            MeshKey   Mesh;
+            AssetID   Material;
+            UUID      Entity, Root;
+            uint32_t  Section;
+            glm::mat4 Transform;
+            Bounds    World;
+
+            bool Matches(size_t index, const RenderWorld::DrawProxy& proxy) const
+            {
+                return Index == index && Mesh == proxy.Mesh && Material == proxy.Material && Entity == proxy.EntityID &&
+                       Root == proxy.InstanceRoot && Section == proxy.Section && Transform == proxy.Transform &&
+                       World.Min == proxy.WorldBounds.Min && World.Max == proxy.WorldBounds.Max;
+            }
+        };
+        struct StaticSelection
+        {
+            std::weak_ptr<RenderAssetCache>     Owner;
+            uint64_t                            Assets = 0, Samplers = 0;
+            float                               MipBias  = 0;
+            bool                                Dithered = false;
+            decltype(RenderView::MeshResources) BatchedMeshes;
+            std::vector<StaticCasterInput>      Candidates;
+            std::vector<size_t>                 Casters;
+        };
+        StaticSelection StaticCasters;
         struct CpuPass
         {
+            struct BatchInput
+            {
+                size_t          Index;
+                InstanceDrawKey Key;
+                bool            Ordered;
+                bool            operator==(const BatchInput& other) const
+                {
+                    return Index == other.Index && Key == other.Key && Ordered == other.Ordered;
+                }
+            };
+            struct CasterVisibility
+            {
+                size_t Index;
+                Bounds World;
+                bool   Visible;
+            };
+            struct PreparedDraw
+            {
+                UUID                                             Entity = 0, Root = 0;
+                uint64_t                                         Generation = 0;
+                uint32_t                                         Section    = 0;
+                AssetID                                          Material;
+                const GpuMaterialBindings*                       Bindings = nullptr;
+                std::shared_ptr<const void>                      Geometry;
+                RenderHardware::Handle<RenderHardware::Shader>   Program, DepthProgram;
+                MaterialAlphaMode                                Alpha       = MaterialAlphaMode::Opaque;
+                bool                                             DoubleSided = false;
+                glm::mat4                                        Transform {1};
+                RenderHardware::Handle<RenderHardware::Pipeline> Pipeline;
+                uint64_t                                         LastUsed = 0;
+
+                bool Matches(const PreparedDraw& other) const
+                {
+                    return Entity == other.Entity && Root == other.Root && Generation == other.Generation &&
+                           Section == other.Section && Material == other.Material && Bindings == other.Bindings &&
+                           Geometry == other.Geometry && Program == other.Program &&
+                           DepthProgram == other.DepthProgram && Alpha == other.Alpha &&
+                           DoubleSided == other.DoubleSided && Transform == other.Transform;
+                }
+            };
             std::weak_ptr<const CasterTopology> List;
-            glm::mat4                           CullMatrix {1};
+            uint64_t                                 BoundsRevision = 0;
+            StaticShadowKey                          Key;
+            ShadowLightId                            Light;
             std::vector<size_t>                 Visible;
+            std::vector<CasterVisibility>            TestedCasters;
+            std::vector<BatchInput>                  BatchInputs;
+            std::vector<MeshInstanceBatches::Batch>  Batches;
+            std::unordered_map<size_t, PreparedDraw> Draws;
             uint32_t                            Culled   = 0;
             uint64_t                            LastUsed = 0;
         };
@@ -1158,8 +1245,6 @@ void main() {
         movableCasters.reserve(proxies.size());
         allCasters.reserve(proxies.size());
         std::string casterKey;
-        if (!staticFrusta.empty() || (gpuShadows && view.CacheStaticShadows))
-            casterKey.reserve(proxies.size() * 128);
         std::vector<std::shared_ptr<const void>> casterResources;
         std::unordered_set<const void*>    retained;
         const auto                         add = [&](const auto& value) {
@@ -1170,136 +1255,222 @@ void main() {
             if (value && retained.insert(value.get()).second)
                 casterResources.push_back(value);
         };
-        add(frame.MaterialMipBias);
         // Resolve material identity once per frame, never once per light. Custom vertex/shadow programs,
         // parameter drivers and render textures may change without an entity transform notification.
         std::unordered_map<AssetID, bool> staticMaterials;
-        std::map<MeshKey, const GpuMesh*> casterMeshes;
+        struct CasterMeshResource
+        {
+            const GpuMesh*                                 Mesh = nullptr;
+            std::optional<std::shared_ptr<StaticGeometry>> Geometry;
+        };
+        std::map<MeshKey, CasterMeshResource>        casterMeshes;
         std::unordered_map<const GpuMesh*, uint32_t> staticMeshIndices;
-        const auto                        casterMesh = [&](const MeshKey& key) {
+        const auto casterMeshResource = [&](const MeshKey& key) -> CasterMeshResource& {
             const auto [entry, inserted] = casterMeshes.try_emplace(key);
             if (inserted)
-                entry->second = frame.GetMesh(key, false);
+                entry->second.Mesh = frame.GetMesh(key, false);
             return entry->second;
         };
+        const auto casterMesh     = [&](const MeshKey& key) { return casterMeshResource(key).Mesh; };
         bool staticDithered = false;
-        for (size_t i = 0; i < proxies.size(); ++i)
+        auto*      selection      = shadows->DrawPreparation ? &shadows->DrawPreparation->StaticCasters : nullptr;
+        // CPU frusta can change which candidates reach resource resolution. For GPU
+        // culling the frusta only affect the individual views, leaving this key camera-independent.
+        bool cacheSelection =
+            selection && gpuShadows && view.CacheStaticShadows && frame.Assets() && view.Highlights.Isolate.empty() &&
+            view.MaterialResources.empty() &&
+            (view.MeshResources.empty() ||
+             (frame.BatchedShadowDraws &&
+              std::all_of(view.MeshResources.begin(), view.MeshResources.end(), [](const auto& entry) {
+                  const auto& key = entry.first;
+                  return key.IsValid() && !key.Asset.IsValid() && !key.Runtime && !key.Stream;
+              })));
+        const auto assetRevision   = cacheSelection ? frame.Assets()->GetAssetManager().GetChangeRevision() : 0;
+        const auto samplerRevision = cacheSelection ? frame.Assets()->GetMaterialSamplerRevision() : 0;
+        bool       sameSelection   = cacheSelection && selection->Owner.lock() == view.Assets &&
+                                     selection->Assets == assetRevision && selection->Samplers == samplerRevision &&
+                                     selection->MipBias == frame.MaterialMipBias &&
+                                     selection->BatchedMeshes == view.MeshResources;
+        std::vector<size_t> candidates;
+        candidates.reserve(proxies.size());
         {
-            const auto& proxy = proxies[i];
-            if (!proxy.CastShadows)
-                continue;
-            allCasters.push_back(i);
-            bool eligible =
-                view.CacheStaticShadows && frame.Assets() && proxy.RenderMobility == Mobility::Static &&
-                (gpuShadows || std::any_of(staticFrusta.begin(),
-                                           staticFrusta.end(),
-                                           [&](const auto& f) { return f.Intersects(proxy.WorldBounds); })) &&
-                frame.IsStaticShadowCaster(proxy);
-            const GpuMesh* mesh = eligible ? casterMesh(proxy.Mesh) : nullptr;
-            eligible            = mesh && !mesh->Skin && mesh->MorphTargets.empty();
-            if (eligible)
+            KANS_PROFILE_SCOPE("Validate static shadow caster inputs");
+            for (size_t i = 0; i < proxies.size(); ++i)
             {
-                const auto [material, newMaterial] = staticMaterials.try_emplace(proxy.Material, false);
-                if (newMaterial)
+                const auto& proxy = proxies[i];
+                if (!proxy.CastShadows)
+                    continue;
+                allCasters.push_back(i);
+                if (!view.CacheStaticShadows || !frame.Assets() || proxy.RenderMobility != Mobility::Static ||
+                    (!gpuShadows && std::none_of(staticFrusta.begin(),
+                                                 staticFrusta.end(),
+                                                 [&](const auto& f) { return f.Intersects(proxy.WorldBounds); })) ||
+                    !frame.IsStaticShadowCaster(proxy))
+                    continue;
+                cacheSelection &= !proxy.Mesh.Runtime && !proxy.Mesh.Stream;
+                const auto slot = candidates.size();
+                sameSelection   = sameSelection && cacheSelection && slot < selection->Candidates.size() &&
+                                  selection->Candidates[slot].Matches(i, proxy);
+                candidates.push_back(i);
+            }
+        }
+        const bool reusedSelection = sameSelection && candidates.size() == selection->Candidates.size() &&
+                                     assetRevision == frame.Assets()->GetAssetManager().GetChangeRevision();
+        if (reusedSelection)
+        {
+            staticCasters  = selection->Casters;
+            staticDithered = selection->Dithered;
+            ++frame.DrawPreparation.ShadowCasterKeyHits;
+        }
+        else
+        {
+            KANS_PROFILE_SCOPE("Classify static shadow casters and build depth key");
+            casterKey.reserve(candidates.size() * 128);
+            add(frame.MaterialMipBias);
+            for (const auto i : candidates)
+            {
+                const auto&    proxy    = proxies[i];
+                const GpuMesh* mesh     = casterMesh(proxy.Mesh);
+                bool           eligible = mesh && !mesh->Skin && mesh->MorphTargets.empty();
+                if (eligible)
                 {
-                    const auto* bindings = frame.GetBindings(proxy.Material, false);
-                    const auto* shader   = bindings ? frame.GetShader(proxy.Material, bindings->Shader) : nullptr;
-                    if (!shader || !IsStandardShader(bindings->Shader))
+                    const auto [material, newMaterial] = staticMaterials.try_emplace(proxy.Material, false);
+                    if (newMaterial)
                     {
-                        movableCasters.push_back(i);
-                        continue;
-                    }
-                    bool stable = true;
-                    for (const auto& texture : bindings->Textures)
-                        if (texture.second.IsValid())
+                        const auto* bindings = frame.GetBindings(proxy.Material, false);
+                        const auto* shader   = bindings ? frame.GetShader(proxy.Material, bindings->Shader) : nullptr;
+                        if (!shader || !IsStandardShader(bindings->Shader))
                         {
-                            const auto asset = frame.Assets()->GetAssetManager().Request<TextureAsset>(texture.second);
-                            if (!asset.IsReady() || asset.Asset->GetData().RenderTexture)
-                                stable = false;
+                            continue;
                         }
-                    bool       complete = true;
-                    const auto group =
-                        stable ?
-                            frame.Assets()->GetMaterialGroup(*shader, *bindings, &complete, frame.MaterialMipBias) :
-                            nullptr;
-                    stable &= complete && bool(group);
-                    material->second = stable;
-                    if (stable)
-                    {
-                        staticDithered |= bindings->Render.AlphaMode == MaterialAlphaMode::Dithered;
-                        resource(shader->Program);
-                        resource(group);
-                        add(bindings->Images.size());
-                        for (const auto& image : bindings->Images)
-                            resource(image);
-                        add(bindings->Blocks.size());
-                        add(bindings->Textures.size());
-                        for (const auto& block : bindings->Blocks)
-                        {
-                            add(block.first);
-                            resource(block.second.Resource());
-                            add(block.second.Revision());
-                        }
+                        bool stable = true;
                         for (const auto& texture : bindings->Textures)
-                        {
-                            add(texture.first);
                             if (texture.second.IsValid())
-                                resource(frame.Assets()->GetTextureResource(texture.second));
+                            {
+                                const auto asset =
+                                    frame.Assets()->GetAssetManager().Request<TextureAsset>(texture.second);
+                                if (!asset.IsReady() || asset.Asset->GetData().RenderTexture)
+                                    stable = false;
+                            }
+                        bool       complete = true;
+                        const auto group = stable ? frame.Assets()->GetMaterialGroup(*shader,
+                                                                                     *bindings,
+                                                                                     &complete,
+                                                                                     frame.MaterialMipBias,
+                                                                                     nullptr,
+                                                                                     bool(shadows->DrawPreparation)) :
+                                                    nullptr;
+                        stable &= complete && bool(group);
+                        material->second = stable;
+                        if (stable)
+                        {
+                            staticDithered |= bindings->Render.AlphaMode == MaterialAlphaMode::Dithered;
+                            resource(shader->Program);
+                            resource(group);
+                            add(bindings->Images.size());
+                            for (const auto& image : bindings->Images)
+                                resource(image);
+                            add(bindings->Blocks.size());
+                            add(bindings->Textures.size());
+                            for (const auto& block : bindings->Blocks)
+                            {
+                                add(block.first);
+                                resource(block.second.Resource());
+                                add(block.second.Revision());
+                            }
+                            for (const auto& texture : bindings->Textures)
+                            {
+                                add(texture.first);
+                                if (texture.second.IsValid())
+                                    resource(frame.Assets()->GetTextureResource(texture.second));
+                            }
+                            add(bindings->Render.AlphaMode);
+                            add(bindings->Render.AlphaCutoff);
+                            add(bindings->Render.DoubleSided);
                         }
-                        add(bindings->Render.AlphaMode);
-                        add(bindings->Render.AlphaCutoff);
-                        add(bindings->Render.DoubleSided);
+                    }
+                    eligible = material->second;
+                }
+                if (!eligible)
+                {
+                    continue;
+                }
+                staticCasters.push_back(i);
+                add(uint64_t(proxy.EntityID));
+                add(uint64_t(proxy.InstanceRoot));
+                add(proxy.Section);
+                add(uint64_t(proxy.Material.GetSourceID().GetUUID()));
+                add(proxy.Material.GetLocalID());
+                add(frame.IncludesSection(proxy.EntityID, proxy.InstanceRoot, mesh, proxy.Section));
+                add(proxy.Transform);
+                add(proxy.WorldBounds.Min);
+                add(proxy.WorldBounds.Max);
+                const auto [index, firstUse] = staticMeshIndices.try_emplace(mesh, uint32_t(staticMeshIndices.size()));
+                add(index->second);
+                if (firstUse)
+                {
+                    add(mesh->VertexBindings.size());
+                    add(mesh->Attributes.size());
+                    for (const auto& binding : mesh->VertexBindings)
+                    {
+                        add(binding.Slot);
+                        add(binding.Stride);
+                        add(binding.PerInstance);
+                    }
+                    for (const auto& attribute : mesh->Attributes)
+                    {
+                        add(attribute.Location);
+                        add(attribute.BufferSlot);
+                        add(attribute.Offset);
+                        add(attribute.Type);
+                    }
+                    // Keep the product generation (or supplied buffer) alive without
+                    // materializing per-mesh streams just to build the shadow cache key.
+                    resource(mesh->GeometryIdentity());
+                    if (!mesh->DeferredSource)
+                        resource(mesh->Indices);
+                    add(mesh->Sections.size());
+                    for (const auto& section : mesh->Sections)
+                    {
+                        add(section.FirstIndex);
+                        add(section.IndexCount);
                     }
                 }
-                eligible = material->second;
             }
-            if (!eligible)
+            if (selection)
             {
-                movableCasters.push_back(i);
-                continue;
-            }
-            staticCasters.push_back(i);
-            add(uint64_t(proxy.EntityID));
-            add(uint64_t(proxy.InstanceRoot));
-            add(proxy.Section);
-            add(uint64_t(proxy.Material.GetSourceID().GetUUID()));
-            add(proxy.Material.GetLocalID());
-            add(frame.IncludesSection(proxy.EntityID, proxy.InstanceRoot, mesh, proxy.Section));
-            add(proxy.Transform);
-            add(proxy.WorldBounds.Min);
-            add(proxy.WorldBounds.Max);
-            const auto [index, firstUse] = staticMeshIndices.try_emplace(mesh, uint32_t(staticMeshIndices.size()));
-            add(index->second);
-            if (firstUse)
-            {
-                add(mesh->VertexBindings.size());
-                add(mesh->Attributes.size());
-                for (const auto& binding : mesh->VertexBindings)
+                *selection = {};
+                if (cacheSelection && assetRevision == frame.Assets()->GetAssetManager().GetChangeRevision())
                 {
-                    add(binding.Slot);
-                    add(binding.Stride);
-                    add(binding.PerInstance);
-                }
-                for (const auto& attribute : mesh->Attributes)
-                {
-                    add(attribute.Location);
-                    add(attribute.BufferSlot);
-                    add(attribute.Offset);
-                    add(attribute.Type);
-                }
-                // Keep the product generation (or supplied buffer) alive without
-                // materializing per-mesh streams just to build the shadow cache key.
-                resource(mesh->GeometryIdentity());
-                if (!mesh->DeferredSource)
-                    resource(mesh->Indices);
-                add(mesh->Sections.size());
-                for (const auto& section : mesh->Sections)
-                {
-                    add(section.FirstIndex);
-                    add(section.IndexCount);
+                    ++frame.DrawPreparation.ShadowCasterKeyBuilds;
+                    selection->Owner         = view.Assets;
+                    selection->Assets        = assetRevision;
+                    selection->Samplers      = samplerRevision;
+                    selection->MipBias       = frame.MaterialMipBias;
+                    selection->BatchedMeshes = view.MeshResources;
+                    selection->Dithered      = staticDithered;
+                    selection->Casters       = staticCasters;
+                    selection->Candidates.reserve(candidates.size());
+                    for (const auto i : candidates)
+                    {
+                        const auto& proxy = proxies[i];
+                        selection->Candidates.push_back({i,
+                                                         proxy.Mesh,
+                                                         proxy.Material,
+                                                         proxy.EntityID,
+                                                         proxy.InstanceRoot,
+                                                         proxy.Section,
+                                                         proxy.Transform,
+                                                         proxy.WorldBounds});
+                    }
                 }
             }
         }
+        std::set_difference(allCasters.begin(),
+                            allCasters.end(),
+                            staticCasters.begin(),
+                            staticCasters.end(),
+                            std::back_inserter(movableCasters));
         Bounds   movableBounds;
         uint64_t movableSections    = 0;
         bool     movableBoundsKnown = true;
@@ -1310,7 +1481,7 @@ void main() {
             movableBoundsKnown &= proxy.WorldBounds.IsValid();
             movableSections += proxy.SectionCount;
         }
-        if (casterKey != shadows->StaticCasterKey)
+        if (!reusedSelection && casterKey != shadows->StaticCasterKey)
         {
             ++shadows->StaticRevision;
             shadows->StaticCasterKey       = std::move(casterKey);
@@ -1331,6 +1502,7 @@ void main() {
             std::any_of(view.Texts.begin(), view.Texts.end(), [](const auto& text) { return text.Style.CastShadows; });
         struct PreparedCaster
         {
+            CasterMeshResource*                            MeshResource = nullptr;
             bool                                           Resolved = false;
             InstanceDrawKey                                InstanceKey;
             const GpuMesh*                                 Mesh     = nullptr;
@@ -1342,6 +1514,7 @@ void main() {
             std::shared_ptr<BindlessMaterial>              Bindless;
             glm::mat4                                      NormalMatrix {1};
             RenderHardware::Handle<RenderHardware::Buffer> Palette;
+            std::optional<uint64_t>                        Generation;
         };
         struct CasterMaterial
         {
@@ -1413,8 +1586,11 @@ void main() {
             std::shared_ptr<const ShadowDrawCache::CasterTopology> Topology;
             Handle<RenderHardware::Buffer> BatchData;
             std::optional<uint32_t>        BatchTableOffset;
+            uint64_t                                               BoundsRevision = 0;
         };
         std::unordered_map<const std::vector<size_t>*, CasterList> lists;
+        std::vector<ShadowDrawCache::CpuPass::BatchInput>          cpuBatchInputs;
+        std::vector<ShadowDrawCache::CpuPass::CasterVisibility>    testedCasters;
         std::optional<GraphBuffer>                                 gpuSource;
         std::shared_ptr<GpuMeshCulling::ShadowBatch>               shadowBatch;
         std::map<std::array<uint32_t, 3>, UniformRange>            gpuObjects;
@@ -1425,7 +1601,8 @@ void main() {
             if (entry.Resolved)
                 return;
             entry.Resolved   = true;
-            const auto* mesh = casterMesh(proxy.Mesh);
+            auto&       meshResource = casterMeshResource(proxy.Mesh);
+            const auto* mesh         = meshResource.Mesh;
             if (!mesh || proxy.Section >= mesh->Sections.size() ||
                 !frame.IncludesSection(proxy.EntityID, proxy.InstanceRoot, mesh, proxy.Section))
                 return;
@@ -1436,6 +1613,7 @@ void main() {
             if (!shader)
                 return;
             entry.Mesh     = mesh;
+            entry.MeshResource = &meshResource;
             entry.Bindings = bindings;
             entry.Shader   = shader;
             entry.Caster   = caster;
@@ -1447,107 +1625,150 @@ void main() {
             if (!mesh->Skin && mesh->MorphTargets.empty() && !proxy.Parameters)
                 entry.InstanceKey = {mesh, bindings, proxy.Section, 0};
         };
+        using CasterInput = ShadowDrawCache::CasterInput;
+        std::vector<std::optional<CasterInput>> frameInputs;
+        const auto                              makeCasterInput = [&](size_t i) -> CasterInput {
+            const auto&                  proxy = proxies[i];
+            ShadowDrawCache::CasterInput input {i, {}, 0, 0, false, false};
+            if (gpuShadows)
+            {
+                prepareCaster(i);
+                auto& entry = prepared[i];
+                if (entry.Mesh && !entry.Caster && !entry.Mesh->Skin && entry.Mesh->MorphTargets.empty() &&
+                    (opaque(entry) ? UsesCanonicalPosition(*entry.Mesh) :
+                                     !proxy.Parameters && !entry.Bindings->Blocks.empty()) &&
+                    !IsTransparentMaterial(entry.Bindings->Render.AlphaMode) &&
+                    IsStandardShader(entry.Bindings->Shader))
+                {
+                    const auto&    render        = entry.Bindings->Render;
+                    const bool     bindless      = bool(entry.Bindless);
+                    const auto*    alphaMaterial = opaque(entry) || bindless ? nullptr : entry.Bindings;
+                    const uint32_t state         = uint32_t(render.AlphaMode) |
+                                                   (opaque(entry) ? 0u : uint32_t(render.DoubleSided) << 8) |
+                                                   uint32_t(bindless) << 9;
+                    if (poolGeometry)
+                    {
+                        auto& geometry = entry.MeshResource->Geometry;
+                        if (!shadows->DrawPreparation || !geometry)
+                            geometry = frame.Assets()->GetStaticGeometry(proxy.Mesh, *entry.Mesh);
+                        entry.Geometry = *geometry;
+                    }
+                    input.Gpu               = true;
+                    input.GpuKey            = {entry.Mesh, alphaMaterial, proxy.Section, state};
+                    input.DoubleSidedOpaque = opaque(entry) && render.DoubleSided;
+                    input.Geometry = entry.Geometry ? reinterpret_cast<uintptr_t>(entry.Geometry->Indices.get()) :
+                                                      reinterpret_cast<uintptr_t>(entry.Mesh);
+                    if (alphaMaterial)
+                        std::memcpy(&input.Cutoff, &render.AlphaCutoff, sizeof(input.Cutoff));
+                }
+            }
+            return input;
+        };
+        const auto casterInput = [&](size_t i) -> CasterInput {
+            if (frameInputs.empty())
+                return makeCasterInput(i);
+            auto& input = frameInputs[i];
+            if (!input)
+                input = makeCasterInput(i);
+            return *input;
+        };
         const auto prepareList = [&](const std::vector<size_t>& indices) -> CasterList& {
             const auto [it, inserted] = lists.try_emplace(&indices);
             auto& list                = it->second;
             if (!inserted)
                 return list;
             KANS_PROFILE_SCOPE("Prepare shadow caster list");
-            std::vector<ShadowDrawCache::CasterInput> inputs;
-            inputs.reserve(indices.size());
-            for (const auto i : indices)
-            {
-                const auto& proxy = proxies[i];
-                if (!proxy.CastShadows || !frame.Assets())
-                    continue;
-                ShadowDrawCache::CasterInput input {i, {}, 0, 0, false, false};
-                if (gpuShadows)
-                {
-                    prepareCaster(i);
-                    auto& entry = prepared[i];
-                    if (entry.Mesh && !entry.Caster && !entry.Mesh->Skin && entry.Mesh->MorphTargets.empty() &&
-                        (opaque(entry) ? UsesCanonicalPosition(*entry.Mesh) :
-                                         !proxy.Parameters && !entry.Bindings->Blocks.empty()) &&
-                        !IsTransparentMaterial(entry.Bindings->Render.AlphaMode) &&
-                        IsStandardShader(entry.Bindings->Shader))
-                    {
-                        const auto&    render        = entry.Bindings->Render;
-                        const bool     bindless      = bool(entry.Bindless);
-                        const auto*    alphaMaterial = opaque(entry) || bindless ? nullptr : entry.Bindings;
-                        const uint32_t state         = uint32_t(render.AlphaMode) |
-                                                       (opaque(entry) ? 0u : uint32_t(render.DoubleSided) << 8) |
-                                                       uint32_t(bindless) << 9;
-                        if (poolGeometry && !entry.Geometry)
-                            entry.Geometry = frame.Assets()->GetStaticGeometry(proxy.Mesh, *entry.Mesh);
-                        input.Gpu               = true;
-                        input.GpuKey            = {entry.Mesh, alphaMaterial, proxy.Section, state};
-                        input.DoubleSidedOpaque = opaque(entry) && render.DoubleSided;
-                        input.Geometry = entry.Geometry ? reinterpret_cast<uintptr_t>(entry.Geometry->Indices.get()) :
-                                                          reinterpret_cast<uintptr_t>(entry.Mesh);
-                        if (alphaMaterial)
-                            std::memcpy(&input.Cutoff, &render.AlphaCutoff, sizeof(input.Cutoff));
-                    }
-                }
-                if (!input.Gpu)
-                {
-                    input.World        = proxy.WorldBounds;
-                    input.SectionCount = proxy.SectionCount;
-                }
-                inputs.push_back(input);
-            }
-
             const size_t kind   = &indices == &allCasters ? 0 : &indices == &staticCasters ? 1 : 2;
             auto*        cached = shadows->DrawPreparation ? &shadows->DrawPreparation->Lists[kind] : nullptr;
-            if (cached && *cached && (*cached)->Inputs == inputs)
-                list.Topology = *cached;
-            else
+            if (cached && gpuShadows && frameInputs.empty())
+                frameInputs.resize(proxies.size());
+            const bool haveAssets = bool(frame.Assets());
+            const auto matches    = [&] {
+                KANS_PROFILE_SCOPE("Validate shadow list inputs");
+                return cached && *cached && haveAssets && (*cached)->Inputs.size() == indices.size() &&
+                       std::equal(indices.begin(),
+                                  indices.end(),
+                                  (*cached)->Inputs.begin(),
+                                  [&](size_t index, const CasterInput& input) { return casterInput(index) == input; });
+            }();
             {
-                auto topology    = std::make_shared<ShadowDrawCache::CasterTopology>();
-                topology->Inputs = std::move(inputs);
-                for (const auto& input : topology->Inputs)
+                KANS_PROFILE_SCOPE("Validate or build shadow topology");
+                if (matches)
+                    list.Topology = *cached;
+                else
                 {
-                    if (input.Gpu)
+                    auto topology = std::make_shared<ShadowDrawCache::CasterTopology>();
+                    if (haveAssets)
                     {
-                        topology->Gpu.Add(input.Index, input.GpuKey);
-                        topology->DoubleSidedOpaque |= input.DoubleSidedOpaque;
-                        ++topology->Instances;
+                        topology->Inputs.reserve(indices.size());
+                        for (const auto i : indices)
+                            topology->Inputs.push_back(casterInput(i));
                     }
-                    else
-                        topology->Cpu.push_back(input.Index);
-                }
+                    for (const auto& input : topology->Inputs)
+                    {
+                        if (input.Gpu)
+                        {
+                            topology->Gpu.Add(input.Index, input.GpuKey);
+                            topology->DoubleSidedOpaque |= input.DoubleSidedOpaque;
+                            ++topology->Instances;
+                        }
+                        else
+                            topology->Cpu.push_back(input.Index);
+                    }
 
-                // These shaders write depth only. Group their arguments by buffers and pipeline state.
-                using SubmissionKey = std::tuple<uintptr_t, uintptr_t, uint32_t, uint32_t>;
-                std::map<SubmissionKey, size_t>           submissions;
-                std::unordered_set<const StaticGeometry*> retained;
-                auto                                      candidate = topology->Inputs.begin();
-                for (size_t i = 0; i < topology->Gpu.Groups.size(); ++i)
-                {
-                    const auto first = topology->Gpu.Groups[i].First;
-                    while (candidate->Index != first)
-                        ++candidate;
-                    const SubmissionKey key {candidate->Geometry,
-                                             reinterpret_cast<uintptr_t>(candidate->GpuKey.Material),
-                                             candidate->GpuKey.State,
-                                             candidate->Cutoff};
-                    const auto [group, fresh] = submissions.try_emplace(key, topology->Submissions.size());
-                    if (fresh)
-                        topology->Submissions.emplace_back();
-                    topology->Submissions[group->second].push_back(i);
-                    const auto& entry = prepared[first];
-                    if (entry.Geometry && retained.insert(entry.Geometry.get()).second)
+                    // These shaders write depth only. Group their arguments by buffers and pipeline state.
+                    using SubmissionKey = std::tuple<uintptr_t, uintptr_t, uint32_t, uint32_t>;
+                    std::map<SubmissionKey, size_t>           submissions;
+                    std::unordered_set<const StaticGeometry*> retained;
+                    auto                                      candidate = topology->Inputs.begin();
+                    for (size_t i = 0; i < topology->Gpu.Groups.size(); ++i)
                     {
-                        if (!topology->Geometry)
-                            topology->Geometry = std::make_shared<std::vector<std::shared_ptr<StaticGeometry>>>();
-                        topology->Geometry->push_back(entry.Geometry);
+                        const auto first = topology->Gpu.Groups[i].First;
+                        while (candidate->Index != first)
+                            ++candidate;
+                        const SubmissionKey key {candidate->Geometry,
+                                                 reinterpret_cast<uintptr_t>(candidate->GpuKey.Material),
+                                                 candidate->GpuKey.State,
+                                                 candidate->Cutoff};
+                        const auto [group, fresh] = submissions.try_emplace(key, topology->Submissions.size());
+                        if (fresh)
+                            topology->Submissions.emplace_back();
+                        topology->Submissions[group->second].push_back(i);
+                        const auto& entry = prepared[first];
+                        if (entry.Geometry && retained.insert(entry.Geometry.get()).second)
+                        {
+                            if (!topology->Geometry)
+                                topology->Geometry = std::make_shared<std::vector<std::shared_ptr<StaticGeometry>>>();
+                            topology->Geometry->push_back(entry.Geometry);
+                        }
                     }
+                    list.Topology = std::move(topology);
+                    if (cached)
+                        *cached = list.Topology;
                 }
-                list.Topology = std::move(topology);
-                if (cached)
-                    *cached = list.Topology;
+            }
+            if (cached)
+            {
+                // A moving CPU caster can change visibility without invalidating GPU submissions.
+                auto&       bounds = shadows->DrawPreparation->BoundsByList[kind];
+                const auto& cpu    = list.Topology->Cpu;
+                if (!std::equal(cpu.begin(),
+                                cpu.end(),
+                                bounds.Inputs.begin(),
+                                bounds.Inputs.end(),
+                                [&](size_t index, const auto& input) { return input.Matches(proxies[index]); }))
+                {
+                    bounds.Inputs.clear();
+                    bounds.Inputs.reserve(cpu.size());
+                    for (const auto i : cpu)
+                        bounds.Inputs.push_back({proxies[i].WorldBounds, proxies[i].SectionCount});
+                    ++bounds.Revision;
+                }
+                list.BoundsRevision = bounds.Revision;
             }
             if (list.Topology->Instances && !gpuSource)
             {
+                KANS_PROFILE_SCOPE("Upload shadow cull source");
                 auto&                        source = frame.GpuCulling->Shadows;
                 std::vector<GpuMeshInstance> instances(proxies.size());
                 for (const auto i : allCasters)
@@ -1566,20 +1787,22 @@ void main() {
             return list;
         };
         const auto environmentSampler = frame.Services.GetMaterialEnvironmentSampler();
-        auto recordGeometry = [&](std::string                            name,
-                                  const Handle<RenderHardware::Texture>& texture,
-                                  uint32_t                               face,
-                                  uint32_t                               cascade,
-                                  const glm::mat4&                       matrix,
-                                  ShadowSettings                         settings,
-                                  glm::vec4                              position,
-                                  bool                                   point,
-                                  const SpotShadowTile*                  spot,
-                                  const std::vector<size_t>&             indices,
-                                  bool                                   staticOnly,
-                                  bool                                   preserveDepth,
-                                  ShadowPassStatistics&                  stats,
-                                  const Scissor*                         border = nullptr) {
+        auto       recordGeometry     = [&](std::string                            name,
+                                            const Handle<RenderHardware::Texture>& texture,
+                                            uint32_t                               face,
+                                            uint32_t                               cascade,
+                                            const glm::mat4&                       matrix,
+                                            ShadowSettings                         settings,
+                                            glm::vec4                              position,
+                                            bool                                   point,
+                                            const SpotShadowTile*                  spot,
+                                            const std::vector<size_t>&             indices,
+                                            bool                                   staticOnly,
+                                            bool                                   preserveDepth,
+                                            ShadowPassStatistics&                  stats,
+                                            const StaticShadowKey&                 viewKey,
+                                            ShadowLightId                          light,
+                                            const Scissor*                         border = nullptr) {
             auto& list = prepareList(indices);
             if (list.Topology->Instances && !triedShadowBatch)
             {
@@ -1592,7 +1815,6 @@ void main() {
             KANS_PROFILE_TEXT(name.data(), name.size());
             const auto           recordStart = RenderClockMilliseconds();
             const auto    cullMatrix = border ? ShadowBorderFrustum(matrix, *border, settings.Resolution) : matrix;
-            const Frustum frustum(cullMatrix);
             PreparedGraphicsCommands preparedCommands;
             auto*                    commands = &preparedCommands;
             if (list.Topology->Geometry)
@@ -1661,34 +1883,78 @@ void main() {
                            frame.GpuCulling->PrepareShadowView(
                                *device, list.Topology->Instances, *shadowBatch, list.BatchTableOffset.has_value()) :
                            frame.GpuCulling->Prepare(*device, list.Topology->Instances, bool(list.BatchData));
-            casterBatches.Clear();
             ShadowDrawCache::CpuPass temporary;
-            auto& visible = shadows->DrawPreparation ? shadows->DrawPreparation->CpuPasses[name] : temporary;
-            if (visible.List.lock() != list.Topology || visible.CullMatrix != cullMatrix)
+            // Scrolled borders are transient projections and can occur twice for a single cascade.
+            const bool keepPreparation   = shadows->DrawPreparation && !border;
+            auto&      visible           = keepPreparation ? shadows->DrawPreparation->CpuPasses[name] : temporary;
+            const bool projectionChanged = !(visible.Key == viewKey) || visible.Light != light;
+            const bool rebuildView       = visible.List.lock() != list.Topology || projectionChanged ||
+                                           visible.BoundsRevision != list.BoundsRevision;
+            if (projectionChanged)
+                visible.Draws.clear();
+            if (rebuildView)
             {
                 KANS_PROFILE_SCOPE("Cull CPU shadow casters");
-                std::vector<size_t> indicesInFrustum;
-                uint32_t            culledSections = 0;
+                const Frustum frustum(cullMatrix);
+                visible.Visible.clear();
+                visible.Culled = 0;
+                testedCasters.clear();
+                auto previous = visible.TestedCasters.begin();
                 for (const auto casterIndex : list.Topology->Cpu)
                 {
                     const auto& proxy = proxies[casterIndex];
-                    if (frustum.Intersects(proxy.WorldBounds))
-                        indicesInFrustum.push_back(casterIndex);
+                    while (previous != visible.TestedCasters.end() && previous->Index < casterIndex)
+                        ++previous;
+                    const bool unchanged = !projectionChanged && previous != visible.TestedCasters.end() &&
+                                           previous->Index == casterIndex &&
+                                           previous->World.Min == proxy.WorldBounds.Min &&
+                                           previous->World.Max == proxy.WorldBounds.Max;
+                    const bool selected  = unchanged ? previous->Visible : frustum.Intersects(proxy.WorldBounds);
+                    if (keepPreparation)
+                        testedCasters.push_back({casterIndex, proxy.WorldBounds, selected});
+                    if (selected)
+                        visible.Visible.push_back(casterIndex);
                     else
-                        culledSections += proxy.SectionCount;
+                        visible.Culled += proxy.SectionCount;
                 }
-                visible = {list.Topology, cullMatrix, std::move(indicesInFrustum), culledSections, shadows->Frame};
+                visible.TestedCasters.swap(testedCasters);
+                visible.List           = list.Topology;
+                visible.BoundsRevision = list.BoundsRevision;
+                visible.Key            = viewKey;
+                visible.Light          = light;
             }
-            visible.LastUsed = shadows->Frame;
             view.ShadowStats.CastersCulled += visible.Culled;
             stats.CastersCulled += visible.Culled;
-            for (const auto casterIndex : visible.Visible)
             {
-                prepareCaster(casterIndex);
-                const auto& entry = prepared[casterIndex];
-                if (!entry.Mesh)
-                    continue;
-                casterBatches.Add(casterIndex, entry.InstanceKey, entry.Caster != nullptr);
+                KANS_PROFILE_SCOPE("Validate CPU shadow batches");
+                cpuBatchInputs.clear();
+                if (!keepPreparation)
+                    casterBatches.Clear();
+                for (const auto casterIndex : visible.Visible)
+                {
+                    prepareCaster(casterIndex);
+                    const auto& entry = prepared[casterIndex];
+                    if (!entry.Mesh)
+                        continue;
+                    if (keepPreparation)
+                        cpuBatchInputs.push_back({casterIndex, entry.InstanceKey, entry.Caster != nullptr});
+                    else
+                        casterBatches.Add(casterIndex, entry.InstanceKey, entry.Caster != nullptr);
+                }
+                if (keepPreparation &&
+                    (projectionChanged || !visible.LastUsed || visible.BatchInputs != cpuBatchInputs))
+                {
+                    KANS_PROFILE_SCOPE("Group CPU shadow casters");
+                    casterBatches.Clear();
+                    for (const auto& input : cpuBatchInputs)
+                        casterBatches.Add(input.Index, input.Key, input.Ordered);
+                    visible.BatchInputs = cpuBatchInputs;
+                    visible.Batches     = std::move(casterBatches.Groups);
+                    ++frame.DrawPreparation.ShadowViewBuilds;
+                }
+                else if (keepPreparation)
+                    ++frame.DrawPreparation.ShadowViewHits;
+                visible.LastUsed = shadows->Frame;
             }
             const auto trackMaterial = [&](size_t index) {
                 const auto& slot = prepared[index].Bindless;
@@ -1716,6 +1982,7 @@ void main() {
                                         0};
                 if (!entry.Object.Buffer)
                 {
+                    KANS_PROFILE_SCOPE("Prepare shadow object uniform");
                     auto* objectRange = &entry.Object;
                     if (gpu)
                     {
@@ -1821,10 +2088,45 @@ void main() {
                 pass.Parameters   = proxy.Parameters;
                 pass.ConstantBias = settings.ConstantBias;
                 pass.SlopeBias    = settings.SlopeBias;
+                pass.ReuseMaterialPreparation = keepPreparation && !proxy.Parameters;
+                if (keepPreparation && proxy.EntityID && !proxy.Mesh.Stream && !proxy.SkinPose && !proxy.Parameters &&
+                    !mesh->Skin && mesh->MorphTargets.empty())
+                {
+                    KANS_PROFILE_SCOPE("Validate prepared shadow draw");
+                    if (!entry.Generation)
+                        entry.Generation = frame.World.TemporalIdentity(proxy.EntityID, proxy.InstanceRoot);
+                    const size_t                           variant = gpu ? 2 : bool(pass.Instances.Buffer);
+                    auto&                                  cached  = visible.Draws[batch.First * 3 + variant];
+                    ShadowDrawCache::CpuPass::PreparedDraw current {proxy.EntityID,
+                                                                    proxy.InstanceRoot,
+                                                                    *entry.Generation,
+                                                                    proxy.Section,
+                                                                    proxy.Material,
+                                                                    bindings,
+                                                                    mesh->GeometryIdentity(),
+                                                                    shader->Program,
+                                                                    caster && !pass.DepthProgram ? caster->Program :
+                                                                                                   pass.DepthProgram,
+                                                                    pass.Render.AlphaMode,
+                                                                    pass.Render.DoubleSided,
+                                                                    proxy.Transform};
+                    if (cached.Pipeline && cached.Matches(current))
+                        ++frame.DrawPreparation.ShadowPipelineHits;
+                    else
+                    {
+                        cached = std::move(current);
+                        ++frame.DrawPreparation.ShadowPipelineBuilds;
+                    }
+                    pass.PreparedPipeline = &cached.Pipeline;
+                    cached.LastUsed       = shadows->Frame;
+                }
                 bool     recorded = false;
                 uint32_t calls    = 0;
-                frame.Complete &= RecordMaterialDraw(
-                    *frame.Assets(), *commands, *shader, *bindings, *mesh, pass, caster, &recorded, &calls);
+                {
+                    KANS_PROFILE_SCOPE("Bind and record shadow material draw");
+                    frame.Complete &= RecordMaterialDraw(
+                        *frame.Assets(), *commands, *shader, *bindings, *mesh, pass, caster, &recorded, &calls);
+                }
                 if (!gpu)
                     view.ShadowStats.DrawCalls += calls;
                 if (recorded && !gpu)
@@ -1931,10 +2233,13 @@ void main() {
                 }
                 flush();
             }
-            for (const auto& batch : casterBatches.Groups)
+            for (const auto& batch : keepPreparation ? visible.Batches : casterBatches.Groups)
                 drawBatch(batch, nullptr);
+            for (auto it = visible.Draws.begin(); it != visible.Draws.end();)
+                it = it->second.LastUsed == shadows->Frame ? std::next(it) : visible.Draws.erase(it);
             if (!staticOnly)
             {
+                const Frustum frustum(cullMatrix);
                 for (const auto& image : frame.Services.GetTextRenderer().Textures())
                 {
                     const auto id = graph.ImportTexture("Shadow font atlas", image);
@@ -2004,6 +2309,7 @@ void main() {
                                    uint32_t                               face,
                                    TextureCopyRegion                      region,
                                    bool                                   clearDestination) {
+            KANS_PROFILE_SCOPE("Schedule shadow depth copy");
             const auto start    = RenderClockMilliseconds();
             auto       commands = device->CreateCommandList();
             if (clearDestination)
@@ -2038,6 +2344,17 @@ void main() {
                           const ShadowCascade*                   directionalCascade = nullptr) {
             ShadowPassStatistics stats {name, point, cascade, face};
             KANS_FRAME_STAT(stats.Light = light.first;)
+            const StaticShadowKey viewKey {frame.World.GetIdentity(),
+                                           0,
+                                           matrix,
+                                           position,
+                                           settings,
+                                           directionalCascade ? directionalCascade->Split : 0.f,
+                                           directionalCascade ? directionalCascade->TexelCenter : glm::dvec3(0),
+                                           motion.Position,
+                                           motion.Direction,
+                                           motion.Up,
+                                           light.first};
             const bool direct    = !directionalCascade && motion.StillFrames < ShadowStillFrames;
             const auto previous  = previousLivePass.find(texture.get());
             const bool clearLive = !point && previous == previousLivePass.end() && (spot || directional.Cascades < 4);
@@ -2057,7 +2374,9 @@ void main() {
                                                               allCasters,
                                                               false,
                                                               false,
-                                                              stats);
+                                                              stats,
+                                                              viewKey,
+                                                              light);
                 stats.MovableCastersRendered = stats.CastersDrawn;
                 if (direct && !staticCasters.empty())
                 {
@@ -2118,17 +2437,8 @@ void main() {
                     sourceY     = y;
                     cache.Face  = face;
                 }
-                const StaticShadowKey key {frame.World.GetIdentity(),
-                                           shadows->StaticRevision,
-                                           matrix,
-                                           position,
-                                           settings,
-                                           directionalCascade ? directionalCascade->Split : 0.f,
-                                           directionalCascade ? directionalCascade->TexelCenter : glm::dvec3(0),
-                                           motion.Position,
-                                           motion.Direction,
-                                           motion.Up,
-                                           light.first};
+                auto key    = viewKey;
+                key.Casters = shadows->StaticRevision;
                 if (!cache.Matches(key))
                 {
                     stats.CacheUpdated = true;
@@ -2165,6 +2475,8 @@ void main() {
                                                true,
                                                true,
                                                stats,
+                                               viewKey,
+                                               light,
                                                &border);
                         lastLive            = copyDepth(name + " cache store",
                                                         texture,
@@ -2190,7 +2502,9 @@ void main() {
                                                              staticCasters,
                                                              true,
                                                              spot && !clearLive,
-                                                             stats);
+                                                             stats,
+                                                             viewKey,
+                                                             light);
                         if (spot)
                         {
                             // Rasterize with the live atlas viewport, including its pixel phase.
@@ -2245,7 +2559,9 @@ void main() {
                                               movableCasters,
                                               false,
                                               true,
-                                              stats);
+                                              stats,
+                                              viewKey,
+                                              light);
                 stats.MovableCastersRendered = stats.CastersDrawn - before;
             }
             // Atlas operations affect only a tile. Preserve the other live tiles and their overlays.

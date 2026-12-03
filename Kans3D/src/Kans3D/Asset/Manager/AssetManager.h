@@ -1,6 +1,7 @@
 #pragma once
 #include "Kans3D/Core/Debug/Profiler.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <map>
@@ -139,6 +140,7 @@ namespace Kans
         const std::string&                                       GetTarget() const { return m_Target; }
 
         std::shared_ptr<AssetChangeObserver> ObserveChanges();
+        uint64_t GetChangeRevision() const { return m_ChangeRevision.load(std::memory_order_acquire); }
         void   Unload(AssetID id);
         size_t CollectUnused();
         size_t GetResidentCount() const;
@@ -148,6 +150,7 @@ namespace Kans
         // Audio voices may outlive the manager that supplied their immutable asset.
         const std::shared_ptr<const int>                m_Lifetime = std::make_shared<const int>(0);
         void                                            NotifyChange(AssetID id); // m_Mutex held
+        std::atomic<uint64_t>                           m_ChangeRevision {0};
         std::vector<std::weak_ptr<AssetChangeObserver>> m_Observers;
         struct Entry
         {

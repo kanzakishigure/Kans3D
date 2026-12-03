@@ -995,6 +995,7 @@ namespace Kans
     void RenderAssetCache::SetTextureSampler(AssetID id, const RenderHardware::SamplerDesc& desc)
     {
         m_TextureSamplers[id] = GetDevice()->CreateSampler(desc);
+        ++m_MaterialSamplerRevision;
         for (auto* entries : {&m_Bindings, &m_StandardBindings})
             for (auto& [key, entry] : *entries)
                 if (entry.Value)
@@ -1177,9 +1178,31 @@ namespace Kans
                                        const GpuMaterialBindings&     bindings,
                                        bool*                          result,
                                        float                          mipBias,
-                                       RenderHardware::BindGroupDesc* resolved)
+                                       RenderHardware::BindGroupDesc* resolved,
+                                       bool                           reusePreparation)
     {
+        auto&      prepared = bindings.Prepared;
+        const auto revision = reusePreparation ? m_Assets.GetChangeRevision() : 0;
+        if (reusePreparation && !resolved && prepared.Group && prepared.Assets == revision &&
+            prepared.Samplers == m_MaterialSamplerRevision && prepared.MipBias == mipBias &&
+            prepared.Layout == shader.MaterialLayout && prepared.Owner.lock() == m_MaterialPreparationOwner &&
+            prepared.Textures == bindings.Textures &&
+            std::equal(prepared.Blocks.begin(),
+                       prepared.Blocks.end(),
+                       bindings.Blocks.begin(),
+                       bindings.Blocks.end(),
+                       [](const auto& saved, const auto& block) {
+                           return saved.first == block.first && saved.second == block.second.Resource();
+                       }))
+        {
+            if (result)
+                *result = true;
+            if (bindings.Images != prepared.Images)
+                bindings.Images = prepared.Images;
+            return prepared.Group;
+        }
         bool complete = true;
+        bool                          stable   = reusePreparation && !resolved;
         RenderHardware::BindGroupDesc group;
         group.Layout = shader.MaterialLayout;
         std::vector<RenderHardware::Handle<RenderHardware::Texture>> images;
@@ -1195,6 +1218,7 @@ namespace Kans
                 if (textureBinding == binding && id.IsValid())
                 {
                     const auto status = m_Assets.Request<TextureAsset>(id);
+                    stable &= status.IsReady() && !status.Asset->GetData().RenderTexture;
                     texture = GetTexture(id);
                     if (texture)
                     {
@@ -1267,6 +1291,23 @@ namespace Kans
             bindings.Images = std::move(images);
             return nullptr; // Compatibility texture-only binding has no uniform blocks.
         }
+        const auto save = [&](const RenderHardware::Handle<RenderHardware::BindGroup>& handle) {
+            if (stable && complete && handle && revision == m_Assets.GetChangeRevision())
+            {
+                prepared.Owner    = m_MaterialPreparationOwner;
+                prepared.Assets   = revision;
+                prepared.Samplers = m_MaterialSamplerRevision;
+                prepared.MipBias  = mipBias;
+                prepared.Layout   = shader.MaterialLayout;
+                prepared.Blocks.clear();
+                for (const auto& [slot, block] : bindings.Blocks)
+                    prepared.Blocks.emplace_back(slot, block.Resource());
+                prepared.Textures = bindings.Textures;
+                prepared.Images   = bindings.Images;
+                prepared.Group    = handle;
+            }
+            return handle;
+        };
         if (mipBias != 0)
         {
             auto&                                                        cached = bindings.BiasedGroups[mipBias];
@@ -1285,7 +1326,7 @@ namespace Kans
             if (bindings.Images != images)
                 bindings.Group.reset();
             bindings.Images = std::move(images);
-            return cached.Group;
+            return save(cached.Group);
         }
         if (!bindings.Group || bindings.Images != images)
         {
@@ -1297,7 +1338,7 @@ namespace Kans
             bindings.Group  = GetDevice()->CreateBindGroup(group);
             bindings.Images = std::move(images);
         }
-        return bindings.Group;
+        return save(bindings.Group);
     }
 
     namespace
@@ -1572,6 +1613,7 @@ namespace Kans
 
     void RenderAssetCache::Clear()
     {
+        ++m_MaterialSamplerRevision;
         m_Palettes.clear();
         m_InstanceBindings.clear();
         m_InstancedPrograms.clear();

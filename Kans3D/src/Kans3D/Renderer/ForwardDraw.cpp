@@ -190,6 +190,12 @@ namespace Kans
         std::map<MeshKey, PreparedMesh>                           meshes;
         const bool gpuCamera = GpuCulling && GpuMeshCulling::Fits(*GetDevice(), View.Draws.size());
         const bool poolGeometry = gpuCamera && GetDevice()->GetIndirectCapabilities().MaxDrawCount > 1;
+        PreparedDrawAssets.clear();
+        if (DrawCache && Assets())
+        {
+            DrawAssetRevision = Assets()->GetAssetManager().GetChangeRevision();
+            PreparedDrawAssets.resize(View.Draws.size());
+        }
         for (size_t i = 0; i < View.Draws.size(); ++i)
         {
             auto& draw                 = View.Draws[i];
@@ -245,6 +251,9 @@ namespace Kans
                 continue;
             draw.LocalBounds = geometry->Sections[draw.Section].LocalBounds;
             draw.Render      = state.Bindings->Render;
+            if (!PreparedDrawAssets.empty() && state.Shader && !draw.Mesh.Stream && !geometry->Skin &&
+                geometry->MorphTargets.empty() && !draw.Parameters)
+                PreparedDrawAssets[i] = {geometry, state.Bindings, state.Shader};
             if (state.Instances && !geometry->Skin && geometry->MorphTargets.empty() && !draw.Parameters)
             {
                 draw.InstanceMesh     = geometry;
@@ -272,6 +281,23 @@ namespace Kans
                 }
             }
         }
+    }
+
+    RenderFrame::DrawAssets RenderFrame::GetDrawAssets(const RenderView& view, size_t index, size_t& hits) const
+    {
+        // A publication can replace a draw-list fallback before recording.
+        // The published asset revision sends subsequent draws through live resolution.
+        if (&view == &View && index < PreparedDrawAssets.size() && PreparedDrawAssets[index].Mesh &&
+            DrawAssetRevision == Assets()->GetAssetManager().GetChangeRevision())
+        {
+            ++hits;
+            return PreparedDrawAssets[index];
+        }
+
+        const auto& draw     = view.Draws[index];
+        const auto* mesh     = GetMesh(draw.Mesh, false);
+        const auto* bindings = GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
+        return {mesh, bindings, bindings ? GetShader(draw.Material, bindings->Shader) : nullptr};
     }
 
     UniformRange
@@ -1013,11 +1039,10 @@ namespace Kans
                 continue;
             }
             const auto& draw = view.Draws[item.DrawIndex];
-            // Requests may finish during this pass. Snapshot the state used for sorting,
-            // but acquire GPU resources at the draw so a cache replacement cannot dangle a queued pointer.
-            const auto* mesh     = GetMesh(draw.Mesh, false);
-            const auto* bindings = GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
-            const auto* shader   = bindings ? GetShader(draw.Material, bindings->Shader) : nullptr;
+            const auto [mesh, bindings, shader] = [&] {
+                KANS_PROFILE_SCOPE("Resolve forward draw assets");
+                return GetDrawAssets(view, item.DrawIndex, DrawPreparation.ForwardAssetHits);
+            }();
             if (!mesh || draw.Section >= mesh->Sections.size() || !bindings || !shader ||
                 shader->Domain == ShaderDomain::PostProcess)
                 continue;
@@ -1094,6 +1119,7 @@ namespace Kans
             }
             pass.MaterialParameters = View.MaterialParameters;
             pass.MaterialMipBias    = MaterialMipBias;
+            pass.ReuseMaterialPreparation = DrawCache && !draw.Parameters;
             pass.Palette            = mesh->Skin ? Assets()->GetSkinningPalette(draw.SkinPose, mesh) :
                                                    RenderHardware::Handle<RenderHardware::Buffer>();
             pass.Frame              = frames;
@@ -1170,7 +1196,8 @@ namespace Kans
             {
                 instance           = Assets()->GetInstanceMaterialBindings(*bindings, draw.Parameters);
                 bool complete      = true;
-                pass.MaterialGroup = Assets()->GetMaterialGroup(*shader, *instance, &complete, MaterialMipBias);
+                pass.MaterialGroup = Assets()->GetMaterialGroup(
+                    *shader, *instance, &complete, MaterialMipBias, nullptr, pass.ReuseMaterialPreparation);
                 Complete &= complete;
             }
             if (gpu)

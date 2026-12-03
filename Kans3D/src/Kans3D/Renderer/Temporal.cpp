@@ -644,7 +644,6 @@ void main() {
         else
             state.DrawObjects.clear();
         const auto trackObject = [&](size_t index, const GpuMesh* mesh, VelocityObject& anonymous) {
-            KANS_PROFILE_SCOPE("Update object velocity history");
             const auto&     draw   = View.Draws[index];
             VelocityObject* object = &anonymous;
             bool            first  = true;
@@ -672,6 +671,27 @@ void main() {
                 }
                 object = &history->Pending;
                 first  = object->Current.LastSeen != state.Frame;
+                const auto& completed = history->Completed;
+                // Both velocity passes read the completed snapshot. Publish the stationary
+                // draw's last-seen frame at the same commit point as a moving draw.
+                if (slot && first &&
+                    (history->StationaryFrame == state.Frame ||
+                     (!mesh->Skin && !draw.Mesh.Stream && !state.Reset && completed.LastSeen + 1 == state.Frame &&
+                      completed.Transform == draw.Transform && !completed.Deformed && completed.Palette.empty() &&
+                      completed.Identity == (draw.HistoryIdentity ?
+                                                 draw.HistoryIdentity :
+                                                 World.TemporalIdentity(draw.EntityID, draw.InstanceRoot)) &&
+                      completed.Geometry.lock() == mesh->GeometryIdentity())))
+                {
+                    if (history->StationaryFrame != state.Frame)
+                    {
+                        history->StationaryFrame = state.Frame;
+                        StationaryVelocityObjects.push_back(history);
+                    }
+                    ++DrawPreparation.VelocityHistoryHits;
+                    anonymous.Current.Transform = completed.Transform;
+                    return &anonymous;
+                }
                 if (first)
                 {
                     *object          = {};
@@ -682,6 +702,8 @@ void main() {
             auto& current = object->Current;
             if (first)
             {
+                KANS_PROFILE_SCOPE("Update object velocity history");
+                ++DrawPreparation.VelocityHistoryUpdates;
                 current.Transform    = draw.Transform;
                 current.LastSeen     = state.Frame;
                 current.Identity     = draw.HistoryIdentity ? draw.HistoryIdentity :
@@ -713,9 +735,10 @@ void main() {
             const auto& item     = View.MaterialOrder[batch.First];
             const auto* surface  = surfaces.Get(item.DrawIndex);
             const auto& draw     = View.Draws[item.DrawIndex];
-            const auto* mesh     = GetMesh(draw.Mesh, false);
-            const auto* bindings = GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
-            const auto* shader   = bindings ? GetShader(draw.Material, bindings->Shader) : nullptr;
+            const auto [mesh, bindings, shader] = [&] {
+                KANS_PROFILE_SCOPE("Resolve velocity draw assets");
+                return GetDrawAssets(View, item.DrawIndex, DrawPreparation.VelocityAssetHits);
+            }();
             if (!draw.Ready || !mesh || draw.Section >= mesh->Sections.size() || !shader ||
                 shader->Domain != ShaderDomain::Surface)
                 continue;
@@ -940,6 +963,9 @@ void main() {
     }
     void RenderFrame::CommitVelocityHistory()
     {
+        for (auto* history : StationaryVelocityObjects)
+            history->Completed.LastSeen = history->StationaryFrame;
+        StationaryVelocityObjects.clear();
         // Both passes read the same prior pose. Move this frame's CPU palette into history only once.
         for (auto* history : VelocityObjects)
         {

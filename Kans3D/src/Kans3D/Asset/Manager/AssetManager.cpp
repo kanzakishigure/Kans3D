@@ -116,6 +116,7 @@ namespace Kans
     }
     void AssetManager::NotifyChange(AssetID id)
     {
+        m_ChangeRevision.fetch_add(1, std::memory_order_release);
         for (auto it = m_Observers.begin(); it != m_Observers.end();)
             if (auto observer = it->lock())
             {

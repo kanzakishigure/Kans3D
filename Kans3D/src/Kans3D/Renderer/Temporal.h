@@ -62,6 +62,7 @@ namespace Kans
         {
             Object         Completed;
             VelocityObject Pending;
+            uint64_t       StationaryFrame = 0;
         };
         struct DrawHistory
         {

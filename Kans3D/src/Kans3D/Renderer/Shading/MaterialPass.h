@@ -63,6 +63,8 @@ namespace Kans
         glm::vec4                                                      InstanceRender {0};
         RenderHardware::FrontFace                      DepthFront = RenderHardware::FrontFace::CounterClockwise;
         RenderHardware::Handle<RenderHardware::Shader> DepthProgram;
+        bool                                              ReuseMaterialPreparation = false;
+        RenderHardware::Handle<RenderHardware::Pipeline>* PreparedPipeline         = nullptr;
         float                                          ConstantBias = 0, SlopeBias = 0;
     };
     struct RenderFrame;

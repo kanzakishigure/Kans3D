@@ -134,9 +134,10 @@ namespace Kans
                 const auto& batch    = batches.Ordered.Groups[index];
                 const auto& item = View.MaterialOrder[batch.First];
                 const auto& draw = View.Draws[item.DrawIndex];
-                const auto* mesh     = GetMesh(draw.Mesh, false);
-                const auto* bindings = GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
-                const auto* shader   = bindings ? GetShader(draw.Material, bindings->Shader) : nullptr;
+                const auto [mesh, bindings, shader] = [&] {
+                    KANS_PROFILE_SCOPE("Resolve depth draw assets");
+                    return GetDrawAssets(View, item.DrawIndex, DrawPreparation.DepthAssetHits);
+                }();
                 if (!mesh || draw.Section >= mesh->Sections.size() || !shader ||
                     shader->Domain != ShaderDomain::Surface)
                     continue;
@@ -277,8 +278,8 @@ namespace Kans
                     if (inserted)
                     {
                         bool complete = true;
-                        snapshot->second.Material =
-                            Assets()->GetMaterialGroup(*shader, *instance, &complete, MaterialMipBias);
+                        snapshot->second.Material = Assets()->GetMaterialGroup(
+                            *shader, *instance, &complete, MaterialMipBias, nullptr, DrawCache);
                         snapshot->second.Images = *images;
                         Complete &= complete;
                     }
@@ -288,7 +289,8 @@ namespace Kans
                 else
                 {
                     bool complete      = true;
-                    data.MaterialGroup = Assets()->GetMaterialGroup(*shader, *instance, &complete, MaterialMipBias);
+                    data.MaterialGroup = Assets()->GetMaterialGroup(
+                        *shader, *instance, &complete, MaterialMipBias, nullptr, DrawCache && !draw.Parameters);
                     Complete &= complete;
                 }
                 if (!data.MaterialGroup)

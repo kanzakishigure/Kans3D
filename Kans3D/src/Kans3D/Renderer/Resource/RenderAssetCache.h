@@ -89,6 +89,18 @@ namespace Kans
         };
         mutable std::map<float, BiasedGroup> BiasedGroups;
         mutable std::map<float, std::shared_ptr<BindlessMaterial>> Bindless;
+        struct PreparedGroup
+        {
+            std::weak_ptr<const int>                                                         Owner;
+            uint64_t                                                                         Assets = 0, Samplers = 0;
+            float                                                                            MipBias = 0;
+            RenderHardware::Handle<RenderHardware::BindGroupLayout>                          Layout;
+            std::vector<std::pair<uint32_t, RenderHardware::Handle<RenderHardware::Buffer>>> Blocks;
+            std::vector<std::pair<uint32_t, AssetID>>                                        Textures;
+            std::vector<RenderHardware::Handle<RenderHardware::Texture>>                     Images;
+            RenderHardware::Handle<RenderHardware::BindGroup>                                Group;
+        };
+        mutable PreparedGroup Prepared;
         // Replaced descriptor snapshots may still belong to unsubmitted command lists.
         mutable std::vector<std::weak_ptr<RenderHardware::BindGroup>> RetiredGroups;
         uint64_t                                                      SnapshotFrame = UINT64_MAX;
@@ -176,9 +188,10 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::BindGroup>
         GetMaterialGroup(const GpuShader&               shader,
                          const GpuMaterialBindings&     bindings,
-                         bool*                          complete = nullptr,
-                         float                          mipBias  = 0,
-                         RenderHardware::BindGroupDesc* resolved = nullptr);
+                         bool*                          complete         = nullptr,
+                         float                          mipBias          = 0,
+                         RenderHardware::BindGroupDesc* resolved         = nullptr,
+                         bool                           reusePreparation = false);
         std::shared_ptr<BindlessMaterial>
         GetBindlessMaterial(const GpuShader&, const GpuMaterialBindings&, float mipBias);
         RenderHardware::Handle<RenderHardware::BindGroup>       GetBindlessMaterialGroup() const;
@@ -226,6 +239,7 @@ namespace Kans
         size_t                        GetEditableMeshCount() const { return m_EditableMeshes.size(); }
         void                          WarnMaterialDomain(AssetID id, bool postList);
         AssetManager& GetAssetManager() { return m_Assets; }
+        uint64_t                      GetMaterialSamplerRevision() const { return m_MaterialSamplerRevision; }
 
     private:
         template<typename T, typename Resource>
@@ -299,6 +313,8 @@ namespace Kans
                                                                                      m_BiasedSamplers;
         std::array<Ref<Texture2D>, 3>                                      m_FallbackTextures;
         AssetManager&                                                      m_Assets;
+        std::shared_ptr<const int> m_MaterialPreparationOwner = std::make_shared<const int>(0);
+        uint64_t                   m_MaterialSamplerRevision  = 0;
         std::shared_ptr<ShadowResources>                                             m_ShadowFallback;
         RenderHardware::Handle<RenderHardware::Texture>                              m_WhiteAO;
         std::shared_ptr<AreaLightResources>                                          m_AreaLightFallback;
