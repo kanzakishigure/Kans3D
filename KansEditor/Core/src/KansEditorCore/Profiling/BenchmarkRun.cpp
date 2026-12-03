@@ -437,6 +437,7 @@ namespace Kans::Benchmark
                 const bool measured    = i >= options.Warmup;
                 const auto frame       = i + 1;
                 const auto before      = device->GetFrameCounters();
+                const auto submitsBefore = RH::GetVulkanQueueSubmits(*device);
                 uint64_t   shaderStart = 0;
                 KANS_FRAME_STAT(shaderStart = ProfileShaderCompiles;)
 #ifndef KS_DIST
@@ -500,7 +501,8 @@ namespace Kans::Benchmark
                     auto work                 = device->GetFrameCounters().Since(before);
                     work.FenceWaitNanoseconds = uint64_t(fenceWait * 1e6);
                     history.AttachApplication({frame, cpu, 1, shaderCompiles, work});
-                    frameTimings[i - options.Warmup] = {update, fenceWait};
+                    frameTimings[i - options.Warmup] = {
+                        update, fenceWait, RH::GetVulkanQueueSubmits(*device) - submitsBefore};
 #ifndef KS_DIST
                     if (capture.Names.Count || capture.Names.Omitted)
                     {

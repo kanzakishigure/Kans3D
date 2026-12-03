@@ -57,6 +57,7 @@ namespace Kans::RenderHardware::VulkanDetail
         uint32_t                   QueueFamily = 0;
         uint32_t                   TimestampValidBits     = 0;
         VmaAllocator               Allocator   = VK_NULL_HANDLE;
+        mutable uint64_t           QueueSubmits           = 0;
         mutable uint64_t           TextureAllocationBytes = 0, BufferAllocationBytes = 0;
 #ifndef KS_DIST
         bool                        ProfileFrames = true, DriverMemoryBudget = false;
@@ -90,7 +91,7 @@ namespace Kans::RenderHardware::VulkanDetail
         TracyVkCtx                                         TracyQueue              = nullptr;
         PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT GetTimeDomains          = nullptr;
         PFN_vkGetCalibratedTimestampsEXT                   GetCalibratedTimestamps = nullptr;
-        bool                                               PrepareProfiler(bool forceRecording);
+        bool PrepareProfiler(bool forceRecording, const std::function<void()>& flush);
         void                                               DestroyProfiler();
         uint64_t                                           TracyConnection       = 0;
         bool                                               TracyQueriesAbandoned = false;

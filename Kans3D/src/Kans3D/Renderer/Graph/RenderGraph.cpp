@@ -580,15 +580,11 @@ namespace Kans
             commands->WriteTimestamp(m_Queries, (stats.ExecutionIndex - m_QueryBase) * 2, true);
             commands->WriteTimestamp(m_Queries, (stats.ExecutionIndex - m_QueryBase) * 2 + 1);
         }
-#ifndef KS_DIST
         {
-            KANS_PROFILE_SCOPE("FrameGraph encode and submit pass");
+            KANS_PROFILE_SCOPE("FrameGraph encode pass");
             KANS_PROFILE_TEXT(pass.Name.data(), pass.Name.size());
-            RenderHardware::SubmitProfiled(device, commands, pass.Name);
+            RenderHardware::QueueGraphCommands(device, commands, pass.Name.c_str());
         }
-#else
-        device.Submit(commands);
-#endif
         pass.Submitted = true;
         m_Submitted.push_back(p);
     }

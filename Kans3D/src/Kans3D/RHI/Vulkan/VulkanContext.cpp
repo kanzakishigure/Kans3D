@@ -353,12 +353,15 @@ namespace Kans::RenderHardware::VulkanDetail
         }
     }
 #ifdef TRACY_ENABLE
-    bool Context::PrepareProfiler(bool forceRecording)
+    bool Context::PrepareProfiler(bool forceRecording, const std::function<void()>& flush)
     {
         if (!TimestampValidBits || (!forceRecording && !KANS_PROFILE_CONNECTED()))
             return false;
         const auto connection = tracy::GetProfiler().ConnectionId();
-        if (TracyQueue && (TracyConnection != connection || TracyQueriesAbandoned))
+        const bool reset      = TracyQueue && (TracyConnection != connection || TracyQueriesAbandoned);
+        if (!TracyQueue || reset)
+            flush();
+        if (reset)
         {
             // A new capture has no zone records for queries submitted to the old one.
             // A failed submission can likewise leave a gap in Tracy's result ring.

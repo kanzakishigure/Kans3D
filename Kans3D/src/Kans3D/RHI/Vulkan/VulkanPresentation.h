@@ -14,6 +14,7 @@ namespace Kans::RenderHardware
     const VulkanDetail::Context& GetVulkanContext(Device& device);
     void                         BeginVulkanDeviceWindowFrame(Device& device);
     void                         FinishVulkanDeviceWindowFrame(Device& device);
+    void                         FlushVulkanPendingCommands(Device& device);
     Handle<Texture>              RenderVulkanImGuiOffscreen(Device& device, ImDrawData* data, VkRenderPass pass);
     Handle<Texture>              GetVulkanImGuiOffscreenTarget(ImGuiRenderer& renderer);
     void                         FlipVulkanImGuiRenderTargetUVs(Device& device, ImDrawData* data);

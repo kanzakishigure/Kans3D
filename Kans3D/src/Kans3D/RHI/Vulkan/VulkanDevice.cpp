@@ -8,6 +8,7 @@
 #include <fstream>
 #include <mutex>
 #include <set>
+#include <utility>
 #include <backends/imgui_impl_vulkan.h>
 #include <spirv-tools/libspirv.hpp>
 #include <spirv_cross/spirv_cross.hpp>
@@ -108,7 +109,12 @@ namespace Kans::RenderHardware
             DeferredDestruction                    Deletions;
             uint64_t                               NextSerial = 1, CompletedSerial = 0;
             bool                                   Retiring = false;
+            // Submitted also owns the lists whose native buffers are still pending.
             std::vector<std::shared_ptr<Commands>> Submitted;
+            std::vector<VkCommandBufferSubmitInfo> PendingCommands;
+            std::string                            PendingPassNames;
+            VkResult                               InjectedSubmitFailure = VK_SUCCESS;
+            std::string                            SubmitError;
             State(const DeviceDesc& desc, const VulkanDeviceOptions& options) :
                 Native(options), Frames(desc.FramesInFlight)
             {
@@ -186,6 +192,58 @@ namespace Kans::RenderHardware
             {
                 Require(std::this_thread::get_id() == Thread, "Device requires its owning thread");
             }
+            void CheckQueue() const
+            {
+                if (!SubmitError.empty())
+                    throw std::runtime_error(SubmitError);
+            }
+            void QueueCommand(VkCommandBuffer buffer, std::string_view name)
+            {
+                // Reserve before adding the buffer so name allocation cannot leave half an entry.
+                if (!name.empty())
+                    PendingPassNames.reserve(PendingPassNames.size() + name.size() + 2);
+                VkCommandBufferSubmitInfo info {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+                info.commandBuffer = buffer;
+                PendingCommands.push_back(info);
+                if (!name.empty())
+                {
+                    if (!PendingPassNames.empty())
+                        PendingPassNames += ", ";
+                    PendingPassNames += name;
+                }
+            }
+            void SubmitPending(VkFence fence = VK_NULL_HANDLE)
+            {
+                CheckQueue();
+                if (PendingCommands.empty() && !fence)
+                    return;
+
+                VkSubmitInfo2 submit {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+                submit.commandBufferInfoCount = uint32_t(PendingCommands.size());
+                submit.pCommandBufferInfos    = PendingCommands.data();
+                VkResult result;
+                {
+                    KANS_PROFILE_SCOPE("Vulkan queue submit");
+                    if (InjectedSubmitFailure == VK_SUCCESS)
+                    {
+                        ++Native.QueueSubmits;
+                        result = vkQueueSubmit2(Native.Queue, 1, &submit, fence);
+                    }
+                    else
+                        result = std::exchange(InjectedSubmitFailure, VK_SUCCESS);
+                }
+                if (result != VK_SUCCESS)
+                {
+                    SubmitError = fmt::format("Vulkan queue submit failed{} ({})",
+                                              result == VK_ERROR_DEVICE_LOST ? " with VK_ERROR_DEVICE_LOST" : "",
+                                              int(result));
+                    if (!PendingPassNames.empty())
+                        SubmitError += ". Batch passes: " + PendingPassNames;
+                }
+                PendingCommands.clear();
+                PendingPassNames.clear();
+                CheckQueue();
+            }
             void CreateFrame(Frame& frame)
             {
                 VkCommandPoolCreateInfo pool {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
@@ -261,6 +319,7 @@ namespace Kans::RenderHardware
             }
             Frame& Current()
             {
+                CheckQueue();
                 // Startup uploads and previews can submit before the application's
                 // window begin. Retire/reset the slot before its first native command.
                 if (UsesFrameSlots() && !FrameSlotReady)
@@ -275,7 +334,7 @@ namespace Kans::RenderHardware
                 Stats.LiveResources -= count;
                 Stats.PendingDestructions -= count;
             }
-            void Retire();
+            void   Retire(bool resetPools = true);
             double PrepareFrameSlot(bool measureFence = false);
             bool   UsesFrameSlots() const
             {
@@ -899,7 +958,7 @@ namespace Kans::RenderHardware
                 }
 #endif
             }
-            void Submit()
+            void Queue()
             {
                 FlushBarriers();
 #ifndef KS_DIST
@@ -910,15 +969,12 @@ namespace Kans::RenderHardware
                 }
 #endif
                 Check(vkEndCommandBuffer(Native));
-                VkCommandBufferSubmitInfo buffer {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
-                buffer.commandBuffer = Native;
-                VkSubmitInfo2 submit {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-                submit.commandBufferInfoCount = 1;
-                submit.pCommandBufferInfos    = &buffer;
-                {
-                    KANS_PROFILE_SCOPE("Vulkan queue submit");
-                    Check(vkQueueSubmit2(Owner->Native.Queue, 1, &submit, VK_NULL_HANDLE));
-                }
+                Owner->QueueCommand(Native, Label ? Label : "");
+            }
+            void Submit()
+            {
+                Queue();
+                Owner->SubmitPending();
             }
             void FlushAndWait()
             {
@@ -1195,7 +1251,7 @@ namespace Kans::RenderHardware
         };
 #ifdef TRACY_ENABLE
         // A packed transfer can split one pass across native command buffers.
-        // Use the queue context's query ring and emit a single pair after submission succeeds.
+        // Use the queue context's query ring to record one timestamp pair for the whole pass.
         struct GpuPassZone
         {
             TracyVkCtx Context;
@@ -2361,6 +2417,7 @@ namespace Kans::RenderHardware
         double State::PrepareFrameSlot(bool measureFence)
         {
             CheckThread();
+            CheckQueue();
             if (FrameSlotReady)
                 return 0;
             KANS_FRAME_STAT(UpdateMemoryBudget();)
@@ -2407,7 +2464,7 @@ namespace Kans::RenderHardware
                 return;
             Execution collector(owner);
             TracyVkCollect(Native.TracyQueue, collector.Native);
-            collector.Submit();
+            collector.Queue();
             ++TracyCollections;
         }
 #endif
@@ -2419,21 +2476,17 @@ namespace Kans::RenderHardware
             CollectProfiler(owner);
 #endif
             auto& frame = Frames[FrameIndex];
+            Check(vkResetFences(Native.Logical, 1, &frame.Fence));
+            SubmitPending(frame.Fence);
             frame.Lists = std::move(Submitted);
             Submitted.clear();
             if (Native.Options.AsynchronousWindowFrames)
                 frame.UIImages = TakeImGuiTextures();
-            Check(vkResetFences(Native.Logical, 1, &frame.Fence));
-            VkSubmitInfo2 tail {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-            {
-                KANS_PROFILE_SCOPE("Vulkan queue submit");
-                Check(vkQueueSubmit2(Native.Queue, 1, &tail, frame.Fence));
-            }
             frame.Serial         = NextSerial++;
             FrameIndex = (FrameIndex + 1) % Frames.size();
             FrameSlotReady       = false;
         }
-        void State::Retire()
+        void State::Retire(bool resetPools)
         {
             // Explicit idle or synchronous headless frame completion covers all
             // earlier queue submissions, including standalone uploads.
@@ -2457,9 +2510,12 @@ namespace Kans::RenderHardware
             Drain();
             Retiring = false;
             // Reset only after all submitted command buffers are known complete.
-            for (auto& frame : Frames)
-                ResetCommandPool(frame);
-            ResetCommandPool(Standalone);
+            if (resetPools)
+            {
+                for (auto& frame : Frames)
+                    ResetCommandPool(frame);
+                ResetCommandPool(Standalone);
+            }
         }
         class VKDevice final : public Device
         {
@@ -2476,10 +2532,18 @@ namespace Kans::RenderHardware
             }
             ~VKDevice() override
             {
-                // Destructors cannot throw. Normal WaitIdle reports device loss.
+                try
+                {
+                    Owner->SubmitPending();
+                }
+                catch (...)
+                {
+                    // Explicit queue boundaries report submission failures.
+                    Owner->PendingCommands.clear();
+                }
                 if (vkDeviceWaitIdle(Owner->Native.Logical) == VK_SUCCESS)
                     FlushPipelineCache();
-                Owner->Retire();
+                Owner->Retire(false);
 #ifdef TRACY_ENABLE
                 Owner->Native.DestroyProfiler();
 #endif
@@ -2756,6 +2820,7 @@ namespace Kans::RenderHardware
             void BeginFrame() override
             {
                 Owner->CheckThread();
+                Owner->CheckQueue();
                 Require(!Owner->InFrame, "Frame is already active");
                 if (Owner->UsesFrameSlots())
                     Owner->PrepareFrameSlot();
@@ -2767,11 +2832,8 @@ namespace Kans::RenderHardware
                 }
                 Owner->InFrame = true;
             }
-            void Submit(const Handle<CommandList>& commands) override
-            {
-                SubmitProfiled(commands, nullptr);
-            }
-            void SubmitProfiled(const Handle<CommandList>& commands, const char* name)
+            void Submit(const Handle<CommandList>& commands) override { SubmitCommands(commands, nullptr, false); }
+            void SubmitCommands(const Handle<CommandList>& commands, const char* name, bool graph)
             {
                 Owner->CheckThread();
                 auto list = std::dynamic_pointer_cast<Commands>(commands);
@@ -2786,7 +2848,8 @@ namespace Kans::RenderHardware
                 try
                 {
 #ifdef TRACY_ENABLE
-                    if (name && Owner->Native.PrepareProfiler(Owner->ForceTracyRecording))
+                    if (name &&
+                        Owner->Native.PrepareProfiler(Owner->ForceTracyRecording, [&] { Owner->SubmitPending(); }))
                         zone.emplace(Owner->Native.TracyQueue, execution.Native);
 #endif
                     list->Replay(execution);
@@ -2797,7 +2860,9 @@ namespace Kans::RenderHardware
                         zone->End(execution.Native);
                     }
 #endif
-                    execution.Submit();
+                    execution.Queue();
+                    if (!graph || !Owner->InFrame)
+                        Owner->SubmitPending();
 #ifdef TRACY_ENABLE
                     if (zone)
                     {
@@ -2825,6 +2890,7 @@ namespace Kans::RenderHardware
             {
                 Owner->CheckThread();
                 Require(Owner->InFrame, "No active frame");
+                Owner->CheckQueue();
                 if (Owner->UsesFrameSlots())
                 {
                     Owner->InFrame = false;
@@ -2837,11 +2903,7 @@ namespace Kans::RenderHardware
 #endif
                 auto& frame = Owner->Frames[Owner->FrameIndex];
                 Check(vkResetFences(Owner->Native.Logical, 1, &frame.Fence));
-                VkSubmitInfo2 tail {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
-                {
-                    KANS_PROFILE_SCOPE("Vulkan queue submit");
-                    Check(vkQueueSubmit2(Owner->Native.Queue, 1, &tail, frame.Fence));
-                }
+                Owner->SubmitPending(frame.Fence);
                 Owner->Native.WaitFence(frame.Fence);
                 Owner->Retire();
                 Owner->InFrame    = false;
@@ -2851,6 +2913,7 @@ namespace Kans::RenderHardware
             {
                 Owner->CheckThread();
                 ++Owner->WaitIdleCalls;
+                Owner->SubmitPending();
                 KANS_PROFILE_SCOPE("Vulkan device idle wait");
                 Check(vkDeviceWaitIdle(Owner->Native.Logical));
                 Owner->Retire();
@@ -2908,18 +2971,28 @@ namespace Kans::RenderHardware
         };
     } // namespace
 
-#ifndef KS_DIST
-    void SubmitProfiled(Device& device, const Handle<CommandList>& commands, const std::string& name)
+    void QueueGraphCommands(Device& device, const Handle<CommandList>& commands, const char* passName)
     {
         if (auto* vulkan = dynamic_cast<VKDevice*>(&device))
-            vulkan->SubmitProfiled(commands, name.c_str());
+            vulkan->SubmitCommands(commands, passName, true);
         else
             device.Submit(commands);
     }
-#endif
     const VulkanDetail::Context& GetVulkanContext(Device& device)
     {
         return dynamic_cast<VKDevice&>(device).GetContext();
+    }
+    uint64_t GetVulkanQueueSubmits(const Device& device)
+    {
+        const auto& state = dynamic_cast<const VKDevice&>(device).GetState();
+        state.CheckThread();
+        return state.Native.QueueSubmits;
+    }
+    void FlushVulkanPendingCommands(Device& device)
+    {
+        auto owner = dynamic_cast<VKDevice&>(device).GetOwner();
+        owner->CheckThread();
+        owner->SubmitPending();
     }
     double PrepareVulkanHeadlessFrame(Device& device)
     {
@@ -3031,12 +3104,16 @@ namespace Kans::RenderHardware
     } // namespace
     void PrepareVulkanImGuiTextures(Device& device, ImDrawData* data)
     {
+        auto owner = dynamic_cast<VKDevice&>(device).GetOwner();
         // Resolve dynamic atlas references before inspecting draw-command texture IDs.
         if (data->Textures)
             for (auto* texture : *data->Textures)
                 if (texture->Status != ImTextureStatus_OK)
+                {
+                    // The ImGui backend submits and waits while uploading the atlas.
+                    owner->SubmitPending();
                     ImGui_ImplVulkan_UpdateTexture(texture);
-        auto                owner = dynamic_cast<VKDevice&>(device).GetOwner();
+                }
         Execution           execution(owner);
         std::set<uintptr_t> seen;
         for (int i = 0; i < data->CmdListsCount; ++i)
@@ -3060,7 +3137,7 @@ namespace Kans::RenderHardware
                                    VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                                    VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
             }
-        execution.Submit();
+        execution.Queue();
         for (auto* list : data->CmdLists)
         {
             // A viewport may be prepared more than once by a caller.
@@ -3207,6 +3284,12 @@ namespace Kans::RenderHardware::VulkanTestProbes
         auto owner = dynamic_cast<const VKDevice&>(device).GetOwner();
         owner->CheckThread();
         owner->FailPipeline = std::move(nameSubstring);
+    }
+    void FailNextQueueSubmit(const Device& device, VkResult result)
+    {
+        auto owner = dynamic_cast<const VKDevice&>(device).GetOwner();
+        owner->CheckThread();
+        owner->InjectedSubmitFailure = result;
     }
     Diagnostics Inspect(const Device& device)
     {

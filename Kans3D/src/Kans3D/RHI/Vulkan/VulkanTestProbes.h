@@ -52,5 +52,6 @@ namespace Kans::RenderHardware::VulkanTestProbes
     void                             ReportDeviceOnce(const Device& device);
     // Test-only injection at the native pipeline creation boundary; empty disables it.
     void        SetPipelineFailure(const Device& device, std::string nameSubstring);
+    void        FailNextQueueSubmit(const Device& device, VkResult result);
     void        EmitValidationError(const Device& device, const char* message);
 } // namespace Kans::RenderHardware::VulkanTestProbes

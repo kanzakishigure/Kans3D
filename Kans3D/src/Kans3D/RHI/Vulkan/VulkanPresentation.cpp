@@ -409,6 +409,7 @@ namespace Kans::RenderHardware
                 submit.pSignalSemaphores    = &Images[ImageIndex].Complete;
                 {
                     KANS_PROFILE_SCOPE("Vulkan queue submit");
+                    ++C.QueueSubmits;
                     Check(vkQueueSubmit(C.Queue, 1, &submit, slot.Fence));
                 }
                 KANS_FRAME_STAT(CountImGuiDraws(C, *data);)
@@ -489,6 +490,7 @@ namespace Kans::RenderHardware
                 submit.pSignalSemaphores    = &CaptureComplete;
                 {
                     KANS_PROFILE_SCOPE("Vulkan queue submit");
+                    ++C.QueueSubmits;
                     Check(vkQueueSubmit(C.Queue, 1, &submit, slot.Fence));
                 }
             }
@@ -682,6 +684,7 @@ namespace Kans::RenderHardware
             static void RenderPlatform(ImGuiViewport* viewport, void*)
             {
                 PrepareVulkanImGuiTextures(*Current->DeviceOwner, viewport->DrawData);
+                FlushVulkanPendingCommands(*Current->DeviceOwner);
                 Current->Platform.at(viewport)->Render(viewport->DrawData);
             }
             static void PresentPlatform(ImGuiViewport* viewport, void*) { Current->Platform.at(viewport)->Present(); }
@@ -760,6 +763,8 @@ namespace Kans::RenderHardware
             void Render(ImDrawData* data) override
             {
                 PrepareVulkanImGuiTextures(*DeviceOwner, data);
+                // Scene work and UI texture barriers precede the swapchain semaphore submission.
+                FlushVulkanPendingCommands(*DeviceOwner);
                 Main.Render(data);
             }
             void RenderPlatformWindows() override
@@ -812,6 +817,7 @@ namespace Kans::RenderHardware
     {
         auto found = Renderers.find(&window);
         Require(found != Renderers.end(), "Vulkan presentation requires an ImGui renderer");
+        FlushVulkanPendingCommands(device);
         found->second->Present();
         FinishVulkanDeviceWindowFrame(device);
     }

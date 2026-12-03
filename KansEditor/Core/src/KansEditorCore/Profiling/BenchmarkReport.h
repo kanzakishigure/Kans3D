@@ -47,6 +47,7 @@ namespace Kans::Benchmark
     struct FrameTiming
     {
         double SceneUpdateMs = 0, FenceWaitMs = 0;
+        uint64_t QueueSubmits = 0;
     };
     struct CompileNames
     {

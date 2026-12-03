@@ -278,6 +278,7 @@ namespace Kans::Benchmark
             const auto cpu    = frame.CpuMilliseconds();
             const auto gpu    = InputOf(frame).GpuMilliseconds;
             const auto timing = frameTimings.empty() ? FrameTiming {0, frame.FenceWaitMilliseconds()} : frameTimings[i];
+            totals.Work["queue_submits"] += timing.QueueSubmits;
             const auto cpuBusy = (std::max)(0.0, cpu - timing.FenceWaitMs);
             const auto& stages = frame.RenderStages;
             const auto  build  = (std::max)(0.0, stages[1] - frame.RecordedBeforeExecuteMilliseconds);
@@ -309,6 +310,7 @@ namespace Kans::Benchmark
             sample["triangles"]         = frame.Triangles;
             sample["shader_compiles"]   = frame.ShaderCompiles();
             sample["pipeline_compiles"] = frame.PipelineCompiles();
+            sample["queue_submits"]     = timing.QueueSubmits;
             for (size_t stage = 0; stage < cpuBreakdown.size(); ++stage)
                 sample["cpu_breakdown"][CpuMetrics[stage].Key] = cpuBreakdown[stage];
             frames.push_back(sample);

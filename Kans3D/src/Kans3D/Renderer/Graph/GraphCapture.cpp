@@ -2,6 +2,7 @@
 #include "GraphCapture.h"
 #include <cstring>
 #include <glm/gtc/packing.hpp>
+#include "Kans3D/RHI/ProfileSubmission.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 namespace Kans
 {
@@ -210,7 +211,7 @@ namespace Kans
             }
         }
         if (recorded)
-            m_Device->Submit(commands);
+            RenderHardware::QueueGraphCommands(*m_Device, commands);
     }
     void GraphCapture::Convert(RenderHardware::CommandList&                           commands,
                                const RenderHardware::Handle<RenderHardware::Texture>& source,

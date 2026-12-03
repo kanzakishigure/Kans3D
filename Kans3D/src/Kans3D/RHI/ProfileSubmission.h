@@ -1,9 +1,8 @@
 #pragma once
-#ifndef KS_DIST
 #include "RHI.h"
 
 namespace Kans::RenderHardware
 {
-    void SubmitProfiled(Device& device, const Handle<CommandList>& commands, const std::string& name);
+    // Keeps graph work ordered with regular submissions, deferring native submission inside a frame.
+    void QueueGraphCommands(Device& device, const Handle<CommandList>& commands, const char* passName = nullptr);
 }
-#endif
