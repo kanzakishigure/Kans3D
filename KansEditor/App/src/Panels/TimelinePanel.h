@@ -194,6 +194,7 @@ namespace Kans
 
         double    m_Time = 0, m_Scroll = 0;
         float     m_Zoom = 120; // Pixels per second.
+        float     m_RowScroll = 0; // Vertical scroll of the track rows, shared by the names and the canvas.
         bool      m_Snap = true, m_Playing = false;
         float     m_CanvasX = 0;
         Selection m_Selected;

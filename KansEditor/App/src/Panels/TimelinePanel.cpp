@@ -27,6 +27,13 @@ namespace Kans
     {
         constexpr float NameWidth = 220.0f, InspectorWidth = 280.0f, RulerHeight = 24.0f;
 
+        // The rows scroll down until the last one sits above two empty rows (the drop zone for new bindings).
+        float ClampRowScroll(float scroll, size_t rows, float rowHeight, float visible)
+        {
+            const float content = float(rows + 2) * rowHeight;
+            return std::clamp(scroll, 0.0f, std::max(0.0f, content - visible));
+        }
+
         std::filesystem::path Canonical(const std::filesystem::path& path)
         {
             std::error_code error;
@@ -772,7 +779,10 @@ namespace Kans
         if (ImGui::BeginChild("##tracks", {ImGui::GetContentRegionAvail().x - inspector, 0}, ImGuiChildFlags_Borders))
         {
             const float names = EditorTheme::Px(NameWidth);
-            ImGui::BeginChild("##names", {names, 0}, ImGuiChildFlags_None, ImGuiWindowFlags_NoScrollbar);
+            ImGui::BeginChild("##names",
+                              {names, 0},
+                              ImGuiChildFlags_None,
+                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
             DrawNames(rows, rowHeight);
             ImGui::EndChild();
             ImGui::SameLine(0, 0);
@@ -938,14 +948,22 @@ namespace Kans
         const bool  locked = m_Follow.ReadOnly();
         const auto& p    = EditorTheme::Colors();
         auto*       draw = ImGui::GetWindowDrawList();
-        // Rows sit at the same fixed pitch as the canvas, so names and tracks line up.
+        // Rows sit at the same fixed pitch and vertical scroll as the canvas, so names and tracks line up.
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         const float  w      = ImGui::GetContentRegionAvail().x;
+        const float  ruler  = EditorTheme::Px(RulerHeight);
+        const float  height = std::max(ImGui::GetContentRegionAvail().y, 1.0f);
+        if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0)
+            m_RowScroll -= ImGui::GetIO().MouseWheel * rowHeight * 2.0f;
+        m_RowScroll = ClampRowScroll(m_RowScroll, rows.size(), rowHeight, height - ruler);
+        ImGui::PushClipRect({origin.x, origin.y + ruler}, {origin.x + w, origin.y + height}, true);
         for (size_t r = 0; r < rows.size(); ++r)
         {
-            const auto& row = rows[r];
+            const auto&  row = rows[r];
+            const ImVec2 min {origin.x, origin.y + ruler + r * rowHeight - m_RowScroll};
+            if (min.y + rowHeight < origin.y + ruler || min.y > origin.y + height)
+                continue;
             ImGui::PushID(int(r));
-            const ImVec2 min {origin.x, origin.y + EditorTheme::Px(RulerHeight) + r * rowHeight};
             const bool   header =
                 row.Kind == RowKind::Binding || row.Kind == RowKind::Events || row.Kind == RowKind::Cuts;
             if (header)
@@ -1113,7 +1131,7 @@ namespace Kans
             ImGui::PopID();
         }
         // Dropping an entity from the Hierarchy binds it.
-        ImGui::SetCursorScreenPos({origin.x, origin.y + EditorTheme::Px(RulerHeight) + rows.size() * rowHeight});
+        ImGui::SetCursorScreenPos({origin.x, origin.y + ruler + rows.size() * rowHeight - m_RowScroll});
         const ImVec2 rest = ImGui::GetContentRegionAvail();
         ImGui::InvisibleButton("##drop", {std::max(rest.x, 1.0f), std::max(rest.y, ImGui::GetFrameHeight())});
         if (rows.size() <= 2)
@@ -1147,6 +1165,7 @@ namespace Kans
                 }
             ImGui::EndDragDropTarget();
         }
+        ImGui::PopClipRect();
     }
 
     void TimelinePanel::DrawAddTrackMenu(const std::string& binding)
@@ -1233,10 +1252,12 @@ namespace Kans
         const bool following = m_Follow.GetMode() == TimelineFollow::Mode::Following;
         if (locked)
             m_Drag = DragKind::None;
-        // Wheel pans, Ctrl+wheel zooms around the mouse.
+        // Wheel scrolls the rows (together with the names), Shift+wheel or a horizontal wheel pans time,
+        // Ctrl+wheel zooms around the mouse, middle drag pans time.
         if (ImGui::IsWindowHovered())
         {
-            if (io.MouseWheel != 0 || io.MouseWheelH != 0 || ImGui::IsMouseDragging(ImGuiMouseButton_Middle))
+            const float pan = io.MouseWheelH + (io.KeyShift ? io.MouseWheel : 0.0f);
+            if (pan != 0 || ImGui::IsMouseDragging(ImGuiMouseButton_Middle) || (io.KeyCtrl && io.MouseWheel != 0))
                 m_UserScrolledAt = ImGui::GetTime();
             if (io.KeyCtrl && io.MouseWheel != 0)
             {
@@ -1244,8 +1265,13 @@ namespace Kans
                 m_Zoom          = std::clamp(m_Zoom * std::pow(1.15f, io.MouseWheel), 10.0f, 2000.0f);
                 m_Scroll        = at - (io.MousePos.x - m_CanvasX) / m_Zoom;
             }
-            else if (io.MouseWheel != 0 || io.MouseWheelH != 0)
-                m_Scroll -= (io.MouseWheelH + io.MouseWheel) * 40.0 / m_Zoom;
+            else
+            {
+                if (pan != 0)
+                    m_Scroll -= pan * 40.0 / m_Zoom;
+                if (!io.KeyShift && io.MouseWheel != 0)
+                    m_RowScroll -= io.MouseWheel * rowHeight * 2.0f;
+            }
             if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle))
                 m_Scroll -= io.MouseDelta.x / m_Zoom;
             m_Scroll = std::max(-0.5, m_Scroll);
@@ -1265,16 +1291,21 @@ namespace Kans
             if (ImGui::IsItemActive() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
                 m_Drag = DragKind::Playhead;
         }
+        m_RowScroll = ClampRowScroll(m_RowScroll, rows.size(), rowHeight, height - rulerHeight);
+        ImGui::PushClipRect({origin.x, origin.y + rulerHeight}, {origin.x + width, origin.y + height}, true);
         for (size_t r = 0; r < rows.size(); ++r)
         {
-            const ImVec2 min {origin.x, origin.y + rulerHeight + r * rowHeight},
+            const ImVec2 min {origin.x, origin.y + rulerHeight + r * rowHeight - m_RowScroll},
                 max {origin.x + width, min.y + rowHeight};
+            if (max.y < origin.y + rulerHeight || min.y > origin.y + height)
+                continue;
             if (r % 2)
                 draw->AddRectFilled(min, max, Color(p.Raised, 0.35f));
             ImGui::PushID(int(r));
             DrawRow(rows[r], min, max);
             ImGui::PopID();
         }
+        ImGui::PopClipRect();
         // Dragging, with snapping to frames.
         if (m_Drag != DragKind::None)
         {
