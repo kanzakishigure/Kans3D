@@ -25,8 +25,11 @@ namespace Kans
                     if (result.ec != std::errc {} || result.ptr != text.data() + text.size())
                         requested = 0;
                 }
+            // Serial by default: on scenes with small passes (Stellar: ~520 draws over ~215 passes) the
+            // parallel dispatch and encoding overhead outweighs the recording it spreads. Opt in with
+            // SetRecordingWorkers or KANS_RENDER_RECORD_WORKERS until passes are split by draw count.
             const auto hardware = (std::max)(1u, std::thread::hardware_concurrency());
-            return (std::min)({requested ? requested : hardware, hardware, RenderHardware::MaxGraphRecordingWorkers});
+            return (std::min)({requested ? requested : 1u, hardware, RenderHardware::MaxGraphRecordingWorkers});
         }
 
         bool Equal(const RenderHardware::TextureDesc& a, const RenderHardware::TextureDesc& b)

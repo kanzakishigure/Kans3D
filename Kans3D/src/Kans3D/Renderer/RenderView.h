@@ -141,8 +141,10 @@ namespace Kans
         const GpuMesh*                        InstanceMesh      = nullptr;
         const GpuMaterialBindings*            InstanceBindings  = nullptr;
         const GpuShader*                      InstanceShader    = nullptr;
+        uintptr_t                             InstanceProgram   = 0;
         bool                                  InstanceOrdered   = true;
         bool                                  GpuCull           = false;
+        uint64_t                              HistoryIdentity   = 0;
     };
     struct ViewGeometryDraw
     {
@@ -309,6 +311,7 @@ namespace Kans
         uint32_t                                          SpotShadowAtlasSize = 2048; // Pixels per side, at most 4096.
         bool                                              CacheStaticShadows     = true;
         bool                                              BatchStaticMeshes      = true;
+        bool                                              CacheDrawPreparation   = true;
         std::shared_ptr<ShadowResources>                  Shadows;
         std::vector<ViewFogVolume>                        FogVolumes;
         std::vector<FieldRecord>                          FogWind;

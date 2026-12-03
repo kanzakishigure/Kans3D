@@ -92,8 +92,16 @@ namespace Kans
             std::vector<std::pair<size_t, size_t>> Pairs;
             bool                                   KeepOrder = false;
         };
-        std::optional<MaterialOverlap>                  DrawOverlaps;
-        MeshInstanceBatches                             MaterialBatches(const RenderView&       view,
+        DrawPreparationCache*     DrawCache = nullptr;
+        DrawPreparationStatistics DrawPreparation;
+        UniformRange CachedObjectUniforms(size_t index, bool gpu, size_t stride, const glm::vec4& materialRender);
+        std::shared_ptr<const MaterialOverlap> DrawOverlaps;
+        struct MaterialBatchList
+        {
+            MeshInstanceBatches Ordered;
+            std::vector<size_t> Depth, Seed;
+        };
+        std::shared_ptr<const MaterialBatchList>        MaterialBatches(const RenderView&       view,
                                                                         const MaterialSurfaces* surfaces = nullptr,
                                                                         bool                    requireSurface = false,
                                                                         bool                    uncoveredOnly  = false,
@@ -103,8 +111,8 @@ namespace Kans
         std::optional<std::unordered_set<UUID>>         DynamicShadowEntities;
         GraphBuffer                                     CameraCullSource;
         GpuMeshCullPass::BatchTable                     CameraCullTable;
-        const MeshInstanceBatches&                      GetCameraBatches();
-        std::optional<MeshInstanceBatches>              CameraBatches;
+        const MaterialBatchList&                        GetCameraBatches();
+        std::shared_ptr<const MaterialBatchList>        CameraBatches;
         struct CameraDrawGeometry
         {
             const GpuMesh*                  Mesh = nullptr;
@@ -139,14 +147,7 @@ namespace Kans
         std::shared_ptr<FogState>                       Fog;
         FogFrameResources                               FogGrid;
         bool                                            TemporalActive = false, VelocityActive = false;
-        struct VelocityObject
-        {
-            TemporalState::Object                          Current;
-            TemporalState::Object*                         Previous = nullptr;
-            RenderHardware::Handle<RenderHardware::Buffer> SkinPalette;
-            bool Reset = true, Moving = false, UploadedPrevious = false, UploadedCurrent = false;
-        };
-        std::map<TemporalState::Key, VelocityObject> VelocityObjects;
+        std::vector<TemporalState::ObjectHistory*>      VelocityObjects;
         enum class VelocityPass
         {
             Full,

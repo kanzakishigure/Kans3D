@@ -770,6 +770,7 @@ namespace Kans
             }
             result.Graph.SetExecutionDebug(&target.GetFrameProfiler(), statistics.Frame, capture.get());
             pipeline->Build(result.Graph, *rendering);
+            statistics.DrawPreparation = rendering->DrawPreparation;
             // Graphs are per view. Shared material textures render once before this graph's views sample them.
             if (view.Assets)
             {

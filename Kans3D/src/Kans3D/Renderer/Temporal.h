@@ -51,8 +51,37 @@ namespace Kans
             RenderHardware::Handle<RenderHardware::Buffer> PreviousPalette, CurrentPalette;
         };
         using Key = std::tuple<uint64_t, uint64_t, MeshKey, uint32_t>;
-        std::map<Key, Object>                                   Objects;
-        const void*                                             World = nullptr;
+        struct VelocityObject
+        {
+            Object                                         Current;
+            const Object*                                  Previous = nullptr;
+            RenderHardware::Handle<RenderHardware::Buffer> SkinPalette;
+            bool Reset = true, Moving = false, UploadedPrevious = false, UploadedCurrent = false;
+        };
+        struct ObjectHistory
+        {
+            Object         Completed;
+            VelocityObject Pending;
+        };
+        struct DrawHistory
+        {
+            const Key*     KeyInHistory = nullptr;
+            ObjectHistory* History      = nullptr;
+        };
+        std::map<Key, ObjectHistory> Objects;
+        std::vector<DrawHistory>     DrawObjects;
+        void                         PruneObjects(uint64_t frame)
+        {
+            for (auto it = Objects.begin(); it != Objects.end();)
+                if (frame - it->second.Completed.LastSeen >= 4)
+                {
+                    DrawObjects.clear();
+                    it = Objects.erase(it);
+                }
+                else
+                    ++it;
+        }
+        uint64_t                                                World = 0;
         glm::mat4                                               Projection {1}, Current {1}, Previous {1};
         glm::vec4                                               Jitter {0};
         uint64_t                                                Frame = 0;

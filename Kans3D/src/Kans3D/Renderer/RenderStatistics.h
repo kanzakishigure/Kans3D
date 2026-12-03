@@ -88,6 +88,11 @@ namespace Kans
         uint64_t BufferBytes         = 0;
         double   PrepareMilliseconds = 0;
     };
+    struct DrawPreparationStatistics
+    {
+        size_t OverlapBuilds = 0, BatchBuilds = 0, ObjectBuilds = 0;
+        size_t OverlapHits = 0, BatchHits = 0, ObjectHits = 0;
+    };
     struct GpuMeshCullFrameStats;
     struct FrameStatistics
     {
@@ -104,6 +109,7 @@ namespace Kans
         std::shared_ptr<const GpuMeshCullFrameStats> GpuCulling;
         size_t                                       CameraInstanceSlotsUploaded = 0, ShadowInstanceSlotsUploaded = 0;
         StaticBatchStatistics             StaticBatches;
+        DrawPreparationStatistics                    DrawPreparation;
         uint32_t                          DirectionalLights = 0, PointLights = 0, ShadowedLights = 0;
         std::vector<ShadowPassStatistics> Shadows;
         uint64_t CachedShadowCasters = 0, StaticShadowCastersRendered = 0, MovableShadowCastersRendered = 0;

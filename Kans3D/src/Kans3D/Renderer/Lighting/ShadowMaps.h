@@ -61,6 +61,7 @@ namespace Kans
         glm::vec3 Position, Direction, Up;
         uint32_t  StillFrames;
     };
+    struct ShadowDrawCache;
     struct ShadowResources
     {
         RenderHardware::Handle<RenderHardware::Texture>                         Directional;
@@ -77,6 +78,7 @@ namespace Kans
         std::string                                                             StaticCasterKey;
         std::vector<std::shared_ptr<const void>>                                StaticCasterResources;
         uint64_t                                                                StaticRevision = 0;
+        std::shared_ptr<ShadowDrawCache>                                        DrawPreparation;
         void                                                                    InvalidateStaticCaches()
         {
             for (auto& item : StaticCaches)

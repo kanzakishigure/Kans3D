@@ -116,25 +116,24 @@ namespace Kans
             std::vector<InstanceMatrices> matrices;
             std::unordered_map<const GpuMaterialBindings*, PrepassDraw> gpuMaterials;
             std::unordered_set<const BindlessMaterial*>                 bindlessTextures;
-            const auto           upload   = AllocateUniforms(*commands, frameBytes + stride * batches.Groups.size());
+            const auto&          selectedBatches = occlusionSeed ? batches.Seed : batches.Depth;
+            const auto           upload   = AllocateUniforms(*commands, frameBytes + stride * selectedBatches.size());
             auto                 uniforms = upload.Buffer;
-            std::vector<uint8_t> packed(frameBytes + stride * batches.Groups.size());
+            std::vector<uint8_t> packed(frameBytes + stride * selectedBatches.size());
             std::memcpy(packed.data(), &frame, sizeof(frame));
             size_t               range       = 0;
+            bool                 recordedAny        = false;
             const auto           environment        = GetMaterialEnvironment();
             const auto           environmentSampler = Services.GetMaterialEnvironmentSampler();
             const auto           areaFallback       = Assets()->GetAreaLightFallback();
             const auto           shadowFallback     = Assets()->GetShadowFallback();
             CameraCullSubmission submissions(*this, *commands, &cull);
-            for (const auto& batch : batches.Groups)
+            for (const auto index : selectedBatches)
             {
+                KANS_PROFILE_SCOPE("Prepare depth batch resources and draw");
+                const auto& batch    = batches.Ordered.Groups[index];
                 const auto& item = View.MaterialOrder[batch.First];
-                if (item.Text || item.UI || item.AlwaysOnTop || IsTransparentMaterial(item.Render.AlphaMode))
-                    continue;
                 const auto& draw = View.Draws[item.DrawIndex];
-                if (!draw.Ready || draw.ViewMode != SceneViewMode::Lit ||
-                    (occlusionSeed && (!draw.GpuCull || item.Render.AlphaMode != MaterialAlphaMode::Opaque)))
-                    continue;
                 const auto* mesh     = GetMesh(draw.Mesh, false);
                 const auto* bindings = GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
                 const auto* shader   = bindings ? GetShader(draw.Material, bindings->Shader) : nullptr;
@@ -226,12 +225,16 @@ namespace Kans
                 const auto*          bindless = gpu ? CameraMaterial(item.DrawIndex) : nullptr;
                 EngineObjectUniforms object;
                 object.Transform      = draw.Transform;
-                object.NormalMatrix   = gpu ? glm::mat4(1) : glm::transpose(glm::inverse(draw.Transform));
                 object.MaterialRender = {float(item.Render.AlphaMode),
                                          item.Render.AlphaCutoff,
                                          item.Render.DoubleSided ? 1.0f : 0.0f,
                                          item.Render.ReceiveShadows && draw.ReceiveShadows ? 0.0f : 1.0f};
-                data.Frame = data.Object = uniforms;
+                const auto cached =
+                    mesh == draw.InstanceMesh && bindings == draw.InstanceBindings && shader == draw.InstanceShader ?
+                        CachedObjectUniforms(item.DrawIndex, gpu, stride, object.MaterialRender) :
+                        UniformRange {};
+                data.Frame               = uniforms;
+                data.Object              = cached.Buffer ? cached.Buffer : uniforms;
                 data.UniformStorage      = UniformStorage;
                 if (!gpu && !batch.Rest.empty())
                 {
@@ -243,8 +246,12 @@ namespace Kans
                     data.InstanceRender = object.MaterialRender;
                 }
                 data.FrameOffset         = upload.Offset;
-                data.ObjectOffset        = upload.Offset + range * stride + frameBytes;
-                std::memcpy(packed.data() + range * stride + frameBytes, &object, sizeof(object));
+                data.ObjectOffset        = cached.Buffer ? cached.Offset : upload.Offset + range * stride + frameBytes;
+                if (!cached.Buffer)
+                {
+                    object.NormalMatrix = gpu ? glm::mat4(1) : glm::transpose(glm::inverse(draw.Transform));
+                    std::memcpy(packed.data() + range * stride + frameBytes, &object, sizeof(object));
+                }
                 const auto* instance =
                     gpu ? bindings : Assets()->GetInstanceMaterialBindings(*bindings, draw.Parameters);
                 const auto* images = &instance->Images;
@@ -308,6 +315,7 @@ namespace Kans
                 }
                 if (recorded)
                 {
+                    recordedAny = true;
                     if (!occlusionSeed)
                     {
                         if (bindless)
@@ -322,7 +330,7 @@ namespace Kans
                         Stats.PrepassDrawCalls += calls;
                         Stats.PrepassTriangles += uint64_t(mesh->Sections[draw.Section].IndexCount / 3) * batch.Count();
                     }
-                    ++range;
+                    range += !cached.Buffer;
                 }
                 if (!bindless)
                     for (const auto& image : *images)
@@ -339,7 +347,7 @@ namespace Kans
                     sampled(image);
             }
             submissions.Flush();
-            if (range)
+            if (recordedAny)
                 uniforms->Write(upload.Offset, packed.data(), frameBytes + range * stride);
         }
         commands->EndRendering();

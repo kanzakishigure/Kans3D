@@ -50,6 +50,69 @@ namespace Kans
         }
     } // namespace
 
+    struct DrawPreparationCache
+    {
+        struct Box
+        {
+            Bounds World;
+            size_t Order;
+            bool   operator==(const Box& other) const
+            {
+                return Order == other.Order && World.Min == other.World.Min && World.Max == other.World.Max;
+            }
+        };
+        struct BatchInput
+        {
+            size_t    Index = 0;
+            uintptr_t Mesh = 0, Material = 0, Program = 0, Surface = 0;
+            uint64_t  Entity = 0, InstanceRoot = 0;
+            uint32_t  Section = 0, Flags = 0, Render = 0;
+            bool      operator==(const BatchInput& other) const
+            {
+                return std::tie(
+                           Index, Mesh, Material, Program, Surface, Entity, InstanceRoot, Section, Flags, Render) ==
+                       std::tie(other.Index,
+                                other.Mesh,
+                                other.Material,
+                                other.Program,
+                                other.Surface,
+                                other.Entity,
+                                other.InstanceRoot,
+                                other.Section,
+                                other.Flags,
+                                other.Render);
+            }
+        };
+        struct BatchEntry
+        {
+            std::vector<BatchInput>                               Inputs;
+            std::shared_ptr<const RenderFrame::MaterialOverlap>   Overlaps;
+            std::shared_ptr<const RenderFrame::MaterialBatchList> Batches;
+        };
+        uint64_t                                            World = 0;
+        std::vector<Box>                                    Boxes, PendingBoxes;
+        std::shared_ptr<const RenderFrame::MaterialOverlap> Overlaps;
+        std::vector<BatchInput>                             PendingInputs;
+        std::array<BatchEntry, 16>                          Batches;
+        struct ObjectRecord
+        {
+            TemporalState::Key   Identity;
+            AssetID              Material;
+            uint64_t             Generation = 0;
+            uintptr_t            Mesh = 0, Bindings = 0, Program = 0;
+            Bounds               World;
+            EngineObjectUniforms Uniforms;
+            bool                 Valid = false;
+        };
+        struct UniformTable
+        {
+            std::vector<ObjectRecord>                      Objects;
+            RenderHardware::Handle<RenderHardware::Buffer> Buffer;
+            uint64_t                                       Frame = 0;
+        };
+        std::array<UniformTable, 2> UniformTables;
+    };
+
     bool RenderFrame::IncludesSection(UUID entity, UUID instanceRoot, const GpuMesh* mesh, uint32_t section) const
     {
         return View.Highlights.Isolate.empty() ||
@@ -60,6 +123,19 @@ namespace Kans
     void RenderFrame::PrepareDrawLists()
     {
         KANS_PROFILE_SCOPE("Prepare scene draw lists");
+        const char* cacheSwitch = std::getenv("KANS_RENDER_DRAW_CACHE");
+        auto&       storage     = Output.m_DrawPreparation;
+        if (View.CacheDrawPreparation && (!cacheSwitch || std::string_view(cacheSwitch) != "0"))
+        {
+            if (!storage || storage->World != World.GetIdentity())
+            {
+                storage        = std::make_shared<DrawPreparationCache>();
+                storage->World = World.GetIdentity();
+            }
+        }
+        else
+            storage.reset();
+        DrawCache = storage.get();
         CameraBatches.reset();
         DrawOverlaps.reset();
         CameraGeometry.clear();
@@ -120,6 +196,7 @@ namespace Kans
             draw.InstanceMesh          = nullptr;
             draw.InstanceBindings      = nullptr;
             draw.InstanceShader        = nullptr;
+            draw.InstanceProgram       = 0;
             draw.InstanceOrdered       = true;
             draw.GpuCull               = false;
             const auto [mesh, newMesh] = meshes.try_emplace(draw.Mesh);
@@ -173,6 +250,7 @@ namespace Kans
                 draw.InstanceMesh     = geometry;
                 draw.InstanceBindings = state.Bindings;
                 draw.InstanceShader   = state.Shader;
+                draw.InstanceProgram  = reinterpret_cast<uintptr_t>(state.Shader->Program.get());
                 // Authored positions may leave the mesh bounds, and display shaders can split the scope.
                 const bool standard  = IsStandardShader(state.Bindings->Shader);
                 draw.InstanceOrdered = !standard || debug || IsTransparentMaterial(draw.Render.AlphaMode);
@@ -194,6 +272,87 @@ namespace Kans
                 }
             }
         }
+    }
+
+    UniformRange
+    RenderFrame::CachedObjectUniforms(size_t index, bool gpu, size_t stride, const glm::vec4& materialRender)
+    {
+        const auto eligible = [](const ViewShaderDraw& draw) {
+            return draw.EntityID != UUID(0) && draw.InstanceMesh && !draw.Mesh.Stream && !draw.SkinPose &&
+                   !draw.Parameters;
+        };
+        if (!DrawCache || !eligible(View.Draws[index]))
+            return {};
+        using namespace RenderHardware;
+        auto& table = DrawCache->UniformTables[gpu ? 1 : 0];
+        if (table.Frame != Output.GetFrameNumber())
+        {
+            KANS_PROFILE_SCOPE("Validate cached object uniforms");
+            const auto device = GetDevice();
+            const auto limit  = (std::min)(size_t(UINT32_MAX), size_t(device->GetBufferLimits().MaxBufferBytes));
+            if (View.Draws.size() > limit / stride)
+                return {};
+            bool changed = !table.Buffer || table.Objects.size() != View.Draws.size();
+            table.Objects.resize(View.Draws.size());
+            for (size_t i = 0; i < View.Draws.size(); ++i)
+            {
+                const auto& draw   = View.Draws[i];
+                auto&       record = table.Objects[i];
+                if (!eligible(draw) || (gpu && !draw.GpuCull))
+                {
+                    changed |= record.Valid;
+                    record = {};
+                    continue;
+                }
+                const auto&              render = draw.Render;
+                const glm::vec4          state {float(render.AlphaMode),
+                                                render.AlphaCutoff,
+                                                float(render.DoubleSided),
+                                                render.ReceiveShadows && draw.ReceiveShadows ? 0.f : 1.f};
+                const TemporalState::Key identity {
+                    uint64_t(draw.EntityID), uint64_t(draw.InstanceRoot), draw.Mesh, draw.Section};
+                const auto mesh     = reinterpret_cast<uintptr_t>(draw.InstanceMesh);
+                const auto bindings = reinterpret_cast<uintptr_t>(draw.InstanceBindings);
+                if (record.Valid && record.Identity == identity && record.Material == draw.Material &&
+                    record.Generation == draw.HistoryIdentity && record.Mesh == mesh && record.Bindings == bindings &&
+                    record.Program == draw.InstanceProgram && record.World.Min == draw.WorldBounds.Min &&
+                    record.World.Max == draw.WorldBounds.Max && record.Uniforms.Transform == draw.Transform &&
+                    record.Uniforms.MaterialRender == state)
+                {
+                    ++DrawPreparation.ObjectHits;
+                    continue;
+                }
+                ++DrawPreparation.ObjectBuilds;
+                changed = true;
+                record  = {identity,
+                           draw.Material,
+                           draw.HistoryIdentity,
+                           mesh,
+                           bindings,
+                           draw.InstanceProgram,
+                           draw.WorldBounds,
+                           {draw.Transform, gpu ? glm::mat4(1) : glm::transpose(glm::inverse(draw.Transform)), state},
+                           true};
+            }
+            if (changed)
+            {
+                // Submitted bind groups own the previous uniform buffer until retirement.
+                table.Buffer.reset();
+                std::vector<uint8_t> bytes(table.Objects.size() * stride);
+                for (size_t i = 0; i < table.Objects.size(); ++i)
+                    if (table.Objects[i].Valid)
+                        std::memcpy(
+                            bytes.data() + i * stride, &table.Objects[i].Uniforms, sizeof(EngineObjectUniforms));
+                auto buffer = device->CreateBuffer({bytes.size(), BufferUsage::Uniform, MemoryUsage::Upload});
+                buffer->Write(0, bytes.data(), bytes.size());
+                table.Buffer = std::move(buffer);
+            }
+            table.Frame = Output.GetFrameNumber();
+        }
+        const auto& record = table.Objects[index];
+        return record.Valid && record.Uniforms.MaterialRender == materialRender ?
+                   UniformRange {table.Buffer, index * stride} :
+                   UniformRange {};
     }
 
     glm::mat4 RenderFrame::CameraCullProjection(bool jitter) const
@@ -260,7 +419,7 @@ namespace Kans
         CameraCullSource = source.Update(graph, *GetDevice(), std::move(instances));
     }
 
-    const MeshInstanceBatches& RenderFrame::GetCameraBatches()
+    const RenderFrame::MaterialBatchList& RenderFrame::GetCameraBatches()
     {
         if (!CameraBatches)
             CameraBatches = MaterialBatches(View, nullptr, false, false, bool(CameraMaterials));
@@ -342,23 +501,21 @@ namespace Kans
             bindless);
     }
 
-    MeshInstanceBatches RenderFrame::MaterialBatches(const RenderView&       view,
-                                                     const MaterialSurfaces* surfaces,
-                                                     bool                    requireSurface,
-                                                     bool                    uncoveredOnly,
-                                                     bool                    bindless)
+    std::shared_ptr<const RenderFrame::MaterialBatchList> RenderFrame::MaterialBatches(const RenderView&       view,
+                                                                                       const MaterialSurfaces* surfaces,
+                                                                                       bool requireSurface,
+                                                                                       bool uncoveredOnly,
+                                                                                       bool bindless)
     {
-        KANS_PROFILE_SCOPE("Group scene instances");
+#ifdef TRACY_ENABLE
+        ZoneNamedN(grouping, "Group scene instances", true);
+#endif
         // Moving a draw across different bindings can change the winner at equal depth.
         // Find overlapping bounds once and preserve their original submission order.
-        const auto findOverlaps = [&] {
-            MaterialOverlap result;
-            struct Box
-            {
-                Bounds World;
-                size_t Order;
-            };
-            std::vector<Box> boxes;
+        using Box                = DrawPreparationCache::Box;
+        const auto collectBounds = [&](std::vector<Box>& boxes) {
+            boxes.clear();
+            boxes.reserve(view.MaterialOrder.size());
             for (size_t i = 0; i < view.MaterialOrder.size(); ++i)
             {
                 const auto& item = view.MaterialOrder[i];
@@ -369,30 +526,48 @@ namespace Kans
                     continue;
                 const auto bounds =
                     draw.HasWorldBounds ? draw.WorldBounds : draw.LocalBounds.Transformed(draw.Transform);
-                if (!bounds.IsValid() || !std::isfinite(bounds.Min.x) || !std::isfinite(bounds.Max.x))
-                {
-                    result.KeepOrder = true;
-                    return result;
-                }
                 boxes.push_back({bounds, i});
+            }
+        };
+        const auto findOverlaps = [&](std::vector<Box> boxes) {
+            KANS_PROFILE_SCOPE("Find overlapping draw bounds");
+            MaterialOverlap result;
+            if (std::any_of(boxes.begin(), boxes.end(), [](const Box& box) {
+                    return !box.World.IsValid() || !std::isfinite(box.World.Min.x) || !std::isfinite(box.World.Max.x);
+                }))
+            {
+                result.KeepOrder = true;
+                return result;
             }
             std::sort(
                 boxes.begin(), boxes.end(), [](const Box& a, const Box& b) { return a.World.Min.x < b.World.Min.x; });
             // A highly overlapping scene can make a sweep quadratic. In that case
             // keep submission order and still combine consecutive matches.
             const auto budget = boxes.size() * 192;
-            size_t     checks = 0;
+            // Count X-axis candidates without walking a dense pair set.
+            if (boxes.size() > 192)
+            {
+                size_t candidates = 0;
+                for (size_t i = 0; i < boxes.size(); ++i)
+                {
+                    const auto begin = boxes.begin() + i + 1;
+                    const auto end =
+                        std::upper_bound(begin, boxes.end(), boxes[i].World.Max.x, [](float x, const Box& box) {
+                            return x < box.World.Min.x;
+                        });
+                    candidates += size_t(end - begin);
+                    if (candidates > budget)
+                    {
+                        result.KeepOrder = true;
+                        return result;
+                    }
+                }
+            }
             for (size_t i = 0; i < boxes.size(); ++i)
             {
                 const auto& a = boxes[i];
                 for (size_t j = i + 1; j < boxes.size() && a.World.Max.x >= boxes[j].World.Min.x; ++j)
                 {
-                    if (++checks > budget)
-                    {
-                        result.Pairs.clear();
-                        result.KeepOrder = true;
-                        return result;
-                    }
                     const auto& b = boxes[j];
                     if (a.World.Max.y >= b.World.Min.y && b.World.Max.y >= a.World.Min.y &&
                         a.World.Max.z >= b.World.Min.z && b.World.Max.z >= a.World.Min.z)
@@ -402,21 +577,122 @@ namespace Kans
             std::sort(result.Pairs.begin(), result.Pairs.end());
             return result;
         };
-        MaterialOverlap supplied;
-        if (&view == &View)
+        auto* cache   = &view == &View ? DrawCache : nullptr;
+        auto  overlap = &view == &View ? DrawOverlaps : nullptr;
+        if (!overlap)
         {
-            if (!DrawOverlaps)
-                DrawOverlaps = findOverlaps();
+            if (cache)
+            {
+                collectBounds(cache->PendingBoxes);
+                if (cache->Overlaps && cache->Boxes == cache->PendingBoxes)
+                    ++DrawPreparation.OverlapHits;
+                else
+                {
+                    auto rebuilt = findOverlaps(cache->PendingBoxes);
+                    if (!cache->Overlaps || cache->Overlaps->KeepOrder != rebuilt.KeepOrder ||
+                        cache->Overlaps->Pairs != rebuilt.Pairs)
+                        cache->Overlaps = std::make_shared<MaterialOverlap>(std::move(rebuilt));
+                    cache->Boxes.swap(cache->PendingBoxes);
+                    ++DrawPreparation.OverlapBuilds;
+                }
+                overlap = cache->Overlaps;
+            }
+            else
+            {
+                std::vector<Box> boxes;
+                collectBounds(boxes);
+                overlap = std::make_shared<MaterialOverlap>(findOverlaps(std::move(boxes)));
+                ++DrawPreparation.OverlapBuilds;
+            }
+            if (&view == &View)
+                DrawOverlaps = overlap;
         }
-        else
-            supplied = findOverlaps();
-        const auto&         overlaps = &view == &View ? *DrawOverlaps : supplied;
-        auto                pair     = overlaps.Pairs.begin();
-        std::vector<size_t>    groupByOrder(view.MaterialOrder.size(), SIZE_MAX);
-        MeshInstanceBatches batches;
+        const auto&            overlaps = *overlap;
         std::optional<Frustum> velocityFrustum;
         if (requireSurface && GpuCulling)
             velocityFrustum.emplace(CameraCullProjection(false));
+        const auto velocityVisible = [&](const ViewShaderDraw& draw) {
+            return !velocityFrustum || !draw.GpuCull ||
+                   velocityFrustum->Intersects(draw.HasWorldBounds ? draw.WorldBounds :
+                                                                     draw.LocalBounds.Transformed(draw.Transform));
+        };
+        DrawPreparationCache::BatchEntry* entry = nullptr;
+        if (cache && (!surfaces || surfaces == &PrepassDraws || surfaces == &VelocitySurfaceDraws))
+        {
+            KANS_PROFILE_SCOPE("Validate cached material batches");
+            // Each variant has its own material coverage and visibility requirements.
+            const size_t kind = size_t(surfaces != nullptr) | size_t(requireSurface) << 1 | size_t(uncoveredOnly) << 2 |
+                                size_t(bindless) << 3;
+            entry             = &cache->Batches[kind];
+            auto& inputs      = cache->PendingInputs;
+            inputs.clear();
+            inputs.reserve(view.MaterialOrder.size());
+            const auto renderFlags = [](const MaterialRenderState& render) {
+                return uint32_t(render.AlphaMode) | uint32_t(render.DoubleSided) << 8 |
+                       uint32_t(render.ReceiveShadows) << 9 | uint32_t(render.TemporalResponse) << 10;
+            };
+            for (const auto& item : view.MaterialOrder)
+            {
+                DrawPreparationCache::BatchInput input;
+                input.Index  = item.DrawIndex;
+                input.Flags  = uint32_t(item.Text) | uint32_t(item.UI) << 1 | uint32_t(item.AlwaysOnTop) << 2;
+                input.Render = renderFlags(item.Render);
+                if (!item.Text && !item.UI && !item.AlwaysOnTop)
+                {
+                    const auto& draw    = view.Draws[item.DrawIndex];
+                    const auto* surface = surfaces ? surfaces->Get(item.DrawIndex) : nullptr;
+                    input.Mesh          = reinterpret_cast<uintptr_t>(draw.InstanceMesh);
+                    input.Material      = reinterpret_cast<uintptr_t>(draw.InstanceBindings);
+                    input.Program       = draw.InstanceProgram;
+                    input.Surface       = surface ? reinterpret_cast<uintptr_t>(surface->Material.get()) : 0;
+                    input.Entity        = uint64_t(draw.EntityID);
+                    input.InstanceRoot  = uint64_t(draw.InstanceRoot);
+                    input.Section       = draw.Section;
+                    input.Flags |= uint32_t(draw.InstanceOrdered) << 3 | uint32_t(draw.GpuCull) << 4 |
+                                   uint32_t(surface != nullptr) << 5 |
+                                   uint32_t(uncoveredOnly && PrepassDraws.Get(item.DrawIndex)) << 6 |
+                                   uint32_t(bindless && CameraMaterial(item.DrawIndex)) << 7 |
+                                   uint32_t(draw.ViewMode) << 8 | uint32_t(draw.Stencil) << 16 |
+                                   uint32_t(draw.ReceiveShadows) << 20 | uint32_t(velocityVisible(draw)) << 21 |
+                                   uint32_t(draw.Ready) << 22;
+                    input.Render |= renderFlags(draw.Render) << 16;
+                }
+                inputs.push_back(input);
+            }
+            if (entry->Overlaps == overlap && entry->Inputs == inputs)
+            {
+                ++DrawPreparation.BatchHits;
+                return entry->Batches;
+            }
+        }
+        KANS_PROFILE_SCOPE("Group and sort draw batches");
+        auto                pair = overlaps.Pairs.begin();
+        std::vector<size_t> groupByOrder(view.MaterialOrder.size(), SIZE_MAX);
+        auto                result  = std::make_shared<MaterialBatchList>();
+        auto&               batches = result->Ordered;
+        ++DrawPreparation.BatchBuilds;
+        const auto finish = [&] {
+            if (!surfaces && &view == &View)
+                for (size_t i = 0; i < batches.Groups.size(); ++i)
+                {
+                    const auto& item = view.MaterialOrder[batches.Groups[i].First];
+                    if (item.Text || item.UI || item.AlwaysOnTop || IsTransparentMaterial(item.Render.AlphaMode))
+                        continue;
+                    const auto& draw = view.Draws[item.DrawIndex];
+                    if (!draw.Ready || draw.ViewMode != SceneViewMode::Lit)
+                        continue;
+                    result->Depth.push_back(i);
+                    if (draw.GpuCull && item.Render.AlphaMode == MaterialAlphaMode::Opaque)
+                        result->Seed.push_back(i);
+                }
+            if (entry)
+            {
+                entry->Inputs.swap(cache->PendingInputs);
+                entry->Overlaps = overlap;
+                entry->Batches  = result;
+            }
+            return result;
+        };
         for (size_t i = 0; i < view.MaterialOrder.size(); ++i)
         {
             const auto& item    = view.MaterialOrder[i];
@@ -436,9 +712,7 @@ namespace Kans
 
             const auto& draw = view.Draws[item.DrawIndex];
             // Velocity preserves GD1's visibility-dependent CPU transform history.
-            if (velocityFrustum && draw.GpuCull &&
-                !velocityFrustum->Intersects(draw.HasWorldBounds ? draw.WorldBounds :
-                                                                   draw.LocalBounds.Transformed(draw.Transform)))
+            if (!velocityVisible(draw))
                 continue;
             const auto*    material = bindless ? CameraMaterial(item.DrawIndex) : nullptr;
             const uint32_t state =
@@ -463,7 +737,7 @@ namespace Kans
                                           });
         }
         if (overlaps.KeepOrder || batches.Groups.size() < 2)
-            return batches;
+            return finish();
         // A pair of intersecting bounds may contain equal-depth primitives. Keep
         // both groups at their prior positions so their winner is unchanged.
         std::vector<bool> fixed(batches.Groups.size(), false);
@@ -488,7 +762,7 @@ namespace Kans
             const auto  index = batches.Groups[i].First;
             const auto& item  = view.MaterialOrder[index];
             const auto* draw  = item.Text || item.UI || item.AlwaysOnTop ? nullptr : &view.Draws[item.DrawIndex];
-            if (fixed[i] || !draw || draw->InstanceOrdered || !draw->InstanceShader)
+            if (fixed[i] || !draw || draw->InstanceOrdered || !draw->InstanceProgram)
             {
                 sortRun(i);
                 start = i + 1;
@@ -499,11 +773,8 @@ namespace Kans
                                            uint32_t(surfaces && surfaces->Get(item.DrawIndex)) << 2;
             const uint32_t pipelineState = uint32_t(item.Render.DoubleSided) | uint32_t(item.Render.AlphaMode) << 1 |
                                            uint32_t(item.Render.TemporalResponse) << 5 | uint32_t(draw->Stencil) << 8;
-            const auto     pipeline =
-                pipelines
-                    .try_emplace(
-                        std::make_pair(reinterpret_cast<uintptr_t>(draw->InstanceShader->Program.get()), pipelineState),
-                        uint32_t(pipelines.size()))
+            const auto pipeline =
+                pipelines.try_emplace(std::make_pair(draw->InstanceProgram, pipelineState), uint32_t(pipelines.size()))
                     .first->second;
             const auto materialID =
                 material ? 0 : materials.try_emplace(draw->InstanceBindings, uint32_t(materials.size())).first->second;
@@ -511,7 +782,7 @@ namespace Kans
             keys[index]     = MaterialSortKey(variant, pipeline, materialID, mesh);
         }
         sortRun(batches.Groups.size());
-        return batches;
+        return finish();
     }
 
     bool RenderFrame::HasMaterialPass(const RenderView& view, const std::string& tag)
@@ -567,10 +838,9 @@ namespace Kans
             }
             shared = !covered || !uncovered;
         }
-        const auto  localBatches = shared ?
-                                       MeshInstanceBatches() :
-                                       MaterialBatches(view, tag.empty() && !suppliedView ? &PrepassDraws : nullptr);
-        const auto& batches      = shared ? GetCameraBatches() : localBatches;
+        const auto localBatches =
+            shared ? nullptr : MaterialBatches(view, tag.empty() && !suppliedView ? &PrepassDraws : nullptr);
+        const auto&                   batches = (shared ? GetCameraBatches() : *localBatches).Ordered;
         std::vector<InstanceMatrices> matrices;
         auto*               commands = &commandList;
         EngineFrameUniforms frame = View.LightingUniforms ? *View.LightingUniforms : MakeLightingUniforms(View.Scene);
@@ -794,7 +1064,6 @@ namespace Kans
             const auto*          bindless = gpu ? CameraMaterial(item.DrawIndex) : nullptr;
             EngineObjectUniforms object;
             object.Transform      = draw.Transform;
-            object.NormalMatrix   = gpu ? glm::mat4(1) : glm::transpose(glm::inverse(draw.Transform));
             object.MaterialRender = {float(render.AlphaMode),
                                      render.AlphaCutoff,
                                      render.DoubleSided ? 1.0f : 0.0f,
@@ -803,7 +1072,16 @@ namespace Kans
                 object.MaterialRender.x = 4.0f;
             if (Samples > 1 && !MSAAResolved && render.AlphaMode == MaterialAlphaMode::Dithered)
                 object.MaterialRender.x = 5.0f;
-            objects->Write(objectUpload.Offset + range * objectStride, &object, sizeof(object));
+            auto objectUniform = primary && mesh == draw.InstanceMesh && bindings == draw.InstanceBindings &&
+                                         shader == draw.InstanceShader ?
+                                     CachedObjectUniforms(item.DrawIndex, gpu, objectStride, object.MaterialRender) :
+                                     UniformRange {};
+            if (!objectUniform.Buffer)
+            {
+                object.NormalMatrix = gpu ? glm::mat4(1) : glm::transpose(glm::inverse(draw.Transform));
+                objectUniform       = {objects, objectUpload.Offset + range * objectStride};
+                objects->Write(objectUniform.Offset, &object, sizeof(object));
+            }
             MaterialPassData pass;
             if (!gpu && !batch.Rest.empty())
             {
@@ -819,10 +1097,10 @@ namespace Kans
             pass.Palette            = mesh->Skin ? Assets()->GetSkinningPalette(draw.SkinPose, mesh) :
                                                    RenderHardware::Handle<RenderHardware::Buffer>();
             pass.Frame              = frames;
-            pass.Object             = objects;
+            pass.Object             = objectUniform.Buffer;
             pass.UniformStorage     = UniformStorage;
             pass.FrameOffset        = frameUpload.Offset + frameRange * frameStride;
-            pass.ObjectOffset       = objectUpload.Offset + range * objectStride;
+            pass.ObjectOffset       = objectUniform.Offset;
             pass.Shadows            = View.Shadows;
             pass.Environment        = environment;
             if (prepass && !IsTransparentMaterial(item.Render.AlphaMode) &&

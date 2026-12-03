@@ -178,7 +178,7 @@ namespace Kans
         // Run an imported-resource prefix without touching transient allocations.
         // Its access history survives subsequent pass additions and compilation.
         void                                      ExecuteImportedPrefix(RenderHardware::Device& device);
-        // Zero uses KANS_RENDER_RECORD_WORKERS or the hardware-based default. One records on the owner.
+        // Zero uses KANS_RENDER_RECORD_WORKERS, else one. One records on the owner; more are capped by hardware.
         void SetRecordingWorkers(unsigned workers) { m_RecordingWorkers = workers; }
         void                                      ReleaseRecorders()
         {

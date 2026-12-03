@@ -63,12 +63,13 @@ namespace Kans
         const auto projection = View.Scene.sceneCamera.camera.GetProjectionMatrix();
         const auto current =
             DeviceProjection(projection * View.Scene.sceneCamera.viewMatrix, GetDevice()->GetCoordinateConventions());
-        state.Reset       = !state.Valid || View.CameraCut || state.Projection != projection || state.World != &World;
+        state.Reset =
+            !state.Valid || View.CameraCut || state.Projection != projection || state.World != World.GetIdentity();
         state.Previous    = state.Reset ? current : state.Current;
         state.Current     = current;
         state.Projection  = projection;
         state.Valid       = true;
-        state.World       = &World;
+        state.World       = World.GetIdentity();
         state.Frame       = Output.GetFrameNumber();
         const auto jitter =
             (View.TemporalJitter || View.EffectiveAA == AntiAliasing::TAA) ?
@@ -78,11 +79,7 @@ namespace Kans
                 glm::vec2(0);
         Output.SetJitter(jitter);
         state.Jitter = glm::vec4(jitter, 2.f * jitter / glm::vec2(View.Viewport));
-        for (auto it = state.Objects.begin(); it != state.Objects.end();)
-            if (state.Frame - it->second.LastSeen >= 4)
-                it = state.Objects.erase(it);
-            else
-                ++it;
+        state.PruneObjects(state.Frame);
     }
     void RenderFrame::ApplyTemporalUniforms(EngineFrameUniforms& frame) const
     {
@@ -344,7 +341,7 @@ void main() {
             }))
             return;
         const auto batches = MaterialBatches(View, &surfaces, true, drawStatic);
-        if (drawStatic && batches.Groups.empty())
+        if (drawStatic && batches->Ordered.Groups.empty())
             return;
         if (!drawStatic)
         {
@@ -641,25 +638,54 @@ void main() {
             ++Stats.VelocityDrawCalls;
             ++drawsRecorded;
         };
-        const auto trackObject = [&](const ViewShaderDraw& draw, const GpuMesh* mesh, VelocityObject& anonymous) {
+        using VelocityObject = TemporalState::VelocityObject;
+        if (DrawCache)
+            state.DrawObjects.resize(View.Draws.size());
+        else
+            state.DrawObjects.clear();
+        const auto trackObject = [&](size_t index, const GpuMesh* mesh, VelocityObject& anonymous) {
+            KANS_PROFILE_SCOPE("Update object velocity history");
+            const auto&     draw   = View.Draws[index];
             VelocityObject* object = &anonymous;
             bool            first  = true;
             if (draw.EntityID != UUID(0))
             {
-                const TemporalState::Key key {
-                    uint64_t(draw.EntityID), uint64_t(draw.InstanceRoot), draw.Mesh, draw.Section};
-                const auto [it, inserted] = VelocityObjects.try_emplace(key);
-                object                    = &it->second;
-                first                     = inserted;
+                auto*                         slot    = DrawCache ? &state.DrawObjects[index] : nullptr;
+                TemporalState::ObjectHistory* history = nullptr;
+                if (slot && slot->KeyInHistory)
+                {
+                    const auto& [entity, root, geometry, section] = *slot->KeyInHistory;
+                    if (entity == uint64_t(draw.EntityID) && root == uint64_t(draw.InstanceRoot) &&
+                        geometry == draw.Mesh && section == draw.Section)
+                        history = slot->History;
+                }
+                if (!history)
+                {
+                    const auto it =
+                        state.Objects
+                            .try_emplace(TemporalState::Key {
+                                uint64_t(draw.EntityID), uint64_t(draw.InstanceRoot), draw.Mesh, draw.Section})
+                            .first;
+                    history = &it->second;
+                    if (slot)
+                        *slot = {&it->first, history};
+                }
+                object = &history->Pending;
+                first  = object->Current.LastSeen != state.Frame;
                 if (first)
-                    object->Previous = &state.Objects[key];
+                {
+                    *object          = {};
+                    object->Previous = &history->Completed;
+                    VelocityObjects.push_back(history);
+                }
             }
             auto& current = object->Current;
             if (first)
             {
                 current.Transform    = draw.Transform;
                 current.LastSeen     = state.Frame;
-                current.Identity     = World.TemporalIdentity(draw.EntityID, draw.InstanceRoot);
+                current.Identity     = draw.HistoryIdentity ? draw.HistoryIdentity :
+                                                              World.TemporalIdentity(draw.EntityID, draw.InstanceRoot);
                 current.Geometry     = mesh->GeometryIdentity();
                 if (mesh->Skin)
                 {
@@ -681,8 +707,9 @@ void main() {
             }
             return object;
         };
-        for (const auto& batch : batches.Groups)
+        for (const auto& batch : batches->Ordered.Groups)
         {
+            KANS_PROFILE_SCOPE("Prepare velocity batch resources and draw");
             const auto& item     = View.MaterialOrder[batch.First];
             const auto* surface  = surfaces.Get(item.DrawIndex);
             const auto& draw     = View.Draws[item.DrawIndex];
@@ -695,7 +722,7 @@ void main() {
             const bool     skinned   = bool(mesh->Skin);
             const bool     instanced = !batch.Rest.empty();
             VelocityObject anonymous;
-            auto*          object   = trackObject(draw, mesh, anonymous);
+            auto*          object   = trackObject(item.DrawIndex, mesh, anonymous);
             auto&          current  = object->Current;
             const auto& previous = object->Reset ? current : *object->Previous;
             motionMatrices.clear();
@@ -707,8 +734,7 @@ void main() {
                 for (auto index : batch.Rest)
                 {
                     VelocityObject otherAnonymous;
-                    const auto&    member = View.Draws[View.MaterialOrder[index].DrawIndex];
-                    const auto*    other  = trackObject(member, mesh, otherAnonymous);
+                    const auto*    other = trackObject(View.MaterialOrder[index].DrawIndex, mesh, otherAnonymous);
                     if (other->Moving || drawStatic)
                         motionMatrices.push_back(
                             {other->Current.Transform,
@@ -915,8 +941,11 @@ void main() {
     void RenderFrame::CommitVelocityHistory()
     {
         // Both passes read the same prior pose. Move this frame's CPU palette into history only once.
-        for (auto& [key, object] : VelocityObjects)
-            *object.Previous = std::move(object.Current);
+        for (auto* history : VelocityObjects)
+        {
+            history->Completed = std::move(history->Pending.Current);
+            history->Pending   = {};
+        }
         VelocityObjects.clear();
     }
     void RenderFrame::BuildDisplayDepth(RenderGraph& graph, RenderFrame& display)

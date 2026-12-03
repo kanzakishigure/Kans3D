@@ -853,7 +853,12 @@ namespace Kans
             output.Meshes.push_back(submission);
             if (!record.MeshSource && record.Key.Asset.IsValid())
                 output.UnresolvedMeshes.insert(record.Key.Asset);
+            const auto root =
+                submission.InstanceRoot ? m_Scene->GetEntityByUUID(submission.InstanceRoot) : Entity {handle, m_Scene};
+            const uint64_t identity = (uint64_t(uint32_t(handle)) + 1) |
+                                      ((submission.InstanceRoot && root ? uint64_t(uint32_t(root)) + 1 : 0) << 32);
             for (const auto& proxy : record.Draws)
+            {
                 output.Draws.push_back({proxy.Mesh,
                                         proxy.Transform,
                                         proxy.Material,
@@ -874,9 +879,9 @@ namespace Kans
                                         proxy.RenderCustomDepth,
                                         proxy.CustomStencil,
                                         proxy.RenderMobility});
-            if (auto root =
-                    m_Scene->GetEntityByUUID(submission.InstanceRoot ? submission.InstanceRoot : submission.EntityID);
-                root && root.HasComponent<MaterialParameterDriversComponent>())
+                output.Draws.back().HistoryIdentity = identity;
+            }
+            if (root && root.HasComponent<MaterialParameterDriversComponent>())
                 for (size_t i = output.Draws.size() - record.Draws.size(); i < output.Draws.size(); ++i)
                 {
                     const auto& drivers = root.GetComponent<MaterialParameterDriversComponent>();

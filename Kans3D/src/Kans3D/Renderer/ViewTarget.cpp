@@ -128,11 +128,7 @@ namespace Kans
         {
             m_Temporal->Valid = false;
             m_Temporal->ReflectionValid = false;
-            for (auto it = m_Temporal->Objects.begin(); it != m_Temporal->Objects.end();)
-                if (m_FrameNumber - it->second.LastSeen >= 4)
-                    it = m_Temporal->Objects.erase(it);
-                else
-                    ++it;
+            m_Temporal->PruneObjects(m_FrameNumber);
         }
     }
     void ViewTarget::EnsureVelocity()
