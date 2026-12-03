@@ -15,7 +15,13 @@ execute_process(COMMAND "${CMAKE_COMMAND}" -S "${PROJECT_SOURCE_DIR}/script/Plug
 if(NOT _kans_result EQUAL 0)
     message(FATAL_ERROR "Plugin parser configure failed: ${_kans_output}\n${_kans_error}")
 endif()
-execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_kans_plugin_tool}" --config Release -j2
+# Visual Studio maps -j to MSBuild worker nodes, which cannot connect under the Codex Windows
+# sandbox (restricted token); the tool is tiny, so build it with one node there.
+set(_kans_plugin_jobs -j2)
+if(CMAKE_GENERATOR MATCHES "Visual Studio")
+    set(_kans_plugin_jobs -- /m:1 /nr:false)
+endif()
+execute_process(COMMAND "${CMAKE_COMMAND}" --build "${_kans_plugin_tool}" --config Release ${_kans_plugin_jobs}
     RESULT_VARIABLE _kans_result OUTPUT_VARIABLE _kans_output ERROR_VARIABLE _kans_error)
 if(NOT _kans_result EQUAL 0)
     message(FATAL_ERROR "Plugin parser build failed: ${_kans_output}\n${_kans_error}")
