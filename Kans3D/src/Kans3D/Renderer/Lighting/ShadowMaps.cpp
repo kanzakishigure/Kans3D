@@ -6,6 +6,7 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Renderer/2D/TextRenderer.h"
 #include "Kans3D/Renderer/Features/ParticleRenderFeature.h"
+#include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/DepthNormals.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
@@ -517,19 +518,22 @@ namespace Kans
                 if (!m_Dispatches)
                 {
                     m_Dispatches = std::make_shared<std::vector<Dispatch>>();
-                    m_Pass       = m_Graph.AddPass("Shadow skinning",
-                                                   GraphPassKind::Compute,
-                                                   {},
-                                                   [jobs = m_Dispatches, storage = m_Frame.UniformStorage](auto& c) {
-                                                 c.Commands.Retain(storage);
-                                                 for (const auto& job : *jobs)
-                                                 {
-                                                     c.Commands.BindComputePipeline(job.Pipeline);
-                                                     c.Commands.BindGroup(job.Group);
-                                                     c.Commands.PushConstants(0, &job.Vertices, sizeof(job.Vertices));
-                                                     c.Commands.Dispatch(job.Width, job.Height, 1);
-                                                 }
-                                                   });
+                    m_Pass       = m_Graph.AddPass(
+                        "Shadow skinning",
+                        GraphPassKind::Compute,
+                        {},
+                        [jobs = m_Dispatches, storage = m_Frame.UniformStorage](auto& c) {
+                            c.Commands.Retain(storage);
+                            for (const auto& job : *jobs)
+                            {
+                                c.Commands.BindComputePipeline(job.Pipeline);
+                                c.Commands.BindGroup(job.Group);
+                                c.Commands.PushConstants(0, &job.Vertices, sizeof(job.Vertices));
+                                c.Commands.Dispatch(job.Width, job.Height, 1);
+                            }
+                        },
+                        false,
+                        RenderGraph::Recording::Parallel);
                 }
                 BindGroupDesc group {pipeline->GetDesc().GroupLayouts.front()};
                 for (uint32_t i = 0; i < inputs.size(); ++i)
@@ -934,28 +938,32 @@ void main() {
         desc.Rasterizer.Cull   = CullMode::None;
         desc.Blends.resize(1);
         auto pipeline = frame.Services.CachedPipeline(desc);
-        graph.AddPass("Spot cookie projection atlas",
-                      std::move(uses),
-                      [target, images, layout, pipeline, sampler = resources.CookieSampler](auto& c) {
-                          RenderingDesc render;
-                          render.Colors.push_back({c.Texture(target)});
-                          c.Commands.BeginRendering(render);
-                          c.Commands.BindPipeline(pipeline);
-                          for (uint32_t slot = 0; slot < images.size(); ++slot)
-                          {
-                              uint32_t x = slot % 8 * 128, y = slot / 8 * 128;
-                              c.Commands.SetViewport({float(x), float(y), 128, 128});
-                              c.Commands.SetScissor({int32_t(x), int32_t(y), 128, 128});
-                              glm::vec2 origin(x, y);
-                              c.Commands.PushConstants(0, &origin, sizeof(origin));
-                              BindGroupDesc group;
-                              group.Layout = layout;
-                              group.Entries.push_back({0, {}, 0, 0, images[slot], sampler});
-                              c.Commands.BindGroup(c.Device.CreateBindGroup(group));
-                              c.Commands.Draw(3);
-                          }
-                          c.Commands.EndRendering();
-                      });
+        graph.AddPass(
+            "Spot cookie projection atlas",
+            std::move(uses),
+            [target, images, layout, pipeline, sampler = resources.CookieSampler](auto& c) {
+                RenderingDesc render;
+                render.Colors.push_back({c.Texture(target)});
+                c.Commands.BeginRendering(render);
+                c.Commands.BindPipeline(pipeline);
+                for (uint32_t slot = 0; slot < images.size(); ++slot)
+                {
+                    uint32_t x = slot % 8 * 128, y = slot / 8 * 128;
+                    c.Commands.SetViewport({float(x), float(y), 128, 128});
+                    c.Commands.SetScissor({int32_t(x), int32_t(y), 128, 128});
+                    glm::vec2 origin(x, y);
+                    c.Commands.PushConstants(0, &origin, sizeof(origin));
+                    BindGroupDesc group;
+                    group.Layout = layout;
+                    group.Entries.push_back({0, {}, 0, 0, images[slot], sampler});
+                    c.Commands.BindGroup(c.Device.CreateBindGroup(group));
+                    c.Commands.Draw(3);
+                }
+                c.Commands.EndRendering();
+            },
+            false,
+            GraphPassKind::Graphics,
+            RenderGraph::Recording::Parallel);
     }
     void BuildShadowPasses(RenderGraph& graph, RenderFrame& frame)
     {
@@ -1508,7 +1516,8 @@ void main() {
             const auto           recordStart = RenderClockMilliseconds();
             const auto    cullMatrix = border ? ShadowBorderFrustum(matrix, *border, settings.Resolution) : matrix;
             const Frustum frustum(cullMatrix);
-            auto          commands = device->CreateCommandList();
+            PreparedGraphicsCommands preparedCommands;
+            auto*                    commands = &preparedCommands;
             if (list.Geometry)
                 commands->Retain(list.Geometry);
             KANS_FRAME_STAT(commands->SetDrawCategory(DrawCategory::Shadow);)
@@ -1891,7 +1900,8 @@ void main() {
                                            GraphTexture(-1),
                                            glm::mat4(1),
                                            &list.BatchData);
-            auto pass = graph.AddRecordedPass(std::move(name), std::move(uses), commands, recordMilliseconds);
+            auto pass =
+                std::move(preparedCommands).AddPass(graph, std::move(name), std::move(uses), recordMilliseconds);
             if (pass)
                 graph.OrderAfter(pass, pass - 1);
             return pass;

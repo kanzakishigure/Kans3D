@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
@@ -73,7 +74,8 @@ namespace Kans
                 uses.push_back({id, GraphAccess::SampledRead});
         };
         const auto    start    = RenderClockMilliseconds();
-        auto          commands = device->CreateCommandList();
+        PreparedGraphicsCommands preparedCommands;
+        auto*                    commands = &preparedCommands;
         auto          cull = CameraCullSource.Index != uint32_t(-1) ? GpuCulling->Prepare(*device, View.Draws.size()) :
                                                                       GpuMeshCullPass();
         RenderingDesc target;
@@ -357,7 +359,7 @@ namespace Kans
                                  nullptr,
                                  &CameraCullTable,
                                  UniformStorage);
-        const auto pass = graph.AddRecordedPass(name, std::move(uses), commands, recordMilliseconds);
+        const auto pass = std::move(preparedCommands).AddPass(graph, name, std::move(uses), recordMilliseconds);
         if (pass)
             graph.OrderAfter(pass, pass - 1);
         if (GpuCulling && CameraCullSource.Index != uint32_t(-1))

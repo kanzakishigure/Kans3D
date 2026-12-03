@@ -2,6 +2,7 @@
 #include "Temporal.h"
 #include <mutex>
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
 #include "Kans3D/Renderer/Shading/DepthNormals.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/SkinningSource.h"
@@ -305,18 +306,26 @@ void main() {
             auto gpuPipeline = frame.Services.CachedPipeline(pipeline);
             auto group       = storage->Group(
                 *device, {state.FullscreenLayout, {{0, buffer, 0, bytes}, {1, {}, 0, 0, input, state.PointSampler}}});
-            Order(graph, graph.AddPass(name, std::move(uses), [gpuPipeline, group, output, storage](auto& c) {
-                c.Commands.Retain(storage);
-                RenderingDesc target;
-                target.Colors.push_back({output, {}, LoadOp::Discard});
-                c.Commands.BeginRendering(target);
-                c.Commands.SetViewport({0, 0, float(output->GetDesc().Width), float(output->GetDesc().Height)});
-                c.Commands.SetScissor({0, 0, output->GetDesc().Width, output->GetDesc().Height});
-                c.Commands.BindPipeline(gpuPipeline);
-                c.Commands.BindGroup(group);
-                c.Commands.Draw(3);
-                c.Commands.EndRendering();
-            }));
+            Order(graph,
+                  graph.AddPass(
+                      name,
+                      std::move(uses),
+                      [gpuPipeline, group, output, storage](auto& c) {
+                          c.Commands.Retain(storage);
+                          RenderingDesc target;
+                          target.Colors.push_back({output, {}, LoadOp::Discard});
+                          c.Commands.BeginRendering(target);
+                          c.Commands.SetViewport(
+                              {0, 0, float(output->GetDesc().Width), float(output->GetDesc().Height)});
+                          c.Commands.SetScissor({0, 0, output->GetDesc().Width, output->GetDesc().Height});
+                          c.Commands.BindPipeline(gpuPipeline);
+                          c.Commands.BindGroup(group);
+                          c.Commands.Draw(3);
+                          c.Commands.EndRendering();
+                      },
+                      false,
+                      GraphPassKind::Graphics,
+                      RenderGraph::Recording::Parallel));
         }
         bool SamePalette(const std::vector<glm::mat4>& a, const std::vector<glm::mat4>& b)
         {
@@ -365,7 +374,8 @@ void main() {
                        {{depth, GraphAccess::SampledRead}, {velocity, GraphAccess::ColorWrite}});
         }
         const auto    recordStart = RenderClockMilliseconds();
-        auto          commands = device->CreateCommandList();
+        PreparedGraphicsCommands preparedCommands;
+        auto*                    commands = &preparedCommands;
         RenderingDesc target;
         target.Colors.push_back({Output.GetVelocity(), {}, LoadOp::Load});
         target.Depth.Target  = Output.GetDepth();
@@ -893,11 +903,11 @@ void main() {
             commands->EndRendering();
         if (!drawStatic || drawsRecorded)
         {
-            const auto recorded =
-                graph.AddRecordedPass(drawStatic ? "Object velocity (post-opaque)" : "Object velocity",
-                                      std::move(uses),
-                                      commands,
-                                      RenderClockMilliseconds() - recordStart);
+            const auto recorded = std::move(preparedCommands)
+                                      .AddPass(graph,
+                                               drawStatic ? "Object velocity (post-opaque)" : "Object velocity",
+                                               std::move(uses),
+                                               RenderClockMilliseconds() - recordStart);
             graph.SetPassIndirectGeometry(recorded, indirectTriangles, pooledMotion.size());
             Order(graph, recorded);
         }
@@ -942,21 +952,24 @@ void main() {
         pipeline.DepthStencil.DepthCompare                                 = CompareOp::Always;
         auto gpu                                                           = Services.CachedPipeline(pipeline);
         Order(graph,
-              graph.AddPass("Display depth (unjittered)",
-                            {{src, GraphAccess::SampledRead}, {dst, GraphAccess::DepthWrite}},
-                            [gpu, group, output](auto& c) {
-                                RenderingDesc target;
-                                target.Depth.Target = output;
-                                target.Depth.Load   = LoadOp::Clear;
-                                c.Commands.BeginRendering(target);
-                                c.Commands.SetViewport(
-                                    {0, 0, float(output->GetDesc().Width), float(output->GetDesc().Height)});
-                                c.Commands.SetScissor({0, 0, output->GetDesc().Width, output->GetDesc().Height});
-                                c.Commands.BindPipeline(gpu);
-                                c.Commands.BindGroup(group);
-                                c.Commands.Draw(3);
-                                c.Commands.EndRendering();
-                            }));
+              graph.AddPass(
+                  "Display depth (unjittered)",
+                  {{src, GraphAccess::SampledRead}, {dst, GraphAccess::DepthWrite}},
+                  [gpu, group, output](auto& c) {
+                      RenderingDesc target;
+                      target.Depth.Target = output;
+                      target.Depth.Load   = LoadOp::Clear;
+                      c.Commands.BeginRendering(target);
+                      c.Commands.SetViewport({0, 0, float(output->GetDesc().Width), float(output->GetDesc().Height)});
+                      c.Commands.SetScissor({0, 0, output->GetDesc().Width, output->GetDesc().Height});
+                      c.Commands.BindPipeline(gpu);
+                      c.Commands.BindGroup(group);
+                      c.Commands.Draw(3);
+                      c.Commands.EndRendering();
+                  },
+                  false,
+                  GraphPassKind::Graphics,
+                  RenderGraph::Recording::Parallel));
         // Scene materials only write stencil reference 1. Preserve it for legacy stencil outlines;
         // post-material custom stencil is independently rasterized at display size.
         if (std::none_of(View.Draws.begin(), View.Draws.end(), [](const auto& draw) {
@@ -984,21 +997,24 @@ void main() {
         pipeline.DepthStencil.Back                                         = pipeline.DepthStencil.Front;
         auto stencilPipeline                                               = Services.CachedPipeline(pipeline);
         Order(graph,
-              graph.AddPass("Display stencil (unjittered)",
-                            {{src, GraphAccess::SampledRead}, {dst, GraphAccess::DepthReadWrite}},
-                            [stencilPipeline, stencilBindings, output](auto& c) {
-                                RenderingDesc target;
-                                target.Depth.Target = output;
-                                target.Depth.Load   = LoadOp::Load;
-                                c.Commands.BeginRendering(target);
-                                c.Commands.SetViewport(
-                                    {0, 0, float(output->GetDesc().Width), float(output->GetDesc().Height)});
-                                c.Commands.SetScissor({0, 0, output->GetDesc().Width, output->GetDesc().Height});
-                                c.Commands.BindPipeline(stencilPipeline);
-                                c.Commands.BindGroup(stencilBindings);
-                                c.Commands.Draw(3);
-                                c.Commands.EndRendering();
-                            }));
+              graph.AddPass(
+                  "Display stencil (unjittered)",
+                  {{src, GraphAccess::SampledRead}, {dst, GraphAccess::DepthReadWrite}},
+                  [stencilPipeline, stencilBindings, output](auto& c) {
+                      RenderingDesc target;
+                      target.Depth.Target = output;
+                      target.Depth.Load   = LoadOp::Load;
+                      c.Commands.BeginRendering(target);
+                      c.Commands.SetViewport({0, 0, float(output->GetDesc().Width), float(output->GetDesc().Height)});
+                      c.Commands.SetScissor({0, 0, output->GetDesc().Width, output->GetDesc().Height});
+                      c.Commands.BindPipeline(stencilPipeline);
+                      c.Commands.BindGroup(stencilBindings);
+                      c.Commands.Draw(3);
+                      c.Commands.EndRendering();
+                  },
+                  false,
+                  GraphPassKind::Graphics,
+                  RenderGraph::Recording::Parallel));
     }
     void RenderFrame::BuildDebugBuffer(RenderGraph& graph)
     {

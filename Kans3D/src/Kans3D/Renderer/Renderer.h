@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include <map>
+#include <shared_mutex>
 #include <tuple>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/Window.h"
@@ -108,7 +109,12 @@ namespace Kans
         uint64_t m_EnvironmentPrecomputeCount = 0;
         std::map<std::tuple<std::string, std::string, std::string>, RenderHardware::Handle<RenderHardware::Shader>>
                                                                                           m_InternalPrograms;
-        std::unordered_map<std::string, RenderHardware::Handle<RenderHardware::Pipeline>> m_InternalPipelines;
+        struct PipelineShard
+        {
+            std::shared_mutex                                                                 Mutex;
+            std::unordered_map<std::string, RenderHardware::Handle<RenderHardware::Pipeline>> Entries;
+        };
+        std::array<PipelineShard, 16>                                                     m_InternalPipelines;
         RenderHardware::Handle<RenderHardware::Sampler>                                   m_IBLSampler;
         std::array<RenderHardware::Handle<RenderHardware::Texture>, 3>                    m_BlackEnvironment;
         std::optional<GpuMesh>                                                            m_Cube;

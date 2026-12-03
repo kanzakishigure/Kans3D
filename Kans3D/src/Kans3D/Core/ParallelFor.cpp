@@ -2,13 +2,20 @@
 #include "ParallelFor.h"
 namespace Kans
 {
+    namespace
+    {
+        thread_local unsigned s_WorkerIndex = unsigned(-1);
+    }
+
+    unsigned ParallelFor::WorkerIndex() { return s_WorkerIndex; }
+
     ParallelFor::ParallelFor(unsigned workers)
     {
         workers = std::min(workers, std::max(1u, std::thread::hardware_concurrency()));
         try
         {
             for (unsigned i = 0; i < workers; ++i)
-                m_Threads.emplace_back([this] { Worker(); });
+                m_Threads.emplace_back([this, i] { Worker(i); });
         }
         catch (...)
         {
@@ -32,7 +39,7 @@ namespace Kans
         for (auto& t : m_Threads)
             t.join();
     }
-    void ParallelFor::Run(size_t count, void* context, void (*function)(void*, size_t))
+    void ParallelFor::Run(size_t count, void* context, void (*function)(void*, size_t), bool fixedLanes)
     {
         if (m_Threads.empty())
         {
@@ -44,14 +51,16 @@ namespace Kans
         m_Count     = count;
         m_Context   = context;
         m_Function  = function;
+        m_FixedLanes = fixedLanes;
         m_Next      = 0;
         m_Remaining = m_Threads.size();
         ++m_Generation;
         m_Start.notify_all();
         m_Done.wait(lock, [this] { return m_Remaining == 0; });
     }
-    void ParallelFor::Worker()
+    void ParallelFor::Worker(unsigned index)
     {
+        s_WorkerIndex = index;
         KANS_PROFILE_THREAD("Parallel jobs");
         size_t                       generation = 0;
         std::unique_lock             lock(m_Mutex);
@@ -62,12 +71,20 @@ namespace Kans
                 return;
             generation = m_Generation;
             lock.unlock();
-            for (;;)
+            if (m_FixedLanes)
             {
-                auto i = m_Next.fetch_add(1, std::memory_order_relaxed);
-                if (i >= m_Count)
-                    break;
-                m_Function(m_Context, i);
+                for (size_t i = index; i < m_Count; i += m_Threads.size())
+                    m_Function(m_Context, i);
+            }
+            else
+            {
+                for (;;)
+                {
+                    auto i = m_Next.fetch_add(1, std::memory_order_relaxed);
+                    if (i >= m_Count)
+                        break;
+                    m_Function(m_Context, i);
+                }
             }
             lock.lock();
             if (--m_Remaining == 0)

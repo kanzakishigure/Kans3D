@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ParticleRenderFeature.h"
+#include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
 #include "Kans3D/Renderer/Particles/ParticleSprite.h"
@@ -538,17 +539,21 @@ namespace Kans
             if (frame->Samples > 1 && !frame->MSAAResolved)
             {
                 auto msDepth = frame->MSDepth;
-                graph.AddPass("VFX resolve scene depth",
-                              {{msDepth, GraphAccess::DepthReadWrite}, {sourceDepth, GraphAccess::DepthWrite}},
-                              [msDepth, sourceDepth](auto& c) {
-                                  RenderingDesc resolve;
-                                  resolve.Depth.Target        = c.Texture(msDepth);
-                                  resolve.Depth.Load          = LoadOp::Load;
-                                  resolve.Depth.Store         = StoreOp::Store;
-                                  resolve.Depth.ResolveTarget = c.Texture(sourceDepth);
-                                  c.Commands.BeginRendering(resolve);
-                                  c.Commands.EndRendering();
-                              });
+                graph.AddPass(
+                    "VFX resolve scene depth",
+                    {{msDepth, GraphAccess::DepthReadWrite}, {sourceDepth, GraphAccess::DepthWrite}},
+                    [msDepth, sourceDepth](auto& c) {
+                        RenderingDesc resolve;
+                        resolve.Depth.Target        = c.Texture(msDepth);
+                        resolve.Depth.Load          = LoadOp::Load;
+                        resolve.Depth.Store         = StoreOp::Store;
+                        resolve.Depth.ResolveTarget = c.Texture(sourceDepth);
+                        c.Commands.BeginRendering(resolve);
+                        c.Commands.EndRendering();
+                    },
+                    false,
+                    GraphPassKind::Graphics,
+                    RenderGraph::Recording::Parallel);
             }
             auto desc  = frame->Output.GetDepth()->GetDesc();
             desc.Usage = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::CopyDestination;
@@ -567,7 +572,8 @@ namespace Kans
                 GraphPassKind::Transfer,
                 {{sourceDepth, GraphAccess::TransferRead}, {depth, GraphAccess::TransferWrite}},
                 [sourceDepth, depth](auto& c) { c.Commands.CopyTexture(c.Texture(sourceDepth), {}, c.Texture(depth)); },
-                true);
+                true,
+                RenderGraph::Recording::Parallel);
         }
         else if (!draws.empty())
         {
@@ -790,94 +796,97 @@ namespace Kans
                                                                   Filter::Nearest,
                                                                   AddressMode::ClampToEdge,
                                                                   AddressMode::ClampToEdge});
-                graph.AddPass(std::string(ribbon    ? "VFX ribbon " :
-                                          draw.Mesh ? "VFX mesh " :
-                                                      "VFX sprite ") +
-                                  draw.Emitter->Compiled->Settings.Name,
-                              std::move(uses),
-                              [frame,
-                               emitter = draw.Emitter,
-                               mesh    = draw.Mesh,
-                               shader,
-                               bindings,
-                               pass,
-                               sprite,
-                               a,
-                               al,
-                               sampler,
-                               depth,
-                               materialHDR,
-                               previousHDR](auto& c) mutable {
-                                  BindGroupDesc group;
-                                  group.Layout  = pass.VertexLayout;
-                                  group.Entries = {{0, a, 0, a->GetDesc().Bytes},
-                                                   {1, al, 0, al->GetDesc().Bytes},
-                                                   {2, sprite, 0, sizeof(ParticleSpriteUniforms)}};
-                                  BindGroupEntry sceneDepth;
-                                  sceneDepth.Slot            = 3;
-                                  sceneDepth.TextureResource = c.Texture(depth);
-                                  sceneDepth.SamplerResource = sampler;
-                                  group.Entries.push_back(sceneDepth);
-                                  pass.VertexGroup = c.Device.CreateBindGroup(group);
-                                  PatchFrameExposure(*frame, c.Commands, pass.Frame);
-                                  const auto post  = frame->View.GetPostProcessSettings();
-                                  const auto tone  = [&](bool inverse) {
-                                      KANS_FRAME_STAT(c.Commands.SetDrawCategory(DrawCategory::Post);)
-                                      frame->Services.GetToneMapping().Record(
-                                          c.Device,
-                                          c.Commands,
-                                          inverse ? frame->Colors()[0] : frame->HDR(),
-                                          inverse ? std::vector<Handle<RenderHardware::Texture>> {frame->HDR()} :
-                                                    frame->Colors(),
-                                          post.Exposure,
-                                          inverse,
-                                          post.ToneMapping,
-                                          post.ColorGrading,
-                                          post.ColorGrading.LUT.IsValid() ?
-                                              frame->Assets()->GetTextureResource(post.ColorGrading.LUT) :
-                                              Handle<RenderHardware::Texture> {},
-                                          frame->View.GPUExposure);
-                                  };
-                                  bool inputHDR = frame->Samples > 1 ? frame->PostProcessHDR : previousHDR;
-                                  if (!inputHDR)
-                                      tone(true);
-                                  if (!materialHDR)
-                                      tone(false);
-                                  c.Commands.BeginRendering(frame->MaterialTarget(LoadOp::Load, materialHDR));
-                                  KANS_FRAME_STAT(c.Commands.SetDrawCategory(
-                                      IsTransparentMaterial(pass.Render.AlphaMode) ? DrawCategory::Transparent :
-                                                                                     DrawCategory::Opaque);)
-                                  GpuMesh empty;
-                                  bool    recorded = false;
-                                  try
-                                  {
-                                      RecordMaterialDraw(*frame->Assets(),
-                                                         c.Commands,
-                                                         *shader,
-                                                         *bindings,
-                                                         mesh ? *mesh : empty,
-                                                         pass,
-                                                         nullptr,
-                                                         &recorded);
-                                  }
-                                  catch (const std::exception& error)
-                                  {
-                                      // Pipeline creation precedes all draw commands. Keep the HDR conversions
-                                      // and close rendering so later passes see the expected color representation.
-                                      emitter->Fail(error.what());
-                                  }
-                                  c.Commands.EndRendering();
-                                  if (!materialHDR)
-                                      tone(true);
-                                  frame->PostProcessHDR = true;
-                                  if (!frame->DeferToneMapping && frame->View.EffectiveAA != AntiAliasing::TAA)
-                                      tone(false);
-                                  if (recorded)
-                                  {
-                                      ++frame->Stats.DrawCalls;
-                                      ++frame->Stats.ParticleDraws;
-                                  }
-                              });
+                const auto drawPass = graph.AddPass(std::string(ribbon    ? "VFX ribbon " :
+                                                                draw.Mesh ? "VFX mesh " :
+                                                                            "VFX sprite ") +
+                                                        draw.Emitter->Compiled->Settings.Name,
+                                                    std::move(uses),
+                                                    {});
+                PreparedGraphicsCommands::PrepareInOrder(
+                    graph,
+                    drawPass,
+                    [frame,
+                     emitter = draw.Emitter,
+                     mesh    = draw.Mesh,
+                     shader,
+                     bindings,
+                     pass,
+                     sprite,
+                     a,
+                     al,
+                     sampler,
+                     depth,
+                     materialHDR,
+                     previousHDR](auto& c) mutable {
+                        BindGroupDesc group;
+                        group.Layout  = pass.VertexLayout;
+                        group.Entries = {{0, a, 0, a->GetDesc().Bytes},
+                                         {1, al, 0, al->GetDesc().Bytes},
+                                         {2, sprite, 0, sizeof(ParticleSpriteUniforms)}};
+                        BindGroupEntry sceneDepth;
+                        sceneDepth.Slot            = 3;
+                        sceneDepth.TextureResource = c.Texture(depth);
+                        sceneDepth.SamplerResource = sampler;
+                        group.Entries.push_back(sceneDepth);
+                        pass.VertexGroup = c.Device.CreateBindGroup(group);
+                        PatchFrameExposure(*frame, c.Commands, pass.Frame);
+                        const auto post = frame->View.GetPostProcessSettings();
+                        const auto tone = [&](bool inverse) {
+                            KANS_FRAME_STAT(c.Commands.SetDrawCategory(DrawCategory::Post);)
+                            frame->Services.GetToneMapping().Record(
+                                c.Device,
+                                c.Commands,
+                                inverse ? frame->Colors()[0] : frame->HDR(),
+                                inverse ? std::vector<Handle<RenderHardware::Texture>> {frame->HDR()} : frame->Colors(),
+                                post.Exposure,
+                                inverse,
+                                post.ToneMapping,
+                                post.ColorGrading,
+                                post.ColorGrading.LUT.IsValid() ?
+                                    frame->Assets()->GetTextureResource(post.ColorGrading.LUT) :
+                                    Handle<RenderHardware::Texture> {},
+                                frame->View.GPUExposure);
+                        };
+                        bool inputHDR = frame->Samples > 1 ? frame->PostProcessHDR : previousHDR;
+                        if (!inputHDR)
+                            tone(true);
+                        if (!materialHDR)
+                            tone(false);
+                        c.Commands.BeginRendering(frame->MaterialTarget(LoadOp::Load, materialHDR));
+                        KANS_FRAME_STAT(c.Commands.SetDrawCategory(IsTransparentMaterial(pass.Render.AlphaMode) ?
+                                                                       DrawCategory::Transparent :
+                                                                       DrawCategory::Opaque);)
+                        GpuMesh empty;
+                        bool    recorded = false;
+                        try
+                        {
+                            RecordMaterialDraw(*frame->Assets(),
+                                               c.Commands,
+                                               *shader,
+                                               *bindings,
+                                               mesh ? *mesh : empty,
+                                               pass,
+                                               nullptr,
+                                               &recorded);
+                        }
+                        catch (const std::exception& error)
+                        {
+                            // Pipeline creation precedes all draw commands. Keep the HDR conversions
+                            // and close rendering so later passes see the expected color representation.
+                            emitter->Fail(error.what());
+                        }
+                        c.Commands.EndRendering();
+                        if (!materialHDR)
+                            tone(true);
+                        frame->PostProcessHDR = true;
+                        if (!frame->DeferToneMapping && frame->View.EffectiveAA != AntiAliasing::TAA)
+                            tone(false);
+                        if (recorded)
+                        {
+                            ++frame->Stats.DrawCalls;
+                            ++frame->Stats.ParticleDraws;
+                        }
+                    });
                 graph.GuardPipelineFailures(
                     first,
                     [&emitter](const auto& error) { emitter.Fail(error); },

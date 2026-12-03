@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <string>
 #include <string_view>
+#include <vector>
 #include "Kans3D/Core/Debug/Profiler.h"
 #include "Kans3D/RHI/RHI.h"
 
@@ -91,11 +93,14 @@ namespace Kans
         }
     };
     inline thread_local ProfileCompileNames* ProfileCompileCapture = nullptr;
+    inline thread_local std::vector<std::string>* ProfileWorkerPipelineCompiles = nullptr;
 
     inline void RecordProfileCompile(std::string_view name, bool pipeline)
     {
         if (ProfileCompileCapture)
             ProfileCompileCapture->Record(name, pipeline);
+        if (pipeline && ProfileWorkerPipelineCompiles)
+            ProfileWorkerPipelineCompiles->emplace_back(name);
     }
 #endif
 

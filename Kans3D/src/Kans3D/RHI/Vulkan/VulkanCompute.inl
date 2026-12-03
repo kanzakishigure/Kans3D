@@ -103,14 +103,17 @@ void PrepareCompute(const std::shared_ptr<VKBuffer>& indirect = {})
     }
     if (indirect)
         uses->Buffer(indirect, {VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT});
-    Recorded.push_back([pipeline = BoundCompute, groups = Groups, offsets = GroupOffsets, push = PushData, uses](
-                           Execution& e) {
-        uses->Prepare(e, {});
+    RecordBarrierCommand([pipeline = BoundCompute, groups = Groups, offsets = GroupOffsets, push = PushData, uses](
+                             Execution& e) {
+        if (!e.Planned)
+            uses->Prepare(e, {});
         e.FlushBarriers();
+        if (!e.Native)
+            return;
         vkCmdBindPipeline(e.Native, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->Native);
         KANS_FRAME_STAT(if (e.Owner->Native.ProfileFrames) {
-            ++e.Owner->Native.FrameCounters.PipelineBinds;
-            e.Owner->Native.FrameCounters.DescriptorSetBinds += pipeline->Desc.GroupLayouts.size();
+            ++e.Counters.PipelineBinds;
+            e.Counters.DescriptorSetBinds += pipeline->Desc.GroupLayouts.size();
         })
         for (const auto& l : pipeline->Desc.GroupLayouts)
         {
@@ -154,9 +157,14 @@ void ExportComputeReadbacks()
             }
         }
     if (!buffers.empty())
-        Recorded.push_back([buffers](Execution& e) {
+        RecordBarrierCommand([buffers](Execution& e) {
             for (const auto& b : buffers)
             {
+                if (e.Planned)
+                {
+                    e.FlushBarriers();
+                    continue;
+                }
                 const auto producer = b->Last;
                 e.Use(*b, HostRead);
                 e.FlushBarriers();
@@ -262,15 +270,17 @@ void FillBuffer(const Handle<Buffer>& handle, size_t offset, size_t bytes, uint3
             "Invalid buffer fill usage/alignment");
     Range(b->Desc.Bytes, offset, bytes);
     Mark(b);
-    Recorded.push_back([b, offset, bytes, value](Execution& e) {
+    RecordBarrierCommand([b, offset, bytes, value](Execution& e) {
         e.Use(*b, BufferClearWrite);
         e.FlushBarriers();
-        vkCmdFillBuffer(e.Native, b->Native, offset, bytes, value);
+        if (e.Native)
+            vkCmdFillBuffer(e.Native, b->Native, offset, bytes, value);
         if (b->Desc.Memory == MemoryUsage::Readback)
         {
             e.Use(*b, HostRead);
             e.FlushBarriers();
-            b->Last = BufferClearWrite;
+            if (!e.Planned)
+                b->Last = BufferClearWrite;
         }
     });
 }
@@ -282,20 +292,31 @@ void UpdateBuffer(const Handle<Buffer>& handle, size_t offset, const void* data,
                 bytes <= 65536,
             "Invalid buffer update (4-byte alignment, maximum 64 KiB)");
     Range(b->Desc.Bytes, offset, bytes);
-    if (Owner->BufferWrites)
-        Owner->BufferWrites(b->Desc, offset, data, bytes);
+    CheckReadback(*b);
     Mark(b);
     std::vector<uint32_t> copy(bytes / 4);
     std::memcpy(copy.data(), data, bytes);
-    Recorded.push_back([b, offset, copy = std::move(copy)](Execution& e) {
+    if (Owner->BufferWrites)
+    {
+        if (std::this_thread::get_id() == Owner->Thread)
+            Owner->BufferWrites(b->Desc, offset, data, bytes);
+        else
+            DeferredBufferWrites.emplace_back([owner = Owner, b, offset, copy] {
+                if (owner->BufferWrites)
+                    owner->BufferWrites(b->Desc, offset, copy.data(), copy.size() * sizeof(uint32_t));
+            });
+    }
+    RecordBarrierCommand([b, offset, copy = std::move(copy)](Execution& e) {
         e.Use(*b, BufferClearWrite);
         e.FlushBarriers();
-        vkCmdUpdateBuffer(e.Native, b->Native, offset, copy.size() * 4, copy.data());
+        if (e.Native)
+            vkCmdUpdateBuffer(e.Native, b->Native, offset, copy.size() * 4, copy.data());
         if (b->Desc.Memory == MemoryUsage::Readback)
         {
             e.Use(*b, HostRead);
             e.FlushBarriers();
-            b->Last = BufferClearWrite;
+            if (!e.Planned)
+                b->Last = BufferClearWrite;
         }
     });
 }
@@ -305,7 +326,7 @@ void ClearStorageTexture(const Handle<Texture>& handle, const std::array<float, 
     auto t = Cast<VKTexture>(handle, Owner);
     Require(Has(t->Desc.Usage, TextureUsage::Storage) && !Info(t->Desc.PixelFormat).Depth(),
             "Clear requires a colour storage texture");
-    Recorded.push_back([t, color, integer](Execution& e) {
+    RecordBarrierCommand([t, color, integer](Execution& e) {
         for (uint32_t face = 0; face < t->Desc.ArrayLayers * (t->Desc.Dimension == TextureDimension::Cube ? 6 : 1);
              ++face)
             for (uint32_t mip = 0; mip < t->Desc.MipLevels; ++mip)
@@ -322,6 +343,7 @@ void ClearStorageTexture(const Handle<Texture>& handle, const std::array<float, 
                                        t->Desc.MipLevels,
                                        0,
                                        t->Desc.Dimension == TextureDimension::Cube ? 6 : t->Desc.ArrayLayers};
-        vkCmdClearColorImage(e.Native, t->Native, VK_IMAGE_LAYOUT_GENERAL, &value, 1, &range);
+        if (e.Native)
+            vkCmdClearColorImage(e.Native, t->Native, VK_IMAGE_LAYOUT_GENERAL, &value, 1, &range);
     });
 }

@@ -174,7 +174,16 @@ namespace Kans
     }
     RenderHardware::Handle<RenderHardware::Pipeline> Renderer::CachedPipeline(const RenderHardware::PipelineDesc& desc)
     {
-        auto& pipeline = m_InternalPipelines[RenderHardware::Detail::PipelineKey(desc)];
+        auto  key   = RenderHardware::Detail::PipelineKey(desc);
+        auto& shard = m_InternalPipelines[std::hash<std::string> {}(key) % m_InternalPipelines.size()];
+        {
+            std::shared_lock lock(shard.Mutex);
+            auto             found = shard.Entries.find(key);
+            if (found != shard.Entries.end() && found->second)
+                return found->second;
+        }
+        std::unique_lock lock(shard.Mutex);
+        auto&            pipeline = shard.Entries[std::move(key)];
         if (!pipeline)
             pipeline = m_Device->CreatePipeline(desc);
         return pipeline;

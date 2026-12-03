@@ -142,11 +142,14 @@ namespace Kans
                 const auto& ticks = chunks[chunk];
                 for (size_t i = 0; i < ordered.size(); ++i)
                 {
-                    const auto&  pass  = *ordered[i];
-                    const double start = double((ticks[i * 2] - origin) & mask) * scale;
-                    const double end   = start + double((ticks[i * 2 + 1] - ticks[i * 2]) & mask) * scale;
+                    const auto& pass      = *ordered[i];
+                    const auto  beginTick = ticks[i * 2];
+                    const auto  endTick   = ticks[i * 2 + 1];
+                    // Convert both endpoints from the same origin so adjacent equal ticks stay equal.
+                    const double start = double((beginTick - origin) & mask) * scale;
+                    const double end   = double((endTick - origin) & mask) * scale;
                     completed.Passes.push_back({pass.ID, pass.Name, pass.ExecutionIndex, start, end, pass.Kind});
-                    completed.PassMilliseconds += end - start;
+                    completed.PassMilliseconds += double((endTick - beginTick) & mask) * scale;
                     completed.FrameMilliseconds = (std::max)(completed.FrameMilliseconds.value_or(0), end);
                 }
                 m_Free.emplace_back(ticks.size(), std::move(pending.Queries));

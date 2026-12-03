@@ -385,7 +385,7 @@ struct VKSet
             allocation.descriptorSetCount = 1;
             allocation.pSetLayouts = &layout.Native;
             Check(vkAllocateDescriptorSets(device, &allocation, &Native));
-            ++Memory.Owner->DescriptorAllocations;
+            ++Memory.Owner->RecordingDescriptors().Allocations;
             return;
         }
         auto [pool, set] = Memory.Owner->AllocateSet(layout.Native);
@@ -405,6 +405,8 @@ struct VKGroup final : BindGroup
     VKGroup(std::shared_ptr<State> owner, BindGroupDesc desc) : Memory {std::move(owner)}, Desc(std::move(desc))
     {
         auto  layout  = Cast<VKLayout>(Desc.Layout, Memory.Owner);
+        if (layout->BindlessCount)
+            Memory.Owner->CheckThread();
         auto& entries = Desc.Entries;
         std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return a.Slot < b.Slot; });
         Require(entries.size() + size_t(layout->BindlessCount != 0) == layout->Desc.Entries.size(),
@@ -500,8 +502,9 @@ struct VKGroup final : BindGroup
             writes[i].pBufferInfo     = buffer ? &buffers[i] : nullptr;
             writes[i].pImageInfo      = texture || sampler ? &images[i] : nullptr;
         }
+        auto& cache = Memory.Owner->RecordingDescriptors().Cache;
         if (layout->Desc.Group == 0)
-            Set = Memory.Owner->DescriptorCache[key].lock();
+            Set = cache[key].lock();
         if (!Set)
         {
             Set = std::make_shared<VKSet>(Memory.Owner, std::move(resources), *layout);
@@ -509,7 +512,7 @@ struct VKGroup final : BindGroup
                 write.dstSet = Set->Native;
             vkUpdateDescriptorSets(Memory.Owner->Native.Logical, uint32_t(writes.size()), writes.data(), 0, nullptr);
             if (layout->Desc.Group == 0)
-                Memory.Owner->DescriptorCache[std::move(key)] = Set;
+                cache[std::move(key)] = Set;
         }
     }
 };

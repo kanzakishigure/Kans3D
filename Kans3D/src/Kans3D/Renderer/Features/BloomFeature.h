@@ -30,14 +30,14 @@ namespace Kans
         {
             glm::vec4 OutputSize {0}, Curve {0}, Options {0}, Tint {1};
         };
-        void Record(RenderGraphContext&                             context,
-                    unsigned                                        stage,
-                    GraphTexture                                    source,
-                    GraphTexture                                    fine,
-                    GraphTexture                                    target,
-                    GraphTexture                                    dirt,
-                    const Parameters&                               parameters,
-                    RenderHardware::Handle<RenderHardware::Texture> autoExposure);
+        struct Prepared
+        {
+            RenderHardware::Handle<RenderHardware::Pipeline>        Pipeline;
+            RenderHardware::Handle<RenderHardware::BindGroupLayout> Layout;
+            RenderHardware::Handle<RenderHardware::Sampler>         Sampler;
+            RenderHardware::Handle<RenderHardware::Buffer>          Uniforms;
+        };
+        Prepared PreparePass(RenderHardware::Device& device, unsigned kind, const Parameters& parameters);
         RenderHardware::Handle<RenderHardware::Shader>                  m_Shader;
         RenderHardware::Handle<RenderHardware::BindGroupLayout>         m_Layout;
         RenderHardware::Handle<RenderHardware::Sampler>                 m_Sampler;

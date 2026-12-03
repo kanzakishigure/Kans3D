@@ -6,6 +6,7 @@
 #include "Kans3D/Renderer/2D/TextRenderer.h"
 #include "Kans3D/Renderer/2D/UIRenderer.h"
 #include "Kans3D/Renderer/Features/DebugDrawFeature.h"
+#include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
 #include "Kans3D/Renderer/Passes/AutoExposurePass.h"
@@ -673,11 +674,11 @@ namespace Kans
                 for (const auto& image : view.Shadows->Points)
                     sampled(materialUses, image, "PointShadowCube");
             }
-            // Record Main before planning velocity so only recorded surfaces and retained descriptors contribute.
+            // Prepare Main before planning velocity so only drawn surfaces and retained descriptors contribute.
             const auto recordMaterials = [&](const char* name, bool transparent) {
                 auto       uses     = materialUses;
                 const auto start    = RenderClockMilliseconds();
-                auto       commands = renderer.GetDevice()->CreateCommandList();
+                PreparedGraphicsCommands commands;
                 // Preserve the HDR transitions these batches used when recorded after Finish.
                 const bool deferToneMapping = renderer.DeferToneMapping;
                 const bool postProcessHDR   = renderer.PostProcessHDR;
@@ -685,7 +686,7 @@ namespace Kans
                 renderer.PostProcessHDR     = true;
                 auto cull                   = prepareCull(transparent);
                 renderer.DrawShaderMaterials(
-                    *commands,
+                    commands,
                     [&](const auto& image) { sampled(uses, image, "MaterialTexture"); },
                     {},
                     nullptr,
@@ -696,7 +697,7 @@ namespace Kans
                 renderer.PostProcessHDR   = postProcessHDR;
                 const double recordMilliseconds = RenderClockMilliseconds() - start;
                 scheduleCull(std::move(cull), uses);
-                auto pass = graph.AddRecordedPass(name, std::move(uses), commands, recordMilliseconds);
+                auto pass = std::move(commands).AddPass(graph, name, std::move(uses), recordMilliseconds);
                 if (pass)
                     graph.OrderAfter(pass, pass - 1);
             };
@@ -746,17 +747,16 @@ namespace Kans
                 for (const auto& point : view.Shadows->Points)
                     sampled(uses, point, "PointShadowCube");
             }
-            // Material groups resolve asynchronous textures while recording. Record once now,
-            // declare the exact retained images, then let graph execution submit the immutable list.
-            // This keeps the existing per-draw allocation count and avoids resolving groups twice.
+            // Resolve asynchronous material textures once while preparing the draws so the graph
+            // can declare the exact images retained by the worker recording.
             const auto hdr = graph.ImportTexture("SceneHDR", renderer.Output.GetHDR());
             uses.push_back({hdr, GraphAccess::ColorReadWrite});
             const auto          recordStart = RenderClockMilliseconds();
-            auto                commands = renderer.GetDevice()->CreateCommandList();
+            PreparedGraphicsCommands commands;
             Handle<CommandList> post;
             auto                cull = prepareCull(false);
             renderer.DrawShaderMaterials(
-                *commands,
+                commands,
                 [&](const auto& image) { sampled(uses, image, "MaterialTexture"); },
                 {},
                 nullptr,
@@ -766,8 +766,8 @@ namespace Kans
             const double recordMilliseconds =
                 RenderClockMilliseconds() - recordStart - renderer.FinalPostRecordMilliseconds.value_or(0);
             scheduleCull(std::move(cull), uses);
-            auto pass =
-                graph.AddRecordedPass("Materials (opaque/mask, blend)", std::move(uses), commands, recordMilliseconds);
+            auto pass = std::move(commands).AddPass(
+                graph, "Materials (opaque/mask, blend)", std::move(uses), recordMilliseconds);
             if (pass)
                 graph.OrderAfter(pass, pass - 1);
             if (renderer.VelocityActive)
@@ -1124,6 +1124,12 @@ namespace Kans
             if (pass)
                 graph.OrderAfter(pass, pass - 1);
         };
+        auto appendMaterials = [&](std::string name, const std::vector<GraphUse>& uses, RenderGraph::Record prepare) {
+            const auto pass = graph.AddPass(std::move(name), uses, {});
+            if (pass)
+                graph.OrderAfter(pass, pass - 1);
+            PreparedGraphicsCommands::PrepareInOrder(graph, pass, std::move(prepare));
+        };
         auto clear = scene;
         for (auto& use : clear)
             use.Access = use.Texture == frame.MSDepth ? GraphAccess::DepthWrite : GraphAccess::ColorWrite;
@@ -1254,16 +1260,16 @@ namespace Kans
                         sampled(image);
             if (HasSpotBeams(frame))
             {
-                append("Materials MSAA (opaque/mask)", uses, [&frame](auto& c) {
+                appendMaterials("Materials MSAA (opaque/mask)", uses, [&frame](auto& c) {
                     frame.DrawShaderMaterials(c.Commands, {}, {}, nullptr, nullptr, false);
                 });
                 BuildSpotBeamPasses(graph, frame);
-                append("Materials MSAA (blend)", uses, [&frame](auto& c) {
+                appendMaterials("Materials MSAA (blend)", uses, [&frame](auto& c) {
                     frame.DrawShaderMaterials(c.Commands, {}, {}, nullptr, nullptr, true);
                 });
             }
             else
-                append("Materials MSAA (opaque/mask, blend)", uses, [&frame](auto& c) {
+                appendMaterials("Materials MSAA (opaque/mask, blend)", uses, [&frame](auto& c) {
                     frame.DrawShaderMaterials(c.Commands);
                 });
         }

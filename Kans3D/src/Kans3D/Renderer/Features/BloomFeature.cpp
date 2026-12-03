@@ -110,11 +110,34 @@ namespace Kans
             if (dirtID != source && dirtID != fine)
                 uses.push_back({dirtID, GraphAccess::SampledRead});
             uses.push_back({target, stage >= 4 ? GraphAccess::ColorReadWrite : GraphAccess::ColorWrite});
-            graph.AddPass(std::move(name),
-                          std::move(uses),
-                          [this, stage, source, fine, target, dirtID, p, autoExposure](auto& c) {
-                              Record(c, stage, source, fine, target, dirtID, p, autoExposure);
-                          });
+            auto           prepared = std::make_shared<Prepared>();
+            const unsigned kind     = stage < 4 ? 0 : stage - 3;
+            const auto     pass     = graph.AddPass(
+                std::move(name),
+                std::move(uses),
+                [prepared, kind, source, fine, target, dirtID, size, autoExposure](auto& c) {
+                    BindGroupDesc group;
+                    group.Layout  = prepared->Layout;
+                    group.Entries = {{0, prepared->Uniforms},
+                                     {1, {}, 0, 0, c.Texture(source), prepared->Sampler},
+                                     {2, {}, 0, 0, c.Texture(fine), prepared->Sampler},
+                                     {3, {}, 0, 0, c.Texture(dirtID), prepared->Sampler},
+                                     {4, {}, 0, 0, autoExposure ? autoExposure : c.Texture(source), prepared->Sampler}};
+                    RenderingDesc render;
+                    render.Colors.push_back({c.Texture(target), {}, kind ? LoadOp::Load : LoadOp::Discard});
+                    c.Commands.BeginRendering(render);
+                    c.Commands.SetViewport({0, 0, float(size.x), float(size.y)});
+                    c.Commands.SetScissor({0, 0, size.x, size.y});
+                    c.Commands.BindPipeline(prepared->Pipeline);
+                    c.Commands.BindGroup(c.Device.CreateBindGroup(group));
+                    c.Commands.Draw(3);
+                    c.Commands.EndRendering();
+                },
+                false,
+                GraphPassKind::Graphics,
+                RenderGraph::Recording::Parallel);
+            graph.SetPassPreparation(
+                pass, [this, prepared, kind, p](Device& device) { *prepared = PreparePass(device, kind, p); });
         };
         std::vector<GraphTexture> down;
         for (size_t i = 0; i < levels.size(); ++i)
@@ -150,17 +173,10 @@ namespace Kans
         add("Bloom Composite", b.Mode == BloomSettings::Additive ? 4 : 5, bloom, bloom, hdr, viewport, dirtID);
         return bloom;
     }
-    void BloomFeature::Record(RenderGraphContext&                             context,
-                              unsigned                                        stage,
-                              GraphTexture                                    source,
-                              GraphTexture                                    fine,
-                              GraphTexture                                    target,
-                              GraphTexture                                    dirt,
-                              const Parameters&                               parameters,
-                              RenderHardware::Handle<RenderHardware::Texture> autoExposure)
+    BloomFeature::Prepared
+    BloomFeature::PreparePass(RenderHardware::Device& device, unsigned kind, const Parameters& parameters)
     {
         using namespace RenderHardware;
-        auto& device = context.Device;
         if (!m_Shader)
         {
             auto built = CreateInternalShader(device,
@@ -251,7 +267,6 @@ void main() {
             sampler.U = sampler.V = sampler.W = AddressMode::ClampToEdge;
             m_Sampler                         = device.CreateSampler(sampler);
         }
-        const unsigned kind     = stage < 4 ? 0 : stage - 3;
         auto&          pipeline = m_Pipelines[kind];
         if (!pipeline)
         {
@@ -273,23 +288,6 @@ void main() {
         }
         auto buffer = device.CreateBuffer({sizeof(parameters), BufferUsage::Uniform, MemoryUsage::Upload});
         buffer->Write(0, &parameters, sizeof(parameters));
-        BindGroupDesc group;
-        group.Layout           = m_Layout;
-        group.Entries          = {{0, buffer},
-                                  {1, {}, 0, 0, context.Texture(source), m_Sampler},
-                                  {2, {}, 0, 0, context.Texture(fine), m_Sampler},
-                                  {3, {}, 0, 0, context.Texture(dirt), m_Sampler}};
-        auto&         commands = context.Commands;
-        RenderingDesc render;
-        render.Colors.push_back({context.Texture(target), {}, kind ? LoadOp::Load : LoadOp::Discard});
-        group.Entries.push_back({4, {}, 0, 0, autoExposure ? autoExposure : context.Texture(source), m_Sampler});
-        commands.BeginRendering(render);
-        const auto size = parameters.OutputSize;
-        commands.SetViewport({0, 0, size.x, size.y});
-        commands.SetScissor({0, 0, uint32_t(size.x), uint32_t(size.y)});
-        commands.BindPipeline(pipeline);
-        commands.BindGroup(device.CreateBindGroup(group));
-        commands.Draw(3);
-        commands.EndRendering();
+        return {pipeline, m_Layout, m_Sampler, std::move(buffer)};
     }
 } // namespace Kans

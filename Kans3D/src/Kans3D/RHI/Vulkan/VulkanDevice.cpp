@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include <imgui.h>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -8,6 +9,7 @@
 #include <fstream>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <utility>
 #include <backends/imgui_impl_vulkan.h>
 #include <spirv-tools/libspirv.hpp>
@@ -17,6 +19,7 @@
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/FileSystem/UserCache.h"
 #include "Kans3D/Core/Log/Log.h"
+#include "Kans3D/Core/ParallelFor.h"
 #include "Kans3D/Core/Window.h"
 #include "Kans3D/RHI/DeferredDestruction.h"
 #include "Kans3D/RHI/PipelineKey.h"
@@ -34,6 +37,8 @@ namespace Kans::RenderHardware
         struct VKSet;
         struct VKTexture;
         struct State;
+        thread_local const State* s_RecordingDevice = nullptr;
+        thread_local unsigned     s_RecordingLane   = 0;
         void NameObject(const State&, VkObjectType, uint64_t, const std::string&);
         constexpr size_t   PipelineCacheMaximumBytes = 32 * 1024 * 1024;
         constexpr uint32_t PipelineCacheFormat       = 1;
@@ -64,15 +69,19 @@ namespace Kans::RenderHardware
             std::filesystem::path                                   PipelineCacheFile;
             uint64_t                                                SavedPipelineCreations   = 0;
             size_t                                                  LoadedPipelineCacheBytes = 0;
-            std::vector<VkDescriptorPool>                         DescriptorPools;
-            std::unordered_map<std::string, std::weak_ptr<VKSet>> DescriptorCache;
-            uint64_t        PipelineCreations = 0, DescriptorAllocations = 0, GroupCreationNanoseconds = 0;
+            struct Descriptors
+            {
+                std::vector<VkDescriptorPool>                         Pools;
+                std::unordered_map<std::string, std::weak_ptr<VKSet>> Cache;
+                uint64_t Allocations = 0, Creations = 0, CreationNanoseconds = 0;
+            };
+            std::array<Descriptors, MaxGraphRecordingWorkers + 1> DescriptorLanes;
+            uint64_t                                              PipelineCreations = 0;
             uint64_t        PipelineAttempts = 0;
             std::string     FailPipeline;
             uint64_t        WaitIdleCalls = 0;
             uint64_t        BufferCreations = 0;
-            uint64_t        GroupCreations  = 0;
-            uint64_t        CommandBufferAllocations = 0;
+            std::atomic<uint64_t>                                 CommandBufferAllocations {0};
             VulkanTestProbes::BufferWriteObserver BufferWrites;
             VulkanTestProbes::BarrierObserver     Barriers;
 #ifdef TRACY_ENABLE
@@ -80,7 +89,7 @@ namespace Kans::RenderHardware
             uint64_t TracyPassZones = 0, TracyCollections = 0;
 #endif
 #ifndef KS_DIST
-            uint64_t LabelBegins = 0, LabelEnds = 0;
+            std::atomic<uint64_t> LabelBegins {0}, LabelEnds {0};
             uint32_t MemoryBudgetFrame = 0;
             void     UpdateMemoryBudget()
             {
@@ -88,25 +97,30 @@ namespace Kans::RenderHardware
                     vmaSetCurrentFrameIndex(Native.Allocator, ++MemoryBudgetFrame);
             }
 #endif
-            DeviceStats     Stats;
+            std::atomic<uint64_t> LiveResources {0}, PendingDestructions {0};
             bool            InFrame = false, Alive = true;
             bool            FrameSlotReady = false;
             uint64_t        FrameSlotWaits = 0;
             std::thread::id Thread = std::this_thread::get_id();
+            struct CommandPool
+            {
+                VkCommandPool                Pool = VK_NULL_HANDLE;
+                std::vector<VkCommandBuffer> CommandBuffers;
+                size_t                       NextCommandBuffer = 0;
+            };
             struct Frame
             {
                 uint64_t                               Serial = 0;
-                VkCommandPool Pool  = VK_NULL_HANDLE;
                 VkFence       Fence = VK_NULL_HANDLE;
                 std::vector<std::shared_ptr<Commands>> Lists;
                 std::vector<Handle<Texture>>           UIImages;
-                std::vector<VkCommandBuffer>           CommandBuffers;
-                size_t                                 NextCommandBuffer = 0;
+                std::array<CommandPool, MaxGraphRecordingWorkers + 1> Pools;
             };
             std::vector<Frame>                     Frames;
             Frame                                  Standalone;
             size_t                                 FrameIndex = 0;
             DeferredDestruction                    Deletions;
+            std::mutex                             RecordingDeletions;
             uint64_t                               NextSerial = 1, CompletedSerial = 0;
             bool                                   Retiring = false;
             // Submitted also owns the lists whose native buffers are still pending.
@@ -192,6 +206,20 @@ namespace Kans::RenderHardware
             {
                 Require(std::this_thread::get_id() == Thread, "Device requires its owning thread");
             }
+            unsigned RecordingLane() const
+            {
+                if (s_RecordingDevice == this)
+                    return s_RecordingLane;
+                CheckThread();
+                return 0;
+            }
+            Descriptors& RecordingDescriptors() { return DescriptorLanes[RecordingLane()]; }
+            void         PruneDescriptors()
+            {
+                for (auto& lane : DescriptorLanes)
+                    for (auto it = lane.Cache.begin(); it != lane.Cache.end();)
+                        it = it->second.expired() ? lane.Cache.erase(it) : std::next(it);
+            }
             void CheckQueue() const
             {
                 if (!SubmitError.empty())
@@ -244,27 +272,37 @@ namespace Kans::RenderHardware
                 PendingPassNames.clear();
                 CheckQueue();
             }
-            void CreateFrame(Frame& frame)
+            void CreateCommandPool(CommandPool& commands)
             {
                 VkCommandPoolCreateInfo pool {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
                 pool.queueFamilyIndex = Native.QueueFamily;
-                Check(vkCreateCommandPool(Native.Logical, &pool, nullptr, &frame.Pool));
+                Check(vkCreateCommandPool(Native.Logical, &pool, nullptr, &commands.Pool));
+            }
+            void CreateFrame(Frame& frame)
+            {
+                CreateCommandPool(frame.Pools[0]);
                 VkFenceCreateInfo fence {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
                 fence.flags = VK_FENCE_CREATE_SIGNALED_BIT;
                 Check(vkCreateFence(Native.Logical, &fence, nullptr, &frame.Fence));
             }
             void ResetCommandPool(Frame& frame)
             {
-                Check(vkResetCommandPool(Native.Logical, frame.Pool, 0));
-                frame.NextCommandBuffer = 0;
+                Require(frame.Serial <= CompletedSerial, "Command pools require a retired frame slot");
+                for (auto& commands : frame.Pools)
+                    if (commands.Pool)
+                    {
+                        Check(vkResetCommandPool(Native.Logical, commands.Pool, 0));
+                        commands.NextCommandBuffer = 0;
+                    }
             }
             void DestroyFrames()
             {
                 auto destroy = [this](Frame& frame) {
                     if (frame.Fence)
                         vkDestroyFence(Native.Logical, frame.Fence, nullptr);
-                    if (frame.Pool)
-                        vkDestroyCommandPool(Native.Logical, frame.Pool, nullptr);
+                    for (auto& commands : frame.Pools)
+                        if (commands.Pool)
+                            vkDestroyCommandPool(Native.Logical, commands.Pool, nullptr);
                     frame = {};
                 };
                 for (auto& frame : Frames)
@@ -276,14 +314,16 @@ namespace Kans::RenderHardware
                 DestroyFrames();
                 vkDestroyDescriptorSetLayout(Native.Logical, UITextureLayout, nullptr);
                 vkDestroyDescriptorSetLayout(Native.Logical, UISamplerLayout, nullptr);
-                for (auto pool : DescriptorPools)
-                    vkDestroyDescriptorPool(Native.Logical, pool, nullptr);
+                for (auto& lane : DescriptorLanes)
+                    for (auto pool : lane.Pools)
+                        vkDestroyDescriptorPool(Native.Logical, pool, nullptr);
                 if (PipelineCache)
                     vkDestroyPipelineCache(Native.Logical, PipelineCache, nullptr);
             }
             std::pair<VkDescriptorPool, VkDescriptorSet> AllocateSet(VkDescriptorSetLayout layout)
             {
-                for (auto pool : DescriptorPools)
+                auto& lane = RecordingDescriptors();
+                for (auto pool : lane.Pools)
                 {
                     VkDescriptorSetAllocateInfo allocation {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
                     allocation.descriptorPool     = pool;
@@ -293,7 +333,7 @@ namespace Kans::RenderHardware
                     auto            result = vkAllocateDescriptorSets(Native.Logical, &allocation, &set);
                     if (result == VK_SUCCESS)
                     {
-                        ++DescriptorAllocations;
+                        ++lane.Allocations;
                         return {pool, set};
                     }
                     if (result != VK_ERROR_OUT_OF_POOL_MEMORY && result != VK_ERROR_FRAGMENTED_POOL)
@@ -314,7 +354,7 @@ namespace Kans::RenderHardware
                 pool.pPoolSizes    = sizes;
                 VkDescriptorPool native;
                 Check(vkCreateDescriptorPool(Native.Logical, &pool, nullptr, &native));
-                DescriptorPools.push_back(native);
+                lane.Pools.push_back(native);
                 return AllocateSet(layout);
             }
             Frame& Current()
@@ -331,8 +371,8 @@ namespace Kans::RenderHardware
                 // Destructors may enqueue more work while retained command captures
                 // are being released. Drain only after queue/fence completion.
                 const auto count = Deletions.Retire(CompletedSerial);
-                Stats.LiveResources -= count;
-                Stats.PendingDestructions -= count;
+                LiveResources.fetch_sub(count, std::memory_order_relaxed);
+                PendingDestructions.fetch_sub(count, std::memory_order_relaxed);
             }
             void   Retire(bool resetPools = true);
             double PrepareFrameSlot(bool measureFence = false);
@@ -351,18 +391,21 @@ namespace Kans::RenderHardware
             std::function<void()>  Delete;
             explicit Allocation(std::shared_ptr<State> state) : Owner(std::move(state))
             {
-                ++Owner->Stats.LiveResources;
+                Owner->LiveResources.fetch_add(1, std::memory_order_relaxed);
             }
             ~Allocation()
             {
                 if (Owner->Alive && Delete)
                 {
+                    std::unique_lock lock(Owner->RecordingDeletions, std::defer_lock);
+                    if (s_RecordingDevice == Owner.get())
+                        lock.lock();
                     Owner->Deletions.Enqueue(Owner->Retiring ? Owner->CompletedSerial : Owner->NextSerial,
                                              std::move(Delete));
-                    ++Owner->Stats.PendingDestructions;
+                    Owner->PendingDestructions.fetch_add(1, std::memory_order_relaxed);
                 }
                 else if (!Delete)
-                    --Owner->Stats.LiveResources;
+                    Owner->LiveResources.fetch_sub(1, std::memory_order_relaxed);
             }
         };
         struct VKBuffer final : Buffer
@@ -593,8 +636,10 @@ namespace Kans::RenderHardware
                 VkImageView        Native;
             };
             std::shared_ptr<std::vector<SampleView>> SampleViews;
+            std::mutex                               SampleViewsMutex;
             VkImageView                              SampleViewFor(TextureSubresource sub, TextureAspect aspect)
             {
+                std::lock_guard lock(SampleViewsMutex);
                 TextureBytes(Desc, sub);
                 Require(aspect != TextureAspect::Stencil || Info(Desc.PixelFormat).Stencil(), "No stencil aspect");
                 if (!SampleViews)
@@ -881,29 +926,107 @@ namespace Kans::RenderHardware
                 return Buffer != other.Buffer || Offset != other.Offset || Type != other.Type;
             }
         };
+        struct BarrierPlan
+        {
+            struct Batch
+            {
+                size_t Flush;
+                size_t BufferEnd, ImageEnd;
+            };
+            std::vector<Batch>                  Batches;
+            std::vector<VkBufferMemoryBarrier2> Buffers;
+            std::vector<VkImageMemoryBarrier2>  Images;
+            size_t                              Flushes = 0;
+        };
+
+        // Keep the resource history transactional until the command buffers can be queued.
+        struct BarrierHistory
+        {
+            struct Entry
+            {
+                Access *Last, *Writer, *Visible;
+                Access  PreviousLast, PreviousWriter, PreviousVisible;
+            };
+            std::vector<Entry> Entries;
+            void               Remember(Access& last, Access& writer, Access& visible)
+            {
+                Entries.push_back({&last, &writer, &visible, last, writer, visible});
+            }
+            ~BarrierHistory()
+            {
+                for (auto it = Entries.rbegin(); it != Entries.rend(); ++it)
+                {
+                    *it->Last    = it->PreviousLast;
+                    *it->Writer  = it->PreviousWriter;
+                    *it->Visible = it->PreviousVisible;
+                }
+            }
+        };
+
         struct Execution
         {
             std::shared_ptr<State>              Owner;
-            State::Frame*                       Frame;
+            State::CommandPool*                 Pool   = nullptr;
             VkCommandBuffer                     Native = VK_NULL_HANDLE;
             std::vector<Handle<Resource>>       Temporary;
             std::vector<VkBufferMemoryBarrier2> BufferBarriers;
             std::vector<VkImageMemoryBarrier2>  ImageBarriers;
-            // Transition planning is independent of emission. A future compiled
-            // graph access sequence can call Use for a whole pass, then flush
-            // once, while command-inferred uses remain the correctness fallback.
+            BarrierPlan*                        Planning   = nullptr;
+            BarrierHistory*                     History    = nullptr;
+            const BarrierPlan*                  Planned    = nullptr;
+            size_t                              FlushIndex = 0, BatchIndex = 0;
+            size_t                              BufferStart = 0, ImageStart = 0;
+            KANS_FRAME_STAT(DeviceFrameCounters Counters {};)
+
+            static void Emit(VkCommandBuffer               command,
+                             const VkBufferMemoryBarrier2* buffers,
+                             size_t                        bufferCount,
+                             const VkImageMemoryBarrier2*  images,
+                             size_t                        imageCount)
+            {
+                VkDependencyInfo dependency {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                dependency.bufferMemoryBarrierCount = uint32_t(bufferCount);
+                dependency.pBufferMemoryBarriers    = buffers;
+                dependency.imageMemoryBarrierCount  = uint32_t(imageCount);
+                dependency.pImageMemoryBarriers     = images;
+                vkCmdPipelineBarrier2(command, &dependency);
+            }
             void FlushBarriers()
             {
+                if (Planned)
+                {
+                    const auto flush = FlushIndex++;
+                    if (BatchIndex == Planned->Batches.size() || Planned->Batches[BatchIndex].Flush != flush)
+                        return;
+                    const auto& batch = Planned->Batches[BatchIndex++];
+                    Emit(Native,
+                         BufferStart == batch.BufferEnd ? nullptr : Planned->Buffers.data() + BufferStart,
+                         batch.BufferEnd - BufferStart,
+                         ImageStart == batch.ImageEnd ? nullptr : Planned->Images.data() + ImageStart,
+                         batch.ImageEnd - ImageStart);
+                    BufferStart = batch.BufferEnd;
+                    ImageStart  = batch.ImageEnd;
+                    return;
+                }
+                const auto flush = FlushIndex++;
                 if (BufferBarriers.empty() && ImageBarriers.empty())
                     return;
-                VkDependencyInfo dependency {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-                dependency.bufferMemoryBarrierCount = uint32_t(BufferBarriers.size());
-                dependency.pBufferMemoryBarriers    = BufferBarriers.data();
-                dependency.imageMemoryBarrierCount  = uint32_t(ImageBarriers.size());
-                dependency.pImageMemoryBarriers     = ImageBarriers.data();
-                if (Owner->Barriers)
-                    Owner->Barriers(BufferBarriers, ImageBarriers);
-                vkCmdPipelineBarrier2(Native, &dependency);
+                if (Planning)
+                {
+                    Planning->Buffers.insert(Planning->Buffers.end(), BufferBarriers.begin(), BufferBarriers.end());
+                    Planning->Images.insert(Planning->Images.end(), ImageBarriers.begin(), ImageBarriers.end());
+                    Planning->Batches.push_back({flush, Planning->Buffers.size(), Planning->Images.size()});
+                }
+                else
+                {
+                    if (Owner->Barriers)
+                        Owner->Barriers(BufferBarriers, ImageBarriers);
+                    Emit(Native,
+                         BufferBarriers.data(),
+                         BufferBarriers.size(),
+                         ImageBarriers.data(),
+                         ImageBarriers.size());
+                }
                 BufferBarriers.clear();
                 ImageBarriers.clear();
             }
@@ -918,19 +1041,30 @@ namespace Kans::RenderHardware
             std::array<NativeVertexView, 16> GraphicsVertices {};
             NativeIndexView                  GraphicsIndex;
             std::array<uint8_t, 128>         GraphicsPush {};
-            const char* Label;
-            explicit Execution(std::shared_ptr<State> state, const char* label = nullptr) :
-                Owner(std::move(state)), Frame(&Owner->Current()), Label(label)
+            const char*                      Label = nullptr;
+            explicit Execution(std::shared_ptr<State> state, const char* label = nullptr, unsigned lane = 0) :
+                Execution(state, state->Current().Pools[lane], label)
+            {}
+            Execution(std::shared_ptr<State> state,
+                      State::CommandPool&    pool,
+                      const char*            label,
+                      const BarrierPlan*     planned = nullptr) :
+                Owner(std::move(state)), Pool(&pool), Planned(planned), Label(label)
             {
+                if (!Pool->Pool)
+                    Owner->CreateCommandPool(*Pool);
                 Begin();
             }
+            Execution(std::shared_ptr<State> state, BarrierPlan& plan, BarrierHistory& history) :
+                Owner(std::move(state)), Planning(&plan), History(&history)
+            {}
             void Begin()
             {
-                auto& buffers = Frame->CommandBuffers;
-                if (Frame->NextCommandBuffer == buffers.size())
+                auto& buffers = Pool->CommandBuffers;
+                if (Pool->NextCommandBuffer == buffers.size())
                 {
                     VkCommandBufferAllocateInfo allocation {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
-                    allocation.commandPool        = Frame->Pool;
+                    allocation.commandPool        = Pool->Pool;
                     allocation.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
                     allocation.commandBufferCount = 1;
                     auto&      command            = buffers.emplace_back();
@@ -940,7 +1074,7 @@ namespace Kans::RenderHardware
                     Check(result);
                     ++Owner->CommandBufferAllocations;
                 }
-                Native = buffers[Frame->NextCommandBuffer++];
+                Native           = buffers[Pool->NextCommandBuffer++];
                 GraphicsPipeline = nullptr;
                 GraphicsSets     = {};
                 GraphicsVertices = {};
@@ -958,7 +1092,7 @@ namespace Kans::RenderHardware
                 }
 #endif
             }
-            void Queue()
+            void End()
             {
                 FlushBarriers();
 #ifndef KS_DIST
@@ -969,8 +1103,22 @@ namespace Kans::RenderHardware
                 }
 #endif
                 Check(vkEndCommandBuffer(Native));
+            }
+            void Queue()
+            {
+                End();
                 Owner->QueueCommand(Native, Label ? Label : "");
             }
+#ifndef KS_DIST
+            void PublishCounters() const
+            {
+                auto& total = Owner->Native.FrameCounters;
+                total.PipelineBinds += Counters.PipelineBinds;
+                total.DescriptorSetBinds += Counters.DescriptorSetBinds;
+                total.TextureUploads += Counters.TextureUploads;
+                total.TextureUploadBytes += Counters.TextureUploadBytes;
+            }
+#endif
             void Submit()
             {
                 Queue();
@@ -996,15 +1144,23 @@ namespace Kans::RenderHardware
             }
             void Use(VKBuffer& buffer, Access next)
             {
+                if (Planned)
+                    return;
                 // Keep the producer until the next write. Visibility at one consumer stage
                 // does not publish its contents to a different stage or access class.
                 const bool write = Writes(next.Mask);
                 if (!write && (next.Stage & ~buffer.Visible.Stage) == 0 && (next.Mask & ~buffer.Visible.Mask) == 0)
                 {
+                    if ((next.Stage & ~buffer.Last.Stage) == 0 && (next.Mask & ~buffer.Last.Mask) == 0)
+                        return;
+                    if (History)
+                        History->Remember(buffer.Last, buffer.Writer, buffer.Visible);
                     buffer.Last.Stage |= next.Stage;
                     buffer.Last.Mask |= next.Mask;
                     return;
                 }
+                if (History)
+                    History->Remember(buffer.Last, buffer.Writer, buffer.Visible);
                 auto barrierFrom = [&](Access source) {
                     if (!source.Stage)
                         return;
@@ -1040,6 +1196,8 @@ namespace Kans::RenderHardware
             }
             void Use(VKTexture& texture, TextureSubresource sub, Access next)
             {
+                if (Planned)
+                    return;
                 const auto index   = texture.Index(sub);
                 auto&      last    = texture.Last.at(index);
                 auto&      writer  = texture.Writer.at(index);
@@ -1047,10 +1205,16 @@ namespace Kans::RenderHardware
                 const bool write = Writes(next.Mask), layout = last.Layout != next.Layout;
                 if (!layout && !write && (next.Stage & ~visible.Stage) == 0 && (next.Mask & ~visible.Mask) == 0)
                 {
+                    if ((next.Stage & ~last.Stage) == 0 && (next.Mask & ~last.Mask) == 0)
+                        return;
+                    if (History)
+                        History->Remember(last, writer, visible);
                     last.Stage |= next.Stage;
                     last.Mask |= next.Mask;
                     return;
                 }
+                if (History)
+                    History->Remember(last, writer, visible);
                 VkImageMemoryBarrier2 barrier {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
                 barrier.srcStageMask        = writer.Stage | ((write || layout) ? last.Stage : 0);
                 barrier.srcAccessMask       = writer.Mask | ((write || layout) ? last.Mask : 0);
@@ -1100,7 +1264,8 @@ namespace Kans::RenderHardware
                 }
                 FlushBarriers();
                 VkBufferCopy copy {from, to, bytes};
-                vkCmdCopyBuffer(Native, source.Native, destination.Native, 1, &copy);
+                if (Native)
+                    vkCmdCopyBuffer(Native, source.Native, destination.Native, 1, &copy);
                 if (destination.Desc.Memory == MemoryUsage::Readback)
                 {
                     Use(destination, HostRead);
@@ -1124,13 +1289,14 @@ namespace Kans::RenderHardware
                 region.imageSubresource = {aspect, sub.Mip, sub.Face, 1};
                 region.imageExtent      = {
                     Width(texture.Desc, sub.Mip), Height(texture.Desc, sub.Mip), Depth(texture.Desc, sub.Mip)};
-                if (upload)
+                if (upload && Native)
                     vkCmdCopyBufferToImage(
                         Native, buffer.Native, texture.Native, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-                else
+                if (!upload)
                 {
-                    vkCmdCopyImageToBuffer(
-                        Native, texture.Native, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer.Native, 1, &region);
+                    if (Native)
+                        vkCmdCopyImageToBuffer(
+                            Native, texture.Native, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buffer.Native, 1, &region);
                     if (buffer.Desc.Memory == MemoryUsage::Readback)
                     {
                         Use(buffer, HostRead);
@@ -1312,12 +1478,18 @@ namespace Kans::RenderHardware
         struct Commands final : CommandList
         {
             std::shared_ptr<State>                       Owner;
+            const unsigned                               RecordingLane;
+            const std::thread::id                        RecordingThread = std::this_thread::get_id();
             bool                                         Sealed = false, Rendering = false;
             CommandStatistics                            Statistics;
             std::optional<CommandStatistics>             GetStatistics() const override { return Statistics; }
 #ifndef KS_DIST
             DrawCategory Category = DrawCategory::Auxiliary;
-            void         SetDrawCategory(DrawCategory category) override { Category = category; }
+            void         SetDrawCategory(DrawCategory category) override
+            {
+                Mutable();
+                Category = category;
+            }
             void         CountCategory(uint64_t instances, uint64_t triangles, bool indirect)
             {
                 if (Owner->Native.ProfileFrames)
@@ -1362,7 +1534,32 @@ namespace Kans::RenderHardware
                 NativeIndexView                  Index;
                 std::array<uint8_t, 128>         Push;
             };
-            using RecordedCommand = std::variant<std::function<void(Execution&)>, DirectDraw, size_t>;
+            using NativeCommand = std::function<void(Execution&)>;
+            struct BarrierCommand
+            {
+                NativeCommand Replay;
+            };
+            using RecordedCommand = std::variant<NativeCommand, BarrierCommand, DirectDraw, size_t>;
+            bool                               RequiresSynchronousTransfer = false;
+            std::vector<std::function<void()>> DeferredBufferWrites;
+            void                               PublishBufferWrites()
+            {
+                for (const auto& write : DeferredBufferWrites)
+                    write();
+                DeferredBufferWrites.clear();
+            }
+            void RecordBarrierCommand(NativeCommand replay)
+            {
+                Recorded.emplace_back(BarrierCommand {std::move(replay)});
+            }
+            void PlanBarriers(Execution& execution) const
+            {
+                for (const auto& command : Recorded)
+                    if (const auto* barrier = std::get_if<BarrierCommand>(&command))
+                        barrier->Replay(execution);
+                execution.FlushBarriers();
+                execution.Planning->Flushes = execution.FlushIndex;
+            }
             std::vector<RecordedCommand> Recorded;
             std::vector<GraphicsState>   GraphicsStates;
             std::vector<uint32_t>        DynamicOffsets;
@@ -1386,7 +1583,9 @@ namespace Kans::RenderHardware
             bool                                         StorageWritten = false;
             Viewport                                     CurrentViewport;
             Scissor                                      CurrentScissor;
-            explicit Commands(std::shared_ptr<State> owner) : Owner(std::move(owner)) {}
+            explicit Commands(std::shared_ptr<State> owner) :
+                Owner(std::move(owner)), RecordingLane(Owner->RecordingLane())
+            {}
             ~Commands() { Retire(); }
             void Retire()
             {
@@ -1413,7 +1612,10 @@ namespace Kans::RenderHardware
             }
             void Mutable()
             {
-                Owner->CheckThread();
+                // After the worker batch joins, the owner can append timestamps and replay.
+                if (Owner->RecordingLane() != 0)
+                    Require(RecordingLane == s_RecordingLane && RecordingThread == std::this_thread::get_id(),
+                            "Command list requires its recording worker");
                 Require(!Sealed, "Command list is sealed");
             }
             void Outside()
@@ -1421,10 +1623,16 @@ namespace Kans::RenderHardware
                 Mutable();
                 Require(!Rendering, "Transfer requires no rendering scope");
             }
+            void CheckReadback(const VKBuffer& buffer) const
+            {
+                if (buffer.Desc.Memory == MemoryUsage::Readback)
+                    Owner->CheckThread();
+            }
             void Mark(const std::shared_ptr<VKBuffer>& b)
             {
                 if (b->Desc.Memory == MemoryUsage::Readback)
                 {
+                    Owner->CheckThread();
                     Readbacks.push_back(b);
                     ++b->PendingWrites;
                 }
@@ -1491,8 +1699,9 @@ namespace Kans::RenderHardware
                 StorageWritten = false;
                 GraphicsUsesValid = false;
                 GraphicsDirty     = true;
-                Recorded.push_back([state = Owner, desc, width, height, uses = Uses](Execution& e) {
-                    uses->Prepare(e, desc.Depth);
+                RecordBarrierCommand([state = Owner, desc, width, height, uses = Uses](Execution& e) {
+                    if (!e.Planned)
+                        uses->Prepare(e, desc.Depth);
                     std::vector<VkRenderingAttachmentInfo> colors;
                     for (const auto& a : desc.Colors)
                     {
@@ -1585,6 +1794,8 @@ namespace Kans::RenderHardware
                     rendering.pDepthAttachment     = desc.Depth.Target ? &depth : nullptr;
                     rendering.pStencilAttachment   = stencil ? &depth : nullptr;
                     e.FlushBarriers();
+                    if (!e.Native)
+                        return;
                     vkCmdBeginRendering(e.Native, &rendering);
                     VkViewport viewport {0, 0, float(width), float(height), 0, 1};
                     VkRect2D   scissor {{0, 0}, {width, height}};
@@ -1984,7 +2195,7 @@ namespace Kans::RenderHardware
                 if (previous != pipeline)
                 {
                     vkCmdBindPipeline(e.Native, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline->Native);
-                    KANS_FRAME_STAT(if (e.Owner->Native.ProfileFrames)++ e.Owner->Native.FrameCounters.PipelineBinds;)
+                    KANS_FRAME_STAT(if (e.Owner->Native.ProfileFrames)++ e.Counters.PipelineBinds;)
                     // Conservatively invalidate all sets when the layout changes.
                     if (!pushCompatible || previous->Desc.GroupLayouts != desc.GroupLayouts)
                         e.GraphicsSets = {};
@@ -2009,8 +2220,7 @@ namespace Kans::RenderHardware
                                             uint32_t(set.Count),
                                             offsets);
                     bound = {set.Group, offsets, set.Count};
-                    KANS_FRAME_STAT(
-                        if (e.Owner->Native.ProfileFrames)++ e.Owner->Native.FrameCounters.DescriptorSetBinds;)
+                    KANS_FRAME_STAT(if (e.Owner->Native.ProfileFrames)++ e.Counters.DescriptorSetBinds;)
                 }
                 const auto bytes = desc.PushConstantBytes;
                 if (bytes && (!pushCompatible || std::memcmp(e.GraphicsPush.data(), state.Push.data(), bytes) != 0))
@@ -2053,8 +2263,10 @@ namespace Kans::RenderHardware
                     }
                     else if (const auto* state = std::get_if<size_t>(&command))
                         ReplayGraphicsState(e, GraphicsStates[*state]);
+                    else if (const auto* barrier = std::get_if<BarrierCommand>(&command))
+                        barrier->Replay(e);
                     else
-                        std::get<std::function<void(Execution&)>>(command)(e);
+                        std::get<NativeCommand>(command)(e);
                 }
             }
             void Draw(uint32_t vertices, uint32_t instances, uint32_t firstVertex, uint32_t firstInstance) override
@@ -2091,7 +2303,8 @@ namespace Kans::RenderHardware
                 Range(s->Desc.Bytes, from, bytes);
                 Range(d->Desc.Bytes, to, bytes);
                 Require(s != d || from + bytes <= to || to + bytes <= from, "Overlapping buffer copy");
-                Recorded.push_back([s, d, from, to, bytes](Execution& e) {
+                CheckReadback(*d);
+                RecordBarrierCommand([s, d, from, to, bytes](Execution& e) {
                     if (bytes)
                         e.Copy(*s, from, *d, to, bytes);
                 });
@@ -2111,11 +2324,12 @@ namespace Kans::RenderHardware
                 Require(d->Desc.Samples == 1, "Cannot upload multisampled texture");
                 Require(offset % Info(d->Desc.PixelFormat).Bytes == 0, "Texture copy offset must be texel aligned");
                 const auto bytes = TextureBytes(d->Desc, sub);
+                RequiresSynchronousTransfer |= Info(d->Desc.PixelFormat).Stencil();
                 Range(s->Desc.Bytes, offset, bytes);
-                Recorded.push_back([s, d, offset, sub KANS_FRAME_STAT(, bytes)](Execution& e) {
-                    KANS_FRAME_STAT(if (e.Owner->Native.ProfileFrames) {
-                        ++e.Owner->Native.FrameCounters.TextureUploads;
-                        e.Owner->Native.FrameCounters.TextureUploadBytes += bytes;
+                RecordBarrierCommand([s, d, offset, sub KANS_FRAME_STAT(, bytes)](Execution& e) {
+                    KANS_FRAME_STAT(if (e.Native && e.Owner->Native.ProfileFrames) {
+                        ++e.Counters.TextureUploads;
+                        e.Counters.TextureUploadBytes += bytes;
                     })
                     auto f = Info(d->Desc.PixelFormat);
                     if (f.Stencil())
@@ -2149,14 +2363,16 @@ namespace Kans::RenderHardware
                 Require(offset % f.Bytes == 0, "Texture region offset must be texel aligned");
                 const auto bytes = size_t(width) * height * f.Bytes;
                 Range(s->Desc.Bytes, offset, bytes);
-                Recorded.push_back([s, d, offset, sub, x, y, width, height KANS_FRAME_STAT(, bytes)](Execution& e) {
-                    KANS_FRAME_STAT(if (e.Owner->Native.ProfileFrames) {
-                        ++e.Owner->Native.FrameCounters.TextureUploads;
-                        e.Owner->Native.FrameCounters.TextureUploadBytes += bytes;
+                RecordBarrierCommand([s, d, offset, sub, x, y, width, height KANS_FRAME_STAT(, bytes)](Execution& e) {
+                    KANS_FRAME_STAT(if (e.Native && e.Owner->Native.ProfileFrames) {
+                        ++e.Counters.TextureUploads;
+                        e.Counters.TextureUploadBytes += bytes;
                     })
                     e.Use(*s, TransferRead);
                     e.Use(*d, sub, TransferWrite);
                     e.FlushBarriers();
+                    if (!e.Native)
+                        return;
                     VkBufferImageCopy region {};
                     region.bufferOffset     = offset;
                     region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, sub.Mip, sub.Face, 1};
@@ -2180,7 +2396,9 @@ namespace Kans::RenderHardware
                 Require(s->Desc.Samples == 1, "Cannot read back multisampled texture; resolve first");
                 Require(offset % Info(s->Desc.PixelFormat).Bytes == 0, "Texture copy offset must be texel aligned");
                 Range(d->Desc.Bytes, offset, TextureBytes(s->Desc, sub));
-                Recorded.push_back([s, d, offset, sub](Execution& e) {
+                RequiresSynchronousTransfer |= Info(s->Desc.PixelFormat).Stencil();
+                CheckReadback(*d);
+                RecordBarrierCommand([s, d, offset, sub](Execution& e) {
                     auto f = Info(s->Desc.PixelFormat);
                     if (f.Stencil())
                         e.PackedCopy(*d, offset, *s, sub, false);
@@ -2191,6 +2409,7 @@ namespace Kans::RenderHardware
             }
             void WriteTimestamp(const Handle<TimestampQueryPool>& pool, uint32_t index, bool beginning) override
             {
+                Owner->CheckThread();
                 Outside();
                 auto q = Cast<VKQueries>(pool, Owner);
                 Require(index < q->Count, "Timestamp index out of range");
@@ -2199,13 +2418,15 @@ namespace Kans::RenderHardware
                 QueryWrites.push_back(q);
                 auto record = [q, index](Execution& e) {
                     e.FlushBarriers();
+                    if (!e.Native)
+                        return;
                     vkCmdResetQueryPool(e.Native, q->Native, index, 1);
                     vkCmdWriteTimestamp2(e.Native, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, q->Native, index);
                 };
                 if (beginning)
-                    Recorded.insert(Recorded.begin(), record);
+                    Recorded.insert(Recorded.begin(), BarrierCommand {record});
                 else
-                    Recorded.push_back(record);
+                    RecordBarrierCommand(record);
             }
             void CopyTexture(const Handle<Texture>& source,
                              TextureSubresource     from,
@@ -2229,7 +2450,7 @@ namespace Kans::RenderHardware
                             s->Desc.Dimension == d->Desc.Dimension &&
                             Depth(s->Desc, from.Mip) == Depth(d->Desc, to.Mip),
                         "Texture copy description mismatch");
-                Recorded.push_back([s, d, from, to](Execution& e) {
+                RecordBarrierCommand([s, d, from, to](Execution& e) {
                     e.Use(*s,
                           from,
                           {VK_PIPELINE_STAGE_2_COPY_BIT,
@@ -2241,6 +2462,8 @@ namespace Kans::RenderHardware
                            VK_ACCESS_2_TRANSFER_WRITE_BIT,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL});
                     e.FlushBarriers();
+                    if (!e.Native)
+                        return;
                     auto aspects = Info(s->Desc.PixelFormat).Aspects;
                     for (auto aspect :
                          {VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT})
@@ -2286,7 +2509,7 @@ namespace Kans::RenderHardware
                             fits(region.DestinationX, region.Width, Width(d->Desc, to.Mip)) &&
                             fits(region.DestinationY, region.Height, Height(d->Desc, to.Mip)),
                         "Invalid texture copy region");
-                Recorded.push_back([s, d, from, to, region](Execution& e) {
+                RecordBarrierCommand([s, d, from, to, region](Execution& e) {
                     e.Use(*s,
                           from,
                           {VK_PIPELINE_STAGE_2_COPY_BIT,
@@ -2298,6 +2521,8 @@ namespace Kans::RenderHardware
                            VK_ACCESS_2_TRANSFER_WRITE_BIT,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL});
                     e.FlushBarriers();
+                    if (!e.Native)
+                        return;
                     for (auto aspect :
                          {VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT})
                         if (Info(s->Desc.PixelFormat).Aspects & aspect)
@@ -2338,7 +2563,8 @@ namespace Kans::RenderHardware
                             offset % format.Bytes == 0,
                         "Invalid texel copy region");
                 Range(d->Desc.Bytes, offset, format.Stencil() ? 8 : format.Bytes);
-                Recorded.push_back([s, d, sub, x, y, offset, format](Execution& e) {
+                CheckReadback(*d);
+                RecordBarrierCommand([s, d, sub, x, y, offset, format](Execution& e) {
                     e.Use(*s,
                           sub,
                           {VK_PIPELINE_STAGE_2_COPY_BIT,
@@ -2346,6 +2572,11 @@ namespace Kans::RenderHardware
                            VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL});
                     e.Use(*d, {VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT});
                     e.FlushBarriers();
+                    if (!e.Native)
+                    {
+                        e.Use(*d, HostRead);
+                        return;
+                    }
                     for (auto aspect :
                          {VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT})
                         if (format.Aspects & aspect)
@@ -2376,7 +2607,7 @@ namespace Kans::RenderHardware
                 const auto required = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
                                       VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
                 Require((properties.optimalTilingFeatures & required) == required, "Texture format cannot filter mips");
-                Recorded.push_back([t](Execution& e) {
+                RecordBarrierCommand([t](Execution& e) {
                     for (uint32_t face = 0;
                          face < (t->Desc.Dimension == TextureDimension::Cube ? 6u : t->Desc.ArrayLayers);
                          ++face)
@@ -2393,6 +2624,8 @@ namespace Kans::RenderHardware
                                    VK_ACCESS_2_TRANSFER_WRITE_BIT,
                                    VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL});
                             e.FlushBarriers();
+                            if (!e.Native)
+                                continue;
                             VkImageBlit region {};
                             region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip - 1, face, 1};
                             region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, mip, face, 1};
@@ -2446,11 +2679,7 @@ namespace Kans::RenderHardware
                     it = UITextures.erase(it);
                 else
                     ++it;
-            for (auto it = DescriptorCache.begin(); it != DescriptorCache.end();)
-                if (it->second.expired())
-                    it = DescriptorCache.erase(it);
-                else
-                    ++it;
+            PruneDescriptors();
             ResetCommandPool(frame);
             FrameSlotReady = true;
             return fenceMilliseconds;
@@ -2502,11 +2731,7 @@ namespace Kans::RenderHardware
             for (auto& list : Submitted)
                 list->Retire();
             Submitted.clear();
-            for (auto it = DescriptorCache.begin(); it != DescriptorCache.end();)
-                if (it->second.expired())
-                    it = DescriptorCache.erase(it);
-                else
-                    ++it;
+            PruneDescriptors();
             Drain();
             Retiring = false;
             // Reset only after all submitted command buffers are known complete.
@@ -2571,7 +2796,9 @@ namespace Kans::RenderHardware
             DeviceStats GetStats() const override
             {
                 Owner->CheckThread();
-                auto stats         = Owner->Stats;
+                DeviceStats stats;
+                stats.LiveResources       = Owner->LiveResources.load(std::memory_order_relaxed);
+                stats.PendingDestructions = Owner->PendingDestructions.load(std::memory_order_relaxed);
                 stats.TextureBytes = Owner->Native.TextureAllocationBytes;
                 stats.BufferBytes  = Owner->Native.BufferAllocationBytes;
                 return stats;
@@ -2751,11 +2978,11 @@ namespace Kans::RenderHardware
             }
             Handle<BindGroup> CreateBindGroup(const BindGroupDesc& desc) override
             {
-                Owner->CheckThread();
+                auto&      lane  = Owner->RecordingDescriptors();
                 const auto start = std::chrono::steady_clock::now();
                 auto       group = std::make_shared<VKGroup>(Owner, desc);
-                ++Owner->GroupCreations;
-                Owner->GroupCreationNanoseconds += uint64_t(
+                ++lane.Creations;
+                lane.CreationNanoseconds += uint64_t(
                     std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start)
                         .count());
                 return group;
@@ -2791,30 +3018,43 @@ namespace Kans::RenderHardware
                 write.pImageInfo      = &info;
                 vkUpdateDescriptorSets(Owner->Native.Logical, 1, &write, 0, nullptr);
             }
-            std::unordered_map<std::string, std::weak_ptr<VKLayout>>                                   LayoutCache;
-            std::unordered_map<size_t, std::vector<std::pair<std::string, std::weak_ptr<VKPipeline>>>> Cache;
+            std::unordered_map<std::string, std::weak_ptr<VKLayout>> LayoutCache;
+            struct PipelineShard
+            {
+                std::shared_mutex                                          Mutex;
+                std::unordered_map<std::string, std::weak_ptr<VKPipeline>> Entries;
+            };
+            std::array<PipelineShard, 16> GraphicsPipelines;
+            std::mutex                    PipelineMisses;
             Handle<Pipeline> CreatePipeline(const PipelineDesc& desc) override
             {
-                Owner->CheckThread();
+                const auto lane = Owner->RecordingLane();
                 ValidatePipeline(Owner, desc);
-                auto  key    = Detail::PipelineKey(desc);
-                auto& bucket = Cache[std::hash<std::string> {}(key)];
-                for (auto it = bucket.begin(); it != bucket.end();)
-                    if (auto pipeline = it->second.lock())
-                    {
-                        if (it->first == key)
+                auto  key   = Detail::PipelineKey(desc);
+                auto& shard = GraphicsPipelines[std::hash<std::string> {}(key) % GraphicsPipelines.size()];
+                if (lane)
+                {
+                    std::shared_lock lock(shard.Mutex);
+                    if (auto found = shard.Entries.find(key); found != shard.Entries.end())
+                        if (auto pipeline = found->second.lock())
                             return pipeline;
-                        ++it;
-                    }
-                    else
-                        it = bucket.erase(it);
+                }
+                std::unique_lock shardLock(shard.Mutex, std::defer_lock);
+                if (lane)
+                    shardLock.lock();
+                auto& entry = shard.Entries[std::move(key)];
+                if (auto pipeline = entry.lock())
+                    return pipeline;
+                // Driver cache, diagnostic counters and failure reporting are shared on misses.
+                std::unique_lock compileLock(PipelineMisses, std::defer_lock);
+                if (lane)
+                    compileLock.lock();
                 auto pipeline = std::make_shared<VKPipeline>(Owner, desc);
-                bucket.emplace_back(std::move(key), pipeline);
+                entry         = pipeline;
                 return pipeline;
             }
             Handle<CommandList>     CreateCommandList() override
             {
-                Owner->CheckThread();
                 return std::make_shared<Commands>(Owner);
             }
             void BeginFrame() override
@@ -2839,9 +3079,10 @@ namespace Kans::RenderHardware
                 auto list = std::dynamic_pointer_cast<Commands>(commands);
                 Require(list && list->Owner == Owner && !list->Sealed && !list->Rendering,
                         "Invalid command submission");
+                list->PublishBufferWrites();
                 list->Sealed = true;
                 Owner->Submitted.push_back(list);
-                Execution execution(Owner, name);
+                Execution execution(Owner, name, list->RecordingLane);
 #ifdef TRACY_ENABLE
                 std::optional<GpuPassZone> zone;
 #endif
@@ -2860,6 +3101,7 @@ namespace Kans::RenderHardware
                         zone->End(execution.Native);
                     }
 #endif
+                    KANS_FRAME_STAT(execution.PublishCounters();)
                     execution.Queue();
                     if (!graph || !Owner->InFrame)
                         Owner->SubmitPending();
@@ -2884,6 +3126,137 @@ namespace Kans::RenderHardware
                     // Keep every staging allocation alive until explicit retirement.
                     list->Temporary = std::move(execution.Temporary);
                     throw;
+                }
+            }
+            void SubmitGraphBatch(const std::vector<GraphCommandList>& passes, ParallelFor& workers)
+            {
+                Owner->CheckThread();
+                Owner->CheckQueue();
+                auto serial = [&](const GraphCommandList& pass) { SubmitCommands(pass.Commands, pass.Name, true); };
+#ifdef TRACY_ENABLE
+                // Tracy's Vulkan timestamps use a queue-ordered query ring and may flush the queue.
+                if (Owner->ForceTracyRecording || KANS_PROFILE_CONNECTED())
+                {
+                    for (const auto& pass : passes)
+                        serial(pass);
+                    return;
+                }
+#endif
+                auto compatible = [](const GraphCommandList& pass) {
+                    return !static_cast<const Commands&>(*pass.Commands).RequiresSynchronousTransfer;
+                };
+                for (const auto& pass : passes)
+                {
+                    const auto list = std::dynamic_pointer_cast<Commands>(pass.Commands);
+                    Require(list && list->Owner == Owner && !list->Sealed && !list->Rendering,
+                            "Invalid graph command submission");
+                    list->PublishBufferWrites();
+                }
+                auto first = passes.begin();
+                while (first != passes.end())
+                {
+                    const auto count = size_t(std::find_if_not(first, passes.end(), compatible) - first);
+                    if (count > 1)
+                        EncodeGraphBatch(&*first, count, workers);
+                    else
+                        serial(*first);
+                    first += count > 1 ? count : 1;
+                }
+            }
+            void EncodeGraphBatch(const GraphCommandList* passes, size_t count, ParallelFor& workers)
+            {
+                struct Job
+                {
+                    BarrierPlan        Plan;
+                    VkCommandBuffer    Native = VK_NULL_HANDLE;
+                    std::exception_ptr Error;
+                    KANS_FRAME_STAT(DeviceFrameCounters Counters {};)
+                };
+                std::vector<Job> jobs(count);
+                BarrierHistory   history;
+                {
+                    KANS_PROFILE_SCOPE("FrameGraph plan Vulkan barriers");
+                    for (size_t i = 0; i < count; ++i)
+                    {
+                        Execution planning(Owner, jobs[i].Plan, history);
+                        static_cast<const Commands&>(*passes[i].Commands).PlanBarriers(planning);
+                    }
+                }
+                struct Batch
+                {
+                    const std::shared_ptr<State>& Owner;
+                    State::Frame&                 Frame;
+                    const GraphCommandList*       Passes;
+                    std::vector<Job>&             Jobs;
+                } batch {Owner, Owner->Current(), passes, jobs};
+                workers.Run(
+                    jobs.size(),
+                    &batch,
+                    [](void* context, size_t i) {
+                        const auto& batch = *static_cast<const Batch*>(context);
+                        auto&       job   = batch.Jobs[i];
+                        const auto& pass  = batch.Passes[i];
+                        try
+                        {
+                            KANS_PROFILE_SCOPE("FrameGraph encode pass");
+                            if (pass.Name)
+                            {
+                                KANS_PROFILE_TEXT(pass.Name, std::strlen(pass.Name));
+                            }
+                            Execution encoding(
+                                batch.Owner, batch.Frame.Pools[ParallelFor::WorkerIndex() + 1], pass.Name, &job.Plan);
+                            static_cast<const Commands&>(*pass.Commands).Replay(encoding);
+                            encoding.End();
+                            Require(encoding.BatchIndex == job.Plan.Batches.size() &&
+                                        encoding.FlushIndex == job.Plan.Flushes,
+                                    "Vulkan barrier plan does not match the command stream");
+                            job.Native = encoding.Native;
+                            KANS_FRAME_STAT(job.Counters = encoding.Counters;)
+                        }
+                        catch (...)
+                        {
+                            job.Error = std::current_exception();
+                        }
+                    },
+                    true);
+                size_t names = Owner->PendingPassNames.size();
+                for (size_t i = 0; i < jobs.size(); ++i)
+                {
+                    if (jobs[i].Error)
+                        std::rethrow_exception(jobs[i].Error);
+                    if (passes[i].Name)
+                        names += std::strlen(passes[i].Name) + 2;
+                    if (Owner->Barriers)
+                    {
+                        const auto& plan    = jobs[i].Plan;
+                        size_t      buffers = 0, images = 0;
+                        for (const auto& batch : plan.Batches)
+                        {
+                            Owner->Barriers({plan.Buffers.begin() + buffers, plan.Buffers.begin() + batch.BufferEnd},
+                                            {plan.Images.begin() + images, plan.Images.begin() + batch.ImageEnd});
+                            buffers = batch.BufferEnd;
+                            images  = batch.ImageEnd;
+                        }
+                    }
+                }
+                Owner->Submitted.reserve(Owner->Submitted.size() + count);
+                Owner->PendingCommands.reserve(Owner->PendingCommands.size() + count);
+                Owner->PendingPassNames.reserve(names);
+                history.Entries.clear();
+                for (size_t i = 0; i < jobs.size(); ++i)
+                {
+                    const auto& pass = passes[i];
+                    auto        list = std::static_pointer_cast<Commands>(pass.Commands);
+                    list->Sealed     = true;
+                    Owner->Submitted.push_back(std::move(list));
+                    Owner->QueueCommand(jobs[i].Native, pass.Name ? pass.Name : "");
+                    KANS_FRAME_STAT(auto& total = Owner->Native.FrameCounters;
+                                    total.PipelineBinds += jobs[i].Counters.PipelineBinds;
+                                    total.DescriptorSetBinds += jobs[i].Counters.DescriptorSetBinds;
+                                    total.TextureUploads += jobs[i].Counters.TextureUploads;
+                                    total.TextureUploadBytes += jobs[i].Counters.TextureUploadBytes;)
+                    if (!Owner->InFrame)
+                        Owner->SubmitPending();
                 }
             }
             void EndFrame() override
@@ -2971,6 +3344,35 @@ namespace Kans::RenderHardware
         };
     } // namespace
 
+    bool SupportsGraphRecording(const Device& device)
+    {
+        auto* vulkan = dynamic_cast<const VKDevice*>(&device);
+        if (vulkan)
+            vulkan->GetState().CheckThread();
+        return vulkan != nullptr;
+    }
+
+    void RecordGraphCommands(Device& device, unsigned worker, void* context, void (*record)(void*))
+    {
+        auto& state = dynamic_cast<VKDevice&>(device).GetState();
+        Require(worker < MaxGraphRecordingWorkers && !s_RecordingDevice && std::this_thread::get_id() != state.Thread,
+                "Invalid graph recording worker");
+        struct Scope
+        {
+            Scope(const State& state, unsigned worker)
+            {
+                s_RecordingDevice = &state;
+                s_RecordingLane   = worker + 1;
+            }
+            ~Scope()
+            {
+                s_RecordingDevice = nullptr;
+                s_RecordingLane   = 0;
+            }
+        } scope {state, worker};
+        record(context);
+    }
+
     void QueueGraphCommands(Device& device, const Handle<CommandList>& commands, const char* passName)
     {
         if (auto* vulkan = dynamic_cast<VKDevice*>(&device))
@@ -2978,9 +3380,16 @@ namespace Kans::RenderHardware
         else
             device.Submit(commands);
     }
+
+    void QueueGraphCommands(Device& device, const std::vector<GraphCommandList>& passes, ParallelFor& workers)
+    {
+        dynamic_cast<VKDevice&>(device).SubmitGraphBatch(passes, workers);
+    }
     const VulkanDetail::Context& GetVulkanContext(Device& device)
     {
-        return dynamic_cast<VKDevice&>(device).GetContext();
+        auto& vulkan = dynamic_cast<VKDevice&>(device);
+        vulkan.GetState().CheckThread();
+        return vulkan.GetContext();
     }
     uint64_t GetVulkanQueueSubmits(const Device& device)
     {
@@ -3294,19 +3703,29 @@ namespace Kans::RenderHardware::VulkanTestProbes
     Diagnostics Inspect(const Device& device)
     {
         const auto& state   = dynamic_cast<const VKDevice&>(device).GetState();
+        state.CheckThread();
         const auto& context = state.Native;
+        uint64_t    allocations = 0, creationTime = 0, creations = 0;
+        size_t      pools = 0;
+        for (const auto& lane : state.DescriptorLanes)
+        {
+            allocations += lane.Allocations;
+            pools += lane.Pools.size();
+            creationTime += lane.CreationNanoseconds;
+            creations += lane.Creations;
+        }
         return {context.Properties.deviceType,
                 context.Properties.apiVersion,
                 context.Options.Validation,
                 context.Options.SynchronizationValidation,
                 state.PipelineCreations,
-                state.DescriptorAllocations,
-                state.DescriptorPools.size(),
-                state.GroupCreationNanoseconds,
+                allocations,
+                pools,
+                creationTime,
                 state.WaitIdleCalls,
                 state.BufferCreations,
                 state.PipelineAttempts,
-                state.GroupCreations,
+                creations,
                 state.CommandBufferAllocations,
                 state.FrameSlotWaits};
     }

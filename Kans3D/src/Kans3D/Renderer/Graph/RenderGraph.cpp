@@ -1,8 +1,13 @@
 #include "kspch.h"
 #include "RenderGraph.h"
 #include <algorithm>
+#include <charconv>
+#include <cstdlib>
+#include <exception>
 #include <set>
 #include <stdexcept>
+#include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
+#include "Kans3D/Core/ParallelFor.h"
 #include "Kans3D/RHI/ProfileSubmission.h"
 #include "GraphCapture.h"
 
@@ -10,6 +15,20 @@ namespace Kans
 {
     namespace
     {
+        unsigned RecordingWorkerCount(unsigned requested)
+        {
+            if (!requested)
+                if (const char* value = std::getenv("KANS_RENDER_RECORD_WORKERS"))
+                {
+                    const std::string_view text(value);
+                    const auto             result = std::from_chars(text.data(), text.data() + text.size(), requested);
+                    if (result.ec != std::errc {} || result.ptr != text.data() + text.size())
+                        requested = 0;
+                }
+            const auto hardware = (std::max)(1u, std::thread::hardware_concurrency());
+            return (std::min)({requested ? requested : hardware, hardware, RenderHardware::MaxGraphRecordingWorkers});
+        }
+
         bool Equal(const RenderHardware::TextureDesc& a, const RenderHardware::TextureDesc& b)
         {
             return a.Width == b.Width && a.Height == b.Height && a.MipLevels == b.MipLevels &&
@@ -223,11 +242,13 @@ namespace Kans
                                    std::vector<GraphUse> uses,
                                    Record                record,
                                    bool                  sideEffect,
-                                   GraphPassKind         kind)
+                                   GraphPassKind         kind,
+                                   Recording             recording)
     {
         m_Compiled = false;
         m_Passes.push_back({std::move(name), std::move(uses), std::move(record), sideEffect, {}});
         m_Passes.back().Kind = kind;
+        m_Passes.back().RecordingMode = recording;
         return uint32_t(m_Passes.size() - 1);
     }
     GraphPass RenderGraph::AddRecordedPass(std::string                                         name,
@@ -515,18 +536,46 @@ namespace Kans
     }
     double RenderGraph::PassRecordMilliseconds() const
     {
-        double total = 0;
+        double total = m_ParallelRecordAdjustment;
         for (const auto& pass : m_Passes)
             total += pass.CpuRecordMilliseconds.value_or(0);
         return total;
     }
 
-    void RenderGraph::ExecutePass(RenderHardware::Device& device, GraphPass p)
+    RenderHardware::Handle<RenderHardware::CommandList>
+    RenderGraph::RecordPass(RenderHardware::Device& device, GraphPass p, const Record* prepared)
     {
         auto& pass = m_Passes[p];
-        if (pass.Submitted)
-            return;
-        auto commands = pass.Commands;
+        KANS_PROFILE_SCOPE("FrameGraph record pass");
+        KANS_PROFILE_TEXT(pass.Name.data(), pass.Name.size());
+        const auto         start    = RenderClockMilliseconds();
+        auto               commands = device.CreateCommandList();
+        RenderGraphContext context {device, *commands, *this};
+        try
+        {
+            const auto& recorder = prepared ? *prepared : pass.Recorder;
+            if (recorder)
+                recorder(context);
+        }
+        catch (...)
+        {
+            pass.CpuRecordMilliseconds = pass.CpuRecordMilliseconds.value_or(0) + RenderClockMilliseconds() - start;
+            throw;
+        }
+        pass.CpuRecordMilliseconds = pass.CpuRecordMilliseconds.value_or(0) + RenderClockMilliseconds() - start;
+        return commands;
+    }
+
+    RenderHardware::Handle<RenderHardware::CommandList>
+    RenderGraph::PrepareSubmission(RenderHardware::Device&                             device,
+                                   GraphPass                                           p,
+                                   RenderHardware::Handle<RenderHardware::CommandList> commands,
+                                   std::exception_ptr                                  recordingError,
+                                   ParallelFor*                                        workers)
+    {
+        auto& pass = m_Passes[p];
+        if (!commands)
+            commands = pass.Commands;
         if (pass.Skip && pass.Skip())
         {
             // Eagerly recorded passes belong to the same optional feature boundary too.
@@ -536,15 +585,57 @@ namespace Kans
         }
         else if (!commands)
         {
-            KANS_PROFILE_SCOPE("FrameGraph record pass");
-            KANS_PROFILE_TEXT(pass.Name.data(), pass.Name.size());
-            const auto start = RenderClockMilliseconds();
-            commands         = device.CreateCommandList();
-            RenderGraphContext context {device, *commands, *this};
             try
             {
-                if (pass.Recorder)
-                    pass.Recorder(context);
+                if (recordingError)
+                    std::rethrow_exception(recordingError);
+                pass.CpuRecordMilliseconds = pass.PreparationMilliseconds;
+                if (pass.PrepareRecording)
+                {
+                    const auto start = RenderClockMilliseconds();
+                    pass.PrepareRecording(device);
+                    *pass.CpuRecordMilliseconds += RenderClockMilliseconds() - start;
+                }
+                if (pass.OrderedPreparation)
+                {
+                    const auto start  = RenderClockMilliseconds();
+                    const auto record = pass.OrderedPreparation(device, *this);
+                    *pass.CpuRecordMilliseconds += RenderClockMilliseconds() - start;
+                    if (workers)
+                    {
+                        struct Job
+                        {
+                            RenderGraph&                                        Graph;
+                            RenderHardware::Device&                             Device;
+                            GraphPass                                           Pass;
+                            const Record&                                       Recorder;
+                            RenderHardware::Handle<RenderHardware::CommandList> Commands;
+                            std::exception_ptr                                  Error;
+                        } job {*this, device, p, record, {}, {}};
+                        workers->Run(1, &job, [](void* data, size_t) {
+                            auto& job = *static_cast<Job*>(data);
+                            try
+                            {
+                                RenderHardware::RecordGraphCommands(
+                                    job.Device, ParallelFor::WorkerIndex(), &job, [](void* data) {
+                                        auto& job    = *static_cast<Job*>(data);
+                                        job.Commands = job.Graph.RecordPass(job.Device, job.Pass, &job.Recorder);
+                                    });
+                            }
+                            catch (...)
+                            {
+                                job.Error = std::current_exception();
+                            }
+                        });
+                        if (job.Error)
+                            std::rethrow_exception(job.Error);
+                        commands = std::move(job.Commands);
+                    }
+                    else
+                        commands = RecordPass(device, p, &record);
+                }
+                else
+                    commands = RecordPass(device, p);
             }
             catch (const RenderHardware::PipelineCreationError& error)
             {
@@ -554,7 +645,6 @@ namespace Kans
                 // The failed recorder may be inside BeginRendering; never submit its partial work.
                 commands = device.CreateCommandList();
             }
-            pass.CpuRecordMilliseconds = RenderClockMilliseconds() - start;
         }
         pass.Draws = commands->GetStatistics();
         if (pass.Draws && pass.Draws->IndirectDraws && pass.IndirectInstances)
@@ -580,13 +670,7 @@ namespace Kans
             commands->WriteTimestamp(m_Queries, (stats.ExecutionIndex - m_QueryBase) * 2, true);
             commands->WriteTimestamp(m_Queries, (stats.ExecutionIndex - m_QueryBase) * 2 + 1);
         }
-        {
-            KANS_PROFILE_SCOPE("FrameGraph encode pass");
-            KANS_PROFILE_TEXT(pass.Name.data(), pass.Name.size());
-            RenderHardware::QueueGraphCommands(device, commands, pass.Name.c_str());
-        }
-        pass.Submitted = true;
-        m_Submitted.push_back(p);
+        return commands;
     }
     void RenderGraph::BeginQueries(RenderHardware::Device& device)
     {
@@ -597,6 +681,150 @@ namespace Kans
         for (auto p : m_Submitted)
             pending[p].Culled = true;
         m_Queries = m_Profiler->Begin(device, m_Frame, pending);
+    }
+
+    void RenderGraph::ExecuteOrder(RenderHardware::Device& device, bool importedPrefix)
+    {
+        struct Job
+        {
+            GraphPass                                           Pass;
+            RenderHardware::Handle<RenderHardware::CommandList> Commands;
+            std::exception_ptr                                  Error;
+            double                                              PreparationMilliseconds = 0;
+            KANS_FRAME_STAT(std::vector<std::string> PipelineCompiles;)
+        };
+        std::vector<Job> jobs;
+        const auto       workers = m_Capture || importedPrefix ? 1u : RecordingWorkerCount(m_RecordingWorkers);
+        static thread_local std::unique_ptr<ParallelFor> pool;
+        ParallelFor*                                     activePool = nullptr;
+        if (workers > 1 && RenderHardware::SupportsGraphRecording(device))
+        {
+            if (!pool || pool->Workers() != workers)
+                pool = std::make_unique<ParallelFor>(workers);
+            activePool = pool.get();
+            for (auto p : m_Order)
+            {
+                const auto& pass = m_Passes[p];
+                if (pass.RecordingMode == Recording::Parallel && !pass.Submitted && !pass.Commands)
+                    jobs.push_back({p, {}, {}});
+            }
+        }
+        if (jobs.size() > 1)
+        {
+            for (auto& job : jobs)
+            {
+                auto&      pass  = m_Passes[job.Pass];
+                const auto start = RenderClockMilliseconds();
+                try
+                {
+                    if (pass.PrepareRecording)
+                        pass.PrepareRecording(device);
+                }
+                catch (...)
+                {
+                    job.Error = std::current_exception();
+                }
+                job.PreparationMilliseconds = pass.PreparationMilliseconds + RenderClockMilliseconds() - start;
+                pass.CpuRecordMilliseconds  = job.PreparationMilliseconds;
+            }
+            struct Batch
+            {
+                RenderGraph&            Graph;
+                RenderHardware::Device& Device;
+                std::vector<Job>&       Jobs;
+                KANS_FRAME_STAT(bool CaptureCompiles;)
+            } batch {*this, device, jobs KANS_FRAME_STAT(, ProfileCompileCapture != nullptr)};
+            const auto start = RenderClockMilliseconds();
+            pool->Run(jobs.size(), &batch, [](void* context, size_t index) {
+                auto& work = *static_cast<Batch*>(context);
+                auto& job  = work.Jobs[index];
+                if (job.Error)
+                    return;
+                KANS_FRAME_STAT(if (work.CaptureCompiles) ProfileWorkerPipelineCompiles = &job.PipelineCompiles;)
+                try
+                {
+                    KANS_PROFILE_SCOPE("FrameGraph worker");
+                    struct RecordingJob
+                    {
+                        Batch& Work;
+                        Job&   Result;
+                    } recording {work, job};
+                    RenderHardware::RecordGraphCommands(
+                        work.Device, ParallelFor::WorkerIndex(), &recording, [](void* context) {
+                            auto& current = *static_cast<RecordingJob*>(context);
+                            current.Result.Commands =
+                                current.Work.Graph.RecordPass(current.Work.Device, current.Result.Pass);
+                        });
+                }
+                catch (...)
+                {
+                    job.Error = std::current_exception();
+                }
+                KANS_FRAME_STAT(ProfileWorkerPipelineCompiles = nullptr;)
+            });
+            m_ParallelRecordAdjustment += RenderClockMilliseconds() - start;
+        }
+        else
+            jobs.clear();
+
+        std::vector<RenderHardware::GraphCommandList> batch;
+        std::vector<GraphPass>                        queued;
+        m_Submitted.reserve(m_Order.size());
+        auto submitted = [&](GraphPass p) {
+            m_Passes[p].Submitted = true;
+            m_Submitted.push_back(p);
+        };
+        auto flush = [&] {
+            if (batch.empty())
+                return;
+            RenderHardware::QueueGraphCommands(device, batch, *activePool);
+            for (auto p : queued)
+                submitted(p);
+            batch.clear();
+            queued.clear();
+        };
+        size_t next = 0;
+        for (auto p : m_Order)
+        {
+            auto& pass = m_Passes[p];
+            if (importedPrefix)
+                pass.SideEffect = true;
+            if (pass.Submitted)
+                continue;
+            RenderHardware::Handle<RenderHardware::CommandList> commands;
+            if (next < jobs.size() && jobs[next].Pass == p)
+            {
+                auto& job = jobs[next++];
+                if (pass.Skip || job.Error)
+                    flush();
+                KANS_FRAME_STAT(for (const auto& name : job.PipelineCompiles) RecordProfileCompile(name, true);)
+                commands = PrepareSubmission(device, p, std::move(job.Commands), job.Error, activePool);
+                const auto recordedAfterSkip = pass.CpuRecordMilliseconds.value_or(0);
+                m_ParallelRecordAdjustment += job.PreparationMilliseconds - recordedAfterSkip;
+            }
+            else
+            {
+                // Owner callbacks can write resources or submit work directly.
+                if (!pass.Commands || pass.Skip)
+                    flush();
+                commands = PrepareSubmission(device, p, {}, {}, activePool);
+            }
+            if (activePool)
+            {
+                batch.push_back({std::move(commands), pass.Name.c_str()});
+                queued.push_back(p);
+            }
+            else
+            {
+                KANS_PROFILE_SCOPE("FrameGraph encode pass");
+                KANS_PROFILE_TEXT(pass.Name.data(), pass.Name.size());
+                RenderHardware::QueueGraphCommands(device, commands, pass.Name.c_str());
+                submitted(p);
+            }
+            if (m_Capture)
+                m_Capture->AfterPass(*this, p);
+        }
+        flush();
     }
     void RenderGraph::Execute(RenderHardware::Device& device,
                               TransientTexturePool&   pool,
@@ -623,13 +851,7 @@ namespace Kans
         if (frame)
             m_Frame = frame;
         BeginQueries(device);
-        for (auto p : m_Order)
-        {
-            const bool submitted = m_Passes[p].Submitted;
-            ExecutePass(device, p);
-            if (m_Capture && !submitted)
-                m_Capture->AfterPass(*this, p);
-        }
+        ExecuteOrder(device, false);
         m_Queries.reset();
     }
     void RenderGraph::ExecuteImportedPrefix(RenderHardware::Device& device)
@@ -642,15 +864,7 @@ namespace Kans
                 if (!m_Resources[use.Texture].Imported)
                     throw std::invalid_argument("RenderGraph: prefix execution cannot use transient textures");
         BeginQueries(device);
-        for (auto p : m_Order)
-        {
-            const bool submitted = m_Passes[p].Submitted;
-            // An already observable operation cannot subsequently be culled.
-            m_Passes[p].SideEffect = true;
-            ExecutePass(device, p);
-            if (m_Capture && !submitted)
-                m_Capture->AfterPass(*this, p);
-        }
+        ExecuteOrder(device, true);
         m_Queries.reset();
     }
     RenderHardware::Handle<RenderHardware::Buffer> RenderGraph::Buffer(GraphBuffer buffer) const

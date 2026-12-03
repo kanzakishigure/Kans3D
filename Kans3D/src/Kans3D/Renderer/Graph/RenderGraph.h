@@ -1,4 +1,5 @@
 #pragma once
+#include <exception>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -8,6 +9,7 @@
 
 namespace Kans
 {
+    class ParallelFor;
     using GraphTexture = uint32_t;
     using GraphPass    = uint32_t;
     struct GraphBuffer
@@ -111,6 +113,15 @@ namespace Kans
     {
     public:
         using Record = std::function<void(RenderGraphContext&)>;
+        using Prepare        = std::function<void(RenderHardware::Device&)>;
+        using PrepareInOrder = std::function<Record(RenderHardware::Device&, const RenderGraph&)>;
+        // A worker recorder and its preparation must be independent of other callbacks and safe
+        // to run speculatively. Skip decisions and feature failure callbacks run in graph order.
+        enum class Recording : uint8_t
+        {
+            Owner,
+            Parallel
+        };
         GraphBuffer  ImportBuffer(std::string name, RenderHardware::Handle<RenderHardware::Buffer> buffer);
         GraphBuffer  CreateBuffer(std::string name, RenderHardware::BufferDesc description);
         void         ExportBuffer(GraphBuffer buffer);
@@ -120,14 +131,16 @@ namespace Kans
                              std::vector<GraphUse> uses,
                              Record                record,
                              bool                  sideEffect = false,
-                             GraphPassKind         kind       = GraphPassKind::Graphics);
+                             GraphPassKind         kind       = GraphPassKind::Graphics,
+                             Recording             recording  = Recording::Owner);
         GraphPass    AddPass(std::string           name,
                              GraphPassKind         kind,
                              std::vector<GraphUse> uses,
                              Record                record,
-                             bool                  sideEffect = false)
+                             bool                  sideEffect = false,
+                             Recording             recording  = Recording::Owner)
         {
-            return AddPass(std::move(name), std::move(uses), std::move(record), sideEffect, kind);
+            return AddPass(std::move(name), std::move(uses), std::move(record), sideEffect, kind, recording);
         }
         GraphPass    AddRecordedPass(std::string                                         name,
                                      std::vector<GraphUse>                               uses,
@@ -165,11 +178,15 @@ namespace Kans
         // Run an imported-resource prefix without touching transient allocations.
         // Its access history survives subsequent pass additions and compilation.
         void                                      ExecuteImportedPrefix(RenderHardware::Device& device);
+        // Zero uses KANS_RENDER_RECORD_WORKERS or the hardware-based default. One records on the owner.
+        void SetRecordingWorkers(unsigned workers) { m_RecordingWorkers = workers; }
         void                                      ReleaseRecorders()
         {
             for (auto& pass : m_Passes)
             {
                 pass.Recorder = {};
+                pass.PrepareRecording   = {};
+                pass.OrderedPreparation = {};
                 pass.PipelineFailure = {};
                 pass.Skip            = {};
             }
@@ -180,6 +197,22 @@ namespace Kans
         void                                      GuardPipelineFailures(size_t                                  first,
                                                                         std::function<void(const std::string&)> failure,
                                                                         std::function<bool()>                   skip = {});
+        // Prepare immutable inputs on the owner before running a recorder. Preparation may
+        // allocate resources, but must be independent of the other passes' recording callbacks.
+        void SetPassPreparation(GraphPass pass, Prepare prepare)
+        {
+            m_Passes.at(pass).PrepareRecording = std::move(prepare);
+        }
+        void SetOrderedPassPreparation(GraphPass pass, PrepareInOrder prepare)
+        {
+            m_Passes.at(pass).OrderedPreparation = std::move(prepare);
+        }
+        void SetPassPreparationMilliseconds(GraphPass pass, double milliseconds)
+        {
+            auto& entry                   = m_Passes.at(pass);
+            entry.PreparationMilliseconds = milliseconds;
+            entry.CpuRecordMilliseconds   = milliseconds;
+        }
 #ifndef KS_DIST
         // Apply a category to passes whose commands have no explicit category.
         void SetPassDrawCategory(GraphPass pass, RenderHardware::DrawCategory category)
@@ -232,6 +265,10 @@ namespace Kans
             RenderHardware::DrawCategory DrawCategory = RenderHardware::DrawCategory::Auxiliary;
 #endif
             GraphPassKind                                       Kind = GraphPassKind::Graphics;
+            Recording                                           RecordingMode = Recording::Owner;
+            Prepare                                             PrepareRecording;
+            PrepareInOrder                                      OrderedPreparation;
+            double                                              PreparationMilliseconds = 0;
             std::function<void(const std::string&)>             PipelineFailure;
             std::function<bool()>                               Skip;
             uint64_t                                            IndirectTriangles = 0, IndirectInstances = 0;
@@ -249,7 +286,17 @@ namespace Kans
         std::vector<CompiledGraphPass>                             m_CompiledPasses;
         std::vector<PassStatistics>                                m_Statistics;
         RenderHardware::Handle<RenderHardware::TimestampQueryPool> m_Queries;
-        void                                     ExecutePass(RenderHardware::Device& device, GraphPass pass);
+        RenderHardware::Handle<RenderHardware::CommandList>
+        RecordPass(RenderHardware::Device& device, GraphPass pass, const Record* prepared = nullptr);
+        RenderHardware::Handle<RenderHardware::CommandList>
+                 PrepareSubmission(RenderHardware::Device&                             device,
+                                   GraphPass                                           pass,
+                                   RenderHardware::Handle<RenderHardware::CommandList> commands,
+                                   std::exception_ptr                                  recordingError,
+                                   ParallelFor*                                        workers);
+        void     ExecuteOrder(RenderHardware::Device& device, bool importedPrefix);
+        unsigned m_RecordingWorkers                          = 0;
+        double   m_ParallelRecordAdjustment                  = 0;
         FrameProfiler*                           m_Profiler  = nullptr;
         GraphCapture*                            m_Capture   = nullptr;
         uint64_t                                 m_Frame     = 0;
