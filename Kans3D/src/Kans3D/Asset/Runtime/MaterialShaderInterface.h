@@ -16,35 +16,38 @@ namespace Kans
     constexpr uint32_t EngineDescriptorSet   = 0;
     constexpr uint32_t MaterialDescriptorSet = 1;
     constexpr uint32_t EngineLightCount      = 4; // Published prefix; never change.
-    constexpr uint32_t EnginePointLightLimit = 16;
+    constexpr uint32_t EnginePointUniformLimit       = 16; // Published KansFrame arrays.
+    constexpr uint32_t EnginePointLightLimit         = 256;
     constexpr uint32_t EngineSpotLightLimit  = 64; // Forward per view, nearest first with UUID ties.
     constexpr uint32_t EngineAreaLightLimit  = 16; // Forward per view, distance then UUID.
+    constexpr uint32_t EngineClusterLightHeaderBytes = 112 + (EnginePointLightLimit - EnginePointUniformLimit) * 64;
 
     enum class EngineBinding : uint32_t
     {
-        Frame         = 0,
-        Object        = 1,
-        IrradianceMap = 2,
-        PrefilterMap  = 3,
-        BrdfLUT       = 4,
-        DirectionalShadow    = 5,
-        DirectionalShadowRaw = 6,
-        PointShadow0         = 7,
-        PointShadow1         = 8,
-        PointShadow2         = 9,
-        PointShadow3         = 10,
-        SpotShadowAtlas      = 15,
-        SpotCookieAtlas      = 16,
-        SpotShadowRaw        = 17,
-        LtcMatrix            = 18,
-        LtcAmplitude         = 19,
-        AmbientOcclusion     = 36,
-        ContactDepth         = 37,
+        Frame                  = 0,
+        Object                 = 1,
+        IrradianceMap          = 2,
+        PrefilterMap           = 3,
+        BrdfLUT                = 4,
+        DirectionalShadow      = 5,
+        DirectionalShadowRaw   = 6,
+        PointShadow0           = 7,
+        PointShadow1           = 8,
+        PointShadow2           = 9,
+        PointShadow3           = 10,
+        SpotShadowAtlas        = 15,
+        SpotCookieAtlas        = 16,
+        SpotShadowRaw          = 17,
+        LtcMatrix              = 18,
+        LtcAmplitude           = 19,
+        AmbientOcclusion       = 36,
+        ContactDepth           = 37,
         ScreenSpaceReflections = 38,
         MaterialParameters     = 39,
-        AreaSource0          = 20, // One sampled 2D texture per selected area light (20..35).
+        ClusterLights          = 40,
+        AreaSource0            = 20, // One sampled 2D texture per selected area light (20..35).
     };
-    constexpr uint32_t EngineBindingCount = 40;
+    constexpr uint32_t EngineBindingCount = 41;
 
     // std140 images of the engine uniform blocks.
     struct EngineFrameUniforms
@@ -59,9 +62,9 @@ namespace Kans
         float     Time = 0.0f;
         float     DebugView = 0.0f; // 0 lit, 1 base color, 2 world normals, 3 legacy wireframe.
         float     Padding[2] {};
-        glm::vec4 PointPositions[EnginePointLightLimit] {};
-        glm::vec4 PointRadiance[EnginePointLightLimit] {}; // w: contact length (0 disables).
-        glm::vec4 PointSpecular[EnginePointLightLimit] {}; // w: contact thickness.
+        glm::vec4 PointPositions[EnginePointUniformLimit] {};
+        glm::vec4 PointRadiance[EnginePointUniformLimit] {}; // w: contact length (0 disables).
+        glm::vec4 PointSpecular[EnginePointUniformLimit] {}; // w: contact thickness.
         glm::vec4 DirectionalDirection {0}; // Direction of light travel; w: present.
         glm::vec4 DirectionalRadiance {0};  // w: contact length.
         glm::vec4 DirectionalSpecular {0};  // w: contact thickness.

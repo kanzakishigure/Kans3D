@@ -39,8 +39,11 @@ namespace Kans
             // time. A changed collection snapshot invalidates the once-per-frame result for that consumer.
             const bool parameterChange =
                 spec.Update == RenderTextureUpdate::Realtime && spec.Rate == 0 && std::isfinite(time) && state.Shader &&
-                !state.Shader->EngineResources.empty() &&
-                state.Shader->EngineResources.back().Binding == uint32_t(EngineBinding::MaterialParameters) &&
+                std::any_of(state.Shader->EngineResources.begin(),
+                            state.Shader->EngineResources.end(),
+                            [](const auto& binding) {
+                                return binding.Binding == uint32_t(EngineBinding::MaterialParameters);
+                            }) &&
                 (state.LastMaterialParameters.owner_before(parameters) ||
                  parameters.owner_before(state.LastMaterialParameters));
             if (!parameterChange && !state.Schedule.Due(spec, frame, time, requests))

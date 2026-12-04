@@ -152,7 +152,7 @@ namespace Kans
         frame.CameraPosition = glm::vec4(scene.sceneCamera.Position, 1);
         const size_t count   = scene.pointLights.empty() ?
                                    (LightRadiance(scene.pointLight) != glm::vec3(0) ? 1 : 0) :
-                                   std::min(scene.pointLights.size(), size_t(EnginePointLightLimit));
+                                   std::min(scene.pointLights.size(), size_t(EnginePointUniformLimit));
         for (size_t i = 0; i < count; ++i)
         {
             const auto& light       = scene.pointLights.empty() ? scene.pointLight : scene.pointLights[i];

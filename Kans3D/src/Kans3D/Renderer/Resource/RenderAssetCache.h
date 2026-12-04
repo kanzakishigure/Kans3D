@@ -210,6 +210,7 @@ namespace Kans
 
         void Clear();
         std::shared_ptr<ShadowResources> GetShadowFallback();
+        RenderHardware::Handle<RenderHardware::Buffer>  GetEmptyClusterLights();
         RenderHardware::Handle<RenderHardware::Texture> GetWhiteAO();
         std::shared_ptr<AreaLightResources> GetAreaLightFallback();
 
@@ -287,6 +288,7 @@ namespace Kans
                  std::owner_less<>>
                                                         m_MaterialParameterBuffers;
         RenderHardware::Handle<RenderHardware::Buffer>  m_EmptyMaterialParameters;
+        RenderHardware::Handle<RenderHardware::Buffer>  m_EmptyClusterLights;
         std::unordered_set<AssetID>                     m_PendingRenderTextures;
         std::unordered_set<AssetID> m_WarnedPost, m_WarnedMesh;
         struct BindingsEntry

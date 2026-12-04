@@ -2617,7 +2617,9 @@ void main() {
             auto        settings = light.Shadows.Validated();
             if (shadows->Points[slot]->GetDesc().Width != settings.Resolution)
                 shadows->Points[slot] = DepthTexture(*device, settings.Resolution, true);
-            uniforms.PointShadowIndices[index / 4][index % 4] = float(slot);
+            frame.ClusterPointShadowIndices[slot] = index;
+            if (index < EnginePointUniformLimit)
+                uniforms.PointShadowIndices[index / 4][index % 4] = float(slot);
             uniforms.PointShadowPositionRange[slot]           = {light.Position, settings.MaxDistance};
             uniforms.PointShadowSourceRadius[slot]            = settings.SourceRadius;
             uniforms.PointShadowParams[slot]                  = {1.0f / settings.Resolution,

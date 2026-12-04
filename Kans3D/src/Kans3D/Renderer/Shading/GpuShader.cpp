@@ -114,6 +114,8 @@ namespace Kans
             engine.Entries.push_back({slot,
                                       binding.Kind == ShaderBindingKind::UniformBuffer ?
                                           RenderHardware::BindingType::UniformBuffer :
+                                      binding.Kind == ShaderBindingKind::ReadOnlyStorageBuffer ?
+                                          RenderHardware::BindingType::ReadOnlyStorageBuffer :
                                           RenderHardware::BindingType::CombinedTextureSampler});
         }
         for (const auto& binding : resources)

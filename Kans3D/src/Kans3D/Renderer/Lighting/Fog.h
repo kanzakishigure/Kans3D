@@ -43,6 +43,7 @@ namespace Kans
         std::shared_ptr<FogLightHistory>                                       LightHistory;
         std::string                                                            BeamMediumSignature;
         RenderHardware::Handle<RenderHardware::Buffer>                         BeamParameters, VolumeUniforms;
+        RenderHardware::Handle<RenderHardware::Buffer>                         EmptyClusterLights;
         RenderHardware::Handle<RenderHardware::BindGroup>                      BeamLighting;
         glm::uvec3                                                             Size {0};
         glm::uvec2                                                             RenderSize {0};

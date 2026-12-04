@@ -10,6 +10,7 @@
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "AreaLights.h"
 #include "BeamShaders.h"
+#include "ClusterLights.h"
 #include "FogInjection.h"
 #include "FogShaders.h"
 #include "ShadowMaps.h"
@@ -146,7 +147,7 @@ namespace Kans
         };
         struct LightScales
         {
-            glm::vec4 Points[4] {}, Spots[16] {}, Areas[4] {}, Directional {0};
+            glm::vec4 Points[EnginePointLightLimit / 4] {}, Spots[16] {}, Areas[4] {}, Directional {0};
         };
         std::vector<FogLightHistory::Light>
         FogLights(const SceneInfo& scene, const EngineFrameUniforms& frame, const LightScales& scales)
@@ -165,13 +166,21 @@ namespace Kans
                      {},
                      scales.Directional.x},
                     scene.dirLight.EntityID);
-            for (int i = 0; i < std::clamp(int(frame.LightingInfo.x), 0, int(EnginePointLightLimit)); ++i)
+            for (int i = 0; i < std::clamp(int(frame.LightingInfo.x), 0, int(EnginePointUniformLimit)); ++i)
                 add({{{glm::vec3(frame.PointPositions[i]), frame.PointRanges[i / 4][i % 4]}, {}},
                      {glm::vec3(frame.PointRadiance[i]), 0},
                      {},
                      {},
                      scales.Points[i / 4][i % 4]},
                     scene.pointLights.empty() ? scene.pointLight.EntityID : entityAt(scene.pointLights, i));
+            for (size_t i = EnginePointUniformLimit;
+                 i < (std::min)(scene.pointLights.size(), size_t(EnginePointLightLimit));
+                 ++i)
+            {
+                auto point = PackClusterPointLight(scene.pointLights[i]);
+                add({{point.PositionRange, {}}, point.Radiance, {}, {}, scales.Points[i / 4][i % 4]},
+                    scene.pointLights[i].EntityID);
+            }
             for (int i = 0; i < std::clamp(int(frame.LightingInfo.z), 0, int(EngineSpotLightLimit)); ++i)
                 add({{frame.SpotPositionRange[i], frame.SpotDirectionOuter[i]},
                      frame.SpotRadianceInner[i],
@@ -255,6 +264,7 @@ namespace Kans
             for (uint32_t slot :
                  {3u, 4u, 18u, 19u, 20u, 21u, 22u, 23u, 24u, 25u, 26u, 27u, 28u, 29u, 30u, 31u, 32u, 33u, 34u, 35u})
                 engine.Entries.push_back({slot, BindingType::CombinedTextureSampler});
+            engine.Entries.push_back({uint32_t(EngineBinding::ClusterLights), BindingType::ReadOnlyStorageBuffer});
             state.EngineLayout   = device.CreateBindGroupLayout(engine);
             const char* stages[] = {
                 FogShaders::Media, FogShaders::Lighting, FogShaders::Temporal, FogShaders::Integrate};
@@ -382,6 +392,10 @@ namespace Kans
             group.Entries = {{0, Upload(*device, ef)},
                              {1, Upload(*device, EngineObjectUniforms {})},
                              {2, {}, 0, 0, env[0], state.Linear}};
+            if (!frame.ClusterLights && !state.EmptyClusterLights)
+                state.EmptyClusterLights = CreateEmptyClusterLights(*device);
+            group.Entries.push_back({uint32_t(EngineBinding::ClusterLights),
+                                     frame.ClusterLights ? frame.ClusterLights : state.EmptyClusterLights});
             for (uint32_t slot : {5u, 6u, 7u, 8u, 9u, 10u, 15u, 16u, 17u})
                 group.Entries.push_back({slot,
                                          {},
@@ -631,6 +645,7 @@ namespace Kans
             {media, GraphAccess::SampledRead},
             {raw, GraphAccess::StorageWrite},
             {graph.ImportBuffer("Fog light scales", lightBuffer), GraphAccess::UniformRead}};
+        ReadClusterLights(graph, frame, lightingUses);
         const auto lightingImage = [&](const Handle<RenderHardware::Texture>& image) {
             if (image)
             {

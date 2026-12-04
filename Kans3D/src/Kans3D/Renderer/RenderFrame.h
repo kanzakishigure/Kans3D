@@ -28,6 +28,8 @@ namespace Kans
         RenderFrame* RenderSource    = nullptr;
         float        MaterialMipBias = 0;
         std::shared_ptr<FrameUniforms> UniformStorage;
+        RenderHardware::Handle<RenderHardware::Buffer> ClusterLights;
+        std::array<uint32_t, 4> ClusterPointShadowIndices {uint32_t(-1), uint32_t(-1), uint32_t(-1), uint32_t(-1)};
         UniformRange                   AllocateUniforms(size_t bytes, bool gpuWritable = false)
         {
             if (!UniformStorage)

@@ -15,6 +15,10 @@ namespace Kans
                     "Kans3D/MSDF.glsl",
 #include "KansMSDFInclude.h"
                 },
+                {
+                    "Kans3D/ClusterLights.glsl",
+#include "KansClusterLightsInclude.h"
+                },
                 {"Kans3D/MaterialInstance.glsl", R"(#ifndef KANS3D_MATERIAL_INSTANCE_GLSL
 #define KANS3D_MATERIAL_INSTANCE_GLSL
 #ifdef KANS_BINDLESS_STANDARD
@@ -407,8 +411,11 @@ void KansEvaluateParticleLighting(vec3     worldPos,
             * KANS_DIRECTIONAL_TRANSMITTANCE
 #endif
             , frame, diffuse, axes);
-    for (int i = 0; i < KansPointLightCount(); ++i)
+    int cell = KansClusterCell(worldPos);
+    KansLightList points = KansClusterList(cell, 0, KansPointLightCount());
+    for (int entry = 0; entry < points.Count; ++entry)
     {
+        int i = KansLightIndex(points, entry);
         vec3  delta = KansPointLightPosition(i) - worldPos;
         float d2    = dot(delta, delta);
         if (d2 <= 1e-8)
@@ -419,15 +426,19 @@ void KansEvaluateParticleLighting(vec3     worldPos,
 #endif
         // Vertex mode omits point PCF: each cube receiver requires 9 or 25 taps.
         KansParticleAddLight(
-            delta * inversesqrt(d2), KansPointLightRadiance(i) * u_Frame.PointDiffuseScales[i/4][i%4] * shadow * KansPointAttenuation(i,d2), frame, diffuse, axes);
+            delta * inversesqrt(d2), KansPointLightRadiance(i) * KansPointDiffuseScale(i) * shadow * KansPointAttenuation(i,d2), frame, diffuse, axes);
     }
     // Particles/VFX: untextured centre direction and finite solid-angle diffuse only, no specular or shadows.
-    for (int i=0; i<KansAreaLightCount(); ++i) {
+    KansLightList areas = KansClusterList(cell, 2, KansAreaLightCount());
+    for (int entry=0; entry<areas.Count; ++entry) {
+        int i = KansLightIndex(areas, entry);
         vec3 delta = u_Frame.AreaPositionRange[i].xyz-worldPos;
         if (dot(delta,delta)>1e-8)
             KansParticleAddLight(normalize(delta),KansAreaApproxRadiance(i,worldPos),frame,diffuse,axes);
     }
-    for (int i=0;i<KansSpotLightCount();++i) {
+    KansLightList spots = KansClusterList(cell, 1, KansSpotLightCount());
+    for (int entry=0; entry<spots.Count; ++entry) {
+        int i = KansLightIndex(spots, entry);
         vec3 delta=u_Frame.SpotPositionRange[i].xyz-worldPos;
         float attenuation=KansSpotAttenuation(i,delta);
         if (attenuation>0.0) KansParticleAddLight(normalize(delta),u_Frame.SpotRadianceInner[i].rgb*u_Frame.SpotScales[i].x*attenuation*KansSpotCookie(i,worldPos)*KansSpotShadow(i,worldPos,frame[2]),frame,diffuse,axes);
@@ -505,6 +516,25 @@ vec3 KansSixWayLighting(vec4 positiveAxes,
                  R"(#ifndef KANS3D_LIGHT_ACCESS_GLSL
 #define KANS3D_LIGHT_ACCESS_GLSL
 #include <Kans3D/Engine.glsl>
+#include <Kans3D/ClusterLights.glsl>
+// The frame-only include provides the published uniform prefix. Lighting extends
+// the same accessors with point records from the view's storage buffer.
+int KansVisiblePointLightCount() {
+    return max(KansPointLightCount(), kans_ClusterLights.Counts.x);
+}
+vec3 KansVisiblePointLightPosition(int i) { return i < KANS_POINT_LIGHT_LIMIT ?
+    KansPointLightPosition(i) : kans_ClusterLights.Extra[i-KANS_POINT_LIGHT_LIMIT].PositionRange.xyz; }
+vec4 KansPointRadianceContact(int i) { return i < KANS_POINT_LIGHT_LIMIT ?
+    u_Frame.PointRadiance[i] : kans_ClusterLights.Extra[i-KANS_POINT_LIGHT_LIMIT].Radiance; }
+vec4 KansPointSpecularContact(int i) { return i < KANS_POINT_LIGHT_LIMIT ?
+    u_Frame.PointSpecular[i] : kans_ClusterLights.Extra[i-KANS_POINT_LIGHT_LIMIT].Specular; }
+vec3 KansVisiblePointLightRadiance(int i) { return KansPointRadianceContact(i).rgb; }
+vec3 KansVisiblePointLightSpecular(int i) { return KansPointSpecularContact(i).rgb; }
+#define KansPointLightCount KansVisiblePointLightCount
+#define KansPointLightPosition KansVisiblePointLightPosition
+#define KansPointLightRadiance KansVisiblePointLightRadiance
+#define KansPointLightSpecular KansVisiblePointLightSpecular
+
 // Read-only forward lighting for a material main pass. Pass a world position
 // in metres and a unit world-space normal. Indices are zero-based and only
 // valid for the current frame's selected lights: points first, then spots.
@@ -547,7 +577,13 @@ float KansRangeWindow(float d2, float range) {
     float x2 = d2 / (range * range);
     float w = max(0.0, 1.0 - x2*x2); return w*w;
 }
-float KansPointAttenuation(int i, float d2) { return KansRangeWindow(d2,u_Frame.PointRanges[i/4][i%4])/max(d2,1e-4); }
+float KansPointDiffuseScale(int i) { return i < KANS_POINT_LIGHT_LIMIT ?
+    u_Frame.PointDiffuseScales[i/4][i%4] : kans_ClusterLights.Extra[i-KANS_POINT_LIGHT_LIMIT].Scales.x; }
+float KansPointRange(int i) { return i < KANS_POINT_LIGHT_LIMIT ?
+    u_Frame.PointRanges[i/4][i%4] : kans_ClusterLights.Extra[i-KANS_POINT_LIGHT_LIMIT].PositionRange.w; }
+int KansPointShadowSlot(int i) { return int(i < KANS_POINT_LIGHT_LIMIT ?
+    u_Frame.PointShadowIndices[i/4][i%4] : kans_ClusterLights.Extra[i-KANS_POINT_LIGHT_LIMIT].Scales.y); }
+float KansPointAttenuation(int i, float d2) { return KansRangeWindow(d2,KansPointRange(i))/max(d2,1e-4); }
 #include <Kans3D/AreaLighting.glsl>
 int KansSpotLightCount() { return clamp(int(u_Frame.LightingInfo.z),0,KANS_SPOT_LIGHT_LIMIT); }
 float KansSpotAttenuation(int i, vec3 toLight) {
@@ -814,7 +850,7 @@ float KansCubeCompare(int shadow, vec3 direction, float depth)
 float KansPointShadow(int light, vec3 worldPos, vec3 normal)
 {
     if (light < 0 || light >= KANS_POINT_LIGHT_LIMIT || u_Object.MaterialRender.w != 0.0) return 1.0;
-    int shadow = int(u_Frame.PointShadowIndices[light / 4][light % 4]);
+    int shadow = KansPointShadowSlot(light);
     if (shadow < 0) return 1.0;
     vec4 positionRange = u_Frame.PointShadowPositionRange[shadow];
     vec4 params = u_Frame.PointShadowParams[shadow];
@@ -900,15 +936,15 @@ KansLightSample KansPointIncident(int i, vec3 worldPos, vec3 normal, bool refere
     vec3 toLight = KansPointLightPosition(i) - worldPos;
     float d2 = dot(toLight, toLight);
     if (d2 <= 1e-8)
-        return KansLightSample(vec3(0), sqrt(d2), vec3(0), 1.0, u_Frame.PointDiffuseScales[i/4][i%4]);
+        return KansLightSample(vec3(0), sqrt(d2), vec3(0), 1.0, KansPointDiffuseScale(i));
 
     vec3 L = normalize(toLight);
     vec3 radiance = KansPointLightRadiance(i) * KansPointAttenuation(i, d2);
     float visibility = KansPointShadow(i, worldPos, referenceSample ? L : normal);
     if (!referenceSample)
         visibility = min(visibility,
-            KansContactShadow(worldPos, normal, toLight, vec2(u_Frame.PointRadiance[i].w, u_Frame.PointSpecular[i].w)));
-    return KansLightSample(L, sqrt(d2), radiance, visibility, u_Frame.PointDiffuseScales[i/4][i%4]);
+            KansContactShadow(worldPos, normal, toLight, vec2(KansPointRadianceContact(i).w, KansPointSpecularContact(i).w)));
+    return KansLightSample(L, sqrt(d2), radiance, visibility, KansPointDiffuseScale(i));
 }
 KansLightSample KansSpotIncident(int i, vec3 worldPos, vec3 normal, bool referenceSample)
 {
@@ -958,8 +994,7 @@ KansPunctualLight KansGetPunctualLight(int i)
     int points = KansPointLightCount();
     if (i < points)
         return KansPunctualLight(KANS_PUNCTUAL_POINT, KansPointLightPosition(i), vec3(0),
-            KansPointLightRadiance(i), u_Frame.PointRanges[i/4][i%4], 1.0, 1.0,
-            int(u_Frame.PointShadowIndices[i/4][i%4]));
+            KansPointLightRadiance(i), KansPointRange(i), 1.0, 1.0, KansPointShadowSlot(i));
 
     int spot = i - points;
     return KansPunctualLight(KANS_PUNCTUAL_SPOT, u_Frame.SpotPositionRange[spot].xyz,
@@ -1068,9 +1103,12 @@ vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
     float NdotV = max(dot(N, V), 0.0);
     vec3 Lo = vec3(0.0);
-    for (int i = 0; i < KansPointLightCount(); ++i)
+    int cell = KansClusterCell(worldPos);
+    KansLightList points = KansClusterList(cell, 0, KansPointLightCount());
+    for (int entry = 0; entry < points.Count; ++entry)
     {
-        if (all(lessThanEqual(u_Frame.PointRadiance[i].rgb, vec3(0)))) continue;
+        int i = KansLightIndex(points, entry);
+        if (all(lessThanEqual(KansPointLightRadiance(i), vec3(0)))) continue;
         KansLightSample light = KansPointIncident(i, worldPos, N);
         Lo += KansDirectPbr(albedo, metallic, roughness, N, V, light.ToLight,
                             light.Radiance, KansPointLightSpecular(i), light.DiffuseScale) * light.Visibility;
@@ -1085,14 +1123,18 @@ vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N
 #endif
             ;
     }
-    for (int i = 0; i < KansSpotLightCount(); ++i)
+    KansLightList spots = KansClusterList(cell, 1, KansSpotLightCount());
+    for (int entry = 0; entry < spots.Count; ++entry)
     {
+        int i = KansLightIndex(spots, entry);
         KansLightSample light = KansSpotIncident(i, worldPos, N);
         if (any(notEqual(light.Radiance, vec3(0))))
             Lo += KansDirectPbr(albedo, metallic, roughness, N, V, light.ToLight,
                                 light.Radiance, vec3(u_Frame.SpotScales[i].y), light.DiffuseScale) * light.Visibility;
     }
-    for (int i=0; i<KansAreaLightCount(); ++i) {
+    KansLightList areas = KansClusterList(cell, 2, KansAreaLightCount());
+    for (int entry=0; entry<areas.Count; ++entry) {
+        int i = KansLightIndex(areas, entry);
 #ifdef KANS_PARTICLE_DIFFUSE_ONLY
         // Standard particle pixel mode uses the same diffuse approximation as its vertex mode.
         vec3 delta=u_Frame.AreaPositionRange[i].xyz-worldPos;
@@ -1168,9 +1210,9 @@ vec4 KansToneMap(vec3 color)
                   {"Time", 272, 1, 1, 1},
                   {"DebugView", 276, 1, 1, 1},
                   {"FramePadding", 280, 2, 1, 1},
-                  {"PointPositions", 288, 4, 1, EnginePointLightLimit},
-                  {"PointRadiance", 544, 4, 1, EnginePointLightLimit},
-                  {"PointSpecular", 800, 4, 1, EnginePointLightLimit},
+                  {"PointPositions", 288, 4, 1, EnginePointUniformLimit},
+                  {"PointRadiance", 544, 4, 1, EnginePointUniformLimit},
+                  {"PointSpecular", 800, 4, 1, EnginePointUniformLimit},
                   {"DirectionalDirection", 1056, 4, 1, 1},
                   {"DirectionalRadiance", 1072, 4, 1, 1},
                   {"DirectionalSpecular", 1088, 4, 1, 1},
@@ -1273,6 +1315,13 @@ vec4 KansToneMap(vec3 color)
             if (binding.Binding >= EngineBindingCount || (binding.Binding >= 11 && binding.Binding <= 14))
                 return Contract("set 0 binding " + std::to_string(binding.Binding) +
                                 " is not engine data; declare engine data with #include <Kans3D/Engine.glsl>");
+            if (binding.Binding == uint32_t(EngineBinding::ClusterLights))
+            {
+                if (binding.Kind == ShaderBindingKind::ReadOnlyStorageBuffer && binding.Count == 1 &&
+                    binding.Name == "KansClusterLights" && binding.BlockBytes == EngineClusterLightHeaderBytes)
+                    return std::nullopt;
+                return Contract("set 0 binding 40 requires the engine cluster-light layout");
+            }
             if (binding.Binding == uint32_t(EngineBinding::MaterialParameters))
             {
                 const auto& members = binding.Members;

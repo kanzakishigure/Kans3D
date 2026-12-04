@@ -1634,6 +1634,7 @@ namespace Kans
         m_VideoSampler.reset();
         m_MaterialParameterBuffers.clear();
         m_EmptyMaterialParameters.reset();
+        m_EmptyClusterLights.reset();
         m_PendingRenderTextures.clear();
         m_Shaders.clear();
         m_Bindings.clear();
@@ -1649,9 +1650,16 @@ namespace Kans
     }
 } // namespace Kans
 
+#include "Kans3D/Renderer/Lighting/ClusterLights.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
 namespace Kans
 {
+    RenderHardware::Handle<RenderHardware::Buffer> RenderAssetCache::GetEmptyClusterLights()
+    {
+        if (!m_EmptyClusterLights)
+            m_EmptyClusterLights = CreateEmptyClusterLights(*GetDevice());
+        return m_EmptyClusterLights;
+    }
     std::shared_ptr<ShadowResources> RenderAssetCache::GetShadowFallback()
     {
         if (!m_ShadowFallback)

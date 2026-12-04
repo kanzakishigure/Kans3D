@@ -282,6 +282,7 @@ namespace Kans
         std::map<MeshKey, std::shared_ptr<const GpuMesh>> MeshResources;
         std::map<AssetID, ViewMaterialResources>          MaterialResources;
         std::optional<EngineFrameUniforms>                LightingUniforms;
+        bool                                              UseFlatLightListsForTesting = false;
         std::string                                       Pipeline = "Forward";
         std::optional<float>                              Exposure;
         RenderHardware::Handle<RenderHardware::Texture>   GPUExposure;

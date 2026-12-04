@@ -1123,6 +1123,8 @@ namespace Kans
             pass.Palette            = mesh->Skin ? Assets()->GetSkinningPalette(draw.SkinPose, mesh) :
                                                    RenderHardware::Handle<RenderHardware::Buffer>();
             pass.Frame              = frames;
+            if (draw.ViewMode == SceneViewMode::Lit)
+                pass.ClusterLights = ClusterLights;
             pass.Object             = objectUniform.Buffer;
             pass.UniformStorage     = UniformStorage;
             pass.FrameOffset        = frameUpload.Offset + frameRange * frameStride;

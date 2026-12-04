@@ -8,6 +8,7 @@
 #include "Kans3D/Renderer/Features/DebugDrawFeature.h"
 #include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
+#include "Kans3D/Renderer/Lighting/ClusterLights.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
 #include "Kans3D/Renderer/Passes/AutoExposurePass.h"
 #include "Kans3D/Renderer/Passes/ExposureBinding.h"
@@ -388,6 +389,7 @@ namespace Kans
         ParticleRenderFeature::Simulate(graph, renderer);
         BuildShadowPasses(graph, renderer);
         PrepareAreaLights(renderer);
+        BuildClusterLights(graph, renderer, contact);
         std::vector<GraphUse> target;
         for (size_t i = 0; i < renderer.Output.GetColors().size(); ++i)
             target.push_back({graph.ImportTexture("SceneColor" + std::to_string(i), renderer.Output.GetColors()[i]),
@@ -406,7 +408,8 @@ namespace Kans
                 if (!image)
                     return;
                 auto texture = graph.ImportTexture(std::move(name), image);
-                if (std::none_of(uses.begin(), uses.end(), [&](auto use) { return use.Texture == texture; }))
+                if (std::none_of(
+                        uses.begin(), uses.end(), [&](auto use) { return !use.IsBuffer && use.Texture == texture; }))
                     uses.push_back({texture, GraphAccess::SampledRead});
             };
         RenderFeatureContext featureContext {graph, view, target, &renderer};
@@ -642,6 +645,7 @@ namespace Kans
             ssr)
         {
             auto       materialUses = target;
+            ReadClusterLights(graph, renderer, materialUses);
             if (renderer.ContactDepth)
                 sampled(materialUses, renderer.ContactDepth, "Contact shadow depth");
             if (renderer.Reflections)
@@ -726,6 +730,7 @@ namespace Kans
         else if (!view.MaterialOrder.empty())
         {
             auto uses = target;
+            ReadClusterLights(graph, renderer, uses);
             if (renderer.Fog)
                 sampled(uses, renderer.Fog->Integrated, "Fog integrated scattering transmittance");
             if (auto normal = renderer.Output.GetNormalRoughness())
@@ -1151,6 +1156,7 @@ namespace Kans
         ParticleRenderFeature::Simulate(graph, frame);
         BuildShadowPasses(graph, frame);
         PrepareAreaLights(frame);
+        BuildClusterLights(graph, frame, false);
         RenderFeatureContext features {graph, view, scene, &frame};
         for (const auto& immediate : view.ImmediateOrder)
         {
@@ -1228,11 +1234,12 @@ namespace Kans
         if (!view.MaterialOrder.empty())
         {
             auto uses    = scene;
+            ReadClusterLights(graph, frame, uses);
             auto sampled = [&](const auto& image) {
                 if (!image)
                     return;
                 const auto id = graph.ImportTexture("MaterialTexture", image);
-                if (std::none_of(uses.begin(), uses.end(), [&](auto u) { return u.Texture == id; }))
+                if (std::none_of(uses.begin(), uses.end(), [&](auto u) { return !u.IsBuffer && u.Texture == id; }))
                     uses.push_back({id, GraphAccess::SampledRead});
             };
             if (frame.Fog)

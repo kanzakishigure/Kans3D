@@ -683,6 +683,7 @@ namespace Kans
                 };
                 pass.MaterialParameters = frame->View.MaterialParameters;
                 pass.Fog       = frame->Fog;
+                pass.ClusterLights      = frame->ClusterLights;
                 pass.DebugName = "VFX/" + draw.System->Asset()->assetID.ToString() + "/" +
                                  emitter.Compiled->Settings.Name + "/Renderer/" + r.Guid;
                 if (frame->View.GPUExposure)
@@ -756,6 +757,8 @@ namespace Kans
                                graph.ImportTexture("SceneHDR", frame->Output.GetHDR());
                 use({hdr, GraphAccess::ColorReadWrite});
                 use({graph.ImportBuffer("VFX attributes", attributes), GraphAccess::StorageRead});
+                if (pass.ClusterLights)
+                    use({graph.ImportBuffer("Cluster light lists", pass.ClusterLights), GraphAccess::StorageRead});
                 for (auto u : {pass.Frame, pass.Object, sprite})
                     use({graph.ImportBuffer("VFX render uniform", u), GraphAccess::UniformRead});
                 use({graph.ImportBuffer("VFX draw indices", drawIndices), GraphAccess::StorageRead});

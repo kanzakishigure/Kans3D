@@ -13,6 +13,7 @@ namespace Kans
     struct RenderFrame;
     class GpuMeshCulling;
     struct FogState;
+    struct ClusterLightStorage;
     struct TemporalState;
     class Fsr3Upscaler;
     class AutoExposurePass;
@@ -50,6 +51,7 @@ namespace Kans
         glm::vec2      GetJitter() const { return m_Jitter; }
         void           SetJitter(glm::vec2 jitter) { m_Jitter = jitter; }
         std::shared_ptr<FogState>&           GetFogStorage() { return m_Fog; }
+        std::shared_ptr<ClusterLightStorage>& GetClusterLightStorage() { return m_ClusterLights; }
         TemporalState& GetTemporalState();
         std::shared_ptr<AutoExposurePass>&   GetAutoExposure() { return m_AutoExposure; }
         void           InvalidateTemporalHistory();
@@ -113,6 +115,7 @@ namespace Kans
         std::shared_ptr<Fsr3Upscaler>                                m_Fsr3Upscaler;
         std::shared_ptr<TemporalState>                               m_Temporal;
         std::shared_ptr<FogState>                                    m_Fog;
+        std::shared_ptr<ClusterLightStorage>                         m_ClusterLights;
         std::shared_ptr<ShadowResources>                             m_Shadows;
         std::shared_ptr<GpuMeshCulling>                              m_GpuMeshCulling;
         std::shared_ptr<StaticBatchCache>                            m_StaticBatches;

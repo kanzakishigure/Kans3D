@@ -12,6 +12,7 @@ namespace Kans
         std::shared_ptr<const MaterialParameterUniforms>               MaterialParameters;
         std::shared_ptr<FrameUniforms>                                 UniformStorage;
         RenderHardware::Handle<RenderHardware::Buffer>                 Frame, Object;
+        RenderHardware::Handle<RenderHardware::Buffer>                 ClusterLights;
         RenderHardware::Handle<RenderHardware::Buffer>                 Palette;
         RenderHardware::Handle<RenderHardware::Buffer>                 DeformedPositions;
         uint32_t                                                       DeformedPositionStride = 0;

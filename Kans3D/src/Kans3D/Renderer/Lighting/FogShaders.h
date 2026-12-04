@@ -132,7 +132,7 @@ float directionalShadow(vec3 p) {
     return a;
 }
 float pointShadow(int i,vec3 p) {
-    int s=int(u_Frame.PointShadowIndices[i/4][i%4]); if(s<0)return 1;
+    int s=KansPointShadowSlot(i); if(s<0)return 1;
     vec3 d=p-u_Frame.PointShadowPositionRange[s].xyz;
     float ref=length(d)/u_Frame.PointShadowPositionRange[s].w-u_Frame.PointShadowParams[s].z;
     if(ref>=1)return 1;
@@ -154,7 +154,7 @@ float spotShadow(int i,vec3 p) {
 layout(local_size_x=4,local_size_y=4,local_size_z=4) in;
 layout(set=1,binding=1) uniform sampler3D media;
 layout(set=1,binding=2,rgba16f) writeonly uniform image3D scattering;
-layout(set=1,binding=3,std140) uniform FogLights { vec4 pointScale[4]; vec4 spotScale[16]; vec4 areaScale[4]; vec4 directionalScale; };
+layout(set=1,binding=3,std140) uniform FogLights { vec4 pointScale[KANS_CLUSTER_POINT_LIMIT/4]; vec4 spotScale[16]; vec4 areaScale[4]; vec4 directionalScale; };
 vec3 spotContribution(int i,vec3 p,vec3 toCamera,vec3 radiance) {
     vec3 d=u_Frame.SpotPositionRange[i].xyz-p;
     float a=KansSpotAttenuation(i,d);
@@ -164,7 +164,11 @@ vec3 spotContribution(int i,vec3 p,vec3 toCamera,vec3 radiance) {
 void main() {
     ivec3 cell=ivec3(gl_GlobalInvocationID); if(any(greaterThanEqual(cell,ivec3(f.grid.xyz))))return;
     vec4 m=texelFetch(media,cell,0); if(m.a<=0){imageStore(scattering,cell,vec4(0));return;}
-    vec3 p=sampleWorld(cell),cameraDelta=f.inverseView[3].xyz-p;
+    vec3 j=jitter(cell);
+    vec2 depths=cellDepths(cell);
+    vec2 uv=(vec2(cell.xy)+j.xy)/f.grid.xy;
+    float depth=mix(depths.x,depths.y,j.z);
+    vec3 p=worldAt(uv,depth),cameraDelta=f.inverseView[3].xyz-p;
     vec3 toCamera=cameraDelta*inversesqrt(max(dot(cameraDelta,cameraDelta),1e-12));
     // A six-axis mean is the l=0 environment term. Irradiance is pi times radiance.
     vec3 ambient=(KansEnvironmentDiffuse(vec3(1,0,0))+KansEnvironmentDiffuse(vec3(-1,0,0))+
@@ -173,16 +177,19 @@ void main() {
     vec3 light=ambient;
     if(u_Frame.DirectionalDirection.w>0&&directionalScale.x>0)
         light+=u_Frame.DirectionalRadiance.rgb*directionalScale.x*phase(dot(u_Frame.DirectionalDirection.xyz,toCamera))*directionalShadow(p);
-    for(int i=0;i<KansPointLightCount();++i) {
+    int cluster=KansClusterCellAt(uv,depth);
+    KansLightList points=KansClusterList(cluster,0,KansPointLightCount());
+    for(int entry=0;entry<points.Count;++entry) {
+        int i=KansLightIndex(points,entry);
         if(pointScale[i/4][i%4]<=0)continue;
         vec3 d=KansPointLightPosition(i)-p; float d2=max(dot(d,d),.01);
-        light+=u_Frame.PointRadiance[i].rgb*pointScale[i/4][i%4]*KansPointAttenuation(i,d2)*phase(dot(-d*inversesqrt(d2),toCamera))*pointShadow(i,p);
+        light+=KansPointLightRadiance(i)*pointScale[i/4][i%4]*KansPointAttenuation(i,d2)*phase(dot(-d*inversesqrt(d2),toCamera))*pointShadow(i,p);
     }
-    int spotCount=KansSpotLightCount();
-    if(spotCount>0) {
-        vec2 depths=cellDepths(cell);
+    KansLightList spots=KansClusterList(cluster,1,KansSpotLightCount());
+    if(spots.Count>0) {
         FroxelSphere sphere=froxelSphere(cell,depths);
-        for(int i=0;i<spotCount;++i) {
+        for(int entry=0;entry<spots.Count;++entry) {
+            int i=KansLightIndex(spots,entry);
             float scale=spotScale[i/4][i%4];
             if(scale<=0)continue;
             int coverage=classifySpot(sphere,u_Frame.SpotPositionRange[i],u_Frame.SpotDirectionOuter[i]);
@@ -194,7 +201,6 @@ void main() {
             } else {
                 // Eight samples split all three axes into halves. Decorrelate each octant's
                 // offset so a narrow cone can accumulate coverage across frames.
-                vec3 j=jitter(cell);
                 for(int s=0;s<8;++s) {
                     vec3 octant=vec3(s&1,(s>>1)&1,s>>2);
                     vec3 offset=.5*(octant+fract(j+float(s)*vec3(.754877666,.569840296,.438447187)));
@@ -207,7 +213,9 @@ void main() {
             light+=contribution;
         }
     }
-    for(int i=0;i<int(u_Frame.LightingInfo.w);++i) {
+    KansLightList areas=KansClusterList(cluster,2,int(u_Frame.LightingInfo.w));
+    for(int entry=0;entry<areas.Count;++entry) {
+        int i=KansLightIndex(areas,entry);
         if(areaScale[i/4][i%4]<=0)continue;
         vec3 d=u_Frame.AreaPositionRange[i].xyz-p; float d2=max(dot(d,d),.01); vec3 l=d*inversesqrt(d2);
         vec3 n=-normalize(cross(u_Frame.AreaRightWidth[i].xyz,u_Frame.AreaUpHeight[i].xyz));

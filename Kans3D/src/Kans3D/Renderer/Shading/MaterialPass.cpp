@@ -15,6 +15,10 @@ namespace Kans
         using namespace RenderHardware;
         auto          device = cache.GetDevice();
         auto          last   = shader.EngineResources.rbegin();
+        const bool    hasClusters =
+            last != shader.EngineResources.rend() && last->Binding == uint32_t(EngineBinding::ClusterLights);
+        if (hasClusters)
+            ++last;
         const bool    hasParameters =
             last != shader.EngineResources.rend() && last->Binding == uint32_t(EngineBinding::MaterialParameters);
         const auto parameters = hasParameters ? cache.GetMaterialParameterBuffer(data.MaterialParameters) : nullptr;
@@ -36,6 +40,8 @@ namespace Kans
             add(data.Frame);
             add(data.Object);
             add(parameters);
+            if (hasClusters)
+                add(data.ClusterLights);
             add(data.EnvironmentSampler);
             for (const auto& image : data.Environment)
                 add(image);
@@ -87,6 +93,8 @@ namespace Kans
             }
             else if (binding.Binding == uint32_t(EngineBinding::MaterialParameters))
                 entry.BufferResource = parameters;
+            else if (binding.Binding == uint32_t(EngineBinding::ClusterLights))
+                entry.BufferResource = data.ClusterLights ? data.ClusterLights : cache.GetEmptyClusterLights();
             else if (binding.Binding == uint32_t(EngineBinding::ScreenSpaceReflections))
             {
                 entry.TextureResource = data.Reflections ? data.Reflections : cache.GetWhiteAO();
@@ -551,7 +559,7 @@ namespace Kans
         if (data.UniformStorage)
         {
             commands->Retain(data.UniformStorage);
-            std::array<uint32_t, 3> offsets;
+            std::array<uint32_t, 4> offsets;
             size_t                  count = 0;
             for (const auto& binding : shader.EngineResources)
                 if (binding.Kind == ShaderBindingKind::UniformBuffer)
@@ -559,6 +567,8 @@ namespace Kans
                                        binding.Binding == uint32_t(EngineBinding::Object) ?
                                                                                            uint32_t(data.ObjectOffset) :
                                                                                            0u;
+                else if (binding.Kind == ShaderBindingKind::ReadOnlyStorageBuffer)
+                    offsets[count++] = 0;
             commands->BindGroup(engine, offsets.data(), count);
         }
         else
