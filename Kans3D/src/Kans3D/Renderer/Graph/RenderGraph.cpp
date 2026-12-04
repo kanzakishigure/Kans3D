@@ -315,10 +315,10 @@ namespace Kans
     }
     void RenderGraph::ReserveDeclarations(const CompileCache& cache)
     {
-        if (!cache.m_Plan)
+        if (cache.m_Plans.empty())
             return;
-        m_Passes.reserve(cache.m_Plan->Passes.size());
-        m_Resources.reserve(cache.m_Plan->Resources.size());
+        m_Passes.reserve(cache.m_Plans.front()->Passes.size());
+        m_Resources.reserve(cache.m_Plans.front()->Resources.size());
         m_ImportedTextures.reserve(cache.m_TextureImports);
         m_ImportedBuffers.reserve(cache.m_BufferImports);
     }
@@ -331,17 +331,10 @@ namespace Kans
         {
             const auto& resource = m_Resources[r];
             const auto& compiled = plan.Resources[r];
-            const auto& key      = plan.ResourceKeys[r];
+            // Import deduplication has already encoded shared handles as the same graph resource.
             if (resource.Imported != compiled.Imported || resource.IsBuffer != compiled.IsBuffer ||
-                resource.Exported != key.Exported || resource.Name != compiled.Name)
+                resource.Exported != plan.Exports[r] || resource.Name != compiled.Name)
                 return false;
-            if (resource.Imported)
-            {
-                const auto* identity = resource.IsBuffer ? static_cast<const void*>(resource.Data.get()) :
-                                                           static_cast<const void*>(resource.Image.get());
-                if (key.Import.lock().get() != identity)
-                    return false;
-            }
             if (resource.IsBuffer ? !Equal(resource.BufferDescription, compiled.BufferDescription) ||
                                         resource.BufferDescription.DebugName != compiled.BufferDescription.DebugName :
                                     !Equal(resource.Description, compiled.Description) ||
@@ -385,12 +378,19 @@ namespace Kans
         m_Compiled = false;
         const auto* setting = cache ? std::getenv("KANS_RENDER_GRAPH_REUSE") : nullptr;
         const bool  reuse   = cache && (!setting || std::string_view(setting) != "0");
-        if (reuse && cache->m_Plan && Matches(*cache->m_Plan))
+        if (reuse)
         {
-            KANS_PROFILE_SCOPE("FrameGraph reuse compiled plan");
-            BindPlan(cache->m_Plan);
-            ++cache->m_Reuses;
-            return;
+            auto&      plans = cache->m_Plans;
+            const auto match =
+                std::find_if(plans.begin(), plans.end(), [&](const auto& candidate) { return Matches(*candidate); });
+            if (match != plans.end())
+            {
+                KANS_PROFILE_SCOPE("FrameGraph reuse compiled plan");
+                BindPlan(*match);
+                std::rotate(plans.begin(), match, std::next(match));
+                ++cache->m_Reuses;
+                return;
+            }
         }
 
         auto plan = std::make_shared<CompiledPlan>();
@@ -404,25 +404,23 @@ namespace Kans
                                           pass.RecordingMode,
                                           pass.SideEffect,
                                           bool(pass.Commands)});
-            plan->ResourceKeys.reserve(m_Resources.size());
+            plan->Exports.reserve(m_Resources.size());
             for (const auto& resource : m_Resources)
-            {
-                std::weak_ptr<const void> imported;
-                if (resource.Imported)
-                {
-                    if (resource.IsBuffer)
-                        imported = resource.Data;
-                    else
-                        imported = resource.Image;
-                }
-                plan->ResourceKeys.push_back({std::move(imported), resource.Exported});
-            }
+                plan->Exports.push_back(resource.Exported);
         }
         BindPlan(std::move(plan));
         if (cache)
         {
             ++cache->m_FullCompiles;
-            cache->m_Plan           = reuse ? m_Plan : nullptr;
+            if (reuse)
+            {
+                constexpr size_t retainedPlans = 12;
+                if (cache->m_Plans.size() == retainedPlans)
+                    cache->m_Plans.pop_back();
+                cache->m_Plans.insert(cache->m_Plans.begin(), m_Plan);
+            }
+            else
+                cache->Invalidate();
             cache->m_TextureImports = m_ImportedTextures.size();
             cache->m_BufferImports  = m_ImportedBuffers.size();
         }

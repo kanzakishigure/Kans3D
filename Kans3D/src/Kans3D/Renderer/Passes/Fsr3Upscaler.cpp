@@ -250,17 +250,26 @@ imageStore(rw_transparency_and_composition_mask,p,vec4(material.g)); }
         const auto                          graphConstants = graph.ImportBuffer("FSR constants", constants);
         const auto                          graphSpd       = graph.ImportBuffer("FSR SPD constants", spdBuffer);
         std::map<std::string, GraphTexture> images;
-        for (const auto& [name, texture] : m_Resources)
-            images[name] = graph.ImportTexture("FSR " + name, texture);
+        for (const std::string name : {"atomic", "black", "exposure", "frameInfo"})
+            images[name] = graph.ImportTexture("FSR " + name, m_Resources.at(name));
+        std::vector<GraphTexture> zeros;
         const auto current = std::to_string(m_Frame % 2), previous = std::to_string((m_Frame + 1) % 2);
-        images["r_accumulation"]  = images.at("accum" + previous);
-        images["rw_accumulation"] = images.at("accum" + current);
-        images["r_current_luma"] = images["rw_current_luma"] = images.at("luma" + current);
-        images["r_previous_luma"]                            = images.at("luma" + previous);
-        images["r_luma_history"]                             = images.at("lumaHistory" + previous);
-        images["rw_luma_history"]                            = images.at("lumaHistory" + current);
-        images["r_internal_upscaled_color"]                  = images.at("history" + previous);
-        images["rw_internal_upscaled_color"]                 = images.at("history" + current);
+        // Give each history's read and write roles the same graph slots on alternating frames.
+        const auto history = [&](const std::string& name, bool writing) {
+            const auto id = graph.ImportTexture("FSR " + name + (writing ? " current" : " previous"),
+                                                m_Resources.at(name + (writing ? current : previous)));
+            if (reset)
+                zeros.push_back(id);
+            return id;
+        };
+        images["r_accumulation"]  = history("accum", false);
+        images["rw_accumulation"] = history("accum", true);
+        images["r_current_luma"] = images["rw_current_luma"] = history("luma", true);
+        images["r_previous_luma"]                            = history("luma", false);
+        images["r_luma_history"]                             = history("lumaHistory", false);
+        images["rw_luma_history"]                            = history("lumaHistory", true);
+        images["r_internal_upscaled_color"]                  = history("history", false);
+        images["rw_internal_upscaled_color"]                 = history("history", true);
         images["r_frame_info"] = images["rw_frame_info"] = images.at("frameInfo");
         images["rw_spd_global_atomic"]                   = images.at("atomic");
         images["r_auto_reactive"] = images["r_material_masks"] = images.at("black");
@@ -322,11 +331,8 @@ imageStore(rw_transparency_and_composition_mask,p,vec4(material.g)); }
                                              {graphSpd, GraphAccess::TransferWrite},
                                              {graphReactive, GraphAccess::TransferWrite},
                                              {graphRcas, GraphAccess::TransferWrite}};
-        std::vector<GraphTexture> zeros;
         if (reset)
-            for (const auto& [name, texture] : m_Resources)
-                if (name != "frameInfo" && name != "exposure")
-                    zeros.push_back(images.at(name));
+            zeros.push_back(images.at("black"));
         zeros.push_back(images.at("atomic"));
         zeros.push_back(pyramid);
         zeros.push_back(images.at("rw_new_locks"));

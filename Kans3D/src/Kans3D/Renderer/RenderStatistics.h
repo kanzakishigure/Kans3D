@@ -88,6 +88,7 @@ namespace Kans
         size_t   Batches = 0, Sections = 0, Rebuilt = 0;
         uint64_t BufferBytes         = 0;
         double   PrepareMilliseconds = 0;
+        bool     Regrouped           = false;
     };
     struct DrawPreparationStatistics
     {

@@ -122,11 +122,11 @@ namespace Kans
         public:
             uint64_t FullCompiles() const { return m_FullCompiles; }
             uint64_t Reuses() const { return m_Reuses; }
-            void     Invalidate() { m_Plan.reset(); }
+            void     Invalidate() { m_Plans.clear(); }
 
         private:
             friend class RenderGraph;
-            std::shared_ptr<const CompiledPlan> m_Plan;
+            std::vector<std::shared_ptr<const CompiledPlan>> m_Plans;
             uint64_t                            m_FullCompiles = 0, m_Reuses = 0;
             size_t                              m_TextureImports = 0, m_BufferImports = 0;
         };
@@ -304,14 +304,9 @@ namespace Kans
                 Recording              RecordingMode;
                 bool                   SideEffect, Recorded;
             };
-            struct ResourceKey
-            {
-                std::weak_ptr<const void> Import;
-                bool                      Exported;
-            };
             // Pass and resource metadata are also part of the structural key.
             std::vector<PassKey>                     PassKeys;
-            std::vector<ResourceKey>                 ResourceKeys;
+            std::vector<bool>                        Exports;
             std::vector<GraphPass>                   Order;
             std::vector<CompiledGraphResource>       Resources;
             std::vector<CompiledGraphPass>           Passes;

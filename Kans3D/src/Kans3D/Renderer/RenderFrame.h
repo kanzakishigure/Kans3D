@@ -253,6 +253,7 @@ namespace Kans
         std::shared_ptr<RenderHardware::Device> GetDevice() const { return Services.GetDevice(); }
         bool IncludesSection(UUID entity, UUID instanceRoot, const GpuMesh* mesh, uint32_t section) const;
         StaticBatchStatistics PrepareStaticBatches(size_t worldDrawCount);
+        void                  RegroupStaticBatches(StaticBatchCache& cache, StaticBatchStatistics& stats);
         std::optional<std::vector<RenderWorld::DrawProxy>> BatchedShadowDraws;
         void                                    PrepareDrawLists();
         bool                                    HasMaterialPass(const RenderView& view, const std::string& tag);

@@ -129,11 +129,28 @@ namespace Kans
     struct StaticBatchCache
     {
         uint64_t World = 0;
+        uint64_t                        AssetRevision = 0;
+        std::weak_ptr<RenderAssetCache> Assets;
+        struct Input
+        {
+            StaticBatchSection                   Section;
+            std::optional<ViewMaterialResources> MaterialOverride;
+
+            bool operator==(const Input& other) const
+            {
+                return Section == other.Section && MaterialOverride.has_value() == other.MaterialOverride.has_value() &&
+                       (!MaterialOverride || (MaterialOverride->Shader == other.MaterialOverride->Shader &&
+                                              MaterialOverride->Bindings == other.MaterialOverride->Bindings));
+            }
+        };
+        std::vector<Input>  Inputs, CurrentInputs;
+        std::vector<size_t> CurrentDraws;
         struct Entry
         {
             std::vector<StaticBatchSection> Members;
             MeshKey                         Key;
             std::shared_ptr<const GpuMesh>  Mesh;
+            std::vector<size_t>             Inputs;
         };
         std::map<StaticBatchKey, Entry> Batches;
     };
@@ -201,19 +218,14 @@ namespace Kans
         if (!View.BatchStaticMeshes || !View.ExtractWorld || !View.Highlights.Isolate.empty() ||
             View.DebugMode != SceneViewMode::Lit || !Assets())
             return stats;
-        const auto worldEnd = View.Draws.begin() + worldDrawCount;
-        if (std::none_of(
-                View.Draws.begin(), worldEnd, [](const auto& draw) { return draw.RenderMobility == Mobility::Static; }))
-        {
-            cache.reset();
-            return stats;
-        }
-
-        const double                            start = RenderClockMilliseconds();
-        std::map<AssetID, bool>                 materials;
-        std::map<MeshKey, Ref<const MeshAsset>> meshes;
-        std::vector<StaticBatchSection>         candidates;
-        std::vector<size_t>                     candidateDraws;
+        const double start = RenderClockMilliseconds();
+        if (!cache)
+            cache = std::make_shared<StaticBatchCache>();
+        cache->World = World.GetIdentity();
+        auto& inputs = cache->CurrentInputs;
+        auto& draws  = cache->CurrentDraws;
+        inputs.clear();
+        draws.clear();
         for (size_t i = 0; i < worldDrawCount; ++i)
         {
             const auto& draw = View.Draws[i];
@@ -222,6 +234,98 @@ namespace Kans
                 !IsStaticShadowCaster(ShadowDraw(draw)))
                 continue;
 
+            const auto material = View.MaterialResources.find(draw.Material);
+            inputs.push_back(
+                {{draw.Mesh,
+                  {},
+                  draw.Transform,
+                  draw.WorldBounds,
+                  draw.EntityID,
+                  draw.InstanceRoot,
+                  draw.Section,
+                  draw.Material,
+                  draw.CastShadows,
+                  draw.ReceiveShadows},
+                 material == View.MaterialResources.end() ? std::nullopt : std::optional(material->second)});
+            draws.push_back(i);
+        }
+
+        const auto revision = Assets()->GetAssetManager().GetChangeRevision();
+        if (cache->Assets.lock() != View.Assets || cache->AssetRevision != revision || cache->Inputs != inputs)
+        {
+            cache->Assets.reset();
+            stats.Regrouped = true;
+            RegroupStaticBatches(*cache, stats);
+            cache->Assets        = View.Assets;
+            cache->AssetRevision = revision;
+            cache->Inputs.swap(inputs);
+        }
+        inputs.clear();
+
+        std::vector<bool>           replaced;
+        std::vector<ViewShaderDraw> batches;
+        for (const auto& [key, entry] : cache->Batches)
+        {
+            if (!entry.Mesh)
+                continue;
+            if (replaced.empty())
+                replaced.resize(worldDrawCount);
+            auto draw         = View.Draws[draws[entry.Inputs.front()]];
+            draw.Mesh         = entry.Key;
+            draw.Section      = 0;
+            draw.SectionCount = uint32_t(entry.Inputs.size());
+            draw.Transform    = glm::mat4(1);
+            draw.LocalBounds = draw.WorldBounds = entry.Mesh->LocalBounds;
+            draw.EntityID = draw.InstanceRoot = UUID(0);
+            View.MeshResources.emplace(entry.Key, entry.Mesh);
+            batches.push_back(std::move(draw));
+            for (auto index : entry.Inputs)
+                replaced[draws[index]] = true;
+            ++stats.Batches;
+            stats.Sections += entry.Inputs.size();
+            stats.BufferBytes += uint64_t(entry.Mesh->VertexCount) * sizeof(MeshVertexData) +
+                                 uint64_t(entry.Mesh->IndexCount) * sizeof(uint32_t);
+        }
+
+        if (!batches.empty())
+        {
+            BatchedShadowDraws.emplace();
+            auto&  shadowDraws = *BatchedShadowDraws;
+            size_t next        = 0;
+            for (size_t i = 0; i < View.Draws.size(); ++i)
+            {
+                if (i < worldDrawCount)
+                {
+                    if (replaced[i])
+                        continue;
+                    if (View.Draws[i].CastShadows)
+                        shadowDraws.push_back(ShadowDraw(View.Draws[i]));
+                }
+                if (next != i)
+                    View.Draws[next] = std::move(View.Draws[i]);
+                ++next;
+            }
+            View.Draws.resize(next);
+            for (auto& draw : batches)
+            {
+                if (draw.CastShadows)
+                    shadowDraws.push_back(ShadowDraw(draw));
+                View.Draws.push_back(std::move(draw));
+            }
+        }
+        stats.PrepareMilliseconds = RenderClockMilliseconds() - start;
+        return stats;
+    }
+
+    void RenderFrame::RegroupStaticBatches(StaticBatchCache& cache, StaticBatchStatistics& stats)
+    {
+        std::map<AssetID, bool>                 materials;
+        std::map<MeshKey, Ref<const MeshAsset>> meshes;
+        std::vector<StaticBatchSection>         candidates;
+        std::vector<size_t>                     candidateInputs;
+        for (size_t i = 0; i < cache.CurrentInputs.size(); ++i)
+        {
+            const auto& draw             = cache.CurrentInputs[i].Section;
             auto [material, newMaterial] = materials.try_emplace(draw.Material, false);
             if (newMaterial)
             {
@@ -255,17 +359,9 @@ namespace Kans
             }
             if (!mesh->second)
                 continue;
-            candidates.push_back({draw.Mesh,
-                                  mesh->second,
-                                  draw.Transform,
-                                  draw.WorldBounds,
-                                  draw.EntityID,
-                                  draw.InstanceRoot,
-                                  draw.Section,
-                                  draw.Material,
-                                  draw.CastShadows,
-                                  draw.ReceiveShadows});
-            candidateDraws.push_back(i);
+            candidates.push_back(draw);
+            candidates.back().Source = mesh->second;
+            candidateInputs.push_back(i);
         }
 
         auto groups = GroupStaticBatchSections(candidates);
@@ -294,19 +390,14 @@ namespace Kans
                           indices.end());
             it = indices.size() < 2 ? groups.erase(it) : std::next(it);
         }
-        std::vector<bool>           replaced(worldDrawCount);
-        std::vector<ViewShaderDraw> batches;
-        if (!cache)
-            cache = std::make_shared<StaticBatchCache>();
-        cache->World = World.GetIdentity();
-        for (auto it = cache->Batches.begin(); it != cache->Batches.end();)
+        for (auto it = cache.Batches.begin(); it != cache.Batches.end();)
             if (groups.count(it->first))
                 ++it;
             else
-                it = cache->Batches.erase(it);
+                it = cache.Batches.erase(it);
         for (const auto& [key, indices] : groups)
         {
-            auto&      entry = cache->Batches[key];
+            auto&      entry = cache.Batches[key];
             const bool unchanged =
                 entry.Members.size() == indices.size() &&
                 std::equal(indices.begin(), indices.end(), entry.Members.begin(), [&](size_t index, const auto& old) {
@@ -321,60 +412,17 @@ namespace Kans
 
                 const auto baked = BakeStaticBatch(members);
                 if (baked.Indices.empty())
-                    entry = {std::move(members), {}, {}};
+                    entry = {std::move(members), {}, {}, {}};
                 else
                 {
-                    entry = {std::move(members), MeshKey::MakeStaticBatch(), UploadBatch(baked, GetDevice())};
+                    entry = {std::move(members), MeshKey::MakeStaticBatch(), UploadBatch(baked, GetDevice()), {}};
                     ++stats.Rebuilt;
                 }
             }
-            if (!entry.Mesh)
-                continue;
-
-            auto draw         = View.Draws[candidateDraws[indices.front()]];
-            draw.Mesh         = entry.Key;
-            draw.Section      = 0;
-            draw.SectionCount = uint32_t(indices.size());
-            draw.Transform    = glm::mat4(1);
-            draw.LocalBounds = draw.WorldBounds = entry.Mesh->LocalBounds;
-            draw.EntityID = draw.InstanceRoot = UUID(0);
-            View.MeshResources.emplace(entry.Key, entry.Mesh);
-            batches.push_back(std::move(draw));
+            entry.Inputs.clear();
+            entry.Inputs.reserve(indices.size());
             for (auto index : indices)
-                replaced[candidateDraws[index]] = true;
-            ++stats.Batches;
-            stats.Sections += indices.size();
-            stats.BufferBytes += uint64_t(entry.Mesh->VertexCount) * sizeof(MeshVertexData) +
-                                 uint64_t(entry.Mesh->IndexCount) * sizeof(uint32_t);
+                entry.Inputs.push_back(candidateInputs[index]);
         }
-
-        if (!batches.empty())
-        {
-            BatchedShadowDraws.emplace();
-            auto&  shadowDraws = *BatchedShadowDraws;
-            size_t next        = 0;
-            for (size_t i = 0; i < View.Draws.size(); ++i)
-            {
-                if (i < worldDrawCount)
-                {
-                    if (replaced[i])
-                        continue;
-                    if (View.Draws[i].CastShadows)
-                        shadowDraws.push_back(ShadowDraw(View.Draws[i]));
-                }
-                if (next != i)
-                    View.Draws[next] = std::move(View.Draws[i]);
-                ++next;
-            }
-            View.Draws.resize(next);
-            for (auto& draw : batches)
-            {
-                if (draw.CastShadows)
-                    shadowDraws.push_back(ShadowDraw(draw));
-                View.Draws.push_back(std::move(draw));
-            }
-        }
-        stats.PrepareMilliseconds = RenderClockMilliseconds() - start;
-        return stats;
     }
 } // namespace Kans
