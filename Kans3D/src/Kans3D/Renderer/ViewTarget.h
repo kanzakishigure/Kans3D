@@ -10,6 +10,7 @@ namespace Kans
     // Per-viewport allocations. Resources and pool release before the device lease.
     struct ShadowResources;
     struct StaticBatchCache;
+    struct MeshLodHistory;
     struct DrawPreparationCache;
     struct RenderFrame;
     class GpuMeshCulling;
@@ -121,6 +122,7 @@ namespace Kans
         std::shared_ptr<ShadowResources>                             m_Shadows;
         std::shared_ptr<GpuMeshCulling>                              m_GpuMeshCulling;
         std::shared_ptr<StaticBatchCache>                            m_StaticBatches;
+        std::shared_ptr<MeshLodHistory>                              m_MeshLodHistory;
         std::shared_ptr<DrawPreparationCache>                        m_DrawPreparation;
         friend struct RenderFrame;
         TransientTexturePool                                         m_Pool;

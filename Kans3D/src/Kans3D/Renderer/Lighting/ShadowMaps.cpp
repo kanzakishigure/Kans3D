@@ -7,6 +7,7 @@
 #include "Kans3D/Renderer/2D/TextRenderer.h"
 #include "Kans3D/Renderer/Features/ParticleRenderFeature.h"
 #include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
+#include "Kans3D/Renderer/MeshLod.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/DepthNormals.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
@@ -858,7 +859,12 @@ namespace Kans
             {
                 const auto& draw = frame.View.Draws[item.DrawIndex];
                 if (draw.RenderCustomDepth)
-                    batches.Add(i, {draw.InstanceMesh, draw.InstanceBindings, draw.Section, draw.CustomStencil}, true);
+                    batches.Add(i,
+                                {draw.InstanceMesh,
+                                 draw.InstanceBindings,
+                                 draw.Section,
+                                 uint32_t(draw.CustomStencil) | uint32_t(draw.Lod) << 8},
+                                true);
             }
         }
         for (const auto& batch : batches.Groups)
@@ -912,6 +918,7 @@ namespace Kans
             data.CustomStencil = draw.CustomStencil;
             data.ColorFormats.clear();
             data.Section            = draw.Section;
+            data.Lod                = draw.Lod;
             data.Render             = bindings->Render;
             data.Parameters         = draw.Parameters;
             data.Environment        = frame.GetMaterialEnvironment();
@@ -990,8 +997,9 @@ namespace Kans
                                            &calls);
                     frame.Stats.DrawCalls += calls;
                     if (calls)
-                        frame.Stats.Triangles += uint64_t(draw.Mesh->Sections[draw.Data.Section].IndexCount / 3) *
-                                                 (draw.Matrices.empty() ? 1 : draw.Matrices.size());
+                        frame.Stats.Triangles +=
+                            uint64_t(draw.Mesh->IndexRange(draw.Data.Section, draw.Data.Lod).IndexCount / 3) *
+                            (draw.Matrices.empty() ? 1 : draw.Matrices.size());
                 }
                 c.Commands.EndRendering();
             });
@@ -1272,6 +1280,8 @@ void main() {
             return entry->second;
         };
         const auto casterMesh     = [&](const MeshKey& key) { return casterMeshResource(key).Mesh; };
+        std::vector<uint8_t> lods;
+        const auto           lodOf          = [&](size_t index) { return lods.empty() ? uint8_t(0) : lods[index]; };
         bool staticDithered = false;
         auto*      selection      = shadows->DrawPreparation ? &shadows->DrawPreparation->StaticCasters : nullptr;
         // CPU frusta can change which candidates reach resource resolution. For GPU
@@ -1300,6 +1310,22 @@ void main() {
                 const auto& proxy = proxies[i];
                 if (!proxy.CastShadows)
                     continue;
+                if (frame.MeshLodsEnabled)
+                {
+                    const auto* mesh = casterMesh(proxy.Mesh);
+                    if (proxy.CullScreenSize > 0.f &&
+                        frame.DetailCulled(proxy.CullScreenSize,
+                                           mesh && !proxy.SkinPose ? mesh->LocalBounds.Transformed(proxy.Transform) :
+                                                                     proxy.WorldBounds))
+                        continue;
+                    const auto lod = mesh ? frame.ShadowLodFor(*mesh, proxy) : 0;
+                    if (lod)
+                    {
+                        if (lods.empty())
+                            lods.resize(proxies.size());
+                        lods[i] = uint8_t(lod);
+                    }
+                }
                 allCasters.push_back(i);
                 if (!view.CacheStaticShadows || !frame.Assets() || proxy.RenderMobility != Mobility::Static ||
                     (!gpuShadows && std::none_of(staticFrusta.begin(),
@@ -1486,6 +1512,23 @@ void main() {
             ++shadows->StaticRevision;
             shadows->StaticCasterKey       = std::move(casterKey);
             shadows->StaticCasterResources = std::move(casterResources);
+        }
+        if (!lods.empty() || !shadows->StaticCasterLods.empty())
+        {
+            std::vector<uint8_t> selected;
+            if (!lods.empty())
+            {
+                selected.reserve(staticCasters.size());
+                for (auto index : staticCasters)
+                    selected.push_back(lodOf(index));
+                if (std::none_of(selected.begin(), selected.end(), [](auto lod) { return lod != 0; }))
+                    selected.clear();
+            }
+            if (shadows->StaticCasterLods != selected)
+            {
+                ++shadows->StaticRevision;
+                shadows->StaticCasterLods = std::move(selected);
+            }
         }
         if (staticCasters.empty())
         {
@@ -2084,6 +2127,7 @@ void main() {
                 }
                 pass.ColorFormats.clear();
                 pass.Section      = proxy.Section;
+                pass.Lod                      = lodOf(batch.First);
                 pass.Render       = bindings->Render;
                 pass.Parameters   = proxy.Parameters;
                 pass.ConstantBias = settings.ConstantBias;
@@ -2135,8 +2179,10 @@ void main() {
                     for (auto i : batch.Rest)
                         stats.CastersDrawn += proxies[i].SectionCount;
                     frame.Stats.DrawCalls += calls;
-                    const auto triangles = uint64_t(mesh->Sections[proxy.Section].IndexCount / 3) * batch.Count();
+                    const auto triangles =
+                        uint64_t(mesh->IndexRange(proxy.Section, pass.Lod).IndexCount / 3) * batch.Count();
                     frame.Stats.Triangles += triangles;
+                    frame.Stats.TrianglesByLod[pass.Lod] += triangles;
                     if (!staticOnly)
                         stats.MovableTriangles += triangles;
                     if (entry.Palette)
@@ -2192,49 +2238,51 @@ void main() {
             };
             for (const auto& submission : list.Topology->Submissions)
             {
-                const MeshInstanceBatches::Batch* first = nullptr;
+                std::optional<size_t>             first;
                 auto                              draw  = cull.BeginDraw();
                 const auto                        flush = [&] {
                     if (!first)
                         return;
-                    const auto& entry     = prepared[first->First];
+                    const auto& entry     = prepared[*first];
                     const auto  arguments = cull.EndDraw(draw);
                     if (opaque(entry))
                         drawOpaque(entry, arguments);
                     else
-                        drawBatch(*first, &arguments);
+                        drawBatch(MeshInstanceBatches::Batch {*first, {}}, &arguments);
                 };
                 for (auto index : submission)
                 {
-                    const auto& batch = list.Topology->Gpu.Groups[index];
-                    const auto& entry = prepared[batch.First];
-                    if (!first || draw.Commands == cull.MaxDrawCount())
-                    {
-                        flush();
-                        draw  = cull.BeginDraw();
-                        first = &batch;
-                    }
-                    const auto& section = entry.Mesh->Sections[proxies[batch.First].Section];
-                    const bool  split   = opaque(entry) || bool(entry.Bindless);
-                    cull.Append(
-                        draw,
-                        batch,
-                        [](size_t instance) { return instance; },
-                        section.FirstIndex + (entry.Geometry ? entry.Geometry->FirstIndex : 0u),
-                        section.IndexCount,
-                        entry.Geometry ? entry.Geometry->VertexOffset : 0,
-                        split);
-                    if (entry.Bindless)
-                    {
-                        trackMaterial(batch.First);
-                        for (auto instance : batch.Rest)
-                            trackMaterial(instance);
-                    }
+                    VisitLodBatches(list.Topology->Gpu.Groups[index], lodOf, [&](const auto& batch) {
+                        const auto& entry = prepared[batch.First];
+                        if (!first || draw.Commands == cull.MaxDrawCount())
+                        {
+                            flush();
+                            draw  = cull.BeginDraw();
+                            first = batch.First;
+                        }
+                        const auto section = entry.Mesh->IndexRange(proxies[batch.First].Section, lodOf(batch.First));
+                        const bool split   = opaque(entry) || bool(entry.Bindless);
+                        cull.Append(
+                            draw,
+                            batch,
+                            [](size_t instance) { return instance; },
+                            section.FirstIndex + (entry.Geometry ? entry.Geometry->FirstIndex : 0u),
+                            section.IndexCount,
+                            entry.Geometry ? entry.Geometry->VertexOffset : 0,
+                            split,
+                            lodOf(batch.First));
+                        if (entry.Bindless)
+                        {
+                            trackMaterial(batch.First);
+                            for (auto instance : batch.Rest)
+                                trackMaterial(instance);
+                        }
+                    });
                 }
                 flush();
             }
             for (const auto& batch : keepPreparation ? visible.Batches : casterBatches.Groups)
-                drawBatch(batch, nullptr);
+                VisitLodBatches(batch, lodOf, [&](const auto& run) { drawBatch(run, nullptr); });
             for (auto it = visible.Draws.begin(); it != visible.Draws.end();)
                 it = it->second.LastUsed == shadows->Frame ? std::next(it) : visible.Draws.erase(it);
             if (!staticOnly)

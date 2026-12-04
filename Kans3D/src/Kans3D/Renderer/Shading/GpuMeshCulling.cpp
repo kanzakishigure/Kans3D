@@ -268,7 +268,8 @@ void main() {
                                          uint32_t firstIndex,
                                          uint32_t indexCount,
                                          int32_t  vertexOffset,
-                                         bool     split)
+                                         bool     split,
+                                         uint8_t  lod)
     {
         const uint32_t remaining = m_MaxDrawCount - draw.Commands;
         // Preserve submission order while letting large instance groups cull in parallel.
@@ -280,6 +281,11 @@ void main() {
             const auto size = (std::min)(chunk, count - instance);
             m_Batches.push_back(
                 {start + instance, size, firstIndex, indexCount, firstInstance + instance, vertexOffset, 0});
+            if (lod || !m_CommandLods.empty())
+            {
+                m_CommandLods.resize(m_Batches.size());
+                m_CommandLods.back() = lod;
+            }
             ++draw.Commands;
             instance += size;
         }
@@ -496,7 +502,8 @@ void main() {
                                  {},
                                  commands,
                                  std::move(pass.m_MultiDraws),
-                                 size_t(pass.m_CommandBase) * sizeof(CullCommand)});
+                                 size_t(pass.m_CommandBase) * sizeof(CullCommand),
+                                 std::move(pass.m_CommandLods)});
     }
 
     void GpuMeshCulling::ScheduleShadowBatch(RenderGraph& graph, Device& device, ShadowBatch& batch)
@@ -647,7 +654,9 @@ void main() {
         m_Current.Samples.push_back({{std::move(name), 0, 0, 0, 0, 0, 0, 0, 0, recordedDraws, category},
                                      readback,
                                      batches,
-                                     std::move(pass.m_MultiDraws)});
+                                     std::move(pass.m_MultiDraws),
+                                     0,
+                                     std::move(pass.m_CommandLods)});
     }
 
     void GpuMeshCulling::Begin(uint64_t frame)
@@ -704,7 +713,9 @@ void main() {
                         }
                         else
                             stats.Draws += command.DrawCount;
-                        stats.Triangles += uint64_t(command.IndexCount / 3) * command.InstanceCount;
+                        const auto triangles = uint64_t(command.IndexCount / 3) * command.InstanceCount;
+                        stats.Triangles += triangles;
+                        stats.TrianglesByLod[sample.CommandLods.empty() ? 0 : sample.CommandLods[index]] += triangles;
                     }
                     if (stats.Category == DrawCategory::Opaque)
                     {

@@ -258,6 +258,17 @@ namespace Kans
         void                  RegroupStaticBatches(StaticBatchCache& cache, StaticBatchStatistics& stats);
         std::optional<std::vector<RenderWorld::DrawProxy>> BatchedShadowDraws;
         void                                    PrepareDrawLists();
+        void                                               PrepareMeshLods();
+        bool DetailCulled(float threshold, const Bounds& worldBounds) const;
+        uint8_t
+        MeshLodFor(const GpuMesh&, const MeshKey&, UUID, UUID, const glm::mat4&, const Bounds&, uint32_t section);
+        uint8_t ShadowLodFor(const GpuMesh&, const RenderWorld::DrawProxy&);
+        std::shared_ptr<const MaterialBatchList>
+                  SelectMaterialBatchLods(const RenderView&, std::shared_ptr<const MaterialBatchList>) const;
+        bool      MeshLodsEnabled = true;
+        bool      HasSelectedLods = false;
+        glm::mat4 LodViewProjection {1};
+        float     LodProjectionScale = 0, LodScreenBias = 1;
         bool                                    HasMaterialPass(const RenderView& view, const std::string& tag);
         void                                               DrawShaderMaterials(
             RenderHardware::CommandList&                                                       commands,

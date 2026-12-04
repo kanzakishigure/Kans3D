@@ -662,7 +662,7 @@ namespace Kans
         else
         {
             const uint32_t instances = data.Instances.Buffer ? uint32_t(data.InstanceData->size()) : 1;
-            const auto&    section   = mesh.Sections.at(data.Section);
+            const auto&    section   = mesh.IndexRange(data.Section, data.Lod);
             commands->DrawIndexed(section.IndexCount, instances, section.FirstIndex);
         }
         if (recorded)

@@ -57,6 +57,21 @@ namespace Kans
         AssetID          AuthoredMaterial;
         Bounds           LocalBounds; // In mesh space.
         std::vector<MeshSection>                       Sections;
+        struct Lod
+        {
+            std::vector<MeshIndexRange> Sections;
+            float                       ScreenSize;
+            std::vector<float>          SectionScreenSizes;
+        };
+        std::vector<Lod>    Lods;
+        std::vector<Bounds> BakedLodBounds;
+        MeshIndexRange      IndexRange(uint32_t section, uint32_t lod) const
+        {
+            if (lod && lod <= Lods.size())
+                return Lods[lod - 1].Sections[section];
+            const auto& range = Sections[section];
+            return {range.FirstIndex, range.IndexCount};
+        }
         std::vector<MeshMaterialSlot>                  MaterialSlots;
         std::shared_ptr<StaticGeometry>                Geometry;
         bool                                           TriedGeometryUpload = false;

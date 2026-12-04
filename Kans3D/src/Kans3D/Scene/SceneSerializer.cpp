@@ -799,6 +799,8 @@ namespace Kans
             if (mesh.CustomStencil)
                 value["CustomStencil"] = uint32_t(mesh.CustomStencil);
             value["ReceiveShadows"] = mesh.ReceiveShadows;
+            if (mesh.CullScreenSize > 0.f)
+                value["CullScreenSize"] = mesh.CullScreenSize;
             value["Materials"]      = YAML::Node(YAML::NodeType::Sequence);
             Require(mesh.Materials.size() <= 65536, "Too many mesh materials");
             for (auto material : mesh.Materials)
@@ -816,7 +818,8 @@ namespace Kans
                   "CastShadows",
                   "ReceiveShadows",
                   "RenderCustomDepth",
-                  "CustomStencil"});
+                  "CustomStencil",
+                  "CullScreenSize"});
             MeshComponent mesh;
             mesh.Mesh = Identity(value["Mesh"]);
             if (value["RenderCustomDepth"])
@@ -834,6 +837,12 @@ namespace Kans
             Require(value["Materials"].IsSequence() && value["Materials"].size() <= 65536, "Invalid mesh materials");
             for (const auto& material : value["Materials"])
                 mesh.Materials.push_back(Identity(material));
+            if (value["CullScreenSize"])
+            {
+                mesh.CullScreenSize = value["CullScreenSize"].as<float>();
+                Require(std::isfinite(mesh.CullScreenSize) && mesh.CullScreenSize >= 0.f && mesh.CullScreenSize <= 1.f,
+                        "Invalid mesh cull screen size");
+            }
             if (value["Section"])
                 mesh.Section = SceneIndex(value["Section"]);
             return mesh;
@@ -1208,6 +1217,8 @@ namespace Kans
                     item["RenderCustomDepth"] = *change.RenderCustomDepth;
                 if (change.CustomStencil)
                     item["CustomStencil"] = uint32_t(*change.CustomStencil);
+                if (change.CullScreenSize)
+                    item["CullScreenSize"] = *change.CullScreenSize;
                 if (change.RigidBody)
                     item["RigidBodyComponent"] = PhysicsYaml::Encode(*change.RigidBody);
                 if (change.BoxCollider)
@@ -1286,6 +1297,7 @@ namespace Kans
                       "Materials",
                       "RenderCustomDepth",
                       "CustomStencil",
+                      "CullScreenSize",
                       "RigidBodyComponent",
                       "BoxColliderComponent",
                       "SphereColliderComponent",
@@ -1416,6 +1428,12 @@ namespace Kans
                     const auto stencil = item["CustomStencil"].as<uint32_t>();
                     Require(stencil <= 255, "Invalid prefab custom stencil");
                     change.CustomStencil = uint8_t(stencil);
+                }
+                if (item["CullScreenSize"])
+                {
+                    const float size = item["CullScreenSize"].as<float>();
+                    Require(std::isfinite(size) && size >= 0.f && size <= 1.f, "Invalid mesh cull screen size");
+                    change.CullScreenSize = size;
                 }
                 if (item["Transform"])
                     change.LocalTransform = DecodeTransform(item["Transform"]);

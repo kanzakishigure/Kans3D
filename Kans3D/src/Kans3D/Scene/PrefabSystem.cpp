@@ -68,6 +68,7 @@ namespace Kans
 
                     x->second.RenderCustomDepth != y->second.RenderCustomDepth ||
                     x->second.CustomStencil != y->second.CustomStencil ||
+                    x->second.CullScreenSize != y->second.CullScreenSize ||
                     x->second.LocalTransform.has_value() != y->second.LocalTransform.has_value() ||
                     (x->second.LocalTransform && !Same(*x->second.LocalTransform, *y->second.LocalTransform)))
                     return false;
@@ -176,6 +177,10 @@ namespace Kans
                     change.CustomStencil = mesh.CustomStencil == state.BaseMesh.CustomStencil ?
                                                std::optional<uint8_t>() :
                                                mesh.CustomStencil;
+                if (mesh.CullScreenSize != state.AppliedMesh.CullScreenSize)
+                    change.CullScreenSize = mesh.CullScreenSize == state.BaseMesh.CullScreenSize ?
+                                                std::optional<float>() :
+                                                mesh.CullScreenSize;
                 state.AppliedMesh = mesh;
             }
             change.RigidBody   = part.HasComponent<RigidBodyComponent>() ?
@@ -477,6 +482,8 @@ namespace Kans
                     mesh.RenderCustomDepth = *change->second.RenderCustomDepth;
                 if (change->second.CustomStencil)
                     mesh.CustomStencil = *change->second.CustomStencil;
+                if (change->second.CullScreenSize)
+                    mesh.CullScreenSize = *change->second.CullScreenSize;
                 if (change->second.LocalTransform)
                     transform = *change->second.LocalTransform;
                 for (const auto& [slot, material] : change->second.Materials)

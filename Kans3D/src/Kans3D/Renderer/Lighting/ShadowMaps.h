@@ -76,6 +76,7 @@ namespace Kans
         std::map<ShadowLightId, ShadowLightMotion>                              PointMotion, SpotMotion;
         uint64_t                                                                World = 0, Frame = 0;
         std::string                                                             StaticCasterKey;
+        std::vector<uint8_t>                                                    StaticCasterLods;
         std::vector<std::shared_ptr<const void>>                                StaticCasterResources;
         uint64_t                                                                StaticRevision = 0;
         std::shared_ptr<ShadowDrawCache>                                        DrawPreparation;

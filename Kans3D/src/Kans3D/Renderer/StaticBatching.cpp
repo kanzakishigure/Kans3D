@@ -2,6 +2,7 @@
 #include "StaticBatching.h"
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <tuple>
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "RenderFrame.h"
@@ -131,6 +132,7 @@ namespace Kans
         uint64_t World = 0;
         uint64_t                        AssetRevision = 0;
         std::weak_ptr<RenderAssetCache> Assets;
+        bool                            UseLod = true;
         struct Input
         {
             StaticBatchSection                   Section;
@@ -158,7 +160,9 @@ namespace Kans
     namespace
     {
         std::shared_ptr<const GpuMesh> UploadBatch(const MeshData&                                data,
-                                                   const std::shared_ptr<RenderHardware::Device>& device)
+                                                   const std::shared_ptr<RenderHardware::Device>& device,
+                                                   const std::vector<StaticBatchSection>&         members,
+                                                   bool                                           useLod)
         {
             using namespace RenderHardware;
             auto mesh                = std::make_shared<GpuMesh>();
@@ -168,12 +172,63 @@ namespace Kans
             mesh->Sections           = data.Sections;
             mesh->VertexCount        = uint32_t(data.Vertices.size());
             mesh->IndexCount         = uint32_t(data.Indices.size());
+            size_t levels            = 0;
+            if (useLod)
+                for (const auto& member : members)
+                    levels = (std::max)(levels, member.Source->GetGeometry().Lods.size());
+            std::vector<uint32_t> simplified;
+            if (levels)
+            {
+                mesh->Lods.resize(levels);
+                mesh->Sections.clear();
+                uint32_t baseOffset = 0;
+                for (const auto& member : members)
+                {
+                    const auto& geometry = member.Source->GetGeometry();
+                    const auto& source   = geometry.Sections[member.Section];
+                    mesh->Sections.push_back({baseOffset, source.IndexCount, 0, member.WorldBounds});
+                    mesh->BakedLodBounds.push_back(geometry.LocalBounds.Transformed(member.Transform));
+                    std::unordered_map<uint32_t, uint32_t> vertexMap;
+                    if (!geometry.Lods.empty())
+                    {
+                        vertexMap.reserve(source.IndexCount);
+                        for (uint32_t i = 0; i < source.IndexCount; ++i)
+                            vertexMap.emplace(geometry.Indices[source.FirstIndex + i], data.Indices[baseOffset + i]);
+                    }
+                    for (size_t level = 0; level < levels; ++level)
+                    {
+                        auto& lod = mesh->Lods[level];
+                        if (level >= geometry.Lods.size())
+                        {
+                            lod.Sections.push_back({baseOffset, source.IndexCount});
+                            lod.SectionScreenSizes.push_back(0.f);
+                            continue;
+                        }
+                        const auto& input = geometry.Lods[level];
+                        const auto  begin = std::accumulate(
+                            input.SectionCounts.begin(), input.SectionCounts.begin() + member.Section, size_t(0));
+                        const auto count = input.SectionCounts[member.Section];
+                        lod.Sections.push_back({uint32_t(data.Indices.size() + simplified.size()), count});
+                        lod.SectionScreenSizes.push_back(input.ScreenSize);
+                        for (size_t i = begin; i < begin + count; ++i)
+                            simplified.push_back(vertexMap.at(input.Indices[i]));
+                    }
+                    baseOffset += source.IndexCount;
+                }
+            }
             const size_t vertexBytes = data.Vertices.size() * sizeof(MeshVertexData);
-            const size_t indexBytes  = data.Indices.size() * sizeof(uint32_t);
+            const size_t baseBytes   = data.Indices.size() * sizeof(uint32_t);
+            const size_t lodBytes    = simplified.size() * sizeof(uint32_t);
             mesh->Vertices           = device->CreateBuffer({vertexBytes, BufferUsage::Vertex, MemoryUsage::Upload});
-            mesh->Indices            = device->CreateBuffer({indexBytes, BufferUsage::Index, MemoryUsage::Upload});
+            mesh->Indices = device->CreateBuffer({baseBytes + lodBytes, BufferUsage::Index, MemoryUsage::Upload});
             mesh->Vertices->Write(0, data.Vertices.data(), vertexBytes);
-            mesh->Indices->Write(0, data.Indices.data(), indexBytes);
+            mesh->Indices->Write(0, data.Indices.data(), baseBytes);
+            if (lodBytes)
+            {
+                mesh->Indices->Write(baseBytes, simplified.data(), lodBytes);
+                mesh->Geometry =
+                    std::make_shared<StaticGeometry>(StaticGeometry {mesh->Vertices, mesh->Indices, {}, 0, 0});
+            }
             return mesh;
         }
 
@@ -194,7 +249,8 @@ namespace Kans
                     draw.RenderCustomDepth,
                     draw.CustomStencil,
                     draw.RenderMobility,
-                    draw.SectionCount};
+                    draw.SectionCount,
+                    draw.CullScreenSize};
         }
     } // namespace
 
@@ -231,7 +287,7 @@ namespace Kans
             const auto& draw = View.Draws[i];
             if (draw.RenderMobility != Mobility::Static || draw.RenderCustomDepth ||
                 draw.Stencil != ModelStencilMode::Disabled || View.MeshResources.count(draw.Mesh) ||
-                !IsStaticShadowCaster(ShadowDraw(draw)))
+                (MeshLodsEnabled && draw.CullScreenSize > 0.f) || !IsStaticShadowCaster(ShadowDraw(draw)))
                 continue;
 
             const auto material = View.MaterialResources.find(draw.Material);
@@ -251,9 +307,13 @@ namespace Kans
         }
 
         const auto revision = Assets()->GetAssetManager().GetChangeRevision();
-        if (cache->Assets.lock() != View.Assets || cache->AssetRevision != revision || cache->Inputs != inputs)
+        if (cache->Assets.lock() != View.Assets || cache->AssetRevision != revision || cache->Inputs != inputs ||
+            cache->UseLod != MeshLodsEnabled)
         {
             cache->Assets.reset();
+            if (cache->UseLod != MeshLodsEnabled)
+                cache->Batches.clear();
+            cache->UseLod   = MeshLodsEnabled;
             stats.Regrouped = true;
             RegroupStaticBatches(*cache, stats);
             cache->Assets        = View.Assets;
@@ -270,15 +330,30 @@ namespace Kans
                 continue;
             if (replaced.empty())
                 replaced.resize(worldDrawCount);
-            auto draw         = View.Draws[draws[entry.Inputs.front()]];
-            draw.Mesh         = entry.Key;
-            draw.Section      = 0;
-            draw.SectionCount = uint32_t(entry.Inputs.size());
-            draw.Transform    = glm::mat4(1);
-            draw.LocalBounds = draw.WorldBounds = entry.Mesh->LocalBounds;
-            draw.EntityID = draw.InstanceRoot = UUID(0);
             View.MeshResources.emplace(entry.Key, entry.Mesh);
-            batches.push_back(std::move(draw));
+            if (!entry.Mesh->Lods.empty())
+            {
+                for (size_t section = 0; section < entry.Inputs.size(); ++section)
+                {
+                    auto draw        = View.Draws[draws[entry.Inputs[section]]];
+                    draw.Mesh        = entry.Key;
+                    draw.Section     = uint32_t(section);
+                    draw.Transform   = glm::mat4(1);
+                    draw.LocalBounds = draw.WorldBounds;
+                    batches.push_back(std::move(draw));
+                }
+            }
+            else
+            {
+                auto draw         = View.Draws[draws[entry.Inputs.front()]];
+                draw.Mesh         = entry.Key;
+                draw.Section      = 0;
+                draw.SectionCount = uint32_t(entry.Inputs.size());
+                draw.Transform    = glm::mat4(1);
+                draw.LocalBounds = draw.WorldBounds = entry.Mesh->LocalBounds;
+                draw.EntityID = draw.InstanceRoot = UUID(0);
+                batches.push_back(std::move(draw));
+            }
             for (auto index : entry.Inputs)
                 replaced[draws[index]] = true;
             ++stats.Batches;
@@ -415,7 +490,8 @@ namespace Kans
                     entry = {std::move(members), {}, {}, {}};
                 else
                 {
-                    entry = {std::move(members), MeshKey::MakeStaticBatch(), UploadBatch(baked, GetDevice()), {}};
+                    auto mesh = UploadBatch(baked, GetDevice(), members, cache.UseLod);
+                    entry     = {std::move(members), MeshKey::MakeStaticBatch(), std::move(mesh), {}};
                     ++stats.Rebuilt;
                 }
             }

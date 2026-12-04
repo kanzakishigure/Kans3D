@@ -22,7 +22,8 @@ namespace Kans
         enum class Page
         {
             Physics,
-            Audio
+            Audio,
+            Rendering
         };
 
         // Reads the settings of `projectFile`; empty unbinds.
@@ -68,6 +69,9 @@ namespace Kans
         AudioBoxes                                                          m_AudioBoxes;
         Page                                                                m_Page  = Page::Physics;
         bool                                                                m_Bound = false;
+        std::filesystem::path                                               m_ProjectFile;
+        std::string                                                         m_RenderStatus;
+        bool                                                                m_RenderPending = false;
         bool        m_AllLayers = false, m_SavePending = false, m_AudioSavePending = false;
         std::string m_Status, m_AudioStatus;
     };

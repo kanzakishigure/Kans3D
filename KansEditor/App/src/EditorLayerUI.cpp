@@ -1106,6 +1106,9 @@ namespace Kans
                 {
                     PropertyGrid::Text("Draw calls", count(stats.Draws->DrawCalls));
                     PropertyGrid::Text("Triangles", count(stats.Draws->Triangles));
+                    for (size_t level = 0; level < result.Stats.TrianglesByLod.size(); ++level)
+                        PropertyGrid::Text(("LOD" + std::to_string(level) + " triangles").c_str(),
+                                           count(result.Stats.TrianglesByLod[level]));
                 }
                 PropertyGrid::EndGroup();
             }

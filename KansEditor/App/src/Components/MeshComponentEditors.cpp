@@ -179,6 +179,9 @@ namespace Kans::ComponentEditors
         // prefab part keeps these as a prefab override, so they are editable on parts too.
         if (PropertyGrid::BeginGroup("Rendering", nullptr, nullptr, mesh.RenderCustomDepth))
         {
+            float screenSize = mesh.CullScreenSize;
+            if (PropertyGrid::Float("Cull screen size", screenSize, .001f, 0.f, 1.f, "%.3f"))
+                entity.PatchComponent<MeshComponent>([&](MeshComponent& m) { m.CullScreenSize = screenSize; });
             bool custom  = mesh.RenderCustomDepth;
             int  stencil = mesh.CustomStencil;
             if (PropertyGrid::Checkbox("Custom depth", custom) |

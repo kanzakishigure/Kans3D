@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include <chrono>
+#include "Kans3D/Asset/Product/MeshProduct.h"
 #include "Kans3D/Asset/Product/ModelProduct.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 
@@ -286,6 +287,66 @@ namespace Kans
         context.Settings   = metadata.Import.Settings;
         context.Target     = EditorAssetTarget;
         auto inspected     = std::get<RegisteredImporter>(resolved).Importer->Inspect(context);
+        if (auto* inventory = std::get_if<SourceInventory>(&inspected); inventory && !inventory->Meshes.empty())
+        {
+            const auto build    = m_Project->GetProductStore().FindBuild(source, EditorAssetTarget);
+            const auto registry = m_Project->GetRuntimeAssetRegistry();
+            if (build)
+            {
+                const auto model = std::find_if(build->Products.begin(), build->Products.end(), [](const auto& item) {
+                    return item.Metadata.Type == AssetType::Model;
+                });
+                if (model != build->Products.end())
+                {
+                    const auto bytes = ReadRegisteredProduct(m_ProductDirectory, *model);
+                    if (const auto* data = std::get_if<std::vector<std::byte>>(&bytes))
+                    {
+                        const auto decoded = DecodeModelProduct(data->data(), data->size());
+                        if (const auto* value = std::get_if<ModelData>(&decoded))
+                        {
+                            std::map<std::string, const ModelSectionIdentity*> identities;
+                            for (const auto& section : value->SectionIdentities)
+                                identities.emplace(section.ObjectKey, &section);
+                            std::map<AssetID, std::vector<std::vector<uint32_t>>> counts;
+                            for (auto& mesh : inventory->Meshes)
+                            {
+                                const auto identity = identities.find(mesh.ObjectKey);
+                                if (identity == identities.end())
+                                    continue;
+                                auto product = registry->Find(identity->second->Mesh, EditorAssetTarget);
+                                if (product && product->IsMeshAlias() && !product->Metadata.Dependencies.empty())
+                                    product = registry->Find(product->Metadata.Dependencies.front(), EditorAssetTarget);
+                                if (!product)
+                                    continue;
+                                const auto [entry, fresh] = counts.try_emplace(product->Metadata.assetID);
+                                if (fresh)
+                                {
+                                    const auto meshBytes = ReadRegisteredProduct(m_ProductDirectory, *product);
+                                    if (const auto* payload = std::get_if<std::vector<std::byte>>(&meshBytes))
+                                    {
+                                        const auto geometry = DecodeMeshProduct(payload->data(), payload->size());
+                                        if (const auto* imported = std::get_if<MeshData>(&geometry))
+                                        {
+                                            entry->second.resize(imported->Sections.size());
+                                            for (size_t section = 0; section < imported->Sections.size(); ++section)
+                                            {
+                                                auto& triangles = entry->second[section];
+                                                triangles.push_back(imported->Sections[section].IndexCount / 3);
+                                                for (const auto& lod : imported->Lods)
+                                                    triangles.push_back(lod.SectionCounts[section] / 3);
+                                            }
+                                        }
+                                    }
+                                }
+                                const auto section = identity->second->Section;
+                                if (section < entry->second.size())
+                                    mesh.LodTriangles = entry->second[section];
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if (auto* inventory = std::get_if<SourceInventory>(&inspected); inventory && !inventory->Materials.empty())
         {
             const auto lower = [](std::string text) {

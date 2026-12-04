@@ -13,7 +13,7 @@ namespace Kans
     {
         constexpr uint32_t kMagic        = 0x48534d4b; // KMSH, little endian
         constexpr uint32_t kAliasMagic   = 0x414d534b; // KSMA, little endian
-        constexpr uint32_t kVersion      = 8;
+        constexpr uint32_t kVersion      = 9;
         constexpr size_t   kMaximumBytes = 512 * 1024 * 1024;
         static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
                       "Mesh Products require IEEE 754 binary32");
@@ -132,7 +132,8 @@ namespace Kans
         bytes.reserve(size);
         Write(bytes, kMagic);
         Write(bytes,
-              !mesh.ImportedClothMaxDistance.empty()         ? kVersion :
+              !mesh.Lods.empty()                             ? kVersion :
+              !mesh.ImportedClothMaxDistance.empty()         ? 8u :
               mesh.HasSmoothNormals()                        ? 7u :
               !mesh.MorphTargets.empty()                     ? 6u :
               mesh.VertexFormat == MeshVertexFormat::Skinned ? 5u :
@@ -186,7 +187,8 @@ namespace Kans
                     WriteBounds(bytes, b);
             }
         }
-        if (!mesh.MorphTargets.empty() || mesh.HasSmoothNormals() || !mesh.ImportedClothMaxDistance.empty())
+        if (!mesh.MorphTargets.empty() || mesh.HasSmoothNormals() || !mesh.ImportedClothMaxDistance.empty() ||
+            !mesh.Lods.empty())
         {
             Write(bytes, uint32_t(mesh.MorphTargets.size()));
             for (const auto& t : mesh.MorphTargets)
@@ -204,16 +206,30 @@ namespace Kans
                 }
             }
         }
-        if (mesh.HasSmoothNormals() || !mesh.ImportedClothMaxDistance.empty())
+        if (mesh.HasSmoothNormals() || !mesh.ImportedClothMaxDistance.empty() || !mesh.Lods.empty())
         {
             Write(bytes, uint32_t(mesh.SmoothNormals.size()));
             for (const auto& n : mesh.SmoothNormals)
                 WriteFloats(bytes, n);
         }
-        if (!mesh.ImportedClothMaxDistance.empty())
+        if (!mesh.ImportedClothMaxDistance.empty() || !mesh.Lods.empty())
         {
             Write(bytes, uint32_t(mesh.ImportedClothMaxDistance.size()));
             WriteFloats(bytes, mesh.ImportedClothMaxDistance);
+        }
+        if (!mesh.Lods.empty())
+        {
+            Write(bytes, uint32_t(mesh.Lods.size()));
+            for (const auto& lod : mesh.Lods)
+            {
+                WriteFloat(bytes, lod.Error);
+                WriteFloat(bytes, lod.ScreenSize);
+                Write(bytes, uint32_t(lod.Indices.size()));
+                for (auto count : lod.SectionCounts)
+                    Write(bytes, count);
+                for (auto index : lod.Indices)
+                    Write(bytes, index);
+            }
         }
         return bytes;
     }
@@ -279,7 +295,7 @@ namespace Kans
             if (reader.Read<uint32_t>() != kMagic)
                 return AssetError {AssetErrorCode::InvalidData, "Invalid Mesh Product magic"};
             const auto version = reader.Read<uint32_t>();
-            if (version != kVersion && version != 3 && version != 5 && version != 6 && version != 7)
+            if (version != kVersion && version != 3 && version != 5 && version != 6 && version != 7 && version != 8)
                 return AssetError {AssetErrorCode::UnsupportedVersion, "Unsupported Mesh Product version"};
             if (reader.Read<uint32_t>() != static_cast<uint32_t>(AssetType::StaticMesh))
                 return AssetError {AssetErrorCode::InvalidData, "Invalid Mesh Product type"};
@@ -385,10 +401,31 @@ namespace Kans
             if (version >= 8)
             {
                 const auto count = reader.Read<uint32_t>();
-                if (count != vertices || count * 4ull > reader.Remaining)
+                if ((count != vertices && (version == 8 || count != 0)) || count * 4ull > reader.Remaining)
                     throw std::runtime_error("Invalid cloth distance stream count");
                 mesh.ImportedClothMaxDistance.resize(count);
                 reader.Floats(mesh.ImportedClothMaxDistance);
+            }
+            if (version >= 9)
+            {
+                const auto levels = reader.Read<uint32_t>();
+                if (!levels || levels >= MeshLodLimit)
+                    throw std::runtime_error("Invalid mesh LOD count");
+                mesh.Lods.resize(levels);
+                for (auto& lod : mesh.Lods)
+                {
+                    lod.Error        = reader.Float();
+                    lod.ScreenSize   = reader.Float();
+                    const auto count = reader.Read<uint32_t>();
+                    if ((uint64_t(sections) + count) * 4 > reader.Remaining || count >= indices)
+                        throw std::runtime_error("Invalid mesh LOD index count");
+                    lod.SectionCounts.resize(sections);
+                    lod.Indices.resize(count);
+                    for (auto& value : lod.SectionCounts)
+                        value = reader.Read<uint32_t>();
+                    for (auto& index : lod.Indices)
+                        index = reader.Read<uint32_t>();
+                }
             }
             if (reader.Remaining)
                 return AssetError {AssetErrorCode::InvalidData, "Trailing Mesh Product bytes"};

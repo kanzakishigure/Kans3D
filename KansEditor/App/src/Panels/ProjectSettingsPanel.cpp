@@ -4,7 +4,9 @@
 #include <cmath>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Audio/AudioEngine.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "Kans3D/Project/ProjectFile.h"
 #include "Components/ComponentEditors.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
@@ -39,6 +41,9 @@ namespace Kans
     void ProjectSettingsPanel::Bind(const std::filesystem::path& projectFile)
     {
         m_Bound = false;
+        m_ProjectFile   = projectFile;
+        m_RenderPending = false;
+        m_RenderStatus.clear();
         m_Status.clear();
         if (projectFile.empty())
             return;
@@ -76,6 +81,8 @@ namespace Kans
                 m_Page = Page::Physics;
             if (ImGui::Selectable(ICON_FA_VOLUME_HIGH "  Audio", m_Page == Page::Audio))
                 m_Page = Page::Audio;
+            if (ImGui::Selectable("Rendering", m_Page == Page::Rendering))
+                m_Page = Page::Rendering;
         }
         ImGui::EndChild();
         ImGui::SameLine();
@@ -83,10 +90,40 @@ namespace Kans
         {
             if (m_Page == Page::Audio)
                 DrawAudio();
+            else if (m_Page == Page::Rendering)
+            {
+                auto settings = KansFileSystem::GetProjectMeshLodSettings();
+                if (PropertyGrid::BeginGroup("Mesh LOD"))
+                {
+                    const bool edited = PropertyGrid::Float("LOD bias", settings.Bias, .05f, -4.f, 4.f, "%.2f") |
+                                        PropertyGrid::Int("Shadow LOD bias", settings.ShadowBias, -3, 3);
+                    if (edited)
+                    {
+                        KansFileSystem::SetProjectMeshLodSettings(settings);
+                        m_RenderPending = true;
+                    }
+                    if (!m_RenderStatus.empty())
+                        PropertyGrid::Text("Save", m_RenderStatus, true);
+                    PropertyGrid::EndGroup();
+                }
+            }
             else
                 DrawPhysics();
         }
         ImGui::EndChild();
+        if (m_RenderPending && !ImGui::IsAnyItemActive())
+        {
+            m_RenderPending = false;
+            auto loaded     = LoadProjectFile(m_ProjectFile);
+            if (auto* project = std::get_if<ProjectFile>(&loaded))
+            {
+                project->MeshLod = KansFileSystem::GetProjectMeshLodSettings();
+                const auto error = SaveProjectFile(m_ProjectFile, *project);
+                m_RenderStatus   = error ? error->Message : std::string();
+            }
+            else
+                m_RenderStatus = std::get<AssetError>(loaded).Message;
+        }
         // Written once the edit ends, so a drag saves once.
         if (m_SavePending && m_Physics.IsDirty() && !ImGui::IsAnyItemActive())
         {

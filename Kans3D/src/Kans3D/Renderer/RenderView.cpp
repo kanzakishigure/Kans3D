@@ -18,6 +18,7 @@ namespace Kans
         // High preserves scene-authored quality and the viewport-dependent bloom chain.
         if (Quality == ScalabilityTier::High)
             return;
+        MeshLodBias += Quality == ScalabilityTier::Low ? 1.f : Quality == ScalabilityTier::Medium ? .5f : -.5f;
         constexpr Preset low {512, 256, 1024, ShadowFilter::PCF3x3, 16, 32, 1, 3, 32, 4, false, true};
         constexpr Preset medium {1024, 512, 2048, ShadowFilter::PCF5x5Tent, 12, 48, 2, 4, 64, 5, false, true};
         constexpr Preset epic {4096, 2048, 4096, ShadowFilter::PCSS, 6, 96, 4, 8, 192, 10, true, false};
@@ -78,6 +79,7 @@ namespace Kans
                                   {},
                                   component.RenderCustomDepth,
                                   component.CustomStencil});
+            view.Draws.back().CullScreenSize = component.CullScreenSize;
         }
     }
     Frustum::Frustum(const glm::mat4& matrix)

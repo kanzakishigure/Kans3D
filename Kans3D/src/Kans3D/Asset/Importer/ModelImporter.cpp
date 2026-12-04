@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ModelImporter.h"
+#include <meshoptimizer.h>
 #include <assimp/version.h>
 #include <glm/gtc/type_ptr.hpp>
 #include "Kans3D/Animation/AnimationProduct.h"
@@ -93,6 +94,135 @@ namespace Kans
             Weld,
             Source
         };
+        struct MeshLodOptions
+        {
+            bool                                Enabled = true;
+            uint32_t                            Count   = MeshLodLimit;
+            std::array<float, MeshLodLimit - 1> ScreenSizes {};
+        };
+
+        void GenerateMeshLods(MeshData& mesh, const MeshLodOptions& options)
+        {
+            if (!options.Enabled || options.Count <= 1 || !mesh.MorphTargets.empty())
+                return;
+
+            struct SectionSource
+            {
+                const MeshVertexData*      Vertices;
+                size_t                     VertexCount;
+                uint32_t                   FirstVertex;
+                std::vector<uint32_t>      Indices;
+                std::vector<float>         Attributes;
+                std::vector<unsigned char> Locks;
+                float                      Scale;
+            };
+            std::vector<SectionSource> sections;
+            sections.reserve(mesh.Sections.size());
+            constexpr size_t attributeCount          = 5;
+            constexpr float  weights[attributeCount] = {.25f, .25f, .25f, .5f, .5f};
+            for (const auto& section : mesh.Sections)
+            {
+                const auto begin = mesh.Indices.begin() + section.FirstIndex;
+                const auto end   = begin + section.IndexCount;
+                if (begin == end)
+                    return;
+                const auto [first, last] = std::minmax_element(begin, end);
+                const auto    count      = size_t(*last) - *first + 1;
+                const auto*   vertices   = mesh.Vertices.data() + *first;
+                SectionSource source {vertices,
+                                      count,
+                                      *first,
+                                      {},
+                                      {},
+                                      {},
+                                      meshopt_simplifyScale(vertices->Position.data(), count, sizeof(MeshVertexData))};
+                source.Indices.reserve(section.IndexCount);
+                for (auto it = begin; it != end; ++it)
+                    source.Indices.push_back(*it - source.FirstVertex);
+                source.Attributes.reserve(count * attributeCount);
+                for (size_t i = 0; i < count; ++i)
+                {
+                    source.Attributes.insert(
+                        source.Attributes.end(), vertices[i].Normal.begin(), vertices[i].Normal.end());
+                    source.Attributes.insert(source.Attributes.end(), vertices[i].UV.begin(), vertices[i].UV.end());
+                }
+                std::vector<uint32_t> positions(count);
+                meshopt_generatePositionRemap(
+                    positions.data(), vertices->Position.data(), count, sizeof(MeshVertexData));
+                source.Locks.resize(count);
+                for (size_t i = 0; i < count; ++i)
+                    if (positions[i] != i && (vertices[i].UV != vertices[positions[i]].UV ||
+                                              vertices[i].Normal != vertices[positions[i]].Normal))
+                        source.Locks[positions[i]] = meshopt_SimplifyVertex_Lock;
+                for (size_t i = 0; i < count; ++i)
+                    source.Locks[i] = source.Locks[positions[i]];
+                sections.push_back(std::move(source));
+            }
+
+            constexpr float targetError = .035f;
+            const float     diameter    = glm::length(mesh.LocalBounds.Max - mesh.LocalBounds.Min);
+            for (uint32_t level = 1; level < options.Count; ++level)
+            {
+                MeshLod     lod;
+                const auto* previous       = mesh.Lods.empty() ? nullptr : &mesh.Lods.back();
+                bool        limited        = false;
+                size_t      previousOffset = 0;
+                for (size_t i = 0; i < sections.size(); ++i)
+                {
+                    const auto&           source = sections[i];
+                    const auto            target = (std::max)(size_t(1), (source.Indices.size() / 3) >> level) * 3;
+                    std::vector<uint32_t> simplified(source.Indices.size());
+                    float                 error = 0;
+                    auto                  count = meshopt_simplifyWithAttributes(simplified.data(),
+                                                                                 source.Indices.data(),
+                                                                                 source.Indices.size(),
+                                                                                 source.Vertices->Position.data(),
+                                                                                 source.VertexCount,
+                                                                                 sizeof(MeshVertexData),
+                                                                                 source.Attributes.data(),
+                                                                                 attributeCount * sizeof(float),
+                                                                                 weights,
+                                                                                 attributeCount,
+                                                                                 source.Locks.data(),
+                                                                                 target,
+                                                                                 targetError,
+                                                                                 meshopt_SimplifyLockBorder,
+                                                                                 &error);
+                    const auto            previousCount = previous ? previous->SectionCounts[i] : source.Indices.size();
+                    if (!count || count >= previousCount)
+                    {
+                        const auto& indices = previous ? previous->Indices : mesh.Indices;
+                        const auto  offset  = previous ? previousOffset : mesh.Sections[i].FirstIndex;
+                        lod.Indices.insert(
+                            lod.Indices.end(), indices.begin() + offset, indices.begin() + offset + previousCount);
+                        count = previousCount;
+                    }
+                    else
+                    {
+                        meshopt_optimizeVertexCache(simplified.data(), simplified.data(), count, source.VertexCount);
+                        for (size_t j = 0; j < count; ++j)
+                            lod.Indices.push_back(source.FirstVertex + simplified[j]);
+                        lod.Error = (std::max)(lod.Error, diameter > 0 ? error * source.Scale / diameter : 0.f);
+                        limited |= error >= .95f * targetError && count > target;
+                    }
+                    lod.SectionCounts.push_back(uint32_t(count));
+                    previousOffset += previousCount;
+                }
+                const size_t previousCount = previous ? previous->Indices.size() : mesh.Indices.size();
+                if (uint64_t(lod.Indices.size()) * 100 >= uint64_t(previousCount) * 85)
+                    break;
+                lod.Error                 = (std::max)(lod.Error, previous ? previous->Error : 0.f);
+                const auto  baseThreshold = .8f / float(1u << level);
+                const float ceiling       = previous ? previous->ScreenSize * .95f : 1.f;
+                const auto  custom        = options.ScreenSizes[level - 1];
+                lod.ScreenSize =
+                    custom > 0 ? custom : (std::min)({ceiling, baseThreshold, .002f / (std::max)(lod.Error, .0001f)});
+                mesh.Lods.push_back(std::move(lod));
+                if (limited)
+                    break;
+            }
+        }
+
         struct ModelSettings
         {
             AnimationNameMapping           Mapping;
@@ -104,6 +234,7 @@ namespace Kans
             std::map<std::string, AssetID> Materials;
             bool Meshes = true, Animations = true, ImportMaterials = true, ImportSkeleton = true, MorphTargets = true;
             bool DeduplicateMeshes = true;
+            std::map<std::string, MeshLodOptions> MeshLods;
             std::map<std::string, bool> MeshIncludes, ClipIncludes;
             bool                        IncludeMesh(const std::string& name) const
             {
@@ -125,6 +256,34 @@ namespace Kans
             ModelSettings parsed;
             for (const auto& [key, value] : settings)
             {
+                if (key.compare(0, 9, "mesh.lod.") == 0)
+                {
+                    const auto separator = key.find('.', 9);
+                    if (separator == std::string::npos)
+                        return AssetError {AssetErrorCode::InvalidArgument, "Invalid mesh LOD setting: " + key};
+                    auto&      lod   = parsed.MeshLods[key.substr(separator + 1)];
+                    const auto field = key.substr(9, separator - 9);
+                    char*      end   = nullptr;
+                    if (field == "enabled" && (value == "true" || value == "false"))
+                        lod.Enabled = value == "true";
+                    else if (field == "count")
+                    {
+                        const long count = std::strtol(value.c_str(), &end, 10);
+                        if (*end || count < 1 || count > MeshLodLimit)
+                            return AssetError {AssetErrorCode::InvalidArgument, "Mesh LOD count must be 1 to 4"};
+                        lod.Count = uint32_t(count);
+                    }
+                    else if (field == "screen1" || field == "screen2" || field == "screen3")
+                    {
+                        const float threshold = std::strtof(value.c_str(), &end);
+                        if (value.empty() || *end || !std::isfinite(threshold) || threshold < 0.f || threshold > 1.f)
+                            return AssetError {AssetErrorCode::InvalidArgument, "Mesh LOD screen size must be 0 to 1"};
+                        lod.ScreenSizes[field.back() - '1'] = threshold;
+                    }
+                    else
+                        return AssetError {AssetErrorCode::InvalidArgument, "Invalid mesh LOD setting: " + key};
+                    continue;
+                }
                 if (key == "mesh.deduplicate")
                 {
                     if (value != "true" && value != "false")
@@ -808,6 +967,8 @@ namespace Kans
                 (std::get<ModelSettings>(scale).SmoothNormals == SmoothNormalMode::Source &&
                  data.SmoothNormals.size() != data.Vertices.size()))
                 GenerateSmoothNormals(data);
+            const auto lodOptions = options.MeshLods.find(source.Meshes.at(groups[groupIndex].front()).Name);
+            GenerateMeshLods(data, lodOptions == options.MeshLods.end() ? MeshLodOptions {} : lodOptions->second);
             MeshProductMaterialRange materialRange;
             auto                     encoded = EncodeMeshProduct(data, &materialRange);
             if (const auto* error = std::get_if<AssetError>(&encoded))

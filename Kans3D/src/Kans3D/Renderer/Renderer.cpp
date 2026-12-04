@@ -7,6 +7,7 @@
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/Asset/Importer/TextureSource.h"
 #include "Kans3D/Core/Application.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/Renderer/2D/SpriteBatch.h"
 #include "Kans3D/Renderer/2D/TextRenderer.h"
@@ -16,6 +17,7 @@
 #include "Kans3D/Renderer/Shading/SceneShaders.h"
 #include "Features/ParticleRenderFeature.h"
 #include "Lighting/ShadowMaps.h"
+#include "MeshLodSettings.h"
 #include "RenderFeature.h"
 #include "RenderFrame.h"
 #include "RenderPipeline.h"
@@ -643,6 +645,9 @@ namespace Kans
                 view.Skyboxes.push_back({view.EnvironmentMaps.IrradianceMap, {}});
             }
         }
+        const auto& meshLod = KansFileSystem::GetProjectMeshLodSettings();
+        view.MeshLodBias += meshLod.Bias;
+        view.ShadowLodBias += meshLod.ShadowBias - 1;
         view.ApplyScalability();
         RenderFrame frame {world, view, target, *this, result.Stats, result.SpriteStats, result.Complete};
         auto        pipeline = RenderPipelineRegistry::Create(view.Pipeline);
@@ -759,6 +764,7 @@ namespace Kans
                 }
                 {
                     KANS_PROFILE_SCOPE("Prepare static batches");
+                    rendering->PrepareMeshLods();
                     statistics.StaticBatches = rendering->PrepareStaticBatches(worldDrawCount);
                 }
                 {
@@ -907,6 +913,8 @@ namespace Kans
                     {
                         result.Stats.DrawCalls += uint32_t(pass.Draws);
                         result.Stats.Triangles += pass.Triangles;
+                        for (size_t level = 0; level < MeshLodLimit; ++level)
+                            result.Stats.TrianglesByLod[level] += pass.TrianglesByLod[level];
                     }
                 }
         }

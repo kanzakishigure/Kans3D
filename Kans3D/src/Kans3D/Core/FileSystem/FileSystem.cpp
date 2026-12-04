@@ -40,9 +40,17 @@ namespace Kans
         physics.Validate();
         s_PhysicsSettings = std::move(physics);
     }
+    namespace
+    {
+        MeshLodSettings s_ProjectMeshLod;
+    }
+    const MeshLodSettings& KansFileSystem::GetProjectMeshLodSettings() { return s_ProjectMeshLod; }
+    void KansFileSystem::SetProjectMeshLodSettings(const MeshLodSettings& settings) { s_ProjectMeshLod = settings; }
+
     void KansFileSystem::SetProject(const ProjectConfig& config)
     {
         SetProjectPhysicsSettings(config.Physics);
+        SetProjectMeshLodSettings(config.MeshLod);
         s_ProjectRoot = std::filesystem::absolute(config.RootDirectory).lexically_normal();
         s_AssetFolder = (s_ProjectRoot / config.AssetDirectory).lexically_normal();
     }

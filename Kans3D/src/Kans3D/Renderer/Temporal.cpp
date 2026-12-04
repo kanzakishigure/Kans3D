@@ -838,7 +838,7 @@ void main() {
                             use({graph.ImportTexture("Velocity alpha input", image), GraphAccess::SampledRead});
                     if (!instanced)
                         motionMatrices.push_back({current.Transform, previous.Transform});
-                    const auto& section = mesh->Sections[draw.Section];
+                    const auto section = mesh->IndexRange(draw.Section, draw.Lod);
                     motionCommands.push_back({section.IndexCount,
                                               uint32_t(motionMatrices.size()),
                                               geometry->FirstIndex + section.FirstIndex,
@@ -935,7 +935,7 @@ void main() {
                 }
                 use({graph.ImportBuffer("Velocity indices", mesh->Indices), GraphAccess::IndexRead});
                 commands->BindIndexBuffer(mesh->Indices, IndexType::Uint32);
-                const auto& section = mesh->Sections[draw.Section];
+                const auto section = mesh->IndexRange(draw.Section, draw.Lod);
                 commands->DrawIndexed(
                     section.IndexCount, instanced ? uint32_t(motionMatrices.size()) : 1, section.FirstIndex);
                 ++Stats.VelocityDrawCalls;

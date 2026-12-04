@@ -188,6 +188,7 @@ namespace Kans
                 data.ReflectionSurface  = reflections && standard;
                 data.Render             = item.Render;
                 data.Section            = draw.Section;
+                data.Lod                = draw.Lod;
                 data.Parameters         = draw.Parameters;
                 data.Environment        = environment;
                 data.EnvironmentSampler = environmentSampler;
@@ -330,7 +331,8 @@ namespace Kans
                     if (!gpu)
                     {
                         Stats.PrepassDrawCalls += calls;
-                        Stats.PrepassTriangles += uint64_t(mesh->Sections[draw.Section].IndexCount / 3) * batch.Count();
+                        Stats.PrepassTriangles +=
+                            uint64_t(mesh->IndexRange(draw.Section, draw.Lod).IndexCount / 3) * batch.Count();
                     }
                     range += !cached.Buffer;
                 }

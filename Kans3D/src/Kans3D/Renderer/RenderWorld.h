@@ -32,6 +32,7 @@ namespace Kans
             uint8_t                               CustomStencil     = 0;
             Mobility                              RenderMobility    = Mobility::Movable;
             uint32_t                              SectionCount      = 1;
+            float                                 CullScreenSize    = 0;
         };
         struct Stats
         {

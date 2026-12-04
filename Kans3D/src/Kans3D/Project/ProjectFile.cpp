@@ -1,5 +1,6 @@
 #include "ProjectFile.h"
 #include <algorithm>
+#include <cmath>
 #include <fstream>
 #include <limits>
 #include "Kans3D/Physics/PhysicsSerialization.h"
@@ -27,6 +28,9 @@ namespace Kans
         {
             if (!IsValidAudioOcclusion(project.DefaultAudioOcclusion.Resolve()))
                 return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid DefaultAudioOcclusion");
+            if (!std::isfinite(project.MeshLod.Bias) || std::abs(project.MeshLod.Bias) > 4.f ||
+                project.MeshLod.ShadowBias < -3 || project.MeshLod.ShadowBias > 3)
+                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid mesh LOD bias");
             if (project.Name.empty())
                 return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Missing or empty Name");
             for (const auto& [name, enabled] : project.Plugins)
@@ -111,6 +115,10 @@ namespace Kans
                             AssetErrorCode::InvalidData, kproj, "Invalid or duplicate plugin override " + name);
                 }
             }
+            if (node["MeshLodBias"])
+                project.MeshLod.Bias = node["MeshLodBias"].as<float>();
+            if (node["ShadowLodBias"])
+                project.MeshLod.ShadowBias = node["ShadowLodBias"].as<int>();
             if (node["PhysicsSettings"])
                 PhysicsYaml::Decode(node["PhysicsSettings"], project.Physics);
             if (auto error = Validate(kproj, project))
@@ -148,6 +156,10 @@ namespace Kans
             << project.StartupScene.generic_u8string() << YAML::Key << "AssetDirectory" << YAML::Value
             << project.AssetDirectory.generic_u8string() << YAML::Key << "CacheDirectory" << YAML::Value
             << project.CacheDirectory.generic_u8string();
+        if (project.MeshLod.Bias != 0.f)
+            out << YAML::Key << "MeshLodBias" << YAML::Value << project.MeshLod.Bias;
+        if (project.MeshLod.ShadowBias != 1)
+            out << YAML::Key << "ShadowLodBias" << YAML::Value << project.MeshLod.ShadowBias;
         if (project.AudioBusLayout.IsValid())
             out << YAML::Key << "AudioBusLayout" << YAML::Value << project.AudioBusLayout.ToString();
         if (project.AudioHRTF.IsValid())
@@ -205,6 +217,7 @@ namespace Kans
         config.MaxOcclusionRaysPerFrame = project.MaxOcclusionRaysPerFrame;
         config.OcclusionStaleFrames     = project.OcclusionStaleFrames;
         config.Physics        = project.Physics;
+        config.MeshLod                  = project.MeshLod;
         config.Name           = project.Name;
         config.RootDirectory  = fs::absolute(root).lexically_normal();
         config.AssetDirectory = project.AssetDirectory;

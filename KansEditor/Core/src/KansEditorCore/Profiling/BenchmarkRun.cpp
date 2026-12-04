@@ -427,6 +427,7 @@ namespace Kans::Benchmark
             constexpr size_t             PassCapacity = 512;
             FrameProfiling::FrameHistory history(options.Frames, PassCapacity, 256 * 1024);
             FrameStatistics              effective;
+            std::array<uint64_t, MeshLodLimit> lodTriangles {};
             std::vector<FrameTiming>         frameTimings(options.Frames);
             std::map<uint64_t, CompileNames> compileNames;
             auto&                            profiler = target.GetFrameProfiler();
@@ -513,6 +514,8 @@ namespace Kans::Benchmark
                     KANS_FRAME_STAT(shaderCompiles = ProfileShaderCompiles - shaderStart;)
                     (void)shaderStart;
                     history.Record(frame, &result.FrameStats);
+                    for (size_t level = 0; level < lodTriangles.size(); ++level)
+                        lodTriangles[level] += result.Stats.TrianglesByLod[level];
                     auto work                 = device->GetFrameCounters().Since(before);
                     work.FenceWaitNanoseconds = uint64_t(fenceWait * 1e6);
                     history.AttachApplication({frame, cpu, 1, shaderCompiles, work});
@@ -548,6 +551,8 @@ namespace Kans::Benchmark
             profiler.Poll(target.GetFrameNumber() + 1);
             auto report = MakeReport(
                 history, Machine(*device), Settings(options, path, view, scene, effective), frameTimings, compileNames);
+            for (auto triangles : lodTriangles)
+                report["average_counters"]["mesh_triangles_by_lod"].push_back(double(triangles) / options.Frames);
             report["load"]["seconds"]                       = loadSeconds;
             report["load"]["frames"]                        = loadFrames;
             report["load"]["assets"]                        = loadedAssets;
@@ -558,20 +563,30 @@ namespace Kans::Benchmark
             return report;
         }
 
-        void BuildReferencedSources(Project& project, const std::vector<AssetID>& references)
+        YAML::Node BuildReferencedSources(Project& project, const std::vector<AssetID>& references)
         {
             std::set<SourceAssetID> pending;
             const auto              registry = project.GetRuntimeAssetRegistry();
             for (auto id : references)
             {
                 const auto source = project.GetSourceAssetDatabase().FindByID(id.GetSourceID());
-                if (source.Exists && !registry->Find(id, EditorAssetTarget))
+                const auto product = registry->Find(id, EditorAssetTarget);
+                if (source.Exists && (!product || product->Metadata.Type == AssetType::Model ||
+                                      product->Metadata.Type == AssetType::StaticMesh))
                     pending.insert(id.GetSourceID());
             }
             AssetBuildOptions build;
             build.Target = EditorAssetTarget;
+            YAML::Node published(YAML::NodeType::Map);
             for (const auto id : pending)
-                Checked(project.BuildAsset(id, build));
+            {
+                const auto start  = LoadClock::now();
+                const auto result = Checked(project.BuildAsset(id, build));
+                if (result.Root.Disposition == AssetBuildDisposition::Published)
+                    published[project.GetSourceAssetDatabase().FindByID(id).Path.ToString()] =
+                        std::chrono::duration<double, std::milli>(LoadClock::now() - start).count();
+            }
+            return published;
         }
 
     } // namespace
@@ -599,7 +614,7 @@ namespace Kans::Benchmark
         std::optional<AssetManager> assets;
         auto                        scene      = Checked(SceneSerializer::DeserializeChecked(sceneFile));
         const auto                  references = scene->GetReferencedAssets();
-        BuildReferencedSources(project, references);
+        const auto                  published  = BuildReferencedSources(project, references);
         AssetManagerSpecification spec;
         spec.Target = EditorAssetTarget;
         assets.emplace(project.CreateAssetProvider(), project.GetRuntimeAssetRegistry(), spec);
@@ -611,6 +626,7 @@ namespace Kans::Benchmark
         const auto      digest             = Checked(digests.Digest(sceneFile));
         auto            report             = Run(*scene, *assets, reportOptions, device, nullptr, loadStart);
         report["settings"]["scene_digest"] = JsonString(digest);
+        report["load"]["source_build_ms"]  = published;
         return report;
     }
 

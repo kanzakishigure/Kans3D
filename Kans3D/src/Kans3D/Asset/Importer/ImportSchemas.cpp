@@ -104,6 +104,28 @@ namespace Kans
                             "Include mesh",
                             "Contents",
                             "Include all source sections with this exact mesh name."));
+        s.push_back(Setting("mesh.lod.enabled.<name>",
+                            T::Bool,
+                            "true",
+                            "Generate LODs",
+                            "Mesh",
+                            "Generate simplified index buffers for this mesh."));
+        s.push_back(Setting(
+            "mesh.lod.count.<name>", T::Int, "4", "LOD count", "Mesh", "Maximum number of levels including LOD0."));
+        s.back().Min = 1;
+        s.back().Max = 4;
+        for (uint32_t level = 1; level < 4; ++level)
+        {
+            s.push_back(Setting("mesh.lod.screen" + std::to_string(level) + ".<name>",
+                                T::Float,
+                                "0",
+                                "LOD" + std::to_string(level) + " screen size",
+                                "Mesh",
+                                "Fraction of view height. Use 0 to derive the threshold from simplification error."));
+            s.back().Min  = 0;
+            s.back().Max  = 1;
+            s.back().Step = .005;
+        }
         s.push_back(Setting("include.clip.<name>",
                             T::Bool,
                             "true",

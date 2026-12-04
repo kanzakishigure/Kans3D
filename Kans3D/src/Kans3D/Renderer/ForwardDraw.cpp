@@ -190,6 +190,23 @@ namespace Kans
         std::map<MeshKey, PreparedMesh>                           meshes;
         const bool gpuCamera = GpuCulling && GpuMeshCulling::Fits(*GetDevice(), View.Draws.size());
         const bool poolGeometry = gpuCamera && GetDevice()->GetIndirectCapabilities().MaxDrawCount > 1;
+        if (MeshLodsEnabled && std::any_of(View.Draws.begin(), View.Draws.end(), [](const auto& draw) {
+                return draw.CullScreenSize > 0.f;
+            }))
+            View.Draws.erase(std::remove_if(View.Draws.begin(),
+                                            View.Draws.end(),
+                                            [&](const auto& draw) {
+                                                if (draw.CullScreenSize <= 0.f)
+                                                    return false;
+                                                const auto* mesh   = GetMesh(draw.Mesh, false);
+                                                const auto  bounds = mesh && !draw.SkinPose ?
+                                                                         mesh->LocalBounds.Transformed(draw.Transform) :
+                                                                     draw.HasWorldBounds ?
+                                                                         draw.WorldBounds :
+                                                                         draw.LocalBounds.Transformed(draw.Transform);
+                                                return DetailCulled(draw.CullScreenSize, bounds);
+                                            }),
+                             View.Draws.end());
         PreparedDrawAssets.clear();
         if (DrawCache && Assets())
         {
@@ -249,6 +266,14 @@ namespace Kans
             draw.Ready = state.Surface && geometry && draw.Section < geometry->Sections.size() && state.Bindings;
             if (!draw.Ready)
                 continue;
+            draw.Lod = MeshLodFor(*geometry,
+                                  draw.Mesh,
+                                  draw.EntityID,
+                                  draw.InstanceRoot,
+                                  draw.Transform,
+                                  draw.SkinPose ? draw.WorldBounds : Bounds {},
+                                  draw.Section);
+            HasSelectedLods |= draw.Lod != 0;
             draw.LocalBounds = geometry->Sections[draw.Section].LocalBounds;
             draw.Render      = state.Bindings->Render;
             if (!PreparedDrawAssets.empty() && state.Shader && !draw.Mesh.Stream && !geometry->Skin &&
@@ -481,7 +506,7 @@ namespace Kans
         const auto& item    = view.MaterialOrder[batch.First];
         const auto& shared   = m_Frame.GetCameraGeometry(item.DrawIndex, mesh);
         const auto* geometry = m_Cull->MaxDrawCount() > 1 ? shared.get() : nullptr;
-        const auto& section = mesh.Sections[data.Section];
+        const auto  section  = mesh.IndexRange(data.Section, data.Lod);
         if (!geometry)
         {
             Flush();
@@ -490,7 +515,8 @@ namespace Kans
                 [&](size_t i) { return view.MaterialOrder[i].DrawIndex; },
                 section.FirstIndex,
                 section.IndexCount,
-                bool(data.BindlessGroup)));
+                bool(data.BindlessGroup),
+                data.Lod));
             m_Frame.Complete &= RecordBoundMaterialDraw(*m_Frame.Assets(), m_Commands, shader, mesh, data);
             return;
         }
@@ -524,7 +550,8 @@ namespace Kans
             section.FirstIndex + geometry->FirstIndex,
             section.IndexCount,
             geometry->VertexOffset,
-            bindless);
+            bindless,
+            data.Lod);
     }
 
     std::shared_ptr<const RenderFrame::MaterialBatchList> RenderFrame::MaterialBatches(const RenderView&       view,
@@ -688,7 +715,7 @@ namespace Kans
             if (entry->Overlaps == overlap && entry->Inputs == inputs)
             {
                 ++DrawPreparation.BatchHits;
-                return entry->Batches;
+                return SelectMaterialBatchLods(view, entry->Batches);
             }
         }
         KANS_PROFILE_SCOPE("Group and sort draw batches");
@@ -717,7 +744,7 @@ namespace Kans
                 entry->Overlaps = overlap;
                 entry->Batches  = result;
             }
-            return result;
+            return SelectMaterialBatchLods(view, result);
         };
         for (size_t i = 0; i < view.MaterialOrder.size(); ++i)
         {
@@ -1165,6 +1192,7 @@ namespace Kans
             pass.Parameters   = draw.Parameters;
             pass.Samples      = SceneTarget(LoadOp::Load, nextHDR).Colors[0].Target->GetDesc().Samples;
             pass.Section      = draw.Section;
+            pass.Lod                      = draw.Lod;
             // Keep Mask/Dithered clipping in the main fragment program: LessEqual
             // admits matching depth. Surface position outputs are Invariant, and authored
             // camera passes must preserve Main's position/clip expressions. Keeping the
@@ -1219,7 +1247,7 @@ namespace Kans
                                                           RenderHardware::DrawCategory::Opaque);)
             bool       recorded  = false;
             uint32_t   calls     = 0;
-            const auto triangles = uint64_t(mesh->Sections[draw.Section].IndexCount / 3) * batch.Count();
+            const auto triangles = uint64_t(mesh->IndexRange(draw.Section, draw.Lod).IndexCount / 3) * batch.Count();
             if (gpu)
             {
                 submissions.Append(batch, *mesh, *shader, pass, object.MaterialRender);
@@ -1274,6 +1302,7 @@ namespace Kans
             {
                 Stats.DrawCalls += calls;
                 Stats.Triangles += triangles;
+                Stats.TrianglesByLod[draw.Lod] += triangles;
             }
             ++range;
         }

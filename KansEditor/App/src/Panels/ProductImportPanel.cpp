@@ -587,6 +587,7 @@ namespace Kans
             uint64_t Vertices = 0, Triangles = 0;
             bool     Skinned = false;
             uint32_t Morphs  = 0;
+            std::vector<const InspectedMesh*> Sections;
         };
         std::map<std::string, Mesh> meshes;
         for (const auto& mesh : inventory.Meshes)
@@ -596,6 +597,7 @@ namespace Kans
             entry.Triangles += mesh.TriangleCount;
             entry.Skinned |= mesh.Skinned;
             entry.Morphs = std::max(entry.Morphs, mesh.MorphTargetCount);
+            entry.Sections.push_back(&mesh);
         }
         const size_t missing = std::count_if(inventory.Textures.begin(),
                                              inventory.Textures.end(),
@@ -670,6 +672,49 @@ namespace Kans
                     ImGui::PopID();
                 }
                 ImGui::EndTable();
+            }
+            for (const auto& [name, mesh] : meshes)
+            {
+                ImGui::PushID(name.c_str());
+                const auto label = (name.empty() ? "(unnamed)" : name) + " LODs";
+                if (ImGui::TreeNode(label.c_str()))
+                {
+                    const auto enabledKey = "mesh.lod.enabled." + name;
+                    bool       enabled    = m_Draft.Get(enabledKey) != "false";
+                    if (ImGui::Checkbox("Generate LODs", &enabled))
+                        m_Draft.SetBool(enabledKey, enabled);
+                    ImGui::BeginDisabled(!enabled);
+                    const auto countKey = "mesh.lod.count." + name;
+                    int        count    = std::clamp(std::atoi(m_Draft.Get(countKey).c_str()), 1, 4);
+                    if (m_Draft.Get(countKey).empty())
+                        count = 4;
+                    if (ImGui::SliderInt("LOD count limit", &count, 1, 4))
+                        m_Draft.Set(countKey, std::to_string(count));
+                    size_t levels = 1;
+                    for (const auto* section : mesh.Sections)
+                        levels = (std::max)(levels, section->LodTriangles.size());
+                    ImGui::Text("Imported LODs: %zu", levels);
+                    for (size_t level = 0; level < levels; ++level)
+                    {
+                        uint64_t triangles = 0;
+                        for (const auto* section : mesh.Sections)
+                            triangles += section->LodTriangles.empty() ?
+                                             section->TriangleCount :
+                                             section->LodTriangles[(std::min)(level, section->LodTriangles.size() - 1)];
+                        ImGui::Text("LOD%zu: %llu triangles", level, static_cast<unsigned long long>(triangles));
+                    }
+                    for (int level = 1; level < count; ++level)
+                    {
+                        const auto screenKey   = "mesh.lod.screen" + std::to_string(level) + "." + name;
+                        float      screen      = std::strtof(m_Draft.Get(screenKey).c_str(), nullptr);
+                        const auto screenLabel = "LOD" + std::to_string(level) + " screen size";
+                        if (ImGui::SliderFloat(screenLabel.c_str(), &screen, 0.f, 1.f, "%.3f"))
+                            m_Draft.Set(screenKey, std::to_string(screen));
+                    }
+                    ImGui::EndDisabled();
+                    ImGui::TreePop();
+                }
+                ImGui::PopID();
             }
             ImGui::EndDisabled();
             PropertyGrid::EndFree();

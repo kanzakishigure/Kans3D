@@ -210,6 +210,10 @@ set(CMAKE_SHARED_LINKER_FLAGS_DIST "${CMAKE_SHARED_LINKER_FLAGS_RELEASE}" CACHE 
 # ============================================================
 option(KANS_BUILD_TESTS "Build the Kans3D-tests submodule when it is present" ON)
 add_subdirectory(${VENDOR_DIR})
+set(MESHOPT_BUILD_SHARED_LIBS OFF)
+set(MESHOPT_INSTALL OFF)
+add_subdirectory(${VENDOR_DIR}/meshoptimizer EXCLUDE_FROM_ALL)
+set_target_properties(meshoptimizer PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # ============================================================
 # Core - Kans3D engine static library

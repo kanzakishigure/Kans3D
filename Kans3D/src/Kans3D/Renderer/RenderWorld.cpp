@@ -198,7 +198,9 @@ namespace Kans
                                             {},
                                             component.RenderCustomDepth,
                                             component.CustomStencil,
-                                            entity.GetComponent<TransformComponent>().RenderMobility});
+                                            entity.GetComponent<TransformComponent>().RenderMobility,
+                                            1,
+                                            component.CullScreenSize});
                 }
             }
         }
@@ -822,6 +824,7 @@ namespace Kans
         output.ImmediateOrder.clear();
         for (const auto& proxy : m_ProceduralDraws)
             if (!hidden.count(proxy.EntityID) && !hidden.count(proxy.InstanceRoot))
+            {
                 output.Draws.push_back({proxy.Mesh,
                                         proxy.Transform,
                                         proxy.Material,
@@ -842,6 +845,8 @@ namespace Kans
                                         proxy.RenderCustomDepth,
                                         proxy.CustomStencil,
                                         proxy.RenderMobility});
+                output.Draws.back().CullScreenSize = proxy.CullScreenSize;
+            }
         const auto& state = settings.Piplinestate;
         for (const auto& [order, handle] : m_Order)
         {
@@ -880,6 +885,7 @@ namespace Kans
                                         proxy.CustomStencil,
                                         proxy.RenderMobility});
                 output.Draws.back().HistoryIdentity = identity;
+                output.Draws.back().CullScreenSize  = proxy.CullScreenSize;
             }
             if (root && root.HasComponent<MaterialParameterDriversComponent>())
                 for (size_t i = output.Draws.size() - record.Draws.size(); i < output.Draws.size(); ++i)
@@ -1033,7 +1039,7 @@ namespace Kans
                         x.WorldBounds.Min != y.WorldBounds.Min || x.WorldBounds.Max != y.WorldBounds.Max ||
                         x.RenderCustomDepth != y.RenderCustomDepth || x.CustomStencil != y.CustomStencil ||
                         x.CastShadows != y.CastShadows || x.ReceiveShadows != y.ReceiveShadows ||
-                        x.RenderMobility != y.RenderMobility)
+                        x.RenderMobility != y.RenderMobility || x.CullScreenSize != y.CullScreenSize)
                         stale(e.EntityID);
                 }
             }

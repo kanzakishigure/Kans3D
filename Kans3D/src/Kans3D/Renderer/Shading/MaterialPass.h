@@ -48,6 +48,7 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Buffer>                 IndirectArguments;
         Ref<const InstanceMaterialParameters>                          Parameters;
         uint32_t                                                       Section = 0;
+        uint8_t                                                        Lod     = 0;
         std::shared_ptr<ShadowResources>                               Shadows;
         std::shared_ptr<AreaLightResources>                            AreaLighting;
         std::shared_ptr<FogState>                                      Fog;

@@ -49,10 +49,24 @@ namespace Kans
     void InsertSkinInfluence(MeshSkinVertex&, uint32_t joint, float weight);
     bool NormalizeSkinWeights(MeshSkinVertex&);
 
+    struct MeshIndexRange
+    {
+        uint32_t FirstIndex = 0, IndexCount = 0;
+    };
+
     struct MeshSection
     {
         uint32_t FirstIndex = 0, IndexCount = 0, MaterialSlot = 0;
         Bounds   LocalBounds;
+    };
+
+    inline constexpr uint32_t MeshLodLimit = 4;
+
+    struct MeshLod
+    {
+        std::vector<uint32_t> Indices;
+        std::vector<uint32_t> SectionCounts;
+        float                 Error = 0, ScreenSize = 0;
     };
 
     struct MeshMaterialSlot
@@ -87,6 +101,7 @@ namespace Kans
         // Source mesh -> skeleton model space. Applied once during GPU upload; base vertex bytes stay unchanged.
         glm::mat4 SkinBindTransform {1};
         std::vector<MeshMorphTarget> MorphTargets;
+        std::vector<MeshLod>         Lods; // LOD1 and above, sharing the LOD0 vertices.
     };
     // Explicit construction helper for procedural single-material meshes. Importers
     // build their sections and bounds in source mesh space instead.

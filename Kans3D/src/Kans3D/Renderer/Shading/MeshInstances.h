@@ -87,6 +87,31 @@ namespace Kans
         InstanceDrawKey                                   m_Previous;
     };
 
+    template<class Level, class Visit>
+    void VisitLodBatches(const MeshInstanceBatches::Batch& batch, Level level, Visit visit)
+    {
+        const auto firstLevel = level(batch.First);
+        const auto split      = std::find_if(
+            batch.Rest.begin(), batch.Rest.end(), [&](size_t index) { return level(index) != firstLevel; });
+        if (split == batch.Rest.end())
+        {
+            visit(batch);
+            return;
+        }
+        MeshInstanceBatches::Batch run {batch.First, {batch.Rest.begin(), split}};
+        visit(run);
+        auto at = split;
+        while (at != batch.Rest.end())
+        {
+            run.First          = *at++;
+            const auto current = level(run.First);
+            const auto end = std::find_if(at, batch.Rest.end(), [&](size_t index) { return level(index) != current; });
+            run.Rest.assign(at, end);
+            visit(run);
+            at = end;
+        }
+    }
+
     constexpr uint64_t MaterialSortKey(uint32_t variant, uint32_t pipeline, uint32_t material, uint32_t mesh)
     {
         return uint64_t((std::min)(variant, 0xffu)) << 56 | uint64_t((std::min)(pipeline, 0xffffu)) << 40 |

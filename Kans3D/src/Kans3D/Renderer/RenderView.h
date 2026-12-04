@@ -48,6 +48,7 @@ namespace Kans
         uint32_t PrepassDrawCalls   = 0;
         uint32_t VelocityDrawCalls  = 0;
         uint64_t PrepassTriangles   = 0;
+        std::array<uint64_t, MeshLodLimit> TrianglesByLod {};
         uint64_t SimulatedParticles = 0, ParticleDraws = 0;
         std::optional<float> AutoExposureEV;
     };
@@ -145,6 +146,8 @@ namespace Kans
         bool                                  InstanceOrdered   = true;
         bool                                  GpuCull           = false;
         uint64_t                              HistoryIdentity   = 0;
+        float                                 CullScreenSize    = 0;
+        uint8_t                               Lod               = 0;
     };
     struct ViewGeometryDraw
     {
@@ -280,6 +283,8 @@ namespace Kans
         uint32_t                           BloomMipLimit = 10;
         ScalabilityTier                    Quality       = ScalabilityTier::High;
         DynamicResolutionSettings          DynamicResolution;
+        float                              MeshLodBias           = 0;
+        int                                ShadowLodBias         = 1;
         bool                               HalfResolutionEffects = false;
         void                               ApplyScalability();
         RenderFeatureSet* Features = nullptr; // Borrowed for this call; owned by the viewport/configuration.

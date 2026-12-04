@@ -156,13 +156,15 @@ namespace Kans
         bool                    CastShadows = true, ReceiveShadows = true;
         bool                    RenderCustomDepth = false;
         uint8_t                 CustomStencil     = 0;
+        float                   CullScreenSize    = 0;
     };
 
     inline bool operator==(const MeshComponent& a, const MeshComponent& b)
     {
         return a.Mesh == b.Mesh && a.Materials == b.Materials && a.Section == b.Section &&
                a.CastShadows == b.CastShadows && a.ReceiveShadows == b.ReceiveShadows &&
-               a.RenderCustomDepth == b.RenderCustomDepth && a.CustomStencil == b.CustomStencil;
+               a.RenderCustomDepth == b.RenderCustomDepth && a.CustomStencil == b.CustomStencil &&
+               a.CullScreenSize == b.CullScreenSize;
     }
 
     // Mutually exclusive with MeshComponent. Callers must remove the previous
@@ -229,13 +231,14 @@ namespace Kans
         bool                                        Removed = false;
         std::optional<bool>                         RenderCustomDepth;
         std::optional<uint8_t>                      CustomStencil;
+        std::optional<float>                        CullScreenSize;
         bool                                        Empty() const
         {
             return !LocalTransform && Materials.empty() && !Removed && !RenderCustomDepth && !CustomStencil &&
-                   !UIScreen && !UIWorld && !RigidBody && !BoxCollider && !SphereCollider && !CapsuleCollider &&
-                   !MeshCollider && !ForceField && !Ragdoll && !Particles && !Vehicle && !GlobalWind && !AudioSource &&
-                   !MusicSet && !AudioReverbZone && !CharacterController && !AimConstraint && !Joint && !Cloth &&
-                   !SpringBone && !MotionCollider;
+                   !CullScreenSize && !UIScreen && !UIWorld && !RigidBody && !BoxCollider && !SphereCollider &&
+                   !CapsuleCollider && !MeshCollider && !ForceField && !Ragdoll && !Particles && !Vehicle &&
+                   !GlobalWind && !AudioSource && !MusicSet && !AudioReverbZone && !CharacterController &&
+                   !AimConstraint && !Joint && !Cloth && !SpringBone && !MotionCollider;
         }
     };
     struct PrefabNodeState

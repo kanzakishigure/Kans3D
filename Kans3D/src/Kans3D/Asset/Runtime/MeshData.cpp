@@ -313,6 +313,53 @@ namespace Kans
         }
         if (end != indices)
             return AssetError {AssetErrorCode::InvalidData, "Mesh Product sections do not cover indices"};
+        if (mesh.Lods.size() >= MeshLodLimit || (!mesh.Lods.empty() && !mesh.MorphTargets.empty()))
+            return AssetError {AssetErrorCode::InvalidData, "Invalid mesh LOD chain"};
+        const MeshLod* previous = nullptr;
+        for (const auto& lod : mesh.Lods)
+        {
+            if (!std::isfinite(lod.Error) || lod.Error < (previous ? previous->Error : 0.f) ||
+                !std::isfinite(lod.ScreenSize) || lod.ScreenSize <= 0.f || lod.ScreenSize > 1.f ||
+                (previous && lod.ScreenSize >= previous->ScreenSize) ||
+                lod.SectionCounts.size() != mesh.Sections.size() ||
+                lod.Indices.size() >= (previous ? previous->Indices.size() : indices))
+                return AssetError {AssetErrorCode::InvalidData, "Invalid mesh LOD metadata"};
+            size_t count = 0;
+            for (size_t section = 0; section < lod.SectionCounts.size(); ++section)
+            {
+                const auto sectionCount = lod.SectionCounts[section];
+                if (!sectionCount || sectionCount % 3 ||
+                    sectionCount > (previous ? previous->SectionCounts[section] : mesh.Sections[section].IndexCount))
+                    return AssetError {AssetErrorCode::InvalidData, "Invalid mesh LOD section range"};
+                count += sectionCount;
+            }
+            if (count != lod.Indices.size() ||
+                std::any_of(lod.Indices.begin(), lod.Indices.end(), [&](auto index) { return index >= vertices; }))
+                return AssetError {AssetErrorCode::InvalidData, "Invalid mesh LOD indices"};
+            size += 12 + (lod.SectionCounts.size() + lod.Indices.size()) * 4ull;
+            previous = &lod;
+        }
+        if (size > 512ull * 1024 * 1024)
+            return AssetError {AssetErrorCode::InvalidData, "Mesh Product exceeds size limit"};
+        if (!mesh.Lods.empty())
+        {
+            std::vector<uint32_t>                verticesBySection(vertices);
+            std::array<size_t, MeshLodLimit - 1> offsets {};
+            for (size_t i = 0; i < mesh.Sections.size(); ++i)
+            {
+                const auto& section = mesh.Sections[i];
+                for (size_t j = 0; j < section.IndexCount; ++j)
+                    verticesBySection[mesh.Indices[section.FirstIndex + j]] = uint32_t(i + 1);
+                for (size_t level = 0; level < mesh.Lods.size(); ++level)
+                {
+                    const auto& lod       = mesh.Lods[level];
+                    const auto  endOffset = offsets[level] + lod.SectionCounts[i];
+                    for (; offsets[level] < endOffset; ++offsets[level])
+                        if (verticesBySection[lod.Indices[offsets[level]]] != i + 1)
+                            return AssetError {AssetErrorCode::InvalidData, "LOD index leaves its source section"};
+                }
+            }
+        }
         return std::monostate {};
     }
 } // namespace Kans

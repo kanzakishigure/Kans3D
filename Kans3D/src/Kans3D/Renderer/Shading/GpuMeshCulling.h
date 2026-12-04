@@ -47,6 +47,7 @@ namespace Kans
         uint64_t                     TestedSections = 0, InFrustumSections = 0, VisibleSections = 0;
         uint64_t                     Draws = 0, Triangles = 0, RecordedDraws = 0;
         RenderHardware::DrawCategory Category = RenderHardware::DrawCategory::Auxiliary;
+        std::array<uint64_t, 4>      TrianglesByLod {};
     };
 
     struct GpuMeshCullFrameStats
@@ -77,10 +78,11 @@ namespace Kans
                  GetSlot                           slot,
                  uint32_t                          firstIndex,
                  uint32_t                          indexCount,
-                 bool                              split = false)
+                 bool                              split = false,
+                 uint8_t                           lod   = 0)
         {
             auto draw = BeginDraw();
-            Append(draw, group, slot, firstIndex, indexCount, 0, split);
+            Append(draw, group, slot, firstIndex, indexCount, 0, split, lod);
             return EndDraw(draw);
         }
 
@@ -95,7 +97,8 @@ namespace Kans
                     uint32_t                          firstIndex,
                     uint32_t                          indexCount,
                     int32_t                           vertexOffset,
-                    bool                              split = false)
+                    bool                              split = false,
+                    uint8_t                           lod   = 0)
         {
             const auto start = m_Instances;
             m_Instances += group.Count();
@@ -105,7 +108,7 @@ namespace Kans
                 for (auto index : group.Rest)
                     m_Slots.push_back(uint32_t(slot(index)));
             }
-            AppendCommands(draw, start, group.Count(), firstIndex, indexCount, vertexOffset, split);
+            AppendCommands(draw, start, group.Count(), firstIndex, indexCount, vertexOffset, split, lod);
         }
         bool Empty() const { return m_Batches.empty(); }
 
@@ -133,12 +136,14 @@ namespace Kans
                             uint32_t firstIndex,
                             uint32_t indexCount,
                             int32_t  vertexOffset,
-                            bool     split);
+                            bool     split,
+                            uint8_t  lod);
 
         RenderHardware::Handle<RenderHardware::Buffer> m_Compacted, m_Arguments;
         std::vector<Batch>                             m_Batches;
         std::vector<uint32_t>                          m_Slots;
         std::vector<std::pair<uint32_t, uint32_t>>     m_MultiDraws;
+        std::vector<uint8_t>                           m_CommandLods;
         uint32_t                                       m_Instances        = 0;
         uint32_t                                       m_InstanceBase = 0, m_CommandBase = 0;
         uint32_t                                       m_MaxDrawCount     = 1;
@@ -201,6 +206,7 @@ namespace Kans
             uint32_t                                       Commands = 0;
             std::vector<std::pair<uint32_t, uint32_t>>     MultiDraws;
             size_t                                         ReadbackOffset = 0;
+            std::vector<uint8_t>                           CommandLods;
         };
         struct PendingFrame
         {

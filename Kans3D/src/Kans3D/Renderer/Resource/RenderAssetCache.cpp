@@ -41,6 +41,18 @@ namespace Kans
             mesh.IndexCount       = uint32_t(data.Indices.size());
             mesh.LocalBounds      = data.LocalBounds;
             mesh.Sections         = data.Sections;
+            uint32_t offset       = mesh.IndexCount;
+            for (const auto& source : data.Lods)
+            {
+                GpuMesh::Lod lod {{}, source.ScreenSize};
+                lod.Sections.reserve(source.SectionCounts.size());
+                for (auto count : source.SectionCounts)
+                {
+                    lod.Sections.push_back({offset, count});
+                    offset += count;
+                }
+                mesh.Lods.push_back(std::move(lod));
+            }
             mesh.MaterialSlots    = data.MaterialSlots;
             mesh.Material         = data.Material;
             mesh.AuthoredMaterial = data.AuthoredMaterial;
@@ -72,6 +84,26 @@ namespace Kans
             return lines;
         }
 
+        size_t MeshIndexStreamSize(const MeshData& data)
+        {
+            size_t total = data.Indices.size();
+            for (const auto& lod : data.Lods)
+                total += lod.Indices.size();
+            return total;
+        }
+
+        void WriteMeshIndices(RenderHardware::Buffer& buffer, size_t offset, const MeshData& data)
+        {
+            const auto write = [&](const auto& indices) {
+                const size_t bytes = indices.size() * sizeof(uint32_t);
+                buffer.Write(offset, indices.data(), bytes);
+                offset += bytes;
+            };
+            write(data.Indices);
+            for (const auto& lod : data.Lods)
+                write(lod.Indices);
+        }
+
         void UploadMeshStreams(const GpuMesh&                           mesh,
                                const MeshData&                          data,
                                const std::vector<MeshVertexData>&       vertices,
@@ -88,7 +120,9 @@ namespace Kans
                                            BufferUsage::Vertex :
                                            BufferUsage::Vertex | BufferUsage::Storage;
             auto       vertexBuffer  = upload(vertices, vertexUsage);
-            auto indexBuffer   = upload(data.Indices, BufferUsage::Index);
+            auto       indexBuffer   = mesh.Device->CreateBuffer(
+                {MeshIndexStreamSize(data) * sizeof(uint32_t), BufferUsage::Index, MemoryUsage::Upload});
+            WriteMeshIndices(*indexBuffer, 0, data);
             auto       smoothBuffer  = data.HasSmoothNormals() ? upload(smooth, vertexUsage) : nullptr;
             mesh.Vertices      = std::move(vertexBuffer);
             mesh.Indices       = std::move(indexBuffer);
@@ -859,7 +893,7 @@ namespace Kans
             const bool smooth = data.HasSmoothNormals();
             const auto vertices =
                 align(data.Vertices.size(), smooth ? std::gcd(vertexStride, smoothStride) : vertexStride);
-            const auto indices     = align(data.Indices.size(), indexStride);
+            const auto indices     = align(MeshIndexStreamSize(data), indexStride);
             const auto bufferLimit = (std::min<uint64_t>)(limits.MaxBufferBytes, 128ull * 1024 * 1024);
             if (vertices > bufferLimit / vertexStride || indices > bufferLimit / indexStride)
                 return {};
@@ -876,8 +910,7 @@ namespace Kans
                                                                                  int32_t(vertex->Start)});
                 geometry->Vertices->Write(
                     vertex->Start * vertexStride, data.Vertices.data(), data.Vertices.size() * vertexStride);
-                geometry->Indices->Write(
-                    index->Start * indexStride, data.Indices.data(), data.Indices.size() * indexStride);
+                WriteMeshIndices(*geometry->Indices, index->Start * indexStride, data);
                 if (smooth)
                     geometry->SmoothNormals->Write(vertex->Start * smoothStride,
                                                    data.SmoothNormals.data(),
@@ -944,6 +977,8 @@ namespace Kans
 
     std::shared_ptr<StaticGeometry> RenderAssetCache::GetStaticGeometry(const MeshKey& key, const GpuMesh& mesh)
     {
+        if (mesh.Geometry)
+            return mesh.Geometry;
         if (key.Runtime || key.Stream || mesh.Skin || !mesh.MorphTargets.empty())
             return {};
         const auto it = m_Meshes.find(key.Asset);

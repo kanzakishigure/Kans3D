@@ -14,6 +14,7 @@ namespace Kans
         uint32_t                    MaxOcclusionRaysPerFrame = DefaultMaxOcclusionRaysPerFrame;
         uint32_t                    OcclusionStaleFrames     = DefaultOcclusionStaleFrames;
         PhysicsSettings       Physics;
+        MeshLodSettings             MeshLod;
         std::string           Name;
         uint32_t              FormatVersion = 1;
         std::filesystem::path StartupScene;

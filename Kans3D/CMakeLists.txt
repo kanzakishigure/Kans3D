@@ -113,7 +113,7 @@ target_link_libraries(Kans3D PUBLIC
     harfbuzz
 )
 
-target_link_libraries(Kans3D PRIVATE miniaudio msdfgen-core)
+target_link_libraries(Kans3D PRIVATE miniaudio msdfgen-core meshoptimizer)
 kans_configure_ffmpeg(Kans3D "${KANS3D_SRC}/Kans3D/Video/VideoDecoder.cpp")
 kans_configure_steam_audio(Kans3D "${KANS3D_SRC}/Kans3D/Audio/SteamAudio.cpp")
 
