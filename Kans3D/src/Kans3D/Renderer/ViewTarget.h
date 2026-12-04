@@ -84,6 +84,7 @@ namespace Kans
         ReconstructionFilter& GetReconstructionFilter() { return m_ReconstructionFilter; }
         TransientTexturePool&                                               GetTransientPool() { return m_Pool; }
         const TransientTexturePool&                                         GetTransientPool() const { return m_Pool; }
+        RenderGraph::CompileCache&    GetGraphCompileCache() { return m_GraphCompileCache; }
         RenderHardware::RenderingDesc Target(RenderHardware::LoadOp load, bool hdr = false) const;
         // Compatibility: output indices 2 and 3 select depth with two colors.
         uintptr_t GetOutput(uint32_t index) const;
@@ -118,6 +119,7 @@ namespace Kans
         std::shared_ptr<DrawPreparationCache>                        m_DrawPreparation;
         friend struct RenderFrame;
         TransientTexturePool                                         m_Pool;
+        RenderGraph::CompileCache                                    m_GraphCompileCache;
         uint64_t                                                     m_FrameNumber = 0;
         FrameProfiler                                                m_Profiler;
         std::shared_ptr<GraphCapture>                                m_Capture;

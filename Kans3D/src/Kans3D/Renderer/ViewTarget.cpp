@@ -192,6 +192,7 @@ namespace Kans
         m_HDR      = std::move(hdr);
         m_Depth    = std::move(depth);
         m_Size     = size;
+        m_GraphCompileCache.Invalidate();
         m_RenderTarget.reset();
         // AddPasses recreates size-dependent FSR resources while preserving the context identity.
         m_NormalRoughness.reset();

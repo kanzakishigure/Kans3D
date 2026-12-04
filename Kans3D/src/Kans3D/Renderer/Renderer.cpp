@@ -745,19 +745,34 @@ namespace Kans
                     rendering->GpuCulling = storage.get();
                     storage->Begin(statistics.Frame);
                 }
-                statistics.StaticBatches = rendering->PrepareStaticBatches(worldDrawCount);
-                ParticleRenderFeature particles;
-                particles.Prepare(rendering->View, *rendering);
-                if (view.Features)
-                    view.Features->Prepare(rendering->View, *rendering);
-                rendering->PrepareDrawLists();
-                rendering->PrepareTemporal();
-                pipeline->Prepare(rendering->View);
-                if (sceneView)
                 {
-                    view          = *sceneView;
-                    view.Viewport = target.GetSize();
-                    pipeline->Prepare(view);
+                    KANS_PROFILE_SCOPE("Prepare static batches");
+                    statistics.StaticBatches = rendering->PrepareStaticBatches(worldDrawCount);
+                }
+                {
+                    KANS_PROFILE_SCOPE("Prepare particles");
+                    ParticleRenderFeature particles;
+                    particles.Prepare(rendering->View, *rendering);
+                }
+                if (view.Features)
+                {
+                    KANS_PROFILE_SCOPE("Prepare view render features");
+                    view.Features->Prepare(rendering->View, *rendering);
+                }
+                rendering->PrepareDrawLists();
+                {
+                    KANS_PROFILE_SCOPE("Prepare temporal rendering");
+                    rendering->PrepareTemporal();
+                }
+                {
+                    KANS_PROFILE_SCOPE("Prepare render pipeline");
+                    pipeline->Prepare(rendering->View);
+                    if (sceneView)
+                    {
+                        view          = *sceneView;
+                        view.Viewport = target.GetSize();
+                        pipeline->Prepare(view);
+                    }
                 }
                 if (view.Debug.CaptureGraph)
                 {
@@ -769,7 +784,12 @@ namespace Kans
                 }
             }
             result.Graph.SetExecutionDebug(&target.GetFrameProfiler(), statistics.Frame, capture.get());
-            pipeline->Build(result.Graph, *rendering);
+            auto& graphCache = target.GetGraphCompileCache();
+            result.Graph.ReserveDeclarations(graphCache);
+            {
+                KANS_PROFILE_SCOPE("Declare frame graph");
+                pipeline->Build(result.Graph, *rendering);
+            }
             statistics.DrawPreparation = rendering->DrawPreparation;
             // Graphs are per view. Shared material textures render once before this graph's views sample them.
             if (view.Assets)
@@ -786,7 +806,7 @@ namespace Kans
             }
             statistics.GraphBuildMilliseconds = RenderClockMilliseconds() - buildStart;
             const auto compileStart           = RenderClockMilliseconds();
-            result.Graph.Compile();
+            result.Graph.Compile(&graphCache);
             statistics.CompileMilliseconds = RenderClockMilliseconds() - compileStart;
             statistics.RecordedBeforeExecuteMilliseconds = result.Graph.PassRecordMilliseconds();
             executeStart                   = RenderClockMilliseconds();

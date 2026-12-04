@@ -43,6 +43,10 @@ namespace Kans
         GraphUse()            = default;
         GraphUse(GraphTexture texture, GraphAccess access) : Texture(texture), Access(access) {}
         GraphUse(GraphBuffer buffer, GraphAccess access) : Texture(buffer.Index), Access(access), IsBuffer(true) {}
+        bool operator==(const GraphUse& other) const
+        {
+            return Texture == other.Texture && Access == other.Access && IsBuffer == other.IsBuffer;
+        }
     };
     struct CompiledResourceAccess
     {
@@ -111,7 +115,22 @@ namespace Kans
     };
     class RenderGraph
     {
+        struct CompiledPlan;
+
     public:
+        class CompileCache
+        {
+        public:
+            uint64_t FullCompiles() const { return m_FullCompiles; }
+            uint64_t Reuses() const { return m_Reuses; }
+            void     Invalidate() { m_Plan.reset(); }
+
+        private:
+            friend class RenderGraph;
+            std::shared_ptr<const CompiledPlan> m_Plan;
+            uint64_t                            m_FullCompiles = 0, m_Reuses = 0;
+            size_t                              m_TextureImports = 0, m_BufferImports = 0;
+        };
         using Record = std::function<void(RenderGraphContext&)>;
         using Prepare        = std::function<void(RenderHardware::Device&)>;
         using PrepareInOrder = std::function<Record(RenderHardware::Device&, const RenderGraph&)>;
@@ -154,7 +173,8 @@ namespace Kans
         void         ExportTexture(GraphTexture texture);
         // Throws invalid_argument for invalid use or a cycle, including in culled passes.
         // No device calls: scheduling, culling, access sequences and alias plan are CPU only.
-        void Compile();
+        void ReserveDeclarations(const CompileCache& cache);
+        void Compile(CompileCache* cache = nullptr);
         void Allocate(TransientTexturePool& pool, const TransientTexturePool::Factory& create);
         void AllocateBuffers(TransientBufferPool& pool, const TransientBufferPool::Factory& create);
         void Execute(RenderHardware::Device& device,
@@ -229,9 +249,9 @@ namespace Kans
         }
 
         size_t                                    PassCount() const { return m_Passes.size(); }
-        const std::vector<GraphPass>&             ExecutionOrder() const { return m_Order; }
-        const std::vector<CompiledGraphResource>& Resources() const { return m_CompiledResources; }
-        const std::vector<CompiledGraphPass>&           Passes() const { return m_CompiledPasses; }
+        const std::vector<GraphPass>&                   ExecutionOrder() const { return Plan().Order; }
+        const std::vector<CompiledGraphResource>&       Resources() const { return Plan().Resources; }
+        const std::vector<CompiledGraphPass>&           Passes() const { return Plan().Passes; }
         const std::vector<PassStatistics>&              Statistics() const { return m_Statistics; }
         double                                          PassRecordMilliseconds() const;
         const std::string&                        PassName(GraphPass pass) const { return m_Passes.at(pass).Name; }
@@ -273,17 +293,40 @@ namespace Kans
             std::function<bool()>                               Skip;
             uint64_t                                            IndirectTriangles = 0, IndirectInstances = 0;
         };
+        struct CompiledPlan
+        {
+            struct PassKey
+            {
+                std::vector<GraphPass> Dependencies;
+                GraphPass              OrderPredecessor;
+                Recording              RecordingMode;
+                bool                   SideEffect, Recorded;
+            };
+            struct ResourceKey
+            {
+                std::weak_ptr<const void> Import;
+                bool                      Exported;
+            };
+            // Pass and resource metadata are also part of the structural key.
+            std::vector<PassKey>                     PassKeys;
+            std::vector<ResourceKey>                 ResourceKeys;
+            std::vector<GraphPass>                   Order;
+            std::vector<CompiledGraphResource>       Resources;
+            std::vector<CompiledGraphPass>           Passes;
+            std::vector<RenderHardware::TextureDesc> TextureSlots;
+            std::vector<RenderHardware::BufferDesc>  BufferSlots;
+        };
+        const CompiledPlan&                      Plan() const;
+        bool                                     Matches(const CompiledPlan& plan) const;
+        void                                     CompilePlan(CompiledPlan& plan) const;
+        void                                     BindPlan(std::shared_ptr<const CompiledPlan> plan);
         std::vector<Resource>                    m_Resources;
         std::unordered_map<const RenderHardware::Buffer*, GraphBuffer>   m_ImportedBuffers;
         std::unordered_map<const RenderHardware::Texture*, GraphTexture> m_ImportedTextures;
         std::vector<Pass>                        m_Passes;
-        std::vector<GraphPass>                   m_Order;
-        std::vector<CompiledGraphResource>       m_CompiledResources;
-        std::vector<RenderHardware::TextureDesc> m_Slots;
-        std::vector<RenderHardware::BufferDesc>                    m_BufferSlots;
+        std::shared_ptr<const CompiledPlan>                              m_Plan;
         TransientBufferPool                                        m_BufferPool;
         std::vector<GraphPass>                   m_Submitted;
-        std::vector<CompiledGraphPass>                             m_CompiledPasses;
         std::vector<PassStatistics>                                m_Statistics;
         RenderHardware::Handle<RenderHardware::TimestampQueryPool> m_Queries;
         RenderHardware::Handle<RenderHardware::CommandList>
