@@ -41,3 +41,7 @@
 	path = Kans3D/vendor/meshoptimizer
 	url = https://github.com/zeux/meshoptimizer
 	shallow = true
+[submodule "Kans3D/vendor/bc7enc_rdo"]
+	path = Kans3D/vendor/bc7enc_rdo
+	url = https://github.com/richgel999/bc7enc_rdo
+	shallow = true
