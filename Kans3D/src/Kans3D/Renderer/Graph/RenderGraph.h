@@ -9,7 +9,6 @@
 
 namespace Kans
 {
-    class ParallelFor;
     using GraphTexture = uint32_t;
     using GraphPass    = uint32_t;
     struct GraphBuffer
@@ -198,8 +197,10 @@ namespace Kans
         // Run an imported-resource prefix without touching transient allocations.
         // Its access history survives subsequent pass additions and compilation.
         void                                      ExecuteImportedPrefix(RenderHardware::Device& device);
-        // Zero uses KANS_RENDER_RECORD_WORKERS, else one. One records on the owner; more are capped by hardware.
+        // Zero uses KANS_RENDER_RECORD_WORKERS or defaults to one. More workers are capped by hardware.
         void SetRecordingWorkers(unsigned workers) { m_RecordingWorkers = workers; }
+        // Estimate the number of draw commands before recording. Each indirect call counts once.
+        void SetPassEstimatedDraws(GraphPass pass, uint64_t draws) { m_Passes.at(pass).EstimatedDraws = draws; }
         void                                      ReleaseRecorders()
         {
             for (auto& pass : m_Passes)
@@ -292,6 +293,7 @@ namespace Kans
             std::function<void(const std::string&)>             PipelineFailure;
             std::function<bool()>                               Skip;
             uint64_t                                            IndirectTriangles = 0, IndirectInstances = 0;
+            uint64_t                                            EstimatedDraws = 0;
         };
         struct CompiledPlan
         {
@@ -335,8 +337,7 @@ namespace Kans
                  PrepareSubmission(RenderHardware::Device&                             device,
                                    GraphPass                                           pass,
                                    RenderHardware::Handle<RenderHardware::CommandList> commands,
-                                   std::exception_ptr                                  recordingError,
-                                   ParallelFor*                                        workers);
+                                   std::exception_ptr                                  recordingError);
         void     ExecuteOrder(RenderHardware::Device& device, bool importedPrefix);
         unsigned m_RecordingWorkers                          = 0;
         double   m_ParallelRecordAdjustment                  = 0;

@@ -289,7 +289,7 @@ namespace Kans::RenderHardware
             {
                 Require(frame.Serial <= CompletedSerial, "Command pools require a retired frame slot");
                 for (auto& commands : frame.Pools)
-                    if (commands.Pool)
+                    if (commands.NextCommandBuffer)
                     {
                         Check(vkResetCommandPool(Native.Logical, commands.Pool, 0));
                         commands.NextCommandBuffer = 0;
@@ -3155,12 +3155,17 @@ namespace Kans::RenderHardware
                 auto first = passes.begin();
                 while (first != passes.end())
                 {
-                    const auto count = size_t(std::find_if_not(first, passes.end(), compatible) - first);
-                    if (count > 1)
-                        EncodeGraphBatch(&*first, count, workers);
+                    const auto last = std::find_if_not(first, passes.end(), compatible);
+                    if (first == last)
+                    {
+                        serial(*first++);
+                        continue;
+                    }
+                    if (std::count_if(first, last, [](const auto& pass) { return pass.EncodeOnWorker; }) >= 2)
+                        EncodeGraphBatch(&*first, size_t(last - first), workers);
                     else
-                        serial(*first);
-                    first += count > 1 ? count : 1;
+                        std::for_each(first, last, serial);
+                    first = last;
                 }
             }
             void EncodeGraphBatch(const GraphCommandList* passes, size_t count, ParallelFor& workers)
@@ -3188,14 +3193,13 @@ namespace Kans::RenderHardware
                     State::Frame&                 Frame;
                     const GraphCommandList*       Passes;
                     std::vector<Job>&             Jobs;
-                } batch {Owner, Owner->Current(), passes, jobs};
-                workers.Run(
-                    jobs.size(),
-                    &batch,
-                    [](void* context, size_t i) {
-                        const auto& batch = *static_cast<const Batch*>(context);
-                        auto&       job   = batch.Jobs[i];
-                        const auto& pass  = batch.Passes[i];
+                    std::vector<size_t>           WorkerPasses;
+                    size_t                        Lanes = 0;
+
+                    void Encode(size_t i, unsigned lane) const
+                    {
+                        auto&       job  = Jobs[i];
+                        const auto& pass = Passes[i];
                         try
                         {
                             KANS_PROFILE_SCOPE("FrameGraph encode pass");
@@ -3203,8 +3207,7 @@ namespace Kans::RenderHardware
                             {
                                 KANS_PROFILE_TEXT(pass.Name, std::strlen(pass.Name));
                             }
-                            Execution encoding(
-                                batch.Owner, batch.Frame.Pools[ParallelFor::WorkerIndex() + 1], pass.Name, &job.Plan);
+                            Execution encoding(Owner, Frame.Pools[lane], pass.Name, &job.Plan);
                             static_cast<const Commands&>(*pass.Commands).Replay(encoding);
                             encoding.End();
                             Require(encoding.BatchIndex == job.Plan.Batches.size() &&
@@ -3217,8 +3220,28 @@ namespace Kans::RenderHardware
                         {
                             job.Error = std::current_exception();
                         }
-                    },
-                    true);
+                    }
+                } batch {Owner, Owner->Current(), passes, jobs, {}};
+                for (size_t i = 0; i < count; ++i)
+                {
+                    if (passes[i].EncodeOnWorker)
+                        batch.WorkerPasses.push_back(i);
+                    else
+                        batch.Encode(i, 0);
+                }
+                batch.Lanes = (std::min)(batch.WorkerPasses.size(), size_t(workers.Workers()));
+                {
+                    KANS_PROFILE_SCOPE("FrameGraph dispatch encoding");
+                    workers.Run(
+                        batch.Lanes,
+                        &batch,
+                        [](void* context, size_t lane) {
+                            const auto& batch = *static_cast<const Batch*>(context);
+                            for (size_t i = lane; i < batch.WorkerPasses.size(); i += batch.Lanes)
+                                batch.Encode(batch.WorkerPasses[i], ParallelFor::WorkerIndex() + 1);
+                        },
+                        true);
+                }
                 size_t names = Owner->PendingPassNames.size();
                 for (size_t i = 0; i < jobs.size(); ++i)
                 {
@@ -3250,6 +3273,8 @@ namespace Kans::RenderHardware
                     list->Sealed     = true;
                     Owner->Submitted.push_back(std::move(list));
                     Owner->QueueCommand(jobs[i].Native, pass.Name ? pass.Name : "");
+                    if (pass.EncodedOnWorker)
+                        *pass.EncodedOnWorker = pass.EncodeOnWorker;
                     KANS_FRAME_STAT(auto& total = Owner->Native.FrameCounters;
                                     total.PipelineBinds += jobs[i].Counters.PipelineBinds;
                                     total.DescriptorSetBinds += jobs[i].Counters.DescriptorSetBinds;

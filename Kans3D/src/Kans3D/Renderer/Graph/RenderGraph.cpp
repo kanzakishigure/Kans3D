@@ -15,6 +15,8 @@ namespace Kans
 {
     namespace
     {
+        constexpr uint64_t WorkerDrawThreshold = 24;
+
         unsigned RecordingWorkerCount(unsigned requested)
         {
             if (!requested)
@@ -25,11 +27,10 @@ namespace Kans
                     if (result.ec != std::errc {} || result.ptr != text.data() + text.size())
                         requested = 0;
                 }
-            // Serial by default: on scenes with small passes (Stellar: ~520 draws over ~215 passes) the
-            // parallel dispatch and encoding overhead outweighs the recording it spreads. Opt in with
-            // SetRecordingWorkers or KANS_RENDER_RECORD_WORKERS until passes are split by draw count.
+            if (requested <= 1)
+                return 1;
             const auto hardware = (std::max)(1u, std::thread::hardware_concurrency());
-            return (std::min)({requested ? requested : 1u, hardware, RenderHardware::MaxGraphRecordingWorkers});
+            return (std::min)({requested, hardware, RenderHardware::MaxGraphRecordingWorkers});
         }
 
         bool Equal(const RenderHardware::TextureDesc& a, const RenderHardware::TextureDesc& b)
@@ -428,10 +429,10 @@ namespace Kans
     }
     void RenderGraph::CompilePlan(CompiledPlan& plan) const
     {
-        const uint32_t                     count = uint32_t(m_Passes.size()), none = uint32_t(-1);
+        const uint32_t                      count = uint32_t(m_Passes.size()), none = uint32_t(-1);
         std::vector<std::vector<GraphPass>> edges(count), inputs(count);
-        std::vector<uint32_t>              latest(m_Resources.size(), none), firstWriter(m_Resources.size(), none);
-        std::vector<std::vector<uint32_t>> readers(m_Resources.size());
+        std::vector<uint32_t>               latest(m_Resources.size(), none), firstWriter(m_Resources.size(), none);
+        std::vector<std::vector<uint32_t>>  readers(m_Resources.size());
         std::vector<uint32_t>               seen(m_Resources.size(), none);
         {
             KANS_PROFILE_SCOPE("FrameGraph validate uses and build dependencies");
@@ -535,7 +536,7 @@ namespace Kans
             if (sorted.size() != count)
                 throw std::invalid_argument("RenderGraph: dependency cycle");
         }
-        std::vector<bool>             live(count, false);
+        std::vector<bool> live(count, false);
         {
             KANS_PROFILE_SCOPE("FrameGraph cull passes");
             const auto keep = [&](auto&& self, GraphPass p) -> void {
@@ -713,8 +714,7 @@ namespace Kans
     RenderGraph::PrepareSubmission(RenderHardware::Device&                             device,
                                    GraphPass                                           p,
                                    RenderHardware::Handle<RenderHardware::CommandList> commands,
-                                   std::exception_ptr                                  recordingError,
-                                   ParallelFor*                                        workers)
+                                   std::exception_ptr                                  recordingError)
     {
         auto& pass = m_Passes[p];
         if (!commands)
@@ -744,38 +744,7 @@ namespace Kans
                     const auto start  = RenderClockMilliseconds();
                     const auto record = pass.OrderedPreparation(device, *this);
                     *pass.CpuRecordMilliseconds += RenderClockMilliseconds() - start;
-                    if (workers)
-                    {
-                        struct Job
-                        {
-                            RenderGraph&                                        Graph;
-                            RenderHardware::Device&                             Device;
-                            GraphPass                                           Pass;
-                            const Record&                                       Recorder;
-                            RenderHardware::Handle<RenderHardware::CommandList> Commands;
-                            std::exception_ptr                                  Error;
-                        } job {*this, device, p, record, {}, {}};
-                        workers->Run(1, &job, [](void* data, size_t) {
-                            auto& job = *static_cast<Job*>(data);
-                            try
-                            {
-                                RenderHardware::RecordGraphCommands(
-                                    job.Device, ParallelFor::WorkerIndex(), &job, [](void* data) {
-                                        auto& job    = *static_cast<Job*>(data);
-                                        job.Commands = job.Graph.RecordPass(job.Device, job.Pass, &job.Recorder);
-                                    });
-                            }
-                            catch (...)
-                            {
-                                job.Error = std::current_exception();
-                            }
-                        });
-                        if (job.Error)
-                            std::rethrow_exception(job.Error);
-                        commands = std::move(job.Commands);
-                    }
-                    else
-                        commands = RecordPass(device, p, &record);
+                    commands = RecordPass(device, p, &record);
                 }
                 else
                     commands = RecordPass(device, p);
@@ -837,22 +806,45 @@ namespace Kans
             KANS_FRAME_STAT(std::vector<std::string> PipelineCompiles;)
         };
         std::vector<Job> jobs;
-        const auto       workers = m_Capture || importedPrefix ? 1u : RecordingWorkerCount(m_RecordingWorkers);
+        std::vector<bool> selected;
+        const auto        workers = m_Capture || importedPrefix ? 1u : RecordingWorkerCount(m_RecordingWorkers);
         static thread_local std::unique_ptr<ParallelFor> pool;
         ParallelFor*                                     activePool = nullptr;
         if (workers > 1 && RenderHardware::SupportsGraphRecording(device))
         {
-            if (!pool || pool->Workers() != workers)
-                pool = std::make_unique<ParallelFor>(workers);
-            activePool = pool.get();
+            selected.resize(m_Passes.size());
+            size_t qualifying = 0;
             for (auto p : ExecutionOrder())
             {
                 const auto& pass = m_Passes[p];
-                if (pass.RecordingMode == Recording::Parallel && !pass.Submitted && !pass.Commands)
-                    jobs.push_back({p, {}, {}});
+                if (pass.Submitted)
+                    continue;
+                auto draws = pass.EstimatedDraws;
+                if (!draws && pass.Commands)
+                    if (const auto statistics = pass.Commands->GetStatistics())
+                        draws = statistics->DrawCalls;
+                if (draws >= WorkerDrawThreshold)
+                {
+                    selected[p] = true;
+                    ++qualifying;
+                }
+            }
+            if (qualifying >= 2)
+            {
+                if (!pool || pool->Workers() != workers)
+                    pool = std::make_unique<ParallelFor>(workers);
+                activePool = pool.get();
+                jobs.reserve(qualifying);
+                for (auto p : ExecutionOrder())
+                {
+                    const auto& pass = m_Passes[p];
+                    if (selected[p] && pass.RecordingMode == Recording::Parallel && !pass.Commands &&
+                        !pass.OrderedPreparation)
+                        jobs.push_back({p, {}, {}});
+                }
             }
         }
-        if (jobs.size() > 1)
+        if (!jobs.empty())
         {
             for (auto& job : jobs)
             {
@@ -875,40 +867,45 @@ namespace Kans
                 RenderGraph&            Graph;
                 RenderHardware::Device& Device;
                 std::vector<Job>&       Jobs;
+                std::atomic<size_t>     Next {0};
                 KANS_FRAME_STAT(bool CaptureCompiles;)
-            } batch {*this, device, jobs KANS_FRAME_STAT(, ProfileCompileCapture != nullptr)};
+            } batch {*this, device, jobs, {0} KANS_FRAME_STAT(, ProfileCompileCapture != nullptr)};
+            KANS_PROFILE_SCOPE("FrameGraph dispatch recording");
             const auto start = RenderClockMilliseconds();
-            pool->Run(jobs.size(), &batch, [](void* context, size_t index) {
-                auto& work = *static_cast<Batch*>(context);
-                auto& job  = work.Jobs[index];
-                if (job.Error)
-                    return;
-                KANS_FRAME_STAT(if (work.CaptureCompiles) ProfileWorkerPipelineCompiles = &job.PipelineCompiles;)
-                try
-                {
+            const auto lanes = (std::min)(jobs.size(), size_t(activePool->Workers()));
+            activePool->Run(
+                lanes,
+                &batch,
+                [](void* context, size_t) {
+                    auto& work = *static_cast<Batch*>(context);
                     KANS_PROFILE_SCOPE("FrameGraph worker");
-                    struct RecordingJob
-                    {
-                        Batch& Work;
-                        Job&   Result;
-                    } recording {work, job};
-                    RenderHardware::RecordGraphCommands(
-                        work.Device, ParallelFor::WorkerIndex(), &recording, [](void* context) {
-                            auto& current = *static_cast<RecordingJob*>(context);
-                            current.Result.Commands =
-                                current.Work.Graph.RecordPass(current.Work.Device, current.Result.Pass);
-                        });
-                }
-                catch (...)
-                {
-                    job.Error = std::current_exception();
-                }
-                KANS_FRAME_STAT(ProfileWorkerPipelineCompiles = nullptr;)
-            });
+                    RenderHardware::RecordGraphCommands(work.Device, ParallelFor::WorkerIndex(), &work, [](void* data) {
+                        auto& batch = *static_cast<Batch*>(data);
+                        for (;;)
+                        {
+                            const auto index = batch.Next.fetch_add(1, std::memory_order_relaxed);
+                            if (index >= batch.Jobs.size())
+                                break;
+                            auto& job = batch.Jobs[index];
+                            if (job.Error)
+                                continue;
+                            KANS_FRAME_STAT(if (batch.CaptureCompiles) ProfileWorkerPipelineCompiles =
+                                                &job.PipelineCompiles;)
+                            try
+                            {
+                                job.Commands = batch.Graph.RecordPass(batch.Device, job.Pass);
+                            }
+                            catch (...)
+                            {
+                                job.Error = std::current_exception();
+                            }
+                            KANS_FRAME_STAT(ProfileWorkerPipelineCompiles = nullptr;)
+                        }
+                    });
+                },
+                true);
             m_ParallelRecordAdjustment += RenderClockMilliseconds() - start;
         }
-        else
-            jobs.clear();
 
         std::vector<RenderHardware::GraphCommandList> batch;
         std::vector<GraphPass>                        queued;
@@ -941,7 +938,7 @@ namespace Kans
                 if (pass.Skip || job.Error)
                     flush();
                 KANS_FRAME_STAT(for (const auto& name : job.PipelineCompiles) RecordProfileCompile(name, true);)
-                commands = PrepareSubmission(device, p, std::move(job.Commands), job.Error, activePool);
+                commands                     = PrepareSubmission(device, p, std::move(job.Commands), job.Error);
                 const auto recordedAfterSkip = pass.CpuRecordMilliseconds.value_or(0);
                 m_ParallelRecordAdjustment += job.PreparationMilliseconds - recordedAfterSkip;
             }
@@ -950,11 +947,12 @@ namespace Kans
                 // Owner callbacks can write resources or submit work directly.
                 if (!pass.Commands || pass.Skip)
                     flush();
-                commands = PrepareSubmission(device, p, {}, {}, activePool);
+                commands = PrepareSubmission(device, p, {}, {});
             }
-            if (activePool)
+            if (activePool && (selected[p] || !batch.empty()))
             {
-                batch.push_back({std::move(commands), pass.Name.c_str()});
+                batch.push_back(
+                    {std::move(commands), pass.Name.c_str(), selected[p], &m_Statistics[p].EncodedOnWorker});
                 queued.push_back(p);
             }
             else

@@ -32,6 +32,7 @@ namespace Kans
         std::optional<double>                            CpuRecordMilliseconds, GpuMilliseconds;
         std::optional<RenderHardware::CommandStatistics> Draws;
         GraphPassKind                                    Kind = GraphPassKind::Graphics;
+        bool                                             EncodedOnWorker = false;
     };
     struct GpuPassTiming
     {

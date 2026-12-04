@@ -19,6 +19,7 @@ namespace Kans
                                             GraphPassKind::Graphics,
                                             RenderGraph::Recording::Parallel);
             graph.SetPassPreparationMilliseconds(pass, preparationMilliseconds);
+            graph.SetPassEstimatedDraws(pass, m_Draws);
             return pass;
         }
 
@@ -108,6 +109,7 @@ namespace Kans
         }
         void Draw(uint32_t vertices, uint32_t instances = 1, uint32_t first = 0, uint32_t firstInstance = 0) override
         {
+            ++m_Draws;
             Add(&CommandList::Draw, vertices, instances, first, firstInstance);
         }
         void DrawIndexed(uint32_t indices,
@@ -116,6 +118,7 @@ namespace Kans
                          int32_t  baseVertex    = 0,
                          uint32_t firstInstance = 0) override
         {
+            ++m_Draws;
             Add(&CommandList::DrawIndexed, indices, instances, first, baseVertex, firstInstance);
         }
         void DrawIndirect(const RenderHardware::Handle<RenderHardware::Buffer>& buffer,
@@ -123,6 +126,7 @@ namespace Kans
                           uint32_t                                              count  = 1,
                           uint32_t                                              stride = 16) override
         {
+            ++m_Draws;
             Add(&CommandList::DrawIndirect, buffer, offset, count, stride);
         }
         void DrawIndexedIndirect(const RenderHardware::Handle<RenderHardware::Buffer>& buffer,
@@ -130,6 +134,7 @@ namespace Kans
                                  uint32_t                                              count  = 1,
                                  uint32_t                                              stride = 20) override
         {
+            ++m_Draws;
             Add(&CommandList::DrawIndexedIndirect, buffer, offset, count, stride);
         }
         void DrawIndexedIndirectCount(const RenderHardware::Handle<RenderHardware::Buffer>& buffer,
@@ -139,6 +144,7 @@ namespace Kans
                                       uint32_t                                              count,
                                       uint32_t                                              stride = 20) override
         {
+            ++m_Draws;
             Add(&CommandList::DrawIndexedIndirectCount, buffer, offset, countBuffer, countOffset, count, stride);
         }
         void Dispatch(uint32_t x, uint32_t y = 1, uint32_t z = 1) override { Add(&CommandList::Dispatch, x, y, z); }
@@ -200,5 +206,6 @@ namespace Kans
 
         std::vector<std::function<void(CommandList&)>> m_Operations;
         std::vector<std::shared_ptr<void>>             m_Owners;
+        uint64_t                                       m_Draws = 0;
     };
 } // namespace Kans

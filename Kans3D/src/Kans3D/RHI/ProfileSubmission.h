@@ -27,6 +27,8 @@ namespace Kans::RenderHardware
     {
         Handle<CommandList> Commands;
         const char*         Name;
+        bool                EncodeOnWorker  = false;
+        bool*               EncodedOnWorker = nullptr;
     };
     void QueueGraphCommands(Device& device, const std::vector<GraphCommandList>& passes, ParallelFor& workers);
 }
