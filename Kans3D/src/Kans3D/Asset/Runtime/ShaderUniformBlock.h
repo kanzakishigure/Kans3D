@@ -2,6 +2,7 @@
 #include "ShaderData.h"
 namespace Kans
 {
+    struct ShaderResourceBinding;
     struct ShaderUniformPathElement
     {
         uint32_t Member       = 0;
@@ -21,4 +22,8 @@ namespace Kans
                            uint32_t                               binding,
                            const std::vector<ShaderUniformWrite>& writes,
                            uint64_t                               maximumBytes = 16 * 1024 * 1024);
+    [[nodiscard]] std::variant<std::vector<std::byte>, AssetError>
+    PackShaderUniformBlock(const ShaderResourceBinding&           resource,
+                           const std::vector<ShaderUniformWrite>& writes,
+                           uint64_t                               maximumBytes);
 } // namespace Kans

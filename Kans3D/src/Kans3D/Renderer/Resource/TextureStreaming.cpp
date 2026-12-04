@@ -105,7 +105,10 @@ namespace Kans
         return entry.Tail;
     }
 
-    bool TextureStreaming::BeginFrame(RenderHardware::Device& device, uint64_t budget, uint64_t uploadBudget)
+    bool TextureStreaming::BeginFrame(RenderHardware::Device& device,
+                                      uint64_t                budget,
+                                      uint64_t                uploadBudget,
+                                      bool                    asyncUpload)
     {
         if (!m_Enabled)
             return false;
@@ -115,6 +118,7 @@ namespace Kans
         m_Frame              = serial;
         m_Budget             = budget;
         m_UploadBudget       = uploadBudget;
+        m_AsyncUpload        = asyncUpload;
         m_Uploaded           = 0;
         m_UploadMilliseconds = 0;
         while (!m_Retired.empty() && m_Retired.front().Serial <= completed)
@@ -132,18 +136,33 @@ namespace Kans
         {
             if (!entry.Texture || m_Uploaded == m_UploadBudget)
                 continue;
-            if (Wanted(entry) >= entry.First && !entry.Upload)
+            if (entry.Upload)
+            {
+                if (m_ResidentBytes + entry.UpgradeBytes <= m_Budget)
+                    Advance(entry, device, entry.UploadFirst);
+                else
+                    Retire(std::move(entry.Upload));
                 continue;
-            if (!entry.First)
+            }
+            const uint32_t wanted = Wanted(entry);
+            if (wanted >= entry.First)
                 continue;
-            const uint32_t first = entry.First - 1;
-            const auto     bytes =
-                entry.UpgradeBytes ? entry.UpgradeBytes : entry.Source->GetData().Mips[first].Pixels.size();
-            while (m_ResidentBytes + bytes > m_Budget && Evict(device, true, &entry))
+            const auto& mips = entry.Source->GetData().Mips;
+            while (m_ResidentBytes + mips[entry.First - 1].Pixels.size() > m_Budget && Evict(device, true, &entry))
             {
             }
-            if (m_ResidentBytes + bytes <= m_Budget)
+            uint64_t bytes = m_ResidentBytes;
+            uint32_t first = entry.First;
+            while (first > wanted && bytes + mips[first - 1].Pixels.size() <= m_Budget)
+                bytes += mips[--first].Pixels.size();
+            // Allocate the final image directly. If allocation padding exceeds the
+            // estimate, retry with fewer levels while preserving the resident image.
+            for (; first < entry.First; ++first)
+            {
                 Advance(entry, device, first);
+                if (entry.Upload || entry.First == first)
+                    break;
+            }
         }
         return std::exchange(m_Changed, false);
     }
@@ -154,6 +173,22 @@ namespace Kans
         if (m_Uploaded == m_UploadBudget)
             return;
         const auto start = std::chrono::steady_clock::now();
+        if (m_AsyncUpload && !entry.Texture && !entry.Upload)
+        {
+            uint64_t bytes = 0;
+            for (size_t mip = first; mip < data.Mips.size(); ++mip)
+                bytes += data.Mips[mip].Pixels.size();
+            if (bytes <= m_UploadBudget - m_Uploaded)
+            {
+                auto image = device.CreateTexture(Texture2D::ProductDescription(data, first));
+                Texture2D::UploadProductMips(device, image, data, first, true);
+                m_Uploaded += bytes;
+                Publish(entry, std::move(image), first);
+                m_UploadMilliseconds +=
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                return;
+            }
+        }
         if (!entry.Upload)
         {
             auto image = device.CreateTexture(Texture2D::ProductDescription(data, first));
@@ -165,6 +200,7 @@ namespace Kans
                     return;
             }
             entry.Upload         = std::move(image);
+            entry.UploadFirst    = first;
             entry.UploadMip      = first;
             entry.UploadedTexels = 0;
         }

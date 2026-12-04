@@ -192,6 +192,7 @@ namespace Kans
 
     void EditorLayer::OnDetach()
     {
+        CancelSceneOpen();
         Application::Get().SetCloseRequestHandler({});
         SaveViewState(); // Before play mode is discarded and the viewport unbound.
         m_Titlebar.Detach();
@@ -310,6 +311,7 @@ namespace Kans
         // The startup splash runs the startup stages (OnImGuiRender); nothing else runs until then.
         if (!m_Startup.Finished())
             return;
+        PumpSceneOpen();
         PollScriptBuild();
         if (m_AssetImports)
         {

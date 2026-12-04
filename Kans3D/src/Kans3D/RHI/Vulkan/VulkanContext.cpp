@@ -177,7 +177,17 @@ namespace Kans::RenderHardware::VulkanDetail
                         break;
                     }
                 if (Physical)
+                {
+                    TransferFamily = QueueFamily;
+                    for (uint32_t i = 0; i < families; ++i)
+                        if (queues[i].queueCount && (queues[i].queueFlags & VK_QUEUE_TRANSFER_BIT) &&
+                            !(queues[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)))
+                        {
+                            TransferFamily = i;
+                            break;
+                        }
                     break;
+                }
             }
             Require(Physical != VK_NULL_HANDLE,
                     "No permitted Vulkan 1.3 graphics device (CPU required unless explicitly opted in)");
@@ -317,10 +327,16 @@ namespace Kans::RenderHardware::VulkanDetail
 #endif
             device.enabledExtensionCount   = uint32_t(enabledExtensions.size());
             device.ppEnabledExtensionNames = enabledExtensions.data();
-            device.queueCreateInfoCount = 1;
-            device.pQueueCreateInfos    = &queue;
+            enabled12.timelineSemaphore            = f12.timelineSemaphore;
+            auto transfer                          = queue;
+            transfer.queueFamilyIndex              = TransferFamily;
+            const VkDeviceQueueCreateInfo queues[] = {queue, transfer};
+            device.queueCreateInfoCount = enabled12.timelineSemaphore && TransferFamily != QueueFamily ? 2 : 1;
+            device.pQueueCreateInfos    = queues;
             Check(vkCreateDevice(Physical, &device, nullptr, &Logical));
             vkGetDeviceQueue(Logical, QueueFamily, 0, &Queue);
+            if (enabled12.timelineSemaphore)
+                vkGetDeviceQueue(Logical, TransferFamily, 0, &TransferQueue);
 #ifdef TRACY_ENABLE
             if (calibration)
             {

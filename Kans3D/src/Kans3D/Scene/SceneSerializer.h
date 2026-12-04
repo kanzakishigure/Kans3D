@@ -30,7 +30,9 @@ namespace Kans
         void DeserializeEntity(YAML::Node& entitiesNode, Ref<Scene> scene);
         // Checked persistence: bounded input and atomic save; Load constructs a candidate
         // Scene and leaves the caller's current Scene untouched on any failure.
-        std::variant<std::monostate, AssetError>    SerializeChecked(const std::filesystem::path& path);
+        std::variant<std::monostate, AssetError> SerializeChecked(const std::filesystem::path& path);
+        static std::variant<std::shared_ptr<const YAML::Node>, AssetError>
+                                                    ReadChecked(const std::filesystem::path& path);
         static std::variant<Ref<Scene>, AssetError> DeserializeChecked(const std::filesystem::path& path);
         // Shared checked entity/component decoder. Clipboard candidates retain generated
         // prefab entities and animator bindings, which scene files normally regenerate.

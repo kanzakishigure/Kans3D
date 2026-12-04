@@ -4,6 +4,7 @@
 
 namespace Kans
 {
+    struct ShaderStageReflection;
     struct MaterialUniformBlock
     {
         uint32_t               Set = 0, Binding = 0, Element = 0;
@@ -19,4 +20,10 @@ namespace Kans
                          const MaterialBindingRecipe& recipe,
                          uint64_t                     maximumUniformBytes = 64 * 1024 * 1024,
                          ShaderDomain                 domain              = ShaderDomain::Surface);
+    [[nodiscard]] std::variant<std::vector<MaterialUniformBlock>, AssetError>
+    PackMaterialUniforms(const MaterialData&                       data,
+                         const std::vector<ShaderStageReflection>& reflection,
+                         const MaterialBindingRecipe&              recipe,
+                         uint64_t                                  maximumUniformBytes,
+                         ShaderDomain                              domain);
 } // namespace Kans

@@ -34,8 +34,9 @@ namespace Kans
         std::optional<uint64_t> UndoStamp() const;
         std::optional<uint64_t> RedoStamp() const;
 
-        void MarkSaved() { m_SavedVersion = m_Version; }
-        bool IsModified() const { return m_Version != m_SavedVersion; }
+        void     MarkSaved() { m_SavedVersion = m_Version; }
+        bool     IsModified() const { return m_Version != m_SavedVersion; }
+        uint64_t Version() const { return m_Version; }
 
     private:
         struct Step

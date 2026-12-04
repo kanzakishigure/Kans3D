@@ -871,6 +871,7 @@ namespace Kans::Vfx
         const auto        system = m_PendingPrewarm.begin();
         const auto        id     = *system;
         AssetLoadRequests requests;
+        bool              materialsReady = true;
         try
         {
             AssetRequestScope tracking(assets, requests);
@@ -888,7 +889,7 @@ namespace Kans::Vfx
                     programs = std::move(prepared);
                 }
                 const bool fog = m_Scene.GetEnvironmentSettings().Fog.Enabled;
-                ParticleRenderFeature::PrewarmMaterials(
+                materialsReady = ParticleRenderFeature::PrewarmMaterials(
                     *m_PrewarmAssets, *source.Asset, fog, samples, *m_PrewarmedShaders);
             }
         }
@@ -918,6 +919,8 @@ namespace Kans::Vfx
             m_Scene.m_LoadRequests.Items.merge(requests.Items);
             return;
         }
+        if (!materialsReady && m_PrewarmAssets->AsyncMaterialPipelines())
+            return;
         m_PendingPrewarm.erase(system);
         if (m_PendingPrewarm.empty())
             FlushVulkanPipelineCache(*device);

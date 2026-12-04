@@ -38,6 +38,7 @@ namespace Kans::RenderHardware
         struct VKTexture;
         struct State;
         thread_local const State* s_RecordingDevice = nullptr;
+        thread_local const State* s_PipelineDevice  = nullptr;
         thread_local unsigned     s_RecordingLane   = 0;
         void NameObject(const State&, VkObjectType, uint64_t, const std::string&);
         constexpr size_t   PipelineCacheMaximumBytes = 32 * 1024 * 1024;
@@ -76,14 +77,15 @@ namespace Kans::RenderHardware
                 uint64_t Allocations = 0, Creations = 0, CreationNanoseconds = 0;
             };
             std::array<Descriptors, MaxGraphRecordingWorkers + 1> DescriptorLanes;
-            uint64_t                                              PipelineCreations = 0;
-            uint64_t        PipelineAttempts = 0;
+            std::atomic<uint64_t>                                 PipelineCreations {0}, PipelineAttempts {0};
+            std::mutex                                            PipelineDiagnostics;
             std::string     FailPipeline;
             uint64_t        WaitIdleCalls = 0;
             uint64_t        BufferCreations = 0;
             std::atomic<uint64_t>                                 CommandBufferAllocations {0};
             VulkanTestProbes::BufferWriteObserver BufferWrites;
             VulkanTestProbes::BarrierObserver     Barriers;
+            VulkanTestProbes::UploadObserver                      UploadObserver;
 #ifdef TRACY_ENABLE
             bool     ForceTracyRecording = false;
             uint64_t TracyPassZones = 0, TracyCollections = 0;
@@ -121,11 +123,22 @@ namespace Kans::RenderHardware
             size_t                                 FrameIndex = 0;
             DeferredDestruction                    Deletions;
             std::mutex                             RecordingDeletions;
+            std::vector<std::function<void()>>     PipelineDeletions;
             uint64_t                               NextSerial = 1, CompletedSerial = 0;
             bool                                   Retiring = false;
             // Submitted also owns the lists whose native buffers are still pending.
             std::vector<std::shared_ptr<Commands>> Submitted;
             std::vector<VkCommandBufferSubmitInfo> PendingCommands;
+            VkCommandPool                          UploadPool     = VK_NULL_HANDLE;
+            VkSemaphore                            UploadTimeline = VK_NULL_HANDLE;
+            uint64_t                               UploadValue = 0, UploadWait = 0;
+            struct PendingUpload
+            {
+                uint64_t                  Value;
+                VkCommandBuffer           Buffer;
+                std::shared_ptr<Commands> Resources;
+            };
+            std::deque<PendingUpload>              SubmittedUploads;
             std::string                            PendingPassNames;
             VkResult                               InjectedSubmitFailure = VK_SUCCESS;
             std::string                            SubmitError;
@@ -182,7 +195,8 @@ namespace Kans::RenderHardware
             void SavePipelineCache()
             {
                 CheckThread();
-                if (PipelineCacheFile.empty() || SavedPipelineCreations == PipelineCreations)
+                const auto creations = PipelineCreations.load();
+                if (PipelineCacheFile.empty() || SavedPipelineCreations == creations)
                     return;
                 size_t bytes = 0;
                 if (vkGetPipelineCacheData(Native.Logical, PipelineCache, &bytes, nullptr) != VK_SUCCESS ||
@@ -200,7 +214,7 @@ namespace Kans::RenderHardware
                     entry[sizeof(uint32_t) + i] = std::byte((Native.Properties.driverVersion >> (i * 8)) & 0xff);
                 }
                 if (WriteUserCacheEntry(PipelineCacheFile, entry))
-                    SavedPipelineCreations = PipelineCreations;
+                    SavedPipelineCreations = creations;
             }
             void CheckThread() const
             {
@@ -249,6 +263,17 @@ namespace Kans::RenderHardware
                 VkSubmitInfo2 submit {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
                 submit.commandBufferInfoCount = uint32_t(PendingCommands.size());
                 submit.pCommandBufferInfos    = PendingCommands.data();
+                VkSemaphoreSubmitInfo wait {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+                if (UploadWait)
+                {
+                    wait.semaphore                = UploadTimeline;
+                    wait.value                    = std::exchange(UploadWait, 0);
+                    wait.stageMask                = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                    submit.waitSemaphoreInfoCount = 1;
+                    submit.pWaitSemaphoreInfos    = &wait;
+                    if (UploadObserver)
+                        UploadObserver(Native.QueueFamily, Native.QueueFamily, submit);
+                }
                 VkResult result;
                 {
                     KANS_PROFILE_SCOPE("Vulkan queue submit");
@@ -312,6 +337,10 @@ namespace Kans::RenderHardware
             ~State()
             {
                 DestroyFrames();
+                if (UploadPool)
+                    vkDestroyCommandPool(Native.Logical, UploadPool, nullptr);
+                if (UploadTimeline)
+                    vkDestroySemaphore(Native.Logical, UploadTimeline, nullptr);
                 vkDestroyDescriptorSetLayout(Native.Logical, UITextureLayout, nullptr);
                 vkDestroyDescriptorSetLayout(Native.Logical, UISamplerLayout, nullptr);
                 for (auto& lane : DescriptorLanes)
@@ -368,8 +397,26 @@ namespace Kans::RenderHardware
             }
             void   Drain()
             {
+                if (!SubmittedUploads.empty())
+                {
+                    uint64_t completed = 0;
+                    if (vkGetSemaphoreCounterValue(Native.Logical, UploadTimeline, &completed) == VK_SUCCESS)
+                        while (!SubmittedUploads.empty() && SubmittedUploads.front().Value <= completed)
+                        {
+                            auto command = SubmittedUploads.front().Buffer;
+                            vkFreeCommandBuffers(Native.Logical, UploadPool, 1, &command);
+                            SubmittedUploads.pop_front();
+                        }
+                }
                 // Destructors may enqueue more work while retained command captures
                 // are being released. Drain only after queue/fence completion.
+                std::vector<std::function<void()>> compiled;
+                {
+                    std::lock_guard lock(RecordingDeletions);
+                    compiled.swap(PipelineDeletions);
+                }
+                for (auto& dispose : compiled)
+                    Deletions.Enqueue(Retiring ? CompletedSerial : NextSerial, std::move(dispose));
                 const auto count = Deletions.Retire(CompletedSerial);
                 LiveResources.fetch_sub(count, std::memory_order_relaxed);
                 PendingDestructions.fetch_sub(count, std::memory_order_relaxed);
@@ -398,10 +445,13 @@ namespace Kans::RenderHardware
                 if (Owner->Alive && Delete)
                 {
                     std::unique_lock lock(Owner->RecordingDeletions, std::defer_lock);
-                    if (s_RecordingDevice == Owner.get())
+                    if (s_RecordingDevice == Owner.get() || s_PipelineDevice == Owner.get())
                         lock.lock();
-                    Owner->Deletions.Enqueue(Owner->Retiring ? Owner->CompletedSerial : Owner->NextSerial,
-                                             std::move(Delete));
+                    if (s_PipelineDevice == Owner.get())
+                        Owner->PipelineDeletions.push_back(std::move(Delete));
+                    else
+                        Owner->Deletions.Enqueue(Owner->Retiring ? Owner->CompletedSerial : Owner->NextSerial,
+                                                 std::move(Delete));
                     Owner->PendingDestructions.fetch_add(1, std::memory_order_relaxed);
                 }
                 else if (!Delete)
@@ -2763,6 +2813,31 @@ namespace Kans::RenderHardware
         {
             DeviceDesc             Desc;
             std::shared_ptr<State> Owner;
+            using PipelineJob = std::packaged_task<Handle<Pipeline>()>;
+            std::mutex               PipelineQueueMutex;
+            std::condition_variable  PipelineQueued;
+            std::deque<PipelineJob>  PipelineQueue;
+            std::vector<std::thread> PipelineWorkers;
+            bool                     StopPipelines = false;
+
+            void CompilePipelines()
+            {
+                KANS_PROFILE_THREAD("Graphics pipeline compiler");
+                s_PipelineDevice = Owner.get();
+                std::unique_lock lock(PipelineQueueMutex);
+                for (;;)
+                {
+                    PipelineQueued.wait(lock, [this] { return StopPipelines || !PipelineQueue.empty(); });
+                    if (StopPipelines)
+                        return;
+                    auto job = std::move(PipelineQueue.front());
+                    PipelineQueue.pop_front();
+                    lock.unlock();
+                    job();
+                    job = {};
+                    lock.lock();
+                }
+            }
 
         public:
             VKDevice(DeviceDesc desc, const VulkanDeviceOptions& options) : Desc(desc)
@@ -2774,6 +2849,14 @@ namespace Kans::RenderHardware
             }
             ~VKDevice() override
             {
+                {
+                    std::lock_guard lock(PipelineQueueMutex);
+                    StopPipelines = true;
+                    PipelineQueue.clear();
+                }
+                PipelineQueued.notify_all();
+                for (auto& worker : PipelineWorkers)
+                    worker.join();
                 try
                 {
                     Owner->SubmitPending();
@@ -2785,6 +2868,9 @@ namespace Kans::RenderHardware
                 }
                 if (vkDeviceWaitIdle(Owner->Native.Logical) == VK_SUCCESS)
                     FlushPipelineCache();
+                // Break the device's transfer retention even if a lost device
+                // prevents polling the timeline. Pool destruction frees the buffers.
+                Owner->SubmittedUploads.clear();
                 Owner->Retire(false);
 #ifdef TRACY_ENABLE
                 Owner->Native.DestroyProfiler();
@@ -3075,9 +3161,209 @@ namespace Kans::RenderHardware
                 entry         = pipeline;
                 return pipeline;
             }
+            std::shared_future<Handle<Pipeline>> CompilePipeline(const PipelineDesc& desc) override
+            {
+                Owner->RecordingLane();
+                PipelineJob job([owner = Owner, desc] {
+                    ValidatePipeline(owner, desc);
+                    return std::make_shared<VKPipeline>(owner, desc);
+                });
+                auto        result = job.get_future().share();
+                {
+                    std::lock_guard lock(PipelineQueueMutex);
+                    while (PipelineWorkers.size() < 2)
+                        PipelineWorkers.emplace_back([this] { CompilePipelines(); });
+                    PipelineQueue.push_back(std::move(job));
+                }
+                PipelineQueued.notify_one();
+                return result;
+            }
             Handle<CommandList>     CreateCommandList() override
             {
                 return std::make_shared<Commands>(Owner);
+            }
+            void Upload(const std::vector<InitialUpload>& copies)
+            {
+                KANS_PROFILE_SCOPE("Submit initial resource uploads");
+                Owner->CheckThread();
+                if (copies.empty())
+                    return;
+                auto  acquire = std::make_shared<Commands>(Owner);
+                auto& context = Owner->Native;
+                if (!context.TransferQueue)
+                {
+                    for (const auto& copy : copies)
+                        if (copy.TextureTarget)
+                            acquire->CopyBufferToTexture(copy.Staging, 0, copy.TextureTarget, copy.Subresource);
+                        else
+                            acquire->CopyBuffer(
+                                copy.Staging, 0, copy.BufferTarget, 0, copy.BufferTarget->GetDesc().Bytes);
+                    Submit(acquire);
+                    return;
+                }
+                if (!Owner->UploadPool)
+                {
+                    VkSemaphoreTypeCreateInfo timeline {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+                    timeline.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+                    VkSemaphoreCreateInfo   semaphore {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, &timeline};
+                    VkCommandPoolCreateInfo pool {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+                    pool.queueFamilyIndex    = context.TransferFamily;
+                    VkCommandPool nativePool = VK_NULL_HANDLE;
+                    Check(vkCreateCommandPool(context.Logical, &pool, nullptr, &nativePool));
+                    const auto result = vkCreateSemaphore(context.Logical, &semaphore, nullptr, &Owner->UploadTimeline);
+                    if (result != VK_SUCCESS)
+                    {
+                        vkDestroyCommandPool(context.Logical, nativePool, nullptr);
+                        Check(result);
+                    }
+                    Owner->UploadPool = nativePool;
+                }
+                const bool                          dedicated = context.TransferFamily != context.QueueFamily;
+                const auto                          from = dedicated ? context.TransferFamily : VK_QUEUE_FAMILY_IGNORED;
+                const auto                          to   = dedicated ? context.QueueFamily : VK_QUEUE_FAMILY_IGNORED;
+                std::vector<VkImageMemoryBarrier2>  images;
+                std::vector<VkBufferMemoryBarrier2> buffers;
+                std::vector<Access*>                written;
+                VkCommandBufferAllocateInfo         allocation {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+                allocation.commandPool        = Owner->UploadPool;
+                allocation.commandBufferCount = 1;
+                VkCommandBuffer commands      = VK_NULL_HANDLE;
+                Check(vkAllocateCommandBuffers(context.Logical, &allocation, &commands));
+                try
+                {
+                    VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+                    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+                    Check(vkBeginCommandBuffer(commands, &begin));
+                    for (const auto& copy : copies)
+                    {
+                        auto staging = Cast<VKBuffer>(copy.Staging, Owner);
+                        Require(Has(staging->Desc.Usage, BufferUsage::CopySource) &&
+                                    staging->Desc.Memory == MemoryUsage::Upload,
+                                "Initial transfers require an upload buffer");
+                        acquire->Retain(staging);
+                        if (copy.TextureTarget)
+                        {
+                            auto       target = Cast<VKTexture>(copy.TextureTarget, Owner);
+                            const auto sub    = copy.Subresource;
+                            const auto index  = target->Index(sub);
+                            Range(staging->Desc.Bytes, 0, TextureBytes(target->Desc, sub));
+                            Require(target->Last.at(index).Layout == VK_IMAGE_LAYOUT_UNDEFINED &&
+                                        target->Desc.Samples == 1 &&
+                                        Has(target->Desc.Usage, TextureUsage::CopyDestination) &&
+                                        Info(target->Desc.PixelFormat).Aspects == VK_IMAGE_ASPECT_COLOR_BIT,
+                                    "Initial transfers require an unused color subresource");
+                            acquire->Retain(target);
+                            VkImageMemoryBarrier2 barrier {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
+                            barrier.dstStageMask        = VK_PIPELINE_STAGE_2_COPY_BIT;
+                            barrier.dstAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                            barrier.oldLayout           = VK_IMAGE_LAYOUT_UNDEFINED;
+                            barrier.newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+                            barrier.srcQueueFamilyIndex = barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+                            barrier.image                                             = target->Native;
+                            barrier.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, sub.Mip, 1, sub.Face, 1};
+                            VkDependencyInfo dependency {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                            dependency.imageMemoryBarrierCount = 1;
+                            dependency.pImageMemoryBarriers    = &barrier;
+                            vkCmdPipelineBarrier2(commands, &dependency);
+                            VkBufferImageCopy region {};
+                            region.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, sub.Mip, sub.Face, 1};
+                            region.imageExtent      = {Width(target->Desc, sub.Mip), Height(target->Desc, sub.Mip), 1};
+                            vkCmdCopyBufferToImage(
+                                commands, staging->Native, target->Native, barrier.newLayout, 1, &region);
+                            barrier.srcStageMask  = VK_PIPELINE_STAGE_2_COPY_BIT;
+                            barrier.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                            barrier.dstStageMask = barrier.dstAccessMask = 0;
+                            barrier.oldLayout                            = barrier.newLayout;
+                            barrier.srcQueueFamilyIndex                  = from;
+                            barrier.dstQueueFamilyIndex                  = to;
+                            images.push_back(barrier);
+                            written.push_back(&target->Last[index]);
+                            written.push_back(&target->Writer[index]);
+                        }
+                        else
+                        {
+                            auto target = Cast<VKBuffer>(copy.BufferTarget, Owner);
+                            Require(target->Last.Stage == 0 && Has(target->Desc.Usage, BufferUsage::CopyDestination),
+                                    "Initial transfers require an unused destination buffer");
+                            Range(staging->Desc.Bytes, 0, target->Desc.Bytes);
+                            acquire->Retain(target);
+                            VkBufferCopy region {0, 0, target->Desc.Bytes};
+                            vkCmdCopyBuffer(commands, staging->Native, target->Native, 1, &region);
+                            VkBufferMemoryBarrier2 barrier {VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2};
+                            barrier.srcStageMask        = VK_PIPELINE_STAGE_2_COPY_BIT;
+                            barrier.srcAccessMask       = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                            barrier.srcQueueFamilyIndex = from;
+                            barrier.dstQueueFamilyIndex = to;
+                            barrier.buffer              = target->Native;
+                            barrier.size                = VK_WHOLE_SIZE;
+                            buffers.push_back(barrier);
+                            written.push_back(&target->Last);
+                            written.push_back(&target->Writer);
+                        }
+                    }
+                    VkDependencyInfo release {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                    release.bufferMemoryBarrierCount = uint32_t(buffers.size());
+                    release.pBufferMemoryBarriers    = buffers.data();
+                    release.imageMemoryBarrierCount  = uint32_t(images.size());
+                    release.pImageMemoryBarriers     = images.data();
+                    if (Owner->Barriers)
+                        Owner->Barriers(buffers, images);
+                    vkCmdPipelineBarrier2(commands, &release);
+                    Check(vkEndCommandBuffer(commands));
+                    const auto acquireAccess = [](auto& barrier) {
+                        barrier.srcStageMask = barrier.srcAccessMask = 0;
+                        barrier.dstStageMask                         = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                        barrier.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
+                    };
+                    for (auto& barrier : buffers)
+                        acquireAccess(barrier);
+                    for (auto& barrier : images)
+                        acquireAccess(barrier);
+                    acquire->RecordBarrierCommand(
+                        [buffers = std::move(buffers), images = std::move(images)](Execution& e) {
+                            VkDependencyInfo dependency {VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
+                            dependency.bufferMemoryBarrierCount = uint32_t(buffers.size());
+                            dependency.pBufferMemoryBarriers    = buffers.data();
+                            dependency.imageMemoryBarrierCount  = uint32_t(images.size());
+                            dependency.pImageMemoryBarriers     = images.data();
+                            if (e.Owner->Barriers)
+                                e.Owner->Barriers(buffers, images);
+                            vkCmdPipelineBarrier2(e.Native, &dependency);
+                        });
+                    Owner->SubmitPending();
+                    const auto value = ++Owner->UploadValue;
+                    Owner->SubmittedUploads.push_back({value, commands, acquire});
+                    VkCommandBufferSubmitInfo list {VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+                    list.commandBuffer = commands;
+                    VkSemaphoreSubmitInfo signal {VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+                    signal.semaphore = Owner->UploadTimeline;
+                    signal.value     = value;
+                    signal.stageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+                    VkSubmitInfo2 submission {VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+                    submission.commandBufferInfoCount = submission.signalSemaphoreInfoCount = 1;
+                    submission.pCommandBufferInfos                                          = &list;
+                    submission.pSignalSemaphoreInfos                                        = &signal;
+                    if (Owner->UploadObserver)
+                        Owner->UploadObserver(context.TransferFamily, context.QueueFamily, submission);
+                    const auto result = vkQueueSubmit2(context.TransferQueue, 1, &submission, VK_NULL_HANDLE);
+                    if (result != VK_SUCCESS)
+                    {
+                        Owner->SubmittedUploads.pop_back();
+                        Check(result);
+                    }
+                    commands = VK_NULL_HANDLE;
+                    ++context.QueueSubmits;
+                    Owner->UploadWait = value;
+                    for (auto* access : written)
+                        *access = TransferWrite;
+                    Submit(acquire);
+                }
+                catch (...)
+                {
+                    if (commands)
+                        vkFreeCommandBuffers(context.Logical, Owner->UploadPool, 1, &commands);
+                    throw;
+                }
             }
             void BeginFrame() override
             {
@@ -3444,6 +3730,10 @@ namespace Kans::RenderHardware
         state.CheckThread();
         return state.Native.QueueSubmits;
     }
+    void SubmitVulkanInitialUploads(Device& device, const std::vector<InitialUpload>& copies)
+    {
+        dynamic_cast<VKDevice&>(device).Upload(copies);
+    }
     void FlushVulkanPendingCommands(Device& device)
     {
         auto owner = dynamic_cast<VKDevice&>(device).GetOwner();
@@ -3735,10 +4025,17 @@ namespace Kans::RenderHardware::VulkanTestProbes
         owner->CheckThread();
         owner->BufferWrites = std::move(observer);
     }
+    void SetUploadObserver(const Device& device, UploadObserver observer)
+    {
+        auto owner = dynamic_cast<const VKDevice&>(device).GetOwner();
+        owner->CheckThread();
+        owner->UploadObserver = std::move(observer);
+    }
     void SetPipelineFailure(const Device& device, std::string nameSubstring)
     {
         auto owner = dynamic_cast<const VKDevice&>(device).GetOwner();
         owner->CheckThread();
+        std::lock_guard lock(owner->PipelineDiagnostics);
         owner->FailPipeline = std::move(nameSubstring);
     }
     void FailNextQueueSubmit(const Device& device, VkResult result)

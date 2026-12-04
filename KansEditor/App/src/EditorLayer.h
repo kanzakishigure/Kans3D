@@ -22,6 +22,7 @@
 #include "KansEditorCore/EditorViewState.h"
 #include "KansEditorCore/Launcher/WindowPlacementFlow.h"
 #include "KansEditorCore/SceneHistory.h"
+#include "KansEditorCore/SceneOpenQueue.h"
 #include "KansEditorCore/UnsavedChanges.h"
 #include "KansEditorCore/ViewportClient.h"
 #include "Launcher/ProjectBrowser.h"
@@ -314,6 +315,9 @@ namespace Kans
         std::variant<std::monostate, AssetError> ActivateScene(Ref<Scene> scene, std::filesystem::path path);
         std::variant<std::monostate, AssetError> NewScene();
         std::variant<std::monostate, AssetError> OpenScene(const std::filesystem::path& path);
+        std::variant<std::monostate, AssetError> FinishOpenScene(Ref<Scene> scene, std::filesystem::path path);
+        void                                     CancelSceneOpen();
+        void                                     PumpSceneOpen();
         std::variant<std::monostate, AssetError> SaveScene(const std::filesystem::path& path);
         // Logs an error and shows it in the main toolbar.
         void Record(const std::variant<std::monostate, AssetError>& result);
@@ -400,7 +404,13 @@ namespace Kans
         // application's audio engine; unbound before the asset manager goes.
         AudioClipPreview m_AudioPreview;
 
-        Ref<Scene>         m_ActiveScene;
+        SceneOpenQueue        m_SceneOpen;
+        Ref<Scene>            m_OpeningScene;
+        std::filesystem::path m_OpeningScenePath;
+        std::deque<std::pair<AssetID, AssetType>> m_OpeningMaterials;
+        uint64_t              m_SceneOpenVersion = 0;
+        size_t                m_SceneOpenTotal = 0, m_SceneOpenPending = 0;
+        Ref<Scene>            m_ActiveScene;
         Scope<ViewportClient> m_Viewport;
         // The scenes' editor cameras and the viewport options, under Cache/Editor/ViewState.yaml.
         Scope<EditorViewStateStore> m_ViewState;

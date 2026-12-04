@@ -141,8 +141,8 @@ namespace Kans
         // Scene-thread snapshot of outstanding Product loads, prefab expansion and VFX pipeline preparation.
         SceneLoadState GetLoadState() const;
         // Prime authored Product references and pump scene dependencies without advancing simulation.
-        void                      BeginLoad(std::shared_ptr<RenderHardware::Device> device = {});
-        void                      PumpLoad();
+        void BeginLoad(std::shared_ptr<RenderHardware::Device> device = {}, bool prewarmVfx = true);
+        void PumpLoad(std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max());
         std::optional<AssetError> LoadAll(std::chrono::steady_clock::duration timeout = std::chrono::seconds(120));
         AssetRequestScope         TrackLoadRequests() const { return {m_PrefabAssets, m_LoadRequests}; }
 
@@ -153,7 +153,8 @@ namespace Kans
         Ref<const MeshAsset>   ResolveMesh(Entity entity) const;
         Ref<const RuntimeMesh> ResolveEditableMesh(Entity entity) const;
         uint64_t               GetEditableMeshBuildCount() const { return m_EditableMeshBuildCount; }
-        void                   UpdatePrefabs();
+        void
+        UpdatePrefabs(std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max());
         // Nonblocking asset preparation. Pose drives prefab skeleton entities.
         bool                           IsEntityActive(Entity entity) const;
         void                           SetEntityActive(Entity entity, bool active);

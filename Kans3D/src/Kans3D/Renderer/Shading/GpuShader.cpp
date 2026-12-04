@@ -76,6 +76,7 @@ namespace Kans
         shader.Domain            = data.Domain;
         shader.PostStage         = data.PostStage;
         auto source              = data;
+        source.Reflection        = reflection;
         MakeSurfacePositionInvariant(source);
         shader.m_Source          = std::make_shared<const ShaderData>(std::move(source));
         shader.m_Device          = std::move(device);

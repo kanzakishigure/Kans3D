@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
+#include <chrono>
 #include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
 #include "Kans3D/Renderer/Lighting/Fog.h"
@@ -149,9 +150,10 @@ namespace Kans
                                                                                     const MaterialPassData& data,
                                                                                     const GpuShaderPass*    extraPass,
                                                                                     bool                    skinned,
-                                                                                    bool smoothNormals,
-                                                                                    bool smoothStream,
-                                                                                    bool smoothFallback)
+                                                                                    bool  smoothNormals,
+                                                                                    bool  smoothStream,
+                                                                                    bool  smoothFallback,
+                                                                                    bool& pending)
     {
         using namespace RenderHardware;
         auto       device      = cache.GetDevice();
@@ -237,6 +239,23 @@ namespace Kans
                                                                     shader.Pipelines[key];
         if (!pipeline)
         {
+            const bool asyncVariant = !data.ShadowDepth && !data.CustomDepth && !data.DepthPrepass;
+            const size_t passIndex = data.BindlessGroup ? 1 : extraPass ? size_t(extraPass - shader.Passes.data()) + 2 : 0;
+            const auto pendingKey = std::make_pair(passIndex, key);
+            if (asyncVariant)
+                if (auto job = shader.PendingPipelines.find(pendingKey); job != shader.PendingPipelines.end())
+                {
+                    if (cache.AsyncMaterialPipelines() &&
+                        job->second.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                    {
+                        pending = true;
+                        return {};
+                    }
+                    auto result = std::move(job->second);
+                    shader.PendingPipelines.erase(job);
+                    pipeline = result.get();
+                    return pipeline;
+                }
             PipelineDesc desc;
             desc.Samples         = data.Samples;
             desc.AlphaToCoverage = coverage;
@@ -473,7 +492,12 @@ namespace Kans
                 mask.SourceColor = mask.DestinationColor = BlendFactor::One;
                 mask.WriteMask                           = 3;
             }
-            if (data.ShadowDepth || data.CustomDepth)
+            if (cache.AsyncMaterialPipelines() && asyncVariant)
+            {
+                shader.PendingPipelines.emplace(pendingKey, device->CompilePipeline(desc));
+                pending = true;
+            }
+            else if (data.ShadowDepth || data.CustomDepth)
             {
                 auto  resources = data.Shadows ? data.Shadows : cache.GetShadowFallback();
                 auto& cached    = resources->DepthPipelines[Detail::PipelineKey(desc)];
@@ -518,8 +542,11 @@ namespace Kans
         auto pipeline = data.PreparedPipeline ? *data.PreparedPipeline : Handle<Pipeline>();
         if (!pipeline)
         {
-            pipeline = PrepareMaterialPipeline(
-                cache, shader, mesh, data, extraPass, skinned, smoothNormals, smoothStream, smoothFallback);
+            bool pending = false;
+            pipeline     = PrepareMaterialPipeline(
+                cache, shader, mesh, data, extraPass, skinned, smoothNormals, smoothStream, smoothFallback, pending);
+            if (pending)
+                return false;
             if (data.PreparedPipeline)
                 *data.PreparedPipeline = pipeline;
         }

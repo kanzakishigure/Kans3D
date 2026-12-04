@@ -16,6 +16,7 @@
 #include "KansEditorCore/Profiling/BenchmarkProgress.h"
 #include "KansEditorCore/Profiling/BenchmarkScene.h"
 #include "KansEditorCore/Profiling/FrameProfilerModel.h"
+#include "KansEditorCore/SceneOpenQueue.h"
 
 #ifdef _WIN32
 #include <Windows.h>
@@ -336,7 +337,8 @@ namespace Kans::Benchmark
                        const Options&                     options,
                        const std::shared_ptr<RH::Device>& device,
                        const ComplexSceneData*            complex,
-                       LoadClock::time_point              loadStart)
+                       LoadClock::time_point              loadStart,
+                       bool                               asyncLoad = false)
         {
             if (options.FramesInFlight < 1 || options.FramesInFlight > MaxFramesInFlight ||
                 device->GetDesc().FramesInFlight != options.FramesInFlight)
@@ -356,6 +358,9 @@ namespace Kans::Benchmark
             view.DynamicResolution.TargetMilliseconds = options.TargetGpuMilliseconds;
             view.FrameTimeDelta                       = TimeStep(FixedStepSeconds);
             view.Assets                               = renderer->AcquireAssetCache(assets);
+            view.Assets->SetAsyncMaterialPipelines(asyncLoad);
+            view.Assets->SetHeadlessTextureWarmup(asyncLoad);
+            view.UpdatePrefabs                        = !asyncLoad;
             view.SpotShadowAtlasSize                  = complex ? 1024 : view.SpotShadowAtlasSize;
             // Three consecutive complete renders span the normal frame-slot rotation
             // and allow a freshly decoded dependency to trigger another round of requests.
@@ -376,7 +381,10 @@ namespace Kans::Benchmark
             for (;;)
             {
                 KANS_PROFILE_SCOPE("Benchmark loading frame");
-                scene.PumpLoad();
+                if (asyncLoad)
+                    scene.PumpLoad(LoadClock::now() + std::chrono::milliseconds(4));
+                else
+                    scene.PumpLoad();
                 auto state = scene.GetLoadState();
                 if (state.HasFailures())
                     throw std::runtime_error("Benchmark scene load failed:" + state.Describe());
@@ -386,7 +394,10 @@ namespace Kans::Benchmark
                     StartTimelines(scene, entities); // Evaluate time zero, including time-zero prefab spawns.
                     scene.UpdateAnimations(0);
                     scene.UpdateTransformConstraints(0);
-                    scene.PumpLoad();
+                    if (asyncLoad)
+                        scene.PumpLoad(LoadClock::now() + std::chrono::milliseconds(4));
+                    else
+                        scene.PumpLoad();
                     initialized = true;
                 }
                 path = MakeCameraPath(scene, resolution, Entities(scene));
@@ -431,6 +442,8 @@ namespace Kans::Benchmark
                 if (!ready)
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
+            view.Assets->SetAsyncMaterialPipelines(false);
+            view.UpdatePrefabs = true;
             RH::FlushVulkanPipelineCache(*device);
             const double loadSeconds       = std::chrono::duration<double>(LoadClock::now() - loadStart).count();
             const size_t loadedAssets      = assets.GetResidentCount();
@@ -464,6 +477,8 @@ namespace Kans::Benchmark
                     progress.Report(Phase::Measuring, uint32_t(i - options.Warmup), options.Frames);
                 KANS_PROFILE_SCOPE("Benchmark frame");
                 const bool measured    = i >= options.Warmup;
+                if (i == options.Warmup)
+                    view.Assets->SetHeadlessTextureWarmup(false);
                 const auto frame       = i + 1;
                 const auto before      = device->GetFrameCounters();
                 const auto submitsBefore = RH::GetVulkanQueueSubmits(*device);
@@ -659,6 +674,9 @@ namespace Kans::Benchmark
         const auto                  published  = BuildReferencedSources(project, references);
         AssetManagerSpecification spec;
         spec.Target = EditorAssetTarget;
+        const bool asyncLoad = AsyncSceneOpenEnabled();
+        if (asyncLoad)
+            spec.WorkerCount = 4;
         assets.emplace(project.CreateAssetProvider(), project.GetRuntimeAssetRegistry(), spec);
         scene->GetRenderWorld().EnvironmentRoot = project.GetConfig().RootDirectory;
         auto       reportOptions                = options;
@@ -666,7 +684,7 @@ namespace Kans::Benchmark
         reportOptions.Scene                     = (relative.empty() ? sceneFile : relative).generic_u8string();
         FileDigestCache digests;
         const auto      digest             = Checked(digests.Digest(sceneFile));
-        auto            report             = Run(*scene, *assets, reportOptions, device, nullptr, loadStart);
+        auto            report             = Run(*scene, *assets, reportOptions, device, nullptr, loadStart, asyncLoad);
         report["settings"]["scene_digest"] = JsonString(digest);
         report["load"]["source_build_ms"]  = published;
         return report;

@@ -26,7 +26,9 @@ namespace Kans::RenderHardware::VulkanTestProbes
         uint64_t Begins = 0, Ends = 0;
     };
     DebugLabelCounts InspectDebugLabels(const Device& device);
-    void SetBarrierObserver(const Device& device, BarrierObserver observer);
+    void             SetBarrierObserver(const Device& device, BarrierObserver observer);
+    using UploadObserver = std::function<void(uint32_t, uint32_t, const VkSubmitInfo2&)>;
+    void SetUploadObserver(const Device& device, UploadObserver observer);
     // Observes host Buffer::Write and recorded CommandList::UpdateBuffer payloads.
     using BufferWriteObserver = std::function<void(const BufferDesc&, size_t, const void*, size_t)>;
     void        SetBufferWriteObserver(const Device& device, BufferWriteObserver observer);
@@ -51,7 +53,7 @@ namespace Kans::RenderHardware::VulkanTestProbes
     VkPhysicalDeviceDriverProperties DriverProperties(const Device& device);
     void                             ReportDeviceOnce(const Device& device);
     // Test-only injection at the native pipeline creation boundary; empty disables it.
-    void        SetPipelineFailure(const Device& device, std::string nameSubstring);
-    void        FailNextQueueSubmit(const Device& device, VkResult result);
-    void        EmitValidationError(const Device& device, const char* message);
+    void SetPipelineFailure(const Device& device, std::string nameSubstring);
+    void FailNextQueueSubmit(const Device& device, VkResult result);
+    void EmitValidationError(const Device& device, const char* message);
 } // namespace Kans::RenderHardware::VulkanTestProbes

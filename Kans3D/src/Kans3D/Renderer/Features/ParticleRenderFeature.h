@@ -11,7 +11,7 @@ namespace Kans
     {
     public:
         void        Prepare(RenderView&, RenderFrame&) override;
-        static void PrewarmMaterials(RenderAssetCache&,
+        static bool PrewarmMaterials(RenderAssetCache&,
                                      const VfxSystemAsset&,
                                      bool                      fog,
                                      const std::set<uint32_t>& samples,

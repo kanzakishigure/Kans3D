@@ -9,6 +9,7 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/RHI/Backend.h"
+#include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "Kans3D/Renderer/Shading/MeshInstances.h"
 
 namespace Kans
@@ -114,20 +115,35 @@ namespace Kans
                                const std::vector<std::array<float, 3>>& smooth)
         {
             using namespace RenderHardware;
+            std::vector<InitialUpload> copies;
+            const auto                 allocate = [&](size_t bytes, BufferUsage usage) {
+                if (!mesh.UseTransferUpload)
+                {
+                    auto buffer = mesh.Device->CreateBuffer({bytes, usage, MemoryUsage::Upload, {}, true});
+                    return std::make_pair(buffer, buffer);
+                }
+                auto staging = mesh.Device->CreateBuffer({bytes, BufferUsage::CopySource, MemoryUsage::Upload});
+                auto target  = mesh.Device->CreateBuffer(
+                    {bytes, usage | BufferUsage::CopyDestination, MemoryUsage::DeviceLocal, {}, true});
+                copies.push_back({staging, target, {}, {}});
+                return std::make_pair(std::move(staging), std::move(target));
+            };
             const auto upload = [&](const auto& stream, BufferUsage usage) {
-                const auto bytes  = stream.size() * sizeof(stream[0]);
-                auto       buffer = mesh.Device->CreateBuffer({bytes, usage, MemoryUsage::Upload, {}, true});
-                buffer->Write(0, stream.data(), bytes);
-                return buffer;
+                const auto bytes       = stream.size() * sizeof(stream[0]);
+                auto [staging, target] = allocate(bytes, usage);
+                staging->Write(0, stream.data(), bytes);
+                return target;
             };
             const auto vertexUsage   = data.Skin.empty() && data.MorphTargets.empty() ?
                                            BufferUsage::Vertex :
                                            BufferUsage::Vertex | BufferUsage::Storage;
             auto       vertexBuffer  = upload(vertices, vertexUsage);
-            auto       indexBuffer   = mesh.Device->CreateBuffer(
-                {MeshIndexStreamSize(data) * sizeof(uint32_t), BufferUsage::Index, MemoryUsage::Upload, {}, true});
-            WriteMeshIndices(*indexBuffer, 0, data);
+            auto [indexStaging, indexBuffer] =
+                allocate(MeshIndexStreamSize(data) * sizeof(uint32_t), BufferUsage::Index);
+            WriteMeshIndices(*indexStaging, 0, data);
             auto       smoothBuffer  = data.HasSmoothNormals() ? upload(smooth, vertexUsage) : nullptr;
+            if (!copies.empty())
+                SubmitVulkanInitialUploads(*mesh.Device, copies);
             mesh.Vertices      = std::move(vertexBuffer);
             mesh.Indices       = std::move(indexBuffer);
             mesh.SmoothNormals = std::move(smoothBuffer);
@@ -531,15 +547,16 @@ namespace Kans
         return material;
     }
 
-    std::variant<GpuMaterialBindings, AssetError>
-    MakeGpuMaterialBindings(const MaterialData&                     material,
-                            const ShaderData&                       shader,
-                            std::shared_ptr<RenderHardware::Device> device)
+    static std::variant<GpuMaterialBindings, AssetError>
+    MakeGpuMaterialBindings(const MaterialData&                       material,
+                            const std::vector<ShaderStageReflection>& reflection,
+                            ShaderDomain                              domain,
+                            std::shared_ptr<RenderHardware::Device>   device)
     {
         KANS_PROFILE_SCOPE("Reflect material bindings");
         if (!material.Bindings)
             return AssetError {AssetErrorCode::InvalidArgument, "Material has no Shader bindings"};
-        auto packed = PackMaterialUniforms(material, shader.Code, *material.Bindings, 64 * 1024 * 1024, shader.Domain);
+        auto packed = PackMaterialUniforms(material, reflection, *material.Bindings, 64 * 1024 * 1024, domain);
         if (auto* error = std::get_if<AssetError>(&packed))
             return std::move(*error);
         GpuMaterialBindings bindings;
@@ -550,8 +567,7 @@ namespace Kans
             bindings.Blocks.emplace_back(block.Binding,
                                          GpuUniformBuffer(block.Bytes.size(), block.Bytes.data(), device));
         bindings.Defaults = std::move(std::get<std::vector<MaterialUniformBlock>>(packed));
-        const auto reflected =
-            MaterialShaderResources(std::get<std::vector<ShaderStageReflection>>(InspectShaderProgram(shader.Code)));
+        const auto reflected = MaterialShaderResources(reflection);
         for (const auto& resource : reflected)
             for (const auto& member : resource.Members)
                 if (member.Type == ShaderUniformType::Float && member.Columns == 1 && member.ArrayCount == 1 &&
@@ -563,6 +579,18 @@ namespace Kans
         for (const auto& texture : material.Bindings->Textures)
             bindings.Textures.emplace_back(texture.Binding, material.Textures[texture.TextureIndex].Texture);
         return bindings;
+    }
+
+    std::variant<GpuMaterialBindings, AssetError>
+    MakeGpuMaterialBindings(const MaterialData&                     material,
+                            const ShaderData&                       shader,
+                            std::shared_ptr<RenderHardware::Device> device)
+    {
+        auto reflection = InspectShaderProgram(shader.Code);
+        if (const auto* error = std::get_if<AssetError>(&reflection))
+            return *error;
+        return MakeGpuMaterialBindings(
+            material, std::get<std::vector<ShaderStageReflection>>(reflection), shader.Domain, std::move(device));
     }
 
     const GpuMaterialBindings*
@@ -782,6 +810,7 @@ namespace Kans
                         return *error;
                     auto metadata           = MeshMetadata(data, GetDevice());
                     metadata.DeferredSource = asset;
+                    metadata.UseTransferUpload = AsyncMaterialPipelines();
                     return metadata;
                 });
             if (mesh && requireBuffers)
@@ -1083,7 +1112,10 @@ namespace Kans
             m_TextureBudgetFrame     = frame;
         }
         const auto budget = settings.PoolMiB ? settings.PoolMiB * mib : m_AutomaticTextureBudget / (lowQuality ? 2 : 1);
-        if (m_TextureStreaming.BeginFrame(*device, budget, uint64_t(settings.UploadKiB) * 1024))
+        // Headless loading and warmup have no presentation deadline. The residency
+        // budget still constrains the requested detail.
+        const auto uploadBudget = m_HeadlessTextureWarmup ? UINT64_MAX : uint64_t(settings.UploadKiB) * 1024;
+        if (m_TextureStreaming.BeginFrame(*device, budget, uploadBudget, AsyncMaterialPipelines()))
             InvalidateTextureBindings();
     }
 
@@ -1159,7 +1191,7 @@ namespace Kans
             else
             {
                 const auto start = std::chrono::steady_clock::now();
-                uploaded = Texture2D::CreateFromProduct(asset.GetData(), GetDevice());
+                uploaded         = Texture2D::CreateFromProduct(asset.GetData(), GetDevice(), AsyncMaterialPipelines());
                 m_FullTextureUploadMilliseconds +=
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
             }
@@ -1290,7 +1322,8 @@ namespace Kans
                 }
                 data = std::get<MaterialData>(std::move(resolved));
             }
-            auto built = MakeGpuMaterialBindings(data, shaderSource->GetData(), GetDevice());
+            const auto& shader = *m_Shaders.at(standard ? StandardShaderID() : shaderSource->assetID).Value;
+            auto        built  = MakeGpuMaterialBindings(data, shader.Source()->Reflection, shader.Domain, GetDevice());
             if (auto* error = std::get_if<AssetError>(&built))
             {
                 CORE_ERROR("Material {}: {}", materialID.ToString(), error->Message);

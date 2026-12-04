@@ -93,6 +93,8 @@ namespace Kans
 
         ScenePickHit        Pick(const glm::mat4& viewProjection, glm::uvec2 pixel);
         const RenderResult& GetLastResult() const { return m_Last; }
+        bool                IsOpeningScene() const { return m_OpeningScene; }
+        void                BeginSceneRenderPreparation();
 
     private:
         ScalabilityTier           m_Quality = ScalabilityTier::High;
@@ -104,6 +106,7 @@ namespace Kans
         std::unique_ptr<ViewTarget>          m_Target;
         RenderFeatureSet                     m_Features;
         Ref<Scene>                           m_Scene;
+        bool                                           m_OpeningScene = false, m_RenderedOpeningFrame = false;
         EditorVisibilityStore                          m_Visibility;
         bool                                           m_LastWasEditor = true;
         std::shared_ptr<RenderAssetCache>    m_Assets;

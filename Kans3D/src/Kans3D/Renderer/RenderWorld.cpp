@@ -510,13 +510,14 @@ namespace Kans
         });
         return result;
     }
-    void RenderWorld::Synchronize()
+    void RenderWorld::Synchronize(bool updatePrefabs)
     {
         KANS_PROFILE_SCOPE("Render world synchronization");
         if (!m_Scene)
             return;
         auto loadRequests = m_Scene->TrackLoadRequests();
-        m_Scene->UpdatePrefabs();
+        if (updatePrefabs)
+            m_Scene->UpdatePrefabs();
         for (auto it = m_TextRecords.begin(); it != m_TextRecords.end();)
             if (!m_Scene->m_Registry.valid(it->first) || !m_Scene->m_Registry.all_of<TextComponent>(it->first))
                 it = m_TextRecords.erase(it);

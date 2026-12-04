@@ -980,6 +980,8 @@ namespace Kans
         const std::string importText =
             progressText.empty() ? "" :
                                    (sceneLoadFailed ? ICON_FA_CIRCLE_XMARK "  " : ICON_FA_SPINNER "  ") + progressText;
+        const bool  opening = m_SceneOpen.IsOpening() || m_OpeningScene || (m_Viewport && m_Viewport->IsOpeningScene());
+        const float progressWidth = EditorTheme::Px(150.0f);
         // While a VFX asset is edited in the viewport, which document Ctrl+Z changes next.
         std::string undoText;
         if (const auto* asset = m_Play.IsActive() ? nullptr : ViewportVfxDocument())
@@ -995,6 +997,8 @@ namespace Kans
             width += ImGui::CalcTextSize(errorText.c_str()).x + spacing;
         if (!undoText.empty())
             width += ImGui::CalcTextSize(undoText.c_str()).x + spacing;
+        if (opening)
+            width += progressWidth + spacing;
         const float textY = bar.Min.y + (bar.GetHeight() - ImGui::GetTextLineHeight()) * 0.5f;
         ImGui::SetCursorScreenPos({std::max(x, m_BandRight - width - EditorTheme::Px(EditorTheme::Space3)), textY});
         ImGui::GetCurrentWindow()->DC.CurrLineTextBaseOffset = 0.0f; // textY is already centred.
@@ -1015,6 +1019,14 @@ namespace Kans
         if (!importText.empty())
         {
             ImGui::TextColored(AccentColor, "%s", importText.c_str());
+            ImGui::SameLine(0, spacing);
+        }
+        if (opening)
+        {
+            const float fraction = m_OpeningScene && m_SceneOpenTotal ?
+                                       1.0f - float(m_SceneOpenPending) / float(m_SceneOpenTotal) :
+                                       -float(ImGui::GetTime());
+            ImGui::ProgressBar(fraction, {progressWidth, ImGui::GetTextLineHeight()}, "Opening scene");
             ImGui::SameLine(0, spacing);
         }
         if (!undoText.empty())

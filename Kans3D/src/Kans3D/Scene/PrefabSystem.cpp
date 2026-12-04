@@ -731,7 +731,7 @@ namespace Kans
         return true;
     }
 
-    void Scene::UpdatePrefabs()
+    void Scene::UpdatePrefabs(std::chrono::steady_clock::time_point deadline)
     {
         KANS_PROFILE_SCOPE("Scene prefab synchronization");
         auto loadRequests = TrackLoadRequests();
@@ -758,6 +758,13 @@ namespace Kans
             }
             for (size_t i = dirty.Begin(); i < dirty.End(); ++i)
             {
+                if (deadline != std::chrono::steady_clock::time_point::max() &&
+                    std::chrono::steady_clock::now() >= deadline)
+                {
+                    for (; i < dirty.End(); ++i)
+                        m_DirtyPrefabs.insert(dirty[i]);
+                    return;
+                }
                 const auto handle = dirty[i];
                 if (!m_Registry.valid(handle) || !m_Registry.all_of<PrefabInstanceComponent>(handle))
                 {

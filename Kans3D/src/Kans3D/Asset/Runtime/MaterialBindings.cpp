@@ -14,6 +14,20 @@ namespace Kans
                          uint64_t                     maximumUniformBytes,
                          ShaderDomain                 domain)
     {
+        auto inspected = InspectShaderProgram(code);
+        if (const auto* error = std::get_if<AssetError>(&inspected))
+            return *error;
+        return PackMaterialUniforms(
+            data, std::get<std::vector<ShaderStageReflection>>(inspected), recipe, maximumUniformBytes, domain);
+    }
+
+    std::variant<std::vector<MaterialUniformBlock>, AssetError>
+    PackMaterialUniforms(const MaterialData&                       data,
+                         const std::vector<ShaderStageReflection>& reflection,
+                         const MaterialBindingRecipe&              recipe,
+                         uint64_t                                  maximumUniformBytes,
+                         ShaderDomain                              domain)
+    {
         if (!maximumUniformBytes || maximumUniformBytes > 512ull * 1024 * 1024 || recipe.Uniforms.size() > 4096 ||
             recipe.Textures.size() > 4096 - recipe.Uniforms.size())
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid Material recipe budgets"};
@@ -23,10 +37,6 @@ namespace Kans
         try
         {
             std::vector<MaterialUniformBlock> result;
-            auto                              inspected = InspectShaderProgram(code);
-            if (const auto* error = std::get_if<AssetError>(&inspected))
-                return *error;
-            const auto& reflection = std::get<std::vector<ShaderStageReflection>>(inspected);
             auto        contract   = ValidateMaterialShaderInterface(reflection, domain);
             if (const auto* error = std::get_if<AssetError>(&contract))
                 return *error;
@@ -89,7 +99,12 @@ namespace Kans
                 const auto size = resources.at({assignment.Set, assignment.Binding}).BlockBytes;
                 if (size > maximumUniformBytes - bytes)
                     return AssetError {AssetErrorCode::InvalidArgument, "Material uniform byte budget exceeded"};
-                auto packed = PackShaderUniformBlock(code, assignment.Set, assignment.Binding, values, size);
+                const ShaderResourceBinding* block = nullptr;
+                for (const auto& stage : reflection)
+                    for (const auto& resource : stage.Bindings)
+                        if (resource.Set == assignment.Set && resource.Binding == assignment.Binding)
+                            block = &resource;
+                auto packed = PackShaderUniformBlock(*block, values, size);
                 if (const auto* error = std::get_if<AssetError>(&packed))
                     return *error;
                 bytes += size;

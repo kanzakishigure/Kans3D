@@ -113,6 +113,8 @@ namespace Kans
         std::vector<ShaderResourceBinding>                                           EngineResources;
         mutable std::map<uint64_t, RenderHardware::Handle<RenderHardware::Pipeline>> Pipelines;
         mutable std::unordered_map<std::string, RenderHardware::Handle<RenderHardware::Pipeline>> DepthPipelines;
+        mutable std::map<std::pair<size_t, uint64_t>,
+                         std::shared_future<RenderHardware::Handle<RenderHardware::Pipeline>>> PendingPipelines;
 
         mutable RenderHardware::Handle<RenderHardware::Shader>          SkinnedProgram;
         mutable RenderHardware::Handle<RenderHardware::BindGroupLayout> SkinLayout;

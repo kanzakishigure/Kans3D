@@ -314,6 +314,7 @@ namespace Kans
         Kans::AntiAliasing                                EffectiveAA            = Kans::AntiAliasing::None;
         // Headless callers share this token across views; application rendering supplies its global frame number.
         std::optional<uint64_t>                           RenderTextureFrame;
+        bool                                              UpdatePrefabs = true;
         std::shared_ptr<const MaterialParameterUniforms>  MaterialParameters;
         float                                             Time         = 0;
         TimeStep                                          FrameTimeDelta {1.f / 60.f};

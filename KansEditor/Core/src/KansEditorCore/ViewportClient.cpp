@@ -36,6 +36,12 @@ namespace Kans
 
     void ViewportClient::SetScene(Ref<Scene> scene, std::string visibilityKey)
     {
+        if (scene != m_Scene)
+        {
+            m_OpeningScene = false;
+            if (m_Assets)
+                m_Assets->SetAsyncMaterialPipelines(false);
+        }
         if (m_Scene && scene && scene != m_Scene)
         {
             const auto& previous         = m_Scene->GetRenderWorld();
@@ -54,6 +60,14 @@ namespace Kans
             m_Scene->SetPrefabAssetManager(&m_Assets->GetAssetManager());
             m_Scene->GetRenderWorld().SetAssetManager(&m_Assets->GetAssetManager());
         }
+    }
+
+    void ViewportClient::BeginSceneRenderPreparation()
+    {
+        m_OpeningScene         = true;
+        m_RenderedOpeningFrame = false;
+        if (m_Assets)
+            m_Assets->SetAsyncMaterialPipelines(true);
     }
 
     void ViewportClient::SetAssetManager(AssetManager* assets)
@@ -179,6 +193,18 @@ namespace Kans
         m_Highlights             = {};
         m_Preview.reset();
         m_Last = m_Renderer->Render(m_Scene->GetRenderWorld(), view, *m_Target);
+        if (m_OpeningScene)
+        {
+            if (!std::exchange(m_RenderedOpeningFrame, true))
+                KANS_PROFILE_MESSAGE("First scene viewport frame");
+            if (m_Last.Complete)
+            {
+                KANS_PROFILE_MESSAGE("Scene viewport ready");
+                m_OpeningScene = false;
+                if (m_Assets)
+                    m_Assets->SetAsyncMaterialPipelines(false);
+            }
+        }
     }
 
     bool ViewportClient::RequestSnapshot()

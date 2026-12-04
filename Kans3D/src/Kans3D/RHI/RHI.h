@@ -2,6 +2,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <future>
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -746,6 +747,12 @@ namespace Kans::RenderHardware
         }
         // Equal descriptions share an immutable object. Cache entries are weak and collision checked.
         virtual Handle<Pipeline>    CreatePipeline(const PipelineDesc& desc) = 0;
+        virtual std::shared_future<Handle<Pipeline>> CompilePipeline(const PipelineDesc& desc)
+        {
+            std::promise<Handle<Pipeline>> result;
+            result.set_value(CreatePipeline(desc));
+            return result.get_future().share();
+        }
         virtual Handle<CommandList> CreateCommandList()                      = 0;
         virtual void                BeginFrame()                             = 0;
         // Submit seals a list, inside or outside a frame. Resources remain retained

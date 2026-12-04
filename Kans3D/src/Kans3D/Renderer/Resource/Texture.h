@@ -36,7 +36,9 @@ namespace Kans
         const RenderHardware::SamplerDesc&                     GetSampling() const { return m_Sampling; }
         const std::shared_ptr<RenderHardware::Device>&         GetDevice() const { return m_Device; }
         [[nodiscard]] static std::variant<Ref<Texture2D>, AssetError>
-        CreateFromProduct(const TextureData& data, std::shared_ptr<RenderHardware::Device> device = {});
+                              CreateFromProduct(const TextureData&                      data,
+                                                std::shared_ptr<RenderHardware::Device> device      = {},
+                                                bool                                    asyncUpload = false);
         static Ref<Texture2D> Create(const TextureSpecification& specification, const std::filesystem::path& filepath);
         static Ref<Texture2D> Create(const TextureSpecification& specification, Buffer buffer = Buffer());
 
@@ -44,6 +46,18 @@ namespace Kans
         friend class TextureStreaming;
         static RenderHardware::TextureDesc ProductDescription(const TextureData& data, uint32_t firstMip);
         static RenderHardware::SamplerDesc ProductSampling(const TextureData& data);
+        static RenderHardware::Handle<RenderHardware::Buffer> StageProductRegion(RenderHardware::Device&,
+                                                                                 const TextureData&,
+                                                                                 uint32_t mip,
+                                                                                 uint32_t x,
+                                                                                 uint32_t y,
+                                                                                 uint32_t width,
+                                                                                 uint32_t height);
+        static void UploadProductMips(RenderHardware::Device&,
+                                      const RenderHardware::Handle<RenderHardware::Texture>&,
+                                      const TextureData&,
+                                      uint32_t firstMip,
+                                      bool     asyncUpload);
         static void RecordProductRegion(RenderHardware::Device&                                device,
                                         RenderHardware::CommandList&                           commands,
                                         const RenderHardware::Handle<RenderHardware::Texture>& image,

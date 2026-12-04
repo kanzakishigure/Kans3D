@@ -29,6 +29,26 @@ namespace Kans
                         selected = &resource;
             if (!selected)
                 return AssetError {AssetErrorCode::NotFound, "Uniform binding is absent"};
+            return PackShaderUniformBlock(*selected, writes, maximumBytes);
+        }
+        catch (const std::exception& error)
+        {
+            return AssetError {AssetErrorCode::InvalidData,
+                               "Uniform packing failed: " + std::string(error.what()).substr(0, 2048)};
+        }
+    }
+
+    std::variant<std::vector<std::byte>, AssetError>
+    PackShaderUniformBlock(const ShaderResourceBinding&           resource,
+                           const std::vector<ShaderUniformWrite>& writes,
+                           uint64_t                               maximumBytes)
+    {
+        if (!maximumBytes || maximumBytes > 512ull * 1024 * 1024 || writes.size() > 4096 || resource.Set > 31 ||
+            resource.Binding > 65535)
+            return AssetError {AssetErrorCode::InvalidArgument, "Invalid uniform packing limits/binding"};
+        const auto* selected = &resource;
+        try
+        {
             if (selected->Kind != ShaderBindingKind::UniformBuffer || selected->BlockBytes > maximumBytes)
                 return AssetError {AssetErrorCode::InvalidArgument, "Binding is not a bounded uniform block"};
             std::vector<std::byte>       output(static_cast<size_t>(selected->BlockBytes), std::byte {0});

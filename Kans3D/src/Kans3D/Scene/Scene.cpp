@@ -393,15 +393,18 @@ namespace Kans
         m_VfxWorld->QueuePrewarm(roots);
     }
 
-    void Scene::BeginLoad(std::shared_ptr<RenderHardware::Device> device)
+    void Scene::BeginLoad(std::shared_ptr<RenderHardware::Device> device, bool prewarmVfx)
     {
-        m_VfxWorld->SetPrewarmDevice(device ? std::move(device) : RenderHardware::FindSharedDevice());
+        if (prewarmVfx)
+            m_VfxWorld->SetPrewarmDevice(device ? std::move(device) : RenderHardware::FindSharedDevice());
         QueueReferencedProducts();
     }
 
-    void Scene::PumpLoad()
+    void Scene::PumpLoad(std::chrono::steady_clock::time_point deadline)
     {
-        UpdatePrefabs();
+        UpdatePrefabs(deadline);
+        if (!m_DirtyPrefabs.empty())
+            return;
         if (m_PrefabExpansion != m_PrefabLoadExpansion)
             QueueReferencedProducts();
         if (m_VfxWorld->PendingPrewarm())

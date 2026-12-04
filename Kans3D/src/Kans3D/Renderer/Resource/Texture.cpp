@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/RHI/Backend.h"
+#include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "TextureFile.h"
 namespace Kans
 {
@@ -69,6 +70,18 @@ namespace Kans
                                         uint32_t                                               width,
                                         uint32_t                                               height)
     {
+        auto upload = StageProductRegion(device, data, sourceMip, x, y, width, height);
+        commands.CopyBufferToTextureRegion(upload, 0, image, x, y, width, height, {destinationMip, 0});
+    }
+
+    RenderHardware::Handle<RenderHardware::Buffer> Texture2D::StageProductRegion(RenderHardware::Device& device,
+                                                                                 const TextureData&      data,
+                                                                                 uint32_t                sourceMip,
+                                                                                 uint32_t                x,
+                                                                                 uint32_t                y,
+                                                                                 uint32_t                width,
+                                                                                 uint32_t                height)
+    {
         using namespace RenderHardware;
         const auto&  source       = data.Mips[sourceMip].Pixels;
         const size_t sourceHeight = (std::max)(1u, data.Height >> sourceMip);
@@ -98,12 +111,39 @@ namespace Kans
                     std::reverse(packed.data() + offset, packed.data() + offset + 4);
             upload->Write(0, packed.data(), bytes);
         }
-        commands.CopyBufferToTextureRegion(upload, 0, image, x, y, width, height, {destinationMip, 0});
+        return upload;
+    }
+
+    void Texture2D::UploadProductMips(RenderHardware::Device&                                device,
+                                      const RenderHardware::Handle<RenderHardware::Texture>& image,
+                                      const TextureData&                                     data,
+                                      uint32_t                                               first,
+                                      bool                                                   asyncUpload)
+    {
+        using namespace RenderHardware;
+        std::vector<InitialUpload> uploads;
+        auto                       commands = asyncUpload ? Handle<CommandList> {} : device.CreateCommandList();
+        for (uint32_t mip = first; mip < data.Mips.size(); ++mip)
+        {
+            const uint32_t width   = (std::max)(1u, data.Width >> mip);
+            const uint32_t height  = (std::max)(1u, data.Height >> mip);
+            auto           staging = StageProductRegion(device, data, mip, 0, 0, width, height);
+            if (asyncUpload)
+                uploads.push_back({std::move(staging), {}, image, {mip - first, 0}});
+            else
+                commands->CopyBufferToTexture(staging, 0, image, {mip - first, 0});
+        }
+        if (asyncUpload)
+            SubmitVulkanInitialUploads(device, uploads);
+        else
+            device.Submit(commands);
     }
 
     uintptr_t Texture2D::GetImGuiTextureID() const { return m_Device->GetImGuiTextureID(m_Image, &m_Sampling); }
     std::variant<Ref<Texture2D>, AssetError>
-    Texture2D::CreateFromProduct(const TextureData& data, std::shared_ptr<RenderHardware::Device> device)
+    Texture2D::CreateFromProduct(const TextureData&                      data,
+                                 std::shared_ptr<RenderHardware::Device> device,
+                                 bool                                    asyncUpload)
     {
         if (data.RenderTexture)
             return AssetError {AssetErrorCode::InvalidArgument, "RenderTexture requires RenderAssetCache"};
@@ -128,19 +168,7 @@ namespace Kans
         try
         {
             auto image    = device->CreateTexture(ProductDescription(data, 0));
-            auto commands = device->CreateCommandList();
-            for (uint32_t mip = 0; mip < data.Mips.size(); ++mip)
-                RecordProductRegion(*device,
-                                    *commands,
-                                    image,
-                                    data,
-                                    mip,
-                                    mip,
-                                    0,
-                                    0,
-                                    (std::max)(1u, data.Width >> mip),
-                                    (std::max)(1u, data.Height >> mip));
-            device->Submit(commands);
+            UploadProductMips(*device, image, data, 0, asyncUpload);
             return CreateRef<Texture2D>(std::move(device), std::move(image), ProductSampling(data));
         }
         catch (const std::exception& e)

@@ -53,7 +53,7 @@ namespace Kans
         }
     } // namespace
 
-    void ParticleRenderFeature::PrewarmMaterials(RenderAssetCache&         cache,
+    bool ParticleRenderFeature::PrewarmMaterials(RenderAssetCache&         cache,
                                                  const VfxSystemAsset&     source,
                                                  bool                      fog,
                                                  const std::set<uint32_t>& samples,
@@ -66,6 +66,7 @@ namespace Kans
             fogLayout->SampleLayout = CreateFogSampleLayout(*cache.GetDevice());
         }
         const GpuMesh empty;
+        bool          complete = true;
         for (const auto& emitter : source.GetData().Emitters)
             for (const auto& renderer : emitter.Settings.Renderers)
             {
@@ -91,12 +92,12 @@ namespace Kans
                             const bool hdr          = shader->OutputSpace == ShaderOutputSpace::LinearHDR || pass.Fog;
                             pass.ColorFormats       = {hdr ? Format::RGBA16Float : Format::RGBA8Unorm};
                             pass.WriteTemporalMasks = false;
-                            PrepareParticleMaterialPipeline(cache, *shader, mesh, pass);
+                            complete &= PrepareParticleMaterialPipeline(cache, *shader, mesh, pass);
                             if (samplesForView == 1)
                             {
                                 pass.WriteTemporalMasks = true;
                                 pass.ColorFormats.push_back(Format::RG8Unorm);
-                                PrepareParticleMaterialPipeline(cache, *shader, mesh, pass);
+                                complete &= PrepareParticleMaterialPipeline(cache, *shader, mesh, pass);
                             }
                             if (!fogLayout)
                                 break;
@@ -111,6 +112,7 @@ namespace Kans
                             for (uint32_t section = 0; section < mesh->Sections.size(); ++section)
                                 prepare(MeshMaterial(renderer, entry, *mesh, section), *mesh);
             }
+        return complete;
     }
 
     void ParticleRenderFeature::Prepare(RenderView&, RenderFrame& frame)

@@ -2306,6 +2306,15 @@ namespace Kans
     }
     std::variant<Ref<Scene>, AssetError> SceneSerializer::DeserializeChecked(const std::filesystem::path& path)
     {
+        auto document = ReadChecked(path);
+        if (auto* error = std::get_if<AssetError>(&document))
+            return std::move(*error);
+        return DeserializeNodeChecked(*std::get<std::shared_ptr<const YAML::Node>>(document));
+    }
+
+    std::variant<std::shared_ptr<const YAML::Node>, AssetError>
+    SceneSerializer::ReadChecked(const std::filesystem::path& path)
+    {
         KANS_PROFILE_SCOPE("Deserialize scene file");
         auto input = ReadProductFile(path, SceneBytes);
         if (auto error = std::get_if<AssetError>(&input))
@@ -2318,8 +2327,7 @@ namespace Kans
             Require(text.find('\0') == std::string::npos, "NUL in Scene file");
             auto documents = YAML::LoadAll(text);
             Require(documents.size() == 1, "Scene requires one YAML document");
-            auto root = documents.front();
-            return DeserializeNodeChecked(root);
+            return std::make_shared<const YAML::Node>(std::move(documents.front()));
         }
         catch (const std::exception& error)
         {
@@ -2328,6 +2336,7 @@ namespace Kans
     }
     std::variant<Ref<Scene>, AssetError> SceneSerializer::DeserializeNodeChecked(const YAML::Node& root, bool clipboard)
     {
+        KANS_PROFILE_SCOPE("Decode scene components");
         try
         {
             Keys(root, {"Version", "Scene", "Entities", "Environment", "PostProcess", "MaterialParameterCollections"});

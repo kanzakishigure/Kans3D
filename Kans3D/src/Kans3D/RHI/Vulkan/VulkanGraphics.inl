@@ -755,6 +755,7 @@ void CheckPipeline(VkResult result, const std::string& name, const VKShader& sha
 bool InjectPipelineFailure(State& state, const std::string& name)
 {
     ++state.PipelineAttempts;
+    std::lock_guard lock(state.PipelineDiagnostics);
     return !state.FailPipeline.empty() && name.find(state.FailPipeline) != std::string::npos;
 }
 
@@ -925,7 +926,7 @@ struct VKPipeline final : Pipeline
             const auto result = InjectPipelineFailure(*Memory.Owner, Desc.DebugName) ? VK_ERROR_UNKNOWN : [&] {
                 KANS_PROFILE_SCOPE("Compile graphics pipeline");
                 KANS_PROFILE_TEXT(shader->DebugName.data(), shader->DebugName.size());
-                KANS_FRAME_STAT(if (Memory.Owner->Native.ProfileFrames) {
+                KANS_FRAME_STAT(if (!s_PipelineDevice && Memory.Owner->Native.ProfileFrames) {
                     ++Memory.Owner->Native.FrameCounters.PipelineCompiles;
                     RecordProfileCompile(Desc.DebugName, true);
                 })

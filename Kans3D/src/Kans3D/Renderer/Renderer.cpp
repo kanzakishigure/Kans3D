@@ -510,7 +510,7 @@ namespace Kans
         const auto extractStart = RenderClockMilliseconds();
         {
             KANS_PROFILE_SCOPE("Synchronize render world");
-            world.Synchronize();
+            world.Synchronize(input.UpdatePrefabs);
         }
         AssetRequestScope loadRequests(view.Assets ? &view.Assets->GetAssetManager() : nullptr, result.MissingAssets);
         const auto hidden    = world.ResolveHiddenEntities(view.HiddenEntities);
@@ -523,7 +523,7 @@ namespace Kans
                 text.Layout->Get().TouchGlyphs();
             GetTextRenderer().Upload(texts);
             // Rasterization can replace placeholders; only invalidated layouts are rebuilt.
-            world.Synchronize();
+            world.Synchronize(input.UpdatePrefabs);
             for (const auto& text : world.CollectTexts(hidden))
                 for (const auto& glyph : text.Layout->Get().Glyphs)
                     result.Complete &=

@@ -65,7 +65,7 @@ namespace Kans
         Vfx::VfxWorld*                   GetVfxWorld() const;
         AssetManager*                 GetAssetManager() const;
         void                          SetAssetManager(AssetManager* assets);
-        void                          Synchronize();
+        void                          Synchronize(bool updatePrefabs = true);
         void                             PrepareVideoTextures(RenderAssetCache&);
         // Includes the ECS generation, so UUID reuse cannot inherit a destroyed entity's motion.
         uint64_t                         TemporalIdentity(UUID entity, UUID instanceRoot) const;

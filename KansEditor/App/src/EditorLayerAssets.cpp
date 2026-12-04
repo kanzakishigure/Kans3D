@@ -351,6 +351,8 @@ namespace Kans
             return *error;
         AssetManagerSpecification spec;
         spec.Target = EditorAssetTarget;
+        if (AsyncSceneOpenEnabled())
+            spec.WorkerCount = 4;
         m_Assets    = CreateScope<AssetManager>(
             std::get<Ref<LooseFileAssetProvider>>(std::move(provider)), std::move(snapshot), std::move(spec));
         AudioSystem::LoadProjectBusLayout(m_ProjectConfig, *m_Assets);
@@ -974,7 +976,11 @@ namespace Kans
         return std::monostate {};
     }
 
-    std::variant<std::monostate, AssetError> EditorLayer::NewScene() { return ActivateScene(CreateRef<Scene>(), {}); }
+    std::variant<std::monostate, AssetError> EditorLayer::NewScene()
+    {
+        CancelSceneOpen();
+        return ActivateScene(CreateRef<Scene>(), {});
+    }
 
     namespace
     {
@@ -997,13 +1003,102 @@ namespace Kans
         auto resolved = SceneFilePath(m_AssetImports.get(), path);
         if (const auto* error = std::get_if<AssetError>(&resolved))
             return *error;
-        auto fullPath  = std::get<std::filesystem::path>(std::move(resolved));
+        auto       fullPath = std::get<std::filesystem::path>(std::move(resolved));
+        const auto filename = fullPath.filename().u8string();
+        KANS_PROFILE_TEXT(filename.data(), filename.size());
+        CancelSceneOpen();
+        if (AsyncSceneOpenEnabled())
+        {
+            m_SceneOpenVersion = m_History.Version();
+            m_SceneOpen.Open(std::move(fullPath));
+            return std::monostate {};
+        }
         auto candidate = SceneSerializer::DeserializeChecked(fullPath);
         if (const auto* error = std::get_if<AssetError>(&candidate))
             return *error;
-        auto activated = ActivateScene(std::get<Ref<Scene>>(std::move(candidate)), std::move(fullPath));
+        return FinishOpenScene(std::get<Ref<Scene>>(std::move(candidate)), std::move(fullPath));
+    }
+
+    void EditorLayer::CancelSceneOpen()
+    {
+        m_SceneOpen.Cancel();
+        m_OpeningScene.reset();
+        m_OpeningScenePath.clear();
+        m_OpeningMaterials.clear();
+        m_SceneOpenTotal = m_SceneOpenPending = 0;
+    }
+
+    void EditorLayer::PumpSceneOpen()
+    {
+        if (!m_SceneOpen.IsOpening() && !m_OpeningScene)
+        {
+            m_SceneOpen.Poll(); // Reap a cancelled read.
+            return;
+        }
+        KANS_PROFILE_SCOPE("Advance editor scene open");
+        if (auto result = m_SceneOpen.Poll())
+        {
+            if (const auto* error = std::get_if<AssetError>(&result->SceneDocument))
+            {
+                Record(*error);
+                return;
+            }
+            const auto& document  = std::get<std::shared_ptr<const YAML::Node>>(result->SceneDocument);
+            auto        candidate = SceneSerializer::DeserializeNodeChecked(*document);
+            if (const auto* error = std::get_if<AssetError>(&candidate))
+            {
+                Record(*error);
+                return;
+            }
+            m_OpeningScene     = std::get<Ref<Scene>>(std::move(candidate));
+            m_OpeningScenePath = std::move(result->Path);
+            m_OpeningScene->SetPrefabAssetManager(m_Assets.get());
+            m_OpeningScene->BeginLoad({}, false);
+            const auto state = m_OpeningScene->GetLoadState();
+            for (const auto& [key, failure] : state.Assets.Items)
+                if (!failure && (key.second == AssetType::Material || key.second == AssetType::Shader))
+                    m_OpeningMaterials.push_back(key);
+            return;
+        }
+        if (!m_OpeningScene)
+            return;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(4);
+        m_OpeningScene->PumpLoad(deadline);
+        const auto state = m_OpeningScene->GetLoadState();
+        const auto& cache = m_Viewport->GetAssetCache();
+        if (state.IsReady() && cache)
+            while (!m_OpeningMaterials.empty() && std::chrono::steady_clock::now() < deadline)
+            {
+                const auto [id, type] = m_OpeningMaterials.front();
+                if (type == AssetType::Shader)
+                    cache->GetShader(id);
+                else
+                    cache->GetMaterialBindings(id);
+                m_OpeningMaterials.pop_front();
+            }
+        m_SceneOpenPending = state.PendingCount() + (cache ? m_OpeningMaterials.size() : 0);
+        m_SceneOpenTotal   = (std::max)(m_SceneOpenTotal, m_SceneOpenPending);
+        if (m_SceneOpenPending && !state.HasFailures())
+            return;
+        m_OpeningMaterials.clear();
+        auto path     = std::exchange(m_OpeningScenePath, {});
+        auto scene    = std::move(m_OpeningScene);
+        auto activate = [this, scene = std::move(scene), path]() mutable {
+            Record(FinishOpenScene(std::move(scene), std::move(path)));
+        };
+        if (m_History.Version() != m_SceneOpenVersion || m_EditPending)
+            ConfirmDiscard("opening " + path.filename().u8string(), std::move(activate));
+        else
+            activate();
+    }
+
+    std::variant<std::monostate, AssetError> EditorLayer::FinishOpenScene(Ref<Scene> scene, std::filesystem::path path)
+    {
+        auto activated = ActivateScene(std::move(scene), std::move(path));
         if (!std::holds_alternative<std::monostate>(activated))
             return activated;
+        if (AsyncSceneOpenEnabled())
+            m_Viewport->BeginSceneRenderPreparation();
         // Post-processing comes from the scene settings; the editor view starts with the scene
         // camera's anti-aliasing, which the viewport's camera menu can still change.
         if (Entity camera = m_ActiveScene->GetCameraEntity())

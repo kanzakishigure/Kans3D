@@ -35,6 +35,7 @@ namespace Kans
         std::shared_ptr<const void> GeometryIdentity() const;
 
         Ref<const MeshAsset>                                   DeferredSource;
+        bool                                                   UseTransferUpload = false;
         std::shared_ptr<RenderHardware::Device> Device;
         mutable RenderHardware::Handle<RenderHardware::Buffer> Vertices, Indices, NormalLines, SmoothNormals;
         RenderHardware::Handle<RenderHardware::Buffer>         Skin, NormalSkin, BindPalette;
@@ -224,6 +225,9 @@ namespace Kans
         void BeginFrame(uint64_t unusedFrames = 600);
         void BeginTextureStreaming(bool lowQuality);
         bool IsStreamingTextures() const { return m_TextureStreaming.Active(); }
+        bool                  AsyncMaterialPipelines() const { return m_AsyncMaterialPipelines; }
+        void                  SetAsyncMaterialPipelines(bool value) { m_AsyncMaterialPipelines = value; }
+        void                  SetHeadlessTextureWarmup(bool value) { m_HeadlessTextureWarmup = value; }
         void WantMaterialTextures(const GpuMaterialBindings& bindings, float projectedPixels, float uvSpan);
         TextureStreamingStats GetTextureStreamingStats() const;
         void KeepShadersResident(const std::shared_ptr<const std::set<AssetID>>& shaders);
@@ -393,6 +397,8 @@ namespace Kans
         std::unordered_map<AssetID, Entry<MaterialDataAsset, GpuMaterial>> m_Materials;
         std::unordered_map<AssetID, Entry<TextureAsset, Ref<Texture2D>>>   m_Textures;
         TextureStreaming                                                    m_TextureStreaming;
+        bool                                                                m_AsyncMaterialPipelines        = false;
+        bool                                                                m_HeadlessTextureWarmup         = false;
         uint64_t                                                            m_AutomaticTextureBudget        = 0;
         uint64_t                                                            m_TextureBudgetFrame            = 0;
         double                                                              m_FullTextureUploadMilliseconds = 0;

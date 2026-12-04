@@ -16,7 +16,7 @@ namespace Kans::RenderHardware
         bool                                    Validation                = false;
         bool                                    SynchronizationValidation = false;
         std::function<void(const std::string&)> ValidationError;
-        bool                                    DebugUtils = true;
+        bool                                    DebugUtils                 = true;
         bool                                    AsynchronousHeadlessFrames = false;
         bool                                    DisableIndirectCount       = false;
         bool                                    DisableBindlessMaterial    = false;
@@ -27,8 +27,16 @@ namespace Kans::RenderHardware
         bool        Validation = false;
     };
     // Retire the slot before scene update and return the time spent waiting on its fence.
-    double                  PrepareVulkanHeadlessFrame(Device& device);
-    uint64_t                GetVulkanQueueSubmits(const Device& device);
+    double   PrepareVulkanHeadlessFrame(Device& device);
+    uint64_t GetVulkanQueueSubmits(const Device& device);
+    struct InitialUpload
+    {
+        Handle<Buffer>     Staging;
+        Handle<Buffer>     BufferTarget;
+        Handle<Texture>    TextureTarget;
+        TextureSubresource Subresource;
+    };
+    void                    SubmitVulkanInitialUploads(Device&, const std::vector<InitialUpload>&);
     void                    FlushVulkanPipelineCache(Device&) noexcept;
     VulkanDeviceIdentity    GetVulkanDeviceIdentity(const Device& device);
     std::unique_ptr<Device> CreateVulkanDevice(const DeviceDesc& desc = {});

@@ -19,7 +19,8 @@ namespace Kans
         TextureStreaming();
         bool Enabled() const { return m_Enabled; }
         bool Active() const { return m_Enabled && m_Frame != 0; }
-        bool BeginFrame(RenderHardware::Device& device, uint64_t budget, uint64_t uploadBudget);
+        bool
+        BeginFrame(RenderHardware::Device& device, uint64_t budget, uint64_t uploadBudget, bool asyncUpload = false);
         void Load(const Ref<const TextureAsset>& source, const std::shared_ptr<RenderHardware::Device>& device);
         void Remove(AssetID id);
         void Clear();
@@ -34,7 +35,7 @@ namespace Kans
             Ref<const TextureAsset>  Source;
             Ref<Texture2D>           Texture;
             Image                    Upload;
-            uint32_t                 Tail = 0, First = 0, UploadMip = 0, FinestWanted = 0;
+            uint32_t                 Tail = 0, First = 0, UploadFirst = 0, UploadMip = 0, FinestWanted = 0;
             size_t                   UploadedTexels = 0;
             uint64_t                 UpgradeBytes   = 0;
             std::array<uint64_t, 32> WantedAt {};
@@ -57,6 +58,6 @@ namespace Kans
         std::shared_ptr<RenderHardware::Device>           m_Device;
         uint64_t m_Frame = 0, m_Budget = 0, m_UploadBudget = 0, m_Uploaded = 0, m_ResidentBytes = 0;
         double   m_UploadMilliseconds = 0;
-        bool     m_Enabled, m_Changed = false;
+        bool     m_Enabled, m_Changed = false, m_AsyncUpload = false;
     };
 } // namespace Kans
