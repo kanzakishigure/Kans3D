@@ -7,6 +7,7 @@
 #include <glm/gtc/type_ptr.hpp>
 #include "Kans3D/Asset/Runtime/MaterialBindings.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/Renderer/Shading/MeshInstances.h"
 
@@ -40,6 +41,9 @@ namespace Kans
             mesh.VertexCount      = uint32_t(data.Vertices.size());
             mesh.IndexCount       = uint32_t(data.Indices.size());
             mesh.LocalBounds      = data.LocalBounds;
+            const auto density    = data.UvDensity >= 0.f ? data.UvDensity : ComputeMeshUvDensity(data);
+            mesh.UvSpan =
+                mesh.LocalBounds.IsValid() ? density * glm::length(mesh.LocalBounds.Max - mesh.LocalBounds.Min) : 0.f;
             mesh.Sections         = data.Sections;
             uint32_t offset       = mesh.IndexCount;
             for (const auto& source : data.Lods)
@@ -77,8 +81,8 @@ namespace Kans
                         lines[cursor++] = value;
                     lines[cursor++] = end;
                 }
-            auto buffer =
-                mesh.Device->CreateBuffer({lines.size() * sizeof(float), BufferUsage::Vertex, MemoryUsage::Upload});
+            auto buffer = mesh.Device->CreateBuffer(
+                {lines.size() * sizeof(float), BufferUsage::Vertex, MemoryUsage::Upload, {}, true});
             buffer->Write(0, lines.data(), lines.size() * sizeof(float));
             mesh.NormalLines = std::move(buffer);
             return lines;
@@ -112,7 +116,7 @@ namespace Kans
             using namespace RenderHardware;
             const auto upload = [&](const auto& stream, BufferUsage usage) {
                 const auto bytes  = stream.size() * sizeof(stream[0]);
-                auto       buffer = mesh.Device->CreateBuffer({bytes, usage, MemoryUsage::Upload});
+                auto       buffer = mesh.Device->CreateBuffer({bytes, usage, MemoryUsage::Upload, {}, true});
                 buffer->Write(0, stream.data(), bytes);
                 return buffer;
             };
@@ -121,7 +125,7 @@ namespace Kans
                                            BufferUsage::Vertex | BufferUsage::Storage;
             auto       vertexBuffer  = upload(vertices, vertexUsage);
             auto       indexBuffer   = mesh.Device->CreateBuffer(
-                {MeshIndexStreamSize(data) * sizeof(uint32_t), BufferUsage::Index, MemoryUsage::Upload});
+                {MeshIndexStreamSize(data) * sizeof(uint32_t), BufferUsage::Index, MemoryUsage::Upload, {}, true});
             WriteMeshIndices(*indexBuffer, 0, data);
             auto       smoothBuffer  = data.HasSmoothNormals() ? upload(smooth, vertexUsage) : nullptr;
             mesh.Vertices      = std::move(vertexBuffer);
@@ -934,21 +938,25 @@ namespace Kans
                 (std::max)(vertices, size_t((std::min<uint64_t>)(bufferLimit, vertexChunkBytes)) / vertexStride);
             const auto indexCapacity =
                 (std::max)(indices, size_t((std::min<uint64_t>)(bufferLimit, indexChunkBytes)) / indexStride);
-            Chunk chunk {
-                Ranges(vertexCapacity),
-                Ranges(indexCapacity),
-                device.CreateBuffer({vertexCapacity * vertexStride,
-                                     BufferUsage::Vertex,
-                                     MemoryUsage::Upload,
-                                     "Static geometry vertices"}),
-                device.CreateBuffer(
-                    {indexCapacity * indexStride, BufferUsage::Index, MemoryUsage::Upload, "Static geometry indices"}),
-                smooth ? device.CreateBuffer({vertexCapacity * smoothStride,
+            Chunk chunk {Ranges(vertexCapacity),
+                         Ranges(indexCapacity),
+                         device.CreateBuffer({vertexCapacity * vertexStride,
                                               BufferUsage::Vertex,
                                               MemoryUsage::Upload,
-                                              "Static geometry smooth normals"}) :
-                         nullptr,
-                {}};
+                                              "Static geometry vertices",
+                                              true}),
+                         device.CreateBuffer({indexCapacity * indexStride,
+                                              BufferUsage::Index,
+                                              MemoryUsage::Upload,
+                                              "Static geometry indices",
+                                              true}),
+                         smooth ? device.CreateBuffer({vertexCapacity * smoothStride,
+                                                       BufferUsage::Vertex,
+                                                       MemoryUsage::Upload,
+                                                       "Static geometry smooth normals",
+                                                       true}) :
+                                  nullptr,
+                         {}};
             auto geometry = place(chunk);
             chunks.push_back(std::move(chunk));
             return geometry;
@@ -1036,13 +1044,75 @@ namespace Kans
                 if (entry.Value)
                     entry.Value->Group.reset();
     }
-    Ref<Texture2D> RenderAssetCache::GetTexture(AssetID id)
+    void RenderAssetCache::InvalidateTextureBindings()
+    {
+        ++m_MaterialSamplerRevision;
+        const auto clear = [](GpuMaterialBindings& binding) {
+            binding.Group.reset();
+            binding.Images.clear();
+            binding.Prepared = {};
+            binding.BiasedGroups.clear();
+            binding.Bindless.clear();
+        };
+        for (auto* entries : {&m_Bindings, &m_StandardBindings})
+            for (auto& [key, entry] : *entries)
+                if (entry.Value)
+                    clear(*entry.Value);
+        for (auto& [key, entry] : m_InstanceBindings)
+            for (auto& value : entry.Pool)
+                clear(*value);
+    }
+
+    void RenderAssetCache::BeginTextureStreaming(bool lowQuality)
+    {
+        if (!m_TextureStreaming.Enabled())
+            return;
+        auto               device     = GetDevice();
+        const auto&        settings   = KansFileSystem::GetProjectTextureStreamingSettings();
+        constexpr uint64_t mib        = 1024 * 1024;
+        const auto [frame, completed] = device->GetFrameSerials();
+        if (!settings.PoolMiB && (!m_TextureBudgetFrame || frame - m_TextureBudgetFrame >= 60))
+        {
+            const auto memory     = device->GetMemoryProfile();
+            uint64_t   heapBudget = 0;
+            for (uint32_t i = 0; i < memory.HeapCount; ++i)
+                if (memory.Heaps[i].DeviceLocal)
+                    heapBudget = (std::max)(heapBudget, memory.Heaps[i].BudgetBytes);
+            const uint64_t reserve   = memory.RenderTargetBytes + memory.MeshBytes + 512 * mib;
+            m_AutomaticTextureBudget = heapBudget > reserve ? heapBudget - reserve : 0;
+            m_TextureBudgetFrame     = frame;
+        }
+        const auto budget = settings.PoolMiB ? settings.PoolMiB * mib : m_AutomaticTextureBudget / (lowQuality ? 2 : 1);
+        if (m_TextureStreaming.BeginFrame(*device, budget, uint64_t(settings.UploadKiB) * 1024))
+            InvalidateTextureBindings();
+    }
+
+    void
+    RenderAssetCache::WantMaterialTextures(const GpuMaterialBindings& bindings, float projectedPixels, float uvSpan)
+    {
+        for (const auto& [slot, id] : bindings.Textures)
+        {
+            if (const auto found = m_Textures.find(id); found != m_Textures.end())
+                found->second.LastUsedFrame = m_Frame;
+            m_TextureStreaming.Want(id, projectedPixels, uvSpan);
+        }
+    }
+
+    TextureStreamingStats RenderAssetCache::GetTextureStreamingStats() const
+    {
+        auto stats = m_TextureStreaming.GetStats();
+        stats.UploadMilliseconds += m_FullTextureUploadMilliseconds;
+        return stats;
+    }
+
+    Ref<Texture2D> RenderAssetCache::GetTexture(AssetID id, bool projectedDemand)
     {
         auto* texture = Resolve(m_Textures, id, [&](const TextureAsset& asset) {
             KANS_PROFILE_SCOPE("Complete and upload texture asset");
             std::variant<Ref<Texture2D>, AssetError> uploaded;
             if (asset.GetData().RenderTexture)
             {
+                m_TextureStreaming.Remove(id);
                 const auto& spec = *asset.GetData().RenderTexture;
                 using namespace RenderHardware;
                 TextureDesc desc;
@@ -1073,8 +1143,26 @@ namespace Kans
                 m_VideoTextures.erase(id);
                 uploaded = texture;
             }
+            else if (m_TextureStreaming.Active() && asset.GetData().Kind == TextureKind::Texture2D)
+            {
+                try
+                {
+                    m_TextureStreaming.Load(m_Textures.at(id).Source, GetDevice());
+                    uploaded = Ref<Texture2D>();
+                }
+                catch (const std::exception& error)
+                {
+                    m_TextureStreaming.Remove(id);
+                    uploaded = AssetError {AssetErrorCode::InvalidData, error.what()};
+                }
+            }
             else
+            {
+                const auto start = std::chrono::steady_clock::now();
                 uploaded = Texture2D::CreateFromProduct(asset.GetData(), GetDevice());
+                m_FullTextureUploadMilliseconds +=
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            }
             if (std::holds_alternative<Ref<Texture2D>>(uploaded))
             {
                 // Drop obsolete cached descriptors. Recorded commands still retain their snapshots.
@@ -1092,11 +1180,16 @@ namespace Kans
             if (const auto& spec = m_Textures.at(id).Source->GetData().RenderTexture;
                 spec && spec->Update != RenderTextureUpdate::Video)
                 m_PendingRenderTextures.insert(id);
-        return texture ? *texture : nullptr;
+        if (texture && *texture)
+            return *texture;
+        if (!projectedDemand)
+            m_TextureStreaming.Want(id, std::numeric_limits<float>::infinity(), 1.f);
+        return m_TextureStreaming.Get(id);
     }
-    RenderHardware::Handle<RenderHardware::Texture> RenderAssetCache::GetTextureResource(AssetID id)
+    RenderHardware::Handle<RenderHardware::Texture> RenderAssetCache::GetTextureResource(AssetID id,
+                                                                                         bool    projectedDemand)
     {
-        auto view = GetTexture(id);
+        auto view = GetTexture(id, projectedDemand);
         return view ? view->GetResource() : nullptr;
     }
 
@@ -1254,7 +1347,7 @@ namespace Kans
                 {
                     const auto status = m_Assets.Request<TextureAsset>(id);
                     stable &= status.IsReady() && !status.Asset->GetData().RenderTexture;
-                    texture = GetTexture(id);
+                    texture = GetTexture(id, shader.Domain == ShaderDomain::Surface);
                     if (texture)
                     {
                         const auto& desc   = texture->GetSampling();
@@ -1579,6 +1672,7 @@ namespace Kans
     void RenderAssetCache::BeginFrame(uint64_t unusedFrames)
     {
         KANS_PROFILE_SCOPE("Render asset cache frame maintenance");
+        m_FullTextureUploadMilliseconds = 0;
         for (auto it = m_InstanceBindings.begin(); it != m_InstanceBindings.end();)
             if (it->second.Source.expired() || it->second.Base.expired() ||
                 m_Frame - it->second.LastUsedFrame > unusedFrames)
@@ -1620,7 +1714,16 @@ namespace Kans
         if (m_StaticGeometry)
             m_StaticGeometry->Reclaim();
         evict(m_Materials);
-        evict(m_Textures);
+        for (auto it = m_Textures.begin(); it != m_Textures.end();)
+        {
+            if (m_Frame - it->second.LastUsedFrame <= unusedFrames)
+            {
+                ++it;
+                continue;
+            }
+            m_TextureStreaming.Remove(it->first);
+            it = m_Textures.erase(it);
+        }
         for (auto it = m_RenderTextures.begin(); it != m_RenderTextures.end();)
             it = !m_Textures.count(it->first) ? m_RenderTextures.erase(it) : std::next(it);
         for (auto it = m_VideoTextures.begin(); it != m_VideoTextures.end();)
@@ -1662,6 +1765,7 @@ namespace Kans
         m_Streams.clear();
         m_Materials.clear();
         m_Textures.clear();
+        m_TextureStreaming.Clear();
         m_RenderTextures.clear();
         m_VideoTextures.clear();
         m_VideoPipeline.reset();

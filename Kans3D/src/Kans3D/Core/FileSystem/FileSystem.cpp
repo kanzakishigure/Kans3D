@@ -43,14 +43,24 @@ namespace Kans
     namespace
     {
         MeshLodSettings s_ProjectMeshLod;
+        TextureStreamingSettings s_ProjectTextureStreaming;
     }
     const MeshLodSettings& KansFileSystem::GetProjectMeshLodSettings() { return s_ProjectMeshLod; }
     void KansFileSystem::SetProjectMeshLodSettings(const MeshLodSettings& settings) { s_ProjectMeshLod = settings; }
+    const TextureStreamingSettings& KansFileSystem::GetProjectTextureStreamingSettings()
+    {
+        return s_ProjectTextureStreaming;
+    }
+    void KansFileSystem::SetProjectTextureStreamingSettings(const TextureStreamingSettings& settings)
+    {
+        s_ProjectTextureStreaming = settings;
+    }
 
     void KansFileSystem::SetProject(const ProjectConfig& config)
     {
         SetProjectPhysicsSettings(config.Physics);
         SetProjectMeshLodSettings(config.MeshLod);
+        SetProjectTextureStreamingSettings(config.TextureStreaming);
         s_ProjectRoot = std::filesystem::absolute(config.RootDirectory).lexically_normal();
         s_AssetFolder = (s_ProjectRoot / config.AssetDirectory).lexically_normal();
     }

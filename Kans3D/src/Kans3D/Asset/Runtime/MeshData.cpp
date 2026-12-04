@@ -9,6 +9,23 @@
 
 namespace Kans
 {
+    float ComputeMeshUvDensity(const MeshData& mesh)
+    {
+        double positionLengthSquared = 0, uvLengthSquared = 0;
+        for (size_t i = 0; i + 2 < mesh.Indices.size(); i += 3)
+            for (size_t edge = 0; edge < 3; ++edge)
+            {
+                const auto&      a        = mesh.Vertices[mesh.Indices[i + edge]];
+                const auto&      b        = mesh.Vertices[mesh.Indices[i + (edge + 1) % 3]];
+                const glm::dvec3 position = glm::dvec3(a.Position[0], a.Position[1], a.Position[2]) -
+                                            glm::dvec3(b.Position[0], b.Position[1], b.Position[2]);
+                const glm::dvec2 uv       = glm::dvec2(a.UV[0], a.UV[1]) - glm::dvec2(b.UV[0], b.UV[1]);
+                positionLengthSquared += glm::dot(position, position);
+                uvLengthSquared += glm::dot(uv, uv);
+            }
+        const double density = positionLengthSquared > 0 ? std::sqrt(uvLengthSquared / positionLengthSquared) : 0;
+        return float((std::min)(density, double((std::numeric_limits<float>::max)())));
+    }
     const MeshData& MeshAsset::GetData() const
     {
         if (!m_Geometry)

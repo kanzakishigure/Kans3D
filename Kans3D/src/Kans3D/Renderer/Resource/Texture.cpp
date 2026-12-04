@@ -15,7 +15,92 @@ namespace Kans
     {
         if (!m_Device || !m_Image || m_Image->GetDesc().Dimension != RenderHardware::TextureDimension::Texture2D)
             throw std::invalid_argument("Texture2D requires a device and a 2D image");
+        m_Width  = m_Image->GetDesc().Width;
+        m_Height = m_Image->GetDesc().Height;
     }
+    RenderHardware::TextureDesc Texture2D::ProductDescription(const TextureData& data, uint32_t firstMip)
+    {
+        using namespace RenderHardware;
+        TextureDesc desc;
+        desc.Width          = (std::max)(1u, data.Width >> firstMip);
+        desc.Height         = (std::max)(1u, data.Height >> firstMip);
+        desc.MipLevels      = uint32_t(data.Mips.size()) - firstMip;
+        desc.ProductTexture = true;
+        desc.Usage          = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::CopySource |
+                              RenderHardware::TextureUsage::CopyDestination;
+        switch (data.Format)
+        {
+            case TexturePixelFormat::R8:
+                desc.PixelFormat = Format::R8Unorm;
+                break;
+            case TexturePixelFormat::RG8:
+                desc.PixelFormat = Format::RG8Unorm;
+                break;
+            case TexturePixelFormat::RGBA8:
+                desc.PixelFormat = data.ColorSpace == TextureColorSpace::SRGB ? Format::RGBA8Srgb : Format::RGBA8Unorm;
+                break;
+            case TexturePixelFormat::RGBA32Float:
+                desc.PixelFormat = Format::RGBA32Float;
+                break;
+        }
+        return desc;
+    }
+
+    RenderHardware::SamplerDesc Texture2D::ProductSampling(const TextureData& data)
+    {
+        using namespace RenderHardware;
+        SamplerDesc sampling;
+        sampling.Min = sampling.Mag = sampling.Mip =
+            data.Filter == TextureFilter::Nearest ? Filter::Nearest : Filter::Linear;
+        sampling.U = sampling.V = sampling.W = data.Wrap == TextureWrap::Clamp  ? AddressMode::ClampToEdge :
+                                               data.Wrap == TextureWrap::Mirror ? AddressMode::MirrorRepeat :
+                                                                                  AddressMode::Repeat;
+        return sampling;
+    }
+
+    void Texture2D::RecordProductRegion(RenderHardware::Device&                                device,
+                                        RenderHardware::CommandList&                           commands,
+                                        const RenderHardware::Handle<RenderHardware::Texture>& image,
+                                        const TextureData&                                     data,
+                                        uint32_t                                               sourceMip,
+                                        uint32_t                                               destinationMip,
+                                        uint32_t                                               x,
+                                        uint32_t                                               y,
+                                        uint32_t                                               width,
+                                        uint32_t                                               height)
+    {
+        using namespace RenderHardware;
+        const auto&  source       = data.Mips[sourceMip].Pixels;
+        const size_t sourceHeight = (std::max)(1u, data.Height >> sourceMip);
+        const size_t sourceWidth  = (std::max)(1u, data.Width >> sourceMip);
+        const size_t stride       = source.size() / sourceHeight;
+        const size_t texel        = stride / sourceWidth;
+        const size_t row          = size_t(width) * texel;
+        const size_t bytes        = row * height;
+        auto         upload       = device.CreateBuffer({bytes, BufferUsage::CopySource, MemoryUsage::Upload});
+        // Authored UV v=0 addresses the bottom of imported images. Float Products are little-endian.
+        const bool     flip        = data.Origin == TextureOrigin::TopLeft;
+        const uint32_t endianProbe = 1;
+        const bool     swapFloats =
+            *reinterpret_cast<const uint8_t*>(&endianProbe) == 0 && data.Format == TexturePixelFormat::RGBA32Float;
+        if (!flip && !swapFloats && row == stride)
+            upload->Write(0, source.data() + y * stride, bytes);
+        else
+        {
+            std::vector<std::byte> packed(bytes);
+            for (size_t line = 0; line < height; ++line)
+            {
+                const size_t sourceRow = flip ? sourceHeight - 1 - (y + line) : y + line;
+                std::memcpy(packed.data() + line * row, source.data() + sourceRow * stride + x * texel, row);
+            }
+            if (swapFloats)
+                for (size_t offset = 0; offset < bytes; offset += 4)
+                    std::reverse(packed.data() + offset, packed.data() + offset + 4);
+            upload->Write(0, packed.data(), bytes);
+        }
+        commands.CopyBufferToTextureRegion(upload, 0, image, x, y, width, height, {destinationMip, 0});
+    }
+
     uintptr_t Texture2D::GetImGuiTextureID() const { return m_Device->GetImGuiTextureID(m_Image, &m_Sampling); }
     std::variant<Ref<Texture2D>, AssetError>
     Texture2D::CreateFromProduct(const TextureData& data, std::shared_ptr<RenderHardware::Device> device)
@@ -42,66 +127,21 @@ namespace Kans
         }
         try
         {
-            using namespace RenderHardware;
-            TextureDesc desc;
-            desc.Width     = data.Width;
-            desc.Height    = data.Height;
-            desc.MipLevels = uint32_t(data.Mips.size());
-            desc.Usage     = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::CopySource |
-                             RenderHardware::TextureUsage::CopyDestination;
-            switch (data.Format)
-            {
-                case TexturePixelFormat::R8:
-                    desc.PixelFormat = Format::R8Unorm;
-                    break;
-                case TexturePixelFormat::RG8:
-                    desc.PixelFormat = Format::RG8Unorm;
-                    break;
-                case TexturePixelFormat::RGBA8:
-                    desc.PixelFormat =
-                        data.ColorSpace == TextureColorSpace::SRGB ? Format::RGBA8Srgb : Format::RGBA8Unorm;
-                    break;
-                case TexturePixelFormat::RGBA32Float:
-                    desc.PixelFormat = Format::RGBA32Float;
-                    break;
-            }
-            auto image    = device->CreateTexture(desc);
+            auto image    = device->CreateTexture(ProductDescription(data, 0));
             auto commands = device->CreateCommandList();
-            for (uint32_t mip = 0; mip < desc.MipLevels; ++mip)
-            {
-                const auto&            source = data.Mips[mip].Pixels;
-                std::vector<std::byte> bytes(source.size());
-                const size_t           height = std::max(1u, data.Height >> mip), row = source.size() / height;
-                // Authored UV v=0 addresses the bottom of an imported image on
-                // every backend. Framebuffer/copy Origin controls rendered image
-                // rows, not the UV convention of mesh/material asset data.
-                const bool flip = data.Origin == TextureOrigin::TopLeft;
-                for (size_t y = 0; y < height; ++y)
-                {
-                    const auto* input = source.data() + (flip ? height - 1 - y : y) * row;
-                    if (data.Format != TexturePixelFormat::RGBA32Float)
-                        std::memcpy(bytes.data() + y * row, input, row);
-                    else
-                        for (size_t x = 0; x < row; x += 4)
-                        {
-                            uint32_t bits = 0;
-                            for (size_t b = 0; b < 4; ++b)
-                                bits |= uint32_t(std::to_integer<uint8_t>(input[x + b])) << (b * 8);
-                            std::memcpy(bytes.data() + y * row + x, &bits, 4);
-                        }
-                }
-                auto upload = device->CreateBuffer({bytes.size(), BufferUsage::CopySource, MemoryUsage::Upload});
-                upload->Write(0, bytes.data(), bytes.size());
-                commands->CopyBufferToTexture(upload, 0, image, {mip, 0});
-            }
+            for (uint32_t mip = 0; mip < data.Mips.size(); ++mip)
+                RecordProductRegion(*device,
+                                    *commands,
+                                    image,
+                                    data,
+                                    mip,
+                                    mip,
+                                    0,
+                                    0,
+                                    (std::max)(1u, data.Width >> mip),
+                                    (std::max)(1u, data.Height >> mip));
             device->Submit(commands);
-            SamplerDesc sampling;
-            sampling.Min = sampling.Mag = sampling.Mip =
-                data.Filter == TextureFilter::Nearest ? Filter::Nearest : Filter::Linear;
-            sampling.U = sampling.V = sampling.W = data.Wrap == TextureWrap::Clamp  ? AddressMode::ClampToEdge :
-                                                   data.Wrap == TextureWrap::Mirror ? AddressMode::MirrorRepeat :
-                                                                                      AddressMode::Repeat;
-            return CreateRef<Texture2D>(std::move(device), std::move(image), sampling);
+            return CreateRef<Texture2D>(std::move(device), std::move(image), ProductSampling(data));
         }
         catch (const std::exception& e)
         {

@@ -7,6 +7,7 @@
 #include <glm/glm.hpp>
 #include "Kans3D/RHI/RHI.h"
 #include "Kans3D/Renderer/Passes/AntiAliasing.h"
+#include "TextureStreamingSettings.h"
 
 namespace Kans
 {
@@ -121,6 +122,7 @@ namespace Kans
         uint64_t CachedShadowCasters = 0, StaticShadowCastersRendered = 0, MovableShadowCastersRendered = 0;
         uint64_t StaticShadowCacheBytes = 0;
         uint32_t ShadowCacheHits = 0, ShadowCacheMisses = 0;
+        TextureStreamingStats TextureStreaming;
 #ifndef KS_DIST
         RenderHardware::DrawCategoryTotals                         DrawCategories {};
         RenderHardware::DeviceFrameCounters                        DeviceWork;

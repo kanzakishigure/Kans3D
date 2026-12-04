@@ -532,6 +532,7 @@ namespace Kans
         if (view.Assets)
         {
             view.Assets->BeginFrame();
+            view.Assets->BeginTextureStreaming(view.Quality == ScalabilityTier::Low);
             world.PrepareVideoTextures(*view.Assets);
         }
         size_t worldDrawCount = 0;
@@ -950,6 +951,8 @@ namespace Kans
                 storage->End();
             }
         statistics.TotalMilliseconds     = RenderClockMilliseconds() - totalStart;
+        if (view.Assets)
+            statistics.TextureStreaming = view.Assets->GetTextureStreamingStats();
 #ifndef KS_DIST
         if (profile)
         {

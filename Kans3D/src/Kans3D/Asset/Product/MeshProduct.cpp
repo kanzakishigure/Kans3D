@@ -13,7 +13,7 @@ namespace Kans
     {
         constexpr uint32_t kMagic        = 0x48534d4b; // KMSH, little endian
         constexpr uint32_t kAliasMagic   = 0x414d534b; // KSMA, little endian
-        constexpr uint32_t kVersion      = 9;
+        constexpr uint32_t kVersion      = 10;
         constexpr size_t   kMaximumBytes = 512 * 1024 * 1024;
         static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
                       "Mesh Products require IEEE 754 binary32");
@@ -131,13 +131,14 @@ namespace Kans
         std::vector<std::byte> bytes;
         bytes.reserve(size);
         Write(bytes, kMagic);
-        Write(bytes,
-              !mesh.Lods.empty()                             ? kVersion :
-              !mesh.ImportedClothMaxDistance.empty()         ? 8u :
-              mesh.HasSmoothNormals()                        ? 7u :
-              !mesh.MorphTargets.empty()                     ? 6u :
-              mesh.VertexFormat == MeshVertexFormat::Skinned ? 5u :
-                                                               3u);
+        const uint32_t version = mesh.UvDensity >= 0.f                          ? kVersion :
+                                 !mesh.Lods.empty()                             ? 9u :
+                                 !mesh.ImportedClothMaxDistance.empty()         ? 8u :
+                                 mesh.HasSmoothNormals()                        ? 7u :
+                                 !mesh.MorphTargets.empty()                     ? 6u :
+                                 mesh.VertexFormat == MeshVertexFormat::Skinned ? 5u :
+                                                                                  3u;
+        Write(bytes, version);
         Write(bytes, static_cast<uint32_t>(AssetType::StaticMesh));
         Write(bytes, static_cast<uint32_t>(mesh.VertexFormat));
         Write(bytes, uint32_t(mesh.Vertices.size()));
@@ -187,8 +188,7 @@ namespace Kans
                     WriteBounds(bytes, b);
             }
         }
-        if (!mesh.MorphTargets.empty() || mesh.HasSmoothNormals() || !mesh.ImportedClothMaxDistance.empty() ||
-            !mesh.Lods.empty())
+        if (version >= 6)
         {
             Write(bytes, uint32_t(mesh.MorphTargets.size()));
             for (const auto& t : mesh.MorphTargets)
@@ -206,18 +206,18 @@ namespace Kans
                 }
             }
         }
-        if (mesh.HasSmoothNormals() || !mesh.ImportedClothMaxDistance.empty() || !mesh.Lods.empty())
+        if (version >= 7)
         {
             Write(bytes, uint32_t(mesh.SmoothNormals.size()));
             for (const auto& n : mesh.SmoothNormals)
                 WriteFloats(bytes, n);
         }
-        if (!mesh.ImportedClothMaxDistance.empty() || !mesh.Lods.empty())
+        if (version >= 8)
         {
             Write(bytes, uint32_t(mesh.ImportedClothMaxDistance.size()));
             WriteFloats(bytes, mesh.ImportedClothMaxDistance);
         }
-        if (!mesh.Lods.empty())
+        if (version >= 9)
         {
             Write(bytes, uint32_t(mesh.Lods.size()));
             for (const auto& lod : mesh.Lods)
@@ -231,6 +231,8 @@ namespace Kans
                     Write(bytes, index);
             }
         }
+        if (version >= 10)
+            WriteFloat(bytes, mesh.UvDensity);
         return bytes;
     }
 
@@ -295,7 +297,7 @@ namespace Kans
             if (reader.Read<uint32_t>() != kMagic)
                 return AssetError {AssetErrorCode::InvalidData, "Invalid Mesh Product magic"};
             const auto version = reader.Read<uint32_t>();
-            if (version != kVersion && version != 3 && version != 5 && version != 6 && version != 7 && version != 8)
+            if (version != kVersion && version != 3 && (version < 5 || version > 9))
                 return AssetError {AssetErrorCode::UnsupportedVersion, "Unsupported Mesh Product version"};
             if (reader.Read<uint32_t>() != static_cast<uint32_t>(AssetType::StaticMesh))
                 return AssetError {AssetErrorCode::InvalidData, "Invalid Mesh Product type"};
@@ -409,7 +411,7 @@ namespace Kans
             if (version >= 9)
             {
                 const auto levels = reader.Read<uint32_t>();
-                if (!levels || levels >= MeshLodLimit)
+                if ((!levels && version == 9) || levels >= MeshLodLimit)
                     throw std::runtime_error("Invalid mesh LOD count");
                 mesh.Lods.resize(levels);
                 for (auto& lod : mesh.Lods)
@@ -426,6 +428,12 @@ namespace Kans
                     for (auto& index : lod.Indices)
                         index = reader.Read<uint32_t>();
                 }
+            }
+            if (version >= 10)
+            {
+                mesh.UvDensity = reader.Float();
+                if (!std::isfinite(mesh.UvDensity) || mesh.UvDensity < 0.f)
+                    throw std::runtime_error("Invalid mesh UV density");
             }
             if (reader.Remaining)
                 return AssetError {AssetErrorCode::InvalidData, "Trailing Mesh Product bytes"};

@@ -31,6 +31,9 @@ namespace Kans
             if (!std::isfinite(project.MeshLod.Bias) || std::abs(project.MeshLod.Bias) > 4.f ||
                 project.MeshLod.ShadowBias < -3 || project.MeshLod.ShadowBias > 3)
                 return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid mesh LOD bias");
+            if (project.TextureStreaming.PoolMiB > 65536 || !project.TextureStreaming.UploadKiB ||
+                project.TextureStreaming.UploadKiB > 65536)
+                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid texture streaming budget");
             if (project.Name.empty())
                 return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Missing or empty Name");
             for (const auto& [name, enabled] : project.Plugins)
@@ -119,6 +122,10 @@ namespace Kans
                 project.MeshLod.Bias = node["MeshLodBias"].as<float>();
             if (node["ShadowLodBias"])
                 project.MeshLod.ShadowBias = node["ShadowLodBias"].as<int>();
+            if (node["TexturePoolMiB"])
+                project.TextureStreaming.PoolMiB = node["TexturePoolMiB"].as<uint32_t>();
+            if (node["TextureUploadKiB"])
+                project.TextureStreaming.UploadKiB = node["TextureUploadKiB"].as<uint32_t>();
             if (node["PhysicsSettings"])
                 PhysicsYaml::Decode(node["PhysicsSettings"], project.Physics);
             if (auto error = Validate(kproj, project))
@@ -160,6 +167,10 @@ namespace Kans
             out << YAML::Key << "MeshLodBias" << YAML::Value << project.MeshLod.Bias;
         if (project.MeshLod.ShadowBias != 1)
             out << YAML::Key << "ShadowLodBias" << YAML::Value << project.MeshLod.ShadowBias;
+        if (project.TextureStreaming.PoolMiB)
+            out << YAML::Key << "TexturePoolMiB" << YAML::Value << project.TextureStreaming.PoolMiB;
+        if (project.TextureStreaming.UploadKiB != TextureStreamingSettings {}.UploadKiB)
+            out << YAML::Key << "TextureUploadKiB" << YAML::Value << project.TextureStreaming.UploadKiB;
         if (project.AudioBusLayout.IsValid())
             out << YAML::Key << "AudioBusLayout" << YAML::Value << project.AudioBusLayout.ToString();
         if (project.AudioHRTF.IsValid())
@@ -218,6 +229,7 @@ namespace Kans
         config.OcclusionStaleFrames     = project.OcclusionStaleFrames;
         config.Physics        = project.Physics;
         config.MeshLod                  = project.MeshLod;
+        config.TextureStreaming         = project.TextureStreaming;
         config.Name           = project.Name;
         config.RootDirectory  = fs::absolute(root).lexically_normal();
         config.AssetDirectory = project.AssetDirectory;

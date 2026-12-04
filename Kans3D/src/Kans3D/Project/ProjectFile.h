@@ -15,6 +15,7 @@ namespace Kans
         uint32_t                    OcclusionStaleFrames     = DefaultOcclusionStaleFrames;
         PhysicsSettings       Physics;
         MeshLodSettings             MeshLod;
+        TextureStreamingSettings    TextureStreaming;
         std::string           Name;
         uint32_t              FormatVersion = 1;
         std::filesystem::path StartupScene;

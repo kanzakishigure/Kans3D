@@ -102,11 +102,13 @@ namespace Kans
         glm::mat4 SkinBindTransform {1};
         std::vector<MeshMorphTarget> MorphTargets;
         std::vector<MeshLod>         Lods; // LOD1 and above, sharing the LOD0 vertices.
+        float                        UvDensity = -1.f; // UV units per mesh-space unit. Procedural data can omit it.
     };
     // Explicit construction helper for procedural single-material meshes. Importers
     // build their sections and bounds in source mesh space instead.
     void                                                   BuildSingleSection(MeshData& mesh);
     void                                                   GenerateSmoothNormals(MeshData& mesh);
+    float                                                  ComputeMeshUvDensity(const MeshData& mesh);
     void                                                   BuildMorphBounds(MeshMorphTarget&);
     Bounds MorphedBounds(const MeshData&, const std::vector<float>& weights);
     // Import-only fallback, preserving the base mesh's authored normal offset.

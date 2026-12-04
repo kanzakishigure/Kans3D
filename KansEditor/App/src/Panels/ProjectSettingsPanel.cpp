@@ -106,6 +106,20 @@ namespace Kans
                         PropertyGrid::Text("Save", m_RenderStatus, true);
                     PropertyGrid::EndGroup();
                 }
+                auto streaming = KansFileSystem::GetProjectTextureStreamingSettings();
+                if (PropertyGrid::BeginGroup("Texture streaming"))
+                {
+                    int        pool   = int(streaming.PoolMiB);
+                    int        upload = int(streaming.UploadKiB);
+                    const bool edited = PropertyGrid::Int("Pool MiB (0 = automatic)", pool, 0, 65536) |
+                                        PropertyGrid::Int("Upload KiB/frame", upload, 1, 65536);
+                    if (edited)
+                    {
+                        KansFileSystem::SetProjectTextureStreamingSettings({uint32_t(pool), uint32_t(upload)});
+                        m_RenderPending = true;
+                    }
+                    PropertyGrid::EndGroup();
+                }
             }
             else
                 DrawPhysics();
@@ -118,6 +132,7 @@ namespace Kans
             if (auto* project = std::get_if<ProjectFile>(&loaded))
             {
                 project->MeshLod = KansFileSystem::GetProjectMeshLodSettings();
+                project->TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
                 const auto error = SaveProjectFile(m_ProjectFile, *project);
                 m_RenderStatus   = error ? error->Message : std::string();
             }

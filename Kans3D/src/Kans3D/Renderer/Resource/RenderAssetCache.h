@@ -8,7 +8,7 @@
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Core/Math/Bounds.h"
-#include "Kans3D/Renderer/Resource/Texture.h"
+#include "Kans3D/Renderer/Resource/TextureStreaming.h"
 #include "Kans3D/Renderer/Shading/GpuShader.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
 #include "MeshKey.h"
@@ -56,6 +56,7 @@ namespace Kans
         AssetID          Material;
         AssetID          AuthoredMaterial;
         Bounds           LocalBounds; // In mesh space.
+        float                                          UvSpan = 0.f;
         std::vector<MeshSection>                       Sections;
         struct Lod
         {
@@ -180,7 +181,7 @@ namespace Kans
             m_Device(std::move(device)), m_Assets(assets)
         {}
         std::shared_ptr<RenderHardware::Device>         GetDevice();
-        RenderHardware::Handle<RenderHardware::Texture> GetTextureResource(AssetID id);
+        RenderHardware::Handle<RenderHardware::Texture> GetTextureResource(AssetID id, bool projectedDemand = false);
         // Drain only textures reached by consumers in this view. The token is shared across views of a frame.
         RenderHardware::Handle<RenderHardware::Buffer>
                  GetMaterialParameterBuffer(const std::shared_ptr<const MaterialParameterUniforms>& parameters = {});
@@ -221,6 +222,10 @@ namespace Kans
 
         // Evicts resources not used for `unusedFrames` frames.
         void BeginFrame(uint64_t unusedFrames = 600);
+        void BeginTextureStreaming(bool lowQuality);
+        bool IsStreamingTextures() const { return m_TextureStreaming.Active(); }
+        void WantMaterialTextures(const GpuMaterialBindings& bindings, float projectedPixels, float uvSpan);
+        TextureStreamingStats GetTextureStreamingStats() const;
         void KeepShadersResident(const std::shared_ptr<const std::set<AssetID>>& shaders);
 
         void Clear();
@@ -237,7 +242,7 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Buffer> GetSkinningPalette(const Ref<const SkinningPose>&,
                                                                           const GpuMesh* mesh = nullptr);
         const GpuMaterial*    GetMaterial(AssetID id);
-        Ref<Texture2D>        GetTexture(AssetID id);
+        Ref<Texture2D>                                 GetTexture(AssetID id, bool projectedDemand = false);
         const GpuShader*      GetShader(AssetID id);
         // Model-space bounds of a model's meshes; empty until the model and its
         // meshes are uploaded.
@@ -258,6 +263,7 @@ namespace Kans
         uint64_t                      GetMaterialSamplerRevision() const { return m_MaterialSamplerRevision; }
 
     private:
+        void InvalidateTextureBindings();
         template<typename T, typename Resource>
         struct Entry
         {
@@ -386,6 +392,10 @@ namespace Kans
         std::shared_ptr<StaticGeometryPool>                                 m_StaticGeometry;
         std::unordered_map<AssetID, Entry<MaterialDataAsset, GpuMaterial>> m_Materials;
         std::unordered_map<AssetID, Entry<TextureAsset, Ref<Texture2D>>>   m_Textures;
+        TextureStreaming                                                    m_TextureStreaming;
+        uint64_t                                                            m_AutomaticTextureBudget        = 0;
+        uint64_t                                                            m_TextureBudgetFrame            = 0;
+        double                                                              m_FullTextureUploadMilliseconds = 0;
         std::vector<std::weak_ptr<const std::set<AssetID>>>                 m_ResidentShaderSets;
         std::unordered_map<AssetID, Entry<ShaderDataAsset, GpuShader>>     m_Shaders;
         std::unordered_map<AssetID, BindingsEntry>                         m_Bindings;

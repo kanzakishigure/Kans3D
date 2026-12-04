@@ -1018,7 +1018,7 @@ namespace Kans
             auto id = frame.View.Scene.spotLights[i].Cookie;
             if (!id.IsValid() || !frame.Assets())
                 continue;
-            auto image = frame.Assets()->GetTextureResource(id);
+            auto image = frame.Assets()->GetTextureResource(id, true);
             if (!image)
             {
                 frame.Complete = false;
@@ -1378,12 +1378,16 @@ void main() {
                                 if (!asset.IsReady() || asset.Asset->GetData().RenderTexture)
                                     stable = false;
                             }
-                        bool       complete = true;
+                        const auto alphaMode = bindings->Render.AlphaMode;
+                        const bool usesAlpha =
+                            alphaMode == MaterialAlphaMode::Mask || alphaMode == MaterialAlphaMode::Dithered;
+                        BindGroupDesc resolved;
+                        bool          complete = true;
                         const auto group = stable ? frame.Assets()->GetMaterialGroup(*shader,
                                                                                      *bindings,
                                                                                      &complete,
                                                                                      frame.MaterialMipBias,
-                                                                                     nullptr,
+                                                                                     usesAlpha ? &resolved : nullptr,
                                                                                      bool(shadows->DrawPreparation)) :
                                                     nullptr;
                         stable &= complete && bool(group);
@@ -1392,23 +1396,21 @@ void main() {
                         {
                             staticDithered |= bindings->Render.AlphaMode == MaterialAlphaMode::Dithered;
                             resource(shader->Program);
-                            resource(group);
-                            add(bindings->Images.size());
-                            for (const auto& image : bindings->Images)
-                                resource(image);
+                            // Standard depth reads base-color alpha. Other sampled images and their descriptor
+                            // groups can change residency without affecting the cached depth.
+                            if (usesAlpha)
+                                for (const auto& entry : resolved.Entries)
+                                    if (entry.Slot == 1 && entry.TextureResource)
+                                    {
+                                        resource(entry.TextureResource);
+                                        resource(entry.SamplerResource);
+                                    }
                             add(bindings->Blocks.size());
-                            add(bindings->Textures.size());
                             for (const auto& block : bindings->Blocks)
                             {
                                 add(block.first);
                                 resource(block.second.Resource());
                                 add(block.second.Revision());
-                            }
-                            for (const auto& texture : bindings->Textures)
-                            {
-                                add(texture.first);
-                                if (texture.second.IsValid())
-                                    resource(frame.Assets()->GetTextureResource(texture.second));
                             }
                             add(bindings->Render.AlphaMode);
                             add(bindings->Render.AlphaCutoff);

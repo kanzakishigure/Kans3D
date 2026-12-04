@@ -28,8 +28,8 @@ namespace Kans
                   RenderHardware::Handle<RenderHardware::Texture> image,
                   const RenderHardware::SamplerDesc&              sampling = {},
                   std::filesystem::path                           path     = {});
-        uint32_t                     GetHeight() const override { return m_Image->GetDesc().Height; }
-        uint32_t                     GetWidth() const override { return m_Image->GetDesc().Width; }
+        uint32_t                                               GetHeight() const override { return m_Height; }
+        uint32_t                                               GetWidth() const override { return m_Width; }
         uintptr_t                    GetImGuiTextureID() const override;
         const std::filesystem::path& GetPath() const override { return m_Path; }
         const RenderHardware::Handle<RenderHardware::Texture>& GetResource() const { return m_Image; }
@@ -41,9 +41,24 @@ namespace Kans
         static Ref<Texture2D> Create(const TextureSpecification& specification, Buffer buffer = Buffer());
 
     private:
+        friend class TextureStreaming;
+        static RenderHardware::TextureDesc ProductDescription(const TextureData& data, uint32_t firstMip);
+        static RenderHardware::SamplerDesc ProductSampling(const TextureData& data);
+        static void RecordProductRegion(RenderHardware::Device&                                device,
+                                        RenderHardware::CommandList&                           commands,
+                                        const RenderHardware::Handle<RenderHardware::Texture>& image,
+                                        const TextureData&                                     data,
+                                        uint32_t                                               sourceMip,
+                                        uint32_t                                               destinationMip,
+                                        uint32_t                                               x,
+                                        uint32_t                                               y,
+                                        uint32_t                                               width,
+                                        uint32_t                                               height);
+
         std::shared_ptr<RenderHardware::Device>         m_Device;
         RenderHardware::Handle<RenderHardware::Texture> m_Image;
         RenderHardware::SamplerDesc                     m_Sampling;
         std::filesystem::path                           m_Path;
+        uint32_t                                        m_Width, m_Height;
     };
 } // namespace Kans

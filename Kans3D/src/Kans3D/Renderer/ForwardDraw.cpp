@@ -6,6 +6,7 @@
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
 #include "Kans3D/Renderer/Shading/SceneShaders.h"
+#include "MeshLod.h"
 #include "RenderFrame.h"
 #include "RenderPipeline.h"
 namespace Kans
@@ -208,6 +209,19 @@ namespace Kans
                                             }),
                              View.Draws.end());
         PreparedDrawAssets.clear();
+        const bool             streamTextures = Assets() && Assets()->IsStreamingTextures();
+        glm::mat4              streamingViewProjection(1.f);
+        float                  streamingProjectionScale = 0.f;
+        std::optional<Frustum> streamingFrustum;
+        if (streamTextures)
+        {
+            const auto& camera      = View.Scene.sceneCamera;
+            const auto  projection  = camera.camera.GetProjectionMatrix();
+            streamingViewProjection = projection * camera.viewMatrix;
+            streamingFrustum.emplace(CameraCullProjection(false));
+            streamingProjectionScale =
+                std::abs(projection[1][1]) * float(View.Viewport.y) * std::exp2(-MaterialMipBias);
+        }
         if (DrawCache && Assets())
         {
             DrawAssetRevision = Assets()->GetAssetManager().GetChangeRevision();
@@ -266,6 +280,19 @@ namespace Kans
             draw.Ready = state.Surface && geometry && draw.Section < geometry->Sections.size() && state.Bindings;
             if (!draw.Ready)
                 continue;
+            if (streamTextures && !state.Bindings->Textures.empty() &&
+                TextureDemandDue(uint64_t(draw.EntityID) + uint64_t(draw.InstanceRoot) + draw.Section + i * 3,
+                                 Output.GetFrameNumber()))
+            {
+                const auto bounds = draw.SkinPose && draw.HasWorldBounds ?
+                                        draw.WorldBounds :
+                                        geometry->LocalBounds.Transformed(draw.Transform);
+                if (streamingFrustum->Intersects(bounds))
+                    Assets()->WantMaterialTextures(
+                        *state.Bindings,
+                        ProjectedMeshScreenSize(bounds, streamingViewProjection, streamingProjectionScale),
+                        geometry->UvSpan);
+            }
             draw.Lod = MeshLodFor(*geometry,
                                   draw.Mesh,
                                   draw.EntityID,

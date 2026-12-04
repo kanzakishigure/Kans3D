@@ -363,6 +363,15 @@ namespace Kans::Benchmark
             uint32_t           loadFrames = 0, consecutive = 0, loadingTotal = 0;
             uint32_t           readyDraws      = 0;
             bool               firstFrameReady = false, initialized = false;
+            double             firstFrameSeconds = 0, lastUploadSeconds = 0, openUploadMilliseconds = 0;
+            const auto         recordStreaming = [&](const FrameStatistics& stats, bool opening) {
+                const auto elapsed = std::chrono::duration<double>(LoadClock::now() - loadStart).count();
+                if (stats.TextureStreaming.UploadMilliseconds > 0)
+                    lastUploadSeconds = elapsed;
+                if (opening)
+                    openUploadMilliseconds += stats.TextureStreaming.UploadMilliseconds;
+                return elapsed;
+            };
             ProgressWriter     progress(options.Progress);
             for (;;)
             {
@@ -388,6 +397,9 @@ namespace Kans::Benchmark
                 view.Scene.PostProcess  = scene.GetPostProcessSettings();
                 view.RenderTextureFrame = ++loadFrames;
                 const auto result       = renderer->Render(world, view, target);
+                const auto frameSeconds = recordStreaming(result.FrameStats, true);
+                if (loadFrames == 1)
+                    firstFrameSeconds = frameSeconds;
                 state                   = scene.GetLoadState();
                 for (const auto& [key, error] : result.MissingAssets.Items)
                     state.Assets.Items.insert_or_assign(key, error);
@@ -442,6 +454,7 @@ namespace Kans::Benchmark
 #endif
 
             const uint64_t end = uint64_t(options.Warmup) + options.Frames;
+            TextureStreamingStats streaming;
             for (uint64_t i = 0; i < end; ++i)
             {
                 // Written between frames, outside the measured CPU time.
@@ -486,6 +499,8 @@ namespace Kans::Benchmark
                 const auto update       = RenderClockMilliseconds() - updateStart;
                 const auto result       = renderer->Render(world, view, target);
                 const auto cpu          = RenderClockMilliseconds() - start;
+                recordStreaming(result.FrameStats, !measured);
+                streaming = result.FrameStats.TextureStreaming;
                 if (i == 0)
                 {
                     firstWarmupDraws = result.Stats.DrawCalls;
@@ -560,6 +575,33 @@ namespace Kans::Benchmark
             report["load"]["ready_draws"]                   = readyDraws;
             report["load"]["warmup_start_draws"]            = firstWarmupDraws;
             report["load"]["warmup_start_timeline_seconds"] = firstTimelineTime;
+            report["load"]["first_frame_seconds"]           = firstFrameSeconds;
+            report["load"]["open_texture_upload_ms"]        = openUploadMilliseconds;
+            report["load"]["last_texture_upload_seconds"]   = lastUploadSeconds;
+            const auto memory                               = device->GetMemoryProfile();
+            uint64_t   heapBudget = 0, allocationBytes = 0, usageBytes = 0;
+            for (uint32_t i = 0; i < memory.HeapCount; ++i)
+                if (memory.Heaps[i].DeviceLocal)
+                {
+                    heapBudget += memory.Heaps[i].BudgetBytes;
+                    allocationBytes += memory.Heaps[i].AllocationBytes;
+                    usageBytes += memory.Heaps[i].UsageBytes;
+                }
+            auto vram                      = report["vram"];
+            vram["heap_budget_bytes"]      = heapBudget;
+            vram["heap_used_bytes"]        = usageBytes;
+            vram["product_textures_bytes"] = memory.ProductTextureBytes;
+            vram["meshes_bytes"]           = memory.MeshBytes;
+            vram["render_targets_bytes"]   = memory.RenderTargetBytes;
+            const auto categorized         = memory.ProductTextureBytes + memory.MeshBytes + memory.RenderTargetBytes;
+            vram["other_allocation_bytes"] = allocationBytes > categorized ? allocationBytes - categorized : 0;
+            auto residency                 = report["streaming"];
+            residency["budget_bytes"]      = streaming.BudgetBytes;
+            residency["resident_bytes"]    = streaming.ResidentBytes;
+            residency["pending_uploads"]   = streaming.PendingUploads;
+            residency["texture_count"]     = streaming.TextureCount;
+            residency["estimated_sampled_mips"] = streaming.EstimatedSampledMips;
+            residency["total_mips"]             = streaming.TotalMips;
             return report;
         }
 

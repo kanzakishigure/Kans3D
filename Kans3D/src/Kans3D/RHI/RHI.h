@@ -244,6 +244,7 @@ namespace Kans::RenderHardware
         uint32_t                             HeapCount         = 0;
         bool                                 DriverBudget      = false;
         uint64_t                             RenderTargetBytes = 0;
+        uint64_t                             ProductTextureBytes = 0, MeshBytes = 0;
     };
     struct DeviceStats
     {
@@ -258,6 +259,7 @@ namespace Kans::RenderHardware
         BufferUsage Usage  = BufferUsage::Vertex;
         MemoryUsage Memory = MemoryUsage::DeviceLocal;
         std::string DebugName {};
+        bool        MeshBuffer = false;
     };
     struct TextureDesc
     {
@@ -269,6 +271,7 @@ namespace Kans::RenderHardware
         uint32_t         Samples     = 1; // 1, 2, 4 or 8. Multisampled images have one mip and are 2D.
         uint32_t         Depth       = 1; // 3D extent; array layers must be one for Texture3D.
         std::string      DebugName {};
+        bool             ProductTexture = false;
     };
     struct SamplerDesc
     {
@@ -299,6 +302,7 @@ namespace Kans::RenderHardware
     {
     public:
         virtual const TextureDesc& GetDesc() const = 0;
+        virtual uint64_t           GetAllocationBytes() const { return 0; }
     };
     class Sampler : public Resource
     {
@@ -706,6 +710,8 @@ namespace Kans::RenderHardware
         // Monotonic counters on the device thread. Consumers subtract their frame-start sample.
         virtual DeviceFrameCounters GetFrameCounters() const { return {}; }
         virtual DeviceMemoryProfile GetMemoryProfile() const { return {}; }
+        // All scene views submitted before the same present share a serial.
+        virtual std::pair<uint64_t, uint64_t> GetFrameSerials() const { return {}; }
         // Bit mask of supported sample counts (bits 1/2/4/8), for this format, usage and dimension.
         // Samples is ignored. Unsupported backends report single-sample only.
         virtual uint32_t GetSupportedSampleCounts(const TextureDesc&) const { return 1; }

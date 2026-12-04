@@ -59,9 +59,11 @@ namespace Kans::RenderHardware::VulkanDetail
         VmaAllocator               Allocator   = VK_NULL_HANDLE;
         mutable uint64_t           QueueSubmits           = 0;
         mutable uint64_t           TextureAllocationBytes = 0, BufferAllocationBytes = 0;
+        bool                       DriverMemoryBudget          = false;
+        uint64_t                   RenderTargetAllocationBytes = 0, ProductTextureAllocationBytes = 0;
+        uint64_t                   MeshAllocationBytes = 0;
 #ifndef KS_DIST
-        bool                        ProfileFrames = true, DriverMemoryBudget = false;
-        uint64_t                    RenderTargetAllocationBytes = 0;
+        bool                        ProfileFrames = true;
         mutable DeviceFrameCounters FrameCounters;
         template<class Call>
         VkResult MeasureWait(uint64_t DeviceFrameCounters::* field, Call&& call) const

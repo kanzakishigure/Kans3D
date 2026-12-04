@@ -969,6 +969,7 @@ namespace Kans
                 GenerateSmoothNormals(data);
             const auto lodOptions = options.MeshLods.find(source.Meshes.at(groups[groupIndex].front()).Name);
             GenerateMeshLods(data, lodOptions == options.MeshLods.end() ? MeshLodOptions {} : lodOptions->second);
+            data.UvDensity = ComputeMeshUvDensity(data);
             MeshProductMaterialRange materialRange;
             auto                     encoded = EncodeMeshProduct(data, &materialRange);
             if (const auto* error = std::get_if<AssetError>(&encoded))

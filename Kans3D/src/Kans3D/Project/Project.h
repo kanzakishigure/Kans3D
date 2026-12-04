@@ -8,6 +8,7 @@
 #include "Kans3D/Audio/AudioSpatializer.h"
 #include "Kans3D/Physics/PhysicsSettings.h"
 #include "Kans3D/Renderer/MeshLodSettings.h"
+#include "Kans3D/Renderer/TextureStreamingSettings.h"
 
 #include <filesystem>
 #include <memory>
@@ -35,6 +36,7 @@ namespace Kans
         uint32_t                    OcclusionStaleFrames     = DefaultOcclusionStaleFrames;
         PhysicsSettings       Physics;
         MeshLodSettings             MeshLod;
+        TextureStreamingSettings    TextureStreaming;
         std::string           Name;
         std::filesystem::path RootDirectory;
         std::filesystem::path AssetDirectory = "assets";

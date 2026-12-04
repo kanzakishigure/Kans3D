@@ -936,16 +936,26 @@ namespace Kans
         if (!m_ShowStats)
             return;
         const auto&    stats = m_Client->GetLastResult().Stats;
+        const auto&    streaming = m_Client->GetLastResult().FrameStats.TextureStreaming;
         const ImGuiIO& io    = ImGui::GetIO();
-        OverlayGroup(
-            {m_Min.x + EditorTheme::Px(10.0f), m_Max.y - EditorTheme::Px(stats.AutoExposureEV ? 116.0f : 96.0f)}, [&] {
-                ImGui::Text("%.0f FPS  %.2f ms", io.Framerate, io.Framerate > 0.0f ? 1000.0f / io.Framerate : 0.0f);
-                ImGui::Text("%u x %u", m_Size.x, m_Size.y);
-                ImGui::Text("%u draw calls", stats.DrawCalls);
-                ImGui::Text("%llu triangles", static_cast<unsigned long long>(stats.Triangles));
-                if (stats.AutoExposureEV)
-                    ImGui::Text("Auto EV100 %.2f", *stats.AutoExposureEV);
-            });
+        const float    height    = (stats.AutoExposureEV ? 116.f : 96.f) + (streaming.BudgetBytes ? 40.f : 0.f);
+        OverlayGroup({m_Min.x + EditorTheme::Px(10.0f), m_Max.y - EditorTheme::Px(height)}, [&] {
+            ImGui::Text("%.0f FPS  %.2f ms", io.Framerate, io.Framerate > 0.0f ? 1000.0f / io.Framerate : 0.0f);
+            ImGui::Text("%u x %u", m_Size.x, m_Size.y);
+            ImGui::Text("%u draw calls", stats.DrawCalls);
+            ImGui::Text("%llu triangles", static_cast<unsigned long long>(stats.Triangles));
+            if (stats.AutoExposureEV)
+                ImGui::Text("Auto EV100 %.2f", *stats.AutoExposureEV);
+            if (streaming.BudgetBytes)
+            {
+                constexpr double mib = 1024. * 1024.;
+                ImGui::Text("Texture pool %.1f / %.1f MiB",
+                            double(streaming.ResidentBytes + streaming.PendingBytes + streaming.RetiringBytes) / mib,
+                            double(streaming.BudgetBytes) / mib);
+                ImGui::Text(
+                    "%u pending uploads  %u evictions/s", streaming.PendingUploads, streaming.EvictionsPerSecond);
+            }
+        });
     }
 
     // ---------------------------------------------------------------------- gizmo and toolbar

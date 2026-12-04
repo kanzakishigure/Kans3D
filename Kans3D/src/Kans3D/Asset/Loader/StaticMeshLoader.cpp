@@ -12,7 +12,10 @@ namespace Kans
         auto decoded = DecodeMeshProduct(context.Data, context.Size);
         if (const auto* error = std::get_if<AssetError>(&decoded))
             return *error;
-        auto asset     = CreateRef<MeshAsset>(std::get<MeshData>(std::move(decoded)));
+        auto mesh = std::get<MeshData>(std::move(decoded));
+        if (mesh.UvDensity < 0.f)
+            mesh.UvDensity = ComputeMeshUvDensity(mesh);
+        auto asset     = CreateRef<MeshAsset>(std::move(mesh));
         asset->assetID = context.ID;
         return asset;
     }

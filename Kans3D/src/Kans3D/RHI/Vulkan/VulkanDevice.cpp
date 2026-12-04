@@ -90,13 +90,13 @@ namespace Kans::RenderHardware
 #endif
 #ifndef KS_DIST
             std::atomic<uint64_t> LabelBegins {0}, LabelEnds {0};
+#endif
             uint32_t MemoryBudgetFrame = 0;
             void     UpdateMemoryBudget()
             {
-                if (Native.ProfileFrames && Native.DriverMemoryBudget)
+                if (Native.DriverMemoryBudget)
                     vmaSetCurrentFrameIndex(Native.Allocator, ++MemoryBudgetFrame);
             }
-#endif
             std::atomic<uint64_t> LiveResources {0}, PendingDestructions {0};
             bool            InFrame = false, Alive = true;
             bool            FrameSlotReady = false;
@@ -448,14 +448,24 @@ namespace Kans::RenderHardware
                 VmaAllocationInfo info {};
                 auto              allocator = Memory.Owner->Native.Allocator;
                 Check(vmaCreateBuffer(allocator, &buffer, &allocation, &Native, &Alloc, &info));
+                VkMemoryPropertyFlags properties = 0;
+                if (desc.MeshBuffer)
+                    vmaGetMemoryTypeProperties(allocator, info.memoryType, &properties);
+                const bool mesh = (properties & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0;
                 try
                 {
-                    Memory.Delete =
-                        [allocator, buffer = Native, alloc = Alloc, owner = Memory.Owner.get(), bytes = info.size] {
-                            KANS_PROFILE_FREE(alloc, VmaProfilerPool);
-                            vmaDestroyBuffer(allocator, buffer, alloc);
-                            owner->Native.BufferAllocationBytes -= bytes;
-                        };
+                    Memory.Delete = [allocator,
+                                     mesh,
+                                     buffer = Native,
+                                     alloc  = Alloc,
+                                     owner  = Memory.Owner.get(),
+                                     bytes  = info.size] {
+                        KANS_PROFILE_FREE(alloc, VmaProfilerPool);
+                        vmaDestroyBuffer(allocator, buffer, alloc);
+                        owner->Native.BufferAllocationBytes -= bytes;
+                        if (mesh)
+                            owner->Native.MeshAllocationBytes -= bytes;
+                    };
                 }
                 catch (...)
                 {
@@ -466,6 +476,8 @@ namespace Kans::RenderHardware
                 ++Memory.Owner->BufferCreations;
                 Mapped = info.pMappedData;
                 Memory.Owner->Native.BufferAllocationBytes += info.size;
+                if (mesh)
+                    Memory.Owner->Native.MeshAllocationBytes += info.size;
                 KANS_PROFILE_ALLOC(Alloc, info.size, VmaProfilerPool);
             }
             const BufferDesc& GetDesc() const override { return Desc; }
@@ -628,6 +640,7 @@ namespace Kans::RenderHardware
             VkImage                  Native = VK_NULL_HANDLE;
             VkImageView              SampledView = VK_NULL_HANDLE;
             VmaAllocation            Alloc  = VK_NULL_HANDLE;
+            uint64_t                 AllocationBytes = 0;
             std::vector<VkImageView> Views;
             struct SampleView
             {
@@ -789,14 +802,11 @@ namespace Kans::RenderHardware
                                                  image.arrayLayers};
                         Check(vkCreateImageView(device, &view, nullptr, &SampledView));
                     }
-#ifndef KS_DIST
                     const bool renderTarget =
                         Has(Desc.Usage, TextureUsage::RenderTarget) || Has(Desc.Usage, TextureUsage::DepthStencil);
-#endif
                     Memory.Delete = [allocator,
-#ifndef KS_DIST
                                      renderTarget,
-#endif
+                                     product = Desc.ProductTexture,
                                      device,
                                      image   = Native,
                                      alloc   = Alloc,
@@ -805,7 +815,10 @@ namespace Kans::RenderHardware
                                      owner   = Memory.Owner.get(),
                                      bytes   = allocationInfo.size] {
                         owner->Native.TextureAllocationBytes -= bytes;
-                        KANS_FRAME_STAT(if (renderTarget) owner->Native.RenderTargetAllocationBytes -= bytes;)
+                        if (renderTarget)
+                            owner->Native.RenderTargetAllocationBytes -= bytes;
+                        if (product)
+                            owner->Native.ProductTextureAllocationBytes -= bytes;
                         if (sampled)
                             vkDestroyImageView(device, sampled, nullptr);
                         for (auto view : views)
@@ -813,9 +826,12 @@ namespace Kans::RenderHardware
                         KANS_PROFILE_FREE(alloc, VmaProfilerPool);
                         vmaDestroyImage(allocator, image, alloc);
                     };
-                    Memory.Owner->Native.TextureAllocationBytes += allocationInfo.size;
-                    KANS_FRAME_STAT(if (renderTarget) Memory.Owner->Native.RenderTargetAllocationBytes +=
-                                    allocationInfo.size;)
+                    AllocationBytes = allocationInfo.size;
+                    Memory.Owner->Native.TextureAllocationBytes += AllocationBytes;
+                    if (renderTarget)
+                        Memory.Owner->Native.RenderTargetAllocationBytes += AllocationBytes;
+                    if (Desc.ProductTexture)
+                        Memory.Owner->Native.ProductTextureAllocationBytes += AllocationBytes;
                     NameObject(*Memory.Owner, VK_OBJECT_TYPE_IMAGE, (uint64_t)Native, Desc.DebugName);
                     KANS_PROFILE_ALLOC(Alloc, allocationInfo.size, VmaProfilerPool);
                 }
@@ -831,6 +847,7 @@ namespace Kans::RenderHardware
                 }
             }
             const TextureDesc& GetDesc() const override { return Desc; }
+            uint64_t           GetAllocationBytes() const override { return AllocationBytes; }
         };
         struct VKSampler final : Sampler
         {
@@ -2653,7 +2670,7 @@ namespace Kans::RenderHardware
             CheckQueue();
             if (FrameSlotReady)
                 return 0;
-            KANS_FRAME_STAT(UpdateMemoryBudget();)
+            UpdateMemoryBudget();
             auto& frame = Frames[FrameIndex];
             double fenceMilliseconds = 0;
             if (frame.Serial > CompletedSerial)
@@ -2815,15 +2832,21 @@ namespace Kans::RenderHardware
                 Owner->CheckThread();
                 return Owner->Native.FrameCounters;
             }
+#endif
+            std::pair<uint64_t, uint64_t> GetFrameSerials() const override
+            {
+                Owner->CheckThread();
+                return {Owner->NextSerial, Owner->CompletedSerial};
+            }
             DeviceMemoryProfile GetMemoryProfile() const override
             {
                 Owner->CheckThread();
                 DeviceMemoryProfile result;
                 const auto&         context = Owner->Native;
-                if (!context.ProfileFrames)
-                    return result;
                 result.DriverBudget                            = context.DriverMemoryBudget;
                 result.RenderTargetBytes                       = context.RenderTargetAllocationBytes;
+                result.ProductTextureBytes                     = context.ProductTextureAllocationBytes;
+                result.MeshBytes                               = context.MeshAllocationBytes;
                 const VkPhysicalDeviceMemoryProperties* memory = nullptr;
                 vmaGetMemoryProperties(context.Allocator, &memory);
                 VmaBudget budgets[VK_MAX_MEMORY_HEAPS] {};
@@ -2836,7 +2859,6 @@ namespace Kans::RenderHardware
                                        bool(memory->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)};
                 return result;
             }
-#endif
             size_t GetBufferBindingAlignment(BindingType type) const override
             {
                 // Upload suballocations may be written while older, disjoint ranges
@@ -3066,7 +3088,7 @@ namespace Kans::RenderHardware
                     Owner->PrepareFrameSlot();
                 else
                 {
-                    KANS_FRAME_STAT(Owner->UpdateMemoryBudget();)
+                    Owner->UpdateMemoryBudget();
                     auto& frame = Owner->Frames[Owner->FrameIndex];
                     Owner->Native.WaitFence(frame.Fence);
                 }
