@@ -6,6 +6,15 @@
 #include "Kans3D/Scene/Components.h"
 namespace Kans
 {
+    enum class ScalabilityTier : uint8_t
+    {
+        Low,
+        Medium,
+        High,
+        Epic
+    };
+    inline constexpr const char* ScalabilityTierNames[] = {"Low", "Medium", "High", "Epic"};
+
     struct DirLight : DirLightComponent
     {
         glm::vec3 Dirction {0};

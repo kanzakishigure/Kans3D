@@ -76,5 +76,14 @@ namespace Kans
     using FogDensityInjector = std::function<void(RenderGraph&, FogFrameResources&)>;
     void                                 BuildFogPasses(RenderGraph& graph, RenderFrame& frame);
     void                                 AddFogBackground(RenderGraph& graph, RenderFrame& frame);
+    void                                 AddHalfResolutionFog(RenderGraph& graph, RenderFrame& frame);
+    std::shared_ptr<FogState> MakeHalfResolutionParticleFog(RenderGraph& graph, RenderFrame& frame, glm::uvec2 extent);
+    uint32_t                  AddHalfResolutionEffectDepth(RenderGraph& graph, RenderFrame& frame, uint32_t depth);
+    void                      AddHalfResolutionParticleComposite(RenderGraph& graph,
+                                                                 RenderFrame& frame,
+                                                                 uint32_t     depth,
+                                                                 uint32_t     effect,
+                                                                 uint32_t     masks,
+                                                                 uint32_t     target);
     std::variant<ShaderData, AssetError> MakeFogShader(const ShaderProgramCode&, uint32_t alphaMode);
 } // namespace Kans

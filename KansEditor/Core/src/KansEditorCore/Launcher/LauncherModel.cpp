@@ -304,6 +304,29 @@ namespace Kans::Launcher
                     benchmark.Width  = integer(flag, value.substr(0, split), 1, 16384);
                     benchmark.Height = integer(flag, value.substr(split + 1), 1, 16384);
                 }
+                else if (flag == "--benchmark-quality")
+                {
+                    if (value == "low")
+                        benchmark.Quality = ScalabilityTier::Low;
+                    else if (value == "medium")
+                        benchmark.Quality = ScalabilityTier::Medium;
+                    else if (value == "high")
+                        benchmark.Quality = ScalabilityTier::High;
+                    else if (value == "epic")
+                        benchmark.Quality = ScalabilityTier::Epic;
+                    else
+                        throw invalid(flag, "expects low, medium, high or epic");
+                }
+                else if (flag == "--benchmark-target-gpu-ms")
+                {
+                    std::istringstream stream {std::string(value)};
+                    stream.imbue(std::locale::classic());
+                    auto& target = benchmark.TargetGpuMilliseconds;
+                    stream >> std::noskipws >> target;
+                    if (!stream || stream.peek() != std::char_traits<char>::eof() || !std::isfinite(target) ||
+                        target <= 0)
+                        throw invalid(flag, "expects a finite positive frame time in milliseconds");
+                }
                 else if (flag == "--benchmark-out")
                     benchmark.Output = fs::u8path(value);
                 else if (flag == "--benchmark-baseline")

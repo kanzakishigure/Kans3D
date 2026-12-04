@@ -173,6 +173,8 @@ namespace Kans
         key |= uint32_t(data.Render.AlphaMode == MaterialAlphaMode::Premultiplied) << 29;
         key |= uint32_t(bool(data.VertexSource)) << 30;
         key |= uint32_t(data.ParticleMesh) << 27;
+        key |= uint64_t(data.DeferFog) << 12;
+        key |= uint64_t(data.AccumulateParticleCoverage) << 13;
         // Ribbons and sprites both use procedural vertices, but have different storage contracts.
         key |= uint64_t(data.VertexSource && data.VertexSource == shader.RibbonProgram) << 32;
         key |= uint64_t(data.DepthPrepass) << 33;
@@ -290,8 +292,9 @@ namespace Kans
                     extraPass);
             if (fog && data.BindlessGroup)
             {
-                const auto mode =
-                    uint32_t(data.Render.AlphaMode) | (shader.OutputSpace == ShaderOutputSpace::Display ? 256u : 0u);
+                const auto mode    = uint32_t(data.Render.AlphaMode) |
+                                     (shader.OutputSpace == ShaderOutputSpace::Display ? 256u : 0u) |
+                                     (data.DeferFog ? 512u : 0u);
                 auto variant = MakeFogShader(*desc.Program->GetProgramCode(), mode);
                 if (const auto* error = std::get_if<AssetError>(&variant))
                     throw std::runtime_error(error->Message);
@@ -308,7 +311,8 @@ namespace Kans
                     smoothFallback,
                     data.InvalidatePrepassNormals,
                     data.WriteTemporalMasks,
-                    extraPass);
+                    extraPass,
+                    data.DeferFog);
             if (data.Instances.Buffer && !data.BindlessGroup)
             {
                 const auto& instanced = cache.GetInstancedProgram(desc.Program);
@@ -395,6 +399,15 @@ namespace Kans
                 blend.DestinationColor = BlendFactor::One;
             if (data.Render.AlphaMode == MaterialAlphaMode::Premultiplied)
                 blend.SourceColor = BlendFactor::One;
+            if (data.AccumulateParticleCoverage)
+            {
+                blend.WriteMask = 15;
+                if (data.Render.AlphaMode != MaterialAlphaMode::Additive)
+                {
+                    blend.SourceAlpha      = BlendFactor::One;
+                    blend.DestinationAlpha = BlendFactor::OneMinusSourceAlpha;
+                }
+            }
             if (extraPass)
             {
                 const auto& state              = extraPass->State;

@@ -532,8 +532,12 @@ namespace Kans
             draws.begin(), draws.end(), [](const auto& a, const auto& b) { return a.Distance > b.Distance; });
         const bool needsSoftDepth = std::any_of(
             draws.begin(), draws.end(), [](const auto& draw) { return draw.Renderer->DepthFadeDistance > 0; });
+        const bool halfSprites =
+            frame->View.HalfResolutionEffects && std::any_of(draws.begin(), draws.end(), [](const Draw& draw) {
+                return draw.Renderer->Kind == Vfx::RendererKind::Sprite;
+            });
         GraphTexture depth = uint32_t(-1);
-        if (needsSoftDepth || needsCollisionDepth)
+        if (needsSoftDepth || needsCollisionDepth || halfSprites)
         {
             auto sourceDepth = graph.ImportTexture("VFX scene depth", frame->Output.GetDepth());
             if (frame->Samples > 1 && !frame->MSAAResolved)
@@ -590,6 +594,62 @@ namespace Kans
         if (draws.empty())
             return;
         bool workingHDR = frame->PostProcessHDR;
+        const auto                halfExtent = (frame->View.Viewport + 1u) / 2u;
+        constexpr auto            invalid    = GraphTexture(-1);
+        GraphTexture              halfDepth = invalid, halfColor = invalid, halfMasks = invalid;
+        bool                      halfHDR = true;
+        std::shared_ptr<FogState> halfFog;
+        const auto                sceneColor = [&](bool hdr) {
+            if (frame->Samples > 1 && !frame->MSAAResolved)
+                return hdr ? frame->MSHDR : frame->MSColors[0];
+            return hdr ? graph.ImportTexture("SceneHDR", frame->Output.GetHDR()) :
+                         graph.ImportTexture("SceneColor0", frame->Output.GetColors()[0]);
+        };
+        const auto convert = [&](bool inverse) {
+            const auto source = sceneColor(!inverse);
+            const auto target = sceneColor(inverse);
+            const auto pass   = graph.AddPass(
+                "VFX color conversion",
+                {{source, GraphAccess::SampledRead}, {target, GraphAccess::ColorWrite}},
+                [frame, inverse](auto& c) {
+                    const auto post = frame->View.GetPostProcessSettings();
+                    frame->Services.GetToneMapping().Record(
+                        c.Device,
+                        c.Commands,
+                        inverse ? frame->Colors()[0] : frame->HDR(),
+                        inverse ? std::vector<Handle<RenderHardware::Texture>> {frame->HDR()} : frame->Colors(),
+                        post.Exposure,
+                        inverse,
+                        post.ToneMapping,
+                        post.ColorGrading,
+                        post.ColorGrading.LUT.IsValid() ? frame->Assets()->GetTextureResource(post.ColorGrading.LUT) :
+                                                          Handle<RenderHardware::Texture> {},
+                        frame->View.GPUExposure);
+                });
+            if (pass)
+                graph.OrderAfter(pass, pass - 1);
+        };
+        const auto flushHalf = [&] {
+            if (halfColor == invalid)
+                return;
+            if (workingHDR != halfHDR)
+                convert(halfHDR);
+            AddHalfResolutionParticleComposite(graph, *frame, depth, halfColor, halfMasks, sceneColor(halfHDR));
+            if (!halfHDR)
+                convert(true);
+            if (!frame->DeferToneMapping && frame->View.EffectiveAA != AntiAliasing::TAA)
+                convert(false);
+            frame->PostProcessHDR = workingHDR = true;
+            halfColor = halfMasks = invalid;
+        };
+        const auto halfAttachment = [&](const char* name, Format format) {
+            TextureDesc desc;
+            desc.Width       = halfExtent.x;
+            desc.Height      = halfExtent.y;
+            desc.PixelFormat = format;
+            desc.Usage       = RenderHardware::TextureUsage::RenderTarget | RenderHardware::TextureUsage::Sampled;
+            return graph.CreateTexture(name, desc);
+        };
         std::map<std::pair<Vfx::EmitterInstance*, const Vfx::Renderer*>, Handle<RenderHardware::Buffer>>      sorted;
         std::map<std::tuple<Vfx::EmitterInstance*, const Vfx::Renderer*, uint32_t>, Vfx::GpuEmitter::MeshBin> bins;
         for (const auto& draw : draws)
@@ -597,7 +657,7 @@ namespace Kans
             auto& emitter = *draw.Emitter;
             if (!emitter.Failure.empty())
                 continue;
-            const auto first = graph.PassCount();
+            auto first = graph.PassCount();
             try
             {
                 const auto& r        = *draw.Renderer;
@@ -609,6 +669,43 @@ namespace Kans
                 MaterialPassData pass;
                 if (!shader || !PrepareParticleShader(*shader, r.Kind, pass))
                     continue;
+                auto material = frame->Assets()->GetMaterialGroup(*shader, *bindings, nullptr, frame->MaterialMipBias);
+                if (!material)
+                    continue;
+                const bool materialHDR = shader->OutputSpace == ShaderOutputSpace::LinearHDR || frame->Fog;
+                const bool half        = halfSprites && r.Kind == Vfx::RendererKind::Sprite &&
+                                         IsTransparentMaterial(bindings->Render.AlphaMode);
+                if (halfColor != invalid && (!half || halfHDR != materialHDR))
+                {
+                    flushHalf();
+                    first = graph.PassCount();
+                }
+                if (half && halfDepth == invalid)
+                {
+                    halfDepth = AddHalfResolutionEffectDepth(graph, *frame, depth);
+                    halfFog   = MakeHalfResolutionParticleFog(graph, *frame, halfExtent);
+                    first     = graph.PassCount();
+                }
+                if (half && halfColor == invalid)
+                {
+                    halfHDR   = materialHDR;
+                    halfColor = halfAttachment("Half-resolution VFX color and coverage", Format::RGBA16Float);
+                    if (frame->TemporalMasks != invalid)
+                        halfMasks = halfAttachment("Half-resolution VFX temporal masks", Format::RG8Unorm);
+                    std::vector<GraphUse> clear {{halfColor, GraphAccess::ColorWrite}};
+                    if (frame->TemporalMasks != invalid)
+                        clear.push_back({halfMasks, GraphAccess::ColorWrite});
+                    graph.AddPass(
+                        "Clear half-resolution VFX layer", std::move(clear), [halfColor, halfMasks, invalid](auto& c) {
+                            RenderingDesc target;
+                            target.Colors.push_back({c.Texture(halfColor), {}, LoadOp::Clear});
+                            if (halfMasks != invalid)
+                                target.Colors.push_back({c.Texture(halfMasks), {}, LoadOp::Clear});
+                            c.Commands.BeginRendering(target);
+                            c.Commands.EndRendering();
+                        });
+                    first = graph.PassCount();
+                }
                 auto                   gpu = draw.Emitter->GPU.get();
                 ParticleSpriteUniforms uniforms;
                 uniforms.Owner             = draw.System->OwnerTransform();
@@ -649,6 +746,11 @@ namespace Kans
                 if (!ribbon && r.Bindings.count("DirectionalTransmittance") &&
                     !r.Bindings.at("DirectionalTransmittance").empty())
                     uniforms.SmokeShadow.x = float(offset("DirectionalTransmittance"));
+                if (half)
+                {
+                    uniforms.SmokeShadow.y = float(halfExtent.x);
+                    uniforms.SmokeShadow.z = float(halfExtent.y);
+                }
                 uniforms.PivotGrid = {r.Pivot.x, r.Pivot.y, float(r.Columns), float(r.Rows)};
                 uniforms.Facing =
                     glm::vec4(r.FacingVector, float(bindings->Render.AlphaMode == MaterialAlphaMode::Premultiplied));
@@ -682,7 +784,7 @@ namespace Kans
                     return gpu->UploadUniform(graph, data, bytes);
                 };
                 pass.MaterialParameters = frame->View.MaterialParameters;
-                pass.Fog       = frame->Fog;
+                pass.Fog                = half ? halfFog : frame->Fog;
                 pass.ClusterLights      = frame->ClusterLights;
                 pass.DebugName = "VFX/" + draw.System->Asset()->assetID.ToString() + "/" +
                                  emitter.Compiled->Settings.Name + "/Renderer/" + r.Guid;
@@ -728,18 +830,22 @@ namespace Kans
                 pass.Environment        = frame->GetMaterialEnvironment();
                 pass.EnvironmentSampler = frame->Services.GetMaterialEnvironmentSampler();
                 pass.AreaLighting       = frame->View.AreaLighting;
-                pass.Samples            = frame->Samples;
+                pass.Samples            = half ? 1 : frame->Samples;
                 pass.Shadows            = context.View.Shadows;
                 pass.ColorFormats.clear();
-                const bool materialHDR  = shader->OutputSpace == ShaderOutputSpace::LinearHDR || frame->Fog;
                 const bool previousHDR = workingHDR;
-                auto       target      = frame->Output.Target(LoadOp::Load, materialHDR);
-                pass.WriteTemporalMasks = frame->TemporalMasks != uint32_t(-1);
-                for (const auto& color : target.Colors)
-                    pass.ColorFormats.push_back(color.Target->GetDesc().PixelFormat);
+                pass.AccumulateParticleCoverage = half;
+                pass.WriteTemporalMasks         = frame->TemporalMasks != invalid;
+                auto uses = half ? std::vector<GraphUse> {{halfDepth, GraphAccess::DepthReadWrite},
+                                                          {halfColor, GraphAccess::ColorReadWrite}} :
+                                   context.Target;
+                if (half)
+                    pass.ColorFormats.push_back(Format::RGBA16Float);
+                else
+                    for (const auto& color : frame->Output.Target(LoadOp::Load, materialHDR).Colors)
+                        pass.ColorFormats.push_back(color.Target->GetDesc().PixelFormat);
                 if (pass.WriteTemporalMasks)
                     pass.ColorFormats.push_back(Format::RG8Unorm);
-                auto       uses = context.Target;
                 const auto use  = [&](GraphUse entry) {
                     auto at = std::find_if(uses.begin(), uses.end(), [&](const auto& existing) {
                         return existing.IsBuffer == entry.IsBuffer && existing.Texture == entry.Texture;
@@ -751,11 +857,9 @@ namespace Kans
                 };
 
                 if (pass.WriteTemporalMasks)
-                    use({frame->TemporalMasks, GraphAccess::ColorReadWrite});
-                auto hdr = frame->Samples > 1 && !frame->MSAAResolved ?
-                               frame->MSHDR :
-                               graph.ImportTexture("SceneHDR", frame->Output.GetHDR());
-                use({hdr, GraphAccess::ColorReadWrite});
+                    use({half ? halfMasks : frame->TemporalMasks, GraphAccess::ColorReadWrite});
+                if (!half)
+                    use({sceneColor(true), GraphAccess::ColorReadWrite});
                 use({graph.ImportBuffer("VFX attributes", attributes), GraphAccess::StorageRead});
                 if (pass.ClusterLights)
                     use({graph.ImportBuffer("Cluster light lists", pass.ClusterLights), GraphAccess::StorageRead});
@@ -784,9 +888,6 @@ namespace Kans
                     use({graph.ImportTexture("Fog integrated scattering transmittance", frame->Fog->Integrated),
                          GraphAccess::SampledRead});
                 use({depth, GraphAccess::SampledRead});
-                auto material = frame->Assets()->GetMaterialGroup(*shader, *bindings, nullptr, frame->MaterialMipBias);
-                if (!material)
-                    continue;
                 pass.MaterialGroup = material;
                 for (auto image : bindings->Images)
                     use({graph.ImportTexture("VFX material texture", image), GraphAccess::SampledRead});
@@ -819,6 +920,10 @@ namespace Kans
                      al,
                      sampler,
                      depth,
+                     half,
+                     halfDepth,
+                     halfColor,
+                     halfMasks,
                      materialHDR,
                      previousHDR](auto& c) mutable {
                         BindGroupDesc group;
@@ -850,12 +955,24 @@ namespace Kans
                                     Handle<RenderHardware::Texture> {},
                                 frame->View.GPUExposure);
                         };
-                        bool inputHDR = frame->Samples > 1 ? frame->PostProcessHDR : previousHDR;
-                        if (!inputHDR)
-                            tone(true);
-                        if (!materialHDR)
-                            tone(false);
-                        c.Commands.BeginRendering(frame->MaterialTarget(LoadOp::Load, materialHDR));
+                        if (half)
+                        {
+                            RenderingDesc target;
+                            target.Colors.push_back({c.Texture(halfColor), {}, LoadOp::Load});
+                            if (pass.WriteTemporalMasks)
+                                target.Colors.push_back({c.Texture(halfMasks), {}, LoadOp::Load});
+                            target.Depth = {c.Texture(halfDepth), {}, LoadOp::Load};
+                            c.Commands.BeginRendering(target);
+                        }
+                        else
+                        {
+                            const bool inputHDR = frame->Samples > 1 ? frame->PostProcessHDR : previousHDR;
+                            if (!inputHDR)
+                                tone(true);
+                            if (!materialHDR)
+                                tone(false);
+                            c.Commands.BeginRendering(frame->MaterialTarget(LoadOp::Load, materialHDR));
+                        }
                         KANS_FRAME_STAT(c.Commands.SetDrawCategory(IsTransparentMaterial(pass.Render.AlphaMode) ?
                                                                        DrawCategory::Transparent :
                                                                        DrawCategory::Opaque);)
@@ -879,11 +996,14 @@ namespace Kans
                             emitter->Fail(error.what());
                         }
                         c.Commands.EndRendering();
-                        if (!materialHDR)
-                            tone(true);
-                        frame->PostProcessHDR = true;
-                        if (!frame->DeferToneMapping && frame->View.EffectiveAA != AntiAliasing::TAA)
-                            tone(false);
+                        if (!half)
+                        {
+                            if (!materialHDR)
+                                tone(true);
+                            frame->PostProcessHDR = true;
+                            if (!frame->DeferToneMapping && frame->View.EffectiveAA != AntiAliasing::TAA)
+                                tone(false);
+                        }
                         if (recorded)
                         {
                             ++frame->Stats.DrawCalls;
@@ -894,8 +1014,8 @@ namespace Kans
                     first,
                     [&emitter](const auto& error) { emitter.Fail(error); },
                     [&emitter] { return !emitter.Failure.empty(); });
-                workingHDR            = true;
-                frame->PostProcessHDR = true;
+                if (!half)
+                    frame->PostProcessHDR = workingHDR = true;
             }
             catch (const std::exception& error)
             {
@@ -906,5 +1026,6 @@ namespace Kans
                     [&emitter] { return !emitter.Failure.empty(); });
             }
         }
+        flushHalf();
     }
 } // namespace Kans

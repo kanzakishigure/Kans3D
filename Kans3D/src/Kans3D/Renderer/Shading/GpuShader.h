@@ -100,7 +100,8 @@ namespace Kans
                    bool                                           smoothFallback,
                    bool                                           invalidateNormals,
                    bool                                           temporal,
-                   const GpuShaderPass*                           extraPass) const;
+                   const GpuShaderPass*                           extraPass,
+                   bool                                           deferFog) const;
         ~GpuShader();
         GpuShader(GpuShader&& other) noexcept;
         GpuShader& operator=(GpuShader&& other) noexcept;

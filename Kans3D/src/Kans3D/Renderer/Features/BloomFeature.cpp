@@ -4,14 +4,14 @@
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 namespace Kans
 {
-    std::vector<glm::uvec2> BloomFeature::Levels(glm::uvec2 viewport)
+    std::vector<glm::uvec2> BloomFeature::Levels(glm::uvec2 viewport, uint32_t mipLimit)
     {
         // Seven levels at 1080p; doubling height adds one. No width-dependent diffusion.
         const int count =
             std::clamp(int(std::floor(std::log2(std::max(1u, viewport.y) / 1080.0f * (540.0f / 8.0f)))) + 1, 1, 10);
         auto                    size = glm::max(viewport / 2u, glm::uvec2(1));
         std::vector<glm::uvec2> levels {size};
-        for (int i = 1; i < count; ++i)
+        for (int i = 1; i < count && uint32_t(i) < mipLimit; ++i)
         {
             auto next = glm::max(size / 2u, glm::uvec2(1));
             if (std::min(next.x, next.y) < 8)
@@ -62,8 +62,9 @@ namespace Kans
         auto dirt = b.DirtTexture.IsValid() && b.DirtIntensity > 0 && frame->Assets() ?
                         frame->Assets()->GetTextureResource(b.DirtTexture) :
                         RenderHardware::Handle<RenderHardware::Texture> {};
-        frame->View.BloomMipCount = uint32_t(Levels(context.View.Viewport).size());
-        AddBloomPasses(graph, hdr, context.View.Viewport, b, exposure, dirt, context.View.GPUExposure);
+        const auto mipLimit       = context.View.BloomMipLimit;
+        frame->View.BloomMipCount = uint32_t(Levels(context.View.Viewport, mipLimit).size());
+        AddBloomPasses(graph, hdr, context.View.Viewport, b, exposure, dirt, context.View.GPUExposure, mipLimit);
         frame->PostProcessHDR = true;
     }
     GraphTexture BloomFeature::AddBloomPasses(RenderGraph&                                    graph,
@@ -72,13 +73,14 @@ namespace Kans
                                               const BloomSettings&                            settings,
                                               float                                           exposure,
                                               RenderHardware::Handle<RenderHardware::Texture> dirt,
-                                              RenderHardware::Handle<RenderHardware::Texture> autoExposure)
+                                              RenderHardware::Handle<RenderHardware::Texture> autoExposure,
+                                              uint32_t                                        mipLimit)
     {
         using namespace RenderHardware;
         const auto b = settings.Validated();
         if (!b.Enabled || b.Intensity == 0)
             return hdr;
-        const auto levels = Levels(viewport);
+        const auto levels = Levels(viewport, mipLimit);
         Parameters parameters;
         parameters.Curve   = {b.Threshold, b.Threshold * b.Knee, b.Clamp, ToneMappingPass::EffectiveExposure(exposure)};
         parameters.Options = {0, b.Scatter, b.HighQualityFiltering ? 1 : 0, b.Intensity};

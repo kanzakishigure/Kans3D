@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include "Kans3D/Renderer/RenderSettings.h"
 
 namespace Kans::Benchmark
 {
@@ -26,6 +27,8 @@ namespace Kans::Benchmark
         std::filesystem::path Progress; // --benchmark-progress: see BenchmarkProgress.h.
         double                ThresholdPercent = 5;
         double                LoadTimeoutSeconds = 120;
+        ScalabilityTier       Quality               = ScalabilityTier::High;
+        double                TargetGpuMilliseconds = 0;
         ComplexOptions        Complex;
     };
 

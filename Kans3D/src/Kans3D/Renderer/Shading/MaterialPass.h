@@ -55,6 +55,7 @@ namespace Kans
         bool                                                           DepthPrepass = false, PrepassCovered = false;
         bool                                                           ReflectionSurface        = false;
         bool                                                           InvalidatePrepassNormals = false;
+        bool DeferFog = false, AccumulateParticleCoverage = false;
         bool                                                           WriteTemporalMasks       = false;
         uint8_t                                                        CustomStencil = 0;
         RenderHardware::Handle<RenderHardware::BindGroup>              MaterialGroup;

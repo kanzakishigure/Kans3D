@@ -805,7 +805,7 @@ namespace Kans
             state->CompositeShader[ms] =
                 shader("Spot beam bilateral composite",
                        std::string("#version 450\n") + (ms ? "#define MULTISAMPLE_DEPTH\n" : "") +
-                           BeamShaders::ResolveParameters + BeamShaders::Composite);
+                           BeamShaders::ResolveParameters + BeamShaders::DepthAwareWeight + BeamShaders::Composite);
         TextureDesc desc;
         desc.Width       = size.x;
         desc.Height      = size.y;
@@ -975,6 +975,25 @@ namespace Kans
         state->LastFrame       = frame.Output.GetFrameNumber();
         frame.DeferToneMapping = frame.PostProcessHDR = true;
     }
+    static void AddFogExposurePatch(RenderGraph& graph, RenderFrame& frame, const FogState& state)
+    {
+        if (!frame.View.GPUExposure)
+            return;
+        const auto buffer = state.SampleUniforms;
+        const auto pass   = graph.AddPass(
+            "Fog exposure",
+            GraphPassKind::Compute,
+            {{graph.ImportTexture("Previous exposure", frame.View.GPUExposure), GraphAccess::SampledRead},
+             {graph.ImportBuffer("Fog sample parameters", buffer), GraphAccess::StorageWrite}},
+            [&frame, buffer](auto& c) {
+                PatchFrameExposure(
+                    frame, c.Commands, buffer, 1, 0, offsetof(SampleParameters, Depth) + 2 * sizeof(float));
+            },
+            true);
+        if (pass)
+            graph.OrderAfter(pass, pass - 1);
+    }
+
     void AddFogBackground(RenderGraph& graph, RenderFrame& frame)
     {
         if (!frame.Fog)
@@ -1009,6 +1028,12 @@ namespace Kans
                                                });
             if (pass)
                 graph.OrderAfter(pass, pass - 1);
+        }
+        if (frame.View.HalfResolutionEffects)
+        {
+            AddFogExposurePatch(graph, frame, *state);
+            frame.DeferToneMapping = frame.PostProcessHDR = true;
+            return;
         }
         const auto integrated = graph.ImportTexture("Fog integrated scattering transmittance", state->Integrated);
         auto       pass       = graph.AddPass(
@@ -1068,12 +1093,291 @@ namespace Kans
             graph.OrderAfter(pass, pass - 1);
         frame.DeferToneMapping = frame.PostProcessHDR = true;
     }
+    namespace
+    {
+        constexpr auto EffectDepthSource   = R"(
+#ifdef MS_DEPTH
+layout(set=0,binding=0) uniform sampler2DMS fullDepth;
+float ReadDepth(ivec2 p) { return texelFetch(fullDepth,p,0).r; }
+#else
+layout(set=0,binding=0) uniform sampler2D fullDepth;
+float ReadDepth(ivec2 p) { return texelFetch(fullDepth,p,0).r; }
+#endif
+layout(set=0,binding=1,std140) uniform ResolveParameters {
+    mat4 inverseProjection;
+    vec4 extents;
+} params;
+ivec2 FullPixel(vec2 uv) {
+    return clamp(ivec2(uv*params.extents.xy),ivec2(0),ivec2(params.extents.xy)-1);
+}
+float LinearDepth(vec2 uv,float depth) {
+    vec4 pos=params.inverseProjection*vec4(uv*2-1,depth,1);
+    return max(0,-pos.z/max(pos.w,1e-8));
+}
+)";
+        constexpr auto EffectResolveSource = R"(
+layout(set=0,binding=2) uniform sampler2D halfEffect;
+layout(location=0) out vec4 color;
+#ifdef MASKS
+layout(set=0,binding=3) uniform sampler2D halfMasks;
+layout(location=1) out vec2 masks;
+#endif
+void main() {
+    vec2 uv=gl_FragCoord.xy/params.extents.xy;
+    float rawDepth=ReadDepth(ivec2(gl_FragCoord.xy));
+    float targetDepth=LinearDepth(uv,rawDepth);
+    vec2 q=uv*params.extents.zw-.5, fracCoord=fract(q);
+    ivec2 origin=ivec2(floor(q));
+    vec4 sum=vec4(0);
+    float total=0;
+#ifdef MASKS
+    vec2 maskSum=vec2(0);
+#endif
+    for(int y=0;y<2;++y)for(int x=0;x<2;++x) {
+        ivec2 tap=clamp(origin+ivec2(x,y),ivec2(0),ivec2(params.extents.zw)-1);
+        vec2 tapUV=(vec2(tap)+.5)/params.extents.zw;
+        float tapDepth=LinearDepth(tapUV,ReadDepth(FullPixel(tapUV)));
+        float weight=(x==0 ? 1-fracCoord.x : fracCoord.x)*(y==0 ? 1-fracCoord.y : fracCoord.y);
+        weight*=EffectDepthWeight(tapDepth,targetDepth);
+        sum+=texelFetch(halfEffect,tap,0)*weight;
+        total+=weight;
+#ifdef MASKS
+        maskSum+=texelFetch(halfMasks,tap,0).rg*weight;
+#endif
+    }
+#ifdef FOG
+    color=total>1e-6 ? sum/total : KansFogAtUV(uv,rawDepth);
+#else
+    color=total>1e-6 ? sum/total : vec4(0);
+#endif
+#ifdef MASKS
+    masks=total>1e-6 ? maskSum/total : vec2(0);
+#endif
+}
+)";
+        enum class EffectStage
+        {
+            Depth,
+            FogSample,
+            FogResolve,
+            ParticleResolve
+        };
+
+        void AddEffectPass(RenderGraph& graph,
+                           RenderFrame& frame,
+                           EffectStage  stage,
+                           GraphTexture depth,
+                           GraphTexture target,
+                           GraphTexture effect = GraphTexture(-1),
+                           GraphTexture masks  = GraphTexture(-1))
+        {
+            const bool  depthOnly        = stage == EffectStage::Depth;
+            const bool  fog              = stage == EffectStage::FogSample || stage == EffectStage::FogResolve;
+            const bool  resolve          = effect != GraphTexture(-1);
+            const bool  temporal         = masks != GraphTexture(-1);
+            const bool  multisampleDepth = fog && frame.Samples > 1 && !frame.MSAAResolved;
+            const char* name             = depthOnly ? "VFX half-resolution depth" :
+                                           !resolve  ? "Fog half-resolution sample" :
+                                           fog       ? "Fog depth-aware composite" :
+                                                       "VFX depth-aware composite";
+            const auto  full             = frame.View.Viewport;
+            const auto  halfExtent       = (full + 1u) / 2u;
+            const auto  outputExtent     = resolve ? full : halfExtent;
+            struct Parameters
+            {
+                glm::mat4 InverseProjection;
+                glm::vec4 Extents;
+            };
+            const auto parameters =
+                Upload(*frame.GetDevice(),
+                       Parameters {glm::inverse(frame.SceneProjection()), {glm::vec2(full), glm::vec2(halfExtent)}});
+            std::vector<GraphUse> uses {
+                {depth, GraphAccess::SampledRead},
+                {target,
+                 depthOnly ? GraphAccess::DepthWrite :
+                 resolve   ? GraphAccess::ColorReadWrite :
+                             GraphAccess::ColorWrite},
+                {graph.ImportBuffer("Effect depth parameters", parameters), GraphAccess::UniformRead}};
+            if (resolve)
+                uses.push_back({effect, GraphAccess::SampledRead});
+            if (temporal)
+            {
+                uses.push_back({masks, GraphAccess::SampledRead});
+                uses.push_back({frame.TemporalMasks, GraphAccess::ColorReadWrite});
+            }
+            if (fog)
+                uses.push_back({graph.ImportTexture("Fog integrated scattering transmittance", frame.Fog->Integrated),
+                                GraphAccess::SampledRead});
+            auto pass = graph.AddPass(name, std::move(uses), [=, &frame](auto& c) {
+                const auto targetTexture = c.Texture(target);
+                const auto flags         = uint32_t(stage) | (multisampleDepth ? 4u : 0u) | (temporal ? 8u : 0u);
+                static std::map<std::pair<const Device*, uint32_t>, std::weak_ptr<Shader>> programs;
+                auto& cached  = programs[{&c.Device, flags}];
+                auto  program = cached.lock();
+                if (!program)
+                {
+                    std::string source = "#version 450\n";
+                    if (multisampleDepth)
+                        source += "#define MS_DEPTH\n";
+                    if (temporal)
+                        source += "#define MASKS\n";
+                    if (fog)
+                        source += std::string("#define FOG\n") + ShaderText::FogSampling;
+                    source += EffectDepthSource;
+                    if (resolve)
+                        source += std::string(BeamShaders::DepthAwareWeight) + EffectResolveSource;
+                    else if (depthOnly)
+                        source +=
+                            "\nvoid main(){gl_FragDepth=ReadDepth(FullPixel(gl_FragCoord.xy/params.extents.zw));}\n";
+                    else
+                        source += "\nlayout(location=0) out vec4 color;"
+                                  "void main(){vec2 uv=gl_FragCoord.xy/params.extents.zw;"
+                                  "color=KansFogAtUV(uv,ReadDepth(FullPixel(uv)));}\n";
+                    auto built = CreateInternalShader(c.Device, name, BeamShaders::Vertex, source);
+                    if (auto error = std::get_if<AssetError>(&built))
+                        throw std::runtime_error(error->Message);
+                    program = std::get<Handle<Shader>>(std::move(built));
+                    cached  = program;
+                }
+                BindGroupLayoutDesc layout;
+                layout.Entries = {{0, BindingType::CombinedTextureSampler}, {1, BindingType::UniformBuffer}};
+                if (resolve)
+                    layout.Entries.push_back({2, BindingType::CombinedTextureSampler});
+                if (temporal)
+                    layout.Entries.push_back({3, BindingType::CombinedTextureSampler});
+                auto          bindings = c.Device.CreateBindGroupLayout(layout);
+                auto          sampler  = c.Device.CreateSampler({Filter::Nearest,
+                                                                 Filter::Nearest,
+                                                                 Filter::Nearest,
+                                                                 AddressMode::ClampToEdge,
+                                                                 AddressMode::ClampToEdge});
+                BindGroupDesc group {bindings, {{0, {}, 0, 0, c.Texture(depth), sampler}, {1, parameters}}};
+                if (resolve)
+                    group.Entries.push_back({2, {}, 0, 0, c.Texture(effect), sampler});
+                if (temporal)
+                    group.Entries.push_back({3, {}, 0, 0, c.Texture(masks), sampler});
+                PipelineDesc pipeline;
+                pipeline.Program      = program;
+                pipeline.GroupLayouts = {bindings};
+                if (fog)
+                    pipeline.GroupLayouts.push_back(frame.Fog->SampleLayout);
+                pipeline.Samples         = targetTexture->GetDesc().Samples;
+                pipeline.Rasterizer.Cull = CullMode::None;
+                RenderingDesc output;
+                if (depthOnly)
+                {
+                    pipeline.HasDepthStencil        = true;
+                    pipeline.DepthStencilFormat     = targetTexture->GetDesc().PixelFormat;
+                    pipeline.DepthStencil.DepthTest = pipeline.DepthStencil.DepthWrite = true;
+                    pipeline.DepthStencil.DepthCompare                                 = CompareOp::Always;
+                    output.Depth.Target                                                = targetTexture;
+                }
+                else
+                {
+                    output.Colors.push_back({targetTexture, {}, resolve ? LoadOp::Load : LoadOp::Clear});
+                    pipeline.ColorFormats.push_back(targetTexture->GetDesc().PixelFormat);
+                    BlendState blend;
+                    blend.Enabled          = resolve;
+                    blend.SourceColor      = BlendFactor::One;
+                    blend.DestinationColor = fog ? BlendFactor::SourceAlpha : BlendFactor::OneMinusSourceAlpha;
+                    blend.WriteMask        = resolve ? 7 : 15;
+                    pipeline.Blends.push_back(blend);
+                    if (temporal)
+                    {
+                        output.Colors.push_back({c.Texture(frame.TemporalMasks), {}, LoadOp::Load});
+                        pipeline.ColorFormats.push_back(Format::RG8Unorm);
+                        blend.SourceColor = blend.DestinationColor = BlendFactor::One;
+                        blend.ColorOp                              = BlendOp::Max;
+                        blend.WriteMask                            = 3;
+                        pipeline.Blends.push_back(blend);
+                    }
+                }
+                c.Commands.BeginRendering(output);
+                c.Commands.SetViewport({0, 0, float(outputExtent.x), float(outputExtent.y)});
+                c.Commands.SetScissor({0, 0, outputExtent.x, outputExtent.y});
+                c.Commands.BindPipeline(frame.Services.CachedPipeline(pipeline));
+                c.Commands.BindGroup(c.Device.CreateBindGroup(group));
+                if (fog)
+                    c.Commands.BindGroup(frame.Fog->SampleGroup);
+                c.Commands.Draw(3);
+                c.Commands.EndRendering();
+            });
+            if (pass)
+                graph.OrderAfter(pass, pass - 1);
+        }
+    } // namespace
+
+    std::shared_ptr<FogState> MakeHalfResolutionParticleFog(RenderGraph& graph, RenderFrame& frame, glm::uvec2 extent)
+    {
+        if (!frame.Fog)
+            return {};
+        auto state                      = std::make_shared<FogState>();
+        state->SampleLayout             = frame.Fog->SampleLayout;
+        const auto             settings = frame.Fog->Settings;
+        const auto             post     = frame.View.GetPostProcessSettings();
+        const SampleParameters sample {
+            glm::inverse(frame.SceneProjection()),
+            {glm::vec2(extent), frame.Output.GetJitter() * glm::vec2(extent) / glm::vec2(frame.View.Viewport)},
+            {settings.VolumetricFogDistance,
+             float(settings.DepthSlices),
+             ToneMappingPass::EffectiveExposure(post.Exposure),
+             float(post.ToneMapping)}};
+        state->SampleUniforms = Upload(*frame.GetDevice(), sample, bool(frame.View.GPUExposure));
+        state->SampleGroup    = frame.GetDevice()->CreateBindGroup(
+            {state->SampleLayout,
+             {{0, state->SampleUniforms}, {1, {}, 0, 0, frame.Fog->Integrated, frame.Fog->Linear}}});
+        AddFogExposurePatch(graph, frame, *state);
+        return state;
+    }
+
+    uint32_t AddHalfResolutionEffectDepth(RenderGraph& graph, RenderFrame& frame, uint32_t depth)
+    {
+        const auto  extent = (frame.View.Viewport + 1u) / 2u;
+        TextureDesc desc;
+        desc.Width        = extent.x;
+        desc.Height       = extent.y;
+        desc.PixelFormat  = Format::Depth24Stencil8;
+        desc.Usage        = RenderHardware::TextureUsage::DepthStencil | RenderHardware::TextureUsage::Sampled;
+        const auto output = graph.CreateTexture("Half-resolution scene depth", desc);
+        AddEffectPass(graph, frame, EffectStage::Depth, depth, output);
+        return output;
+    }
+
+    void AddHalfResolutionParticleComposite(RenderGraph& graph,
+                                            RenderFrame& frame,
+                                            uint32_t     depth,
+                                            uint32_t     effect,
+                                            uint32_t     masks,
+                                            uint32_t     target)
+    {
+        AddEffectPass(graph, frame, EffectStage::ParticleResolve, depth, target, effect, masks);
+    }
+
+    void AddHalfResolutionFog(RenderGraph& graph, RenderFrame& frame)
+    {
+        if (!frame.Fog || !frame.View.HalfResolutionEffects)
+            return;
+        const auto  extent = (frame.View.Viewport + 1u) / 2u;
+        TextureDesc desc;
+        desc.Width        = extent.x;
+        desc.Height       = extent.y;
+        desc.PixelFormat  = Format::RGBA16Float;
+        desc.Usage        = RenderHardware::TextureUsage::RenderTarget | RenderHardware::TextureUsage::Sampled;
+        const auto sample = graph.CreateTexture("Half-resolution fog scattering and transmittance", desc);
+        const bool ms     = frame.Samples > 1 && !frame.MSAAResolved;
+        const auto depth  = ms ? frame.MSDepth : graph.ImportTexture("SceneDepthStencil", frame.Output.GetDepth());
+        const auto hdr    = ms ? frame.MSHDR : graph.ImportTexture("SceneHDR", frame.Output.GetHDR());
+        AddEffectPass(graph, frame, EffectStage::FogSample, depth, sample);
+        AddEffectPass(graph, frame, EffectStage::FogResolve, depth, hdr, sample);
+    }
+
     std::variant<ShaderData, AssetError> MakeFogShader(const ShaderProgramCode& code, uint32_t alphaMode)
     {
         try
         {
             bool       bindless = false;
             const bool display = (alphaMode & 256) != 0;
+            const bool deferFog = (alphaMode & 512) != 0;
             alphaMode &= 255;
             ShaderData result;
             result.Code      = code;
@@ -1114,10 +1418,13 @@ namespace Kans
                     source += alphaMode == 7 ? "kans_FogSurface.rgb=KansFogDecode(kans_FogSurface.rgb/"
                                                "max(kans_FogSurface.a,1e-8))*kans_FogSurface.a;" :
                                                "kans_FogSurface.rgb=KansFogDecode(kans_FogSurface.rgb);";
-                source += "vec4 fog=KansFogAt(gl_FragCoord.z);kans_FogSurface.rgb*=fog.a;";
-                if (alphaMode != 6)
-                    source +=
-                        std::string("kans_FogSurface.rgb+=fog.rgb*") + (alphaMode == 7 ? "kans_FogSurface.a;" : "1.0;");
+                if (!deferFog)
+                {
+                    source += "vec4 fog=KansFogAt(gl_FragCoord.z);kans_FogSurface.rgb*=fog.a;";
+                    if (alphaMode != 6)
+                        source += std::string("kans_FogSurface.rgb+=fog.rgb*") +
+                                  (alphaMode == 7 ? "kans_FogSurface.a;" : "1.0;");
+                }
                 source += "}\n";
                 auto compiled = CompileRuntimeShader(source, shaderc_fragment_shader, "FogSurface.frag");
                 if (compiled.Words.empty())

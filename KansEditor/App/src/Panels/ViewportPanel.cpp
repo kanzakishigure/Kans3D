@@ -1445,6 +1445,19 @@ namespace Kans
                     auto                   settings = m_Camera.ResolvePostProcess(m_Scene->GetPostProcessSettings());
                     const auto&            stats    = m_Client->GetLastResult().FrameStats;
                     const AntiAliasingView view {stats.RenderSize, stats.DisplaySize};
+                    if (PropertyGrid::BeginGroup("Render quality"))
+                    {
+                        int quality = int(m_Client->GetQuality());
+                        if (PropertyGrid::Combo("Scalability", ScalabilityTierNames, 4, quality))
+                            m_Client->SetQuality(ScalabilityTier(quality));
+                        auto& dynamic  = m_Client->GetDynamicResolution();
+                        float targetMs = float(dynamic.TargetMilliseconds);
+                        ImGui::BeginDisabled(antiAliasing != AntiAliasing::TAA);
+                        if (PropertyGrid::Float("GPU target (ms, 0 = off)", targetMs, .1f, 0.f, 100.f))
+                            dynamic.TargetMilliseconds = targetMs;
+                        ImGui::EndDisabled();
+                        PropertyGrid::EndGroup();
+                    }
                     const auto edits = DrawAntiAliasingGroup(antiAliasing, upscaling, settings.Temporal, &view);
                     if (edits.Mode)
                         m_Camera.SetAntiAliasing(antiAliasing);

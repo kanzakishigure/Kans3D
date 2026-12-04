@@ -1144,6 +1144,7 @@ namespace Kans
             pass.EnvironmentSampler = Services.GetMaterialEnvironmentSampler();
             pass.AreaLighting       = View.AreaLighting;
             pass.Fog                = draw.ViewMode == SceneViewMode::Lit ? Fog : nullptr;
+            pass.DeferFog           = pass.Fog && View.HalfResolutionEffects && transparentOnly == false;
             // Debug views, including wireframe's lit shading, retain display output.
             const bool nextHDR = (shader->OutputSpace == ShaderOutputSpace::LinearHDR || pass.Fog) &&
                                  draw.ViewMode == SceneViewMode::Lit;

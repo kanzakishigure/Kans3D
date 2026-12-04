@@ -643,6 +643,7 @@ namespace Kans
                 view.Skyboxes.push_back({view.EnvironmentMaps.IrradianceMap, {}});
             }
         }
+        view.ApplyScalability();
         RenderFrame frame {world, view, target, *this, result.Stats, result.SpriteStats, result.Complete};
         auto        pipeline = RenderPipelineRegistry::Create(view.Pipeline);
         std::optional<RenderView>    sceneView;
@@ -661,9 +662,20 @@ namespace Kans
             view.EffectiveAA = EffectiveAntiAliasing(requestedAA, supportedAA);
             frame.Samples    = AntiAliasingSamples(view.EffectiveAA);
             // Upscaling is meaningful only for TAA; every other AA mode ignores this camera/view setting.
-            const float ratio      = view.EffectiveAA == AntiAliasing::TAA ?
-                                         view.Upscaling.value_or(view.Scene.sceneCamera.camera.GetUpscaling()).Ratio() :
-                                         1.f;
+            float ratio = view.EffectiveAA == AntiAliasing::TAA ?
+                              view.Upscaling.value_or(view.Scene.sceneCamera.camera.GetUpscaling()).Ratio() :
+                              1.f;
+            if (view.EffectiveAA == AntiAliasing::TAA && view.DynamicResolution.TargetMilliseconds > 0)
+            {
+                const auto& gpu   = target.GetFrameProfiler().Latest();
+                const auto  scale = target.GetDynamicResolution().Update(view.DynamicResolution,
+                                                                         1.f / ratio,
+                                                                         gpu ? gpu->SourceFrame : 0,
+                                                                         gpu ? gpu->FrameMilliseconds.value_or(0) : 0);
+                ratio             = 1.f / scale;
+            }
+            else
+                target.GetDynamicResolution().Reset();
             const auto  renderSize = UpscalingRenderSize(view.Viewport, ratio);
             auto&       sceneTarget = target.ConfigureRenderTarget(renderSize, ratio);
             if (&sceneTarget != &target)

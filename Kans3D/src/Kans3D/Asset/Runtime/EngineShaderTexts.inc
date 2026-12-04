@@ -533,7 +533,7 @@ KANS_SHADER_TEXT(Particle_if_kans_ParticleSubUV_z,
                  "first=kans_SpriteOutput;kans_MaterialUV=kans_ParticleSubUV.xy;kans_SpriteMaterialMain("
                  ");kans_SpriteOutput=mix(first,kans_SpriteOutput,kans_ParticleSubUV.z); }\n")
 KANS_SHADER_TEXT(Particle_if_sprite_options_y, "Particle/if_sprite_options_y_vec2", R"(
-if(sprite.options.y>0){vec2 uv=gl_FragCoord.xy/vec2(textureSize(kans_SpriteDepth,0));float opaque=texture(kans_SpriteDepth,uv).r;
+if(sprite.options.y>0){vec2 extent=sprite.smokeShadow.y>0 ? sprite.smokeShadow.yz : vec2(textureSize(kans_SpriteDepth,0));vec2 uv=gl_FragCoord.xy/extent;float opaque=texture(kans_SpriteDepth,uv).r;
 vec4 a=sprite.inverseProjection*vec4(uv*2-1,opaque,1);vec4 b=sprite.inverseProjection*vec4(uv*2-1,gl_FragCoord.z,1);
 float fade=clamp((abs(a.z/a.w)-abs(b.z/b.w))/sprite.options.y,0,1);
 kans_SpriteOutput.a*=fade;if(sprite.facing.w>0.5)kans_SpriteOutput.rgb*=fade;}
@@ -1000,8 +1000,7 @@ vec3 KansFogDecode(vec3 c) {
     vec3 b=.59*y-.03,a=2.43*y-2.51,d=.14*y;
     return 2*d/max(sqrt(b*b-4*a*d)-b,vec3(1e-8))/kans_Fog.depth.z;
 }
-vec4 KansFogAt(float deviceDepth) {
-    vec2 uv=gl_FragCoord.xy/kans_Fog.renderSizeJitter.xy;
+vec4 KansFogAtUV(vec2 uv,float deviceDepth) {
     vec4 p=kans_Fog.inverseProjection*vec4(uv*2-1,deviceDepth,1);
     float depth=max(0,-p.z/p.w);
     float slice=log(1+min(depth,kans_Fog.depth.x)/.1)/log(1+kans_Fog.depth.x/.1)*kans_Fog.depth.y;
@@ -1009,6 +1008,9 @@ vec4 KansFogAt(float deviceDepth) {
     vec4 fog=texture(kans_FogIntegrated,vec3(uv,(slice-.5)/kans_Fog.depth.y));
     // Integrated texels are far cell boundaries, with an identity boundary at the camera.
     return mix(vec4(0,0,0,1),fog,clamp(slice,0,1));
+}
+vec4 KansFogAt(float deviceDepth) {
+    return KansFogAtUV(gl_FragCoord.xy/kans_Fog.renderSizeJitter.xy,deviceDepth);
 }
 )")
 

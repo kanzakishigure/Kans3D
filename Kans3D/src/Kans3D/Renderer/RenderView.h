@@ -277,6 +277,11 @@ namespace Kans
         GraphCaptureSettings               Debug;
         CullingStatistics                  Culling;
         uint32_t                           BloomMipCount = 0;
+        uint32_t                           BloomMipLimit = 10;
+        ScalabilityTier                    Quality       = ScalabilityTier::High;
+        DynamicResolutionSettings          DynamicResolution;
+        bool                               HalfResolutionEffects = false;
+        void                               ApplyScalability();
         RenderFeatureSet* Features = nullptr; // Borrowed for this call; owned by the viewport/configuration.
         std::shared_ptr<RenderAssetCache>                 Assets;
         std::map<MeshKey, std::shared_ptr<const GpuMesh>> MeshResources;

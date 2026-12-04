@@ -336,9 +336,9 @@ namespace Kans
     {
         KANS_PROFILE_SCOPE("Forward pipeline passes");
         PreparePostMaterials(renderer);
-        if (HasSpotBeams(renderer))
-            renderer.Output.EnsureSampledDepth();
         const auto& view = renderer.View;
+        if (HasSpotBeams(renderer) || (view.HalfResolutionEffects && view.Environment.Fog.Enabled))
+            renderer.Output.EnsureSampledDepth();
         using namespace RenderHardware;
         const auto contactEnabled = [](const auto& light) {
             const auto s = light.ContactShadows.Validated();
@@ -366,7 +366,7 @@ namespace Kans
             BuildMSAA(graph, renderer);
             return;
         }
-        if (ssr || contact || HasSpotBeams(renderer) || view.DepthPrepass ||
+        if (ssr || contact || HasSpotBeams(renderer) || view.HalfResolutionEffects || view.DepthPrepass ||
             view.Environment.AmbientOcclusion.Enabled || renderer.VelocityActive ||
             view.DebugBuffer == RenderView::DebugBuffer::NormalRoughness)
             renderer.Output.EnsureSampledDepth();
@@ -642,7 +642,7 @@ namespace Kans
                                               renderer.UniformStorage);
         };
         if (view.EffectiveAA == AntiAliasing::TAA || HasSpotBeams(renderer) || renderer.AmbientOcclusion || contact ||
-            ssr)
+            ssr || (renderer.Fog && view.HalfResolutionEffects))
         {
             auto       materialUses = target;
             ReadClusterLights(graph, renderer, materialUses);
@@ -710,6 +710,7 @@ namespace Kans
             if (earlyVelocity)
                 renderer.BuildVelocity(graph, RenderFrame::VelocityPass::Uncovered);
             Inject(RenderExtensionPoint::AfterOpaque, featureContext);
+            AddHalfResolutionFog(graph, renderer);
             BuildSpotBeamPasses(graph, renderer);
             if (view.EffectiveAA == AntiAliasing::TAA)
             {
@@ -1265,11 +1266,12 @@ namespace Kans
                 if (const auto* bindings = frame.GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit))
                     for (const auto& image : bindings->Images)
                         sampled(image);
-            if (HasSpotBeams(frame))
+            if (HasSpotBeams(frame) || (frame.Fog && view.HalfResolutionEffects))
             {
                 appendMaterials("Materials MSAA (opaque/mask)", uses, [&frame](auto& c) {
                     frame.DrawShaderMaterials(c.Commands, {}, {}, nullptr, nullptr, false);
                 });
+                AddHalfResolutionFog(graph, frame);
                 BuildSpotBeamPasses(graph, frame);
                 appendMaterials("Materials MSAA (blend)", uses, [&frame](auto& c) {
                     frame.DrawShaderMaterials(c.Commands, {}, {}, nullptr, nullptr, true);
@@ -1281,7 +1283,10 @@ namespace Kans
                 });
         }
         if (view.MaterialOrder.empty())
+        {
+            AddHalfResolutionFog(graph, frame);
             BuildSpotBeamPasses(graph, frame);
+        }
         Inject(RenderExtensionPoint::AfterTransparent, features);
         const auto hdr         = graph.ImportTexture("SceneHDR (Karis resolved)", frame.Output.GetHDR());
         auto       resolveUses = scene;

@@ -6,6 +6,44 @@
 
 namespace Kans
 {
+    void RenderView::ApplyScalability()
+    {
+        struct Preset
+        {
+            uint32_t     Directional, Local, SpotAtlas;
+            ShadowFilter Filter;
+            uint32_t     FogPixels, FogSlices, AOSlices, AOSteps, ReflectionSteps, BloomLevels;
+            bool         FullScreenSpace, HalfEffects;
+        };
+        // High preserves scene-authored quality and the viewport-dependent bloom chain.
+        if (Quality == ScalabilityTier::High)
+            return;
+        constexpr Preset low {512, 256, 1024, ShadowFilter::PCF3x3, 16, 32, 1, 3, 32, 4, false, true};
+        constexpr Preset medium {1024, 512, 2048, ShadowFilter::PCF5x5Tent, 12, 48, 2, 4, 64, 5, false, true};
+        constexpr Preset epic {4096, 2048, 4096, ShadowFilter::PCSS, 6, 96, 4, 8, 192, 10, true, false};
+        const auto& preset = Quality == ScalabilityTier::Low ? low : Quality == ScalabilityTier::Medium ? medium : epic;
+        const auto  shadows = [&](ShadowSettings& settings, uint32_t resolution) {
+            settings.Resolution = resolution;
+            settings.Filter     = preset.Filter;
+        };
+        shadows(Scene.dirLight.Shadows, preset.Directional);
+        shadows(Scene.pointLight.Shadows, preset.Local);
+        for (auto& light : Scene.pointLights)
+            shadows(light.Shadows, preset.Local);
+        for (auto& light : Scene.spotLights)
+            shadows(light.Shadows, preset.Local);
+        SpotShadowAtlasSize                               = preset.SpotAtlas;
+        Environment.Fog.GridPixelSize                     = preset.FogPixels;
+        Environment.Fog.DepthSlices                       = preset.FogSlices;
+        Environment.AmbientOcclusion.FullResolution       = preset.FullScreenSpace;
+        Environment.AmbientOcclusion.Slices               = preset.AOSlices;
+        Environment.AmbientOcclusion.Steps                = preset.AOSteps;
+        Environment.ScreenSpaceReflections.HalfResolution = !preset.FullScreenSpace;
+        Environment.ScreenSpaceReflections.MaxSteps       = preset.ReflectionSteps;
+        BloomMipLimit                                     = preset.BloomLevels;
+        HalfResolutionEffects = BeamHalfResolution = preset.HalfEffects;
+    }
+
     void
     ExtractMeshDraws(RenderView& view, const ViewMeshSubmission& submission, SceneViewMode mode, const GpuMesh* mesh)
     {

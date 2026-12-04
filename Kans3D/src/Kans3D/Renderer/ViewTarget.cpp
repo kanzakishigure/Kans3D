@@ -62,7 +62,8 @@ namespace Kans
         if (ratio != m_RenderRatio || (m_RenderTarget && m_RenderTarget->GetSize() != size))
         {
             m_RenderTarget.reset();
-            ReleaseFsr3Upscaler();
+            if (ratio == 1.f)
+                ReleaseFsr3Upscaler();
             InvalidateTemporalHistory();
             if (m_Fog)
                 m_Fog->Valid = false;

@@ -154,6 +154,8 @@ namespace Kans
         view.Viewport            = m_Size;
         view.Assets              = m_Assets;
         view.Features            = &m_Features;
+        view.Quality             = m_Quality;
+        view.DynamicResolution   = m_DynamicResolution;
         if (editorFeatures && m_ReflectionDebug)
             view.DebugBuffer = m_ReflectionDebug == 1 ? RenderView::DebugBuffer::Reflections :
                                                         RenderView::DebugBuffer::ReflectionHitMask;

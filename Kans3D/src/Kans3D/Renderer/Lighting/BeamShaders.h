@@ -93,6 +93,11 @@ void main(){
     color.rgb=mix(v.rgb,clamp(old.rgb,max(lo,v.rgb*.8),min(hi,v.rgb*1.2)),b.temporal.y);
 }
 )";
+    inline constexpr const char* DepthAwareWeight  = R"(
+float EffectDepthWeight(float sampleDepth, float targetDepth) {
+    return exp(-abs(sampleDepth-targetDepth)/max(.01,targetDepth*.01));
+}
+)";
     inline constexpr const char* Composite         = R"(
 #ifdef MULTISAMPLE_DEPTH
 layout(set=1,binding=3) uniform sampler2DMS sceneDepth;
@@ -111,7 +116,7 @@ void main(){
     for(int y=0;y<2;++y)for(int x=0;x<2;++x){
         vec4 v=texelFetch(currentBeam,clamp(base+ivec2(x,y),ivec2(0),ivec2(b.sizes.xy)-1),0);
         float w=(x==0 ? 1-frac.x : frac.x)*(y==0 ? 1-frac.y : frac.y);
-        w*=exp(-abs(v.a-depth)/max(.01,depth*.01));sum+=v.rgb*w;total+=w;
+        w*=EffectDepthWeight(v.a,depth);sum+=v.rgb*w;total+=w;
     }
     // No compatible low-resolution neighbour: leave the foreground clear instead of leaking a background beam.
     color=vec4(total>1e-6 ? sum/total : vec3(0),0);

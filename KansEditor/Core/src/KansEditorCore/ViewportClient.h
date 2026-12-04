@@ -58,6 +58,9 @@ namespace Kans
         // The editor view's grid look; its plane follows the camera (see RenderEditor).
         void              SetGrid(const GridSettings& grid) { m_Grid = grid; }
         // Per-pass captures of the editor view (Frame Graph window); off by default.
+        ScalabilityTier            GetQuality() const { return m_Quality; }
+        void                       SetQuality(ScalabilityTier quality) { m_Quality = quality; }
+        DynamicResolutionSettings& GetDynamicResolution() { return m_DynamicResolution; }
         void SetDebugCapture(GraphCaptureSettings settings) { m_Debug = std::move(settings); }
         // The editor view's capture store: display textures and pixel probes.
         std::shared_ptr<GraphCapture> GetGraphCapture() { return m_Target->GetGraphCapture(); }
@@ -92,6 +95,8 @@ namespace Kans
         const RenderResult& GetLastResult() const { return m_Last; }
 
     private:
+        ScalabilityTier           m_Quality = ScalabilityTier::High;
+        DynamicResolutionSettings m_DynamicResolution;
         void Render(RenderView view, bool editorFeatures);
         void RefreshEnvironment();
 

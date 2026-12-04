@@ -284,18 +284,31 @@ namespace Kans::Benchmark
             node["upscaler"]["name"]                = JsonString(taa ? "FSR3" : "None");
             node["upscaler"]["requested_mode"]      = JsonString(modes[size_t(upscale.Mode)]);
             node["upscaler"]["effective_ratio"]     = taa ? upscale.Ratio() : 1.f;
-            const auto& environment                 = scene.GetEnvironmentSettings();
+            if (taa && options.TargetGpuMilliseconds > 0)
+            {
+                node["upscaler"]["target_gpu_ms"]   = options.TargetGpuMilliseconds;
+                node["upscaler"]["effective_ratio"] = float(view.Viewport.x) / effective.RenderSize.x;
+            }
+            RenderView qualityView;
+            qualityView.Quality             = view.Quality;
+            qualityView.Environment         = scene.GetEnvironmentSettings();
+            qualityView.SpotShadowAtlasSize = view.SpotShadowAtlasSize;
+            qualityView.BeamHalfResolution  = view.BeamHalfResolution;
+            qualityView.ApplyScalability();
+            const auto& environment                 = qualityView.Environment;
             const auto  post                        = view.GetPostProcessSettings();
             auto        quality                     = node["quality"];
+            quality["scalability"]                  = JsonString(ScalabilityTierNames[uint32_t(view.Quality)]);
+            quality["half_resolution_effects"]      = qualityView.HalfResolutionEffects;
             quality["pipeline"]                     = JsonString(view.Pipeline);
             quality["shadow_profiles"]              = ShadowProfiles(scene);
             quality["depth_prepass"]                = view.DepthPrepass;
             quality["cache_static_shadows"]         = view.CacheStaticShadows;
             quality["batch_static_meshes"]          = view.BatchStaticMeshes;
-            quality["spot_shadow_atlas_size"]       = view.SpotShadowAtlasSize;
+            quality["spot_shadow_atlas_size"]       = qualityView.SpotShadowAtlasSize;
             quality["max_shadowed_point_lights"]    = view.MaxShadowedPointLights;
             quality["max_shadowed_spot_lights"]     = view.MaxShadowedSpotLights;
-            quality["beam_half_resolution"]         = view.BeamHalfResolution;
+            quality["beam_half_resolution"]         = qualityView.BeamHalfResolution;
             quality["environment_map"]              = JsonString(environment.Map.generic_u8string());
             quality["skybox"]                       = environment.ShowSkybox;
             quality["fog"]                          = environment.Fog.Enabled;
@@ -339,6 +352,8 @@ namespace Kans::Benchmark
             ViewTarget target(device, 1);
             RenderView view;
             view.Viewport                             = resolution;
+            view.Quality                              = options.Quality;
+            view.DynamicResolution.TargetMilliseconds = options.TargetGpuMilliseconds;
             view.FrameTimeDelta                       = TimeStep(FixedStepSeconds);
             view.Assets                               = renderer->AcquireAssetCache(assets);
             view.SpotShadowAtlasSize                  = complex ? 1024 : view.SpotShadowAtlasSize;

@@ -327,7 +327,8 @@ namespace Kans
                           bool                                           smoothFallback,
                           bool                                           invalidateNormals,
                           bool                                           temporal,
-                          const GpuShaderPass*                           extraPass) const
+                          const GpuShaderPass*                           extraPass,
+                          bool                                           deferFog) const
     {
         auto& program = m_FogPrograms[key];
         if (program)
@@ -358,8 +359,9 @@ namespace Kans
             else if (extraPass->State.SourceColor == ShaderBlendFactor::One)
                 fogAlpha = MaterialAlphaMode::Premultiplied;
         }
-        source = checked(
-            MakeFogShader(source.Code, uint32_t(fogAlpha) | (OutputSpace == ShaderOutputSpace::Display ? 256u : 0u)));
+        source  = checked(MakeFogShader(source.Code,
+                                        uint32_t(fogAlpha) | (OutputSpace == ShaderOutputSpace::Display ? 256u : 0u) |
+                                            (deferFog ? 512u : 0u)));
         program = m_Device->CreateShader(source);
         return program;
     }

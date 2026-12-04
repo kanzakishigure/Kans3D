@@ -2,6 +2,7 @@
 #include <glm/glm.hpp>
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
 #include "Kans3D/Renderer/Passes/AntiAliasingPass.h"
+#include "Kans3D/Renderer/Passes/Upscaling.h"
 #include "Graph/RenderGraph.h"
 #include "RenderFeature.h"
 namespace Kans
@@ -74,6 +75,7 @@ namespace Kans
             m_Jitter               = {};
             return ++m_FrameNumber;
         }
+        DynamicResolutionController&  GetDynamicResolution() { return m_DynamicResolution; }
         FrameProfiler&                GetFrameProfiler() { return m_Profiler; }
         std::shared_ptr<GraphCapture> GetGraphCapture(); // Lazy; only allocated on request.
         const std::shared_ptr<RenderHardware::Device>&                      GetDevice() const { return m_Device; }
@@ -125,6 +127,7 @@ namespace Kans
         RenderGraph::CompileCache                                    m_GraphCompileCache;
         uint64_t                                                     m_FrameNumber = 0;
         FrameProfiler                                                m_Profiler;
+        DynamicResolutionController                                  m_DynamicResolution;
         std::shared_ptr<GraphCapture>                                m_Capture;
         RenderFeatureSet                                             m_DefaultFeatures;
         ReconstructionFilter                                         m_ReconstructionFilter;
