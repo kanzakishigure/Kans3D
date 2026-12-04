@@ -37,3 +37,7 @@
 	path = Kans3D/vendor/assimp
 	url = https://github.com/assimp/assimp
 	shallow = true
+[submodule "Kans3D/vendor/meshoptimizer"]
+	path = Kans3D/vendor/meshoptimizer
+	url = https://github.com/zeux/meshoptimizer
+	shallow = true
