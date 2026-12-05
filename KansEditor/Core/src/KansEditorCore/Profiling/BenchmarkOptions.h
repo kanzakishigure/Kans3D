@@ -29,6 +29,8 @@ namespace Kans::Benchmark
         double                LoadTimeoutSeconds = 120;
         ScalabilityTier       Quality               = ScalabilityTier::High;
         double                TargetGpuMilliseconds = 0;
+        double                StartSeconds          = 0;
+        bool                  PassFrames            = false;
         ComplexOptions        Complex;
     };
 

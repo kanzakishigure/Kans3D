@@ -12,13 +12,16 @@ namespace Kans
     {
         const char* Uniforms = ShaderText::Particle_layout_set_binding_std140;
     }
-    std::variant<ShaderData, AssetError> MakeParticleSpriteShader(const ShaderData& data, bool mesh, bool ribbon)
+    std::variant<ShaderData, AssetError>
+    MakeParticleSpriteShader(const ShaderData& data, bool mesh, bool ribbon, bool volume)
     {
         try
         {
             auto result = data;
             if (!result.DebugName.empty())
                 result.DebugName += ribbon ? "/ParticleRibbon" : mesh ? "/ParticleMesh" : "/ParticleSprite";
+            if (volume)
+                result.DebugName += "/Volume";
             result.DebugSources.clear();
             // Built-in particle lighting is absent from their ordinary mesh SPIR-V.
             // Select the matching source in the shared sprite/mesh/ribbon path.
@@ -28,14 +31,18 @@ namespace Kans
                        std::equal(data.Code.Modules.begin(),
                                   data.Code.Modules.end(),
                                   modules.begin(),
-                                  [](const auto& a, const auto& b) {
-                                      return a.Stage == b.Stage && a.EntryPoint == b.EntryPoint && a.Words == b.Words;
+                                  [volume](const auto& a, const auto& b) {
+                                      // Surface upload can add the Invariant decoration to the vertex module.
+                                      return a.Stage == b.Stage && a.EntryPoint == b.EntryPoint &&
+                                             ((volume && a.Stage == ShaderProductStage::Vertex) || a.Words == b.Words);
                                   });
             };
             if (matches(GetStandardShader()))
-                result.Code = GetStandardShader(true).Code;
+                result.Code = GetStandardShader(true, volume).Code;
             else if (matches(GetSixWaySmokeShader()))
-                result.Code = GetSixWaySmokeShader(true).Code;
+                result.Code = GetSixWaySmokeShader(true, volume).Code;
+            else if (volume)
+                throw std::invalid_argument("Particle volume requires Standard or SixWaySmoke lighting");
             auto convert = [&](ShaderProgramCode& code, std::map<ShaderProductStage, std::string>& sources) {
                 for (auto& module : code.Modules)
                 {
@@ -251,13 +258,18 @@ namespace Kans
             return AssetError {AssetErrorCode::InvalidData, e.what()};
         }
     }
-    RenderHardware::Handle<RenderHardware::BindGroupLayout> ParticleSpriteLayout(RenderHardware::Device& device)
+    RenderHardware::Handle<RenderHardware::BindGroupLayout> ParticleSpriteLayout(RenderHardware::Device& device,
+                                                                                 bool                    volume)
     {
         using namespace RenderHardware;
-        return device.CreateBindGroupLayout({2,
-                                             {{0, BindingType::ReadOnlyStorageBuffer},
-                                              {1, BindingType::ReadOnlyStorageBuffer},
-                                              {2, BindingType::UniformBuffer},
-                                              {3, BindingType::CombinedTextureSampler}}});
+        BindGroupLayoutDesc layout {2,
+                                    {{0, BindingType::ReadOnlyStorageBuffer},
+                                     {1, BindingType::ReadOnlyStorageBuffer},
+                                     {2, BindingType::UniformBuffer},
+                                     {3, BindingType::CombinedTextureSampler}}};
+        if (volume)
+            for (uint32_t binding : {4u, 5u, 6u})
+                layout.Entries.push_back({binding, BindingType::CombinedTextureSampler});
+        return device.CreateBindGroupLayout(layout);
     }
 } // namespace Kans

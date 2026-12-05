@@ -253,7 +253,8 @@ namespace Kans::Benchmark
                           const YAML::Node&                       machine,
                           const YAML::Node&                       settings,
                           const std::vector<FrameTiming>&         frameTimings,
-                          const std::map<uint64_t, CompileNames>& compileNames)
+                          const std::map<uint64_t, CompileNames>& compileNames,
+                          bool                                    passFrames)
     {
         if (!history.Size())
             throw std::invalid_argument("Benchmark has no measured frames");
@@ -313,6 +314,21 @@ namespace Kans::Benchmark
             sample["queue_submits"]     = timing.QueueSubmits;
             for (size_t stage = 0; stage < cpuBreakdown.size(); ++stage)
                 sample["cpu_breakdown"][CpuMetrics[stage].Key] = cpuBreakdown[stage];
+            if (passFrames)
+            {
+                std::map<std::string, double> passGpu;
+                for (uint32_t p = 0; p < frame.PassCount; ++p)
+                {
+                    const auto& pass = history.Passes(i)[p];
+                    if (!pass.Culled && pass.HasGpu())
+                        passGpu[std::string(history.PassName(pass.ID))] += pass.GpuMilliseconds;
+                }
+                YAML::Node timings(YAML::NodeType::Map);
+                for (const auto& [name, milliseconds] : passGpu)
+                    if (milliseconds >= 0.05)
+                        timings[name] = milliseconds;
+                sample["pass_gpu"] = timings;
+            }
             frames.push_back(sample);
             if (frame.Compiles())
             {

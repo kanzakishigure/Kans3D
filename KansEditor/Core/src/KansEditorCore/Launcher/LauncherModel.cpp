@@ -279,6 +279,13 @@ namespace Kans::Launcher
                 }
                 if (benchmarkFlag && firstBenchmarkFlag.empty())
                     firstBenchmarkFlag = flag;
+                if (flag == "--benchmark-pass-frames")
+                {
+                    if (!flags.insert(flag).second)
+                        throw invalid(flag, "can only be specified once");
+                    benchmark.PassFrames = true;
+                    continue;
+                }
                 if (!flags.insert(flag).second || i + 1 == argc || !*argv[i + 1] || isFlag(argv[i + 1]))
                     throw invalid(flag, "requires exactly one value");
                 const std::string_view value(argv[++i]);
@@ -333,17 +340,22 @@ namespace Kans::Launcher
                     benchmark.Baseline = fs::u8path(value);
                 else if (flag == "--benchmark-progress")
                     benchmark.Progress = fs::u8path(value);
-                else if (flag == "--benchmark-threshold" || flag == "--benchmark-load-timeout")
+                else if (flag == "--benchmark-threshold" || flag == "--benchmark-load-timeout" ||
+                         flag == "--benchmark-start")
                 {
                     std::istringstream stream {std::string(value)};
                     stream.imbue(std::locale::classic());
                     const bool timeout = flag == "--benchmark-load-timeout";
-                    double&    number  = timeout ? benchmark.LoadTimeoutSeconds : benchmark.ThresholdPercent;
+                    const bool start   = flag == "--benchmark-start";
+                    double&    number  = start   ? benchmark.StartSeconds :
+                                         timeout ? benchmark.LoadTimeoutSeconds :
+                                                   benchmark.ThresholdPercent;
                     stream >> std::noskipws >> number;
                     if (!stream || stream.peek() != std::char_traits<char>::eof() || !std::isfinite(number) ||
                         number < 0 || (timeout && number == 0))
                         throw invalid(flag,
                                       timeout ? "expects a finite positive number of seconds" :
+                                      start   ? "expects a finite nonnegative number of seconds" :
                                                 "expects a finite nonnegative percentage");
                 }
                 else

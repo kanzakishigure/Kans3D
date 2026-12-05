@@ -32,9 +32,9 @@ namespace Kans
     }
     bool IsStandardShader(AssetID id) { return !id.IsValid() || id == StandardShaderID(); }
 
-    const ShaderData& GetStandardShader(bool particle)
+    const ShaderData& GetStandardShader(bool particle, bool volume)
     {
-        static const auto build = [](bool particle) {
+        static const auto build = [](bool particle, bool volume) {
             const std::string                  manifest = ShaderText::StandardManifest;
             std::map<std::string, std::string> stages   = {{"Standard.vert", ShaderText::StandardVertex},
                                                            {"Standard.frag", ShaderText::StandardFragment}};
@@ -49,9 +49,17 @@ namespace Kans
                 auto& fragment = stages.at("Standard.frag");
                 fragment.insert(fragment.find("#include"), lighting);
                 const auto shade = fragment.find("    vec3 color = KansShadePbr");
-                fragment.insert(shade, ShaderText::StandardParticleFragmentLighting);
-                fragment.replace(
-                    fragment.find("    vec3 color = KansShadePbr"), 17, ShaderText::StandardParticleFallbackColor);
+                if (volume)
+                {
+                    fragment.insert(fragment.find('\n') + 1, "#define KANS_PARTICLE_VOLUME\n");
+                    fragment.replace(fragment.find("KansShadePbr("), sizeof("KansShadePbr") - 1, "KansShadeVolumePbr");
+                }
+                else
+                {
+                    fragment.insert(shade, ShaderText::StandardParticleFragmentLighting);
+                    fragment.replace(
+                        fragment.find("    vec3 color = KansShadePbr"), 17, ShaderText::StandardParticleFallbackColor);
+                }
             }
             auto compiled = CompileEmbeddedShaderProgram(manifest, stages);
             if (auto* error = std::get_if<AssetError>(&compiled))
@@ -60,15 +68,23 @@ namespace Kans
             value.DebugName    = particle ? "Kans3D/Standard/Particle" : "Kans3D/Standard";
             value.DebugSources = {{ShaderProductStage::Vertex, stages.at("Standard.vert")},
                                   {ShaderProductStage::Fragment, stages.at("Standard.frag")}};
-            auto contract = ValidateMaterialShaderInterface(value.Reflection);
-            if (auto* error = std::get_if<AssetError>(&contract))
-                throw std::runtime_error("Standard shader: " + error->Message);
+            if (!volume)
+            {
+                auto contract = ValidateMaterialShaderInterface(value.Reflection);
+                if (auto* error = std::get_if<AssetError>(&contract))
+                    throw std::runtime_error("Standard shader: " + error->Message);
+            }
             return value;
         };
-        static const ShaderData shader = build(false);
+        static const ShaderData shader = build(false, false);
         if (!particle)
             return shader;
-        static const ShaderData particleShader = build(true);
+        if (volume)
+        {
+            static const ShaderData volumeShader = build(true, true);
+            return volumeShader;
+        }
+        static const ShaderData particleShader = build(true, false);
         return particleShader;
     }
 
@@ -82,15 +98,20 @@ namespace Kans
         return asset;
     }
 
-    const ShaderData& GetSixWaySmokeShader(bool particle)
+    const ShaderData& GetSixWaySmokeShader(bool particle, bool volume)
     {
-        static const auto build = [](bool particle) {
+        static const auto build = [](bool particle, bool volume) {
             const std::string                  manifest = ShaderText::StandardSixWayManifest;
             std::map<std::string, std::string> stages   = {{"SixWaySmoke.vert", ShaderText::StandardSixWayVertex},
                                                            {"SixWaySmoke.frag", ShaderText::StandardSixWayFragment}};
             if (particle)
                 for (auto& [name, source] : stages)
                     source.insert(source.find('\n') + 1, ShaderText::StandardParticleVariantDefine);
+            if (volume)
+            {
+                auto& fragment = stages.at("SixWaySmoke.frag");
+                fragment.insert(fragment.find('\n') + 1, "#define KANS_PARTICLE_VOLUME\n");
+            }
             auto compiled = CompileEmbeddedShaderProgram(manifest, stages);
             if (auto* error = std::get_if<AssetError>(&compiled))
                 throw std::runtime_error("Kans3D/SixWaySmoke shader: " + error->Message);
@@ -98,15 +119,23 @@ namespace Kans
             value.DebugName    = particle ? "Kans3D/SixWaySmoke/Particle" : "Kans3D/SixWaySmoke";
             value.DebugSources = {{ShaderProductStage::Vertex, stages.at("SixWaySmoke.vert")},
                                   {ShaderProductStage::Fragment, stages.at("SixWaySmoke.frag")}};
-            auto contract = ValidateMaterialShaderInterface(value.Reflection);
-            if (auto* error = std::get_if<AssetError>(&contract))
-                throw std::runtime_error("Kans3D/SixWaySmoke shader: " + error->Message);
+            if (!volume)
+            {
+                auto contract = ValidateMaterialShaderInterface(value.Reflection);
+                if (auto* error = std::get_if<AssetError>(&contract))
+                    throw std::runtime_error("Kans3D/SixWaySmoke shader: " + error->Message);
+            }
             return value;
         };
-        static const ShaderData shader = build(false);
+        static const ShaderData shader = build(false, false);
         if (!particle)
             return shader;
-        static const ShaderData particleShader = build(true);
+        if (volume)
+        {
+            static const ShaderData volumeShader = build(true, true);
+            return volumeShader;
+        }
+        static const ShaderData particleShader = build(true, false);
         return particleShader;
     }
 

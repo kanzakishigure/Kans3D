@@ -49,6 +49,8 @@ void main() {
     vec3 axis=u_Frame.SpotDirectionOuter[i].xyz;
     if(!coneInterval(origin-u_Frame.SpotPositionRange[i].xyz,ray,axis,u_Frame.SpotDirectionOuter[i].w,b.indexLengthScaleSamples.y,lo,hi))return;
     int count=int(b.indexLengthScaleSamples.w);float ds=(hi-lo)/float(count);
+    float invRayScale=1.0/rayScale, invLogDistance=1.0/log(1+f.grid.w/.1);
+    vec2 fogUV=uv-f.previousDepth.yz;
     // Interleaved-gradient noise, shifted each frame. FSR TAA or our stationary-view history resolves it.
     float j=fract(52.9829189*fract(dot(gl_FragCoord.xy+f.temporal.w*vec2(5.588238,5.588238),vec2(.06711056,.00583715))));
     vec3 sum=vec3(0);
@@ -57,18 +59,16 @@ void main() {
         vec3 d=u_Frame.SpotPositionRange[i].xyz-world;float attenuation=KansSpotAttenuation(i,d);
         if(attenuation<=0)continue;
         vec4 medium=mediumAt(world);
-        if(f.previousDepth.w>0){
-            float slice=log(1+(t/rayScale)/.1)/log(1+f.grid.w/.1)*f.grid.z;
-            medium+=textureLod(injectedFog,vec3(uv-f.previousDepth.yz,slice/f.grid.z),0);
-        }
+        if(medium.a<=0&&f.previousDepth.w<=0)continue;
+        float slice=log(1+(t*invRayScale)/.1)*invLogDistance;
+        if(f.previousDepth.w>0)medium+=textureLod(injectedFog,vec3(fogUV,slice),0);
         if(medium.a<=0)continue;
         float h=dot(-d,axis),fade=1;
         if(b.fadesFlags.x>0)fade*=clamp(h/b.fadesFlags.x,0,1);
         if(b.fadesFlags.y>0)fade*=clamp((b.indexLengthScaleSamples.y-h)/b.fadesFlags.y,0,1);
         vec3 cookie=b.fadesFlags.w>0 ? KansSpotCookie(i,world) : vec3(1);
         float visibility=b.fadesFlags.z>0 ? spotShadow(i,world) : 1;
-        float z=t/rayScale,slice=log(1+z/.1)/log(1+f.grid.w/.1)*f.grid.z;
-        float tr=mix(1.0,textureLod(integratedFog,vec3(uv-f.previousDepth.yz,(slice-.5)/f.grid.z),0).a,clamp(slice,0,1));
+        float tr=mix(1.0,textureLod(integratedFog,vec3(fogUV,slice-.5/f.grid.z),0).a,clamp(slice*f.grid.z,0,1));
         sum+=tr*medium.rgb*u_Frame.SpotRadianceInner[i].rgb*attenuation*cookie*visibility*
              phase(dot(-normalize(d),-ray))*fade*ds;
     }

@@ -67,6 +67,9 @@ namespace Kans
         bool                                                            PrepareParticleSprite() const;
         bool                                                            PrepareParticleMesh() const;
         bool                                                            PrepareParticleRibbon() const;
+        bool                                                            PrepareParticleVolume(bool ribbon) const;
+        mutable RenderHardware::Handle<RenderHardware::Shader>          SpriteVolumeProgram, RibbonVolumeProgram;
+        mutable RenderHardware::Handle<RenderHardware::BindGroupLayout> ParticleVolumeLayout;
         mutable RenderHardware::Handle<RenderHardware::Shader>          RibbonProgram, RibbonDepthProgram;
         mutable RenderHardware::Handle<RenderHardware::BindGroupLayout> RibbonLayout;
         mutable RenderHardware::Handle<RenderHardware::Shader>          MeshProgram, MeshDepthProgram;

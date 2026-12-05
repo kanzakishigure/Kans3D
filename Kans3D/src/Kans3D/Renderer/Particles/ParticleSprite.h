@@ -16,6 +16,7 @@ namespace Kans
         glm::vec4  Options {0};               // facing mode, depth fade, frame blending, local space
     };
     std::variant<ShaderData, AssetError>
-    MakeParticleSpriteShader(const ShaderData&, bool mesh = false, bool ribbon = false);
-    RenderHardware::Handle<RenderHardware::BindGroupLayout> ParticleSpriteLayout(RenderHardware::Device&);
+    MakeParticleSpriteShader(const ShaderData&, bool mesh = false, bool ribbon = false, bool volume = false);
+    RenderHardware::Handle<RenderHardware::BindGroupLayout> ParticleSpriteLayout(RenderHardware::Device&,
+                                                                                 bool volume = false);
 } // namespace Kans

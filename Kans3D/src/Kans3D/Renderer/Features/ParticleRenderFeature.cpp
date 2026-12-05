@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ParticleRenderFeature.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
@@ -15,9 +16,24 @@ namespace Kans
     {
         using namespace RenderHardware;
 
-        bool PrepareParticleShader(const GpuShader& shader, Vfx::RendererKind kind, MaterialPassData& pass)
+        bool UsesParticleLightingVolume(const Vfx::Renderer& renderer, const GpuMaterialBindings& bindings)
         {
-            if (kind == Vfx::RendererKind::Ribbon)
+            return renderer.Kind != Vfx::RendererKind::Mesh && renderer.Lighting == Vfx::LightingEvaluation::Volume &&
+                   IsTransparentMaterial(bindings.Render.AlphaMode) &&
+                   (IsStandardShader(bindings.Shader) || bindings.Shader == SixWaySmokeShaderID());
+        }
+
+        bool PrepareParticleShader(const GpuShader& shader, Vfx::RendererKind kind, MaterialPassData& pass, bool volume)
+        {
+            if (volume)
+            {
+                const bool ribbon = kind == Vfx::RendererKind::Ribbon;
+                if (!shader.PrepareParticleVolume(ribbon))
+                    return false;
+                pass.VertexSource = ribbon ? shader.RibbonVolumeProgram : shader.SpriteVolumeProgram;
+                pass.VertexLayout = shader.ParticleVolumeLayout;
+            }
+            else if (kind == Vfx::RendererKind::Ribbon)
             {
                 if (!shader.PrepareParticleRibbon())
                     return false;
@@ -76,7 +92,8 @@ namespace Kans
                     if (!shader || shader->Domain != ShaderDomain::Surface)
                         return;
                     MaterialPassData pass;
-                    if (!PrepareParticleShader(*shader, renderer.Kind, pass))
+                    if (!PrepareParticleShader(
+                            *shader, renderer.Kind, pass, UsesParticleLightingVolume(renderer, *bindings)))
                         return;
                     shaders.insert(bindings->Shader);
                     pass.Render = bindings->Render;
@@ -654,6 +671,7 @@ namespace Kans
         };
         std::map<std::pair<Vfx::EmitterInstance*, const Vfx::Renderer*>, Handle<RenderHardware::Buffer>>      sorted;
         std::map<std::tuple<Vfx::EmitterInstance*, const Vfx::Renderer*, uint32_t>, Vfx::GpuEmitter::MeshBin> bins;
+        std::array<std::optional<ParticleLightingVolume>, 2> lightingVolumes;
         for (const auto& draw : draws)
         {
             auto& emitter = *draw.Emitter;
@@ -668,8 +686,10 @@ namespace Kans
                     continue;
                 auto       shader = frame->GetShader(draw.Material, bindings->Shader);
                 const bool ribbon = r.Kind == Vfx::RendererKind::Ribbon;
+                const bool       volumeLighting = UsesParticleLightingVolume(r, *bindings);
+                const bool       receiveShadows = bindings->Render.ReceiveShadows && r.ReceiveShadows;
                 MaterialPassData pass;
-                if (!shader || !PrepareParticleShader(*shader, r.Kind, pass))
+                if (!shader || !PrepareParticleShader(*shader, r.Kind, pass, volumeLighting))
                     continue;
                 auto material = frame->Assets()->GetMaterialGroup(*shader, *bindings, nullptr, frame->MaterialMipBias);
                 if (!material)
@@ -740,7 +760,7 @@ namespace Kans
                 }
                 uniforms.Lighting = {float(r.NormalMode),
                                      r.Curvature,
-                                     float(r.Lighting),
+                                     float(r.Lighting == Vfx::LightingEvaluation::PerVertex),
                                      r.Kind == Vfx::RendererKind::Sprite &&
                                              r.NormalMode == Vfx::LightingNormal::ParticleNormal ?
                                          float(offset("Normal")) :
@@ -781,7 +801,7 @@ namespace Kans
                 object.MaterialRender = {float(bindings->Render.AlphaMode),
                                          bindings->Render.AlphaCutoff,
                                          float(bindings->Render.DoubleSided),
-                                         bindings->Render.ReceiveShadows && r.ReceiveShadows ? 0.f : 1.f};
+                                         receiveShadows ? 0.f : 1.f};
                 const auto upload     = [&](const void* data, size_t bytes) {
                     return gpu->UploadUniform(graph, data, bytes);
                 };
@@ -889,6 +909,16 @@ namespace Kans
                 if (frame->Fog)
                     use({graph.ImportTexture("Fog integrated scattering transmittance", frame->Fog->Integrated),
                          GraphAccess::SampledRead});
+                std::optional<ParticleLightingVolume> lightingVolume;
+                if (volumeLighting)
+                {
+                    auto& sharedVolume = lightingVolumes[receiveShadows];
+                    if (!sharedVolume)
+                        sharedVolume = BuildParticleLightingVolume(graph, *frame, receiveShadows);
+                    lightingVolume = sharedVolume;
+                    for (auto id : lightingVolume->Textures)
+                        use({id, GraphAccess::SampledRead});
+                }
                 use({depth, GraphAccess::SampledRead});
                 pass.MaterialGroup = material;
                 for (auto image : bindings->Images)
@@ -926,6 +956,7 @@ namespace Kans
                      halfDepth,
                      halfColor,
                      halfMasks,
+                     lightingVolume,
                      materialHDR,
                      previousHDR](auto& c) mutable {
                         BindGroupDesc group;
@@ -938,6 +969,10 @@ namespace Kans
                         sceneDepth.TextureResource = c.Texture(depth);
                         sceneDepth.SamplerResource = sampler;
                         group.Entries.push_back(sceneDepth);
+                        if (lightingVolume)
+                            for (uint32_t i = 0; i < lightingVolume->Textures.size(); ++i)
+                                group.Entries.push_back(
+                                    {i + 4, {}, 0, 0, c.Texture(lightingVolume->Textures[i]), lightingVolume->Sampler});
                         pass.VertexGroup = c.Device.CreateBindGroup(group);
                         PatchFrameExposure(*frame, c.Commands, pass.Frame);
                         const auto post = frame->View.GetPostProcessSettings();

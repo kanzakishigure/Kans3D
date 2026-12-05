@@ -312,7 +312,7 @@ namespace Kans::Vfx
             n["Rows"]                          = x.Rows;
             n["Columns"]                       = x.Columns;
             constexpr const char* normals[]    = {"CameraFacing", "Spherical", "ParticleNormal"};
-            constexpr const char* evaluation[] = {"PerPixel", "PerVertex"};
+            constexpr const char* evaluation[] = {"PerPixel", "PerVertex", "Volume"};
             n["LightingNormal"]                = normals[int(x.NormalMode)];
             n["LightingEvaluation"]            = evaluation[int(x.Lighting)];
             n["Curvature"]                     = x.Curvature;
@@ -399,7 +399,7 @@ namespace Kans::Vfx
             x.Columns = n["Columns"].as<uint32_t>(1);
             Check(x.Rows && x.Columns && uint64_t(x.Rows) * x.Columns <= 65536, "Invalid VFX SubUV grid");
             constexpr const char* normals[]    = {"CameraFacing", "Spherical", "ParticleNormal"};
-            constexpr const char* evaluation[] = {"PerPixel", "PerVertex"};
+            constexpr const char* evaluation[] = {"PerPixel", "PerVertex", "Volume"};
             if (n["LightingNormal"])
                 x.NormalMode = Parse<LightingNormal>(n["LightingNormal"], normals);
             if (n["LightingEvaluation"])

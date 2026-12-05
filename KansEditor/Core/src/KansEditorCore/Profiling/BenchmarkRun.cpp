@@ -140,7 +140,7 @@ namespace Kans::Benchmark
             return camera;
         }
 
-        void StartTimelines(Scene& scene, const std::vector<Entity>& entities)
+        void StartTimelines(Scene& scene, const std::vector<Entity>& entities, double startSeconds)
         {
             for (auto entity : entities)
                 if (entity.HasComponent<TimelinePlayerComponent>() &&
@@ -151,6 +151,8 @@ namespace Kans::Benchmark
                     if (!scene.PrepareTimeline(entity) || !timeline.Player->Play())
                         throw std::runtime_error("Cannot start benchmark timeline " + timeline.Timeline.ToString() +
                                                  " on entity " + std::to_string(uint64_t(entity.GetUUID())));
+                    if (startSeconds > 0 && !timeline.Player->Seek(startSeconds))
+                        throw std::runtime_error("Cannot seek benchmark timeline " + timeline.Timeline.ToString());
                 }
         }
 
@@ -267,6 +269,7 @@ namespace Kans::Benchmark
             node["render_resolution"]      = Resolution(effective.RenderSize);
             node["frames"]                 = options.Frames;
             node["warmup"]                 = options.Warmup;
+            node["start_seconds"]          = options.StartSeconds;
             node["frames_in_flight"]       = options.FramesInFlight;
             node["fixed_timestep_seconds"] = FixedStepSeconds;
             node["mode"]                   = JsonString("offscreen_render_only");
@@ -391,7 +394,7 @@ namespace Kans::Benchmark
                 if (!initialized && state.IsReady())
                 {
                     const auto entities = Entities(scene);
-                    StartTimelines(scene, entities); // Evaluate time zero, including time-zero prefab spawns.
+                    StartTimelines(scene, entities, options.StartSeconds);
                     scene.UpdateAnimations(0);
                     scene.UpdateTransformConstraints(0);
                     if (asyncLoad)
@@ -579,8 +582,12 @@ namespace Kans::Benchmark
             // Drain only after measurement and attach the remaining samples without rendering tail frames.
             device->WaitIdle();
             profiler.Poll(target.GetFrameNumber() + 1);
-            auto report = MakeReport(
-                history, Machine(*device), Settings(options, path, view, scene, effective), frameTimings, compileNames);
+            auto report = MakeReport(history,
+                                     Machine(*device),
+                                     Settings(options, path, view, scene, effective),
+                                     frameTimings,
+                                     compileNames,
+                                     options.PassFrames);
             for (auto triangles : lodTriangles)
                 report["average_counters"]["mesh_triangles_by_lod"].push_back(double(triangles) / options.Frames);
             report["load"]["seconds"]                       = loadSeconds;

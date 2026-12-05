@@ -323,7 +323,8 @@ namespace Kans::Vfx
     enum class LightingEvaluation
     {
         PerPixel,
-        PerVertex
+        PerVertex,
+        Volume
     };
     struct Renderer
     {
@@ -346,7 +347,7 @@ namespace Kans::Vfx
         glm::vec3          FacingVector {0, 0, 1}, AlignmentVector {0, 1, 0};
         uint32_t           Rows = 1, Columns = 1;
         LightingNormal     NormalMode        = LightingNormal::CameraFacing;
-        LightingEvaluation Lighting          = LightingEvaluation::PerPixel;
+        LightingEvaluation Lighting            = LightingEvaluation::Volume;
         float              Curvature         = 1;
         bool               ReceiveShadows    = true;
         bool               FrameBlending     = false;

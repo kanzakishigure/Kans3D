@@ -197,6 +197,20 @@ namespace Kans
         RibbonLayout  = ParticleSpriteLayout(*m_Device);
         return true;
     }
+    bool GpuShader::PrepareParticleVolume(bool ribbon) const
+    {
+        auto& program = ribbon ? RibbonVolumeProgram : SpriteVolumeProgram;
+        if (program)
+            return true;
+        if (!m_Source)
+            return false;
+        auto converted = MakeParticleSpriteShader(*m_Source, false, ribbon, true);
+        if (auto error = std::get_if<AssetError>(&converted))
+            throw std::runtime_error(error->Message);
+        ParticleVolumeLayout = ParticleSpriteLayout(*m_Device, true);
+        program              = m_Device->CreateShader(std::get<ShaderData>(converted));
+        return true;
+    }
     bool GpuShader::PrepareSkinning(bool smoothNormalFallback) const
     {
         auto& program = smoothNormalFallback ? SkinnedNormalFallbackProgram : SkinnedProgram;
@@ -309,8 +323,11 @@ namespace Kans
             return std::get<ShaderData>(std::move(result));
         };
         if (vertexSource)
-            source =
-                checked(MakeParticleSpriteShader(source, vertexSource == MeshProgram, vertexSource == RibbonProgram));
+            source = checked(
+                MakeParticleSpriteShader(source,
+                                         vertexSource == MeshProgram,
+                                         vertexSource == RibbonProgram || vertexSource == RibbonVolumeProgram,
+                                         vertexSource == SpriteVolumeProgram || vertexSource == RibbonVolumeProgram));
         else if (skinned)
             source = checked(MakeSkinnedShader(source, smoothFallback));
         source = checked(MakeTemporalMaskShader(source.Code, location, render));
@@ -344,8 +361,11 @@ namespace Kans
             return std::get<ShaderData>(std::move(result));
         };
         if (vertexSource)
-            source =
-                checked(MakeParticleSpriteShader(source, vertexSource == MeshProgram, vertexSource == RibbonProgram));
+            source = checked(
+                MakeParticleSpriteShader(source,
+                                         vertexSource == MeshProgram,
+                                         vertexSource == RibbonProgram || vertexSource == RibbonVolumeProgram,
+                                         vertexSource == SpriteVolumeProgram || vertexSource == RibbonVolumeProgram));
         else if (skinned)
             source = checked(MakeSkinnedShader(source, smoothFallback));
         if (temporal)
@@ -386,6 +406,9 @@ namespace Kans
         copy.MeshLayout                   = MeshLayout;
         copy.SpriteProgram                = SpriteProgram;
         copy.SpriteLayout                 = SpriteLayout;
+        copy.SpriteVolumeProgram            = SpriteVolumeProgram;
+        copy.RibbonVolumeProgram            = RibbonVolumeProgram;
+        copy.ParticleVolumeLayout           = ParticleVolumeLayout;
         copy.m_Source                     = m_Source;
         copy.m_SkinnedSources               = m_SkinnedSources;
         copy.m_StandardDepthNormalsPrograms = m_StandardDepthNormalsPrograms;

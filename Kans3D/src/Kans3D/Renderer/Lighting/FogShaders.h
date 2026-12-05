@@ -150,7 +150,7 @@ float spotShadow(int i,vec3 p) {
     return textureLod(u_SpotShadowAtlas,vec3(clamp(r.xy+q.xy*r.zw,r.xy+h,r.xy+r.zw-h),q.z-0.00001),0);
 }
 )";
-    inline constexpr const char* Lighting       = R"(
+    inline constexpr const char* Lighting         = R"(
 layout(local_size_x=4,local_size_y=4,local_size_z=4) in;
 layout(set=1,binding=1) uniform sampler3D media;
 layout(set=1,binding=2,rgba16f) writeonly uniform image3D scattering;
@@ -226,6 +226,59 @@ void main() {
         light+=u_Frame.AreaRadiance[i].rgb*areaScale[i/4][i%4]*cosine*omega*KansRangeWindow(d2,u_Frame.AreaPositionRange[i].w)*phase(dot(-l,toCamera));
     }
     imageStore(scattering,cell,vec4(min(light*m.rgb,vec3(60000)),m.a));
+}
+)";
+    inline constexpr const char* ParticleLighting = R"(
+layout(local_size_x=4,local_size_y=4,local_size_z=4) in;
+layout(set=1,binding=1,rgba16f) writeonly uniform image3D diffuseGrid;
+layout(set=1,binding=2,rgba16f) writeonly uniform image3D specularGrid;
+layout(set=1,binding=3,rgba16f) writeonly uniform image3D directionGrid;
+void accumulate(vec3 L,vec3 diffuse,vec3 specular,inout vec3 diffuseSum,inout vec3 specularSum,inout vec4 moment) {
+    diffuseSum+=diffuse;
+    specularSum+=specular;
+    float weight=dot(diffuse+specular,vec3(.2126,.7152,.0722));
+    moment+=weight*vec4(L,1);
+}
+void main() {
+    ivec3 cell=ivec3(gl_GlobalInvocationID);
+    if(any(greaterThanEqual(cell,ivec3(f.grid.xyz))))return;
+    vec3 uv=(vec3(cell)+.5)/f.grid.xyz;
+    vec3 p=worldAt(uv.xy,f.previousDepth.x+sliceDepth(float(cell.z)+.5));
+    bool shadows=f.previousDepth.y>0;
+    vec3 diffuse=vec3(0),specular=vec3(0);
+    vec4 moment=vec4(0);
+    int cluster=KansClusterCell(p);
+    KansLightList points=KansClusterList(cluster,0,KansPointLightCount());
+    for(int entry=0;entry<points.Count;++entry) {
+        int i=KansLightIndex(points,entry);
+        vec3 d=KansPointLightPosition(i)-p;
+        float d2=dot(d,d);
+        if(d2<=1e-8)continue;
+        float a=KansPointAttenuation(i,d2);
+        if(a<=0)continue;
+        vec3 r=KansPointLightRadiance(i)*a*(shadows?pointShadow(i,p):1);
+        accumulate(d*inversesqrt(d2),r*KansPointDiffuseScale(i),r*KansPointLightSpecular(i),diffuse,specular,moment);
+    }
+    KansLightList spots=KansClusterList(cluster,1,KansSpotLightCount());
+    for(int entry=0;entry<spots.Count;++entry) {
+        int i=KansLightIndex(spots,entry);
+        vec3 d=u_Frame.SpotPositionRange[i].xyz-p;
+        float a=KansSpotAttenuation(i,d);
+        if(a<=0)continue;
+        vec3 r=u_Frame.SpotRadianceInner[i].rgb*a*KansSpotCookie(i,p)*(shadows?spotShadow(i,p):1);
+        accumulate(normalize(d),r*u_Frame.SpotScales[i].x,r*u_Frame.SpotScales[i].y,diffuse,specular,moment);
+    }
+    KansLightList areas=KansClusterList(cluster,2,KansAreaLightCount());
+    for(int entry=0;entry<areas.Count;++entry) {
+        int i=KansLightIndex(areas,entry);
+        vec3 d=u_Frame.AreaPositionRange[i].xyz-p;
+        if(dot(d,d)>1e-8)
+            accumulate(normalize(d),KansAreaApproxRadiance(i,p),vec3(0),diffuse,specular,moment);
+    }
+    float visibility=shadows&&u_Frame.DirectionalDirection.w>0?directionalShadow(p):1;
+    imageStore(diffuseGrid,cell,vec4(min(diffuse,vec3(60000)),visibility));
+    imageStore(specularGrid,cell,vec4(min(specular,vec3(60000)),0));
+    imageStore(directionGrid,cell,moment*min(1.0,60000.0/max(moment.w,1.0)));
 }
 )";
     inline constexpr const char* Temporal       = R"(

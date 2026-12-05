@@ -178,7 +178,12 @@ namespace Kans
         key |= uint64_t(data.DeferFog) << 12;
         key |= uint64_t(data.AccumulateParticleCoverage) << 13;
         // Ribbons and sprites both use procedural vertices, but have different storage contracts.
-        key |= uint64_t(data.VertexSource && data.VertexSource == shader.RibbonProgram) << 32;
+        key |= uint64_t(data.VertexSource && (data.VertexSource == shader.SpriteVolumeProgram ||
+                                              data.VertexSource == shader.RibbonVolumeProgram))
+               << 14;
+        key |= uint64_t(data.VertexSource &&
+                        (data.VertexSource == shader.RibbonProgram || data.VertexSource == shader.RibbonVolumeProgram))
+               << 32;
         key |= uint64_t(data.DepthPrepass) << 33;
         key |= uint64_t(data.ReflectionSurface) << 62;
         key |= uint64_t(data.PrepassCovered && !extraPass) << 34;

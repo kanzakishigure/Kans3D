@@ -60,7 +60,8 @@ namespace Kans::Benchmark
                           const YAML::Node&                       machine,
                           const YAML::Node&                       settings,
                           const std::vector<FrameTiming>&         frameTimings = {},
-                          const std::map<uint64_t, CompileNames>& compileNames = {});
+                          const std::map<uint64_t, CompileNames>& compileNames = {},
+                          bool                                    passFrames   = false);
     YAML::Node ReadReport(const std::filesystem::path& file);
     void       WriteReport(const std::filesystem::path& file, const YAML::Node& report);
 

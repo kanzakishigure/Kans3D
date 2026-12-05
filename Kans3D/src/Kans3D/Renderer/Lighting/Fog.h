@@ -57,6 +57,8 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::BindGroupLayout>                SampleLayout;
         RenderHardware::Handle<RenderHardware::BindGroup>                      SampleGroup;
         RenderHardware::Handle<RenderHardware::BindGroupLayout>                EngineLayout;
+        RenderHardware::Handle<RenderHardware::BindGroupLayout>                ParticleLightingLayout;
+        RenderHardware::Handle<RenderHardware::ComputePipeline>                ParticleLightingPipeline;
         std::array<RenderHardware::Handle<RenderHardware::BindGroupLayout>, 4> ComputeLayouts;
         std::array<RenderHardware::Handle<RenderHardware::ComputePipeline>, 4> ComputePipelines;
         RenderHardware::Handle<RenderHardware::Buffer>                         SampleUniforms;
@@ -74,6 +76,12 @@ namespace Kans
     // media: RGBA16F sigma_s.rgb, sigma_t.a in inverse metres, additive in world space.
     // Grid3D and R4b can declare graph writes here before lighting without owning the fog renderer.
     using FogDensityInjector = std::function<void(RenderGraph&, FogFrameResources&)>;
+    struct ParticleLightingVolume
+    {
+        std::array<uint32_t, 3>                         Textures;
+        RenderHardware::Handle<RenderHardware::Sampler> Sampler;
+    };
+    ParticleLightingVolume               BuildParticleLightingVolume(RenderGraph&, RenderFrame&, bool receiveShadows);
     void                                 BuildFogPasses(RenderGraph& graph, RenderFrame& frame);
     void                                 AddFogBackground(RenderGraph& graph, RenderFrame& frame);
     void                                 AddHalfResolutionFog(RenderGraph& graph, RenderFrame& frame);

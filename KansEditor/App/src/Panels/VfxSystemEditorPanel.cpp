@@ -1833,7 +1833,7 @@ namespace Kans
                     int         normal    = int(r.NormalMode);
                     if (EnumCombo("Normals", normals, normal))
                         r.NormalMode = Vfx::LightingNormal(normal), edit(false);
-                    const char* evaluation[] = {"Per pixel", "Per vertex"};
+                    const char* evaluation[] = {"Per pixel", "Per vertex", "Volume"};
                     int         lighting     = int(r.Lighting);
                     if (EnumCombo("Lighting", evaluation, lighting))
                         r.Lighting = Vfx::LightingEvaluation(lighting), edit(false);

@@ -371,6 +371,54 @@ layout(location = 24) flat out float kans_DirectionalTransmittance;
 #endif
 #endif
 #include <Kans3D/Lighting.glsl>
+#ifdef KANS_PARTICLE_VOLUME
+layout(set = 2, binding = 4) uniform sampler3D kans_VolumeDiffuse;
+layout(set = 2, binding = 5) uniform sampler3D kans_VolumeSpecular;
+layout(set = 2, binding = 6) uniform sampler3D kans_VolumeDirection;
+vec3 KansParticleVolumeUV(vec3 worldPos)
+{
+    vec4 viewPos = u_Frame.View * vec4(worldPos, 1);
+    vec4 clip = u_Frame.Projection * viewPos;
+    vec4 front = u_Frame.InverseProjection[3];
+    vec4 back = front + u_Frame.InverseProjection[2];
+    float start = min(0.0, -front.z / front.w);
+    float end = -back.z / back.w;
+    float z = log(1.0 + 10.0 * max(-viewPos.z - start, 0.0)) / log(1.0 + 10.0 * max(end - start, 0.1));
+    return vec3(clip.xy / clip.w * .5 + .5, z);
+}
+vec4 KansParticleVolumeLobe(vec3 uv)
+{
+    vec4 moment = textureLod(kans_VolumeDirection, uv, 0);
+    float magnitude = length(moment.xyz);
+    return vec4(magnitude > 1e-6 ? moment.xyz / magnitude : vec3(0, 0, 1),
+                clamp(magnitude / max(moment.w, 1e-6), 0.0, 1.0));
+}
+vec3 KansShadeVolumePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N, vec3 worldPos)
+{
+    roughness = clamp(roughness, 0.04, 1.0);
+    metallic = clamp(metallic, 0.0, 1.0);
+    vec3 V = normalize(u_Frame.CameraPosition.xyz - worldPos);
+    float NdotV = max(dot(N, V), 0.0);
+    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    vec3 F = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - NdotV, 5.0);
+    vec3 kD = (1.0 - F) * (1.0 - metallic);
+    vec2 brdf = texture(u_BrdfLUT, vec2(NdotV, roughness)).rg;
+    vec3 ambient = (kD * KansEnvironmentDiffuse(N) + KansDirectionalAmbient()) * albedo;
+    ambient += KansEnvironmentSpecular(reflect(-V, N), roughness) * (F * brdf.x + brdf.y);
+    vec3 uv = KansParticleVolumeUV(worldPos);
+    vec4 diffuse = textureLod(kans_VolumeDiffuse, uv, 0);
+    vec3 specular = textureLod(kans_VolumeSpecular, uv, 0).rgb;
+    vec4 lobe = KansParticleVolumeLobe(uv);
+    vec3 direction = KansDirectPbr(albedo, metallic, roughness, N, V, lobe.xyz, diffuse.rgb, vec3(0), 1.0) +
+                     KansDirectPbr(albedo, metallic, roughness, N, V, lobe.xyz, specular, vec3(1), 0.0);
+    vec3 direct = mix(kD * albedo * diffuse.rgb * (.25 / KANS_PI), direction, lobe.w);
+    if (u_Frame.DirectionalDirection.w != 0.0)
+        direct += KansDirectPbr(albedo, metallic, roughness, N, V, KansDirectionalToLight(), KansDirectionalRadiance(),
+                                u_Frame.DirectionalSpecular.rgb, u_Frame.DirectionalScales.x) *
+                  (diffuse.a * KANS_DIRECTIONAL_TRANSMITTANCE);
+    return ambient * ao + direct;
+}
+#endif
 mat3 KansParticleFrame(vec3 normal, vec3 tangent)
 {
     vec3 N = normalize(normal);
@@ -484,6 +532,20 @@ vec3 KansSixWayLighting(vec4 positiveAxes,
                         vec3 worldPos)
 {
     vec3 diffuse, ambient, axes[6];
+#ifdef KANS_PARTICLE_VOLUME
+    mat3 frame = KansParticleFrame(normal, tangent);
+    ambient = KansEnvironmentDiffuse(frame[2]) + KansDirectionalAmbient();
+    diffuse = vec3(0);
+    vec3 uv = KansParticleVolumeUV(worldPos);
+    vec4 incident = textureLod(kans_VolumeDiffuse, uv, 0);
+    vec4 lobe = KansParticleVolumeLobe(uv);
+    for (int i = 0; i < 6; ++i)
+        axes[i] = incident.rgb * (.25 * (1.0 - lobe.w));
+    KansParticleAddLight(lobe.xyz, incident.rgb * lobe.w, frame, diffuse, axes);
+    if (u_Frame.DirectionalDirection.w != 0.0)
+        KansParticleAddLight(KansDirectionalToLight(), KansDirectionalRadiance() * u_Frame.DirectionalScales.x *
+                             (incident.a * KANS_DIRECTIONAL_TRANSMITTANCE), frame, diffuse, axes);
+#else
 #ifndef KANS_PARTICLE_PIXEL_ONLY
     if (kans_ParticleLightingMode > 0.5)
     {
@@ -498,6 +560,7 @@ vec3 KansSixWayLighting(vec4 positiveAxes,
     else
 #endif
         KansEvaluateParticleLighting(worldPos, normal, tangent, diffuse, ambient, axes);
+#endif
     vec3 result =
         ambient *
         (positiveAxes.r + positiveAxes.g + positiveAxes.b + negativeAxes.r + negativeAxes.g + negativeAxes.b) / 6.0;
