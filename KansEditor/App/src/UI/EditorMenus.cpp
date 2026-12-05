@@ -26,8 +26,8 @@ namespace Kans::EditorMenus
                 {Item::Redo, "Redo", ICON_FA_REDO, "Ctrl+Y"},
                 {Item::UndoHistory, "Undo History", ICON_FA_CLOCK_ROTATE_LEFT}}},
               {"Configuration",
-               {{Item::EditorPreferences, "Editor Preferences...", ICON_FA_SLIDERS},
-                {Item::ProjectSettings, "Project Settings...", ICON_FA_GEAR},
+               {{Item::EditorPreferences, "Editor Preferences...", ICON_FA_SLIDERS, nullptr, {}, "EditorPreferences"},
+                {Item::ProjectSettings, "Project Settings...", ICON_FA_GEAR, nullptr, {}, "ProjectSettings"},
                 {Item::Plugins, "Plugins", ICON_FA_CUBES},
                 {Item::PluginCommands}}}}},
             {"Tools",
@@ -38,6 +38,21 @@ namespace Kans::EditorMenus
             {"Window", {{nullptr, {{Item::WindowPanels}}}}},
         };
         return menus;
+    }
+
+    bool OpenedFromMainMenus(const std::string& panel)
+    {
+        const std::function<bool(const std::vector<Section>&)> opens = [&](const std::vector<Section>& sections) {
+            for (const auto& section : sections)
+                for (const auto& entry : section.Entries)
+                    if ((entry.Panel && panel == entry.Panel) || opens(entry.Children))
+                        return true;
+            return false;
+        };
+        for (const auto& menu : MainMenus())
+            if (opens(menu.Sections))
+                return true;
+        return false;
     }
 
     const Menu* FindMainMenu(const char* name)
@@ -134,13 +149,27 @@ namespace Kans::EditorMenus
         return menus[size_t(which)];
     }
 
+    const Menu& PlayOptions()
+    {
+        static const Menu menu {"Play options",
+                                {{"Modes",
+                                  {{Item::PlaySelectedViewport, "Selected Viewport", ICON_FA_VIDEO},
+                                   {Item::PlayNewEditorWindow, "New Editor Window", ICON_FA_WINDOW_RESTORE}}}}};
+        return menu;
+    }
+
+    const char* SectionHeading(const std::vector<Section>& sections, size_t index)
+    {
+        return sections.size() >= 2 && index < sections.size() ? sections[index].Title : nullptr;
+    }
+
     void DrawSections(const std::vector<Section>& sections, const std::function<void(const Entry&)>& item)
     {
         for (size_t s = 0; s < sections.size(); ++s)
         {
             const auto& section = sections[s];
-            if (section.Title)
-                Widgets::MenuSection(section.Title);
+            if (const char* heading = SectionHeading(sections, s))
+                Widgets::MenuSection(heading);
             else if (s > 0)
                 ImGui::Separator();
             for (const auto& entry : section.Entries)

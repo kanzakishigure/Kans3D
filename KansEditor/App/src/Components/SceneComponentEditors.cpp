@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "ComponentEditors.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Script/ScriptEngine.h"
@@ -47,6 +48,14 @@ namespace Kans::ComponentEditors
                 PropertyGrid::Checkbox("Primary", c.Primary);
                 static const bool fixedDefault = false;
                 PropertyGrid::Checkbox("Constrain aspect ratio", c.FixedAspectRatio, &fixedDefault);
+                // Width over height the camera keeps while constrained (the viewport letterboxes to it).
+                const float aspectDefault = defaults.GetAspectRatio();
+                float       aspect        = camera.GetAspectRatio();
+                ImGui::BeginDisabled(!c.FixedAspectRatio);
+                if (PropertyGrid::Float("Aspect ratio", aspect, 0.01f, 0.1f, 10.0f, "%.4f", &aspectDefault) &&
+                    c.FixedAspectRatio)
+                    camera.SetAspectRatio(std::clamp(aspect, 0.1f, 10.0f));
+                ImGui::EndDisabled();
                 const char* projections[]     = {"Perspective", "Orthographic"};
                 int         projection        = int(camera.GetProjectionType());
                 const int   projectionDefault = int(defaults.GetProjectionType());

@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <vector>
 
 // The editor's menus as data: the main menu bar's menus and the viewport toolbar's dropdowns, in
@@ -88,6 +89,9 @@ namespace Kans::EditorMenus
         // Viewport: Viewport Options.
         ResetViewOptions,
         ViewportPreferences,
+        // Play options (the toolbar's button next to Play and Simulate).
+        PlaySelectedViewport,
+        PlayNewEditorWindow,
         Count
     };
 
@@ -100,6 +104,8 @@ namespace Kans::EditorMenus
         const char*          Icon     = nullptr;
         const char*          Shortcut = nullptr;
         std::vector<Section> Children;
+        // The panel the command opens; such a panel is listed here only, not in the Window menu.
+        const char* Panel = nullptr;
     };
     // A group of entries under a heading (Widgets::MenuSection); no title: a plain separator.
     struct Section
@@ -116,6 +122,14 @@ namespace Kans::EditorMenus
     // File, Edit, Tools and Window, left to right.
     const std::vector<Menu>& MainMenus();
     const Menu*              FindMainMenu(const char* name);
+    // Whether a main-menu command (outside Window) opens the panel: the Window menu leaves it out.
+    bool OpenedFromMainMenus(const std::string& panel);
+    // Where Play runs: Selected Viewport or New Editor Window.
+    const Menu& PlayOptions();
+
+    // The heading drawn above `sections[index]`: its title only when the menu has two or more sections
+    // (a menu of one section lists its items directly); null draws a separator between sections instead.
+    const char* SectionHeading(const std::vector<Section>& sections, size_t index);
 
     // The viewport toolbar's dropdowns, left to right (Transform and Snapping's Transform menu,
     // Camera Options, View Mode, Show, Performance and Scalability, Viewport Options).

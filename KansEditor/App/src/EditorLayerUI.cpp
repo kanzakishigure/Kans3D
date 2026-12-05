@@ -754,13 +754,14 @@ namespace Kans
             if (ImGui::BeginPopup("##PlayOptionsMenu"))
             {
                 Widgets::PushMenuStyle();
-                Widgets::MenuSection("Modes");
                 auto       preferences = m_Preferences.Get();
                 const auto mode        = preferences.Mode;
-                if (Widgets::IconMenuItem(ICON_FA_VIDEO, "Selected Viewport", nullptr, mode == PlayMode::SelectedViewport))
-                    preferences.Mode = PlayMode::SelectedViewport;
-                if (Widgets::IconMenuItem(ICON_FA_WINDOW_RESTORE, "New Editor Window", nullptr, mode == PlayMode::NewEditorWindow))
-                    preferences.Mode = PlayMode::NewEditorWindow;
+                EditorMenus::DrawSections(EditorMenus::PlayOptions().Sections, [&](const EditorMenus::Entry& entry) {
+                    const auto choice = entry.Id == EditorMenus::Item::PlayNewEditorWindow ? PlayMode::NewEditorWindow :
+                                                                                             PlayMode::SelectedViewport;
+                    if (EditorMenus::DrawItem(entry, mode == choice))
+                        preferences.Mode = choice;
+                });
                 if (preferences.Mode != mode)
                 {
                     m_Preferences.Set(preferences);
@@ -914,7 +915,7 @@ namespace Kans
                 break;
             case Item::ProjectSettings:
                 if (DrawItem(entry))
-                    m_Panels.Open(PanelID::ProjectSettings);
+                    m_Panels.Open(entry.Panel); // PanelID::ProjectSettings.
                 break;
             case Item::Plugins:
                 if (DrawItem(entry))

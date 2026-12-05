@@ -67,6 +67,9 @@ namespace Kans
         // Asset editors own their window/close lifecycle, but share the same recovery boundary.
         void DrawStandalone(const std::string& id, const std::string& title, const std::function<void()>& draw);
         void DrawWindowMenu();
+        // The panels the Window menu lists, in its order: not those a main-menu command opens
+        // (Edit > Configuration), so no panel appears in two menus.
+        std::vector<std::string> WindowMenuPanels() const;
 
         // Saves which panels are open in imgui.ini. Install before the first
         // frame; detach before the panels are destroyed.

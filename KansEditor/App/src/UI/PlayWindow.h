@@ -2,6 +2,7 @@
 #include <imgui.h>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <ostream> // Kans3D/UI/UIInput.h reaches KeyCodes.h, which streams codes without including it.
 #include <glm/glm.hpp>
 #include "Kans3D/UI/UIInput.h"
@@ -23,6 +24,9 @@ namespace Kans
     // Play in a New Editor Window: the game view in an OS window of its own (an ImGui platform
     // window that never merges into the editor's) whose client area is the chosen size, rendered
     // at exactly that size. Closing the window ends Play (Draw returns false).
+    // The engine's key for an ImGui key (none for keys the game does not see).
+    std::optional<KeyCode> GameKeyCode(ImGuiKey key);
+
     class PlayWindow
     {
     public:
@@ -42,9 +46,13 @@ namespace Kans
         ImGuiViewport* GetViewport() const { return m_Viewport; }
         bool           IsFocused() const { return m_Focused; }
         UIViewport     GameViewport() const { return GameImageViewport(m_Image, m_Rendered); }
-        void           GameInput(UIInputState& input) const;
+        // The pointer over the image, and the keys and text typed while the window had focus since the
+        // last call (the game's keyboard input when it plays here; the OS sends them to this window).
+        void GameInput(UIInputState& input);
 
     private:
+        void CaptureKeyboard();
+        UIInputState m_Keyboard; // Keys held, and this window's key edges and text not yet delivered.
         bool                m_Open = false, m_Appearing = false, m_Hovered = false, m_Focused = false;
         PlayWindowPlacement m_Placement;
         glm::uvec2          m_Rendered {0, 0};

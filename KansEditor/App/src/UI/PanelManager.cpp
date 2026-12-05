@@ -1,4 +1,5 @@
 #include "PanelManager.h"
+#include "EditorMenus.h"
 #include <imgui_internal.h>
 #include <cstring>
 #include "Kans3D/ImGui/EditorTheme.h"
@@ -171,6 +172,16 @@ namespace Kans
         }
     }
 
+    std::vector<std::string> PanelManager::WindowMenuPanels() const
+    {
+        std::vector<std::string> listed;
+        for (const auto category : {PanelCategory::Scene, PanelCategory::Assets, PanelCategory::Debug})
+            for (const auto& panel : m_Panels)
+                if (panel.Spec.Category == category && !EditorMenus::OpenedFromMainMenus(panel.Spec.ID))
+                    listed.push_back(panel.Spec.ID);
+        return listed;
+    }
+
     void PanelManager::DrawWindowMenu()
     {
         const std::pair<PanelCategory, const char*> categories[] = {
@@ -180,7 +191,7 @@ namespace Kans
             Widgets::MenuSection(name);
             for (auto& panel : m_Panels)
             {
-                if (panel.Spec.Category != category)
+                if (panel.Spec.Category != category || EditorMenus::OpenedFromMainMenus(panel.Spec.ID))
                     continue;
                 if (Widgets::IconMenuItem(panel.Spec.Icon, panel.Spec.Title.c_str(), panel.Spec.Shortcut, panel.Open, panel.Spec.Closable))
                     Toggle(panel.Spec.ID);

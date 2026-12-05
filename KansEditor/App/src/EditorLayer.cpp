@@ -440,10 +440,11 @@ namespace Kans
 
     void EditorLayer::OnEvent(Event& e)
     {
-        // Editor shortcuts are handled in the ImGui frame (HandleShortcuts). While playing, keys and
-        // text typed with the viewport focused also reach the game's UI (the pointer comes from ImGui).
+        // Editor shortcuts are handled in the ImGui frame (HandleShortcuts). While playing in the viewport,
+        // keys and text typed with it focused also reach the game's UI (the pointer comes from ImGui). A New
+        // Editor Window is another OS window: its keys and text come through PlayWindow::GameInput.
         const auto type = e.GetEventType();
-        if (m_Play.IsActive() && (m_ViewportPanel.IsFocused() || m_PlayWindow.IsFocused()) &&
+        if (m_Play.IsActive() && m_ViewportPanel.IsFocused() && !m_PlayWindow.IsOpen() &&
             (type == EventType::KeyPressed || type == EventType::KeyReleased || type == EventType::KeyTyped))
             m_UIInput.Feed(e);
         else if (type == EventType::KeyReleased)
