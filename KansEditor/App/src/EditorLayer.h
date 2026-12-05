@@ -19,6 +19,7 @@
 #include "Kans3D/Script/ScriptBuild.h"
 #include "KansEditorCore/EditorCamera.h"
 #include "KansEditorCore/EditorResources.h"
+#include "KansEditorCore/EditorPreferences.h"
 #include "KansEditorCore/EditorViewState.h"
 #include "KansEditorCore/Launcher/WindowPlacementFlow.h"
 #include "KansEditorCore/SceneHistory.h"
@@ -33,6 +34,7 @@
 #include "Panels/AudioMixerPanel.h"
 #include "Panels/AudioProfilerPanel.h"
 #include "Panels/ContentBrowserPanel.h"
+#include "Panels/EditorPreferencesPanel.h"
 #include "Panels/FrameGraphPanel.h"
 #include "Panels/HierarchyPanel.h"
 #include "Panels/MaterialEditorPanel.h"
@@ -52,7 +54,9 @@
 #include "Panels/VfxSystemEditorPanel.h"
 #include "Panels/ViewportPanel.h"
 #include "UI/ConsolePanel.h"
+#include "UI/EditorMenus.h"
 #include "UI/PanelManager.h"
+#include "UI/PlayWindow.h"
 #include "UI/SceneFileDialog.h"
 #include "UI/Titlebar.h"
 #include "UndoRouting.h"
@@ -75,6 +79,7 @@ namespace Kans
         inline constexpr const char* UIDesigner     = "UIDesigner";
         inline constexpr const char* Plugins         = "Plugins";
         inline constexpr const char* ProjectSettings = "ProjectSettings";
+        inline constexpr const char* EditorPreferences = "EditorPreferences";
         inline constexpr const char* MaterialParameterCollections = "MaterialParameterCollections";
         inline constexpr const char* RenderTexture   = "RenderTexture";
         inline constexpr const char* PhysicsMaterial = "PhysicsMaterial";
@@ -135,7 +140,11 @@ namespace Kans
         // Points ImGui at the project's layout file and loads it.
         void LoadLayout();
         // ---- Projects (EditorLayerUI.cpp) ----
+        // The File menu's Project section (also the project pill's menu without a custom titlebar).
         void DrawProjectMenu();
+        // One command of the main menus (EditorMenus::MainMenus).
+        void DrawMainMenuItem(const EditorMenus::Entry& entry);
+        void DrawRecentProjects(const EditorMenus::Entry& entry);
         void DrawProjectBrowser();
         // Starts an editor for `project` and closes this one.
         void SwitchProject(const std::filesystem::path& project);
@@ -333,7 +342,7 @@ namespace Kans
         // ---- UI (EditorLayerUI.cpp) ----
         void RegisterPanels();
         void DrawMenuBar();
-        // The menus (File, Edit, Assets, Scripts, Window), in the menu bar or the titlebar.
+        // The menus (File, Edit, Tools, Window), in the menu bar or the titlebar.
         void DrawMenus();
         // Windows: the editor draws its own titlebar in the top band (Titlebar).
         Titlebar m_Titlebar;
@@ -353,8 +362,15 @@ namespace Kans
         void StartSimulate();
         void StopPlay();
         void TogglePause();
-        // Returns the right edge of the controls.
+        // Returns the right edge of the controls (Play, Simulate and the Play options menu).
         float DrawPlayControls(ImVec2 position);
+        // Opens Editor Preferences at `page`.
+        void OpenEditorPreferences(EditorPreferencesPanel::Page page);
+        // Play in a New Editor Window: renders the game at `size` through its own viewport client.
+        ImTextureID RenderPlayWindow(glm::uvec2 size);
+        // Draws the Play window while it is open; closing it stops Play.
+        void DrawPlayWindow();
+        void ClosePlayWindow();
         void RedoScene(int steps = 1, bool routed = true);
         // The selected particle entity's system document while "Edit asset in viewport" is on and
         // its system editor is open; null otherwise.
@@ -371,7 +387,7 @@ namespace Kans
         void                  BuildScripts();
         void                  PollScriptBuild();
         void                  LoadProjectScripts();
-        void                  DrawScriptsMenu();
+        void                  DrawScriptsMenuItem(const EditorMenus::Entry& entry);
 
         enum class SceneDialog
         {
@@ -414,6 +430,12 @@ namespace Kans
         Scope<ViewportClient> m_Viewport;
         // The scenes' editor cameras and the viewport options, under Cache/Editor/ViewState.yaml.
         Scope<EditorViewStateStore> m_ViewState;
+        // Per-user editor preferences (next to the recent projects list) and their window.
+        EditorPreferencesStore m_Preferences;
+        EditorPreferencesPanel m_PreferencesPanel;
+        // Play in a New Editor Window and the client rendering it (while it is open).
+        PlayWindow            m_PlayWindow;
+        Scope<ViewportClient> m_GameClient;
 
         Entity m_CameraEntity;
         Entity m_SecondCameraEntity;

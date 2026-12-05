@@ -7,6 +7,7 @@
 
 // TestInclude
 #include "Kans3D/Audio/AudioSystem.h"
+#include "Kans3D/Core/Input/Input.h"
 #include "Kans3D/Core/Log/Log.h"
 #include <Kans3D/Core/Hash.h>
 #include <Kans3D/Core/UUID.h>
@@ -145,6 +146,8 @@ namespace Kans
                                                         "Editor/ViewState.yaml");
         m_ViewState->Load();
         m_ViewportPanel.ApplyViewOptions(m_ViewState->Options());
+        // Per-user editor preferences (Play options, grid look), not in the project.
+        m_Preferences.Load();
         m_ViewportPanel.SetFileDropCallback(
             [this](const std::filesystem::path& file, std::optional<glm::vec3> position) {
                 if (file.extension() == ".kans")
@@ -262,6 +265,11 @@ namespace Kans
         m_RagdollEditor.SetAssetManager(nullptr);
         m_RagdollEditor.Preview().SetSource({}, nullptr);
         m_RagdollPreview.Reset();
+        // The Play window's client holds asset leases too.
+        m_PlayWindow.Close();
+        Input::SetGameWindow(nullptr);
+        m_GameClient.reset();
+        (void)m_Preferences.Flush();
         if (m_Viewport)
         {
             m_ViewportPanel.SetContext({}, nullptr);
@@ -381,8 +389,17 @@ namespace Kans
         {
             // The game's UI sees the pointer over the viewport image and the keys typed into it.
             auto input = m_UIInput;
-            m_ViewportPanel.GameInput(input);
-            m_Play.FeedUIInput(input, m_ViewportPanel.GameViewport());
+            // From the window the game plays in: the viewport, or a New Editor Window.
+            if (m_PlayWindow.IsOpen())
+            {
+                m_PlayWindow.GameInput(input);
+                m_Play.FeedUIInput(input, m_PlayWindow.GameViewport());
+            }
+            else
+            {
+                m_ViewportPanel.GameInput(input);
+                m_Play.FeedUIInput(input, m_ViewportPanel.GameViewport());
+            }
             m_UIInput.Buttons = input.Buttons; // Held buttons carry over to the next frame.
             m_UIInput.NextFrame();
         }
@@ -426,7 +443,7 @@ namespace Kans
         // Editor shortcuts are handled in the ImGui frame (HandleShortcuts). While playing, keys and
         // text typed with the viewport focused also reach the game's UI (the pointer comes from ImGui).
         const auto type = e.GetEventType();
-        if (m_Play.IsActive() && m_ViewportPanel.IsFocused() &&
+        if (m_Play.IsActive() && (m_ViewportPanel.IsFocused() || m_PlayWindow.IsFocused()) &&
             (type == EventType::KeyPressed || type == EventType::KeyReleased || type == EventType::KeyTyped))
             m_UIInput.Feed(e);
         else if (type == EventType::KeyReleased)

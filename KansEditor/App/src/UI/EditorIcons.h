@@ -111,6 +111,7 @@
 #define ICON_FA_FACE_SMILE             "\xef\x84\x98" // U+F118
 #define ICON_FA_HARD_DRIVE             "\xef\x82\xa0" // U+F0A0
 #define ICON_FA_ELLIPSIS_VERTICAL      "\xef\x85\x82" // U+F142
+#define ICON_FA_BARS                   "\xef\x83\x89" // U+F0C9
 #define ICON_FA_SHAPES                 "\xef\x98\x9f" // U+F61F
 #define ICON_FA_CHEVRON_DOWN           "\xef\x81\xb8" // U+F078
 #define ICON_FA_CHEVRON_UP             "\xef\x81\xb7" // U+F077

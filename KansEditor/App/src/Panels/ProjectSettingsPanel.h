@@ -23,7 +23,8 @@ namespace Kans
         {
             Physics,
             Audio,
-            Rendering
+            Rendering,
+            Game
         };
 
         // Reads the settings of `projectFile`; empty unbinds.
@@ -59,6 +60,7 @@ namespace Kans
         void DrawPhysics();
         void DrawAudio();
         void DrawCollisionMatrix(PhysicsSettings& settings, bool& changed);
+        void DrawGame();
 
         PhysicsEditing::ProjectPhysicsSettings                              m_Physics;
         AudioSpatialEditing::ProjectAudioSettings                           m_Audio;
@@ -71,6 +73,11 @@ namespace Kans
         bool                                                                m_Bound = false;
         std::filesystem::path                                               m_ProjectFile;
         std::string                                                         m_RenderStatus;
+        // The shipped game's start-up resolution and window mode (ProjectFile), written when an edit ends.
+        glm::uvec2                                                          m_GameResolution {1920, 1080};
+        int                                                                 m_WindowMode  = 0;
+        bool                                                                m_GamePending = false;
+        std::string                                                         m_GameStatus;
         bool                                                                m_RenderPending = false;
         bool        m_AllLayers = false, m_SavePending = false, m_AudioSavePending = false;
         std::string m_Status, m_AudioStatus;

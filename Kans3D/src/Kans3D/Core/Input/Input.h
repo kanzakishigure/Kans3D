@@ -15,6 +15,9 @@ namespace Kans
         static float GetMouseY();
 
         static void SetCursorMode(CursorMode mode);
+        // The native window the game reads keys, buttons and the pointer from (the editor's Play in a
+        // window of its own); null: the application's window. The cursor mode stays the application's.
+        static void SetGameWindow(void* nativeWindow);
 
         static std::pair<float, float> GetMousePosition();
     };

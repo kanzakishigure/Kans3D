@@ -34,17 +34,27 @@ namespace Kans
         }
     } // namespace
 
-    void ViewportPanel::DrawAudioMenu()
+    bool ViewportPanel::DrawAudioEntry(const EditorMenus::Entry& entry)
     {
-        ImGui::TextDisabled("Audio");
-        ImGui::Checkbox(ICON_FA_VOLUME_HIGH "  Audio sources and zones", &m_ShowAllAudio);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Draw every audio source's shape and range and every reverb zone, not only the "
-                              "selection's");
-        ImGui::Checkbox(ICON_FA_EAR_LISTEN "  Occlusion rays (playing)", &m_ShowOcclusionRays);
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Draw the rays audio occlusion casts from each listener to its sources: green "
-                              "where clear, red past the first hit, hit points marked");
+        if (entry.Id == EditorMenus::Item::AudioSources)
+        {
+            if (EditorMenus::DrawItem(entry, m_ShowAllAudio))
+                m_ShowAllAudio = !m_ShowAllAudio;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Draw every audio source's shape and range and every reverb zone, not only the "
+                                  "selection's");
+            return true;
+        }
+        if (entry.Id == EditorMenus::Item::OcclusionRays)
+        {
+            if (EditorMenus::DrawItem(entry, m_ShowOcclusionRays))
+                m_ShowOcclusionRays = !m_ShowOcclusionRays;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Draw the rays audio occlusion casts from each listener to its sources: green "
+                                  "where clear, red past the first hit, hit points marked");
+            return true;
+        }
+        return false;
     }
 
     void ViewportPanel::UpdateOcclusionRays()

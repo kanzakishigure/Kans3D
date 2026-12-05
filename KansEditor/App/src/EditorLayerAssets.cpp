@@ -208,6 +208,8 @@ namespace Kans
             else
                 OpenImporter(path);
         });
+        // Its Refresh rescans the sources, then refreshes the published products.
+        m_ContentBrowserPanel.SetRefreshProductsCallback([this] { Record(RefreshProductAssets()); });
         m_ContentBrowserPanel.SetCreateMaterialCallback(
             [this](const std::filesystem::path& directory) { CreateMaterial(directory); });
         m_ContentBrowserPanel.SetCreateUICallback([this](const std::filesystem::path& directory) {

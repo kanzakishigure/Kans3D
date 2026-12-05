@@ -1,0 +1,71 @@
+#pragma once
+#include <cstdint>
+#include <filesystem>
+#include <vector>
+#include <glm/glm.hpp>
+#include "Kans3D/Renderer/RenderView.h"
+
+namespace Kans
+{
+    // Where Play runs (the Play options menu next to Play).
+    enum class PlayMode : uint8_t
+    {
+        SelectedViewport, // The docked viewport, at the panel's size.
+        NewEditorWindow   // A window of its own at the New Viewport Resolution.
+    };
+
+    // The common sizes Editor Preferences > Play offers for the new window.
+    struct PlayResolutionPreset
+    {
+        const char* Name;
+        uint32_t    Width = 0, Height = 0;
+    };
+    const std::vector<PlayResolutionPreset>& PlayResolutionPresets();
+
+    // Per-user editor settings (Edit > Editor Preferences), never written into a project.
+    struct EditorPreferences
+    {
+        // Play.
+        PlayMode   Mode = PlayMode::SelectedViewport;
+        glm::uvec2 NewWindowResolution {1280, 720}; // 0 x 0: the desktop's resolution.
+        bool       CentreNewWindow = true;
+        glm::ivec2 NewWindowPosition {0, 0}; // Left and top on the desktop when not centred.
+        // Viewports.
+        GridSettings Grid;
+    };
+    bool        operator==(const EditorPreferences& a, const EditorPreferences& b);
+    inline bool operator!=(const EditorPreferences& a, const EditorPreferences& b) { return !(a == b); }
+
+    // The new Play window's client area on a desktop (its work area's position and size): the chosen
+    // size (the whole desktop for 0 x 0), centred or at the chosen left and top.
+    struct PlayWindowPlacement
+    {
+        glm::ivec2 Position {0, 0};
+        glm::uvec2 Size {0, 0};
+    };
+    PlayWindowPlacement PlacePlayWindow(const EditorPreferences& preferences, glm::ivec2 desktopPosition,
+                                        glm::uvec2 desktopSize);
+
+    // The preferences file (YAML) next to the recent projects list. A missing or partly broken file
+    // gives defaults for what cannot be read; unknown keys are ignored.
+    class EditorPreferencesStore
+    {
+    public:
+        explicit EditorPreferencesStore(std::filesystem::path file = DefaultStorageFile());
+        static std::filesystem::path DefaultStorageFile();
+        const std::filesystem::path& File() const { return m_File; }
+
+        void                     Load();
+        const EditorPreferences& Get() const { return m_Preferences; }
+        // Changes the preferences; written by the next Flush.
+        void Set(const EditorPreferences& preferences);
+        bool IsDirty() const { return m_Dirty; }
+        // Writes pending changes; false when the file could not be written.
+        bool Flush();
+
+    private:
+        std::filesystem::path m_File;
+        EditorPreferences     m_Preferences;
+        bool                  m_Dirty = false;
+    };
+} // namespace Kans

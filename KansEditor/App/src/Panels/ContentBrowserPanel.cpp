@@ -334,6 +334,16 @@ namespace Kans
         m_SourcesDirty = true;
     }
 
+    void ContentBrowserPanel::RefreshAll()
+    {
+        Refresh();
+        if (m_Service)
+            (void)m_Service->RefreshSources();
+        // After the rescan, so the products refresh from the sources as they are now.
+        if (m_RefreshProducts)
+            m_RefreshProducts();
+    }
+
     void ContentBrowserPanel::InstallSettingsHandler()
     {
         m_Settings.Install(
@@ -642,12 +652,8 @@ namespace Kans
         if (IconButton(ICON_FA_ARROW_UP, "Parent folder (Backspace)", false, m_Current != m_Root))
             Navigate(m_Current == NavigationRoot(m_Current) ? m_Root : m_Current.parent_path());
         ImGui::SameLine();
-        if (IconButton(ICON_FA_ROTATE_RIGHT, "Refresh"))
-        {
-            Refresh();
-            if (m_Service)
-                (void)m_Service->RefreshSources();
-        }
+        if (IconButton(ICON_FA_ROTATE_RIGHT, "Refresh: rescan the source files, then refresh the published products"))
+            RefreshAll();
         ImGui::SameLine(0, Px(8.0f));
 
         // Breadcrumbs take the rest, up to the view menu.
@@ -1886,11 +1892,9 @@ namespace Kans
                 ImGui::EndMenu();
             }
             if (ImGui::MenuItem(Label(ICON_FA_ROTATE_RIGHT, "Refresh").c_str()))
-            {
-                Refresh();
-                if (m_Service)
-                    (void)m_Service->RefreshSources();
-            }
+                RefreshAll();
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Rescan the source files, then refresh the published products");
             if (ImGui::MenuItem(Label(ICON_FA_COPY, "Copy Path").c_str()))
                 ImGui::SetClipboardText(folder.u8string().c_str());
             if (ImGui::MenuItem(Label(ICON_FA_UP_RIGHT_FROM_SQUARE, "Show in File Manager").c_str()))

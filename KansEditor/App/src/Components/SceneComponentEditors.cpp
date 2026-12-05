@@ -46,7 +46,7 @@ namespace Kans::ComponentEditors
             {
                 PropertyGrid::Checkbox("Primary", c.Primary);
                 static const bool fixedDefault = false;
-                PropertyGrid::Checkbox("Fixed aspect", c.FixedAspectRatio, &fixedDefault);
+                PropertyGrid::Checkbox("Constrain aspect ratio", c.FixedAspectRatio, &fixedDefault);
                 const char* projections[]     = {"Perspective", "Orthographic"};
                 int         projection        = int(camera.GetProjectionType());
                 const int   projectionDefault = int(defaults.GetProjectionType());

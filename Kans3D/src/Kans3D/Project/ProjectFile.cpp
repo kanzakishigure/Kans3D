@@ -34,6 +34,9 @@ namespace Kans
             if (project.TextureStreaming.PoolMiB > 65536 || !project.TextureStreaming.UploadKiB ||
                 project.TextureStreaming.UploadKiB > 65536)
                 return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid texture streaming budget");
+            if (!project.GameResolution.x || !project.GameResolution.y || project.GameResolution.x > 16384 ||
+                project.GameResolution.y > 16384 || uint32_t(project.WindowMode) > 2)
+                return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid game resolution or window mode");
             if (project.Name.empty())
                 return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Missing or empty Name");
             for (const auto& [name, enabled] : project.Plugins)
@@ -126,6 +129,20 @@ namespace Kans
                 project.TextureStreaming.PoolMiB = node["TexturePoolMiB"].as<uint32_t>();
             if (node["TextureUploadKiB"])
                 project.TextureStreaming.UploadKiB = node["TextureUploadKiB"].as<uint32_t>();
+            if (const auto resolution = node["GameResolution"])
+            {
+                if (!resolution.IsSequence() || resolution.size() != 2)
+                    return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "GameResolution must be [width, height]");
+                project.GameResolution = {resolution[0].as<uint32_t>(), resolution[1].as<uint32_t>()};
+            }
+            if (const auto mode = node["WindowMode"])
+            {
+                const auto name  = mode.as<std::string>();
+                const auto found = std::find(std::begin(GameWindowModeNames), std::end(GameWindowModeNames), name);
+                if (found == std::end(GameWindowModeNames))
+                    return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj, "Invalid WindowMode");
+                project.WindowMode = GameWindowMode(found - std::begin(GameWindowModeNames));
+            }
             if (node["PhysicsSettings"])
                 PhysicsYaml::Decode(node["PhysicsSettings"], project.Physics);
             if (auto error = Validate(kproj, project))
@@ -171,6 +188,11 @@ namespace Kans
             out << YAML::Key << "TexturePoolMiB" << YAML::Value << project.TextureStreaming.PoolMiB;
         if (project.TextureStreaming.UploadKiB != TextureStreamingSettings {}.UploadKiB)
             out << YAML::Key << "TextureUploadKiB" << YAML::Value << project.TextureStreaming.UploadKiB;
+        if (project.GameResolution != ProjectFile {}.GameResolution)
+            out << YAML::Key << "GameResolution" << YAML::Value << YAML::Flow << YAML::BeginSeq
+                << project.GameResolution.x << project.GameResolution.y << YAML::EndSeq;
+        if (project.WindowMode != GameWindowMode::Windowed)
+            out << YAML::Key << "WindowMode" << YAML::Value << GameWindowModeNames[size_t(project.WindowMode)];
         if (project.AudioBusLayout.IsValid())
             out << YAML::Key << "AudioBusLayout" << YAML::Value << project.AudioBusLayout.ToString();
         if (project.AudioHRTF.IsValid())

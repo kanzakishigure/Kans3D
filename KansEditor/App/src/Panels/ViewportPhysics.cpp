@@ -56,29 +56,34 @@ namespace Kans
         draw->AddLine(screen(ca), screen(cb), color, thickness);
     }
 
-    void ViewportPanel::DrawPhysicsMenu()
+    bool ViewportPanel::DrawPhysicsEntry(const EditorMenus::Entry& entry)
     {
-        ImGui::TextDisabled("Physics");
-        const std::pair<PhysicsDebugFlags, const char*> flags[] = {
-            {PhysicsDebugFlags::Colliders, ICON_FA_BOX "  Colliders"},
-            {PhysicsDebugFlags::Contacts, ICON_FA_CROSSHAIRS "  Contacts (playing)"},
-            {PhysicsDebugFlags::Sleeping, ICON_FA_CIRCLE "  Sleeping bodies (playing)"},
-            {PhysicsDebugFlags::Joints, ICON_FA_LINK "  Joints"},
-            {PhysicsDebugFlags::CentersOfMass, ICON_FA_WEIGHT_HANGING "  Centers of mass (playing)"},
-            {PhysicsDebugFlags::Ragdolls, ICON_FA_PERSON_FALLING "  Ragdolls"},
-            {PhysicsDebugFlags::Vehicles, ICON_FA_CAR "  Vehicles"},
-            {PhysicsDebugFlags::Fields, ICON_FA_TORNADO "  Fields"},
-            {PhysicsDebugFlags::FieldArrows, ICON_FA_WIND "  Field arrows"},
+        using EditorMenus::Item;
+        // Show > Visualize > Physics, in the menu's order.
+        const std::pair<Item, PhysicsDebugFlags> flags[] = {
+            {Item::PhysicsColliders, PhysicsDebugFlags::Colliders},
+            {Item::PhysicsContacts, PhysicsDebugFlags::Contacts},
+            {Item::PhysicsSleeping, PhysicsDebugFlags::Sleeping},
+            {Item::PhysicsJoints, PhysicsDebugFlags::Joints},
+            {Item::PhysicsCentersOfMass, PhysicsDebugFlags::CentersOfMass},
+            {Item::PhysicsRagdolls, PhysicsDebugFlags::Ragdolls},
+            {Item::PhysicsVehicles, PhysicsDebugFlags::Vehicles},
+            {Item::PhysicsFields, PhysicsDebugFlags::Fields},
+            {Item::PhysicsFieldArrows, PhysicsDebugFlags::FieldArrows},
         };
-        for (const auto& [flag, name] : flags)
+        for (const auto& [item, flag] : flags)
         {
-            bool on = uint32_t(m_PhysicsView) & uint32_t(flag);
-            if (ImGui::Checkbox(name, &on))
-                m_PhysicsView = PhysicsDebugFlags(on ? uint32_t(m_PhysicsView) | uint32_t(flag) :
-                                                       uint32_t(m_PhysicsView) & ~uint32_t(flag));
+            if (item != entry.Id)
+                continue;
+            const bool on = uint32_t(m_PhysicsView) & uint32_t(flag);
+            if (EditorMenus::DrawItem(entry, on))
+                m_PhysicsView = PhysicsDebugFlags(on ? uint32_t(m_PhysicsView) & ~uint32_t(flag) :
+                                                       uint32_t(m_PhysicsView) | uint32_t(flag));
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("This viewport only; Project Settings > Physics has the project's own flags");
+            return true;
         }
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("This viewport only; Project Settings > Physics has the project's own flags");
+        return false;
     }
 
     void ViewportPanel::DrawPhysicsOverlay()

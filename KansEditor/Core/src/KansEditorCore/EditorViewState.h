@@ -21,7 +21,7 @@ namespace Kans
     bool        operator==(const EditorViewCamera& a, const EditorViewCamera& b);
     inline bool operator!=(const EditorViewCamera& a, const EditorViewCamera& b) { return !(a == b); }
 
-    // The scene view's display options (its View menu) and toolbar settings. Editor preferences:
+    // The scene view's display options (its toolbar menus) and toolbar settings. Editor preferences:
     // the grid, outline, stencil and debug-normal switches live in the scene's RenderWorld while
     // editing, but are never written into the scene file.
     struct ViewportOptions
@@ -34,12 +34,12 @@ namespace Kans
         float         GizmoSize       = 85.0f; // Pixels at scale 1.
         bool          RPicksScaleTool = false;
         bool          Grid            = true;
-        GridSettings  GridLook;
         bool          Outline = false, Stencil = false, DebugNormals = false;
         uint32_t      PhysicsView  = 0; // PhysicsDebugFlags.
         bool          ShowAllAudio = false, ShowOcclusionRays = false;
         bool          EditorCameraInPlay = false;
-        int           GameResolution     = 0; // Index into the viewport's list; 0 fits the panel.
+        // Renders as the game would: no icons, grid or selection outline (Camera Options > Game View).
+        bool          GameView = false;
         // Toolbar.
         uint8_t            Tool        = 1; // ViewportPanel::Tool (Move).
         Gizmo::Orientation Orientation = Gizmo::Orientation::Local;

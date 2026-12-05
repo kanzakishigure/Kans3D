@@ -1,9 +1,19 @@
 #pragma once
 #include <cstdint>
+#include <glm/glm.hpp>
 #include "Kans3D/Project/Project.h"
 
 namespace Kans
 {
+    // How the shipped game opens its window.
+    enum class GameWindowMode : uint8_t
+    {
+        Windowed,
+        Fullscreen,
+        WindowedFullscreen
+    };
+    inline constexpr const char* GameWindowModeNames[] = {"Windowed", "Fullscreen", "WindowedFullscreen"};
+
     struct ProjectFile
     {
         std::map<std::string, bool> Plugins;
@@ -16,6 +26,9 @@ namespace Kans
         PhysicsSettings       Physics;
         MeshLodSettings             MeshLod;
         TextureStreamingSettings    TextureStreaming;
+        // The shipped game's start-up window (a standalone player reads it; the editor does not).
+        glm::uvec2     GameResolution {1920, 1080};
+        GameWindowMode WindowMode = GameWindowMode::Windowed;
         std::string           Name;
         uint32_t              FormatVersion = 1;
         std::filesystem::path StartupScene;

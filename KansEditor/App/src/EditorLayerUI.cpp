@@ -4,6 +4,7 @@
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/type_ptr.hpp>
 #include "Kans3D/Audio/AudioSystem.h"
+#include "Kans3D/Core/Input/Input.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Project/RecentProjects.h"
 #include "Components/ComponentEditors.h"
@@ -123,6 +124,15 @@ namespace Kans
                                PanelDock::Floating,
                                false),
                           [this] { m_ProjectSettingsPanel.Draw(); });
+        m_Panels.Register(spec(PanelID::EditorPreferences,
+                               "Editor Preferences",
+                               ICON_FA_SLIDERS,
+                               PanelCategory::Assets,
+                               PanelDock::Floating,
+                               false),
+                          [this] { m_PreferencesPanel.Draw(); });
+        m_PreferencesPanel.SetStore(&m_Preferences);
+        m_ViewportPanel.SetOpenPreferences([this] { OpenEditorPreferences(EditorPreferencesPanel::Page::Viewports); });
         m_Panels.Register(spec(PanelID::MaterialParameterCollections,
                                "Material Parameter Collections",
                                ICON_FA_SLIDERS,
@@ -231,7 +241,12 @@ namespace Kans
         DrawProjectBrowser();
         ImGui::End();
 
+        // A Play window that Play no longer needs (stopped, or an error ended it) closes.
+        if (m_PlayWindow.IsOpen() && !m_Play.IsActive())
+            ClosePlayWindow();
         m_ViewportPanel.SetPlaying(m_Play.IsActive());
+        m_ViewportPanel.SetGameInOwnWindow(m_PlayWindow.IsOpen());
+        m_ViewportPanel.SetGridLook(m_Preferences.Get().Grid);
         m_FrameTimes[m_FrameTimeCursor] = ImGui::GetIO().DeltaTime * 1000.0f;
         m_FrameTimeCursor               = (m_FrameTimeCursor + 1) % m_FrameTimes.size();
         // The editor view captures every pass only while the Frame Graph window is open.
@@ -242,6 +257,7 @@ namespace Kans
                                                                                GraphCaptureSettings {});
         }
         m_Panels.Draw();
+        DrawPlayWindow();
         // The camera and View menu as this frame left them; written a second after they settle.
         if (m_ViewState)
             m_ViewState->Track(m_ViewportPanel.GetCameraState(),
@@ -581,9 +597,77 @@ namespace Kans
             std::error_code error;
             m_Play.SetProjectRoot(m_AssetImports ? m_AssetImports->GetConfig().RootDirectory : std::filesystem::current_path(error));
         }
+        const bool starting = !m_Play.IsActive();
         m_Play.Play(*m_ActiveScene);
         if (!m_Play.IsActive() && !m_Play.GetLastUpdateError().empty())
             m_PlayErrorNotification = true;
+        // Play options: in the selected (docked) viewport, or in a New Editor Window at the
+        // preferences' resolution (0 x 0: the desktop's), centred or at its left and top.
+        if (starting && m_Play.IsActive() && m_Preferences.Get().Mode == PlayMode::NewEditorWindow)
+        {
+            const ImGuiPlatformMonitor* monitor = ImGui::GetViewportPlatformMonitor(ImGui::GetMainViewport());
+            const glm::ivec2 desktopPosition = monitor ? glm::ivec2(monitor->WorkPos.x, monitor->WorkPos.y) : glm::ivec2(0);
+            const glm::uvec2 desktopSize =
+                monitor ? glm::uvec2(monitor->MainSize.x, monitor->MainSize.y) :
+                          glm::uvec2(ImGui::GetMainViewport()->Size.x, ImGui::GetMainViewport()->Size.y);
+            m_PlayWindow.Open(PlacePlayWindow(m_Preferences.Get(), desktopPosition, desktopSize));
+        }
+    }
+
+    void EditorLayer::OpenEditorPreferences(EditorPreferencesPanel::Page page)
+    {
+        m_PreferencesPanel.ShowPage(page);
+        m_Panels.Open(PanelID::EditorPreferences);
+    }
+
+    ImTextureID EditorLayer::RenderPlayWindow(glm::uvec2 size)
+    {
+        if (!m_ActiveScene || !m_Viewport)
+            return {};
+        if (!m_GameClient)
+        {
+            m_GameClient = CreateScope<ViewportClient>();
+            m_GameClient->SetAssetManager(m_Assets.get());
+            if (m_AssetImports)
+                m_AssetImports->GetPluginHost().InstallRenderFeatures(m_GameClient->GetFeatures());
+        }
+        if (m_GameClient->GetScene() != m_ActiveScene)
+        {
+            m_GameClient->SetScene(m_ActiveScene);
+            m_GameClient->PrepareEnvironment();
+        }
+        m_GameClient->SetQuality(m_Viewport->GetQuality());
+        m_GameClient->GetDynamicResolution() = m_Viewport->GetDynamicResolution();
+        // The game renders at exactly the window's size; the scene's cameras take its aspect.
+        m_GameClient->Resize(size);
+        m_ActiveScene->OnViewportResize(size.x, size.y);
+        if (!m_GameClient->RenderGame())
+            m_GameClient->RenderEditor(m_ViewportPanel.GetCamera(), "Game window (no camera)");
+        return static_cast<ImTextureID>(m_GameClient->GetOutput());
+    }
+
+    void EditorLayer::DrawPlayWindow()
+    {
+        if (!m_PlayWindow.IsOpen())
+            return;
+        if (!m_PlayWindow.Draw([this](glm::uvec2 size) { return RenderPlayWindow(size); }))
+        {
+            // Closing the window stops Play.
+            StopPlay();
+            ClosePlayWindow();
+            return;
+        }
+        // The game's keys, buttons and pointer come from the window it plays in.
+        const ImGuiViewport* viewport = m_PlayWindow.GetViewport();
+        Input::SetGameWindow(viewport && viewport != ImGui::GetMainViewport() ? viewport->PlatformHandle : nullptr);
+    }
+
+    void EditorLayer::ClosePlayWindow()
+    {
+        m_PlayWindow.Close();
+        Input::SetGameWindow(nullptr);
+        m_GameClient.reset();
+        m_ViewportPanel.SetGameInOwnWindow(false);
     }
 
     void EditorLayer::StartSimulate()
@@ -610,6 +694,8 @@ namespace Kans
             return;
         // Restoring keeps UUIDs, so the selection can be found again.
         const UUID selected = m_HierarchyPanel.GetSelected() ? m_HierarchyPanel.GetSelected().GetUUID() : UUID(0);
+        if (m_PlayWindow.IsOpen())
+            ClosePlayWindow();
         m_Play.Stop(*m_ActiveScene);
         m_HierarchyPanel.SetSelected(selected ? m_ActiveScene->GetEntityByUUID(selected) : Entity {});
     }
@@ -661,6 +747,29 @@ namespace Kans
                     StartSimulate();
             }
         });
+        // Play options: where Play runs (remembered per user, Editor Preferences > Play).
+        right = Widgets::Pill({right + EditorTheme::Px(EditorTheme::Space2), position.y}, [&] {
+            if (ToolButton("##PlayOptions", ICON_FA_ELLIPSIS_VERTICAL, "Play options"))
+                ImGui::OpenPopup("##PlayOptionsMenu");
+            if (ImGui::BeginPopup("##PlayOptionsMenu"))
+            {
+                Widgets::PushMenuStyle();
+                Widgets::MenuSection("Modes");
+                auto       preferences = m_Preferences.Get();
+                const auto mode        = preferences.Mode;
+                if (Widgets::IconMenuItem(ICON_FA_VIDEO, "Selected Viewport", nullptr, mode == PlayMode::SelectedViewport))
+                    preferences.Mode = PlayMode::SelectedViewport;
+                if (Widgets::IconMenuItem(ICON_FA_WINDOW_RESTORE, "New Editor Window", nullptr, mode == PlayMode::NewEditorWindow))
+                    preferences.Mode = PlayMode::NewEditorWindow;
+                if (preferences.Mode != mode)
+                {
+                    m_Preferences.Set(preferences);
+                    (void)m_Preferences.Flush(); // A failed write keeps the choice for this session.
+                }
+                Widgets::PopMenuStyle();
+                ImGui::EndPopup();
+            }
+        });
         return right;
     }
 
@@ -668,44 +777,167 @@ namespace Kans
 
     void EditorLayer::DrawProjectMenu()
     {
+        const auto* file = EditorMenus::FindMainMenu("File");
+        for (const auto& section : file->Sections)
+            if (section.Title && std::strcmp(section.Title, "Project") == 0)
+                for (const auto& entry : section.Entries)
+                {
+                    ImGui::PushID(int(entry.Id));
+                    DrawMainMenuItem(entry);
+                    ImGui::PopID();
+                }
+    }
+
+    void EditorLayer::DrawRecentProjects(const EditorMenus::Entry& entry)
+    {
         const auto openBrowser = [this](ProjectBrowser::Page page) {
             const auto templates = (KansFileSystem::GetResoucesFolder() / ".." / "Templates").lexically_normal();
             m_ProjectBrowser = CreateScope<ProjectBrowser>(templates);
             m_ProjectBrowser->SetPage(page);
             m_ProjectBrowserRequested = true;
         };
-        if (Widgets::IconMenuItem(ICON_FA_PLUS, "New Project..."))
-            openBrowser(ProjectBrowser::Page::New);
-        if (Widgets::IconMenuItem(ICON_FA_FOLDER_OPEN, "Open Project..."))
+        if (!Widgets::BeginIconMenu(entry.Icon, entry.Label))
+            return;
+        RecentProjects recent(RecentProjects::DefaultStorageFile());
+        (void)recent.Load(); // A broken list just shows fewer entries.
+        const auto current = std::filesystem::weakly_canonical(m_ProjectFile);
+        int        shown   = 0;
+        for (const auto& project : recent.Entries())
         {
-            openBrowser(ProjectBrowser::Page::Recent);
-            m_ProjectBrowser->BrowseForProject();
+            if (project.ProjectFile == current || shown == 10)
+                continue;
+            ++shown;
+            const bool exists = RecentProjects::Exists(project);
+            if (ImGui::MenuItem(project.Name.c_str(), nullptr, false, exists))
+                SwitchProject(project.ProjectFile);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s%s", project.ProjectFile.u8string().c_str(), exists ? "" : "\n(missing)");
         }
-        if (Widgets::IconMenuItem(ICON_FA_GEAR, "Project Settings..."))
-            m_Panels.Open(PanelID::ProjectSettings);
-        if (Widgets::BeginIconMenu(ICON_FA_CLOCK_ROTATE_LEFT, "Recent Projects"))
+        if (shown == 0)
+            ImGui::TextDisabled("No other recent projects");
+        ImGui::Separator();
+        if (ImGui::MenuItem("Show All..."))
+            openBrowser(ProjectBrowser::Page::Recent);
+        Widgets::EndMenu();
+    }
+
+    void EditorLayer::DrawMainMenuItem(const EditorMenus::Entry& entry)
+    {
+        using EditorMenus::DrawItem;
+        using EditorMenus::Item;
+        const auto openBrowser = [this](ProjectBrowser::Page page) {
+            const auto templates = (KansFileSystem::GetResoucesFolder() / ".." / "Templates").lexically_normal();
+            m_ProjectBrowser = CreateScope<ProjectBrowser>(templates);
+            m_ProjectBrowser->SetPage(page);
+            m_ProjectBrowserRequested = true;
+        };
+        switch (entry.Id)
         {
-            RecentProjects recent(RecentProjects::DefaultStorageFile());
-            (void)recent.Load(); // A broken list just shows fewer entries.
-            const auto current = std::filesystem::weakly_canonical(m_ProjectFile);
-            int        shown   = 0;
-            for (const auto& entry : recent.Entries())
+            // File.
+            case Item::NewScene:
+                if (DrawItem(entry))
+                    ConfirmDiscard("creating a new scene", [this] { Record(NewScene()); });
+                break;
+            case Item::OpenScene:
+                if (DrawItem(entry))
+                    ConfirmDiscard("opening another scene", [this] { m_SceneDialog = SceneDialog::Open; });
+                break;
+            case Item::SaveScene:
+                if (DrawItem(entry, false, !m_Play.IsActive()))
+                    SaveCurrentScene();
+                break;
+            case Item::SaveSceneAs:
+                if (DrawItem(entry, false, !m_Play.IsActive()))
+                    m_SceneDialog = SceneDialog::Save;
+                break;
+            case Item::NewProject:
+                if (DrawItem(entry))
+                    openBrowser(ProjectBrowser::Page::New);
+                break;
+            case Item::OpenProject:
+                if (DrawItem(entry))
+                {
+                    openBrowser(ProjectBrowser::Page::Recent);
+                    m_ProjectBrowser->BrowseForProject();
+                }
+                break;
+            case Item::RecentProjects:
+                DrawRecentProjects(entry);
+                break;
+            case Item::Exit:
+                if (DrawItem(entry))
+                    ConfirmDiscard("exiting", [] { Application::Get().Close(); });
+                break;
+            // Edit.
+            case Item::Undo:
+            case Item::Redo:
             {
-                if (entry.ProjectFile == current || shown == 10)
-                    continue;
-                ++shown;
-                const bool exists = RecentProjects::Exists(entry);
-                if (ImGui::MenuItem(entry.Name.c_str(), nullptr, false, exists))
-                    SwitchProject(entry.ProjectFile);
-                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    ImGui::SetTooltip("%s%s", entry.ProjectFile.u8string().c_str(), exists ? "" : "\n(missing)");
+                const bool  redo  = entry.Id == Item::Redo;
+                const auto* asset = ViewportVfxDocument();
+                const auto  next  = UndoRouting::Describe(m_History, asset, redo);
+                const auto  label = next.empty() ? std::string(entry.Label) : std::string(entry.Label) + " " + next;
+                if (Widgets::IconMenuItem(entry.Icon, label.c_str(), entry.Shortcut, false, !next.empty() && !m_Play.IsActive()))
+                    redo ? RedoScene() : UndoScene();
+                break;
             }
-            if (shown == 0)
-                ImGui::TextDisabled("No other recent projects");
-            ImGui::Separator();
-            if (ImGui::MenuItem("Show All..."))
-                openBrowser(ProjectBrowser::Page::Recent);
-            Widgets::EndMenu();
+            case Item::UndoHistory:
+            {
+                // Jump several steps at once.
+                const auto undo = m_History.UndoLabels();
+                const auto redo = m_History.RedoLabels();
+                if (Widgets::BeginIconMenu(entry.Icon, entry.Label, (!undo.empty() || !redo.empty()) && !m_Play.IsActive()))
+                {
+                    for (size_t i = redo.size(); i-- > 0;)
+                    {
+                        ImGui::PushID(int(1000 + i));
+                        ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+                        if (ImGui::MenuItem(redo[i].c_str()))
+                            RedoScene(int(i + 1), false); // The scene's own steps.
+                        ImGui::PopStyleColor();
+                        ImGui::PopID();
+                    }
+                    Widgets::IconMenuItem(ICON_FA_CHECK, "Current state", nullptr, true, false);
+                    for (size_t i = 0; i < undo.size(); ++i)
+                    {
+                        ImGui::PushID(int(i));
+                        if (ImGui::MenuItem(undo[i].c_str()))
+                            UndoScene(int(i + 1), false);
+                        ImGui::PopID();
+                    }
+                    Widgets::EndMenu();
+                }
+                break;
+            }
+            case Item::EditorPreferences:
+                if (DrawItem(entry))
+                    OpenEditorPreferences(EditorPreferencesPanel::Page::Play);
+                break;
+            case Item::ProjectSettings:
+                if (DrawItem(entry))
+                    m_Panels.Open(PanelID::ProjectSettings);
+                break;
+            case Item::Plugins:
+                if (DrawItem(entry))
+                    m_Panels.Open(PanelID::Plugins);
+                break;
+            case Item::PluginCommands:
+                if (m_AssetImports)
+                    for (const auto& item : m_AssetImports->GetPluginHost().MenuItems())
+                        if (ImGui::MenuItem(item.Name.c_str()))
+                            item.Execute();
+                break;
+            // Tools.
+            case Item::CreateScriptProject:
+            case Item::BuildScripts:
+            case Item::ScriptStatus:
+                DrawScriptsMenuItem(entry);
+                break;
+            // Window.
+            case Item::WindowPanels:
+                m_Panels.DrawWindowMenu();
+                break;
+            default:
+                break;
         }
     }
 
@@ -793,92 +1025,14 @@ namespace Kans
 
     void EditorLayer::DrawMenus()
     {
-        if (Widgets::BeginMenu("File"))
-        {
-            Widgets::MenuSection("Project");
-            DrawProjectMenu();
-            Widgets::MenuSection("Scene");
-            if (Widgets::IconMenuItem(ICON_FA_FILE, "New Scene", "Ctrl+N"))
-                ConfirmDiscard("creating a new scene", [this] { Record(NewScene()); });
-            if (Widgets::IconMenuItem(ICON_FA_FOLDER_OPEN, "Open Scene...", "Ctrl+O"))
-                ConfirmDiscard("opening another scene", [this] { m_SceneDialog = SceneDialog::Open; });
-            if (Widgets::IconMenuItem(ICON_FA_FLOPPY_DISK, "Save Scene", "Ctrl+S", false, !m_Play.IsActive()))
-                SaveCurrentScene();
-            if (Widgets::IconMenuItem(ICON_FA_FLOPPY_DISK, "Save Scene As...", "Ctrl+Shift+S", false, !m_Play.IsActive()))
-                m_SceneDialog = SceneDialog::Save;
-            ImGui::Separator();
-            if (Widgets::IconMenuItem(ICON_FA_XMARK, "Exit"))
-                ConfirmDiscard("exiting", [] { Application::Get().Close(); });
-            Widgets::EndMenu();
-        }
-        if (Widgets::BeginMenu("Edit"))
-        {
-            const auto undo     = m_History.UndoLabels();
-            const auto redo     = m_History.RedoLabels();
-            const auto* asset   = ViewportVfxDocument();
-            const auto undoNext = UndoRouting::Describe(m_History, asset, false);
-            const auto redoNext = UndoRouting::Describe(m_History, asset, true);
-            if (Widgets::IconMenuItem(ICON_FA_UNDO, undoNext.empty() ? "Undo" : ("Undo " + undoNext).c_str(),
-                                "Ctrl+Z",
-                                false,
-                                !undoNext.empty() && !m_Play.IsActive()))
-                UndoScene();
-            if (Widgets::IconMenuItem(ICON_FA_REDO, redoNext.empty() ? "Redo" : ("Redo " + redoNext).c_str(),
-                                "Ctrl+Y",
-                                false,
-                                !redoNext.empty() && !m_Play.IsActive()))
-                RedoScene();
-            ImGui::Separator();
-            // Jump several steps at once.
-            if (Widgets::BeginIconMenu(ICON_FA_CLOCK_ROTATE_LEFT, "History",
-                                 (!undo.empty() || !redo.empty()) && !m_Play.IsActive()))
+        // File, Edit, Tools and Window, drawn from their tables (UI/EditorMenus). Play, pause and
+        // step live on the band's play controls (and Ctrl+P / Ctrl+Shift+P).
+        for (const auto& menu : EditorMenus::MainMenus())
+            if (Widgets::BeginMenu(menu.Name))
             {
-                for (size_t i = redo.size(); i-- > 0;)
-                {
-                    ImGui::PushID(int(1000 + i));
-                    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
-                    if (ImGui::MenuItem(redo[i].c_str()))
-                        RedoScene(int(i + 1), false); // The scene's own steps.
-                    ImGui::PopStyleColor();
-                    ImGui::PopID();
-                }
-                Widgets::IconMenuItem(ICON_FA_CHECK, "Current state", nullptr, true, false);
-                for (size_t i = 0; i < undo.size(); ++i)
-                {
-                    ImGui::PushID(int(i));
-                    if (ImGui::MenuItem(undo[i].c_str()))
-                        UndoScene(int(i + 1), false);
-                    ImGui::PopID();
-                }
+                EditorMenus::DrawSections(menu.Sections, [this](const EditorMenus::Entry& entry) { DrawMainMenuItem(entry); });
                 Widgets::EndMenu();
             }
-            ImGui::Separator();
-            if (Widgets::IconMenuItem(ICON_FA_CUBES, "Plugins"))
-                m_Panels.Open(PanelID::Plugins);
-            if (m_AssetImports)
-                for (const auto& item : m_AssetImports->GetPluginHost().MenuItems())
-                    if (ImGui::MenuItem(item.Name.c_str()))
-                        item.Execute();
-            Widgets::EndMenu();
-        }
-        // Play, pause and step live on the band's play controls (and Ctrl+P / Ctrl+Shift+P).
-        if (Widgets::BeginMenu("Assets"))
-        {
-            if (Widgets::IconMenuItem(ICON_FA_FILE_IMPORT, "Asset Importer"))
-                m_Panels.Open(PanelID::AssetImporter);
-            if (Widgets::IconMenuItem(ICON_FA_PALETTE, "Create Material"))
-                CreateMaterial(m_ContentBrowserPanel.GetCurrentFolder());
-            ImGui::Separator();
-            if (Widgets::IconMenuItem(ICON_FA_ROTATE_RIGHT, "Refresh Published Products"))
-                Record(RefreshProductAssets());
-            Widgets::EndMenu();
-        }
-        DrawScriptsMenu();
-        if (Widgets::BeginMenu("Window"))
-        {
-            m_Panels.DrawWindowMenu();
-            Widgets::EndMenu();
-        }
     }
 
     void EditorLayer::DrawToolbar()

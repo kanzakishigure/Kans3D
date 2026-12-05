@@ -44,9 +44,19 @@ namespace Kans
         m_ProjectFile   = projectFile;
         m_RenderPending = false;
         m_RenderStatus.clear();
+        m_GamePending = false;
+        m_GameStatus.clear();
         m_Status.clear();
         if (projectFile.empty())
             return;
+        m_GameResolution = ProjectFile {}.GameResolution;
+        m_WindowMode     = 0;
+        auto loaded      = LoadProjectFile(projectFile);
+        if (auto* project = std::get_if<ProjectFile>(&loaded))
+        {
+            m_GameResolution = project->GameResolution;
+            m_WindowMode     = int(project->WindowMode);
+        }
         if (auto error = m_Physics.Load(projectFile))
         {
             m_Status = error->Message;
@@ -83,6 +93,8 @@ namespace Kans
                 m_Page = Page::Audio;
             if (ImGui::Selectable("Rendering", m_Page == Page::Rendering))
                 m_Page = Page::Rendering;
+            if (ImGui::Selectable(ICON_FA_GAMEPAD "  Game", m_Page == Page::Game))
+                m_Page = Page::Game;
         }
         ImGui::EndChild();
         ImGui::SameLine();
@@ -90,6 +102,8 @@ namespace Kans
         {
             if (m_Page == Page::Audio)
                 DrawAudio();
+            else if (m_Page == Page::Game)
+                DrawGame();
             else if (m_Page == Page::Rendering)
             {
                 auto settings = KansFileSystem::GetProjectMeshLodSettings();
@@ -139,6 +153,20 @@ namespace Kans
             else
                 m_RenderStatus = std::get<AssetError>(loaded).Message;
         }
+        if (m_GamePending && !ImGui::IsAnyItemActive())
+        {
+            m_GamePending = false;
+            auto loaded   = LoadProjectFile(m_ProjectFile);
+            if (auto* project = std::get_if<ProjectFile>(&loaded))
+            {
+                project->GameResolution = m_GameResolution;
+                project->WindowMode     = GameWindowMode(m_WindowMode);
+                const auto error        = SaveProjectFile(m_ProjectFile, *project);
+                m_GameStatus            = error ? error->Message : std::string();
+            }
+            else
+                m_GameStatus = std::get<AssetError>(loaded).Message;
+        }
         // Written once the edit ends, so a drag saves once.
         if (m_SavePending && m_Physics.IsDirty() && !ImGui::IsAnyItemActive())
         {
@@ -156,6 +184,27 @@ namespace Kans
             else
                 m_AudioStatus.clear();
         }
+    }
+
+    void ProjectSettingsPanel::DrawGame()
+    {
+        if (!PropertyGrid::BeginGroup("Game"))
+            return;
+        // The shipped game's start-up size and window mode; Play in the editor does not use them.
+        const ProjectFile defaults;
+        int               width = int(m_GameResolution.x), height = int(m_GameResolution.y);
+        const int         widthDefault = int(defaults.GameResolution.x), heightDefault = int(defaults.GameResolution.y);
+        if (PropertyGrid::Int("Resolution width", width, 1, 16384, &widthDefault))
+            m_GameResolution.x = uint32_t(std::clamp(width, 1, 16384)), m_GamePending = true;
+        if (PropertyGrid::Int("Resolution height", height, 1, 16384, &heightDefault))
+            m_GameResolution.y = uint32_t(std::clamp(height, 1, 16384)), m_GamePending = true;
+        const char* modes[]     = {"Windowed", "Fullscreen", "Windowed fullscreen"};
+        const int   modeDefault = int(defaults.WindowMode);
+        if (PropertyGrid::Combo("Window mode", modes, 3, m_WindowMode, &modeDefault))
+            m_GamePending = true;
+        if (!m_GameStatus.empty())
+            PropertyGrid::Text("Save", m_GameStatus, true);
+        PropertyGrid::EndGroup();
     }
 
     void ProjectSettingsPanel::DrawAudio()

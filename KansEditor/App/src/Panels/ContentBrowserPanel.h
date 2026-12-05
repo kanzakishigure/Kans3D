@@ -112,6 +112,10 @@ namespace Kans
         // Re-reads folders and sources on the next frame.
         uint64_t GetAssetListingGeneration() const { return m_Cache.Generation(); }
         void Refresh();
+        // The Refresh button (and the folder menu's Refresh): re-reads the folders, rescans the sources,
+        // then refreshes the published products (the callback below).
+        void RefreshAll();
+        void SetRefreshProductsCallback(std::function<void()> callback) { m_RefreshProducts = std::move(callback); }
         // Opens the file's folder, selects the file, scrolls to it and focuses the panel.
         void Reveal(const std::filesystem::path& file);
 
@@ -229,6 +233,7 @@ namespace Kans
         MaterialThumbnailProvider m_MaterialThumbnail;
         PathCallback              m_CreateInstance;
         std::function<void(const std::string&)> m_ReportError;
+        std::function<void()>                   m_RefreshProducts;
         EditorAssetImportService*                m_Service = nullptr;
         const EditorProgress*                    m_Progress = nullptr;
         ProgressPopupHost                        m_ProgressHost;

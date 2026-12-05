@@ -160,28 +160,33 @@ namespace Game
             CORE_WARN("Project scripts not loaded: {}", ScriptEngine::GetLastError());
     }
 
-    void EditorLayer::DrawScriptsMenu()
+    void EditorLayer::DrawScriptsMenuItem(const EditorMenus::Entry& entry)
     {
-        if (!Widgets::BeginMenu("Scripts"))
-            return;
         std::error_code ec;
         const bool      available = ScriptEngine::IsInitialized();
         const bool      exists    = std::filesystem::exists(ScriptProjectPath(), ec);
         const bool      building  = m_ScriptBuild.valid();
-        if (Widgets::IconMenuItem(ICON_FA_CODE, "Create Script Project", nullptr, false, available && !exists))
-            CreateScriptProject();
-        if (Widgets::IconMenuItem(ICON_FA_ROTATE_RIGHT, "Build & Reload Scripts",
-                            nullptr,
-                            false,
-                            available && exists && !building && !m_Play.IsActive()))
-            BuildScripts();
-        ImGui::Separator();
-        if (!available)
-            ImGui::TextDisabled("C# scripting unavailable: %s", ScriptEngine::GetLastError().c_str());
-        else if (!m_ScriptStatus.empty())
-            ImGui::TextDisabled("%s", m_ScriptStatus.c_str());
-        else
-            ImGui::TextDisabled("%s", ScriptProjectPath().string().c_str());
-        Widgets::EndMenu();
+        switch (entry.Id)
+        {
+            case EditorMenus::Item::CreateScriptProject:
+                if (EditorMenus::DrawItem(entry, false, available && !exists))
+                    CreateScriptProject();
+                break;
+            case EditorMenus::Item::BuildScripts:
+                if (EditorMenus::DrawItem(entry, false, available && exists && !building && !m_Play.IsActive()))
+                    BuildScripts();
+                break;
+            case EditorMenus::Item::ScriptStatus:
+                ImGui::Separator();
+                if (!available)
+                    ImGui::TextDisabled("C# scripting unavailable: %s", ScriptEngine::GetLastError().c_str());
+                else if (!m_ScriptStatus.empty())
+                    ImGui::TextDisabled("%s", m_ScriptStatus.c_str());
+                else
+                    ImGui::TextDisabled("%s", ScriptProjectPath().string().c_str());
+                break;
+            default:
+                break;
+        }
     }
 } // namespace Kans

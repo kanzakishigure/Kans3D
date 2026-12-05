@@ -62,12 +62,6 @@ namespace Kans
                 return false;
             }
         }
-        void ReadColor(const YAML::Node& node, const char* key, glm::vec4& value)
-        {
-            glm::vec4 read = value;
-            if (ReadVector(node, key, read))
-                value = glm::clamp(read, glm::vec4(0.0f), glm::vec4(1.0f));
-        }
         template<int N>
         void Write(YAML::Emitter& out, const char* key, const glm::vec<N, float>& value)
         {
@@ -93,21 +87,6 @@ namespace Kans
             ReadFloat(node, "GizmoSize", o.GizmoSize, 60.0f, 220.0f);
             Read(node, "RPicksScaleTool", o.RPicksScaleTool);
             Read(node, "Grid", o.Grid);
-            if (const auto grid = node["GridLook"]; grid && grid.IsMap())
-            {
-                auto& g = o.GridLook;
-                ReadFloat(grid, "CellSize", g.CellSize, 0.01f, 1000.0f);
-                int major = int(g.MajorEvery);
-                Read(grid, "MajorEvery", major);
-                g.MajorEvery = uint32_t(std::clamp(major, 2, 100));
-                ReadColor(grid, "MinorColor", g.MinorColor);
-                ReadColor(grid, "MajorColor", g.MajorColor);
-                ReadColor(grid, "XAxisColor", g.XAxisColor);
-                ReadColor(grid, "YAxisColor", g.YAxisColor);
-                ReadColor(grid, "ZAxisColor", g.ZAxisColor);
-                ReadFloat(grid, "LineWidth", g.LineWidth, 0.5f, 4.0f);
-                ReadFloat(grid, "FadeDistance", g.FadeDistance, 5.0f, 10000.0f);
-            }
             Read(node, "Outline", o.Outline);
             Read(node, "Stencil", o.Stencil);
             Read(node, "DebugNormals", o.DebugNormals);
@@ -117,10 +96,7 @@ namespace Kans
             Read(node, "ShowAllAudio", o.ShowAllAudio);
             Read(node, "ShowOcclusionRays", o.ShowOcclusionRays);
             Read(node, "EditorCameraInPlay", o.EditorCameraInPlay);
-            int resolution = o.GameResolution;
-            Read(node, "GameResolution", resolution);
-            if (resolution >= 0 && resolution < 64)
-                o.GameResolution = resolution;
+            Read(node, "GameView", o.GameView);
             int tool = o.Tool;
             Read(node, "Tool", tool);
             if (tool >= 0 && tool <= 4)
@@ -145,17 +121,6 @@ namespace Kans
             out << YAML::Key << "GizmoSize" << YAML::Value << o.GizmoSize;
             out << YAML::Key << "RPicksScaleTool" << YAML::Value << o.RPicksScaleTool;
             out << YAML::Key << "Grid" << YAML::Value << o.Grid;
-            out << YAML::Key << "GridLook" << YAML::Value << YAML::BeginMap;
-            out << YAML::Key << "CellSize" << YAML::Value << o.GridLook.CellSize;
-            out << YAML::Key << "MajorEvery" << YAML::Value << o.GridLook.MajorEvery;
-            Write(out, "MinorColor", o.GridLook.MinorColor);
-            Write(out, "MajorColor", o.GridLook.MajorColor);
-            Write(out, "XAxisColor", o.GridLook.XAxisColor);
-            Write(out, "YAxisColor", o.GridLook.YAxisColor);
-            Write(out, "ZAxisColor", o.GridLook.ZAxisColor);
-            out << YAML::Key << "LineWidth" << YAML::Value << o.GridLook.LineWidth;
-            out << YAML::Key << "FadeDistance" << YAML::Value << o.GridLook.FadeDistance;
-            out << YAML::EndMap;
             out << YAML::Key << "Outline" << YAML::Value << o.Outline;
             out << YAML::Key << "Stencil" << YAML::Value << o.Stencil;
             out << YAML::Key << "DebugNormals" << YAML::Value << o.DebugNormals;
@@ -163,7 +128,7 @@ namespace Kans
             out << YAML::Key << "ShowAllAudio" << YAML::Value << o.ShowAllAudio;
             out << YAML::Key << "ShowOcclusionRays" << YAML::Value << o.ShowOcclusionRays;
             out << YAML::Key << "EditorCameraInPlay" << YAML::Value << o.EditorCameraInPlay;
-            out << YAML::Key << "GameResolution" << YAML::Value << o.GameResolution;
+            out << YAML::Key << "GameView" << YAML::Value << o.GameView;
             out << YAML::Key << "Tool" << YAML::Value << int(o.Tool);
             out << YAML::Key << "Orientation" << YAML::Value << int(o.Orientation);
             out << YAML::Key << "Pivot" << YAML::Value << int(o.Pivot);
@@ -209,20 +174,13 @@ namespace Kans
 
     bool operator==(const ViewportOptions& a, const ViewportOptions& b)
     {
-        const auto& g    = a.GridLook;
-        const auto& h    = b.GridLook;
-        const bool  grid = g.Enabled == h.Enabled && g.CellSize == h.CellSize && g.MajorEvery == h.MajorEvery &&
-                           g.MinorColor == h.MinorColor && g.MajorColor == h.MajorColor &&
-                           g.XAxisColor == h.XAxisColor && g.YAxisColor == h.YAxisColor &&
-                           g.ZAxisColor == h.ZAxisColor && g.LineWidth == h.LineWidth &&
-                           g.FadeDistance == h.FadeDistance;
-        return grid && a.AmbientOcclusionBuffer == b.AmbientOcclusionBuffer && a.ReflectionDebug == b.ReflectionDebug &&
+        return a.AmbientOcclusionBuffer == b.AmbientOcclusionBuffer && a.ReflectionDebug == b.ReflectionDebug &&
                a.ViewMode == b.ViewMode && a.ShowIcons == b.ShowIcons && a.ShowStats == b.ShowStats &&
                a.GizmoSize == b.GizmoSize && a.RPicksScaleTool == b.RPicksScaleTool && a.Grid == b.Grid &&
                a.Outline == b.Outline && a.Stencil == b.Stencil && a.DebugNormals == b.DebugNormals &&
                a.PhysicsView == b.PhysicsView && a.ShowAllAudio == b.ShowAllAudio &&
                a.ShowOcclusionRays == b.ShowOcclusionRays && a.EditorCameraInPlay == b.EditorCameraInPlay &&
-               a.GameResolution == b.GameResolution && a.Tool == b.Tool && a.Orientation == b.Orientation &&
+               a.GameView == b.GameView && a.Tool == b.Tool && a.Orientation == b.Orientation &&
                a.Pivot == b.Pivot && a.Snap == b.Snap && a.SnapMove == b.SnapMove && a.SnapRotate == b.SnapRotate &&
                a.SnapScale == b.SnapScale;
     }

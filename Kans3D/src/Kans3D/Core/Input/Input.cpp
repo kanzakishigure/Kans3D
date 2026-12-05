@@ -5,18 +5,28 @@
 #include "Kans3D/Core/Application.h"
 namespace Kans
 {
+    namespace
+    {
+        void* GameWindow = nullptr;
+        GLFWwindow* Polled()
+        {
+            return static_cast<GLFWwindow*>(GameWindow ? GameWindow : Application::Get().GetWindow().GetNativeWindow());
+        }
+    } // namespace
+
+    void Input::SetGameWindow(void* nativeWindow) { GameWindow = nativeWindow; }
 
     void Input::Update() {}
     bool Input::IsKeyPressed(KeyCode keycode)
     {
-        auto window = static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow());
+        auto window = Polled();
         auto state  = glfwGetKey(window, (int)keycode);
         return state == GLFW_PRESS || state == GLFW_REPEAT;
     }
 
     bool Input::IsMouseButtonPressed(MouseButton button)
     {
-        auto window = static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow());
+        auto window = Polled();
         auto state  = glfwGetMouseButton(window, (int)button);
         return state == GLFW_PRESS || state == GLFW_REPEAT;
     }
@@ -41,7 +51,7 @@ namespace Kans
     // c++17新特性std::pair 返回一对数值，使用{}
     std::pair<float, float> Input::GetMousePosition()
     {
-        auto   window = static_cast<GLFWwindow*>(Application::Get().GetWindow().GetNativeWindow());
+        auto   window = Polled();
         double Xpos, Ypos;
         glfwGetCursorPos(window, &Xpos, &Ypos);
         return {(float)Xpos, (float)Ypos};

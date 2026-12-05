@@ -16,6 +16,7 @@
 #include "UI/EditorIcons.h"
 #include "UI/MaterialSlotRow.h"
 #include "UI/ModalInput.h"
+#include "UI/PlayWindow.h"
 #include "UI/PropertyGrid.h"
 #include "UI/Widgets.h"
 
@@ -23,21 +24,6 @@ namespace Kans
 {
     namespace
     {
-        struct GameResolution
-        {
-            const char* Name;
-            uint32_t    Width = 0, Height = 0;
-        };
-        const std::vector<GameResolution>& GameResolutions()
-        {
-            static const std::vector<GameResolution> list {{"Fit the panel"},
-                                                           {"1920 x 1080", 1920, 1080},
-                                                           {"1280 x 720", 1280, 720},
-                                                           {"2560 x 1440", 2560, 1440},
-                                                           {"1080 x 1920 (portrait)", 1080, 1920},
-                                                           {"750 x 1334 (phone)", 750, 1334}};
-            return list;
-        }
         // The camera button's views, in EditorCamera::View order (their names are saved per scene).
         constexpr const char* ViewNames[] = {"Perspective", "Top", "Bottom", "Front", "Back", "Right", "Left"};
     } // namespace
@@ -67,7 +53,6 @@ namespace Kans
         o.ShowStats              = m_ShowStats;
         o.GizmoSize              = m_GizmoSize;
         o.RPicksScaleTool        = m_RPicksScaleTool;
-        o.GridLook               = m_Grid;
         if (m_Scene)
         {
             const auto& state = m_Scene->GetRenderWorld().Settings.Piplinestate;
@@ -87,7 +72,7 @@ namespace Kans
         o.ShowAllAudio       = m_ShowAllAudio;
         o.ShowOcclusionRays  = m_ShowOcclusionRays;
         o.EditorCameraInPlay = m_UseEditorCameraInPlay;
-        o.GameResolution     = m_GameResolution;
+        o.GameView           = m_GameView;
         o.Tool               = uint8_t(m_Tool);
         o.Orientation        = m_Orientation;
         o.Pivot              = m_PivotMode;
@@ -107,7 +92,6 @@ namespace Kans
         m_ShowStats             = o.ShowStats;
         m_GizmoSize             = o.GizmoSize;
         m_RPicksScaleTool       = o.RPicksScaleTool;
-        m_Grid                  = o.GridLook;
         if (m_Scene)
         {
             auto& state             = m_Scene->GetRenderWorld().Settings.Piplinestate;
@@ -123,7 +107,7 @@ namespace Kans
         m_ShowAllAudio          = o.ShowAllAudio;
         m_ShowOcclusionRays     = o.ShowOcclusionRays;
         m_UseEditorCameraInPlay = o.EditorCameraInPlay;
-        m_GameResolution        = std::clamp(o.GameResolution, 0, int(GameResolutions().size()) - 1);
+        m_GameView              = o.GameView;
         m_Tool                  = Tool((std::min)(o.Tool, uint8_t(Tool::Transform)));
         m_Orientation           = o.Orientation;
         m_PivotMode             = o.Pivot;
@@ -157,33 +141,29 @@ namespace Kans
         const ImVec2 size = ImGui::GetContentRegionAvail();
         m_Min             = ImGui::GetCursorScreenPos();
         m_Max             = {m_Min.x + size.x, m_Min.y + size.y};
-        // Resize and render in this frame, so the image always matches the panel. Through the game
-        // camera a chosen resolution renders at that size and is shown letterboxed.
-        m_ImageMin  = m_Min;
-        m_ImageSize = size;
-        if (const auto& r = GameResolutions()[size_t(m_GameResolution)]; UsesSceneCamera() && r.Width > 0)
-        {
-            const float scale = std::min(size.x / r.Width, size.y / r.Height);
-            m_ImageSize       = {std::max(1.0f, r.Width * scale), std::max(1.0f, r.Height * scale)};
-            m_ImageMin        = {m_Min.x + (size.x - m_ImageSize.x) * 0.5f, m_Min.y + (size.y - m_ImageSize.y) * 0.5f};
-            Resize({float(r.Width), float(r.Height)});
-        }
-        else
-            Resize(size);
+        // Resize and render in this frame, so the image always matches the panel. Through a scene
+        // camera that constrains its aspect ratio the image keeps that ratio, with black bars.
+        float aspect = 0.0f;
+        if (UsesSceneCamera())
+            if (auto& camera = m_Scene->GetCameraEntity().GetComponent<CameraComponent>(); camera.FixedAspectRatio)
+                aspect = camera.SceneCamera.GetAspectRatio();
+        m_Image = FitViewportImage({m_Min.x, m_Min.y}, {size.x, size.y}, aspect);
+        Resize({m_Image.Size.x, m_Image.Size.y});
         // Outline the selection with its descendants' meshes; the renderer resolves
         // them after this frame's asset updates.
         Entity selected = m_Hierarchy.GetSelected();
         // Element editing draws its own selection instead of the entity outline.
         bool           editing = m_MeshTool.IsEditing(selected) && !UsesSceneCamera();
         ViewHighlights highlights;
-        if (selected && !UsesSceneCamera() && !editing)
+        // Game View shows the scene as the game would: no selection outline.
+        if (selected && !UsesSceneCamera() && !editing && !m_GameView)
         {
             highlights.Selected.push_back(selected.GetUUID());
             for (auto entity : m_Hierarchy.GetSelection())
                 if (entity != selected)
                     highlights.Selected.push_back(entity.GetUUID());
         }
-        if (m_HighlightSource && !UsesSceneCamera() && !editing)
+        if (m_HighlightSource && !UsesSceneCamera() && !editing && !m_GameView)
             m_HighlightSource(highlights);
         if (m_DropSlot)
             highlights.Highlights.push_back({m_DropSlot->first, m_DropSlot->second, Widgets::SlotHoverColor});
@@ -195,14 +175,7 @@ namespace Kans
             editing  = false;
         }
 
-        const auto output = m_Client->GetOutput();
-        if (m_ImageSize.x != size.x || m_ImageSize.y != size.y)
-        {
-            ImGui::GetWindowDrawList()->AddRectFilled(m_Min, m_Max, IM_COL32(0, 0, 0, 255));
-            ImGui::SetCursorScreenPos(m_ImageMin);
-        }
-        ImGui::Image(static_cast<ImTextureID>(output), m_ImageSize, ImVec2(0, 1), ImVec2(1, 0));
-        m_ImageHovered = ImGui::IsItemHovered();
+        m_ImageHovered = DrawGameImage(static_cast<ImTextureID>(m_Client->GetOutput()), m_Image, m_Min, m_Max);
         if (const auto& error = m_Client->GetRenderError(); !error.Message().empty())
         {
             const auto&  theme   = EditorTheme::Colors();
@@ -262,29 +235,9 @@ namespace Kans
         HandleShortcuts();
     }
 
-    UIViewport ViewportPanel::GameViewport() const
-    {
-        // The image's screen rectangle; the scale maps it to the rendered pixels.
-        return {{m_ImageMin.x, m_ImageMin.y},
-                {m_ImageSize.x, m_ImageSize.y},
-                {float(m_Size.x) / std::max(1.0f, m_ImageSize.x), float(m_Size.y) / std::max(1.0f, m_ImageSize.y)}};
-    }
+    UIViewport ViewportPanel::GameViewport() const { return GameImageViewport(m_Image, m_Size); }
 
-    void ViewportPanel::GameInput(UIInputState& input) const
-    {
-        const ImGuiIO& io   = ImGui::GetIO();
-        input.Pointer       = {io.MousePos.x, io.MousePos.y};
-        input.PointerInside = m_ImageHovered;
-        for (int b = 0; b < int(input.Buttons.size()) && b < ImGuiMouseButton_COUNT; ++b)
-        {
-            // Presses count over the image; releases anywhere, so a drag can end outside it.
-            input.ButtonDown[b] = m_ImageHovered && io.MouseClicked[b];
-            input.ButtonUp[b]   = io.MouseReleased[b];
-            input.Buttons[b]    = io.MouseDown[b] && (input.Buttons[b] || input.ButtonDown[b]);
-        }
-        if (m_ImageHovered)
-            input.Scroll += glm::vec2(io.MouseWheelH, io.MouseWheel);
-    }
+    void ViewportPanel::GameInput(UIInputState& input) const { GameImageInput(m_ImageHovered, input); }
 
     void ViewportPanel::Resize(ImVec2 size)
     {
@@ -294,15 +247,23 @@ namespace Kans
         m_Size = pixels;
         m_Client->Resize(pixels);
         m_Camera.SetViewportSize(pixels.x, pixels.y);
-        m_Scene->OnViewportResize(pixels.x, pixels.y);
+        // A New Editor Window sizes the scene's cameras itself while it plays.
+        if (!(m_Playing && m_GameInOwnWindow))
+            m_Scene->OnViewportResize(pixels.x, pixels.y);
     }
 
     bool ViewportPanel::UsesSceneCamera() const
     {
-        // Without a primary camera, play mode still shows the editor view.
-        // A timeline preview can also look through the camera its cuts make primary.
-        return ((m_Playing && !m_UseEditorCameraInPlay) || m_PreviewSceneCamera) && m_Scene &&
-               m_Scene->GetCameraEntity();
+        // Without a primary camera, play mode still shows the editor view. Play in a window of its
+        // own leaves this one on the editor camera; a timeline preview can look through the camera
+        // its cuts make primary.
+        ViewportCameraState state;
+        state.Playing            = m_Playing;
+        state.EditorCameraInPlay = m_UseEditorCameraInPlay;
+        state.GameInOwnWindow    = m_GameInOwnWindow;
+        state.PreviewSceneCamera = m_PreviewSceneCamera;
+        state.SceneHasCamera     = m_Scene && m_Scene->GetCameraEntity();
+        return Kans::ShowsSceneCamera(state);
     }
 
     glm::mat4 ViewportPanel::ViewProjection() const
@@ -320,7 +281,10 @@ namespace Kans
         m_Client->SetViewMode(m_ViewMode);
         m_Client->SetReflectionDebug(m_ReflectionDebug);
         m_Client->SetAmbientOcclusionDebug(m_AmbientOcclusionDebug);
-        m_Client->SetGrid(m_Grid);
+        // Game View hides the grid (its look is an editor preference).
+        GridSettings grid = m_Grid;
+        grid.Enabled      = !m_GameView;
+        m_Client->SetGrid(grid);
         if (!UsesSceneCamera() || !m_Client->RenderGame())
             m_Client->RenderEditor(m_Camera);
     }
@@ -643,7 +607,7 @@ namespace Kans
     {
         m_Icons.clear();
         const auto& hidden = m_Client->HiddenInEditor();
-        if (!m_ShowIcons || UsesSceneCamera())
+        if (!m_ShowIcons || m_GameView || UsesSceneCamera())
             return;
         ImDrawList*  draw     = ImGui::GetWindowDrawList();
         const UUID   selected = m_Hierarchy.GetSelected() ? m_Hierarchy.GetSelected().GetUUID() : UUID(0);
@@ -1273,20 +1237,37 @@ namespace Kans
     void ViewportPanel::DrawToolbar()
     {
         using EditorTheme::Px;
+        using EditorMenus::ViewportMenu;
         const float top  = m_Min.y + Px(8.0f);
         const float left = m_Min.x + Px(10.0f);
-        // The right-hand group starts where last frame's width puts it. The left groups collapse
-        // to fit before it: first tight (icons only, closer together), then the element modes and
-        // the secondary-motion preview move into an overflow menu.
-        const float rightStart = m_Max.x - Px(10.0f) - m_RightToolbarWidth;
-        const float available  = rightStart - Px(6.0f) - left;
-        int         level      = 0;
-        while (level < 2 && m_ToolbarWidths[level] > available)
+        // The right-hand group starts where last frame's width puts it. The groups collapse to fit:
+        // first tight (icons only, closer together; View Mode and Show lose their labels), then the
+        // element modes and the secondary-motion preview move into an overflow menu.
+        // Each level with its own right-hand width, so the layout does not flip between frames.
+        const auto rightStartAt = [&](int at) { return m_Max.x - Px(10.0f) - m_RightToolbarWidths[at >= 1 ? 1 : 0]; };
+        int        level        = 0;
+        while (level < 2 && m_ToolbarWidths[level] > rightStartAt(level) - Px(6.0f) - left)
             ++level;
-        const bool  tight = level >= 1;
+        const float rightStart = rightStartAt(level);
+        const bool  tight      = level >= 1;
         const float gap   = tight ? Px(3.0f) : Px(6.0f);
+        // A dropdown's button: opens its popup on a click, or when a test or shortcut asked for it.
+        const auto opens = [&](bool clicked, ViewportMenu menu, const char* id) {
+            // Under its button, whatever the pointer's position; on the right half aligned to the button's
+            // right edge, so it stays inside the view.
+            const bool   rightHalf = ImGui::GetItemRectMax().x > (m_Min.x + m_Max.x) * 0.5f;
+            const ImVec2 below     = {rightHalf ? ImGui::GetItemRectMax().x : ImGui::GetItemRectMin().x,
+                                      ImGui::GetItemRectMax().y + Px(4.0f)};
+            if (clicked || m_RequestedMenu == menu)
+            {
+                ImGui::SetNextWindowPos(below, ImGuiCond_Always, {rightHalf ? 1.0f : 0.0f, 0.0f});
+                ImGui::OpenPopup(id);
+                m_RequestedMenu.reset();
+            }
+            DrawMenuPopup(menu, id);
+        };
 
-        // Left: transform tools; space and snapping; editable-mesh element modes.
+        // 1. Transform and Snapping: transform tools; space, pivot, snapping and the Transform menu.
         float x =
             OverlayGroup({left, top},
                          [&] {
@@ -1362,6 +1343,10 @@ namespace Kans
             ImGui::PopStyleVar();
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Snap step for the current tool");
+            ImGui::SameLine();
+            opens(ToolButton("##TransformMenu", ICON_FA_CARET_DOWN, "Transform: gizmo options and transform tools"),
+                  ViewportMenu::Transform,
+                  "##ViewportTransform");
         }) + gap;
         // Secondary motion: spring bones and cloth run on the edit scene's animated pose.
         const auto motion = [&] {
@@ -1411,11 +1396,11 @@ namespace Kans
                 m_MeshTool.DrawPanel(m_Hierarchy.GetSelected(), {m_Min.x + Px(10.0f), m_Min.y + Px(48.0f)});
         }
 
-        // Right: camera view, framing and fly speed, display options. Right-aligned with
-        // last frame's width, since the labels change.
+        // 2-5. Camera, View Mode and Show, Performance and Scalability, Viewport Options. Right-aligned
+        // with last frame's width, since the labels change.
         const float right = m_Max.x - Px(10.0f);
-        const float start = right - m_RightToolbarWidth;
-        const float end     = OverlayGroup({start, top}, [&] {
+        const float start = right - m_RightToolbarWidths[tight ? 1 : 0];
+        const float end   = OverlayGroup({start, top}, [&] {
             // Entities hidden in this view (the Hierarchy's eye column); Play and the game view
             // show everything, so the button goes away there.
             const auto* visibility = m_Hierarchy.GetVisibility();
@@ -1429,161 +1414,235 @@ namespace Kans
                     m_Hierarchy.ShowAll();
                 ImGui::SameLine();
             }
-            const char* view = m_Camera.IsOrthographic() ? m_ViewName : "Perspective";
-            if (Widgets::TextButton(m_Camera.IsOrthographic() ? ICON_FA_VECTOR_SQUARE : ICON_FA_VIDEO, view, "Camera view",
-                                    false, true))
-                ImGui::OpenPopup("##CameraView");
-            if (ImGui::BeginPopup("##CameraView"))
-            {
-                for (size_t i = 0; i < std::size(ViewNames); ++i)
-                    if (ImGui::MenuItem(ViewNames[i]))
-                    {
-                        m_Camera.SetView(EditorCamera::View(i));
-                        m_ViewName = ViewNames[i];
-                    }
-                ImGui::Separator();
-                bool orthographic = m_Camera.IsOrthographic();
-                if (ImGui::MenuItem("Orthographic", nullptr, &orthographic))
-                    m_Camera.SetOrthographic(orthographic);
-                // Exposure, tone mapping and bloom are the scene's (Properties > Post Processing).
-                ImGui::Separator();
-                {
-                    // The group fills the popup, so give the popup a width first.
-                    ImGui::Dummy({Px(300.0f), 0.0f});
-                    auto                   antiAliasing = m_Camera.GetAntiAliasing();
-                    auto                   upscaling    = m_Camera.GetUpscaling();
-                    auto                   settings = m_Camera.ResolvePostProcess(m_Scene->GetPostProcessSettings());
-                    const auto&            stats    = m_Client->GetLastResult().FrameStats;
-                    const AntiAliasingView view {stats.RenderSize, stats.DisplaySize};
-                    if (PropertyGrid::BeginGroup("Render quality"))
-                    {
-                        int quality = int(m_Client->GetQuality());
-                        if (PropertyGrid::Combo("Scalability", ScalabilityTierNames, 4, quality))
-                            m_Client->SetQuality(ScalabilityTier(quality));
-                        auto& dynamic  = m_Client->GetDynamicResolution();
-                        float targetMs = float(dynamic.TargetMilliseconds);
-                        ImGui::BeginDisabled(antiAliasing != AntiAliasing::TAA);
-                        if (PropertyGrid::Float("GPU target (ms, 0 = off)", targetMs, .1f, 0.f, 100.f))
-                            dynamic.TargetMilliseconds = targetMs;
-                        ImGui::EndDisabled();
-                        PropertyGrid::EndGroup();
-                    }
-                    const auto edits = DrawAntiAliasingGroup(antiAliasing, upscaling, settings.Temporal, &view);
-                    if (edits.Mode)
-                        m_Camera.SetAntiAliasing(antiAliasing);
-                    if (edits.Upscaling)
-                        m_Camera.SetUpscaling(upscaling);
-                    if (edits.Temporal)
-                        m_Camera.SetPostProcessOverride(settings);
-                }
-                ImGui::EndPopup();
-            }
-            ImGui::SameLine();
-            if (ToolButton("##FrameSelection",
-                           ICON_FA_CROSSHAIRS,
-                           "Frame the selection (F)",
-                           false,
-                           bool(m_Hierarchy.GetSelected())))
-                FocusSelection();
-            ImGui::SameLine();
-            float speed = m_Camera.GetFlySpeed();
-            ImGui::SetNextItemWidth(Px(100.0f));
-            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {Px(6.0f), (Px(26.0f) - ImGui::GetFontSize()) * 0.5f});
-            const bool speedChanged = ImGui::SliderFloat("##speed",
-                                   &speed,
-                                   EditorCamera::MinFlySpeed,
-                                   EditorCamera::MaxFlySpeed,
-                                   "%.1f m/s",
-                                   ImGuiSliderFlags_Logarithmic);
-            ImGui::PopStyleVar();
-            if (speedChanged)
-                m_Camera.SetFlySpeed(speed);
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("Fly speed (right mouse + WASD/QE, Shift for faster); the wheel adjusts it while flying");
+            const char* view       = m_Camera.IsOrthographic() ? m_ViewName : "Perspective";
+            const char* cameraIcon = m_Camera.IsOrthographic() ? ICON_FA_VECTOR_SQUARE : ICON_FA_VIDEO;
+            opens(tight ? ToolButton("##CameraOptions", cameraIcon, "Camera Options") :
+                          Widgets::TextButton(cameraIcon, view, "Camera Options", false, true),
+                  ViewportMenu::Camera,
+                  "##ViewportCamera");
             ImGui::SameLine();
             const char* modeNames[] = {"Lit", "Base color", "Normals", "Wireframe", "Cascades"};
-            const int   modeIndex   = std::clamp(int(m_ViewMode), 0, 4);
-            if (Widgets::TextButton(ICON_FA_EYE, modeNames[modeIndex], "Display mode and view options", false, true))
-                ImGui::OpenPopup("##ViewOptions");
-            if (ImGui::BeginPopup("##ViewOptions"))
-            {
-                ImGui::TextDisabled("Display");
-                ImGui::Checkbox("Ambient Occlusion buffer", &m_AmbientOcclusionDebug);
-                ImGui::RadioButton("SSR debug off", &m_ReflectionDebug, 0);
-                ImGui::RadioButton("SSR radiance", &m_ReflectionDebug, 1);
-                ImGui::RadioButton("SSR hit mask", &m_ReflectionDebug, 2);
-                const std::pair<SceneViewMode, const char*> modes[] = {{SceneViewMode::Lit, "Lit"},
-                                                                       {SceneViewMode::BaseColor, "Base color"},
-                                                                       {SceneViewMode::Normals, "Normals"},
-                                                                       {SceneViewMode::Wireframe, "Wireframe"},
-                                                                       {SceneViewMode::ShadowCascades, "Shadow cascades"}};
-                for (const auto& [mode, name] : modes)
-                    if (ImGui::RadioButton(name, m_ViewMode == mode))
-                        m_ViewMode = mode;
-                ImGui::Separator();
-                auto  resource = m_Scene->GetRenderWorld().Settings;
-                auto& state    = resource.Piplinestate;
-                const auto label = [](const char* icon, const char* text) { return std::string(icon) + "  " + text; };
-                ImGui::Checkbox(label(ICON_FA_LIGHTBULB, "Light and camera icons").c_str(), &m_ShowIcons);
-                ImGui::Checkbox(label(ICON_FA_CHART_LINE, "Statistics").c_str(), &m_ShowStats);
-                ImGui::SetNextItemWidth(EditorTheme::Px(120.0f));
-                ImGui::SliderFloat("Gizmo size", &m_GizmoSize, 60.0f, 220.0f, "%.0f px");
-                ImGui::Checkbox(label(ICON_FA_SCALE, "R picks the scale tool over the view").c_str(), &m_RPicksScaleTool);
+            const char* mode        = modeNames[std::clamp(int(m_ViewMode), 0, 4)];
+            opens(tight ? ToolButton("##ViewMode", ICON_FA_SUN, "View Mode") :
+                          Widgets::TextButton(ICON_FA_SUN, mode, "View Mode", false, true),
+                  ViewportMenu::ViewMode,
+                  "##ViewportViewMode");
+            ImGui::SameLine();
+            opens(tight ? ToolButton("##Show", ICON_FA_EYE, "Show") :
+                          Widgets::TextButton(ICON_FA_EYE, "Show", "Show flags", false, true),
+                  ViewportMenu::Show,
+                  "##ViewportShow");
+            ImGui::SameLine();
+            opens(ToolButton("##Performance", ICON_FA_GAUGE_HIGH, "Performance and Scalability", m_ShowStats),
+                  ViewportMenu::Performance,
+                  "##ViewportPerformance");
+            ImGui::SameLine();
+            opens(ToolButton("##ViewportOptions", ICON_FA_BARS, "Viewport Options"),
+                  ViewportMenu::Options,
+                  "##ViewportOptions");
+        });
+        m_RightToolbarWidths[tight ? 1 : 0] = end - start;
+    }
+
+    void ViewportPanel::DrawMenuPopup(EditorMenus::ViewportMenu menu, const char* id)
+    {
+        if (!ImGui::BeginPopup(id))
+            return;
+        Widgets::PushMenuStyle();
+        const auto& layout = EditorMenus::Viewport(menu);
+        EditorMenus::DrawSections(layout.Sections, [this](const EditorMenus::Entry& entry) { DrawMenuEntry(entry); });
+        Widgets::PopMenuStyle();
+        ImGui::EndPopup();
+    }
+
+    void ViewportPanel::DrawMenuEntry(const EditorMenus::Entry& entry)
+    {
+        using EditorTheme::Px;
+        using EditorMenus::DrawItem;
+        using EditorMenus::Item;
+        const auto toggle = [&](bool& value) {
+            if (DrawItem(entry, value))
+                value = !value;
+        };
+        // A slider or field in a menu row: the label on the left, the control after it.
+        const auto row = [&](const char* id, float width) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(entry.Label);
+            ImGui::SameLine(Px(170.0f));
+            ImGui::SetNextItemWidth(Px(width));
+            return id;
+        };
+        if (DrawPhysicsEntry(entry) || DrawAudioEntry(entry))
+            return;
+        auto& state = m_Scene->GetRenderWorld().Settings.Piplinestate;
+        switch (entry.Id)
+        {
+            // Transform.
+            case Item::GizmoSize:
+                ImGui::SliderFloat(row("##GizmoSize", 120.0f), &m_GizmoSize, 60.0f, 220.0f, "%.0f px");
+                break;
+            case Item::RPicksScaleTool:
+                toggle(m_RPicksScaleTool);
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Off: R over the view rotates from the pointer (G moves, S scales, as in Blender).\n"
                                       "On: R is the scale tool's key everywhere; G and S stay modal.");
-                ImGui::Checkbox(label(ICON_FA_BORDER_ALL, "Grid").c_str(), &state.EnableGridShader);
-                if (state.EnableGridShader && PropertyGrid::Begin("##Grid", 96.0f))
+                break;
+            // Camera Options.
+            case Item::ViewPerspective:
+            case Item::ViewTop:
+            case Item::ViewBottom:
+            case Item::ViewFront:
+            case Item::ViewBack:
+            case Item::ViewRight:
+            case Item::ViewLeft:
+            {
+                const size_t index    = size_t(entry.Id) - size_t(Item::ViewPerspective);
+                const bool   selected = index == 0 ? !m_Camera.IsOrthographic() :
+                                                     m_Camera.IsOrthographic() && m_ViewName == ViewNames[index];
+                if (DrawItem(entry, selected))
                 {
-                    PropertyGrid::Float("Cell size", m_Grid.CellSize, 0.01f, 0.01f, 1000.0f, "%.2f m");
-                    int major = int(m_Grid.MajorEvery);
-                    PropertyGrid::Row("Major every", "Every Nth line is a major line");
-                    if (ImGui::DragInt("##major", &major, 0.1f, 2, 100))
-                        m_Grid.MajorEvery = uint32_t(std::clamp(major, 2, 100));
-                    float opacity = m_Grid.MajorColor.a / GridSettings {}.MajorColor.a;
-                    if (PropertyGrid::Float("Opacity", opacity, 0.01f, 0.0f, 2.0f))
-                    {
-                        // One control scales every line's opacity from its default.
-                        const GridSettings defaults;
-                        m_Grid.MinorColor.a = std::min(1.0f, defaults.MinorColor.a * opacity);
-                        m_Grid.MajorColor.a = std::min(1.0f, defaults.MajorColor.a * opacity);
-                        m_Grid.XAxisColor.a = std::min(1.0f, defaults.XAxisColor.a * opacity);
-                        m_Grid.YAxisColor.a = std::min(1.0f, defaults.YAxisColor.a * opacity);
-                        m_Grid.ZAxisColor.a = std::min(1.0f, defaults.ZAxisColor.a * opacity);
-                    }
-                    PropertyGrid::Float("Line width", m_Grid.LineWidth, 0.05f, 0.5f, 4.0f, "%.2f px");
-                    PropertyGrid::Float("Fade distance", m_Grid.FadeDistance, 1.0f, 5.0f, 10000.0f, "%.0f m");
-                    PropertyGrid::End();
+                    m_Camera.SetView(EditorCamera::View(index));
+                    m_ViewName = ViewNames[index];
                 }
-                ImGui::Checkbox(label(ICON_FA_DRAW_POLYGON, "Outline (all models)").c_str(), &state.EnableOutline);
-                ImGui::Checkbox(label(ICON_FA_VECTOR_SQUARE, "Stencil (all models)").c_str(), &state.EnableStencil);
-                ImGui::Checkbox(label(ICON_FA_CROSSHAIRS, "Debug normals").c_str(), &state.EnableDebugNormal);
-                m_Scene->GetRenderWorld().Settings = resource;
-                ImGui::Separator();
-                DrawPhysicsMenu();
-                ImGui::Separator();
-                DrawAudioMenu();
-                if (m_Playing)
-                {
-                    ImGui::Separator();
-                    ImGui::Checkbox("Editor camera while playing", &m_UseEditorCameraInPlay);
-                    // The game view's size, for checking screen UI at other resolutions.
-                    ImGui::SetNextItemWidth(EditorTheme::Px(180.0f));
-                    if (ImGui::BeginCombo("Game resolution", GameResolutions()[size_t(m_GameResolution)].Name))
-                    {
-                        for (size_t i = 0; i < GameResolutions().size(); ++i)
-                            if (ImGui::Selectable(GameResolutions()[i].Name, int(i) == m_GameResolution))
-                                m_GameResolution = int(i);
-                        ImGui::EndCombo();
-                    }
-                }
-                ImGui::Separator();
-                // The options above are saved per project; this puts them all back to their defaults.
-                if (ImGui::MenuItem("Reset view options"))
-                    ApplyViewOptions({});
-                ImGui::EndPopup();
+                break;
             }
-        });
-        m_RightToolbarWidth = end - start;
+            case Item::Orthographic:
+                if (bool orthographic = m_Camera.IsOrthographic(); DrawItem(entry, orthographic))
+                    m_Camera.SetOrthographic(!orthographic);
+                break;
+            case Item::CameraSpeed:
+            {
+                float speed = m_Camera.GetFlySpeed();
+                if (ImGui::SliderFloat(row("##speed", 120.0f),
+                                       &speed,
+                                       EditorCamera::MinFlySpeed,
+                                       EditorCamera::MaxFlySpeed,
+                                       "%.1f m/s",
+                                       ImGuiSliderFlags_Logarithmic))
+                    m_Camera.SetFlySpeed(speed);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Fly speed (right mouse + WASD/QE, Shift for faster); the wheel adjusts it while flying");
+                break;
+            }
+            case Item::FrameSelected:
+                if (DrawItem(entry, false, bool(m_Hierarchy.GetSelected())))
+                    FocusSelection();
+                break;
+            case Item::GameView:
+                toggle(m_GameView);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Render as the game would: no icons, grid or selection outline");
+                break;
+            case Item::EditorCameraInPlay:
+                toggle(m_UseEditorCameraInPlay);
+                break;
+            // View Mode.
+            case Item::ModeLit:
+            case Item::ModeBaseColor:
+            case Item::ModeNormals:
+            case Item::ModeWireframe:
+            case Item::ModeShadowCascades:
+            {
+                const SceneViewMode modes[] = {SceneViewMode::Lit,
+                                               SceneViewMode::BaseColor,
+                                               SceneViewMode::Normals,
+                                               SceneViewMode::Wireframe,
+                                               SceneViewMode::ShadowCascades};
+                const auto          mode    = modes[size_t(entry.Id) - size_t(Item::ModeLit)];
+                if (DrawItem(entry, m_ViewMode == mode))
+                    m_ViewMode = mode;
+                break;
+            }
+            case Item::BufferNone:
+                if (DrawItem(entry, !m_AmbientOcclusionDebug && m_ReflectionDebug == 0))
+                    m_AmbientOcclusionDebug = false, m_ReflectionDebug = 0;
+                break;
+            case Item::BufferAmbientOcclusion:
+                if (DrawItem(entry, m_AmbientOcclusionDebug))
+                    m_AmbientOcclusionDebug = true, m_ReflectionDebug = 0;
+                break;
+            case Item::BufferReflections:
+            case Item::BufferReflectionHitMask:
+            {
+                const int mode = entry.Id == Item::BufferReflections ? 1 : 2;
+                if (DrawItem(entry, !m_AmbientOcclusionDebug && m_ReflectionDebug == mode))
+                    m_AmbientOcclusionDebug = false, m_ReflectionDebug = mode;
+                break;
+            }
+            // Show.
+            case Item::ShowGrid:
+                toggle(state.EnableGridShader);
+                break;
+            case Item::ShowOutline:
+                toggle(state.EnableOutline);
+                break;
+            case Item::ShowStencil:
+                toggle(state.EnableStencil);
+                break;
+            case Item::ShowIcons:
+                toggle(m_ShowIcons);
+                break;
+            case Item::ShowDebugNormals:
+                toggle(state.EnableDebugNormal);
+                break;
+            // Performance and Scalability.
+            case Item::Scalability:
+            {
+                const int quality = int(m_Client->GetQuality());
+                for (int tier = 0; tier < 4; ++tier)
+                {
+                    ImGui::PushID(tier);
+                    if (Widgets::IconMenuItem(nullptr, ScalabilityTierNames[tier], nullptr, quality == tier))
+                        m_Client->SetQuality(ScalabilityTier(tier));
+                    ImGui::PopID();
+                }
+                break;
+            }
+            case Item::GpuTarget:
+            {
+                auto& dynamic  = m_Client->GetDynamicResolution();
+                float targetMs = float(dynamic.TargetMilliseconds);
+                ImGui::BeginDisabled(m_Camera.GetAntiAliasing() != AntiAliasing::TAA);
+                if (ImGui::DragFloat(row("##GpuTarget", 120.0f), &targetMs, .1f, 0.f, 100.f, "%.1f ms"))
+                    dynamic.TargetMilliseconds = std::clamp(targetMs, 0.0f, 100.0f);
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("Dynamic resolution keeps the GPU frame time under this target (TAA only)");
+                break;
+            }
+            case Item::AntiAliasing:
+            {
+                // The group fills the popup, so give the popup a width first.
+                ImGui::Dummy({Px(300.0f), 0.0f});
+                auto                   antiAliasing = m_Camera.GetAntiAliasing();
+                auto                   upscaling    = m_Camera.GetUpscaling();
+                auto                   settings     = m_Camera.ResolvePostProcess(m_Scene->GetPostProcessSettings());
+                const auto&            stats        = m_Client->GetLastResult().FrameStats;
+                const AntiAliasingView view {stats.RenderSize, stats.DisplaySize};
+                const auto             edits = DrawAntiAliasingGroup(antiAliasing, upscaling, settings.Temporal, &view);
+                if (edits.Mode)
+                    m_Camera.SetAntiAliasing(antiAliasing);
+                if (edits.Upscaling)
+                    m_Camera.SetUpscaling(upscaling);
+                if (edits.Temporal)
+                    m_Camera.SetPostProcessOverride(settings);
+                break;
+            }
+            case Item::Statistics:
+                toggle(m_ShowStats);
+                break;
+            // Viewport Options.
+            case Item::ResetViewOptions:
+                // The toolbar's options are saved per project; this puts them all back to their defaults.
+                if (DrawItem(entry))
+                    ApplyViewOptions({});
+                break;
+            case Item::ViewportPreferences:
+                if (DrawItem(entry, false, bool(m_OpenPreferences)))
+                    m_OpenPreferences();
+                break;
+            default:
+                break;
+        }
     }
 } // namespace Kans

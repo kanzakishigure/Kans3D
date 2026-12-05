@@ -20,6 +20,8 @@
 #include "MeshEditTool.h"
 #include "Panels/VfxGizmos.h"
 #include "UI/DragCapture.h"
+#include "UI/EditorMenus.h"
+#include "KansEditorCore/ViewportImage.h"
 
 namespace Kans
 {
@@ -52,8 +54,8 @@ namespace Kans
         };
         // Shows the scene's primary camera outside play mode (timeline camera cuts in preview).
         void SetPreviewSceneCamera(bool show) { m_PreviewSceneCamera = show; }
-        // Play mode: where the game image is (letterboxed at a chosen resolution) and the
-        // pointer, buttons and wheel over it, for the game's UI.
+        // Play mode: where the game image is (letterboxed when the camera constrains its aspect
+        // ratio) and the pointer, buttons and wheel over it, for the game's UI.
         UIViewport GameViewport() const;
         void       GameInput(UIInputState& input) const;
         bool       IsFocused() const { return m_Focused; }
@@ -77,6 +79,27 @@ namespace Kans
         // While playing, the scene renders through its primary camera unless the
         // editor camera is chosen in the toolbar.
         void SetPlaying(bool playing) { m_Playing = playing; }
+        // Play runs in a New Editor Window: this viewport keeps the editor camera and leaves the
+        // scene's viewport size to that window.
+        void SetGameInOwnWindow(bool own)
+        {
+            if (own != m_GameInOwnWindow)
+                m_Size = {0, 0}; // Re-applies this panel's size to the scene once the window closes.
+            m_GameInOwnWindow = own;
+        }
+        // The grid's look (Editor Preferences > Viewports > Grid).
+        void                SetGridLook(const GridSettings& grid) { m_Grid = grid; }
+        const GridSettings& GetGridLook() const { return m_Grid; }
+        // Viewport Options > Viewport Preferences... opens Editor Preferences at Viewports.
+        void SetOpenPreferences(std::function<void()> open) { m_OpenPreferences = std::move(open); }
+        // Opens one of the toolbar's dropdowns at its button in the next frame (as a click would).
+        void OpenMenu(EditorMenus::ViewportMenu menu) { m_RequestedMenu = menu; }
+        // The image rectangle in the panel as last drawn.
+        const ViewportImageRect& GetImageRect() const { return m_Image; }
+        // The render size as last drawn.
+        glm::uvec2 GetRenderSize() const { return m_Size; }
+        // The camera the view shows (the scene's primary camera while playing here).
+        bool ShowsSceneCamera() const { return UsesSceneCamera(); }
         // The wheel row the Vehicle card has selected (-1: none), highlighted in the view.
         void SetWheelSelection(std::function<int(Entity)> selected) { m_SelectedWheel = std::move(selected); }
         // The handles of a selected particle entity's system (shown read-only unless the card's
@@ -84,10 +107,10 @@ namespace Kans
         void SetVfxHandles(VfxGizmos::SceneHandles* handles) { m_VfxHandles = handles; }
         // The assets audio gizmos read (attenuation assets for a source's ranges); may be null.
         void SetAssetManager(AssetManager* assets) { m_Assets = assets; }
-        // The View menu's "Audio" toggle: every source's and reverb zone's gizmo, not only the selection's.
+        // Show > Visualize > Audio sources and zones: every source's and reverb zone's gizmo, not only the selection's.
         void SetShowAllAudio(bool show) { m_ShowAllAudio = show; }
         bool ShowsAllAudio() const { return m_ShowAllAudio; }
-        // The View menu's "Occlusion rays" toggle: while on, the scene's audio engine reports the rays its
+        // Show > Visualize > Occlusion rays: while on, the scene's audio engine reports the rays its
         // occlusion casts (in Play) and the view draws them. Off removes the engine's hook.
         void                                             SetShowOcclusionRays(bool show) { m_ShowOcclusionRays = show; }
         bool                                             ShowsOcclusionRays() const { return m_ShowOcclusionRays; }
@@ -135,7 +158,7 @@ namespace Kans
         const Gizmo::TransformGizmo& GetGizmo() const { return m_Gizmo; }
         bool          IsNavigating() const { return m_Navigation != Navigation::None; }
         EditorCamera& GetCamera() { return m_Camera; }
-        // The View menu's and toolbar's settings, saved per project (EditorViewStateStore). The
+        // The toolbar's and its menus' settings, saved per project (EditorViewStateStore). The
         // grid, outline, stencil and debug-normal switches are the bound scene's RenderWorld
         // settings; applied without a scene they wait for the next SetContext.
         ViewportOptions GetViewOptions() const;
@@ -181,6 +204,11 @@ namespace Kans
         void HandleNavigation();
         void HandleShortcuts();
         void DrawToolbar();
+        // One command of a toolbar dropdown (EditorMenus::Viewport), and the popup drawing it.
+        void DrawMenuEntry(const EditorMenus::Entry& entry);
+        void DrawMenuPopup(EditorMenus::ViewportMenu menu, const char* id);
+        bool DrawPhysicsEntry(const EditorMenus::Entry& entry);
+        bool DrawAudioEntry(const EditorMenus::Entry& entry);
         void DrawGizmo();
         Gizmo::Settings GizmoSettings() const;
         Gizmo::View     GizmoView() const;
@@ -193,14 +221,12 @@ namespace Kans
         // The handle frame: input for this frame's handles, before any panel declares them.
         void BeginHandles();
         // Physics (ViewportPhysics.cpp): the selection's collider, controller and joint gizmos,
-        // the View menu's debug toggles, and the collider and hinge-limit handles.
+        // the Show menu's debug toggles, and the collider and hinge-limit handles.
         void DrawPhysicsOverlay();
-        void DrawPhysicsMenu();
         void PhysicsHandles(Entity selected);
         // Audio (ViewportAudio.cpp): source shapes, attenuation ranges and cones, reverb zones with
         // their fade bands, and the handles resizing shapes and fade distances.
         void DrawAudioOverlay();
-        void DrawAudioMenu();
         void AudioHandles(Entity selected);
         void UpdateOcclusionRays();
         void DrawOcclusionRays(ImDrawList* draw);
@@ -239,8 +265,10 @@ namespace Kans
         bool       m_Hovered = false, m_Focused = false, m_ImageHovered = false;
         Navigation m_Navigation = Navigation::None;
         bool       m_Playing = false, m_UseEditorCameraInPlay = false, m_PreviewSceneCamera = false;
-        int        m_GameResolution = 0; // Index into the game resolutions; 0 fits the panel.
-        ImVec2     m_ImageMin {0, 0}, m_ImageSize {1, 1};
+        bool       m_GameInOwnWindow = false, m_GameView = false;
+        ViewportImageRect m_Image;
+        std::function<void()>                     m_OpenPreferences;
+        std::optional<EditorMenus::ViewportMenu> m_RequestedMenu;
 
         bool          m_AmbientOcclusionDebug = false;
         int           m_ReflectionDebug       = 0;
@@ -269,7 +297,8 @@ namespace Kans
         // Last chosen orthographic view, for the camera button's label.
         const char* m_ViewName = "Perspective";
         // The right-hand toolbar's measured width, to right-align it.
-        float m_RightToolbarWidth = 300.0f;
+        // The right-hand group's width, full and tight (labels make them differ), from the last frame drawn so.
+        float m_RightToolbarWidths[2] = {300.0f, 200.0f};
         float m_SnapMove   = 0.5f;
         float m_SnapRotate = 15.0f;
         float m_SnapScale  = 0.1f;
