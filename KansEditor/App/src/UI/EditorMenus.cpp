@@ -28,7 +28,7 @@ namespace Kans::EditorMenus
               {"Configuration",
                {{Item::EditorPreferences, "Editor Preferences...", ICON_FA_SLIDERS, nullptr, {}, "EditorPreferences"},
                 {Item::ProjectSettings, "Project Settings...", ICON_FA_GEAR, nullptr, {}, "ProjectSettings"},
-                {Item::Plugins, "Plugins", ICON_FA_CUBES},
+                {Item::Plugins, "Plugins", ICON_FA_CUBES, nullptr, {}, "Plugins"},
                 {Item::PluginCommands}}}}},
             {"Tools",
              {{"Programming",

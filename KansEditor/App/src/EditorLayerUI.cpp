@@ -919,7 +919,7 @@ namespace Kans
                 break;
             case Item::Plugins:
                 if (DrawItem(entry))
-                    m_Panels.Open(PanelID::Plugins);
+                    m_Panels.Open(entry.Panel); // PanelID::Plugins.
                 break;
             case Item::PluginCommands:
                 if (m_AssetImports)
