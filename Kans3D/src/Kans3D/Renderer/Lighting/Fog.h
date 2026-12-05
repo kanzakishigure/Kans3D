@@ -57,8 +57,6 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::BindGroupLayout>                SampleLayout;
         RenderHardware::Handle<RenderHardware::BindGroup>                      SampleGroup;
         RenderHardware::Handle<RenderHardware::BindGroupLayout>                EngineLayout;
-        RenderHardware::Handle<RenderHardware::BindGroupLayout>                ParticleLightingLayout;
-        RenderHardware::Handle<RenderHardware::ComputePipeline>                ParticleLightingPipeline;
         std::array<RenderHardware::Handle<RenderHardware::BindGroupLayout>, 4> ComputeLayouts;
         std::array<RenderHardware::Handle<RenderHardware::ComputePipeline>, 4> ComputePipelines;
         RenderHardware::Handle<RenderHardware::Buffer>                         SampleUniforms;

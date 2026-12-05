@@ -122,7 +122,7 @@ namespace Kans
     {
         if (!m_Enabled)
             return false;
-        const auto [serial, completed] = device.GetFrameSerials();
+        const auto serial = device.GetFrameSerials().first;
         if (m_Frame == serial)
             return false;
         m_Frame              = serial;
@@ -131,8 +131,9 @@ namespace Kans
         m_AsyncUpload        = asyncUpload;
         m_Uploaded           = 0;
         m_UploadMilliseconds = 0;
-        while (!m_Retired.empty() && m_Retired.front().Serial <= completed)
-            m_Retired.pop_front();
+        m_Retired.erase(
+            std::remove_if(m_Retired.begin(), m_Retired.end(), [](const auto& image) { return image.expired(); }),
+            m_Retired.end());
         const auto oldest = std::chrono::steady_clock::now() - std::chrono::seconds(1);
         while (!m_Evictions.empty() && m_Evictions.front() <= oldest)
             m_Evictions.pop_front();
@@ -320,9 +321,9 @@ namespace Kans
 
     void TextureStreaming::Retire(Image image)
     {
-        // Both previously recorded sampling and this frame's mip copies may reference the old image.
+        // Sampling and copy commands retain the image. Track its lifetime for memory statistics.
         if (image)
-            m_Retired.push_back({std::move(image), m_Frame});
+            m_Retired.emplace_back(image);
     }
 
     TextureStreamingStats TextureStreaming::GetStats() const
@@ -343,7 +344,7 @@ namespace Kans
             stats.EstimatedSampledMips += levels - entry.FinestWanted;
         }
         for (const auto& image : m_Retired)
-            stats.RetiringBytes += ImageBytes(image.ImageResource);
+            stats.RetiringBytes += ImageBytes(image.lock());
         return stats;
     }
 } // namespace Kans

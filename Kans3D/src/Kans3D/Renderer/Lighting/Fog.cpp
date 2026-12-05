@@ -256,13 +256,8 @@ namespace Kans
                             RenderHardware::TextureUsage::CopySource;
             return d;
         }
-        void InitializeLightingInputs(Device& device, FogState& state)
+        Handle<BindGroupLayout> CreateLightingLayout(Device& device)
         {
-            if (state.EngineLayout)
-                return;
-            SamplerDesc linear;
-            linear.U = linear.V = linear.W = AddressMode::ClampToEdge;
-            state.Linear                   = device.CreateSampler(linear);
             BindGroupLayoutDesc engine {0,
                                         {{0, BindingType::UniformBuffer},
                                          {1, BindingType::UniformBuffer},
@@ -273,7 +268,16 @@ namespace Kans
                  {3u, 4u, 18u, 19u, 20u, 21u, 22u, 23u, 24u, 25u, 26u, 27u, 28u, 29u, 30u, 31u, 32u, 33u, 34u, 35u})
                 engine.Entries.push_back({slot, BindingType::CombinedTextureSampler});
             engine.Entries.push_back({uint32_t(EngineBinding::ClusterLights), BindingType::ReadOnlyStorageBuffer});
-            state.EngineLayout = device.CreateBindGroupLayout(engine);
+            return device.CreateBindGroupLayout(engine);
+        }
+        void InitializeLightingInputs(Device& device, FogState& state)
+        {
+            if (state.EngineLayout)
+                return;
+            SamplerDesc linear;
+            linear.U = linear.V = linear.W = AddressMode::ClampToEdge;
+            state.Linear                   = device.CreateSampler(linear);
+            state.EngineLayout             = CreateLightingLayout(device);
         }
         void Initialize(Device& device, FogState& state)
         {
@@ -460,15 +464,9 @@ namespace Kans
         }
     } // namespace
 
-    ParticleLightingVolume BuildParticleLightingVolume(RenderGraph& graph, RenderFrame& frame, bool receiveShadows)
+    Handle<ComputePipeline> Renderer::GetParticleLightingPipeline()
     {
-        auto  device  = frame.GetDevice();
-        auto& storage = frame.Output.GetFogStorage();
-        if (!storage)
-            storage = std::make_shared<FogState>();
-        auto& state = *storage;
-        InitializeLightingInputs(*device, state);
-        if (!state.ParticleLightingPipeline)
+        if (!m_ParticleLightingPipeline)
         {
             std::string source = "#version 450\n#include <Kans3D/Lighting.glsl>\n";
             source += FogShaders::Parameters;
@@ -478,17 +476,28 @@ namespace Kans
                 GetInternalComputeShaderData("Particle lighting volume", source, GetEngineShaderIncludes());
             if (auto error = std::get_if<AssetError>(&data))
                 throw std::runtime_error(error->Message);
-            state.ParticleLightingLayout = device->CreateBindGroupLayout({1,
-                                                                          {{0, BindingType::UniformBuffer},
-                                                                           {1, BindingType::StorageTexture},
-                                                                           {2, BindingType::StorageTexture},
-                                                                           {3, BindingType::StorageTexture}}});
-            state.ParticleLightingPipeline =
-                device->CreateComputePipeline({device->CreateShader(std::get<ShaderData>(data)),
-                                               {state.EngineLayout, state.ParticleLightingLayout},
-                                               0,
-                                               "Particle lighting volume"});
+            auto layout = m_Device->CreateBindGroupLayout({1,
+                                                           {{0, BindingType::UniformBuffer},
+                                                            {1, BindingType::StorageTexture},
+                                                            {2, BindingType::StorageTexture},
+                                                            {3, BindingType::StorageTexture}}});
+            m_ParticleLightingPipeline =
+                m_Device->CreateComputePipeline({m_Device->CreateShader(std::get<ShaderData>(data)),
+                                                 {CreateLightingLayout(*m_Device), layout},
+                                                 0,
+                                                 "Particle lighting volume"});
         }
+        return m_ParticleLightingPipeline;
+    }
+
+    ParticleLightingVolume BuildParticleLightingVolume(RenderGraph& graph, RenderFrame& frame, bool receiveShadows)
+    {
+        auto& storage = frame.Output.GetFogStorage();
+        if (!storage)
+            storage = std::make_shared<FogState>();
+        auto& state = *storage;
+        InitializeLightingInputs(*frame.GetDevice(), state);
+        auto pipeline = frame.Services.GetParticleLightingPipeline();
         // The volume uses centered samples and spans the camera depth range. Fog's jittered,
         // density-gated samples and phase-weighted beam contributions cannot be reused as incident light.
         const glm::uvec3 size {glm::max((frame.View.Viewport + 23u) / 24u, glm::uvec2(12, 8)), 64};
@@ -514,25 +523,21 @@ namespace Kans
         for (auto id : volume.Textures)
             uses.push_back({id, GraphAccess::StorageWrite});
         ReadFogLightingInputs(graph, frame, uses);
-        graph.AddPass("Particle lighting volume",
-                      GraphPassKind::Compute,
-                      std::move(uses),
-                      [parameters,
-                       engine,
-                       volume,
-                       size,
-                       storage  = frame.UniformStorage,
-                       layout   = state.ParticleLightingLayout,
-                       pipeline = state.ParticleLightingPipeline](auto& c) {
-                          BindGroupDesc group {layout, {parameters}};
-                          for (uint32_t i = 0; i < volume.Textures.size(); ++i)
-                              group.Entries.push_back({i + 1, {}, 0, 0, c.Texture(volume.Textures[i])});
-                          c.Commands.Retain(storage);
-                          c.Commands.BindComputePipeline(pipeline);
-                          c.Commands.BindGroup(engine);
-                          c.Commands.BindGroup(c.Device.CreateBindGroup(group));
-                          c.Commands.Dispatch((size.x + 3) / 4, (size.y + 3) / 4, (size.z + 3) / 4);
-                      });
+        graph.AddPass(
+            "Particle lighting volume",
+            GraphPassKind::Compute,
+            std::move(uses),
+            [parameters, engine, volume, size, storage = frame.UniformStorage, pipeline = std::move(pipeline)](
+                auto& c) {
+                BindGroupDesc group {pipeline->GetDesc().GroupLayouts[1], {parameters}};
+                for (uint32_t i = 0; i < volume.Textures.size(); ++i)
+                    group.Entries.push_back({i + 1, {}, 0, 0, c.Texture(volume.Textures[i])});
+                c.Commands.Retain(storage);
+                c.Commands.BindComputePipeline(pipeline);
+                c.Commands.BindGroup(engine);
+                c.Commands.BindGroup(c.Device.CreateBindGroup(group));
+                c.Commands.Dispatch((size.x + 3) / 4, (size.y + 3) / 4, (size.z + 3) / 4);
+            });
         return volume;
     }
 

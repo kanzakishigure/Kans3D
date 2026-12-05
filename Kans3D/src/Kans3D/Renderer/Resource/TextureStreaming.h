@@ -49,13 +49,8 @@ namespace Kans
         bool     Evict(RenderHardware::Device& device, bool unusedOnly, const Entry* excluded = nullptr);
         void     Retire(Image image);
 
-        struct RetiredImage
-        {
-            Image    ImageResource;
-            uint64_t Serial;
-        };
         std::map<AssetID, Entry>                          m_Entries;
-        std::deque<RetiredImage>                          m_Retired;
+        std::vector<std::weak_ptr<RenderHardware::Texture>> m_Retired;
         std::deque<std::chrono::steady_clock::time_point> m_Evictions;
         std::shared_ptr<RenderHardware::Device>           m_Device;
         uint64_t m_Frame = 0, m_Budget = 0, m_UploadBudget = 0, m_Uploaded = 0, m_ResidentBytes = 0;

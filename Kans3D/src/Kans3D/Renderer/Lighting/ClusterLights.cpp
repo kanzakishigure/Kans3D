@@ -213,14 +213,13 @@ void main()
                                   std::exp(std::log1p(10.f * fog.VolumetricFogDistance) / float(fogGrid.z)),
                                   0.f};
         }
-        std::vector<LightBounds> bounds;
-        bounds.reserve(lightCount);
-        std::vector<ClusterPointLight> extra;
-        extra.reserve(counts.x > int(EnginePointUniformLimit) ? counts.x - EnginePointUniformLimit : 0);
+        std::array<LightBounds, EnginePointLightLimit + EngineSpotLightLimit + EngineAreaLightLimit> bounds;
+        std::array<ClusterPointLight, ExtraPointCount>                                               extra;
+        size_t                                                                                       extraCount = 0;
         for (int i = 0; i < counts.x; ++i)
         {
             if (i < int(EnginePointUniformLimit))
-                bounds.push_back({{glm::vec3(lighting.PointPositions[i]), lighting.PointRanges[i / 4][i % 4]}, {}});
+                bounds[i] = {{glm::vec3(lighting.PointPositions[i]), lighting.PointRanges[i / 4][i % 4]}, {}};
             else
             {
                 auto light = PackClusterPointLight(scene.pointLights[i]);
@@ -229,31 +228,46 @@ void main()
                         light.Scales.y = float(slot);
                 if (!contactShadows)
                     light.Radiance.w = 0;
-                bounds.push_back({light.PositionRange, {}});
-                extra.push_back(light);
+                bounds[i]           = {light.PositionRange, {}};
+                extra[extraCount++] = light;
             }
         }
         for (int i = 0; i < counts.y; ++i)
-            bounds.push_back({lighting.SpotPositionRange[i], lighting.SpotDirectionOuter[i]});
+            bounds[counts.x + i] = {lighting.SpotPositionRange[i], lighting.SpotDirectionOuter[i]};
         for (int i = 0; i < counts.z; ++i)
-            bounds.push_back({lighting.AreaPositionRange[i], {}});
+            bounds[counts.x + counts.y + i] = {lighting.AreaPositionRange[i], {}};
 
         const size_t boundsOffset = sizeof(inputs) + ExtraPointCount * sizeof(ClusterPointLight);
-        const size_t boundsBytes  = bounds.size() * sizeof(LightBounds);
-        auto source = device->CreateBuffer({boundsOffset + boundsBytes, BufferUsage::Storage, MemoryUsage::Upload});
-        source->Write(0, &inputs, sizeof(inputs));
-        if (!extra.empty())
-            source->Write(sizeof(inputs), extra.data(), extra.size() * sizeof(ClusterPointLight));
-        source->Write(boundsOffset, bounds.data(), boundsBytes);
+        const size_t boundsBytes  = size_t(lightCount) * sizeof(LightBounds);
+        const size_t uploadBytes  = boundsOffset + boundsBytes;
+        // Recorded and in-flight commands hold the group until its upload is safe to rewrite.
+        auto slot = std::find_if(storage->Uploads.begin(), storage->Uploads.end(), [](const auto& upload) {
+            return upload.Group.use_count() <= 1;
+        });
+        if (slot == storage->Uploads.end())
+        {
+            storage->Uploads.emplace_back();
+            slot = std::prev(storage->Uploads.end());
+        }
         frame.ClusterLights = storage->BufferResource;
-        auto group =
-            device->CreateBindGroup({storage->Build->GetDesc().GroupLayouts.front(),
-                                     {{0, source}, {uint32_t(EngineBinding::ClusterLights), frame.ClusterLights}}});
+        if (!slot->Buffer || slot->Buffer->GetDesc().Bytes < uploadBytes)
+        {
+            auto buffer = device->CreateBuffer({uploadBytes, BufferUsage::Storage, MemoryUsage::Upload});
+            auto group =
+                device->CreateBindGroup({storage->Build->GetDesc().GroupLayouts.front(),
+                                         {{0, buffer}, {uint32_t(EngineBinding::ClusterLights), frame.ClusterLights}}});
+            *slot = {std::move(buffer), std::move(group)};
+        }
+        const auto& source = slot->Buffer;
+        source->Write(0, &inputs, sizeof(inputs));
+        if (extraCount)
+            source->Write(sizeof(inputs), extra.data(), extraCount * sizeof(ClusterPointLight));
+        source->Write(boundsOffset, bounds.data(), boundsBytes);
         graph.AddPass("Cluster light lists",
                       GraphPassKind::Compute,
                       {{graph.ImportBuffer("Cluster light bounds", source), GraphAccess::StorageRead},
                        {graph.ImportBuffer("Cluster light lists", frame.ClusterLights), GraphAccess::StorageWrite}},
-                      [pipeline = storage->Build, group](auto& context) {
+                      [pipeline = storage->Build, group = slot->Group](auto& context) {
                           context.Commands.BindComputePipeline(pipeline);
                           context.Commands.BindGroup(group);
                           context.Commands.Dispatch(GridSize.x / 4, GridSize.y / 3, GridSize.z / 2);

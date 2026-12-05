@@ -92,9 +92,11 @@ namespace Kans
                     if (!shader || shader->Domain != ShaderDomain::Surface)
                         return;
                     MaterialPassData pass;
-                    if (!PrepareParticleShader(
-                            *shader, renderer.Kind, pass, UsesParticleLightingVolume(renderer, *bindings)))
+                    const bool       volume = UsesParticleLightingVolume(renderer, *bindings);
+                    if (!PrepareParticleShader(*shader, renderer.Kind, pass, volume))
                         return;
+                    if (volume)
+                        Renderer::Acquire(cache.GetDevice())->GetParticleLightingPipeline();
                     shaders.insert(bindings->Shader);
                     pass.Render = bindings->Render;
                     pass.DebugName =

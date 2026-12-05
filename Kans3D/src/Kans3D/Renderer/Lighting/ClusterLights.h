@@ -8,8 +8,14 @@ namespace Kans
 
     struct ClusterLightStorage
     {
+        struct UploadSlot
+        {
+            RenderHardware::Handle<RenderHardware::Buffer>    Buffer;
+            RenderHardware::Handle<RenderHardware::BindGroup> Group;
+        };
         RenderHardware::Handle<RenderHardware::Buffer>          BufferResource;
         RenderHardware::Handle<RenderHardware::ComputePipeline> Build;
+        std::vector<UploadSlot>                                 Uploads;
     };
 
     struct ClusterPointLight

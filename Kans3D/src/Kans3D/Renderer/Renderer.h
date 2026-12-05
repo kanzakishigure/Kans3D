@@ -84,6 +84,7 @@ namespace Kans
         }
         EntityPicker&    GetPickingService() { return m_Picker; }
         std::shared_ptr<FrameUniforms> AcquireFrameUniforms() { return FrameUniforms::Acquire(m_Uniforms); }
+        RenderHardware::Handle<RenderHardware::ComputePipeline> GetParticleLightingPipeline();
         ToneMappingPass& GetToneMapping() { return m_ToneMapping; }
         AntiAliasingPass& GetAntiAliasing() { return m_AntiAliasing; }
         const GpuMesh&   GetCube();
@@ -115,6 +116,7 @@ namespace Kans
             std::unordered_map<std::string, RenderHardware::Handle<RenderHardware::Pipeline>> Entries;
         };
         std::array<PipelineShard, 16>                                                     m_InternalPipelines;
+        RenderHardware::Handle<RenderHardware::ComputePipeline>                           m_ParticleLightingPipeline;
         RenderHardware::Handle<RenderHardware::Sampler>                                   m_IBLSampler;
         std::array<RenderHardware::Handle<RenderHardware::Texture>, 3>                    m_BlackEnvironment;
         std::optional<GpuMesh>                                                            m_Cube;
