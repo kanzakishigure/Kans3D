@@ -80,33 +80,50 @@ vec3 KansAreaVertex(int i, int vertex, vec3 P)
     }
     return u_Frame.AreaPositionRange[i].xyz - P + 0.5 * (corner.x*x.xyz*x.w + corner.y*y.xyz*y.w);
 }
+vec3 KansAreaUnitVertex(vec3 vertex)
+{
+    float lengthSquared = dot(vertex, vertex);
+    return lengthSquared < 1e-20 ? vec3(0) : vertex * inversesqrt(lengthSquared);
+}
 float KansAreaEdge(vec3 a, vec3 b)
 {
-    float aa=dot(a,a), bb=dot(b,b);
-    if (min(aa,bb) < 1e-20) return 0.0;
-    a *= inversesqrt(aa); b *= inversesqrt(bb);
-    vec3 c = cross(a,b);
-    float len = length(c);
-    return len > 1e-7 ? c.z * atan(len,clamp(dot(a,b),-1.0,1.0)) / len : c.z;
+    vec3 edge = cross(a, b);
+    float sineSquared = dot(edge, edge);
+    if (sineSquared <= 1e-14) return edge.z;
+    float cosine = dot(a, b);
+    float x = 1.0 - min(abs(cosine), 1.0);
+    // Approximate acos(cosine)/sin(theta) on the acute half. The rational fit
+    // matches the value and first two derivatives at x=0 and the values at .5 and 1.
+    float scale = (1.0 + x * (-0.36150868 + x * 0.00835913)) /
+                  (1.0 + x * (-0.69484201 + x * 0.10663980));
+    if (cosine < 0.0) scale = 3.14159265359 * inversesqrt(sineSquared) - scale;
+    return edge.z * scale;
+}
+void KansAreaAppendEdge(vec3 vertex, inout vec3 first, inout vec3 last, inout int count, inout float sum)
+{
+    vec3 unit = KansAreaUnitVertex(vertex);
+    if (count == 0) first = unit;
+    else sum += KansAreaEdge(last, unit);
+    last = unit;
+    ++count;
 }
 float KansAreaIntegral(int i, vec3 P, mat3 transform)
 {
-    // Sutherland-Hodgman against z=0 before normalization, equivalent to the
-    // reference horizon clipping. A convex polygon acquires at most one extra vertex.
+    // Clip against z=0 before normalization and integrate in polygon order.
     int count = u_Frame.AreaRadiance[i].w > 0.5 ? 32 : 4;
-    vec3 clipped[33];
-    int n=0;
+    vec3 first = vec3(0), last = vec3(0);
+    int clippedCount = 0;
+    float sum = 0.0;
     vec3 a = transform * KansAreaVertex(i,count-1,P);
     for (int j=0; j<count; ++j) {
         vec3 b = transform * KansAreaVertex(i,j,P);
         if ((a.z > 0.0) != (b.z > 0.0))
-            clipped[n++] = mix(a,b,a.z/(a.z-b.z));
-        if (b.z > 0.0) clipped[n++] = b;
+            KansAreaAppendEdge(mix(a,b,a.z/(a.z-b.z)), first, last, clippedCount, sum);
+        if (b.z > 0.0) KansAreaAppendEdge(b, first, last, clippedCount, sum);
         a=b;
     }
-    if (n < 3) return 0.0;
-    float sum=0.0;
-    for (int j=0; j<n; ++j) sum += KansAreaEdge(clipped[j],clipped[(j+1)%n]);
+    if (clippedCount < 3) return 0.0;
+    sum += KansAreaEdge(last, first);
     // Integral of normalized cosine, i.e. irradiance/pi. Check physical sidedness
     // in world space, independently of the LTC transform's horizon.
     return clamp(abs(sum) / 6.28318530718,0.0,1.0);

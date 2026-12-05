@@ -328,7 +328,7 @@ namespace Kans
         std::vector<ViewFogVolume>                        FogVolumes;
         std::vector<FieldRecord>                          FogWind;
         FogDensityInjector                                InjectFogDensity;
-        bool                                              BeamHalfResolution = false;
+        bool                                              BeamHalfResolution = true;
         std::shared_ptr<AreaLightResources>               AreaLighting;
         // Per-view runtime source override by entity UUID; accepts sampled 2D render targets with mips.
         std::unordered_map<UUID, RenderHardware::Handle<RenderHardware::Texture>> AreaLightSources;
