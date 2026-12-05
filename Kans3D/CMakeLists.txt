@@ -114,6 +114,13 @@ target_link_libraries(Kans3D PUBLIC
 )
 
 target_link_libraries(Kans3D PRIVATE miniaudio msdfgen-core meshoptimizer)
+add_library(kans_texture_codec STATIC
+    vendor/bc7enc_rdo/bc7enc.cpp
+    vendor/bc7enc_rdo/bc7decomp.cpp
+    vendor/bc7enc_rdo/rgbcx.cpp)
+set_target_properties(kans_texture_codec PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_include_directories(kans_texture_codec PUBLIC vendor/bc7enc_rdo)
+target_link_libraries(Kans3D PRIVATE kans_texture_codec)
 kans_configure_ffmpeg(Kans3D "${KANS3D_SRC}/Kans3D/Video/VideoDecoder.cpp")
 kans_configure_steam_audio(Kans3D "${KANS3D_SRC}/Kans3D/Audio/SteamAudio.cpp")
 

@@ -212,6 +212,8 @@ namespace Kans::RenderHardware::VulkanDetail
                     "Required graphics features are unavailable");
             VkPhysicalDeviceFeatures graphics {};
             graphics.sampleRateShading              = supportedFeatures.sampleRateShading;
+            BlockCompression              = supportedFeatures.textureCompressionBC && !options.DisableBlockCompression;
+            graphics.textureCompressionBC = BlockCompression;
             graphics.fillModeNonSolid               = VK_TRUE;
             graphics.independentBlend               = VK_TRUE;
             graphics.vertexPipelineStoresAndAtomics    = supportedFeatures.vertexPipelineStoresAndAtomics;
@@ -478,6 +480,20 @@ namespace Kans::RenderHardware::VulkanDetail
                 return {VK_FORMAT_R32_UINT, 4};
             case Format::R8Unorm:
                 return {VK_FORMAT_R8_UNORM, 1};
+            case Format::BC1Unorm:
+                return {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, 8};
+            case Format::BC1Srgb:
+                return {VK_FORMAT_BC1_RGBA_SRGB_BLOCK, 8};
+            case Format::BC4Unorm:
+                return {VK_FORMAT_BC4_UNORM_BLOCK, 8};
+            case Format::BC5Unorm:
+                return {VK_FORMAT_BC5_UNORM_BLOCK, 16};
+            case Format::BC7Unorm:
+                return {VK_FORMAT_BC7_UNORM_BLOCK, 16};
+            case Format::BC7Srgb:
+                return {VK_FORMAT_BC7_SRGB_BLOCK, 16};
+            case Format::BC6HUfloat:
+                return {VK_FORMAT_BC6H_UFLOAT_BLOCK, 16};
             case Format::Depth32Float:
                 return {VK_FORMAT_D32_SFLOAT, 4, VK_IMAGE_ASPECT_DEPTH_BIT};
             case Format::Depth24Stencil8:

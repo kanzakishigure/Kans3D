@@ -253,6 +253,23 @@ namespace Kans
                              {"premultiplied", "Premultiplied", "Color already multiplied by alpha."}}));
         s.push_back(Setting(
             "generate_mips", T::Bool, "true", "Generate mips", "Texture", "Build a complete filtered mip chain."));
+        s.push_back(Setting("compression",
+                            T::Enum,
+                            "auto",
+                            "Compression",
+                            "Texture",
+                            "Block compression applied to the imported mip chain.",
+                            {{"auto", "Auto", "BC7 color, BC5 normals, BC4 single-channel masks."},
+                             {"none", "None", "Keep the decoded pixels."},
+                             {"bc1", "BC1", "Opaque RGB."},
+                             {"bc4", "BC4", "Linear red channel."},
+                             {"bc5", "BC5", "Linear red and green channels."},
+                             {"bc7", "BC7", "RGBA, using the texture color space."}}));
+        s.push_back(Setting(
+            "bc7_quality", T::Int, "0", "BC7 quality", "Texture", "BC7 encoder effort, from 0 (fast) to 4 (slowest)."));
+        s.back().Min  = 0;
+        s.back().Max  = 4;
+        s.back().Step = 1;
         s.push_back(Setting("flip_y", T::Bool, "false", "Flip image Y", "Texture", "Flip source rows."));
         s.push_back(Setting("normal_flip_y",
                             T::Bool,

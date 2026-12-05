@@ -91,6 +91,9 @@ vec3 StandardNormal(vec2 uv)
         B = cross(N, T) * sign(dot(cross(N, T), derivativeB));
     }
     vec3 mapped = texture(NormalMap, uv).xyz * 2.0 - 1.0;
+    // BC5 supplies zero for the missing blue channel.
+    if (mapped.z == -1.0)
+        mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
     mapped.xy *= KANS_STANDARD_PARAMETERS.NormalStrength;
     return normalize(mat3(T, B, N) * mapped);
 }

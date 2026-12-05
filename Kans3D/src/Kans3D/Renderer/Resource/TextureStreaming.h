@@ -33,10 +33,12 @@ namespace Kans
         struct Entry
         {
             Ref<const TextureAsset>  Source;
+            std::optional<TextureData> Decoded;
+            const TextureData&         Data() const { return Decoded ? *Decoded : Source->GetData(); }
             Ref<Texture2D>           Texture;
             Image                    Upload;
             uint32_t                 Tail = 0, First = 0, UploadFirst = 0, UploadMip = 0, FinestWanted = 0;
-            size_t                   UploadedTexels = 0;
+            size_t                   UploadedBlocks = 0;
             uint64_t                 UpgradeBytes   = 0;
             std::array<uint64_t, 32> WantedAt {};
         };

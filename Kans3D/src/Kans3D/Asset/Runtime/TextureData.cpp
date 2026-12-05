@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "TextureData.h"
+#include "Kans3D/RHI/RHI.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -8,6 +9,26 @@
 
 namespace Kans
 {
+    uint32_t TexturePixelBlockBytes(TexturePixelFormat format)
+    {
+        switch (format)
+        {
+            case TexturePixelFormat::R8:
+                return 1;
+            case TexturePixelFormat::RG8:
+                return 2;
+            case TexturePixelFormat::RGBA8:
+                return 4;
+            case TexturePixelFormat::BC1:
+            case TexturePixelFormat::BC4:
+                return 8;
+            case TexturePixelFormat::RGBA32Float:
+            case TexturePixelFormat::BC5:
+            case TexturePixelFormat::BC7:
+                return 16;
+        }
+        return 0;
+    }
     namespace
     {
         constexpr uint64_t kMaximumPixels = 512 * 1024 * 1024 - 48;
@@ -23,25 +44,10 @@ namespace Kans
             } while (size);
             return levels;
         }
-        uint32_t Stride(TexturePixelFormat format)
-        {
-            switch (format)
-            {
-                case TexturePixelFormat::R8:
-                    return 1;
-                case TexturePixelFormat::RG8:
-                    return 2;
-                case TexturePixelFormat::RGBA8:
-                    return 4;
-                case TexturePixelFormat::RGBA32Float:
-                    return 16;
-            }
-            return 0;
-        }
         bool ValidLayout(const TextureData& t)
         {
             if (!t.Width || !t.Height || !t.Depth || !t.Layers || t.Width > 16384 || t.Height > 16384 ||
-                t.Depth > 16384 || t.Layers > 2048 || !Stride(t.Format) ||
+                t.Depth > 16384 || t.Layers > 2048 || !TexturePixelBlockBytes(t.Format) ||
                 uint16_t(t.Kind) > uint16_t(TextureKind::Volume3D) ||
                 uint16_t(t.Usage) > uint16_t(TextureUsage::Normal) || uint16_t(t.ColorSpace) > 1 ||
                 uint16_t(t.AlphaMode) > 2 || uint16_t(t.Origin) > 1 || uint16_t(t.Filter) > 1 || uint16_t(t.Wrap) > 2)
@@ -54,13 +60,20 @@ namespace Kans
                   (t.Kind == TextureKind::Cube && t.Layers != 6))))
                 return false;
             if (t.ColorSpace == TextureColorSpace::SRGB &&
-                (t.Format != TexturePixelFormat::RGBA8 || t.Usage != TextureUsage::Color))
+                (t.Usage != TextureUsage::Color ||
+                 (t.Format != TexturePixelFormat::RGBA8 && t.Format != TexturePixelFormat::BC1 &&
+                  t.Format != TexturePixelFormat::BC7)))
                 return false;
             if (t.Usage == TextureUsage::Normal &&
-                ((t.Format != TexturePixelFormat::RGBA8 && t.Format != TexturePixelFormat::RGBA32Float) ||
+                ((t.Format != TexturePixelFormat::RGBA8 && t.Format != TexturePixelFormat::RGBA32Float &&
+                  t.Format != TexturePixelFormat::BC5 && t.Format != TexturePixelFormat::BC7 &&
+                  t.Format != TexturePixelFormat::BC1) ||
                  t.ColorSpace != TextureColorSpace::Linear))
                 return false;
-            if ((t.Format == TexturePixelFormat::R8 || t.Format == TexturePixelFormat::RG8) &&
+            if (IsBlockCompressed(t.Format) && t.Kind != TextureKind::Texture2D)
+                return false;
+            if ((t.Format == TexturePixelFormat::R8 || t.Format == TexturePixelFormat::RG8 ||
+                 t.Format == TexturePixelFormat::BC4 || t.Format == TexturePixelFormat::BC5) &&
                 t.AlphaMode != TextureAlphaMode::Opaque)
                 return false;
             return t.AlphaMode != TextureAlphaMode::Premultiplied || t.Usage == TextureUsage::Color;
@@ -110,7 +123,7 @@ namespace Kans
                 for (unsigned i = 0; i < 4; ++i)
                     out[i] = ReadFloat(bytes + i * 4);
             else
-                for (unsigned i = 0; i < Stride(t.Format); ++i)
+                for (unsigned i = 0; i < TexturePixelBlockBytes(t.Format); ++i)
                     out[i] = std::to_integer<uint8_t>(bytes[i]) / 255.0;
             if (t.ColorSpace == TextureColorSpace::SRGB)
                 for (unsigned i = 0; i < 3; ++i)
@@ -129,7 +142,7 @@ namespace Kans
                 for (unsigned i = 0; i < 4; ++i)
                     WriteFloat(bytes + i * 4, static_cast<float>(value[i]));
             else
-                for (unsigned i = 0; i < Stride(t.Format); ++i)
+                for (unsigned i = 0; i < TexturePixelBlockBytes(t.Format); ++i)
                     bytes[i] = static_cast<std::byte>(std::lround(std::clamp(value[i], 0.0, 1.0) * 255));
         }
         TextureMipData FilterLevel(const TextureData&            out,
@@ -142,7 +155,7 @@ namespace Kans
                                    uint32_t                      d)
         {
             TextureMipData mip;
-            const auto     stride = Stride(out.Format);
+            const auto     stride = TexturePixelBlockBytes(out.Format);
             mip.Pixels.resize(size_t(w) * h * d * out.Layers * stride);
             for (uint32_t layer = 0; layer < out.Layers; ++layer)
                 for (uint32_t z = 0; z < d; ++z)
@@ -205,9 +218,10 @@ namespace Kans
     {
         if (!ValidLayout(texture) || level >= FullLevels(texture))
             return AssetError {AssetErrorCode::InvalidData, "Invalid Texture layout/level"};
-        uint64_t size = Stride(texture.Format);
-        for (uint32_t count : {Extent(texture.Width, level),
-                               Extent(texture.Height, level),
+        const auto block = IsBlockCompressed(texture.Format) ? 4u : 1u;
+        uint64_t   size  = TexturePixelBlockBytes(texture.Format);
+        for (uint32_t count : {RenderHardware::TextureBlockCount(Extent(texture.Width, level), block),
+                               RenderHardware::TextureBlockCount(Extent(texture.Height, level), block),
                                Extent(texture.Depth, level),
                                texture.Layers})
         {
@@ -249,6 +263,8 @@ namespace Kans
 
     std::variant<TextureData, AssetError> GenerateTextureMips(const TextureData& texture)
     {
+        if (IsBlockCompressed(texture.Format))
+            return AssetError {AssetErrorCode::InvalidArgument, "Generate mipmaps before texture compression"};
         if (texture.RenderTexture)
             return AssetError {AssetErrorCode::InvalidArgument, "RenderTexture mipmaps are generated on the GPU"};
         auto validated = ValidateTextureData(texture);
@@ -298,6 +314,8 @@ namespace Kans
 
     std::variant<TextureData, AssetError> ResizeTexture(const TextureData& texture, uint32_t maxSize)
     {
+        if (IsBlockCompressed(texture.Format))
+            return AssetError {AssetErrorCode::InvalidArgument, "Resize before texture compression"};
         if (texture.RenderTexture)
             return AssetError {AssetErrorCode::InvalidArgument, "Resize the RenderTexture specification instead"};
         auto validated = ValidateTextureData(texture);

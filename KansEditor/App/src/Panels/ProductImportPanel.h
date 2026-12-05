@@ -81,6 +81,8 @@ namespace Kans
         std::string                            m_SourceFilter;
         ImportSettingsDraft                    m_Draft;
         std::string                            m_Importer;
+        std::string                            m_TextureInfoDigest;
+        std::string                            m_TextureFormat;
         std::string                            m_Error;
         std::string                            m_NewKey;
         std::string                            m_NewValue;

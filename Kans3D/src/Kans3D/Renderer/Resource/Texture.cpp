@@ -3,6 +3,7 @@
 #include <cstring>
 #include <stdexcept>
 #include <glm/gtc/packing.hpp>
+#include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "TextureFile.h"
@@ -43,8 +44,26 @@ namespace Kans
             case TexturePixelFormat::RGBA32Float:
                 desc.PixelFormat = Format::RGBA32Float;
                 break;
+            case TexturePixelFormat::BC1:
+                desc.PixelFormat = data.ColorSpace == TextureColorSpace::SRGB ? Format::BC1Srgb : Format::BC1Unorm;
+                break;
+            case TexturePixelFormat::BC4:
+                desc.PixelFormat = Format::BC4Unorm;
+                break;
+            case TexturePixelFormat::BC5:
+                desc.PixelFormat = Format::BC5Unorm;
+                break;
+            case TexturePixelFormat::BC7:
+                desc.PixelFormat = data.ColorSpace == TextureColorSpace::SRGB ? Format::BC7Srgb : Format::BC7Unorm;
+                break;
         }
         return desc;
+    }
+
+    bool Texture2D::ProductNeedsDecoding(const TextureData& data, RenderHardware::Device& device)
+    {
+        return IsBlockCompressed(data.Format) && (!device.SupportsBlockCompressedTextures() ||
+                                                  !(device.GetSupportedSampleCounts(ProductDescription(data, 0)) & 1u));
     }
 
     RenderHardware::SamplerDesc Texture2D::ProductSampling(const TextureData& data)
@@ -84,15 +103,19 @@ namespace Kans
     {
         using namespace RenderHardware;
         const auto&  source       = data.Mips[sourceMip].Pixels;
-        const size_t sourceHeight = (std::max)(1u, data.Height >> sourceMip);
-        const size_t sourceWidth  = (std::max)(1u, data.Width >> sourceMip);
-        const size_t stride       = source.size() / sourceHeight;
-        const size_t texel        = stride / sourceWidth;
-        const size_t row          = size_t(width) * texel;
-        const size_t bytes        = row * height;
+        const auto   block        = IsBlockCompressed(data.Format) ? 4u : 1u;
+        const auto   sourceHeight = TextureBlockCount((std::max)(1u, data.Height >> sourceMip), block);
+        const auto   sourceWidth  = TextureBlockCount((std::max)(1u, data.Width >> sourceMip), block);
+        const auto   blockBytes   = TexturePixelBlockBytes(data.Format);
+        const size_t stride       = size_t(sourceWidth) * blockBytes;
+        const size_t row          = size_t(TextureBlockCount(width, block)) * blockBytes;
+        const auto   rows         = TextureBlockCount(height, block);
+        const size_t bytes        = row * rows;
+        x /= block;
+        y /= block;
         auto         upload       = device.CreateBuffer({bytes, BufferUsage::CopySource, MemoryUsage::Upload});
         // Authored UV v=0 addresses the bottom of imported images. Float Products are little-endian.
-        const bool     flip        = data.Origin == TextureOrigin::TopLeft;
+        const bool     flip        = block == 1 && data.Origin == TextureOrigin::TopLeft;
         const uint32_t endianProbe = 1;
         const bool     swapFloats =
             *reinterpret_cast<const uint8_t*>(&endianProbe) == 0 && data.Format == TexturePixelFormat::RGBA32Float;
@@ -101,10 +124,10 @@ namespace Kans
         else
         {
             std::vector<std::byte> packed(bytes);
-            for (size_t line = 0; line < height; ++line)
+            for (size_t line = 0; line < rows; ++line)
             {
                 const size_t sourceRow = flip ? sourceHeight - 1 - (y + line) : y + line;
-                std::memcpy(packed.data() + line * row, source.data() + sourceRow * stride + x * texel, row);
+                std::memcpy(packed.data() + line * row, source.data() + sourceRow * stride + x * blockBytes, row);
             }
             if (swapFloats)
                 for (size_t offset = 0; offset < bytes; offset += 4)
@@ -167,9 +190,18 @@ namespace Kans
         }
         try
         {
-            auto image    = device->CreateTexture(ProductDescription(data, 0));
-            UploadProductMips(*device, image, data, 0, asyncUpload);
-            return CreateRef<Texture2D>(std::move(device), std::move(image), ProductSampling(data));
+            std::optional<TextureData> decoded;
+            if (ProductNeedsDecoding(data, *device))
+            {
+                auto result = DecodeTextureBlocks(data);
+                if (const auto* error = std::get_if<AssetError>(&result))
+                    return *error;
+                decoded = std::get<TextureData>(std::move(result));
+            }
+            const auto& upload = decoded ? *decoded : data;
+            auto        image  = device->CreateTexture(ProductDescription(upload, 0));
+            UploadProductMips(*device, image, upload, 0, asyncUpload);
+            return CreateRef<Texture2D>(std::move(device), std::move(image), ProductSampling(upload));
         }
         catch (const std::exception& e)
         {

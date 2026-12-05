@@ -91,6 +91,7 @@ namespace Kans::RenderHardware::VulkanDetail
         }
         VulkanDeviceOptions        Options;
         bool                       BresenhamLines = false;
+        bool                       BlockCompression = false;
 #ifdef TRACY_ENABLE
         TracyVkCtx                                         TracyQueue              = nullptr;
         PFN_vkGetPhysicalDeviceCalibrateableTimeDomainsEXT GetTimeDomains          = nullptr;

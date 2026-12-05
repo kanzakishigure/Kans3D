@@ -37,6 +37,20 @@ namespace Kans
                 case Format::R8Unorm: return "R8";
                 case Format::Depth32Float: return "D32F";
                 case Format::Depth24Stencil8: return "D24S8";
+                case Format::BC1Unorm:
+                    return "BC1";
+                case Format::BC1Srgb:
+                    return "BC1 sRGB";
+                case Format::BC4Unorm:
+                    return "BC4";
+                case Format::BC5Unorm:
+                    return "BC5";
+                case Format::BC7Unorm:
+                    return "BC7";
+                case Format::BC7Srgb:
+                    return "BC7 sRGB";
+                case Format::BC6HUfloat:
+                    return "BC6H";
             }
             return "?";
         }
@@ -248,8 +262,11 @@ namespace Kans
             settings.RangeMax    = settings.LinearDepth ? m_DepthFar : 1.0f;
         }
         else if (resource.Description.PixelFormat == Format::RGBA16Float ||
-                 resource.Description.PixelFormat == Format::RGBA32Float)
-            settings.SRGB = true; // Scene-linear HDR; shown encoded so it is not too dark.
+                 resource.Description.PixelFormat == Format::RGBA32Float ||
+                 resource.Description.PixelFormat == Format::BC1Srgb ||
+                 resource.Description.PixelFormat == Format::BC7Srgb ||
+                 resource.Description.PixelFormat == Format::BC6HUfloat)
+            settings.SRGB = true; // Capture samples these formats into linear color.
         return settings;
     }
 

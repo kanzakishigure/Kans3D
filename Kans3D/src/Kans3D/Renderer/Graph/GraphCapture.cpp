@@ -175,7 +175,8 @@ namespace Kans
                         image.Unavailable = "Invalid mip/layer";
                     else
                     {
-                        const bool canCopy   = image.FullResolution &&
+                        const bool compressed = TextureBlockExtent(desc.PixelFormat) > 1;
+                        const bool canCopy   = image.FullResolution && !compressed &&
                                                (uint32_t(source->GetDesc().Usage) & uint32_t(TextureUsage::CopySource));
                         const bool canSample = uint32_t(source->GetDesc().Usage) & uint32_t(TextureUsage::Sampled);
                         if (!canCopy && !canSample)
@@ -193,7 +194,7 @@ namespace Kans
                                 output.Height = std::max(1u, uint32_t(output.Height * scale));
                             }
                             image.DepthInColor = Depth(desc.PixelFormat) && !canCopy;
-                            output.PixelFormat = image.DepthInColor ? Format::RGBA32Float : desc.PixelFormat;
+                            output.PixelFormat = image.DepthInColor || compressed ? Format::RGBA32Float : desc.PixelFormat;
                             output.Usage  = TextureUsage::Sampled | RenderHardware::TextureUsage::CopySource |
                                             RenderHardware::TextureUsage::CopyDestination |
                                             (Depth(output.PixelFormat) ? RenderHardware::TextureUsage::DepthStencil :

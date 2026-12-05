@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "TextureStreaming.h"
+#include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -48,11 +49,20 @@ namespace Kans
     void TextureStreaming::Load(const Ref<const TextureAsset>&                 source,
                                 const std::shared_ptr<RenderHardware::Device>& device)
     {
+        std::optional<TextureData> decoded;
+        if (Texture2D::ProductNeedsDecoding(source->GetData(), *device))
+        {
+            auto result = DecodeTextureBlocks(source->GetData());
+            if (const auto* error = std::get_if<AssetError>(&result))
+                throw std::runtime_error(error->Message);
+            decoded = std::get<TextureData>(std::move(result));
+        }
         m_Device = device;
         Remove(source->assetID);
         auto& entry        = m_Entries[source->assetID];
         entry.Source       = source;
-        entry.FinestWanted = entry.First = entry.Tail = TailMip(source->GetData());
+        entry.Decoded      = std::move(decoded);
+        entry.FinestWanted = entry.First = entry.Tail = TailMip(entry.Data());
         Advance(entry, *device, entry.Tail);
     }
 
@@ -84,7 +94,7 @@ namespace Kans
         if (found == m_Entries.end())
             return;
         auto&       entry  = found->second;
-        const auto& data   = entry.Source->GetData();
+        const auto& data   = entry.Data();
         const auto  mip    = WantedTextureMip((std::max)(data.Width, data.Height), entry.Tail, projectedPixels, uvSpan);
         entry.FinestWanted = (std::min)(entry.FinestWanted, mip);
         for (uint32_t level = mip; level < entry.Tail; ++level)
@@ -147,7 +157,7 @@ namespace Kans
             const uint32_t wanted = Wanted(entry);
             if (wanted >= entry.First)
                 continue;
-            const auto& mips = entry.Source->GetData().Mips;
+            const auto& mips = entry.Data().Mips;
             while (m_ResidentBytes + mips[entry.First - 1].Pixels.size() > m_Budget && Evict(device, true, &entry))
             {
             }
@@ -169,7 +179,7 @@ namespace Kans
 
     void TextureStreaming::Advance(Entry& entry, RenderHardware::Device& device, uint32_t first)
     {
-        const auto& data = entry.Source->GetData();
+        const auto& data = entry.Data();
         if (m_Uploaded == m_UploadBudget)
             return;
         const auto start = std::chrono::steady_clock::now();
@@ -189,7 +199,8 @@ namespace Kans
                 return;
             }
         }
-        if (!entry.Upload)
+        const bool newImage = !entry.Upload;
+        if (newImage)
         {
             auto image = device.CreateTexture(Texture2D::ProductDescription(data, first));
             if (entry.Texture)
@@ -202,40 +213,58 @@ namespace Kans
             entry.Upload         = std::move(image);
             entry.UploadFirst    = first;
             entry.UploadMip      = first;
-            entry.UploadedTexels = 0;
+            entry.UploadedBlocks = 0;
         }
         const uint32_t end      = entry.Texture ? entry.First : uint32_t(data.Mips.size());
         auto           commands = device.CreateCommandList();
         bool           recorded = false;
+        if (newImage && entry.Texture)
+        {
+            // Initialize the retained tail before streaming finer block regions.
+            for (uint32_t mip = end; mip < data.Mips.size(); ++mip)
+                commands->CopyTexture(entry.Texture->GetResource(), {mip - end, 0}, entry.Upload, {mip - first, 0});
+            recorded = true;
+        }
+        const auto block      = IsBlockCompressed(data.Format) ? 4u : 1u;
+        const auto blockBytes = TexturePixelBlockBytes(data.Format);
         while (entry.UploadMip < end)
         {
-            const auto     mip             = entry.UploadMip;
-            const uint32_t width           = (std::max)(1u, data.Width >> mip);
-            const uint32_t height          = (std::max)(1u, data.Height >> mip);
-            const size_t   texelBytes      = data.Mips[mip].Pixels.size() / (size_t(width) * height);
-            const auto     availableTexels = (m_UploadBudget - m_Uploaded) / texelBytes;
-            if (!availableTexels)
+            const auto mip             = entry.UploadMip;
+            const auto width           = (std::max)(1u, data.Width >> mip);
+            const auto height          = (std::max)(1u, data.Height >> mip);
+            const auto blockWidth      = RenderHardware::TextureBlockCount(width, block);
+            const auto blockHeight     = RenderHardware::TextureBlockCount(height, block);
+            const auto availableBlocks = (m_UploadBudget - m_Uploaded) / blockBytes;
+            if (!availableBlocks)
                 break;
-            const uint32_t x       = uint32_t(entry.UploadedTexels % width);
-            const uint32_t y       = uint32_t(entry.UploadedTexels / width);
-            const uint32_t columns = uint32_t((std::min)(availableTexels, uint64_t(width - x)));
-            const uint32_t rows =
-                columns == width ? uint32_t((std::min)(availableTexels / width, uint64_t(height - y))) : 1;
-            Texture2D::RecordProductRegion(
-                device, *commands, entry.Upload, data, mip, mip - first, x, y, columns, rows);
+            const auto blockX  = uint32_t(entry.UploadedBlocks % blockWidth);
+            const auto blockY  = uint32_t(entry.UploadedBlocks / blockWidth);
+            const auto columns = uint32_t((std::min)(availableBlocks, uint64_t(blockWidth - blockX)));
+            const auto rows = columns == blockWidth ?
+                                  uint32_t((std::min)(availableBlocks / blockWidth, uint64_t(blockHeight - blockY))) :
+                                  1u;
+            const auto x    = blockX * block;
+            const auto y    = blockY * block;
+            Texture2D::RecordProductRegion(device,
+                                           *commands,
+                                           entry.Upload,
+                                           data,
+                                           mip,
+                                           mip - first,
+                                           x,
+                                           y,
+                                           (std::min)(columns * block, width - x),
+                                           (std::min)(rows * block, height - y));
             recorded = true;
-            entry.UploadedTexels += size_t(columns) * rows;
-            m_Uploaded += size_t(columns) * rows * texelBytes;
-            if (entry.UploadedTexels == size_t(width) * height)
+            entry.UploadedBlocks += size_t(columns) * rows;
+            m_Uploaded += size_t(columns) * rows * blockBytes;
+            if (entry.UploadedBlocks == size_t(blockWidth) * blockHeight)
             {
                 ++entry.UploadMip;
-                entry.UploadedTexels = 0;
+                entry.UploadedBlocks = 0;
             }
         }
         const bool complete = entry.UploadMip == end;
-        if (complete && entry.Texture)
-            for (uint32_t mip = end; mip < data.Mips.size(); ++mip)
-                commands->CopyTexture(entry.Texture->GetResource(), {mip - end, 0}, entry.Upload, {mip - first, 0});
         if (recorded || complete)
             device.Submit(commands);
         if (complete)
@@ -256,7 +285,7 @@ namespace Kans
         }
         else
         {
-            const auto& data       = entry.Source->GetData();
+            const auto& data       = entry.Data();
             entry.Texture          = CreateRef<Texture2D>(m_Device, std::move(image), Texture2D::ProductSampling(data));
             entry.Texture->assetID = entry.Source->assetID;
             entry.Texture->m_Width = data.Width;
@@ -276,7 +305,7 @@ namespace Kans
                 victim = &entry;
         if (!victim)
             return false;
-        const auto&    data     = victim->Source->GetData();
+        const auto&    data     = victim->Data();
         const uint32_t first    = victim->First + 1;
         auto           next     = device.CreateTexture(Texture2D::ProductDescription(data, first));
         auto           commands = device.CreateCommandList();

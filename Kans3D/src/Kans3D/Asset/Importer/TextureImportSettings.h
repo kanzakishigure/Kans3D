@@ -6,6 +6,17 @@
 
 namespace Kans
 {
+    enum class TextureCompression
+    {
+        Auto,
+        None,
+        BC1,
+        BC4,
+        BC5,
+        BC7
+    };
+    bool TextureCompressionEnabled();
+
     struct TextureImportSettings
     {
         // Qualified: Kans::RenderHardware also declares TextureUsage (MSVC C2872 in some translation units).
@@ -18,6 +29,8 @@ namespace Kans
         bool                             GenerateMips = true;
         bool                             FlipY        = false;
         bool                             NormalFlipY  = false;
+        TextureCompression               Compression  = TextureCompression::Auto;
+        uint32_t                         BC7Quality   = 0;
     };
 
     [[nodiscard]] std::variant<TextureImportSettings, AssetError>

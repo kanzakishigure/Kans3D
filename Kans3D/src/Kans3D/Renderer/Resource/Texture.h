@@ -43,6 +43,7 @@ namespace Kans
         static Ref<Texture2D> Create(const TextureSpecification& specification, Buffer buffer = Buffer());
 
     private:
+        static bool ProductNeedsDecoding(const TextureData&, RenderHardware::Device&);
         friend class TextureStreaming;
         static RenderHardware::TextureDesc ProductDescription(const TextureData& data, uint32_t firstMip);
         static RenderHardware::SamplerDesc ProductSampling(const TextureData& data);

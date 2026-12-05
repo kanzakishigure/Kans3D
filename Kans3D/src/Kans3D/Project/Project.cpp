@@ -2,6 +2,7 @@
 #include "Project.h"
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/AssetScanner.h"
+#include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/SourceAssetDatabaseSerializer.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
 
@@ -812,7 +813,13 @@ namespace Kans
                 const auto current = Owner.GetRuntimeAssetRegistry()->Find(record.Metadata.assetID, record.Target);
                 if (!current)
                     return AssetError {AssetErrorCode::NotFound, "Project product is no longer published"};
-                return ReadRegisteredProduct(Owner.GetProductDirectory(), *current);
+                auto data = ReadRegisteredProduct(Owner.GetProductDirectory(), *current);
+                if (current->Metadata.Type == AssetType::Texture)
+                    if (const auto* bytes = std::get_if<std::vector<std::byte>>(&data);
+                        bytes && TextureProductNeedsReimport(bytes->data(), bytes->size()) &&
+                        Owner.GetSourceAssetDatabase().FindByID(record.Metadata.assetID.GetSourceID()).Exists)
+                        return RebuildStale(*current);
+                return data;
             }
             std::variant<std::vector<std::byte>, AssetError> RebuildStale(const ProductRecord& record) const override
             {

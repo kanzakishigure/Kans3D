@@ -1,13 +1,21 @@
 #include "kspch.h"
 #include "TextureImportSettings.h"
 #include <charconv>
+#include <cstdlib>
 
 namespace Kans
 {
+    bool TextureCompressionEnabled()
+    {
+        const char* setting = std::getenv("KANS_TEXTURE_COMPRESSION");
+        return !setting || std::string_view(setting) != "0";
+    }
+
     std::variant<std::monostate, AssetError> ValidateTextureImportSettings(const TextureImportSettings& settings)
     {
         if (settings.MaxSize > 16384 || settings.Filter > TextureFilter::Nearest ||
             settings.Wrap > TextureWrap::Mirror || settings.Usage > TextureUsage::Normal ||
+            settings.Compression > TextureCompression::BC7 || settings.BC7Quality > 4 ||
             (settings.ColorSpace && *settings.ColorSpace > TextureColorSpace::SRGB) ||
             (settings.AlphaMode && *settings.AlphaMode > TextureAlphaMode::Premultiplied))
             return AssetError {AssetErrorCode::InvalidArgument, "Unknown Texture import setting enum"};
@@ -30,6 +38,20 @@ namespace Kans
                 auto parsed = std::from_chars(value.data(), value.data() + value.size(), result.MaxSize);
                 if (parsed.ec != std::errc {} || parsed.ptr != value.data() + value.size())
                     return AssetError {AssetErrorCode::InvalidArgument, "Invalid Texture max_size: " + value};
+            }
+            else if (key == "compression")
+            {
+                constexpr std::string_view choices[] = {"auto", "none", "bc1", "bc4", "bc5", "bc7"};
+                const auto                 choice    = std::find(std::begin(choices), std::end(choices), value);
+                if (choice == std::end(choices))
+                    return AssetError {AssetErrorCode::InvalidArgument, "Invalid Texture compression: " + value};
+                result.Compression = TextureCompression(choice - std::begin(choices));
+            }
+            else if (key == "bc7_quality")
+            {
+                auto parsed = std::from_chars(value.data(), value.data() + value.size(), result.BC7Quality);
+                if (parsed.ec != std::errc {} || parsed.ptr != value.data() + value.size())
+                    return AssetError {AssetErrorCode::InvalidArgument, "Invalid Texture BC7 quality: " + value};
             }
             else if (key == "filter")
             {

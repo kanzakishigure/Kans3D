@@ -4,6 +4,7 @@
 #include "Kans3D/Animation/AnimationProduct.h"
 #include "Kans3D/Asset/Product/MeshProduct.h"
 #include "Kans3D/Asset/Product/TextureProduct.h"
+#include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/VFX/VfxCompiler.h"
@@ -198,6 +199,13 @@ namespace Kans
                                 auto decoded = DecodeTextureProduct(at->second.data(), at->second.size());
                                 if (auto e = std::get_if<AssetError>(&decoded))
                                     throw std::invalid_argument(e->Message);
+                                if (IsBlockCompressed(std::get<TextureData>(decoded).Format))
+                                {
+                                    auto pixels = DecodeTextureBlocks(std::get<TextureData>(decoded), 1);
+                                    if (auto e = std::get_if<AssetError>(&pixels))
+                                        throw std::invalid_argument(e->Message);
+                                    decoded = std::move(pixels);
+                                }
                                 const auto& texture = std::get<TextureData>(decoded);
                                 if (texture.Kind != TextureKind::Texture2D)
                                     throw std::invalid_argument("VFX Texture2D interface requires a 2D texture");

@@ -19,6 +19,7 @@ namespace Kans::RenderHardware
         bool                                    DebugUtils                 = true;
         bool                                    AsynchronousHeadlessFrames = false;
         bool                                    DisableIndirectCount       = false;
+        bool                                    DisableBlockCompression   = false;
         bool                                    DisableBindlessMaterial    = false;
     };
     struct VulkanDeviceIdentity

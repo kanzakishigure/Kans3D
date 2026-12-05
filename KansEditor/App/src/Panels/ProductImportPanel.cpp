@@ -4,9 +4,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
 #include <map>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Animation/AnimationProduct.h"
+#include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "UI/EditorIcons.h"
@@ -1293,6 +1295,42 @@ namespace Kans
                         ImGui::SetTooltip("Copy the ID");
                     ImGui::SameLine();
                     ImGui::Text("%s  %s", TypeName(product.Metadata.Type, 1), id.c_str());
+                    if (product.Metadata.Type == AssetType::Texture)
+                    {
+                        if (m_TextureInfoDigest != product.Location.ContentDigest)
+                        {
+                            m_TextureInfoDigest = product.Location.ContentDigest;
+                            m_TextureFormat.clear();
+                            auto resolved =
+                                ResolveProductFile(m_Service->GetProductDirectory(), product.Location.RelativeFile);
+                            if (const auto* path = std::get_if<std::filesystem::path>(&resolved))
+                            {
+                                std::ifstream stream(*path, std::ios::binary);
+                                if (auto info = ReadTextureProductStorage(stream))
+                                {
+                                    constexpr const char* names[] = {
+                                        "R8", "RG8", "RGBA8", "RGBA32F", "BC1", "BC4", "BC5", "BC7"};
+                                    m_TextureFormat = names[static_cast<size_t>(info->Format)];
+                                    if (info->ColorSpace == TextureColorSpace::SRGB)
+                                        m_TextureFormat += " sRGB";
+                                    else if (info->Format != TexturePixelFormat::RGBA32Float)
+                                        m_TextureFormat += " UNORM";
+                                }
+                            }
+                        }
+                        if (!m_TextureFormat.empty())
+                        {
+                            const auto bytes = product.Location.ByteSize;
+                            if (bytes >= 1024 * 1024)
+                                ImGui::Text("%s  (%.2f MiB product)",
+                                            m_TextureFormat.c_str(),
+                                            double(bytes) / (1024.0 * 1024.0));
+                            else
+                                ImGui::Text("%s  (%llu bytes product)",
+                                            m_TextureFormat.c_str(),
+                                            static_cast<unsigned long long>(bytes));
+                        }
+                    }
                     ImGui::PopID();
                 }
         }

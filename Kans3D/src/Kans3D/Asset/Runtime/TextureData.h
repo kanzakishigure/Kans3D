@@ -22,8 +22,17 @@ namespace Kans
         R8          = 0,
         RG8         = 1,
         RGBA8       = 2,
-        RGBA32Float = 3
+        RGBA32Float = 3,
+        BC1         = 4,
+        BC4         = 5,
+        BC5         = 6,
+        BC7         = 7
     };
+    constexpr bool IsBlockCompressed(TexturePixelFormat format)
+    {
+        return format >= TexturePixelFormat::BC1 && format <= TexturePixelFormat::BC7;
+    }
+    uint32_t TexturePixelBlockBytes(TexturePixelFormat format);
     enum class TextureColorSpace : uint16_t
     {
         Linear = 0,

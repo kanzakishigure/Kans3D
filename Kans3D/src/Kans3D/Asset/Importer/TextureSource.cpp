@@ -946,7 +946,8 @@ namespace Kans
 
     std::variant<TextureData, AssetError> ParseTextureSource(const std::filesystem::path& file,
                                                              const TextureImportSettings& settings,
-                                                             std::vector<std::string>*    warnings)
+                                                             std::vector<std::string>*    warnings,
+                                                             int*                         sourceChannels)
     {
         if (const auto checked = ValidateTextureImportSettings(settings); std::holds_alternative<AssetError>(checked))
             return std::get<AssetError>(checked);
@@ -1023,6 +1024,8 @@ namespace Kans
         int width = 0, height = 0, channels = 0;
         if (!stbi_info_from_memory(bytes, length, &width, &height, &channels) || width <= 0 || height <= 0)
             return AssetError {AssetErrorCode::InvalidData, "Unsupported or malformed Texture source"};
+        if (sourceChannels)
+            *sourceChannels = channels;
         const bool hdr  = stbi_is_hdr_from_memory(bytes, length) != 0;
         const bool wide = !hdr && stbi_is_16_bit_from_memory(bytes, length) != 0;
         if (const auto checked = CheckRasterPayload(bytes, owned.size(), width, height, hdr);

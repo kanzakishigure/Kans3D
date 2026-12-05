@@ -61,8 +61,23 @@ namespace Kans::RenderHardware
         Depth24Stencil8,
         R32Float,
         RG16Float,
-        R16Float
+        R16Float,
+        BC1Unorm,
+        BC1Srgb,
+        BC4Unorm,
+        BC5Unorm,
+        BC7Unorm,
+        BC7Srgb,
+        BC6HUfloat
     };
+    constexpr uint32_t TextureBlockExtent(Format format)
+    {
+        return format >= Format::BC1Unorm && format <= Format::BC6HUfloat ? 4u : 1u;
+    }
+    constexpr uint32_t TextureBlockCount(uint32_t texels, uint32_t blockExtent)
+    {
+        return texels / blockExtent + (texels % blockExtent != 0);
+    }
     enum class TextureDimension
     {
         Texture2D,
@@ -716,6 +731,7 @@ namespace Kans::RenderHardware
         // Bit mask of supported sample counts (bits 1/2/4/8), for this format, usage and dimension.
         // Samples is ignored. Unsupported backends report single-sample only.
         virtual uint32_t GetSupportedSampleCounts(const TextureDesc&) const { return 1; }
+        virtual bool     SupportsBlockCompressedTextures() const { return false; }
         virtual ComputeLimits           GetComputeLimits() const { return {}; }
         virtual BufferLimits            GetBufferLimits() const { return {}; }
         virtual IndirectCapabilities    GetIndirectCapabilities() const { return {}; }

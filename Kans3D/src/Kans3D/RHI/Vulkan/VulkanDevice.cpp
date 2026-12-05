@@ -623,10 +623,14 @@ namespace Kans::RenderHardware
         {
             Require(sub.Mip < d.MipLevels && sub.Face < (d.Dimension == TextureDimension::Cube ? 6u : d.ArrayLayers),
                     "Invalid texture subresource");
-            return size_t(Width(d, sub.Mip)) * Height(d, sub.Mip) * Depth(d, sub.Mip) * Info(d.PixelFormat).Bytes;
+            const auto block = TextureBlockExtent(d.PixelFormat);
+            return size_t(TextureBlockCount(Width(d, sub.Mip), block)) * TextureBlockCount(Height(d, sub.Mip), block) *
+                   Depth(d, sub.Mip) * Info(d.PixelFormat).Bytes;
         }
         uint32_t SupportedSamples(const Context& context, const TextureDesc& desc)
         {
+            if (TextureBlockExtent(desc.PixelFormat) > 1 && !context.BlockCompression)
+                return 0;
             auto              f     = Info(desc.PixelFormat);
             VkImageUsageFlags usage = 0;
             if (Has(desc.Usage, TextureUsage::Storage))
@@ -2389,7 +2393,7 @@ namespace Kans::RenderHardware
                             Has(d->Desc.Usage, TextureUsage::CopyDestination),
                         "Texture upload usage mismatch");
                 Require(d->Desc.Samples == 1, "Cannot upload multisampled texture");
-                Require(offset % Info(d->Desc.PixelFormat).Bytes == 0, "Texture copy offset must be texel aligned");
+                Require(offset % Info(d->Desc.PixelFormat).Bytes == 0, "Texture copy offset must be block aligned");
                 const auto bytes = TextureBytes(d->Desc, sub);
                 RequiresSynchronousTransfer |= Info(d->Desc.PixelFormat).Stencil();
                 Range(s->Desc.Bytes, offset, bytes);
@@ -2427,8 +2431,12 @@ namespace Kans::RenderHardware
                 auto w = Width(d->Desc, sub.Mip), h = Height(d->Desc, sub.Mip);
                 Require(width && height && x <= w && y <= h && width <= w - x && height <= h - y,
                         "Texture region out of bounds");
-                Require(offset % f.Bytes == 0, "Texture region offset must be texel aligned");
-                const auto bytes = size_t(width) * height * f.Bytes;
+                const auto block = TextureBlockExtent(d->Desc.PixelFormat);
+                Require(x % block == 0 && y % block == 0 && (width % block == 0 || width == w - x) &&
+                            (height % block == 0 || height == h - y),
+                        "Texture region must be block aligned or end at the image edge");
+                Require(offset % f.Bytes == 0, "Texture region buffer offset must be block aligned");
+                const auto bytes = size_t(TextureBlockCount(width, block)) * TextureBlockCount(height, block) * f.Bytes;
                 Range(s->Desc.Bytes, offset, bytes);
                 RecordBarrierCommand([s, d, offset, sub, x, y, width, height KANS_FRAME_STAT(, bytes)](Execution& e) {
                     KANS_FRAME_STAT(if (e.Native && e.Owner->Native.ProfileFrames) {
@@ -2461,7 +2469,7 @@ namespace Kans::RenderHardware
                             Has(d->Desc.Usage, BufferUsage::CopyDestination),
                         "Texture readback usage mismatch");
                 Require(s->Desc.Samples == 1, "Cannot read back multisampled texture; resolve first");
-                Require(offset % Info(s->Desc.PixelFormat).Bytes == 0, "Texture copy offset must be texel aligned");
+                Require(offset % Info(s->Desc.PixelFormat).Bytes == 0, "Texture copy offset must be block aligned");
                 Range(d->Desc.Bytes, offset, TextureBytes(s->Desc, sub));
                 RequiresSynchronousTransfer |= Info(s->Desc.PixelFormat).Stencil();
                 CheckReadback(*d);
@@ -2506,11 +2514,21 @@ namespace Kans::RenderHardware
                             Has(d->Desc.Usage, TextureUsage::CopyDestination),
                         "Texture copy usage mismatch");
                 // Vulkan permits raw copies between compatible UNORM/sRGB texel blocks.
-                const bool compatibleColor =
-                    (s->Desc.PixelFormat == Format::RGBA8Unorm && d->Desc.PixelFormat == Format::RGBA8Srgb) ||
-                    (s->Desc.PixelFormat == Format::RGBA8Srgb && d->Desc.PixelFormat == Format::RGBA8Unorm);
+                const auto linearFormat = [](Format format) {
+                    switch (format)
+                    {
+                        case Format::RGBA8Srgb:
+                            return Format::RGBA8Unorm;
+                        case Format::BC1Srgb:
+                            return Format::BC1Unorm;
+                        case Format::BC7Srgb:
+                            return Format::BC7Unorm;
+                        default:
+                            return format;
+                    }
+                };
                 Require(s->Desc.Samples == d->Desc.Samples &&
-                            (s->Desc.PixelFormat == d->Desc.PixelFormat || compatibleColor) &&
+                            linearFormat(s->Desc.PixelFormat) == linearFormat(d->Desc.PixelFormat) &&
                             TextureBytes(s->Desc, from) == TextureBytes(d->Desc, to) &&
                             Width(s->Desc, from.Mip) == Width(d->Desc, to.Mip) &&
                             Height(s->Desc, from.Mip) == Height(d->Desc, to.Mip) &&
@@ -2568,8 +2586,10 @@ namespace Kans::RenderHardware
                             s->Desc.Dimension != TextureDimension::Texture3D &&
                             d->Desc.Dimension != TextureDimension::Texture3D,
                         "Texture region copy description mismatch");
-                const auto fits = [](uint32_t offset, uint32_t count, uint32_t limit) {
-                    return count && offset <= limit && count <= limit - offset;
+                const auto block = TextureBlockExtent(s->Desc.PixelFormat);
+                const auto fits  = [block](uint32_t offset, uint32_t count, uint32_t limit) {
+                    return count && offset <= limit && count <= limit - offset && offset % block == 0 &&
+                           (count % block == 0 || count == limit - offset);
                 };
                 Require(fits(region.SourceX, region.Width, Width(s->Desc, from.Mip)) &&
                             fits(region.SourceY, region.Height, Height(s->Desc, from.Mip)) &&
@@ -2626,6 +2646,8 @@ namespace Kans::RenderHardware
                             Has(d->Desc.Usage, BufferUsage::CopyDestination),
                         "Texel copy usage mismatch");
                 Require(s->Desc.Samples == 1, "Resolve before reading a multisampled texel");
+                Require(TextureBlockExtent(s->Desc.PixelFormat) == 1,
+                        "Sample block-compressed textures into an uncompressed target before reading a texel");
                 Require(x < Width(s->Desc, sub.Mip) && y < Height(s->Desc, sub.Mip) && offset % 4 == 0 &&
                             offset % format.Bytes == 0,
                         "Invalid texel copy region");
@@ -3050,6 +3072,7 @@ namespace Kans::RenderHardware
                 Owner->CheckThread();
                 return SupportedSamples(Owner->Native, d);
             }
+            bool SupportsBlockCompressedTextures() const override { return Owner->Native.BlockCompression; }
             Handle<Texture> CreateTexture(const TextureDesc& d) override
             {
                 Owner->CheckThread();

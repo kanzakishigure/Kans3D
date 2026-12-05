@@ -6,6 +6,7 @@ namespace Kans
     namespace
     {
         constexpr size_t kHeader = 48, kMaximumBytes = 512 * 1024 * 1024;
+        constexpr uint32_t kMagic = 0x5845544b; // KTEX
         template<typename T>
         void Write(std::vector<std::byte>& out, T value)
         {
@@ -21,6 +22,33 @@ namespace Kans
             return value;
         }
     } // namespace
+
+    uint16_t TextureProductVersion() { return 3; }
+
+    bool TextureProductNeedsReimport(const std::byte* bytes, size_t size)
+    {
+        return bytes && size >= kHeader && Read<uint32_t>(bytes) == kMagic &&
+               Read<uint16_t>(bytes) < TextureProductVersion();
+    }
+
+    std::optional<TextureProductStorageInfo> ReadTextureProductStorage(std::istream& stream)
+    {
+        std::array<std::byte, kHeader> header;
+        if (!stream.read(reinterpret_cast<char*>(header.data()), header.size()))
+            return {};
+        const auto* cursor = header.data();
+        if (Read<uint32_t>(cursor) != kMagic)
+            return {};
+        const auto version = Read<uint16_t>(cursor);
+        if (!version || version > TextureProductVersion() || Read<uint16_t>(cursor) != uint16_t(AssetType::Texture))
+            return {};
+        Read<uint16_t>(cursor); // Kind
+        const auto format = TexturePixelFormat(Read<uint16_t>(cursor));
+        const auto space  = TextureColorSpace(Read<uint16_t>(cursor));
+        if (!TexturePixelBlockBytes(format) || space > TextureColorSpace::SRGB)
+            return {};
+        return TextureProductStorageInfo {format, space};
+    }
 
     std::variant<std::vector<std::byte>, AssetError> EncodeTextureProduct(const TextureData& texture)
     {
@@ -41,8 +69,8 @@ namespace Kans
             payload += mip.Pixels.size();
         std::vector<std::byte> bytes;
         bytes.reserve(static_cast<size_t>(kHeader + payload));
-        Write(bytes, uint32_t(0x5845544b)); // KTEX
-        Write(bytes, uint16_t(2));
+        Write(bytes, kMagic);
+        Write(bytes, TextureProductVersion());
         Write(bytes, uint16_t(AssetType::Texture));
         Write(bytes, uint16_t(texture.Kind));
         Write(bytes, uint16_t(texture.Format));
@@ -83,16 +111,18 @@ namespace Kans
         if (!bytes || size < kHeader || size > kMaximumBytes)
             return AssetError {AssetErrorCode::InvalidData, "Invalid Texture Product byte length"};
         auto cursor = bytes;
-        if (Read<uint32_t>(cursor) != 0x5845544b)
+        if (Read<uint32_t>(cursor) != kMagic)
             return AssetError {AssetErrorCode::InvalidData, "Invalid Texture Product magic"};
         const auto version = Read<uint16_t>(cursor);
-        if (version != 1 && version != 2)
+        if (!version || version > TextureProductVersion())
             return AssetError {AssetErrorCode::UnsupportedVersion, "Unsupported Texture Product version"};
         if (Read<uint16_t>(cursor) != uint16_t(AssetType::Texture))
             return AssetError {AssetErrorCode::InvalidData, "Invalid Texture Product type"};
         TextureData out;
         out.Kind           = TextureKind(Read<uint16_t>(cursor));
         out.Format         = TexturePixelFormat(Read<uint16_t>(cursor));
+        if (version < 3 && IsBlockCompressed(out.Format))
+            return AssetError {AssetErrorCode::InvalidData, "Block compression requires Texture Product v3"};
         out.ColorSpace     = TextureColorSpace(Read<uint16_t>(cursor));
         out.Usage          = TextureUsage(Read<uint16_t>(cursor));
         out.Width          = Read<uint32_t>(cursor);
