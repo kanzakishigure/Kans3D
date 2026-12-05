@@ -116,7 +116,7 @@ namespace Kans
     {
         return a.Mode == b.Mode && a.NewWindowResolution == b.NewWindowResolution &&
                a.CentreNewWindow == b.CentreNewWindow && a.NewWindowPosition == b.NewWindowPosition &&
-               SameGrid(a.Grid, b.Grid);
+               SameGrid(a.Grid, b.Grid) && a.DrawerHeights == b.DrawerHeights;
     }
 
     PlayWindowPlacement PlacePlayWindow(const EditorPreferences& preferences, glm::ivec2 desktopPosition,
@@ -171,6 +171,25 @@ namespace Kans
             }
             if (const auto viewports = root["Viewports"]; viewports && viewports.IsMap())
                 ReadGrid(viewports["Grid"], p.Grid);
+            if (const auto drawers = root["Drawers"]; drawers && drawers.IsMap())
+                for (const auto& drawer : drawers)
+                {
+                    std::string id;
+                    float       height = 0.0f;
+                    try
+                    {
+                        id = drawer.first.as<std::string>();
+                    }
+                    catch (const std::exception&)
+                    {
+                        continue;
+                    }
+                    if (!drawer.second.IsMap())
+                        continue;
+                    Read(drawer.second, "Height", height);
+                    if (!id.empty() && std::isfinite(height) && height > 0.0f)
+                        p.DrawerHeights[id] = std::clamp(height, DrawerHeightLowest, DrawerHeightHighest);
+                }
         }
         catch (const std::exception&)
         {
@@ -209,7 +228,16 @@ namespace Kans
             out << YAML::EndMap;
             out << YAML::Key << "Viewports" << YAML::Value << YAML::BeginMap;
             WriteGrid(out, p.Grid);
-            out << YAML::EndMap << YAML::EndMap;
+            out << YAML::EndMap;
+            if (!p.DrawerHeights.empty())
+            {
+                out << YAML::Key << "Drawers" << YAML::Value << YAML::BeginMap;
+                for (const auto& [id, height] : p.DrawerHeights)
+                    out << YAML::Key << id << YAML::Value << YAML::BeginMap << YAML::Key << "Height" << YAML::Value
+                        << height << YAML::EndMap;
+                out << YAML::EndMap;
+            }
+            out << YAML::EndMap;
             std::error_code ec;
             std::filesystem::create_directories(m_File.parent_path(), ec);
             if (!out.good() || !EditorVisibilityStore::WriteFile(m_File, out.c_str()))

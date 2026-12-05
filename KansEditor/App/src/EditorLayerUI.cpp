@@ -57,8 +57,9 @@ namespace Kans
             spec(PanelID::Properties, "Properties", ICON_FA_SLIDERS, PanelCategory::Scene, PanelDock::Right, true),
             [this] { m_PropertiesPanel.Draw(m_ContentBrowserPanel.GetAssetListingGeneration()); });
 
+        // Content Browser and Console open as drawers from the status bar; the Window menu docks them.
         auto browser     = spec(PanelID::ContentBrowser, "Content Browser", ICON_FA_FOLDER_TREE, PanelCategory::Assets,
-                            PanelDock::Bottom, true);
+                            PanelDock::Bottom, false);
         browser.Flags    = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
         browser.Shortcut = "Ctrl+Space";
         m_Panels.Register(browser, [this] { m_ContentBrowserPanel.onImGuiRender(); });
@@ -71,7 +72,7 @@ namespace Kans
                                PanelDock::Right, false),
                           [this] { m_MaterialEditorPanel.Draw(); });
 
-        m_Panels.Register(spec(PanelID::Console, "Console", ICON_FA_TERMINAL, PanelCategory::Debug, PanelDock::Bottom, true),
+        m_Panels.Register(spec(PanelID::Console, "Console", ICON_FA_TERMINAL, PanelCategory::Debug, PanelDock::Bottom, false),
                           [this] { m_Console.Draw(); });
         m_Panels.Register(spec(PanelID::Stats, "Stats", ICON_FA_CHART_LINE, PanelCategory::Debug, PanelDock::Left, true),
                           [this] { DrawStats(); });
@@ -178,6 +179,9 @@ namespace Kans
             spec(
                 PanelID::ActionMarkers, "Action Markers", ICON_FA_FLAG, PanelCategory::Assets, PanelDock::Right, false),
             [this] { m_ActionMarkersPanel.Draw(); });
+        m_Panels.RegisterDrawer(PanelID::ContentBrowser);
+        m_Panels.RegisterDrawer(PanelID::Console);
+        m_Panels.SetPreferences(&m_Preferences);
     }
 
     void EditorLayer::OpenImporter(const std::filesystem::path& file)
@@ -235,8 +239,11 @@ namespace Kans
         ImGui::PopStyleVar(4);
         DrawMenuBar();
         const ImGuiID dockspace = ImGui::GetID("EditorDockSpace");
-        m_Panels.PrepareDockSpace(dockspace, ImGui::GetContentRegionAvail());
-        ImGui::DockSpace(dockspace);
+        // The status bar takes the bottom band; drawers slide up from it over the dock space.
+        const ImVec2 layout {ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y - PanelManager::StatusBarHeight()};
+        m_Panels.PrepareDockSpace(dockspace, layout);
+        ImGui::DockSpace(dockspace, layout);
+        m_Panels.DrawStatusBar();
         DrawSceneFileDialogs();
         DrawProjectBrowser();
         ImGui::End();
@@ -257,6 +264,7 @@ namespace Kans
                                                                                GraphCaptureSettings {});
         }
         m_Panels.Draw();
+        m_Panels.DrawDrawer();
         DrawPlayWindow();
         // The camera and View menu as this frame left them; written a second after they settle.
         if (m_ViewState)

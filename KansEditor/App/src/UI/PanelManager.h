@@ -7,8 +7,12 @@
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
 #include "IniSection.h"
 
+struct ImGuiWindow;
+
 namespace Kans
 {
+    class EditorPreferencesStore;
+
     // Where a panel goes in the default dock layout.
     enum class PanelDock
     {
@@ -51,6 +55,11 @@ namespace Kans
     {
     public:
         void Register(PanelSpec spec, std::function<void()> draw);
+        // Adds a button for a registered panel to the status bar, which opens the panel as a drawer:
+        // a second window over the layout showing the same panel. Buttons follow the order of these calls.
+        void RegisterDrawer(const std::string& id);
+        // Drawer heights the user drags are written here (per user, not the project).
+        void SetPreferences(EditorPreferencesStore* store) { m_Preferences = store; }
 
         void Open(const std::string& id, bool focus = true);
         void Close(const std::string& id);
@@ -60,8 +69,27 @@ namespace Kans
 
         // Call inside the dock host window before ImGui::DockSpace. Builds the
         // default layout on first use or after ResetLayout().
+        // Also docks the panels DockInLayout asked for.
         void PrepareDockSpace(ImGuiID dockspace, ImVec2 size);
         void ResetLayout() { m_ResetLayout = true; }
+
+        // The band below the dock space: give the dock space this much less height, then draw the bar
+        // in the space left below it (inside the dock host window).
+        static float StatusBarHeight();
+        void         DrawStatusBar();
+        // Opens the panel's drawer (one at a time: another drawer closes), or closes it when it is open.
+        void               ToggleDrawer(const std::string& id);
+        void               CloseDrawer();
+        const std::string& OpenDrawer() const { return m_Drawer; }
+        // Draws the open drawer above the panels; call after Draw().
+        void DrawDrawer();
+        // Opens the panel docked in the layout: in its previous dock node when the layout still has it,
+        // otherwise in the bottom area. Closes its drawer.
+        void DockInLayout(const std::string& id);
+        // The drawer's height in pixels: the one dragged, else the one in the preferences, else the default.
+        float DrawerHeight(const std::string& id) const;
+        // The drawer window (nullptr while none is open), for tests.
+        ImGuiWindow* DrawerWindow() const;
 
         void Draw();
         // Asset editors own their window/close lifecycle, but share the same recovery boundary.
@@ -88,11 +116,28 @@ namespace Kans
         Panel*       Find(const std::string& id);
         const Panel* Find(const std::string& id) const;
         std::string  WindowName(const Panel& panel) const;
+        void         DrawContents(Panel& panel);
+        void         DockPending();
+        ImGuiID      BottomArea();
 
         std::vector<Panel>                    m_Panels;
         std::unordered_map<std::string, bool> m_SavedOpen; // From imgui.ini, applied on registration.
         bool                                  m_ResetLayout = false;
         IniSection                            m_Settings;
         std::unordered_map<std::string, ErrorBoundary> m_StandaloneErrors;
+
+        ImGuiID                                m_DockSpace  = 0;
+        ImGuiID                                m_BottomNode = 0; // The default layout's bottom area.
+        std::vector<std::string>               m_PendingDocks;
+        std::vector<std::string>               m_Drawers; // Status-bar buttons, in order.
+        std::string                            m_Drawer;  // The open drawer's panel; empty when none.
+        float                                  m_DrawerReveal = 0.0f; // The slide-up, 0 to 1.
+        bool                                   m_DrawerFocus  = false;
+        bool                                   m_DrawerDragged = false; // A drag started inside the drawer.
+        float                                  m_DrawerGrab    = 0.0f;  // Mouse below the top edge when grabbed.
+        std::string                            m_StatusBarHovered; // The drawer button under the mouse.
+        float                                  m_StatusBarTop = 0.0f, m_LayoutTop = 0.0f;
+        std::unordered_map<std::string, float> m_DrawerHeights; // Dragged this session, pixels.
+        EditorPreferencesStore*                m_Preferences = nullptr;
     };
 } // namespace Kans

@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <filesystem>
+#include <map>
+#include <string>
 #include <vector>
 #include <glm/glm.hpp>
 #include "Kans3D/Renderer/RenderView.h"
@@ -32,7 +34,12 @@ namespace Kans
         glm::ivec2 NewWindowPosition {0, 0}; // Left and top on the desktop when not centred.
         // Viewports.
         GridSettings Grid;
+        // Layout: the height of each drawer (by panel ID) the user dragged, in pixels at scale 1.
+        std::map<std::string, float> DrawerHeights;
     };
+    // The heights a drawer accepts from the file (pixels at scale 1).
+    inline constexpr float DrawerHeightLowest  = 80.0f;
+    inline constexpr float DrawerHeightHighest = 8192.0f;
     bool        operator==(const EditorPreferences& a, const EditorPreferences& b);
     inline bool operator!=(const EditorPreferences& a, const EditorPreferences& b) { return !(a == b); }
 

@@ -1,14 +1,25 @@
 #include "PanelManager.h"
 #include "EditorMenus.h"
 #include <imgui_internal.h>
+#include <algorithm>
 #include <cstring>
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/ImGui/ImGuiRecovery.h"
+#include "KansEditorCore/EditorPreferences.h"
 #include "EditorIcons.h"
 #include "Widgets.h"
 
 namespace Kans
 {
+    namespace
+    {
+        constexpr float DrawerSlideSeconds = 0.12f;
+        // The default layout's bottom area takes this share of the centre.
+        constexpr float BottomShare = 0.32f;
+
+        std::string DrawerWindowName(const std::string& id) { return "##Drawer." + id; }
+    } // namespace
+
     void
     PanelManager::DrawStandalone(const std::string& id, const std::string& title, const std::function<void()>& draw)
     {
@@ -97,27 +108,93 @@ namespace Kans
 
     void PanelManager::PrepareDockSpace(ImGuiID dockspace, ImVec2 size)
     {
-        if (ImGui::DockBuilderGetNode(dockspace) && !m_ResetLayout)
-            return;
-        m_ResetLayout = false;
-        ImGui::DockBuilderRemoveNode(dockspace);
-        ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
-        ImGui::DockBuilderSetNodeSize(dockspace, size);
-        ImGuiID center = dockspace, left = 0, right = 0, bottom = 0;
-        ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.18f, &left, &center);
-        ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.26f, &right, &center);
-        ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, 0.32f, &bottom, &center);
-        for (const auto& panel : m_Panels)
+        m_DockSpace = dockspace;
+        if (!ImGui::DockBuilderGetNode(dockspace) || m_ResetLayout)
         {
-            if (panel.Spec.Dock == PanelDock::Floating)
-                continue;
-            const ImGuiID node = panel.Spec.Dock == PanelDock::Left   ? left :
-                                 panel.Spec.Dock == PanelDock::Right  ? right :
-                                 panel.Spec.Dock == PanelDock::Bottom ? bottom :
-                                                                        center;
-            ImGui::DockBuilderDockWindow(WindowName(panel).c_str(), node);
+            m_ResetLayout = false;
+            ImGui::DockBuilderRemoveNode(dockspace);
+            ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
+            ImGui::DockBuilderSetNodeSize(dockspace, size);
+            ImGuiID center = dockspace, left = 0, right = 0, bottom = 0;
+            ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.18f, &left, &center);
+            ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.26f, &right, &center);
+            ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, BottomShare, &bottom, &center);
+            m_BottomNode = bottom;
+            for (const auto& panel : m_Panels)
+            {
+                if (panel.Spec.Dock == PanelDock::Floating)
+                    continue;
+                const ImGuiID node = panel.Spec.Dock == PanelDock::Left   ? left :
+                                     panel.Spec.Dock == PanelDock::Right  ? right :
+                                     panel.Spec.Dock == PanelDock::Bottom ? bottom :
+                                                                            center;
+                ImGui::DockBuilderDockWindow(WindowName(panel).c_str(), node);
+            }
+            ImGui::DockBuilderFinish(dockspace);
+            // Panels with a drawer are reached from the status bar: the default layout leaves them out
+            // (their dock area is kept for Dock in Layout and the Window menu).
+            for (const auto& id : m_Drawers)
+                if (auto* panel = Find(id); panel && panel->Spec.Closable &&
+                                            std::find(m_PendingDocks.begin(), m_PendingDocks.end(), id) == m_PendingDocks.end())
+                    panel->Open = false;
         }
-        ImGui::DockBuilderFinish(dockspace);
+        DockPending();
+    }
+
+    ImGuiID PanelManager::BottomArea()
+    {
+        const auto inLayout = [this](ImGuiID id) {
+            ImGuiDockNode* node = id ? ImGui::DockBuilderGetNode(id) : nullptr;
+            return node && node->IsLeafNode() && ImGui::DockNodeGetRootNode(node)->ID == m_DockSpace;
+        };
+        if (inLayout(m_BottomNode))
+            return m_BottomNode;
+        // The layout came from imgui.ini or was rearranged: a new bottom area under the centre.
+        ImGuiDockNode* central = ImGui::DockBuilderGetCentralNode(m_DockSpace);
+        if (!central)
+            return 0;
+        ImGuiID bottom = 0;
+        ImGui::DockBuilderSplitNode(central->ID, ImGuiDir_Down, BottomShare, &bottom, nullptr);
+        m_BottomNode = bottom;
+        return bottom;
+    }
+
+    void PanelManager::DockPending()
+    {
+        if (m_PendingDocks.empty() || !m_DockSpace)
+            return;
+        for (const auto& id : m_PendingDocks)
+        {
+            const Panel* panel = Find(id);
+            if (!panel)
+                continue;
+            const std::string name     = WindowName(*panel);
+            ImGuiID           previous = 0;
+            if (const ImGuiWindow* window = ImGui::FindWindowByName(name.c_str()))
+                previous = window->DockId;
+            else if (const ImGuiWindowSettings* settings = ImGui::FindWindowSettingsByID(ImHashStr(name.c_str())))
+                previous = settings->DockId;
+            ImGuiDockNode* node   = previous ? ImGui::DockBuilderGetNode(previous) : nullptr;
+            const bool     kept   = node && node->IsLeafNode() && ImGui::DockNodeGetRootNode(node)->ID == m_DockSpace;
+            const ImGuiID  target = kept ? previous : BottomArea();
+            if (target)
+                ImGui::DockBuilderDockWindow(name.c_str(), target);
+        }
+        m_PendingDocks.clear();
+        ImGui::DockBuilderFinish(m_DockSpace);
+    }
+
+    void PanelManager::DockInLayout(const std::string& id)
+    {
+        auto* panel = Find(id);
+        if (!panel)
+            return;
+        if (std::find(m_PendingDocks.begin(), m_PendingDocks.end(), id) == m_PendingDocks.end())
+            m_PendingDocks.push_back(id);
+        panel->Open         = true;
+        panel->FocusRequest = true;
+        if (m_Drawer == id)
+            CloseDrawer();
     }
 
     void PanelManager::Draw()
@@ -149,27 +226,216 @@ namespace Kans
                 WindowName(panel).c_str(), panel.Spec.Closable ? &open : nullptr, panel.Spec.Flags);
             if (panel.Spec.NoPadding)
                 ImGui::PopStyleVar();
-            if (visible && panel.Draw)
-            {
-                if (panel.Error.Message().empty())
-                {
-                    const ImGuiRecovery recovery;
-                    if (!panel.Error.Try("Panel " + panel.Spec.Title, panel.Draw))
-                        recovery.Recover();
-                }
-                if (!panel.Error.Message().empty())
-                {
-                    ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().Danger);
-                    ImGui::TextWrapped("%s", panel.Error.Message().c_str());
-                    ImGui::PopStyleColor();
-                    if (ImGui::Button("Retry"))
-                        Retry(panel.Spec.ID);
-                }
-            }
+            if (visible)
+                DrawContents(panel);
             ImGui::End();
             if (!open)
                 panel.Open = false;
         }
+    }
+
+    void PanelManager::DrawContents(Panel& panel)
+    {
+        if (!panel.Draw)
+            return;
+        if (panel.Error.Message().empty())
+        {
+            const ImGuiRecovery recovery;
+            if (!panel.Error.Try("Panel " + panel.Spec.Title, panel.Draw))
+                recovery.Recover();
+        }
+        if (!panel.Error.Message().empty())
+        {
+            ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().Danger);
+            ImGui::TextWrapped("%s", panel.Error.Message().c_str());
+            ImGui::PopStyleColor();
+            if (ImGui::Button("Retry"))
+                Retry(panel.Spec.ID);
+        }
+    }
+
+    // ------------------------------------------------------------------ drawers
+
+    void PanelManager::RegisterDrawer(const std::string& id)
+    {
+        if (Find(id) && std::find(m_Drawers.begin(), m_Drawers.end(), id) == m_Drawers.end())
+            m_Drawers.push_back(id);
+    }
+
+    float PanelManager::StatusBarHeight() { return EditorTheme::Px(32.0f); }
+
+    void PanelManager::DrawStatusBar()
+    {
+        using EditorTheme::Px;
+        m_StatusBarHovered.clear();
+        ImGuiWindow* host = ImGui::GetCurrentWindow();
+        m_LayoutTop       = (host->Flags & ImGuiWindowFlags_MenuBar) ? host->MenuBarRect().Max.y : host->Pos.y;
+        m_StatusBarTop    = host->Pos.y + host->Size.y - StatusBarHeight();
+        ImGui::SetCursorScreenPos(
+            {host->Pos.x + Px(6.0f), m_StatusBarTop + (StatusBarHeight() - Px(26.0f)) * 0.5f});
+        for (const auto& id : m_Drawers)
+        {
+            const Panel* panel = Find(id);
+            if (!panel)
+                continue;
+            ImGui::PushID(id.c_str());
+            if (Widgets::TextButton(panel->Spec.Icon, panel->Spec.Title.c_str(), nullptr, m_Drawer == id))
+                ToggleDrawer(id);
+            if (ImGui::IsItemHovered())
+                m_StatusBarHovered = id;
+            ImGui::PopID();
+            ImGui::SameLine(0.0f, Px(2.0f));
+        }
+        ImGui::NewLine();
+    }
+
+    void PanelManager::ToggleDrawer(const std::string& id)
+    {
+        if (m_Drawer == id)
+        {
+            CloseDrawer();
+            return;
+        }
+        if (!Find(id))
+            return;
+        m_Drawer        = id; // Replaces the open drawer: one at a time.
+        m_DrawerReveal  = 0.0f;
+        m_DrawerFocus   = true;
+        m_DrawerDragged = false;
+    }
+
+    void PanelManager::CloseDrawer()
+    {
+        m_Drawer.clear();
+        m_DrawerReveal  = 0.0f;
+        m_DrawerDragged = false;
+    }
+
+    float PanelManager::DrawerHeight(const std::string& id) const
+    {
+        if (const auto dragged = m_DrawerHeights.find(id); dragged != m_DrawerHeights.end())
+            return dragged->second;
+        if (m_Preferences)
+        {
+            const auto& saved = m_Preferences->Get().DrawerHeights;
+            if (const auto height = saved.find(id); height != saved.end())
+                return EditorTheme::Px(height->second);
+        }
+        // A third of the layout until the user drags the edge.
+        const float layout = m_StatusBarTop - m_LayoutTop;
+        return layout > 0.0f ? layout / 3.0f : EditorTheme::Px(320.0f);
+    }
+
+    ImGuiWindow* PanelManager::DrawerWindow() const
+    {
+        if (m_Drawer.empty())
+            return nullptr;
+        ImGuiWindow* window = ImGui::FindWindowByName(DrawerWindowName(m_Drawer).c_str());
+        return window && window->Active ? window : nullptr;
+    }
+
+    void PanelManager::DrawDrawer()
+    {
+        using EditorTheme::Px;
+        Panel* panel = m_Drawer.empty() ? nullptr : Find(m_Drawer);
+        if (!panel)
+        {
+            CloseDrawer();
+            return;
+        }
+        ImGuiContext&        g    = *GImGui;
+        const ImGuiIO&       io   = ImGui::GetIO();
+        const ImGuiViewport* main = ImGui::GetMainViewport();
+        const float bottom = m_StatusBarTop > 0.0f ? m_StatusBarTop : main->WorkPos.y + main->WorkSize.y - StatusBarHeight();
+        const float top    = m_LayoutTop > 0.0f ? m_LayoutTop : main->WorkPos.y;
+        const float margin  = Px(6.0f);
+        const float highest = std::max(Px(DrawerHeightLowest), bottom - top - margin);
+        const float height  = std::clamp(DrawerHeight(m_Drawer), std::min(Px(DrawerHeightLowest), highest), highest);
+        // Slides up from the status bar, over the layout (the dock nodes below keep their sizes).
+        m_DrawerReveal     = std::min(1.0f, m_DrawerReveal + io.DeltaTime / DrawerSlideSeconds);
+        const float eased  = 1.0f - (1.0f - m_DrawerReveal) * (1.0f - m_DrawerReveal) * (1.0f - m_DrawerReveal);
+        const float shown  = std::max(1.0f, std::floor(height * eased));
+        ImGui::SetNextWindowPos({main->WorkPos.x + margin, bottom - shown});
+        ImGui::SetNextWindowSize({main->WorkSize.x - 2.0f * margin, shown});
+        ImGui::SetNextWindowViewport(main->ID);
+        if (m_DrawerFocus)
+        {
+            ImGui::SetNextWindowFocus();
+            m_DrawerFocus = false;
+        }
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, EditorTheme::Colors().Panel);
+        const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                       ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
+                                       ImGuiWindowFlags_NoScrollWithMouse;
+        ImGui::Begin(DrawerWindowName(m_Drawer).c_str(), nullptr, flags);
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+        ImGuiWindow* window = ImGui::GetCurrentWindow();
+        const float  width  = window->Size.x;
+
+        // The top edge sets the height; written to the user's preferences when the drag ends.
+        ImGui::SetCursorScreenPos(window->Pos);
+        ImGui::InvisibleButton("##Height", {width, Px(6.0f)});
+        if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+        {
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+            window->DrawList->AddLine({window->Pos.x, window->Pos.y + 1.0f}, {window->Pos.x + width, window->Pos.y + 1.0f},
+                                      ImGui::GetColorU32(EditorTheme::Colors().Accent), Px(2.0f));
+        }
+        if (ImGui::IsItemActivated())
+            m_DrawerGrab = io.MousePos.y - window->Pos.y;
+        if (ImGui::IsItemActive() && m_DrawerReveal >= 1.0f)
+            m_DrawerHeights[m_Drawer] = std::clamp(bottom - (io.MousePos.y - m_DrawerGrab), Px(DrawerHeightLowest), highest);
+        if (ImGui::IsItemDeactivated() && m_Preferences)
+        {
+            auto preferences                     = m_Preferences->Get();
+            preferences.DrawerHeights[m_Drawer] = DrawerHeight(m_Drawer) / EditorTheme::Scale();
+            m_Preferences->Set(preferences);
+            (void)m_Preferences->Flush(); // A failed write keeps the height for this session.
+        }
+
+        // Header: the panel's name, and Dock in Layout on the right.
+        const float row = Px(26.0f), pad = Px(8.0f);
+        ImGui::SetCursorScreenPos({window->Pos.x + pad + Px(4.0f), window->Pos.y + Px(6.0f) + (row - ImGui::GetFontSize()) * 0.5f});
+        ImGui::TextUnformatted(panel->Spec.Icon);
+        ImGui::SameLine(0.0f, Px(6.0f));
+        ImGui::TextUnformatted(panel->Spec.Title.c_str());
+        const char* dockLabel = "Dock in Layout";
+        const float dockWidth = ImGui::CalcTextSize((std::string(ICON_FA_TABLE_COLUMNS) + "  " + dockLabel).c_str()).x + Px(16.0f);
+        ImGui::SetCursorScreenPos({window->Pos.x + width - pad - dockWidth, window->Pos.y + Px(6.0f)});
+        bool dock = Widgets::TextButton(ICON_FA_TABLE_COLUMNS, dockLabel, "Dock this panel in the layout and close the drawer");
+
+        // The panel itself, as in its docked window.
+        ImGui::SetCursorScreenPos({window->Pos.x, window->Pos.y + Px(6.0f) + row + Px(4.0f)});
+        const ImGuiWindowFlags bodyFlags = panel->Spec.Flags & (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        if (ImGui::BeginChild("##Body", {0.0f, 0.0f}, panel->Spec.NoPadding ? ImGuiChildFlags_None : ImGuiChildFlags_AlwaysUseWindowPadding, bodyFlags))
+            DrawContents(*panel);
+        ImGui::EndChild();
+
+        bool close = false;
+        // A click anywhere outside the drawer (and the popups it opened) closes it; the status-bar
+        // buttons toggle it themselves.
+        const bool clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+                             ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
+        if (clicked && m_StatusBarHovered.empty() &&
+            !(g.HoveredWindow && ImGui::IsWindowChildOf(g.HoveredWindow, window, true, false)))
+            close = true;
+        // An item dragged out of the drawer closes it as it leaves, so the drop target shows.
+        if (ImGui::IsDragDropActive())
+        {
+            if (g.DragDropSourceFrameCount == g.FrameCount && g.ActiveIdWindow && g.ActiveIdWindow->RootWindow == window)
+                m_DrawerDragged = true;
+            if (m_DrawerDragged && !window->Rect().Contains(io.MousePos))
+                close = true;
+        }
+        else
+            m_DrawerDragged = false;
+        ImGui::End();
+        if (dock)
+            DockInLayout(panel->Spec.ID);
+        else if (close)
+            CloseDrawer();
     }
 
     std::vector<std::string> PanelManager::WindowMenuPanels() const
@@ -193,7 +459,12 @@ namespace Kans
             {
                 if (panel.Spec.Category != category || EditorMenus::OpenedFromMainMenus(panel.Spec.ID))
                     continue;
-                if (Widgets::IconMenuItem(panel.Spec.Icon, panel.Spec.Title.c_str(), panel.Spec.Shortcut, panel.Open, panel.Spec.Closable))
+                if (!Widgets::IconMenuItem(panel.Spec.Icon, panel.Spec.Title.c_str(), panel.Spec.Shortcut, panel.Open, panel.Spec.Closable))
+                    continue;
+                // A panel with a drawer opens docked (its previous dock area, else the bottom area).
+                if (!panel.Open && std::find(m_Drawers.begin(), m_Drawers.end(), panel.Spec.ID) != m_Drawers.end())
+                    DockInLayout(panel.Spec.ID);
+                else
                     Toggle(panel.Spec.ID);
             }
         }
