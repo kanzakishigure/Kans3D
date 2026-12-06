@@ -25,11 +25,23 @@ namespace Kans
         }
         POINT MessagePoint(LPARAM value) { return {GET_X_LPARAM(value), GET_Y_LPARAM(value)}; }
     } // namespace
-    Win32WindowFrame::Win32WindowFrame(GLFWwindow* window, const std::function<TitlebarHit(int, int)>& hitTest) :
-        m_Window(glfwGetWin32Window(window)), m_HitTest(hitTest)
+    Win32WindowFrame::Win32WindowFrame(GLFWwindow*                                 window,
+                                       const std::function<TitlebarHit(int, int)>& hitTest,
+                                       bool                                        undecorated) :
+        m_Window(glfwGetWin32Window(window)), m_HitTest(hitTest), m_Undecorated(undecorated)
     {
         if (!SetPropW(m_Window, Property, this))
             return;
+        if (m_Undecorated)
+        {
+            // GLFW gives an undecorated window WS_POPUP only: Snap, Win+arrows, edge resizing and the
+            // maximize animation need a resizable frame. WM_NCCALCSIZE below keeps its client area whole.
+            const auto style = static_cast<DWORD>(GetWindowLongPtrW(m_Window, GWL_STYLE));
+            SetWindowLongPtrW(m_Window,
+                              GWL_STYLE,
+                              static_cast<LONG_PTR>(style | WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX |
+                                                    WS_MAXIMIZEBOX));
+        }
         SetLastError(0);
         m_Previous =
             reinterpret_cast<WNDPROC>(SetWindowLongPtrW(m_Window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(Procedure)));
@@ -142,7 +154,10 @@ namespace Kans
                 return 0;
             }
             case WM_GETMINMAXINFO: {
-                const auto result = CallWindowProcW(m_Previous, m_Window, message, wParam, lParam);
+                // GLFW limits a maximized undecorated window to the work area, which the frame trim of
+                // WM_NCCALCSIZE would then shrink: keep Windows' own maximized rectangle for those.
+                const auto result =
+                    m_Undecorated ? 0 : CallWindowProcW(m_Previous, m_Window, message, wParam, lParam);
                 auto*      info   = reinterpret_cast<MINMAXINFO*>(lParam);
                 // GLFW's minimum adds a native caption too; use our actual frame.
                 if (m_Minimum.Width > 0)
@@ -152,6 +167,8 @@ namespace Kans
                 return result;
             }
             case WM_NCHITTEST:
+                if (m_PassThrough && m_PassThrough())
+                    return HTTRANSPARENT;
                 return HitTest(MessagePoint(lParam));
             case WM_NCACTIVATE:
                 // -1 updates activation without painting a system caption.

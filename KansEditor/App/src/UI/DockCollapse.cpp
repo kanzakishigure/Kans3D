@@ -5,6 +5,7 @@
 #include <cstring>
 #include <string>
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "FloatingWindows.h"
 
 namespace Kans
 {
@@ -26,25 +27,25 @@ namespace Kans
                 if (auto* node = static_cast<ImGuiDockNode*>(g.DockContext.Nodes.Data[n].val_p))
                     visit(node);
         }
-
-        // Just above the layout's host window: above its panels, below the windows in front of it.
-        void PlaceAbove(ImGuiWindow* window, ImGuiWindow* root)
-        {
-            ImGuiContext& g  = *GImGui;
-            const int     at = ImGui::FindWindowDisplayIndex(root);
-            if (at < 0)
-                return;
-            for (int i = at + 1; i < g.Windows.Size; ++i)
-            {
-                ImGuiWindow* other = g.Windows[i];
-                if (other == window || (other->Flags & ImGuiWindowFlags_ChildWindow) || other->RootWindowDockTree == root)
-                    continue;
-                ImGui::BringWindowToDisplayBehind(window, other);
-                return;
-            }
-            ImGui::BringWindowToDisplayFront(window);
-        }
     } // namespace
+
+    // Just above the layout's host window: above its panels, below the windows in front of it.
+    void PlaceWindowAbove(ImGuiWindow* window, ImGuiWindow* root)
+    {
+        ImGuiContext& g  = *GImGui;
+        const int     at = ImGui::FindWindowDisplayIndex(root);
+        if (at < 0)
+            return;
+        for (int i = at + 1; i < g.Windows.Size; ++i)
+        {
+            ImGuiWindow* other = g.Windows[i];
+            if (other == window || (other->Flags & ImGuiWindowFlags_ChildWindow) || other->RootWindowDockTree == root)
+                continue;
+            ImGui::BringWindowToDisplayBehind(window, other);
+            return;
+        }
+        ImGui::BringWindowToDisplayFront(window);
+    }
 
     ImRect DockHiddenLineRect(const ImRect& split, int side, float thickness)
     {
@@ -245,7 +246,7 @@ namespace Kans
             window->DrawList->AddRectFilled(line.Rect.Min, line.Rect.Max,
                                             ImGui::ColorConvertFloat4ToU32(line.Hovered ? theme.Accent : theme.TextDim));
             ImGui::End();
-            PlaceAbove(window, host->RootWindowDockTree);
+            PlaceWindowAbove(window, host->RootWindowDockTree);
             m_Lines.push_back(line);
         }
     }
@@ -253,10 +254,10 @@ namespace Kans
     void DockCollapse::CollapseStacked()
     {
         ImGuiContext& g      = *GImGui;
-        const float   tabBar = ImGui::GetFrameHeight();
         ForEachNode([&](ImGuiDockNode* node) {
             if (!node->IsLeafNode() || !node->IsVisible || !node->HostWindow || node->IsHiddenTabBar() || node->IsNoTabBar())
                 return;
+            const float tabBar = FloatingWindows::TabBarHeight(node);
             for (ImGuiWindow* window : node->Windows)
             {
                 // Taller than its node it would overlap the next panel: the content is hidden, the tab bar stays.

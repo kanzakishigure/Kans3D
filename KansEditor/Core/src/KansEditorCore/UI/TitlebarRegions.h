@@ -45,6 +45,43 @@ namespace Kans
         Layout m_Recording, m_Published;
     };
 
+    // The minimize, maximize and close buttons at the band's top right, `width` x `height` each (rounded to whole
+    // pixels as they are drawn); the close button reaches the band's right edge.
+    struct TitlebarButtonRects
+    {
+        TitlebarRect Minimize, Maximize, Close;
+    };
+    TitlebarButtonRects LayoutTitlebarButtons(const TitlebarRect& band, float width, float height);
+
+    // The title bar of a floating panel window: the top band of the window with its panel tabs on the left and the
+    // window buttons on the right; the rest of the band (the blank area) moves the window.
+    enum class TitlebarPart
+    {
+        Outside, // Below the band or outside the window.
+        Blank,
+        Tab,
+        Minimize,
+        Maximize,
+        Close,
+    };
+    struct FloatingTitlebarLayout
+    {
+        TitlebarRect              Band;
+        TitlebarButtonRects       Buttons;
+        std::vector<TitlebarRect> Tabs;
+    };
+    // `window` is the floating window's rectangle, `tabs` the tabs drawn in its top band.
+    FloatingTitlebarLayout LayoutFloatingTitlebar(const TitlebarRect&        window,
+                                                  float                      bandHeight,
+                                                  float                      buttonWidth,
+                                                  float                      buttonHeight,
+                                                  std::vector<TitlebarRect> tabs);
+    // The buttons cover any tab under them.
+    TitlebarPart FloatingTitlebarPartAt(const FloatingTitlebarLayout& layout, float x, float y);
+    // What the window manager is told (the Win32 hit test): the blank area drags the window, the maximize button
+    // is Windows' (Snap Layouts), tabs and the other buttons are the UI's.
+    TitlebarHit FloatingTitlebarHit(const FloatingTitlebarLayout& layout, float x, float y);
+
     // Whether a window that draws its own titlebar outlines its edge with a hairline: only while
     // restored without a native edge. A maximized window meets the screen edges and a minimized
     // one has no client area.

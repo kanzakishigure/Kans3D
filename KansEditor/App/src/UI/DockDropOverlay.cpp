@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "FloatingWindows.h"
 
 namespace Kans
 {
@@ -241,8 +242,10 @@ namespace Kans
         ImGuiWindow* root = moving->RootWindowDockTree;
         if (!root || (root->Flags & ImGuiWindowFlags_NoDocking))
             return nullptr;
-        // As ImGui's own docking: only a drag that started on the title bar or tab bar docks.
-        if (!ImRect(0.0f, 0.0f, root->SizeFull.x, ImGui::GetFrameHeight()).Contains(g.ActiveIdClickOffset))
+        // As ImGui's own docking: only a drag that started on the title bar or tab bar docks (a floating window's
+        // tab bar is as tall as its titlebar band).
+        const float bar = FloatingWindows::TabBarHeight(root->DockNodeAsHost);
+        if (!ImRect(0.0f, 0.0f, root->SizeFull.x, bar).Contains(g.ActiveIdClickOffset))
             return nullptr;
         if (!ImGui::IsMouseDragging(ImGuiMouseButton_Left))
             return nullptr;

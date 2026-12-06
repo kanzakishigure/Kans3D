@@ -88,8 +88,9 @@ namespace Kans
 
     ImVec2 Titlebar::ButtonSize() { return {EditorTheme::Px(46.0f), EditorTheme::Px(32.0f)}; }
     float  Titlebar::ButtonsWidth() { return ButtonSize().x * 3.0f; }
+    float  Titlebar::BandHeight() { return EditorTheme::Px(36.0f); }
 
-    Titlebar::Button Titlebar::WindowButtons(bool maximized, TitlebarButtonState state)
+    Titlebar::Button Titlebar::WindowButtons(bool maximized, TitlebarButtonState state, bool nativeMaximize)
     {
         const ImVec2 size  = ButtonSize();
         const float  glyph = EditorTheme::Px(10.0f);
@@ -98,10 +99,9 @@ namespace Kans
         const auto&  theme = EditorTheme::Colors();
         Button       clicked = Button::None;
         // Anchored to the top edge, so a maximized window's buttons reach the screen edge.
-        float x = ButtonsLeft();
-        const auto cell = [&](float left) {
-            const ImVec2 min {IM_ROUND(left), m_Min.y};
-            return std::pair<ImVec2, ImVec2> {min, {IM_ROUND(left + size.x), m_Min.y + size.y}};
+        const TitlebarButtonRects rects = LayoutTitlebarButtons({m_Min.x, m_Min.y, m_Max.x, m_Max.y}, size.x, size.y);
+        const auto cell = [](const TitlebarRect& rect) {
+            return std::pair<ImVec2, ImVec2> {{rect.MinX, rect.MinY}, {rect.MaxX, rect.MaxY}};
         };
         const auto centre = [&](ImVec2 min, ImVec2 max) {
             return ImVec2 {IM_ROUND((min.x + max.x - glyph) * 0.5f), IM_ROUND((min.y + max.y - glyph) * 0.5f)};
@@ -117,7 +117,7 @@ namespace Kans
 
         // Minimize: a horizontal stroke.
         {
-            auto [min, max] = cell(x);
+            auto [min, max] = cell(rects.Minimize);
             bool hovered = false, held = false;
             if (button("##TitlebarMinimize", min, max, hovered, held))
                 clicked = Button::Minimize;
@@ -127,12 +127,19 @@ namespace Kans
             draw->AddRectFilled({at.x, at.y + IM_ROUND(glyph * 0.5f)},
                                 {at.x + glyph, at.y + IM_ROUND(glyph * 0.5f) + line},
                                 ImGui::GetColorU32(theme.Text));
-            x += size.x;
         }
-        // Maximize / restore: Windows reports its hover and press.
+        // Maximize / restore: Windows reports its hover and press, or the UI handles it.
         {
-            auto [min, max] = cell(x);
-            m_Regions.SetMaximize(Local(min, max));
+            auto [min, max] = cell(rects.Maximize);
+            if (nativeMaximize)
+                m_Regions.SetMaximize(Local(min, max));
+            else
+            {
+                bool hovered = false, held = false;
+                if (button("##TitlebarMaximize", min, max, hovered, held))
+                    clicked = Button::Maximize;
+                state = {hovered || held, held};
+            }
             if (state.MaximizeHovered || state.MaximizePressed)
                 draw->AddRectFilled(min, max, ImGui::GetColorU32(state.MaximizePressed ? theme.Pressed : theme.Hover));
             const ImVec2 at    = centre(min, max);
@@ -147,12 +154,10 @@ namespace Kans
             }
             else
                 draw->AddRect(at, {at.x + glyph, at.y + glyph}, color, 0.0f, 0, line);
-            x += size.x;
         }
         // Close: an X that turns white on red.
         {
-            auto [min, max] = cell(x);
-            max.x           = std::max(max.x, m_Max.x); // No gap at the window's right edge.
+            auto [min, max] = cell(rects.Close);
             bool hovered = false, held = false;
             if (button("##TitlebarClose", min, max, hovered, held))
                 clicked = Button::Close;
@@ -187,21 +192,27 @@ namespace Kans
             viewport->Pos, max, ImGui::GetColorU32(edge), 0.0f, 0, std::max(1.0f, IM_ROUND(EditorTheme::Px(1.0f))));
     }
 
-    Titlebar::Button
-    DrawWindowTitlebar(Titlebar& titlebar, const char* title, bool maximized, TitlebarButtonState state)
+    Titlebar::Button DrawWindowTitlebar(Titlebar&            titlebar,
+                                        const char*          title,
+                                        bool                 maximized,
+                                        TitlebarButtonState  state,
+                                        float                height,
+                                        const ImGuiViewport* origin,
+                                        bool                 nativeMaximize)
     {
-        const ImVec2 min    = ImGui::GetCursorScreenPos();
-        const float  height = Titlebar::ButtonSize().y;
+        const ImVec2 min = ImGui::GetCursorScreenPos();
+        if (height <= 0.0f)
+            height = Titlebar::ButtonSize().y;
         const ImVec2 max {min.x + ImGui::GetContentRegionAvail().x, min.y + height};
-        auto*        draw   = ImGui::GetWindowDrawList();
+        auto*        draw = ImGui::GetWindowDrawList();
         draw->AddRectFilled(min, max, ImGui::GetColorU32(EditorTheme::Colors().App));
-        titlebar.Begin(min, max, ImGui::GetMainViewport()->Pos);
+        titlebar.Begin(min, max, (origin ? origin : ImGui::GetMainViewport())->Pos);
         const float x = titlebar.Icon(min.x + EditorTheme::Px(EditorTheme::Space3)) + EditorTheme::Px(EditorTheme::Space2);
         // The title is part of the drag area.
         draw->AddText({x, IM_ROUND((min.y + max.y - ImGui::GetTextLineHeight()) * 0.5f)},
                       ImGui::GetColorU32(EditorTheme::Colors().TextDim),
                       title);
-        const auto clicked = titlebar.WindowButtons(maximized, state);
+        const auto clicked = titlebar.WindowButtons(maximized, state, nativeMaximize);
         titlebar.End();
         ImGui::SetCursorScreenPos({min.x, max.y}); // The caller's content follows directly.
         return clicked;
@@ -214,6 +225,13 @@ namespace Kans
         auto& app = Application::Get();
         if (button == Titlebar::Button::Minimize)
             app.GetWindow().Minimize();
+        else if (button == Titlebar::Button::Maximize)
+        {
+            if (app.GetWindow().IsMaximized())
+                app.GetWindow().Restore();
+            else
+                app.GetWindow().Maximize();
+        }
         else if (button == Titlebar::Button::Close)
         {
             // The same path as the native close button, so unsaved changes are asked about;

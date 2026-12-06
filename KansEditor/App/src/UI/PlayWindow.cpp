@@ -1,4 +1,5 @@
 #include "PlayWindow.h"
+#include "Kans3D/ImGui/PlatformWindowFrames.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <optional>
@@ -103,32 +104,46 @@ namespace Kans
         m_Viewport = nullptr;
     }
 
+    bool PlayWindow::OwnsViewport(const ImGuiViewport* viewport)
+    {
+        const auto*        owner  = viewport ? static_cast<const ImGuiViewportP*>(viewport) : nullptr;
+        const ImGuiWindow* window = owner ? owner->Window : nullptr;
+        return window && window->ID == ImHashStr(WindowName);
+    }
+
     bool PlayWindow::Draw(const Renderer& render)
     {
         if (!m_Open)
             return true;
-        // A platform window of its own with the OS's title bar and close button; the ImGui window
-        // has no decoration, so its size is the OS window's client area.
+        // A platform window of its own without the OS's decoration: the Kans3D titlebar on top, the game below it
+        // at the chosen size. It never docks (as in Unreal).
         ImGuiWindowClass windowClass;
-        windowClass.ViewportFlagsOverrideSet   = ImGuiViewportFlags_NoAutoMerge;
-        windowClass.ViewportFlagsOverrideClear = ImGuiViewportFlags_NoDecoration;
+        windowClass.ViewportFlagsOverrideSet = ImGuiViewportFlags_NoAutoMerge | ImGuiViewportFlags_NoDecoration;
         ImGui::SetNextWindowClass(&windowClass);
-        const ImVec2 size {float(m_Placement.Size.x), float(m_Placement.Size.y)};
+        const float  band = Titlebar::BandHeight();
+        const ImVec2 size {float(m_Placement.Size.x), float(m_Placement.Size.y) + band};
+        const ImGuiIO& io = ImGui::GetIO();
         if (m_Appearing)
         {
             ImGui::SetNextWindowPos({float(m_Placement.Position.x), float(m_Placement.Position.y)});
             ImGui::SetNextWindowFocus();
             m_Appearing = false;
+            m_Moving    = false;
         }
-        ImGui::SetNextWindowSize(size);
+        else if (m_Moving)
+            ImGui::SetNextWindowPos({io.MousePos.x - m_Grab.x, io.MousePos.y - m_Grab.y});
+        // Maximized, the OS sizes the window; the game keeps its size, fitted into the larger area.
+        const bool maximized = m_Viewport && PlatformWindowFrames::IsMaximized(m_Viewport);
+        if (!maximized)
+            ImGui::SetNextWindowSize(size);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, {1, 1});
-        bool              open  = true;
-        const std::string title = "Game Preview (" + std::to_string(m_Placement.Size.x) + " x " +
-                                  std::to_string(m_Placement.Size.y) + ")" + WindowName;
-        const bool        shown = ImGui::Begin(title.c_str(),
+        bool              open    = true;
+        const std::string caption = m_Subtitle.empty() ? std::string("Play") : "Play  \xC2\xB7  " + m_Subtitle;
+        const std::string title   = caption + WindowName;
+        const bool        shown   = ImGui::Begin(title.c_str(),
                                         &open,
                                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking |
                                             ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove |
@@ -141,10 +156,49 @@ namespace Kans
             m_Focused             = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
             const ImVec2 min      = ImGui::GetWindowPos();
             const ImVec2 extent   = ImGui::GetWindowSize();
-            m_Image               = FitViewportImage({min.x, min.y}, {extent.x, extent.y}, 0.0f);
-            m_Rendered            = glm::uvec2(m_Image.Size);
+            const bool   owned    = m_Viewport && m_Viewport != ImGui::GetMainViewport();
+            const bool   native   = owned && PlatformWindowFrames::HasNativeFrame(m_Viewport);
+
+            ImGui::SetCursorScreenPos(min);
+            const auto clicked = DrawWindowTitlebar(m_Titlebar,
+                                                    caption.c_str(),
+                                                    maximized,
+                                                    native ? PlatformWindowFrames::GetButtonState(m_Viewport) : TitlebarButtonState {},
+                                                    band,
+                                                    m_Viewport,
+                                                    native);
+            if (owned)
+                PlatformWindowFrames::SetHitTest(m_Viewport, [regions = m_Titlebar.Regions()](int x, int y) {
+                    return regions.HitTest(float(x), float(y));
+                });
+            if (clicked == Titlebar::Button::Close)
+                open = false;
+            else if (clicked == Titlebar::Button::Minimize && owned)
+                PlatformWindowFrames::Minimize(m_Viewport);
+            else if (clicked == Titlebar::Button::Maximize && owned)
+                PlatformWindowFrames::ToggleMaximize(m_Viewport);
+            // The blank titlebar moves the window and a double click maximizes it (Windows does both natively).
+            const ImVec2 local {io.MousePos.x - m_Viewport->Pos.x, io.MousePos.y - m_Viewport->Pos.y};
+            const bool   onBlank = ImGui::IsWindowHovered() && m_Titlebar.Regions().HitTest(local.x, local.y) == TitlebarHit::Caption;
+            if (onBlank && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && owned)
+                PlatformWindowFrames::ToggleMaximize(m_Viewport);
+            else if (onBlank && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !maximized)
+            {
+                m_Moving = true;
+                m_Grab   = {io.MousePos.x - min.x, io.MousePos.y - min.y};
+            }
+            if (!io.MouseDown[ImGuiMouseButton_Left])
+                m_Moving = false;
+
+            // The game: exactly the chosen size below the titlebar (fitted, keeping its shape, when maximized).
+            const ImVec2 body {min.x, min.y + band};
+            const ImVec2 area {extent.x, std::max(1.0f, extent.y - band)};
+            m_Image               = FitViewportImage({body.x, body.y},
+                                       {area.x, area.y},
+                                       float(m_Placement.Size.x) / float(m_Placement.Size.y));
+            m_Rendered            = m_Placement.Size;
             const ImTextureID out = render ? render(m_Rendered) : ImTextureID {};
-            m_Hovered             = DrawGameImage(out, m_Image, min, {min.x + extent.x, min.y + extent.y});
+            m_Hovered             = DrawGameImage(out, m_Image, body, {body.x + area.x, body.y + area.y});
         }
         CaptureKeyboard();
         ImGui::End();

@@ -8,6 +8,9 @@
 
 namespace Kans
 {
+    // Puts `window` just above the layout whose root window is `root`: above its panels, below the windows in front of it.
+    void PlaceWindowAbove(ImGuiWindow* window, ImGuiWindow* root);
+
     // The rules, in screen pixels. `side` is a split node's child: 0 the left one, 1 the right one.
 
     // The grey line of a hidden child: along the split node's edge on that child's side.

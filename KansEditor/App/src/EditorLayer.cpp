@@ -9,6 +9,9 @@
 #include "Kans3D/Audio/AudioSystem.h"
 #include "Kans3D/Core/Input/Input.h"
 #include "Kans3D/Core/Log/Log.h"
+#include "Kans3D/ImGui/EditorTheme.h"
+#include "Kans3D/ImGui/PlatformWindowFrames.h"
+#include "UI/FloatingWindows.h"
 #include <Kans3D/Core/Hash.h>
 #include <Kans3D/Core/UUID.h>
 #include "KansEditorCore/Renderer/EditorRenderFeatures.h"
@@ -36,6 +39,15 @@ namespace Kans
             [this](Entity player, bool browserFolder) { CreateVideoTarget(player, browserFolder); });
         m_Panels.InstallSettingsHandler();
         DockDropOverlay::Configure(ImGui::GetIO());
+        // Floating panels and the Play window are OS windows with the Kans3D titlebar (the native frame on Windows).
+        FloatingWindows::Configure(ImGui::GetIO());
+        PlatformWindowFrames::Install([](ImGuiViewport* viewport) {
+            return FloatingWindows::HasTitlebar(viewport) || PlayWindow::OwnsViewport(viewport);
+        });
+        {
+            const auto& edge = EditorTheme::Colors().TextOff;
+            PlatformWindowFrames::SetWindowEdgeColor(edge.x, edge.y, edge.z);
+        }
         m_ContentBrowserPanel.InstallSettingsHandler();
         // The splash keeps the window's own titlebar, so it can be moved and closed while loading.
         m_Titlebar.Attach(Application::Get().GetWindow());
@@ -200,6 +212,7 @@ namespace Kans
         Application::Get().SetCloseRequestHandler({});
         SaveViewState(); // Before play mode is discarded and the viewport unbound.
         m_Titlebar.Detach();
+        PlatformWindowFrames::Uninstall();
         if (m_Placements)
             m_Placements->Remember(Application::Get().GetWindow().GetPlacement());
         if (m_ThumbnailWrite.valid())

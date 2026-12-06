@@ -28,7 +28,7 @@ namespace Kans
         const ImVec4 AccentColor = EditorTheme::Colors().Accent;
 
         // Frame padding that makes the menu bar a 36 px band (at scale 1) with centred labels.
-        ImVec2 BandPadding() { return {EditorTheme::Px(10.0f), (EditorTheme::Px(36.0f) - ImGui::GetFontSize()) * 0.5f}; }
+        ImVec2 BandPadding() { return {EditorTheme::Px(10.0f), (Titlebar::BandHeight() - ImGui::GetFontSize()) * 0.5f}; }
     } // namespace
 
     // ------------------------------------------------------------------ panels
@@ -306,6 +306,8 @@ namespace Kans
         DrawVfxModuleEditors();
         // Bottom right of the editor window, above every panel, wherever the panels are docked.
         m_ProgressPopup.Draw(m_Progress, std::nullopt);
+        // The floating windows' titlebars over their tabs, then the drop zones over every window.
+        m_Panels.DrawFloatingTitlebars();
         // After every window: the drop zones go over all of them, and the dragged panel is drawn.
         m_Panels.DrawDockDropOverlay();
         Application::Get().GetImGuiLayer()->BlockEvents(m_ViewportPanel.IsFocused() || m_ViewportPanel.IsHovered());
@@ -659,6 +661,9 @@ namespace Kans
     {
         if (!m_PlayWindow.IsOpen())
             return;
+        // The titlebar names the project and the scene, as the main window's.
+        m_PlayWindow.SetSubtitle(m_ProjectName + "  \xC2\xB7  " +
+                                 (m_ScenePath.empty() ? std::string("Untitled scene") : m_ScenePath.filename().u8string()));
         if (!m_PlayWindow.Draw([this](glm::uvec2 size) { return RenderPlayWindow(size); }))
         {
             // Closing the window stops Play.

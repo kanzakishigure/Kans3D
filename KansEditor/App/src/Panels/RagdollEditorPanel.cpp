@@ -9,6 +9,7 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "UI/FloatingWindows.h"
 #include "Kans3D/Renderer/DebugDraw.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Scene.h"
@@ -253,7 +254,7 @@ namespace Kans
         if (m_Session.IsOpen())
             title += "  " + m_Session.GetFile().filename().u8string() + (m_Session.IsDirty() ? " *" : "");
         title += "###RagdollEditor";
-        if (ImGui::Begin(title.c_str(), &open))
+        if (FloatingWindows::BeginWindow(title.c_str(), &open))
             DrawContents();
         else
             m_Focused = false;

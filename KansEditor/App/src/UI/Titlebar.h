@@ -41,12 +41,14 @@ namespace Kans
         {
             None,
             Minimize,
+            Maximize,
             Close
         };
         // Minimize, maximize (restore while `maximized`) and close at the band's right end.
-        // Windows owns the maximize button (Snap Layouts), so it is drawn from `state` and
-        // its clicks never reach here. Returns the button clicked.
-        Button WindowButtons(bool maximized, TitlebarButtonState state);
+        // With `nativeMaximize` Windows owns the maximize button (Snap Layouts), so it is drawn
+        // from `state` and its clicks never reach here; without it (no native frame) the UI
+        // handles it and returns Maximize. Returns the button clicked.
+        Button WindowButtons(bool maximized, TitlebarButtonState state, bool nativeMaximize = true);
         // Publishes the frame's regions to the hit test, and outlines the restored window's
         // edge with a hairline (the borderless window would otherwise end in black).
         void End();
@@ -55,6 +57,8 @@ namespace Kans
         float ButtonsLeft() const { return m_Max.x - ButtonsWidth(); }
         static float ButtonsWidth();
         static ImVec2 ButtonSize(); // 46 x 32 at scale 1, as on Windows 11.
+        // The main window's top band (and every window drawing this titlebar): 36 at scale 1.
+        static float BandHeight();
 
         const TitlebarRegions& Regions() const { return m_Regions; }
 
@@ -69,10 +73,16 @@ namespace Kans
     };
 
     // A titlebar at the current window's top for windows without a menu band (the Hub, the
-    // startup splash): icon, `title` and the window buttons on an App-toned band; advances the
-    // cursor below it.
-    Titlebar::Button
-    DrawWindowTitlebar(Titlebar& titlebar, const char* title, bool maximized, TitlebarButtonState state);
+    // startup splash, the Play window): icon, `title` and the window buttons on an App-toned band
+    // `height` tall (the buttons' height when 0); advances the cursor below it. `origin` is the
+    // client origin of the window's OS window (the main viewport's when null).
+    Titlebar::Button DrawWindowTitlebar(Titlebar&            titlebar,
+                                        const char*          title,
+                                        bool                 maximized,
+                                        TitlebarButtonState  state,
+                                        float                height         = 0.0f,
+                                        const ImGuiViewport* origin         = nullptr,
+                                        bool                 nativeMaximize = true);
 
     // Carries out a window button on the application's main window: Minimize minimizes,
     // Close asks to close the way the native close button does (unsaved changes first).

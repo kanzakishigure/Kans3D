@@ -10,6 +10,7 @@
 #include "Panels/VfxModuleEditing.h"
 #include "UI/CurveEditor.h"
 #include "UI/EditorIcons.h"
+#include "UI/FloatingWindows.h"
 #include "UI/GradientEditor.h"
 #include "UI/PropertyGrid.h"
 
@@ -683,7 +684,7 @@ namespace Kans
             return;
         ImGui::SetNextWindowSize({1360.0f, 820.0f}, ImGuiCond_FirstUseEver);
         bool open = true;
-        if (ImGui::Begin(WindowName().c_str(), &open))
+        if (FloatingWindows::BeginWindow(WindowName().c_str(), &open))
             DrawContents();
         else
             m_Focused = false;

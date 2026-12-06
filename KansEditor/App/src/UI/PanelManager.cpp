@@ -3,6 +3,7 @@
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cstring>
+#include <utility>
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/ImGui/ImGuiRecovery.h"
 #include "KansEditorCore/EditorPreferences.h"
@@ -45,7 +46,7 @@ namespace Kans
                 windows.push_back(window->ID);
         if (!error.Message().empty())
         {
-            ImGui::Begin((title + "###" + id + "Error").c_str());
+            FloatingWindows::BeginWindow((title + "###" + id + "Error").c_str(), nullptr);
             ImGui::TextColored(EditorTheme::Colors().Danger, "%s", error.Message().c_str());
             if (ImGui::Button("Retry"))
                 error.Recovered("Panel " + title);
@@ -85,6 +86,7 @@ namespace Kans
     {
         if (auto* panel = Find(id))
         {
+            panel->Reopened     = panel->Reopened || !panel->Open;
             panel->Open         = true;
             panel->FocusRequest = focus;
         }
@@ -119,9 +121,20 @@ namespace Kans
         return name + panel.Spec.Title + "###" + panel.Spec.ID;
     }
 
+    bool PanelManager::HasDockLocation(const std::string& name)
+    {
+        ImGuiID dock = 0;
+        if (const ImGuiWindow* window = ImGui::FindWindowByName(name.c_str()))
+            dock = window->DockId;
+        else if (const ImGuiWindowSettings* settings = ImGui::FindWindowSettingsByID(ImHashStr(name.c_str())))
+            dock = settings->DockId;
+        return dock && ImGui::DockBuilderGetNode(dock);
+    }
+
     void PanelManager::PrepareDockSpace(ImGuiID dockspace, ImVec2 size)
     {
         m_DockSpace = dockspace;
+        m_Floating.ApplyPending();
         DockCollapse::ApplyMinimumHeight();
         if (!ImGui::DockBuilderGetNode(dockspace) || m_ResetLayout)
         {
@@ -236,18 +249,24 @@ namespace Kans
                 ImGui::SetNextWindowFocus();
                 panel.FocusRequest = false;
             }
-            if (panel.Spec.Dock == PanelDock::Floating)
+            // A panel never docked opens floating: a large window centred on the main viewport (Floating panels on
+            // their first use, any panel opened without a dock node to return to).
+            const bool reopened = std::exchange(panel.Reopened, false);
+            const bool place    = reopened && !HasDockLocation(WindowName(panel));
+            if (panel.Spec.Dock == PanelDock::Floating || place)
             {
-                // First open: a large window centred on the main viewport.
+                const ImGuiCond      when = place ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
                 const ImGuiViewport* main = ImGui::GetMainViewport();
-                ImGui::SetNextWindowSize({main->WorkSize.x * 0.8f, main->WorkSize.y * 0.75f}, ImGuiCond_FirstUseEver);
+                if (place)
+                    ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
+                ImGui::SetNextWindowSize({main->WorkSize.x * 0.8f, main->WorkSize.y * 0.75f}, when);
                 ImGui::SetNextWindowPos({main->WorkPos.x + main->WorkSize.x * 0.5f, main->WorkPos.y + main->WorkSize.y * 0.5f},
-                                        ImGuiCond_FirstUseEver, {0.5f, 0.5f});
+                                        when, {0.5f, 0.5f});
             }
             if (panel.Spec.NoPadding)
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
             bool       open    = true;
-            const bool visible = ImGui::Begin(
+            const bool visible = FloatingWindows::BeginWindow(
                 WindowName(panel).c_str(), panel.Spec.Closable ? &open : nullptr, panel.Spec.Flags);
             if (panel.Spec.NoPadding)
                 ImGui::PopStyleVar();

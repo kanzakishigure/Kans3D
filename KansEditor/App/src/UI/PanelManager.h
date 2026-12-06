@@ -7,6 +7,7 @@
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
 #include "DockCollapse.h"
 #include "DockDropOverlay.h"
+#include "FloatingWindows.h"
 #include "IniSection.h"
 
 struct ImGuiWindow;
@@ -64,6 +65,8 @@ namespace Kans
         // Drawer heights the user drags are written here (per user, not the project).
         void SetPreferences(EditorPreferencesStore* store) { m_Preferences = store; }
 
+        // Opens the panel where it was docked last (its dock node in the layout, or the floating window it was in);
+        // a panel never docked opens as a floating window of its own, centred over the main window.
         void Open(const std::string& id, bool focus = true);
         void Close(const std::string& id);
         void Toggle(const std::string& id);
@@ -102,6 +105,9 @@ namespace Kans
         // The docking drop zones while a panel or tab is dragged; call after every window of the frame.
         void                   DrawDockDropOverlay() { m_DockDrop.Update(); }
         const DockDropOverlay& DockDrop() const { return m_DockDrop; }
+        // The titlebars of the floating windows; call after every panel and asset editor, before the drop overlay.
+        void                   DrawFloatingTitlebars() { m_Floating.Update(); }
+        const FloatingWindows& Floating() const { return m_Floating; }
         // Panels hidden beside another (their grey lines) and panels collapsed to their tab bar.
         const DockCollapse& Collapse() const { return m_Collapse; }
         // Asset editors own their window/close lifecycle, but share the same recovery boundary.
@@ -127,11 +133,14 @@ namespace Kans
             std::function<void()> Draw;
             bool                  Open         = true;
             bool                  FocusRequest = false;
+            bool                  Reopened     = false; // Opened since the last frame: placed by Draw.
             ErrorBoundary         Error;
         };
         Panel*       Find(const std::string& id);
         const Panel* Find(const std::string& id) const;
         std::string  WindowName(const Panel& panel) const;
+        // Whether the window has a dock node to return to (in the layout or a floating window).
+        static bool HasDockLocation(const std::string& name);
         void         DrawContents(Panel& panel);
         void         DockPending();
         ImGuiID      BottomArea();
@@ -160,5 +169,6 @@ namespace Kans
         EditorPreferencesStore*                m_Preferences = nullptr;
         DockDropOverlay                        m_DockDrop;
         DockCollapse                           m_Collapse;
+        FloatingWindows                        m_Floating;
     };
 } // namespace Kans

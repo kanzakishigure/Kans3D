@@ -8,6 +8,7 @@
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
+#include "UI/FloatingWindows.h"
 #include "UI/PropertyGrid.h"
 
 namespace Kans
@@ -443,7 +444,7 @@ namespace Kans
             return;
         ImGui::SetNextWindowSize({1280.0f, 720.0f}, ImGuiCond_FirstUseEver);
         bool open = true;
-        if (ImGui::Begin(WindowName().c_str(), &open))
+        if (FloatingWindows::BeginWindow(WindowName().c_str(), &open))
             DrawContents();
         else
             m_Focused = false;
