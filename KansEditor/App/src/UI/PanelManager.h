@@ -1,5 +1,6 @@
 #pragma once
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -72,6 +73,14 @@ namespace Kans
         void Toggle(const std::string& id);
         bool IsOpen(const std::string& id) const;
         void Retry(const std::string& id);
+
+        // The editor's layout: the dock space in the host window's remaining area above the status bar, inset by
+        // LayoutGap() on every side (the window's background shows in the gap; nothing touches the window's
+        // edges). Call inside the dock host window instead of PrepareDockSpace and ImGui::DockSpace.
+        void DrawDockSpace(ImGuiID dockspace);
+        static float LayoutGap();
+        // The dock space DrawDockSpace drew last, in screen pixels (empty before).
+        const ImRect& LayoutRect() const { return m_LayoutRect; }
 
         // Call inside the dock host window before ImGui::DockSpace. Builds the
         // default layout on first use or after ResetLayout().
@@ -165,6 +174,7 @@ namespace Kans
         float                                  m_DrawerGrab    = 0.0f;  // Mouse below the top edge when grabbed.
         std::string                            m_StatusBarHovered; // The drawer button under the mouse.
         float                                  m_StatusBarTop = 0.0f, m_LayoutTop = 0.0f;
+        ImRect                                 m_LayoutRect;
         std::unordered_map<std::string, float> m_DrawerHeights; // Dragged this session, pixels.
         EditorPreferencesStore*                m_Preferences = nullptr;
         DockDropOverlay                        m_DockDrop;

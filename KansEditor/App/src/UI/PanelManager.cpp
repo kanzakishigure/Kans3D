@@ -131,6 +131,21 @@ namespace Kans
         return dock && ImGui::DockBuilderGetNode(dock);
     }
 
+    float PanelManager::LayoutGap() { return EditorTheme::Px(4.0f); }
+
+    void PanelManager::DrawDockSpace(ImGuiID dockspace)
+    {
+        const float  gap   = LayoutGap();
+        const ImVec2 from  = ImGui::GetCursorScreenPos();
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        // Below the menu band, above the status bar, between the window's edges: a gap on every side.
+        m_LayoutRect = {from.x + gap, from.y + gap, from.x + avail.x - gap, from.y + avail.y - StatusBarHeight() - gap};
+        const ImVec2 size {std::max(1.0f, m_LayoutRect.GetWidth()), std::max(1.0f, m_LayoutRect.GetHeight())};
+        PrepareDockSpace(dockspace, size);
+        ImGui::SetCursorScreenPos(m_LayoutRect.Min);
+        ImGui::DockSpace(dockspace, size);
+    }
+
     void PanelManager::PrepareDockSpace(ImGuiID dockspace, ImVec2 size)
     {
         m_DockSpace = dockspace;
@@ -383,7 +398,7 @@ namespace Kans
                 return EditorTheme::Px(height->second);
         }
         // A third of the layout until the user drags the edge.
-        const float layout = m_StatusBarTop - m_LayoutTop;
+        const float layout = m_LayoutRect.GetHeight() > 0.0f ? m_LayoutRect.GetHeight() : m_StatusBarTop - m_LayoutTop;
         return layout > 0.0f ? layout / 3.0f : EditorTheme::Px(320.0f);
     }
 
@@ -407,8 +422,13 @@ namespace Kans
         ImGuiContext&        g    = *GImGui;
         const ImGuiIO&       io   = ImGui::GetIO();
         const ImGuiViewport* main = ImGui::GetMainViewport();
-        const float bottom = m_StatusBarTop > 0.0f ? m_StatusBarTop : main->WorkPos.y + main->WorkSize.y - StatusBarHeight();
-        const float top    = m_LayoutTop > 0.0f ? m_LayoutTop : main->WorkPos.y;
+        // Over the layout, along its whole width (it follows the layout's gap).
+        const bool  inset  = m_LayoutRect.GetWidth() > 0.0f;
+        const float bottom = inset ? m_LayoutRect.Max.y :
+                             m_StatusBarTop > 0.0f ? m_StatusBarTop : main->WorkPos.y + main->WorkSize.y - StatusBarHeight();
+        const float top    = inset ? m_LayoutRect.Min.y : m_LayoutTop > 0.0f ? m_LayoutTop : main->WorkPos.y;
+        const float left   = inset ? m_LayoutRect.Min.x : main->WorkPos.x + Px(6.0f);
+        const float right  = inset ? m_LayoutRect.Max.x : main->WorkPos.x + main->WorkSize.x - Px(6.0f);
         const float margin  = Px(6.0f);
         const float highest = std::max(Px(DrawerHeightLowest), bottom - top - margin);
         const float height  = std::clamp(DrawerHeight(m_Drawer), std::min(Px(DrawerHeightLowest), highest), highest);
@@ -416,8 +436,8 @@ namespace Kans
         m_DrawerReveal     = std::min(1.0f, m_DrawerReveal + io.DeltaTime / DrawerSlideSeconds);
         const float eased  = 1.0f - (1.0f - m_DrawerReveal) * (1.0f - m_DrawerReveal) * (1.0f - m_DrawerReveal);
         const float shown  = std::max(1.0f, std::floor(height * eased));
-        ImGui::SetNextWindowPos({main->WorkPos.x + margin, bottom - shown});
-        ImGui::SetNextWindowSize({main->WorkSize.x - 2.0f * margin, shown});
+        ImGui::SetNextWindowPos({left, bottom - shown});
+        ImGui::SetNextWindowSize({right - left, shown});
         ImGui::SetNextWindowViewport(main->ID);
         if (m_DrawerFocus)
         {

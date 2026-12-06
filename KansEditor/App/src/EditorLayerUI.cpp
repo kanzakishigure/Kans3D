@@ -238,10 +238,9 @@ namespace Kans
         ImGui::PopStyleVar(4);
         DrawMenuBar();
         const ImGuiID dockspace = ImGui::GetID("EditorDockSpace");
-        // The status bar takes the bottom band; drawers slide up from it over the dock space.
-        const ImVec2 layout {ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y - PanelManager::StatusBarHeight()};
-        m_Panels.PrepareDockSpace(dockspace, layout);
-        ImGui::DockSpace(dockspace, layout);
+        // The status bar takes the bottom band; drawers slide up from it over the dock space. The layout keeps a
+        // gap from the band, the status bar and the window's edges.
+        m_Panels.DrawDockSpace(dockspace);
         m_Panels.DrawStatusBar();
         DrawSceneFileDialogs();
         ImGui::End();
