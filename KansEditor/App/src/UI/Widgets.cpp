@@ -318,4 +318,65 @@ namespace Kans::Widgets
         draw->ChannelsMerge();
         return max.x + pad;
     }
+
+    namespace
+    {
+        ImGuiID s_Prompt = 0; // The prompt being drawn: its size is kept for centring it the next frame.
+    } // namespace
+
+    void BeginWindowPrompt(const char* title, ImVec2 areaMin, ImVec2 areaMax, ImVec2 size, bool focus)
+    {
+        const ImGuiStyle& style  = ImGui::GetStyle();
+        ImGuiWindow*      host   = ImGui::GetCurrentWindow();
+        const ImVec2      center = host->Rect().GetCenter();
+        // Over the window's content, after it: the block is the window under the mouse there.
+        ImGui::SetCursorScreenPos(areaMin);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, style.Colors[ImGuiCol_ModalWindowDimBg]);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 0.0f);
+        ImGui::BeginChild("##WindowPromptBlock",
+                          {areaMax.x - areaMin.x, areaMax.y - areaMin.y},
+                          ImGuiChildFlags_None,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings);
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor();
+
+        s_Prompt                = ImGui::GetID(title);
+        ImGuiStorage* storage   = ImGui::GetStateStorage();
+        const ImVec2  measured  = {storage->GetFloat(s_Prompt, size.x), storage->GetFloat(s_Prompt + 1, size.y)};
+        ImVec2        corner    = {IM_ROUND(center.x - measured.x * 0.5f), IM_ROUND(center.y - measured.y * 0.5f)};
+        corner.x                = std::max(areaMin.x, std::min(corner.x, areaMax.x - measured.x));
+        corner.y                = std::max(areaMin.y, std::min(corner.y, areaMax.y - measured.y));
+        ImGui::SetCursorScreenPos(corner);
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, style.Colors[ImGuiCol_PopupBg]);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, style.PopupBorderSize);
+        ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, style.PopupRounding);
+        if (focus)
+            ImGui::SetNextWindowFocus();
+        ImGuiChildFlags flags = ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding;
+        if (size.x <= 0.0f)
+            flags |= ImGuiChildFlags_AutoResizeX;
+        if (size.y <= 0.0f)
+            flags |= ImGuiChildFlags_AutoResizeY;
+        if (size.x <= 0.0f || size.y <= 0.0f)
+            flags |= ImGuiChildFlags_AlwaysAutoResize;
+        ImGui::BeginChild(s_Prompt, size, flags, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollbar);
+        ImGui::PopStyleVar(2);
+        ImGui::PopStyleColor();
+        ImGui::TextUnformatted(title, ImGui::FindRenderedTextEnd(title));
+        ImGui::Separator();
+    }
+
+    void EndWindowPrompt()
+    {
+        const ImVec2 size = ImGui::GetWindowSize();
+        ImGui::EndChild();
+        ImGuiStorage* storage = ImGui::GetStateStorage();
+        storage->SetFloat(s_Prompt, size.x);
+        storage->SetFloat(s_Prompt + 1, size.y);
+        ImGui::EndChild();
+    }
+
+    bool WindowPromptHasKeys() { return ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows); }
 } // namespace Kans::Widgets

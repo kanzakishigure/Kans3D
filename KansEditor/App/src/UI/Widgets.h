@@ -57,4 +57,13 @@ namespace Kans::Widgets
     // Draws `contents` at `position` on a translucent pill floating over the viewport;
     // returns the pill's right edge.
     float OverlayGroup(ImVec2 position, const std::function<void()>& contents);
+
+    // A prompt that blocks only the window it is drawn in (the project browser's window, the launcher), not the
+    // whole editor as a modal popup does. Call last in that window: [areaMin, areaMax] (screen pixels, the window's
+    // content) is dimmed and takes no clicks, and the prompt is drawn centred on the window, titled `title`. A zero
+    // `size` axis fits the contents. `focus` gives it the keyboard (when it appears). Always call EndWindowPrompt.
+    void BeginWindowPrompt(const char* title, ImVec2 areaMin, ImVec2 areaMax, ImVec2 size, bool focus);
+    void EndWindowPrompt();
+    // Inside a window prompt: whether its window has the keyboard (Enter and Esc then belong to the prompt).
+    bool WindowPromptHasKeys();
 } // namespace Kans::Widgets

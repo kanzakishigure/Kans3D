@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <ctime>
+#include <utility>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <misc/cpp/imgui_stdlib.h>
@@ -127,8 +128,19 @@ namespace Kans
             m_Error = std::get<AssetError>(selection).Message;
     }
 
+    std::string ProjectBrowser::OpenPrompt() const
+    {
+        if (m_Browser.IsOpen())
+            return m_Browser.GetTitle();
+        if (m_CreatePromptOpen || m_AskCreateProjectFile)
+            return "Create Project File?";
+        return {};
+    }
+
     std::optional<fs::path> ProjectBrowser::Draw()
     {
+        m_AreaMin = ImGui::GetCursorScreenPos();
+        m_AreaMax = {m_AreaMin.x + ImGui::GetContentRegionAvail().x, m_AreaMin.y + ImGui::GetContentRegionAvail().y};
         const float sidebar = 210.0f;
         DrawSidebar(sidebar);
         ImGui::SameLine(0, 0);
@@ -264,7 +276,7 @@ namespace Kans
 
             // Arrow keys move the selection; typing in the search box keeps them.
             const bool keys = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive() &&
-                              !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId);
+                              !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && OpenPrompt().empty();
             const std::pair<ImGuiKey, Launcher::GridMove> moves[] = {{ImGuiKey_LeftArrow, Launcher::GridMove::Left},
                                                                      {ImGuiKey_RightArrow, Launcher::GridMove::Right},
                                                                      {ImGuiKey_UpArrow, Launcher::GridMove::Up},
@@ -320,7 +332,7 @@ namespace Kans
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - ButtonWidth(openLabel));
         if (PrimaryButton(openLabel, canOpen) ||
             (canOpen && !ImGui::IsAnyItemActive() &&
-             !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) &&
+             !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId) && OpenPrompt().empty() &&
              (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false))))
             Request(current[m_SelectedRecent].ProjectFile);
     }
@@ -581,7 +593,9 @@ namespace Kans
 
     void ProjectBrowser::DrawDialogs()
     {
-        if (auto chosen = m_Browser.Draw())
+        // Prompts block only the window the browser is in (its content dimmed and not clickable): the editor
+        // behind the browser's window stays usable.
+        if (auto chosen = m_Browser.DrawInWindow(m_AreaMin, m_AreaMax))
         {
             if (m_BrowseTarget == BrowseTarget::Project)
                 Request(*chosen);
@@ -590,31 +604,27 @@ namespace Kans
             m_BrowseTarget = BrowseTarget::None;
         }
 
-        if (m_AskCreateProjectFile)
+        const bool appearing = std::exchange(m_AskCreateProjectFile, false);
+        m_CreatePromptOpen   = m_CreatePromptOpen || appearing;
+        if (!m_CreatePromptOpen)
+            return;
+        Widgets::BeginWindowPrompt("Create Project File?", m_AreaMin, m_AreaMax, {0.0f, 0.0f}, appearing);
+        const auto name = m_MissingProjectFolder.filename().u8string();
+        ImGui::Text("%s has no project file.", m_MissingProjectFolder.u8string().c_str());
+        ImGui::Text("Create %s.kproj there and open the folder as a project?", name.c_str());
+        ImGui::Dummy({0, 6.0f});
+        if (PrimaryButton("Create and Open"))
         {
-            ImGui::OpenPopup("Create Project File?");
-            m_AskCreateProjectFile = false;
+            auto created = Launcher::CreateProjectFile(m_MissingProjectFolder);
+            if (auto* file = std::get_if<fs::path>(&created))
+                m_Result = *file;
+            else
+                m_Error = std::get<AssetError>(created).Message;
+            m_CreatePromptOpen = false;
         }
-        ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
-        if (ImGui::BeginPopupModal("Create Project File?", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings))
-        {
-            const auto name = m_MissingProjectFolder.filename().u8string();
-            ImGui::Text("%s has no project file.", m_MissingProjectFolder.u8string().c_str());
-            ImGui::Text("Create %s.kproj there and open the folder as a project?", name.c_str());
-            ImGui::Dummy({0, 6.0f});
-            if (PrimaryButton("Create and Open"))
-            {
-                auto created = Launcher::CreateProjectFile(m_MissingProjectFolder);
-                if (auto* file = std::get_if<fs::path>(&created))
-                    m_Result = *file;
-                else
-                    m_Error = std::get<AssetError>(created).Message;
-                ImGui::CloseCurrentPopup();
-            }
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-                ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel") || (Widgets::WindowPromptHasKeys() && ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
+            m_CreatePromptOpen = false;
+        Widgets::EndWindowPrompt();
     }
 } // namespace Kans

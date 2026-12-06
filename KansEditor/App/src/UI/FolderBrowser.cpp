@@ -2,9 +2,11 @@
 #include "Kans3D/ImGui/EditorTheme.h"
 #include <algorithm>
 #include <cctype>
+#include <utility>
 #include <imgui.h>
 #include <misc/cpp/imgui_stdlib.h>
 #include "EditorIcons.h"
+#include "Widgets.h"
 #include "Kans3D/Project/ProjectFile.h"
 #include "KansEditorCore/Launcher/LauncherModel.h"
 #if defined(_WIN32)
@@ -30,6 +32,7 @@ namespace Kans
         m_Extension     = std::move(extension);
         m_Title         = title;
         m_OpenRequested = true;
+        m_Open          = true;
         // Start at the nearest folder that still exists.
         auto            directory = start.empty() ? Launcher::HomeDirectory() : fs::absolute(start);
         std::error_code ec;
@@ -91,8 +94,39 @@ namespace Kans
                                  ImGuiCond_Appearing);
         ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
         if (!ImGui::BeginPopupModal(m_Title.c_str(), nullptr, ImGuiWindowFlags_NoSavedSettings))
+        {
+            m_Open = false;
             return std::nullopt;
+        }
+        bool close  = false;
+        auto chosen = DrawContents(true, close);
+        if (close || chosen)
+        {
+            ImGui::CloseCurrentPopup();
+            m_Open = false;
+        }
+        ImGui::EndPopup();
+        return chosen;
+    }
 
+    std::optional<fs::path> FolderBrowser::DrawInWindow(ImVec2 areaMin, ImVec2 areaMax)
+    {
+        if (!m_Open)
+            return std::nullopt;
+        const bool appearing = std::exchange(m_OpenRequested, false);
+        // As the modal's first size, within the window's content.
+        const ImVec2 size {std::min(720.0f, areaMax.x - areaMin.x - 40.0f), std::min(480.0f, areaMax.y - areaMin.y - 40.0f)};
+        Widgets::BeginWindowPrompt(m_Title.c_str(), areaMin, areaMax, size, appearing);
+        bool close  = false;
+        auto chosen = DrawContents(Widgets::WindowPromptHasKeys(), close);
+        Widgets::EndWindowPrompt();
+        if (close || chosen)
+            m_Open = false;
+        return chosen;
+    }
+
+    std::optional<fs::path> FolderBrowser::DrawContents(bool keys, bool& close)
+    {
         std::optional<fs::path> chosen;
         std::optional<fs::path> navigate;
         // Path bar: up, home, drives, then an editable path.
@@ -195,17 +229,14 @@ namespace Kans
         const bool accepted = ImGui::Button(accept);
         ImGui::EndDisabled();
         if (canAccept &&
-            (accepted || (!pathSubmitted && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Enter, false))))
+            (accepted || (keys && !pathSubmitted && !ImGui::IsAnyItemActive() && ImGui::IsKeyPressed(ImGuiKey_Enter, false))))
             chosen = m_Selected.empty() ? m_Directory : m_Selected;
         ImGui::SameLine();
-        if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-            ImGui::CloseCurrentPopup();
+        if (ImGui::Button("Cancel") || (keys && ImGui::IsKeyPressed(ImGuiKey_Escape, false)))
+            close = true;
 
         if (navigate)
             Navigate(*navigate);
-        if (chosen)
-            ImGui::CloseCurrentPopup();
-        ImGui::EndPopup();
         return chosen;
     }
 } // namespace Kans

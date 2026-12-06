@@ -41,6 +41,9 @@ namespace Kans
         const std::string& GetError() const { return m_Error; }
         // Shows `error` there (the Hub's failed editor launch).
         void SetError(std::string error) { m_Error = std::move(error); }
+        // The title of the prompt open over the browser ("Open Project", "Choose Location", "Create Project File?"),
+        // empty when none. A prompt blocks only the window the browser is in.
+        std::string OpenPrompt() const;
         // Adds "Benchmark..." to the recent cards' menus (the Hub only): `action` gets the .kproj.
         void SetBenchmarkAction(std::function<void(const std::filesystem::path&)> action)
         {
@@ -74,6 +77,9 @@ namespace Kans
         // A folder chosen in Open Project that has no .kproj yet.
         std::filesystem::path                 m_MissingProjectFolder;
         bool                                  m_AskCreateProjectFile = false;
+        bool                                  m_CreatePromptOpen     = false;
+        // The content Draw fills (screen pixels): what a prompt dims and blocks.
+        ImVec2                                m_AreaMin {}, m_AreaMax {};
         FolderBrowser                         m_Browser;
         std::vector<Card>                     m_Cards; // Parallel to m_Recent.Entries().
         // Thumbnail textures load when first drawn and go with the browser.
