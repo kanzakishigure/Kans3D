@@ -296,6 +296,12 @@ namespace Kans
         panel->FocusRequest = true;
         if (m_Drawer == id)
             CloseDrawer();
+        // From its sidebar: back where it was in the layout.
+        if (IsInSidebar(id))
+        {
+            m_PendingDocks.erase(std::remove(m_PendingDocks.begin(), m_PendingDocks.end(), id), m_PendingDocks.end());
+            RestoreFromSidebar(id);
+        }
     }
 
     void PanelManager::Draw()
@@ -350,11 +356,10 @@ namespace Kans
             if (panel.Spec.NoPadding)
                 ImGui::PopStyleVar();
             // Right-click on a panel's tab (the last item after Begin): Dock to Sidebar, enabled in the main window's
-            // layout, greyed out in a floating window (it has no sidebars). Drawer panels keep the drawer rules.
+            // layout, greyed out in a floating window (it has no sidebars) and while the panel shows as its drawer.
             bool               toSidebar = false;
             const ImGuiWindow* current   = ImGui::GetCurrentWindowRead(); // Not GetCurrentWindow: it hides the tab from IsItemHovered.
-            const bool         tabbed    = current->DockIsActive && current->DockNode &&
-                                  std::find(m_Drawers.begin(), m_Drawers.end(), panel.Spec.ID) == m_Drawers.end();
+            const bool         tabbed    = current->DockIsActive && current->DockNode;
             if (tabbed && ImGui::BeginPopupContextItem("##PanelTabMenu"))
             {
                 Widgets::PushMenuStyle();
@@ -677,8 +682,8 @@ namespace Kans
     bool PanelManager::CanDockToSidebar(const std::string& id) const
     {
         const Panel* panel = Find(id);
-        if (!panel || !panel->Open || IsInSidebar(id) || !m_DockSpace ||
-            std::find(m_Drawers.begin(), m_Drawers.end(), id) != m_Drawers.end())
+        // A drawer panel only while it is docked, not while it shows as its status-bar drawer.
+        if (!panel || !panel->Open || IsInSidebar(id) || !m_DockSpace || m_Drawer == id)
             return false;
         const ImGuiWindow* window = ImGui::FindWindowByName(WindowName(*panel).c_str());
         return window && window->DockIsActive && window->DockNode &&
@@ -835,7 +840,7 @@ namespace Kans
         const std::string shown   = ShownSidebarPanel();
         const float       pad     = Px(12.0f);
         float             y       = strip.Min.y;
-        std::string       restore;
+        std::string       restore, close;
         for (const auto& id : tabs)
         {
             const Panel* panel = Find(id);
@@ -855,7 +860,10 @@ namespace Kans
                 ToggleSidebarPanel(id);
             const bool active = ShownSidebarPanel() == id;
             draw->AddRectFilled(tab.Min, tab.Max,
-                                ImGui::GetColorU32(active ? ImGuiCol_TabSelected : hovered ? ImGuiCol_TabHovered : ImGuiCol_Tab),
+                                // An idle tab: a light fill over the background, so it reads as a button.
+                                active    ? ImGui::GetColorU32(ImGuiCol_TabSelected) :
+                                hovered   ? ImGui::GetColorU32(ImGuiCol_TabHovered) :
+                                            ImGui::GetColorU32(ImGuiCol_TabHovered, 0.5f),
                                 ImGui::GetStyle().TabRounding);
             if (active) // The selected tab's line, on the side facing the layout.
             {
@@ -864,11 +872,14 @@ namespace Kans
                 draw->AddLine({x, tab.Min.y}, {x, tab.Max.y}, ImGui::GetColorU32(ImGuiCol_TabSelectedOverline), Px(2.0f));
             }
             AddVerticalText(draw, tab.GetCenter(), ImGui::GetColorU32(active || hovered ? ImGuiCol_Text : ImGuiCol_TextDisabled), title);
+            // The slid-out panel has no close button: its tab's menu closes it.
             if (ImGui::BeginPopupContextItem("##SidebarTabMenu"))
             {
                 Widgets::PushMenuStyle();
                 if (Widgets::IconMenuItem(ICON_FA_WINDOW_RESTORE, "Restore from Sidebar"))
                     restore = id;
+                if (Widgets::IconMenuItem(ICON_FA_XMARK, "Close", nullptr, false, panel->Spec.Closable))
+                    close = id;
                 Widgets::PopMenuStyle();
                 ImGui::EndPopup();
             }
@@ -878,6 +889,8 @@ namespace Kans
         (void)shown;
         if (!restore.empty())
             RestoreFromSidebar(restore);
+        if (!close.empty())
+            Close(close);
     }
 
     void PanelManager::DrawSidebar()
@@ -955,8 +968,9 @@ namespace Kans
                     continue;
                 if (!Widgets::IconMenuItem(panel.Spec.Icon, panel.Spec.Title.c_str(), panel.Spec.Shortcut, panel.Open, panel.Spec.Closable))
                     continue;
-                // A panel with a drawer opens docked (its previous dock area, else the bottom area).
-                if (!panel.Open && std::find(m_Drawers.begin(), m_Drawers.end(), panel.Spec.ID) != m_Drawers.end())
+                // A panel with a drawer opens docked (its previous dock area, else the bottom area); in a sidebar, there.
+                if (!panel.Open && !IsInSidebar(panel.Spec.ID) &&
+                    std::find(m_Drawers.begin(), m_Drawers.end(), panel.Spec.ID) != m_Drawers.end())
                     DockInLayout(panel.Spec.ID);
                 else if (panel.Open && m_Collapse.IsWindowHidden(WindowName(panel).c_str()))
                     Open(panel.Spec.ID); // Hidden beside another panel: shown and focused, not closed.

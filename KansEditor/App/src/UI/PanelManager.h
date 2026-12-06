@@ -93,13 +93,15 @@ namespace Kans
             Right,
         };
         static float SidebarStripWidth();
-        // Whether the panel's tab offers Dock to Sidebar: docked in the main window's layout and not a drawer panel.
+        // Whether the panel's tab offers Dock to Sidebar: docked in the main window's layout (a drawer panel while it
+        // is docked, not while it shows as its drawer).
         bool CanDockToSidebar(const std::string& id) const;
         // Takes the panel out of the layout into the sidebar on the side of the window its node is on (its centre
         // left of the layout's centre: the left one).
         void DockToSidebar(const std::string& id);
         // Back into the layout: its previous dock node when the layout still has it, else a new split on that side.
         void RestoreFromSidebar(const std::string& id);
+        // A sidebar tab's right-click menu also has Close (the slid-out panel has no close button of its own).
         bool IsInSidebar(const std::string& id) const;
         // The open panels in that sidebar, top to bottom.
         std::vector<std::string> SidebarTabs(SidebarSide side) const;
