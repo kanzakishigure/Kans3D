@@ -59,12 +59,14 @@ namespace Kans
     DockDropCorners RoundedDockDropCorners(const ImRect& outer, const ImRect& inner, float radius);
 
     // Docking drop zones drawn by the editor in place of ImGui's target squares. ImGui docks only while Shift
-    // is held (its own path, unchanged); a normal drag of a panel or tab is detected here, its zones are drawn
-    // over the hovered node, and the release docks it through the DockBuilder API.
+    // is held (its own path, unchanged); a normal drag of a tab is detected here, its zones are drawn over the
+    // hovered node, and the release docks it through the DockBuilder API. A window dragged by its title bar's
+    // blank area only moves (translucent, as a dragged tab).
     class DockDropOverlay
     {
     public:
-        // ImGui's own docking preview only with Shift held; the payload translucent on that path too.
+        // ImGui's own docking preview only with Shift held (the payload translucent on that path too), and a tab
+        // bar on every floating panel.
         static void Configure(ImGuiIO& io);
 
         // Follows the drag, draws the zones and the ghost, and keeps the previewed dock on release.
@@ -100,6 +102,7 @@ namespace Kans
         };
 
         static ImGuiWindow* DraggedWindow();
+        static bool         PressedOnTab(ImVec2 point);
         static const char*  WindowName() { return "##DockDropOverlay"; }
         static Target       FindTarget(ImGuiWindow* dragged);
         void                Draw(const Target& target, ImGuiWindow* dragged) const;
@@ -108,6 +111,7 @@ namespace Kans
         Target                   m_Target;
         std::vector<std::string> m_Payload;
         bool                     m_Dragging = false;
+        bool                     m_TabDrag  = false; // The drag started on a tab (else on a title bar's blank area).
         float                    m_Fade     = 0.0f;
         float                    m_Move     = 1.0f;
         ImRect                   m_From, m_Shown;

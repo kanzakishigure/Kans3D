@@ -10,6 +10,7 @@ namespace Kans
         constexpr float FadeSeconds = 0.1f;  // The overlay fades in when a target is first hovered.
         constexpr float MoveSeconds = 0.08f; // The result frame moves between zones.
         constexpr float GhostAlpha  = 0.6f;  // The dragged panel while it follows the mouse.
+        constexpr float FaintFrameAlpha = 0.5f;  // The layout's frame during a tab drag, away from its edges.
 
         bool Inside(const ImRect& rect, ImVec2 point)
         {
@@ -108,6 +109,21 @@ namespace Kans
 
         ImRect Inset(const ImRect& rect, float by) { return {rect.Min.x + by, rect.Min.y + by, rect.Max.x - by, rect.Max.y - by}; }
 
+        // A tab of `node`'s tab bar under `point`.
+        bool OnTab(const ImGuiDockNode* node, ImVec2 point)
+        {
+            if (!node || !node->TabBar || node->IsHiddenTabBar() || node->IsNoTabBar())
+                return false;
+            const ImGuiTabBar& bar = *node->TabBar;
+            for (const ImGuiTabItem& tab : bar.Tabs)
+            {
+                const float x = bar.BarRect.Min.x + tab.Offset;
+                if (Inside({x, bar.BarRect.Min.y, x + tab.Width, bar.BarRect.Max.y}, point))
+                    return true;
+            }
+            return false;
+        }
+
         ImU32 Colour(ImVec4 colour, float alpha)
         {
             colour.w = alpha;
@@ -119,6 +135,20 @@ namespace Kans
     {
         const ImVec2 mouse = geometry.Mouse;
         DockDropZone zone;
+        const ImRect& node = geometry.Node;
+        // The zones divide the node below its tab bar; the tab bar itself docks as a tab.
+        ImRect area = node;
+        if (HasArea(geometry.TabBar))
+            area.Min.y = std::min(std::max(node.Min.y, geometry.TabBar.Max.y), node.Max.y);
+        const bool inNode = HasArea(node) && Inside(node, mouse);
+        // A tab bar always docks as a tab, also along the layout's top edge.
+        if (inNode && HasArea(geometry.TabBar) && Inside(geometry.TabBar, mouse))
+        {
+            zone.Side   = DockDropSide::Tab;
+            zone.Result = node;
+            zone.Zones  = area;
+            return zone;
+        }
         // The layout-edge band wins over the panel zones below it.
         if (HasArea(geometry.Layout) && Inside(geometry.Layout, mouse))
         {
@@ -137,15 +167,10 @@ namespace Kans
                 return zone;
             }
         }
-        const ImRect& node = geometry.Node;
-        if (!HasArea(node) || !Inside(node, mouse))
+        if (!inNode)
             return zone;
-        // The zones divide the node below its tab bar; the tab bar itself docks as a tab.
-        ImRect area = node;
-        if (HasArea(geometry.TabBar))
-            area.Min.y = std::min(std::max(node.Min.y, geometry.TabBar.Max.y), node.Max.y);
         zone.Zones = area;
-        if ((HasArea(geometry.TabBar) && Inside(geometry.TabBar, mouse)) || (HasArea(area) && Inside(InnerRect(area), mouse)))
+        if (HasArea(area) && Inside(InnerRect(area), mouse))
         {
             zone.Side   = DockDropSide::Tab;
             zone.Result = node;
@@ -200,6 +225,8 @@ namespace Kans
     void DockDropOverlay::Configure(ImGuiIO& io)
     {
         io.ConfigDockingWithShift          = true;
+        // Every floating panel shows its tab, as docked ones do: its tab docks, the bar's blank area moves it.
+        io.ConfigDockingAlwaysTabBar = true;
         io.ConfigDockingTransparentPayload = true;
     }
 
@@ -294,9 +321,23 @@ namespace Kans
             target.Viewport = plain->Viewport;
         }
         else
+        {
+            // Over no layout: the faint frame goes around the dock space of the viewport under the mouse.
+            for (int n = 0; n < g.DockContext.Nodes.Data.Size; ++n)
+                if (auto* node = static_cast<ImGuiDockNode*>(g.DockContext.Nodes.Data[n].val_p))
+                    if (node->IsRootNode() && node->IsDockSpace() && node->HostWindow && node->HostWindow->Active &&
+                        node->HostWindow->Viewport == viewport)
+                    {
+                        target.Layout   = node->Rect();
+                        target.Viewport = viewport;
+                        break;
+                    }
             return target;
+        }
         target.Zone     = FindDockDropZone(geometry);
         target.NodeRect = geometry.Node;
+        if (!target.Viewport)
+            target.Viewport = viewport;
         target.TabBar   = geometry.TabBar;
         target.Layout   = geometry.Layout;
         if (!target.Zone.LayoutEdge && root && !target.Node)
@@ -304,10 +345,32 @@ namespace Kans
         return target;
     }
 
+    bool DockDropOverlay::PressedOnTab(ImVec2 point)
+    {
+        ImGuiContext& g = *GImGui;
+        for (ImGuiWindow* window = g.HoveredWindow; window;)
+        {
+            if (window->DockIsActive && window->DockNode)
+                return OnTab(window->DockNode, point);
+            if (window->DockNodeAsHost)
+                return OnTab(LeafAt(window->DockNodeAsHost, point), point);
+            if (window->Flags & ImGuiWindowFlags_ChildWindow)
+            {
+                window = window->ParentWindow;
+                continue;
+            }
+            return false; // A title bar without a tab (floating panels have a tab bar: see Configure).
+        }
+        return false;
+    }
+
     void DockDropOverlay::Update()
     {
-        ImGuiContext& g       = *GImGui;
-        ImGuiWindow*  dragged = DraggedWindow();
+        ImGuiContext& g = *GImGui;
+        // A tab dragged docks; a window moved by its title bar's blank area only moves.
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            m_TabDrag = PressedOnTab(g.IO.MouseClickedPos[ImGuiMouseButton_Left]);
+        ImGuiWindow* dragged = DraggedWindow();
         if (!dragged)
         {
             // The release: the dock previewed in the last frame of the drag.
@@ -341,11 +404,19 @@ namespace Kans
                         vertex.col        = (vertex.col & ~IM_COL32_A_MASK) | (ImU32(float(alpha) * GhostAlpha) << IM_COL32_A_SHIFT);
                     }
 
-        Target target = FindTarget(dragged);
-        if (target.Zone.Side == DockDropSide::None)
+        if (!m_TabDrag)
         {
             m_Target = {};
             m_Fade   = 0.0f;
+            return;
+        }
+        Target target = FindTarget(dragged);
+        if (target.Zone.Side == DockDropSide::None)
+        {
+            // No zone: only the faint frame around the layout under the mouse.
+            m_Target = target;
+            m_Fade   = 0.0f;
+            Draw(m_Target, dragged);
             return;
         }
         const float dt = g.IO.DeltaTime;
@@ -414,6 +485,14 @@ namespace Kans
             draw->AddRect(shown.Min, shown.Max, Colour(theme.Warning, m_Fade), rounding, 0, bold);
             return;
         }
+        // While a tab is dragged, a faint frame around the whole layout says its edges take a new area.
+        if (HasArea(target.Layout))
+        {
+            const ImRect layout = Inset(target.Layout, thin * 0.5f);
+            draw->AddRect(layout.Min, layout.Max, Colour(theme.Warning, FaintFrameAlpha), ImGui::GetStyle().WindowRounding, 0, thin);
+        }
+        if (target.Zone.Side == DockDropSide::None)
+            return;
         // Everything below the tab bar, on one inset area: the outline, the diagonals and the fills meet there.
         const ImRect zones = Inset(target.Zone.Zones, thin);
         if (!HasArea(zones))
