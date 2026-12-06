@@ -35,6 +35,7 @@ namespace Kans
         m_PropertiesPanel.SetCreateVideoTarget(
             [this](Entity player, bool browserFolder) { CreateVideoTarget(player, browserFolder); });
         m_Panels.InstallSettingsHandler();
+        DockDropOverlay::Configure(ImGui::GetIO());
         m_ContentBrowserPanel.InstallSettingsHandler();
         // The splash keeps the window's own titlebar, so it can be moved and closed while loading.
         m_Titlebar.Attach(Application::Get().GetWindow());

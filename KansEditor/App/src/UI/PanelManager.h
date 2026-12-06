@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <vector>
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
+#include "DockDropOverlay.h"
 #include "IniSection.h"
 
 struct ImGuiWindow;
@@ -70,7 +71,7 @@ namespace Kans
 
         // Call inside the dock host window before ImGui::DockSpace. Builds the
         // default layout on first use or after ResetLayout().
-        // Also docks the panels DockInLayout asked for.
+        // Also docks the panels DockInLayout asked for, and the panel released on a drop zone.
         void PrepareDockSpace(ImGuiID dockspace, ImVec2 size);
         void ResetLayout() { m_ResetLayout = true; }
 
@@ -97,6 +98,9 @@ namespace Kans
         ImGuiWindow* DrawerWindow() const;
 
         void Draw();
+        // The docking drop zones while a panel or tab is dragged; call after every window of the frame.
+        void                   DrawDockDropOverlay() { m_DockDrop.Update(); }
+        const DockDropOverlay& DockDrop() const { return m_DockDrop; }
         // Asset editors own their window/close lifecycle, but share the same recovery boundary.
         void DrawStandalone(const std::string& id, const std::string& title, const std::function<void()>& draw);
         void DrawWindowMenu();
@@ -145,5 +149,6 @@ namespace Kans
         float                                  m_StatusBarTop = 0.0f, m_LayoutTop = 0.0f;
         std::unordered_map<std::string, float> m_DrawerHeights; // Dragged this session, pixels.
         EditorPreferencesStore*                m_Preferences = nullptr;
+        DockDropOverlay                        m_DockDrop;
     };
 } // namespace Kans

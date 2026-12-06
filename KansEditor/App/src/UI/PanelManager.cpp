@@ -138,6 +138,7 @@ namespace Kans
                                             std::find(m_PendingDocks.begin(), m_PendingDocks.end(), id) == m_PendingDocks.end())
                     panel->Open = false;
         }
+        m_DockDrop.ApplyPending();
         DockPending();
     }
 

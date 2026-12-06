@@ -306,6 +306,8 @@ namespace Kans
         DrawVfxModuleEditors();
         // Bottom right of the editor window, above every panel, wherever the panels are docked.
         m_ProgressPopup.Draw(m_Progress, std::nullopt);
+        // After every window: the drop zones go over all of them, and the dragged panel is drawn.
+        m_Panels.DrawDockDropOverlay();
         Application::Get().GetImGuiLayer()->BlockEvents(m_ViewportPanel.IsFocused() || m_ViewportPanel.IsHovered());
         TrackSceneEdits();
     }
