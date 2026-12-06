@@ -2,6 +2,7 @@
 #include "EditorMenus.h"
 #include <imgui_internal.h>
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <utility>
 #include "Kans3D/ImGui/EditorTheme.h"
@@ -19,6 +20,28 @@ namespace Kans
         constexpr float BottomShare = 0.32f;
 
         std::string DrawerWindowName(const std::string& id) { return "##Drawer." + id; }
+        std::string SidebarWindowName(const std::string& id) { return "##Sidebar." + id; }
+        // The narrowest a slid-out sidebar panel gets, at scale 1.
+        constexpr float SidebarWidthLowest = 160.0f;
+        // A restored panel whose node is gone gets this share of the layout on its side.
+        constexpr float SidebarRestoreShare = 0.2f;
+
+        // `text` read top to bottom (turned a quarter clockwise), centred on `centre`.
+        void AddVerticalText(ImDrawList* draw, ImVec2 centre, ImU32 colour, const char* text)
+        {
+            const ImVec2 size  = ImGui::CalcTextSize(text);
+            const int    first = draw->VtxBuffer.Size;
+            // Laid out across, then turned: keep the glyphs that are outside the strip before turning.
+            draw->PushClipRect({-1.0e5f, -1.0e5f}, {1.0e5f, 1.0e5f}, false);
+            draw->AddText({IM_ROUND(centre.x - size.x * 0.5f), IM_ROUND(centre.y - size.y * 0.5f)}, colour, text);
+            draw->PopClipRect();
+            for (int i = first; i < draw->VtxBuffer.Size; ++i)
+            {
+                ImDrawVert& vertex = draw->VtxBuffer[i];
+                const float dx = vertex.pos.x - centre.x, dy = vertex.pos.y - centre.y;
+                vertex.pos     = {centre.x - dy, centre.y + dx};
+            }
+        }
     } // namespace
 
     void
@@ -84,6 +107,16 @@ namespace Kans
 
     void PanelManager::Open(const std::string& id, bool focus)
     {
+        if (auto* panel = Find(id); panel && IsInSidebar(id))
+        {
+            // In the sidebar: back as its tab there, slid out.
+            panel->Open = true;
+            if (focus && !IsSidebarPinned(id))
+                m_SidebarOpen = id;
+            else if (focus)
+                m_SidebarOpen.clear();
+            return;
+        }
         if (auto* panel = Find(id))
         {
             panel->Reopened     = panel->Reopened || !panel->Open;
@@ -95,7 +128,11 @@ namespace Kans
     void PanelManager::Close(const std::string& id)
     {
         if (auto* panel = Find(id); panel && panel->Spec.Closable)
+        {
             panel->Open = false;
+            if (m_SidebarOpen == id)
+                m_SidebarOpen.clear();
+        }
     }
 
     void PanelManager::Toggle(const std::string& id)
@@ -140,6 +177,20 @@ namespace Kans
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         // Below the menu band, above the status bar, between the window's edges: a gap on every side.
         m_LayoutRect = {from.x + gap, from.y + gap, from.x + avail.x - gap, from.y + avail.y - StatusBarHeight() - gap};
+        // A sidebar holding a panel takes a strip of its own on its edge; the layout shrinks by it and a gap.
+        m_SidebarTabRects.clear();
+        m_SidebarHovered.clear();
+        const float strip = SidebarStripWidth();
+        if (const auto tabs = SidebarTabs(SidebarSide::Left); !tabs.empty())
+        {
+            DrawSidebarStrip(tabs, {m_LayoutRect.Min.x, m_LayoutRect.Min.y, m_LayoutRect.Min.x + strip, m_LayoutRect.Max.y});
+            m_LayoutRect.Min.x += strip + gap;
+        }
+        if (const auto tabs = SidebarTabs(SidebarSide::Right); !tabs.empty())
+        {
+            DrawSidebarStrip(tabs, {m_LayoutRect.Max.x - strip, m_LayoutRect.Min.y, m_LayoutRect.Max.x, m_LayoutRect.Max.y});
+            m_LayoutRect.Max.x -= strip + gap;
+        }
         const ImVec2 size {std::max(1.0f, m_LayoutRect.GetWidth()), std::max(1.0f, m_LayoutRect.GetHeight())};
         PrepareDockSpace(dockspace, size);
         ImGui::SetCursorScreenPos(m_LayoutRect.Min);
@@ -155,6 +206,11 @@ namespace Kans
         {
             m_ResetLayout = false;
             m_Collapse.Reset();
+            // Every panel back in the default layout: no sidebars.
+            m_Sidebar.clear();
+            m_SidebarOpen.clear();
+            m_PendingRestores.clear();
+            ImGui::MarkIniSettingsDirty();
             ImGui::DockBuilderRemoveNode(dockspace);
             ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
             ImGui::DockBuilderSetNodeSize(dockspace, size);
@@ -183,6 +239,7 @@ namespace Kans
         }
         m_DockDrop.ApplyPending();
         DockPending();
+        RestorePending();
     }
 
     ImGuiID PanelManager::BottomArea()
@@ -255,6 +312,13 @@ namespace Kans
             // request) brings its node back at the minimum width.
             if (!panel.Open)
                 continue;
+            // In a sidebar: drawn there (DrawSidebar), its window not submitted, so its node closes.
+            if (IsInSidebar(panel.Spec.ID))
+            {
+                panel.FocusRequest = false;
+                panel.Reopened     = false;
+                continue;
+            }
             if (panel.FocusRequest)
                 m_Collapse.Reveal(WindowName(panel).c_str());
             else if (m_Collapse.IsWindowHidden(WindowName(panel).c_str()))
@@ -285,11 +349,26 @@ namespace Kans
                 WindowName(panel).c_str(), panel.Spec.Closable ? &open : nullptr, panel.Spec.Flags);
             if (panel.Spec.NoPadding)
                 ImGui::PopStyleVar();
+            // Right-click on a panel's tab (the last item after Begin): Dock to Sidebar, enabled in the main window's
+            // layout, greyed out in a floating window (it has no sidebars). Drawer panels keep the drawer rules.
+            bool               toSidebar = false;
+            const ImGuiWindow* current   = ImGui::GetCurrentWindowRead(); // Not GetCurrentWindow: it hides the tab from IsItemHovered.
+            const bool         tabbed    = current->DockIsActive && current->DockNode &&
+                                  std::find(m_Drawers.begin(), m_Drawers.end(), panel.Spec.ID) == m_Drawers.end();
+            if (tabbed && ImGui::BeginPopupContextItem("##PanelTabMenu"))
+            {
+                Widgets::PushMenuStyle();
+                toSidebar = Widgets::IconMenuItem(ICON_FA_BARS, "Dock to Sidebar", nullptr, false, CanDockToSidebar(panel.Spec.ID));
+                Widgets::PopMenuStyle();
+                ImGui::EndPopup();
+            }
             if (visible)
                 DrawContents(panel);
             ImGui::End();
             if (!open)
                 panel.Open = false;
+            else if (toSidebar)
+                DockToSidebar(panel.Spec.ID);
         }
     }
 
@@ -374,17 +453,15 @@ namespace Kans
         }
         if (!Find(id))
             return;
-        m_Drawer        = id; // Replaces the open drawer: one at a time.
-        m_DrawerReveal  = 0.0f;
-        m_DrawerFocus   = true;
-        m_DrawerDragged = false;
+        m_Drawer            = id; // Replaces the open drawer: one at a time.
+        m_DrawerSlide       = {};
+        m_DrawerSlide.Focus = true;
     }
 
     void PanelManager::CloseDrawer()
     {
         m_Drawer.clear();
-        m_DrawerReveal  = 0.0f;
-        m_DrawerDragged = false;
+        m_DrawerSlide = {};
     }
 
     float PanelManager::DrawerHeight(const std::string& id) const
@@ -410,6 +487,128 @@ namespace Kans
         return window && window->Active ? window : nullptr;
     }
 
+    PanelManager::SlideResult PanelManager::DrawSlideOut(const std::string& name, SlideEdge edge, const ImRect& area,
+                                                         float size, float lowest, SlideState& state, Panel& panel,
+                                                         bool exempt, const std::function<void(ImGuiWindow*)>& header)
+    {
+        using EditorTheme::Px;
+        ImGuiContext&        g    = *GImGui;
+        const ImGuiIO&       io   = ImGui::GetIO();
+        const ImGuiViewport* main = ImGui::GetMainViewport();
+        const bool           side = edge != SlideEdge::Bottom;
+        const float          span = side ? area.GetWidth() : area.GetHeight();
+        const float margin  = Px(6.0f);
+        const float highest = std::max(lowest, span - margin);
+        size                = std::clamp(size, std::min(lowest, highest), highest);
+        // Slides out of its edge over the layout (the dock nodes below keep their sizes).
+        state.Reveal       = std::min(1.0f, state.Reveal + io.DeltaTime / DrawerSlideSeconds);
+        const float eased  = 1.0f - (1.0f - state.Reveal) * (1.0f - state.Reveal) * (1.0f - state.Reveal);
+        const float shown  = std::max(1.0f, std::floor(size * eased));
+        switch (edge)
+        {
+            case SlideEdge::Bottom:
+                ImGui::SetNextWindowPos({area.Min.x, area.Max.y - shown});
+                ImGui::SetNextWindowSize({area.GetWidth(), shown});
+                break;
+            case SlideEdge::Left:
+                ImGui::SetNextWindowPos(area.Min);
+                ImGui::SetNextWindowSize({shown, area.GetHeight()});
+                break;
+            case SlideEdge::Right:
+                ImGui::SetNextWindowPos({area.Max.x - shown, area.Min.y});
+                ImGui::SetNextWindowSize({shown, area.GetHeight()});
+                break;
+        }
+        ImGui::SetNextWindowViewport(main->ID);
+        if (state.Focus)
+        {
+            ImGui::SetNextWindowFocus();
+            state.Focus = false;
+        }
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, EditorTheme::Colors().Panel);
+        const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                       ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
+                                       ImGuiWindowFlags_NoScrollWithMouse;
+        ImGui::Begin(name.c_str(), nullptr, flags);
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar();
+        ImGuiWindow* window = ImGui::GetCurrentWindow();
+        const float  width  = window->Size.x;
+        const float  grip   = Px(6.0f);
+
+        // The inner edge sets the depth.
+        SlideResult result;
+        result.Size = size;
+        ImVec2 gripMin = window->Pos, gripSize {width, grip};
+        if (edge == SlideEdge::Left)
+            gripMin = {window->Pos.x + width - grip, window->Pos.y};
+        if (side)
+            gripSize = {grip, window->Size.y};
+        ImGui::SetCursorScreenPos(gripMin);
+        ImGui::InvisibleButton("##Height", gripSize);
+        const float edgeAt = edge == SlideEdge::Bottom ? window->Pos.y : edge == SlideEdge::Left ? window->Pos.x + width : window->Pos.x;
+        const float mouse  = side ? io.MousePos.x : io.MousePos.y;
+        if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+        {
+            ImGui::SetMouseCursor(side ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS);
+            const ImU32 accent = ImGui::GetColorU32(EditorTheme::Colors().Accent);
+            if (side)
+            {
+                const float x = edge == SlideEdge::Left ? edgeAt - 1.0f : edgeAt + 1.0f;
+                window->DrawList->AddLine({x, window->Pos.y}, {x, window->Pos.y + window->Size.y}, accent, Px(2.0f));
+            }
+            else
+                window->DrawList->AddLine({window->Pos.x, window->Pos.y + 1.0f}, {window->Pos.x + width, window->Pos.y + 1.0f}, accent, Px(2.0f));
+        }
+        if (ImGui::IsItemActivated())
+            state.Grab = mouse - edgeAt;
+        if (ImGui::IsItemActive() && state.Reveal >= 1.0f)
+        {
+            const float at = mouse - state.Grab;
+            const float dragged = edge == SlideEdge::Bottom ? area.Max.y - at : edge == SlideEdge::Left ? at - area.Min.x : area.Max.x - at;
+            result.Size    = std::clamp(dragged, lowest, highest);
+            result.Resized = true;
+        }
+        result.ResizeEnded = ImGui::IsItemDeactivated();
+
+        // Header: the panel's name and the caller's buttons.
+        const float row = Px(26.0f), pad = Px(8.0f);
+        ImGui::SetCursorScreenPos({window->Pos.x + pad + Px(4.0f), window->Pos.y + Px(6.0f) + (row - ImGui::GetFontSize()) * 0.5f});
+        ImGui::TextUnformatted(panel.Spec.Icon);
+        ImGui::SameLine(0.0f, Px(6.0f));
+        ImGui::TextUnformatted(panel.Spec.Title.c_str());
+        header(window);
+
+        // The panel itself, as in its docked window (clear of a side grip, which stays reachable).
+        const float bodyLeft  = window->Pos.x + (edge == SlideEdge::Right ? grip : 0.0f);
+        const float bodyWidth = side ? std::max(1.0f, width - grip) : 0.0f;
+        ImGui::SetCursorScreenPos({bodyLeft, window->Pos.y + Px(6.0f) + row + Px(4.0f)});
+        const ImGuiWindowFlags bodyFlags = panel.Spec.Flags & (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        if (ImGui::BeginChild("##Body", {bodyWidth, 0.0f}, panel.Spec.NoPadding ? ImGuiChildFlags_None : ImGuiChildFlags_AlwaysUseWindowPadding, bodyFlags))
+            DrawContents(panel);
+        ImGui::EndChild();
+
+        // A click anywhere outside it (and the popups it opened) closes it; the button that toggles it does so
+        // itself.
+        const bool clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+                             ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
+        if (clicked && !exempt && !(g.HoveredWindow && ImGui::IsWindowChildOf(g.HoveredWindow, window, true, false)))
+            result.Close = true;
+        // An item dragged out of it closes it as it leaves, so the drop target shows.
+        if (ImGui::IsDragDropActive())
+        {
+            if (g.DragDropSourceFrameCount == g.FrameCount && g.ActiveIdWindow && g.ActiveIdWindow->RootWindow == window)
+                state.Dragged = true;
+            if (state.Dragged && !window->Rect().Contains(io.MousePos))
+                result.Close = true;
+        }
+        else
+            state.Dragged = false;
+        ImGui::End();
+        return result;
+    }
+
     void PanelManager::DrawDrawer()
     {
         using EditorTheme::Px;
@@ -419,104 +618,318 @@ namespace Kans
             CloseDrawer();
             return;
         }
-        ImGuiContext&        g    = *GImGui;
-        const ImGuiIO&       io   = ImGui::GetIO();
         const ImGuiViewport* main = ImGui::GetMainViewport();
         // Over the layout, along its whole width (it follows the layout's gap).
-        const bool  inset  = m_LayoutRect.GetWidth() > 0.0f;
-        const float bottom = inset ? m_LayoutRect.Max.y :
-                             m_StatusBarTop > 0.0f ? m_StatusBarTop : main->WorkPos.y + main->WorkSize.y - StatusBarHeight();
-        const float top    = inset ? m_LayoutRect.Min.y : m_LayoutTop > 0.0f ? m_LayoutTop : main->WorkPos.y;
-        const float left   = inset ? m_LayoutRect.Min.x : main->WorkPos.x + Px(6.0f);
-        const float right  = inset ? m_LayoutRect.Max.x : main->WorkPos.x + main->WorkSize.x - Px(6.0f);
-        const float margin  = Px(6.0f);
-        const float highest = std::max(Px(DrawerHeightLowest), bottom - top - margin);
-        const float height  = std::clamp(DrawerHeight(m_Drawer), std::min(Px(DrawerHeightLowest), highest), highest);
-        // Slides up from the status bar, over the layout (the dock nodes below keep their sizes).
-        m_DrawerReveal     = std::min(1.0f, m_DrawerReveal + io.DeltaTime / DrawerSlideSeconds);
-        const float eased  = 1.0f - (1.0f - m_DrawerReveal) * (1.0f - m_DrawerReveal) * (1.0f - m_DrawerReveal);
-        const float shown  = std::max(1.0f, std::floor(height * eased));
-        ImGui::SetNextWindowPos({left, bottom - shown});
-        ImGui::SetNextWindowSize({right - left, shown});
-        ImGui::SetNextWindowViewport(main->ID);
-        if (m_DrawerFocus)
+        ImRect area = m_LayoutRect;
+        if (area.GetWidth() <= 0.0f)
         {
-            ImGui::SetNextWindowFocus();
-            m_DrawerFocus = false;
+            const float bottom = m_StatusBarTop > 0.0f ? m_StatusBarTop : main->WorkPos.y + main->WorkSize.y - StatusBarHeight();
+            const float top    = m_LayoutTop > 0.0f ? m_LayoutTop : main->WorkPos.y;
+            area = {main->WorkPos.x + Px(6.0f), top, main->WorkPos.x + main->WorkSize.x - Px(6.0f), bottom};
         }
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
-        ImGui::PushStyleColor(ImGuiCol_WindowBg, EditorTheme::Colors().Panel);
-        const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                                       ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
-                                       ImGuiWindowFlags_NoScrollWithMouse;
-        ImGui::Begin(DrawerWindowName(m_Drawer).c_str(), nullptr, flags);
-        ImGui::PopStyleColor();
-        ImGui::PopStyleVar();
-        ImGuiWindow* window = ImGui::GetCurrentWindow();
-        const float  width  = window->Size.x;
-
+        bool       dock   = false;
+        const auto result = DrawSlideOut(DrawerWindowName(m_Drawer), SlideEdge::Bottom, area, DrawerHeight(m_Drawer),
+                                         Px(DrawerHeightLowest), m_DrawerSlide, *panel, !m_StatusBarHovered.empty(),
+                                         [&](ImGuiWindow* window) {
+                                             // Dock in Layout on the right.
+                                             const float pad       = Px(8.0f);
+                                             const char* dockLabel = "Dock in Layout";
+                                             const float dockWidth =
+                                                 ImGui::CalcTextSize((std::string(ICON_FA_TABLE_COLUMNS) + "  " + dockLabel).c_str()).x + Px(16.0f);
+                                             ImGui::SetCursorScreenPos({window->Pos.x + window->Size.x - pad - dockWidth, window->Pos.y + Px(6.0f)});
+                                             dock = Widgets::TextButton(ICON_FA_TABLE_COLUMNS, dockLabel, "Dock this panel in the layout and close the drawer");
+                                         });
         // The top edge sets the height; written to the user's preferences when the drag ends.
-        ImGui::SetCursorScreenPos(window->Pos);
-        ImGui::InvisibleButton("##Height", {width, Px(6.0f)});
-        if (ImGui::IsItemHovered() || ImGui::IsItemActive())
-        {
-            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
-            window->DrawList->AddLine({window->Pos.x, window->Pos.y + 1.0f}, {window->Pos.x + width, window->Pos.y + 1.0f},
-                                      ImGui::GetColorU32(EditorTheme::Colors().Accent), Px(2.0f));
-        }
-        if (ImGui::IsItemActivated())
-            m_DrawerGrab = io.MousePos.y - window->Pos.y;
-        if (ImGui::IsItemActive() && m_DrawerReveal >= 1.0f)
-            m_DrawerHeights[m_Drawer] = std::clamp(bottom - (io.MousePos.y - m_DrawerGrab), Px(DrawerHeightLowest), highest);
-        if (ImGui::IsItemDeactivated() && m_Preferences)
+        if (result.Resized)
+            m_DrawerHeights[m_Drawer] = result.Size;
+        if (result.ResizeEnded && m_Preferences)
         {
             auto preferences                     = m_Preferences->Get();
             preferences.DrawerHeights[m_Drawer] = DrawerHeight(m_Drawer) / EditorTheme::Scale();
             m_Preferences->Set(preferences);
             (void)m_Preferences->Flush(); // A failed write keeps the height for this session.
         }
-
-        // Header: the panel's name, and Dock in Layout on the right.
-        const float row = Px(26.0f), pad = Px(8.0f);
-        ImGui::SetCursorScreenPos({window->Pos.x + pad + Px(4.0f), window->Pos.y + Px(6.0f) + (row - ImGui::GetFontSize()) * 0.5f});
-        ImGui::TextUnformatted(panel->Spec.Icon);
-        ImGui::SameLine(0.0f, Px(6.0f));
-        ImGui::TextUnformatted(panel->Spec.Title.c_str());
-        const char* dockLabel = "Dock in Layout";
-        const float dockWidth = ImGui::CalcTextSize((std::string(ICON_FA_TABLE_COLUMNS) + "  " + dockLabel).c_str()).x + Px(16.0f);
-        ImGui::SetCursorScreenPos({window->Pos.x + width - pad - dockWidth, window->Pos.y + Px(6.0f)});
-        bool dock = Widgets::TextButton(ICON_FA_TABLE_COLUMNS, dockLabel, "Dock this panel in the layout and close the drawer");
-
-        // The panel itself, as in its docked window.
-        ImGui::SetCursorScreenPos({window->Pos.x, window->Pos.y + Px(6.0f) + row + Px(4.0f)});
-        const ImGuiWindowFlags bodyFlags = panel->Spec.Flags & (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        if (ImGui::BeginChild("##Body", {0.0f, 0.0f}, panel->Spec.NoPadding ? ImGuiChildFlags_None : ImGuiChildFlags_AlwaysUseWindowPadding, bodyFlags))
-            DrawContents(*panel);
-        ImGui::EndChild();
-
-        bool close = false;
-        // A click anywhere outside the drawer (and the popups it opened) closes it; the status-bar
-        // buttons toggle it themselves.
-        const bool clicked = ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
-                             ImGui::IsMouseClicked(ImGuiMouseButton_Middle);
-        if (clicked && m_StatusBarHovered.empty() &&
-            !(g.HoveredWindow && ImGui::IsWindowChildOf(g.HoveredWindow, window, true, false)))
-            close = true;
-        // An item dragged out of the drawer closes it as it leaves, so the drop target shows.
-        if (ImGui::IsDragDropActive())
-        {
-            if (g.DragDropSourceFrameCount == g.FrameCount && g.ActiveIdWindow && g.ActiveIdWindow->RootWindow == window)
-                m_DrawerDragged = true;
-            if (m_DrawerDragged && !window->Rect().Contains(io.MousePos))
-                close = true;
-        }
-        else
-            m_DrawerDragged = false;
-        ImGui::End();
         if (dock)
             DockInLayout(panel->Spec.ID);
-        else if (close)
+        else if (result.Close)
             CloseDrawer();
+    }
+
+    // ------------------------------------------------------------------ sidebars
+
+    float PanelManager::SidebarStripWidth() { return EditorTheme::Px(30.0f); }
+
+    PanelManager::SidebarEntry* PanelManager::FindSidebar(const std::string& id)
+    {
+        for (auto& entry : m_Sidebar)
+            if (entry.ID == id)
+                return &entry;
+        return nullptr;
+    }
+
+    const PanelManager::SidebarEntry* PanelManager::FindSidebar(const std::string& id) const
+    {
+        return const_cast<PanelManager*>(this)->FindSidebar(id);
+    }
+
+    bool PanelManager::IsInSidebar(const std::string& id) const { return FindSidebar(id) && Find(id); }
+
+    bool PanelManager::CanDockToSidebar(const std::string& id) const
+    {
+        const Panel* panel = Find(id);
+        if (!panel || !panel->Open || IsInSidebar(id) || !m_DockSpace ||
+            std::find(m_Drawers.begin(), m_Drawers.end(), id) != m_Drawers.end())
+            return false;
+        const ImGuiWindow* window = ImGui::FindWindowByName(WindowName(*panel).c_str());
+        return window && window->DockIsActive && window->DockNode &&
+               ImGui::DockNodeGetRootNode(window->DockNode)->ID == m_DockSpace;
+    }
+
+    void PanelManager::DockToSidebar(const std::string& id)
+    {
+        if (!CanDockToSidebar(id))
+            return;
+        const ImGuiWindow* window = ImGui::FindWindowByName(WindowName(*Find(id)).c_str());
+        const ImRect       layout = ImGui::DockNodeGetRootNode(window->DockNode)->Rect();
+        SidebarEntry       entry;
+        entry.ID   = id;
+        entry.Side = window->DockNode->Rect().GetCenter().x < layout.GetCenter().x ? SidebarSide::Left : SidebarSide::Right;
+        // Its window keeps the node: not submitted, the node closes and stays to return to.
+        entry.Node = window->DockId;
+        m_Sidebar.push_back(entry);
+        ImGui::MarkIniSettingsDirty();
+    }
+
+    void PanelManager::RestoreFromSidebar(const std::string& id)
+    {
+        const auto found = std::find_if(m_Sidebar.begin(), m_Sidebar.end(), [&](const SidebarEntry& entry) { return entry.ID == id; });
+        if (found == m_Sidebar.end())
+            return;
+        m_PendingRestores.push_back({id, found->Side, found->Node});
+        m_Sidebar.erase(found);
+        if (m_SidebarOpen == id)
+            m_SidebarOpen.clear();
+        if (auto* panel = Find(id))
+        {
+            panel->Open         = true;
+            panel->FocusRequest = true;
+        }
+        ImGui::MarkIniSettingsDirty();
+    }
+
+    void PanelManager::RestorePending()
+    {
+        if (m_PendingRestores.empty() || !m_DockSpace)
+            return;
+        for (const auto& restore : m_PendingRestores)
+        {
+            const Panel* panel = Find(restore.ID);
+            if (!panel)
+                continue;
+            ImGuiDockNode* node = restore.Node ? ImGui::DockBuilderGetNode(restore.Node) : nullptr;
+            ImGuiID        target = 0;
+            if (node && node->IsLeafNode() && ImGui::DockNodeGetRootNode(node)->ID == m_DockSpace)
+                target = node->ID;
+            else
+                ImGui::DockBuilderSplitNode(m_DockSpace,
+                                            restore.Side == SidebarSide::Left ? ImGuiDir_Left : ImGuiDir_Right,
+                                            SidebarRestoreShare,
+                                            &target,
+                                            nullptr);
+            if (target)
+                ImGui::DockBuilderDockWindow(WindowName(*panel).c_str(), target);
+        }
+        m_PendingRestores.clear();
+        ImGui::DockBuilderFinish(m_DockSpace);
+    }
+
+    std::vector<std::string> PanelManager::SidebarTabs(SidebarSide side) const
+    {
+        std::vector<std::string> tabs;
+        for (const auto& entry : m_Sidebar)
+            if (entry.Side == side && IsOpen(entry.ID))
+                tabs.push_back(entry.ID);
+        return tabs;
+    }
+
+    PanelManager::SidebarSide PanelManager::SidebarSideOf(const std::string& id) const
+    {
+        const SidebarEntry* entry = FindSidebar(id);
+        return entry ? entry->Side : SidebarSide::Left;
+    }
+
+    std::string PanelManager::ShownSidebarPanel() const
+    {
+        if (!m_SidebarOpen.empty() && IsInSidebar(m_SidebarOpen) && IsOpen(m_SidebarOpen))
+            return m_SidebarOpen;
+        for (const auto& entry : m_Sidebar)
+            if (entry.Pinned && IsOpen(entry.ID) && Find(entry.ID))
+                return entry.ID;
+        return {};
+    }
+
+    void PanelManager::ToggleSidebarPanel(const std::string& id)
+    {
+        if (!IsInSidebar(id))
+            return;
+        if (ShownSidebarPanel() == id)
+        {
+            if (!IsSidebarPinned(id))
+                m_SidebarOpen.clear(); // Slides back (a pinned panel stays).
+            return;
+        }
+        m_SidebarOpen = IsSidebarPinned(id) ? std::string() : id;
+    }
+
+    void PanelManager::SetSidebarPinned(const std::string& id, bool pinned)
+    {
+        SidebarEntry* entry = FindSidebar(id);
+        if (!entry)
+            return;
+        const bool shown = ShownSidebarPanel() == id;
+        if (pinned)
+            for (auto& other : m_Sidebar)
+                other.Pinned = false; // One pinned panel at a time.
+        entry->Pinned = pinned;
+        if (pinned && m_SidebarOpen == id)
+            m_SidebarOpen.clear();
+        else if (!pinned && shown)
+            m_SidebarOpen = id; // Stays out until a click outside.
+        ImGui::MarkIniSettingsDirty();
+    }
+
+    bool PanelManager::IsSidebarPinned(const std::string& id) const
+    {
+        const SidebarEntry* entry = FindSidebar(id);
+        return entry && entry->Pinned;
+    }
+
+    float PanelManager::SidebarWidth(const std::string& id) const
+    {
+        if (const SidebarEntry* entry = FindSidebar(id); entry && entry->Width > 0.0f)
+            return EditorTheme::Px(entry->Width);
+        // A quarter of the layout until the user drags the edge.
+        return m_LayoutRect.GetWidth() > 0.0f ? std::max(EditorTheme::Px(SidebarWidthLowest), m_LayoutRect.GetWidth() * 0.25f) :
+                                                EditorTheme::Px(320.0f);
+    }
+
+    ImGuiWindow* PanelManager::SidebarWindow() const
+    {
+        const std::string shown = ShownSidebarPanel();
+        if (shown.empty())
+            return nullptr;
+        ImGuiWindow* window = ImGui::FindWindowByName(SidebarWindowName(shown).c_str());
+        return window && window->Active ? window : nullptr;
+    }
+
+    ImRect PanelManager::SidebarTabRect(const std::string& id) const
+    {
+        const auto found = m_SidebarTabRects.find(id);
+        return found != m_SidebarTabRects.end() ? found->second : ImRect {};
+    }
+
+    void PanelManager::DrawSidebarStrip(const std::vector<std::string>& tabs, const ImRect& strip)
+    {
+        using EditorTheme::Px;
+        ImDrawList*       draw    = ImGui::GetWindowDrawList();
+        const std::string shown   = ShownSidebarPanel();
+        const float       pad     = Px(12.0f);
+        float             y       = strip.Min.y;
+        std::string       restore;
+        for (const auto& id : tabs)
+        {
+            const Panel* panel = Find(id);
+            if (!panel)
+                continue;
+            // The panel's name turned to read top to bottom, as Unreal's sidebar tabs.
+            const char*  title = panel->Spec.Title.c_str();
+            const ImRect tab {strip.Min.x, y, strip.Max.x, y + ImGui::CalcTextSize(title).x + pad * 2.0f};
+            m_SidebarTabRects[id] = tab;
+            ImGui::PushID(id.c_str());
+            ImGui::SetCursorScreenPos(tab.Min);
+            ImGui::InvisibleButton("##SidebarTab", tab.GetSize(), ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+            const bool hovered = ImGui::IsItemHovered();
+            if (hovered)
+                m_SidebarHovered = id;
+            if (ImGui::IsItemClicked(ImGuiMouseButton_Left))
+                ToggleSidebarPanel(id);
+            const bool active = ShownSidebarPanel() == id;
+            draw->AddRectFilled(tab.Min, tab.Max,
+                                ImGui::GetColorU32(active ? ImGuiCol_TabSelected : hovered ? ImGuiCol_TabHovered : ImGuiCol_Tab),
+                                ImGui::GetStyle().TabRounding);
+            if (active) // The selected tab's line, on the side facing the layout.
+            {
+                const bool  left = strip.Min.x < m_LayoutRect.GetCenter().x;
+                const float x    = left ? tab.Max.x - Px(1.0f) : tab.Min.x + Px(1.0f);
+                draw->AddLine({x, tab.Min.y}, {x, tab.Max.y}, ImGui::GetColorU32(ImGuiCol_TabSelectedOverline), Px(2.0f));
+            }
+            AddVerticalText(draw, tab.GetCenter(), ImGui::GetColorU32(active || hovered ? ImGuiCol_Text : ImGuiCol_TextDisabled), title);
+            if (ImGui::BeginPopupContextItem("##SidebarTabMenu"))
+            {
+                Widgets::PushMenuStyle();
+                if (Widgets::IconMenuItem(ICON_FA_WINDOW_RESTORE, "Restore from Sidebar"))
+                    restore = id;
+                Widgets::PopMenuStyle();
+                ImGui::EndPopup();
+            }
+            ImGui::PopID();
+            y = tab.Max.y + Px(2.0f);
+        }
+        (void)shown;
+        if (!restore.empty())
+            RestoreFromSidebar(restore);
+    }
+
+    void PanelManager::DrawSidebar()
+    {
+        using EditorTheme::Px;
+        const std::string shown = ShownSidebarPanel();
+        if (shown != m_SidebarShown)
+        {
+            // Another panel slides out: from its edge again, with the keyboard.
+            m_SidebarSlide        = {};
+            m_SidebarSlide.Focus  = !shown.empty();
+            m_SidebarShown        = shown;
+        }
+        Panel*        panel = shown.empty() ? nullptr : Find(shown);
+        SidebarEntry* entry = shown.empty() ? nullptr : FindSidebar(shown);
+        if (!panel || !entry || m_LayoutRect.GetWidth() <= 0.0f)
+            return;
+        bool       restore = false, pin = false;
+        const bool pinned  = entry->Pinned;
+        const auto result  = DrawSlideOut(
+            SidebarWindowName(shown), entry->Side == SidebarSide::Left ? SlideEdge::Left : SlideEdge::Right, m_LayoutRect,
+            SidebarWidth(shown), Px(SidebarWidthLowest), m_SidebarSlide, *panel, !m_SidebarHovered.empty(),
+            [&](ImGuiWindow* window) {
+                // The pin on the right of the header; a right-click on the header restores it to the layout.
+                const float  pad  = Px(8.0f);
+                const float  side = ImGui::GetFrameHeight();
+                const bool   left = entry->Side == SidebarSide::Left;
+                const float  grip = Px(6.0f);
+                const float  x    = window->Pos.x + window->Size.x - pad - side - (left ? grip : 0.0f);
+                ImGui::SetCursorScreenPos({x, window->Pos.y + Px(6.0f) + (Px(26.0f) - side) * 0.5f});
+                pin = Widgets::ToolButton("##Pin", ICON_FA_THUMBTACK, pinned ? "Unpin" : "Pin: keep it open over the layout", pinned);
+                const ImRect band {window->Pos.x, window->Pos.y, window->Pos.x + window->Size.x, window->Pos.y + Px(6.0f) + Px(26.0f) + Px(4.0f)};
+                if (ImGui::IsWindowHovered() && band.Contains(ImGui::GetIO().MousePos) && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+                    ImGui::OpenPopup("##SidebarHeaderMenu");
+                if (ImGui::BeginPopup("##SidebarHeaderMenu"))
+                {
+                    Widgets::PushMenuStyle();
+                    restore = Widgets::IconMenuItem(ICON_FA_WINDOW_RESTORE, "Restore from Sidebar");
+                    Widgets::PopMenuStyle();
+                    ImGui::EndPopup();
+                }
+            });
+        if (result.Resized)
+            entry->Width = result.Size / EditorTheme::Scale();
+        if (result.ResizeEnded)
+            ImGui::MarkIniSettingsDirty();
+        if (restore)
+            RestoreFromSidebar(shown);
+        else if (pin)
+            SetSidebarPinned(shown, !pinned);
+        else if (result.Close && !pinned)
+            m_SidebarOpen.clear();
     }
 
     std::vector<std::string> PanelManager::WindowMenuPanels() const
@@ -559,6 +972,36 @@ namespace Kans
     void PanelManager::InstallSettingsHandler()
     {
         m_Collapse.InstallSettingsHandler();
+        // One line per sidebar panel, in tab order: side, pinned, width at scale 1, the dock node it left.
+        m_SidebarSettings.Install(
+            "KansSidebars",
+            [this](const char* id, const char* value) {
+                char         side   = 'L';
+                int          pinned = 0;
+                float        width  = 0.0f;
+                unsigned int node   = 0;
+                if (std::sscanf(value, "%c,%d,%f,0x%X", &side, &pinned, &width, &node) < 3)
+                    return;
+                SidebarEntry entry;
+                entry.ID     = id;
+                entry.Side   = side == 'R' ? SidebarSide::Right : SidebarSide::Left;
+                entry.Pinned = pinned != 0;
+                entry.Width  = std::max(0.0f, width);
+                entry.Node   = node;
+                if (SidebarEntry* existing = FindSidebar(id))
+                    *existing = entry;
+                else
+                    m_Sidebar.push_back(entry);
+            },
+            [this](ImGuiTextBuffer& buffer) {
+                for (const auto& entry : m_Sidebar)
+                    buffer.appendf("%s=%c,%d,%.1f,0x%08X\n",
+                                   entry.ID.c_str(),
+                                   entry.Side == SidebarSide::Right ? 'R' : 'L',
+                                   entry.Pinned ? 1 : 0,
+                                   entry.Width,
+                                   entry.Node);
+            });
         m_Settings.Install(
             "KansPanels",
             [this](const char* id, const char* value) {

@@ -76,11 +76,48 @@ namespace Kans
 
         // The editor's layout: the dock space in the host window's remaining area above the status bar, inset by
         // LayoutGap() on every side (the window's background shows in the gap; nothing touches the window's
-        // edges). Call inside the dock host window instead of PrepareDockSpace and ImGui::DockSpace.
+        // edges), beside the sidebar strips (each with the same gap). Call inside the dock host window instead of
+        // PrepareDockSpace and ImGui::DockSpace.
         void DrawDockSpace(ImGuiID dockspace);
         static float LayoutGap();
         // The dock space DrawDockSpace drew last, in screen pixels (empty before).
         const ImRect& LayoutRect() const { return m_LayoutRect; }
+
+        // Sidebars (Unreal's Dock to Sidebar): a panel taken out of the main window's layout becomes a vertical tab in
+        // a strip along the window's left or right edge (only there while it holds an open panel; the layout
+        // shrinks by it). The tab slides the panel out over the layout (the layout does not move); a click outside
+        // slides it back unless it is pinned. Saved in imgui.ini with the layout; Reset Layout clears them.
+        enum class SidebarSide
+        {
+            Left,
+            Right,
+        };
+        static float SidebarStripWidth();
+        // Whether the panel's tab offers Dock to Sidebar: docked in the main window's layout and not a drawer panel.
+        bool CanDockToSidebar(const std::string& id) const;
+        // Takes the panel out of the layout into the sidebar on the side of the window its node is on (its centre
+        // left of the layout's centre: the left one).
+        void DockToSidebar(const std::string& id);
+        // Back into the layout: its previous dock node when the layout still has it, else a new split on that side.
+        void RestoreFromSidebar(const std::string& id);
+        bool IsInSidebar(const std::string& id) const;
+        // The open panels in that sidebar, top to bottom.
+        std::vector<std::string> SidebarTabs(SidebarSide side) const;
+        SidebarSide              SidebarSideOf(const std::string& id) const;
+        // A sidebar tab's click: slides the panel out, or back when it is out (a pinned panel stays).
+        void ToggleSidebarPanel(const std::string& id);
+        // The panel slid out (pinned or not), empty when none.
+        std::string ShownSidebarPanel() const;
+        // A pinned panel stays out over the layout and outside clicks leave it; one at a time.
+        void  SetSidebarPinned(const std::string& id, bool pinned);
+        bool  IsSidebarPinned(const std::string& id) const;
+        float SidebarWidth(const std::string& id) const;
+        // The slid-out panel's window (nullptr while none) and a tab's rectangle in its strip (empty when none),
+        // for tests.
+        ImGuiWindow* SidebarWindow() const;
+        ImRect       SidebarTabRect(const std::string& id) const;
+        // Draws the slid-out sidebar panel over the layout; call after Draw(), beside DrawDrawer().
+        void DrawSidebar();
 
         // Call inside the dock host window before ImGui::DockSpace. Builds the
         // default layout on first use or after ResetLayout().
@@ -132,6 +169,7 @@ namespace Kans
         void UninstallSettingsHandler()
         {
             m_Settings.Detach();
+            m_SidebarSettings.Detach();
             m_Collapse.UninstallSettingsHandler();
         }
 
@@ -152,6 +190,47 @@ namespace Kans
         static bool HasDockLocation(const std::string& name);
         void         DrawContents(Panel& panel);
         void         DockPending();
+        void         RestorePending();
+
+        // A window sliding out of an edge of the layout over it (a drawer from the bottom, a sidebar panel from the
+        // left or right): its reveal, focus, resizable inner edge and outside-click rule.
+        enum class SlideEdge
+        {
+            Bottom,
+            Left,
+            Right,
+        };
+        struct SlideState
+        {
+            float Reveal  = 0.0f; // 0 to 1.
+            bool  Focus   = false;
+            bool  Dragged = false; // A drag started inside it.
+            float Grab    = 0.0f;  // Mouse beyond the inner edge when grabbed.
+        };
+        struct SlideResult
+        {
+            bool  Close       = false; // A click outside, or an item dragged out of it.
+            bool  Resized     = false; // The inner edge was dragged to `Size`.
+            bool  ResizeEnded = false;
+            float Size        = 0.0f;
+        };
+        // `area`: the layout it lies over; `size`: its depth (height or width). `exempt`: a click there (the button
+        // that toggles it) does not close it. `header` draws the top row (the window is current) and returns
+        // whether it asks for an action.
+        SlideResult DrawSlideOut(const std::string& name, SlideEdge edge, const ImRect& area, float size, float lowest,
+                                 SlideState& state, Panel& panel, bool exempt, const std::function<void(ImGuiWindow*)>& header);
+
+        struct SidebarEntry
+        {
+            std::string ID;
+            SidebarSide Side   = SidebarSide::Left;
+            bool        Pinned = false;
+            float       Width  = 0.0f; // At scale 1; 0 until dragged.
+            ImGuiID     Node   = 0;    // The dock node it left.
+        };
+        SidebarEntry*       FindSidebar(const std::string& id);
+        const SidebarEntry* FindSidebar(const std::string& id) const;
+        void                DrawSidebarStrip(const std::vector<std::string>& tabs, const ImRect& strip);
         ImGuiID      BottomArea();
 
         std::vector<Panel>                    m_Panels;
@@ -168,15 +247,26 @@ namespace Kans
         std::vector<std::string>               m_Drawers; // Status-bar buttons, in order.
         std::unordered_map<std::string, ImGuiKeyChord> m_DrawerShortcuts;
         std::string                            m_Drawer;  // The open drawer's panel; empty when none.
-        float                                  m_DrawerReveal = 0.0f; // The slide-up, 0 to 1.
-        bool                                   m_DrawerFocus  = false;
-        bool                                   m_DrawerDragged = false; // A drag started inside the drawer.
-        float                                  m_DrawerGrab    = 0.0f;  // Mouse below the top edge when grabbed.
         std::string                            m_StatusBarHovered; // The drawer button under the mouse.
         float                                  m_StatusBarTop = 0.0f, m_LayoutTop = 0.0f;
         ImRect                                 m_LayoutRect;
         std::unordered_map<std::string, float> m_DrawerHeights; // Dragged this session, pixels.
         EditorPreferencesStore*                m_Preferences = nullptr;
+        SlideState                             m_DrawerSlide;
+        std::vector<SidebarEntry>              m_Sidebar;          // In tab order.
+        std::string                            m_SidebarOpen;      // Slid out without its pin; empty when none.
+        std::string                            m_SidebarShown;     // The panel slid out last frame.
+        SlideState                             m_SidebarSlide;
+        std::string                            m_SidebarHovered;   // The sidebar tab under the mouse.
+        std::unordered_map<std::string, ImRect> m_SidebarTabRects; // This frame's tabs.
+        struct PendingRestore
+        {
+            std::string ID;
+            SidebarSide Side = SidebarSide::Left;
+            ImGuiID     Node = 0;
+        };
+        std::vector<PendingRestore>            m_PendingRestores;
+        IniSection                             m_SidebarSettings;
         DockDropOverlay                        m_DockDrop;
         DockCollapse                           m_Collapse;
         FloatingWindows                        m_Floating;

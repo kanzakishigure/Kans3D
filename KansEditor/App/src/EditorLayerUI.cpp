@@ -262,6 +262,7 @@ namespace Kans
         }
         m_Panels.Draw();
         m_Panels.DrawDrawer();
+        m_Panels.DrawSidebar();
         m_ContentBrowserPanel.DrawDragTooltip();
         DrawPlayWindow();
         DrawProjectBrowser();
