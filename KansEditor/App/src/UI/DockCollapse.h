@@ -58,6 +58,9 @@ namespace Kans
 
         // Whether the window sits in a hidden node and must not be submitted this frame.
         bool IsWindowHidden(const char* name) const;
+        // Shows the hidden node (and hidden parents) holding the window, at the minimum width. Returns whether
+        // it was hidden.
+        bool Reveal(const char* name);
         bool IsWindowHidden(const ImGuiWindow* window) const;
         // Whether the dock node or one of its parents is hidden.
         bool                     IsHidden(ImGuiID node) const;

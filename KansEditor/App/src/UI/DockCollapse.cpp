@@ -243,7 +243,7 @@ namespace Kans
                 m_Drag           = Drag {id, line.Side, g.IO.MousePos.x - edge};
             }
             window->DrawList->AddRectFilled(line.Rect.Min, line.Rect.Max,
-                                            ImGui::ColorConvertFloat4ToU32(line.Hovered ? theme.Hover : theme.Line));
+                                            ImGui::ColorConvertFloat4ToU32(line.Hovered ? theme.Accent : theme.TextDim));
             ImGui::End();
             PlaceAbove(window, host->RootWindowDockTree);
             m_Lines.push_back(line);
@@ -291,6 +291,24 @@ namespace Kans
         // Not created yet this session: where imgui.ini docked it.
         const ImGuiWindowSettings* settings = ImGui::FindWindowSettingsByID(ImHashStr(name));
         return settings && IsHidden(settings->DockId);
+    }
+
+    bool DockCollapse::Reveal(const char* name)
+    {
+        if (!IsWindowHidden(name))
+            return false;
+        ImGuiID dock = 0;
+        if (const ImGuiWindow* window = ImGui::FindWindowByName(name))
+            dock = window->DockId;
+        else if (const ImGuiWindowSettings* settings = ImGui::FindWindowSettingsByID(ImHashStr(name)))
+            dock = settings->DockId;
+        // Every hidden node on the way up comes back at its minimum width.
+        for (ImGuiDockNode* node = ImGui::DockBuilderGetNode(dock); node; node = node->ParentNode)
+            if (m_Hidden.count(node->ID) && node->ParentNode)
+                Show(node, GImGui->Style.WindowMinSize.x);
+        if (m_Drag && !IsHidden(m_Drag->Node))
+            m_Drag.reset();
+        return true;
     }
 
     ImGuiWindow* DockCollapse::LineWindow(ImGuiID node)

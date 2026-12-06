@@ -223,8 +223,13 @@ namespace Kans
         for (auto it = m_Panels.rbegin(); it != m_Panels.rend(); ++it)
         {
             auto& panel = *it;
-            // A hidden panel stays open, but its window is not submitted (a focus request waits for it).
-            if (!panel.Open || m_Collapse.IsWindowHidden(WindowName(panel).c_str()))
+            // A hidden panel stays open, but its window is not submitted; opening or focusing it (a focus
+            // request) brings its node back at the minimum width.
+            if (!panel.Open)
+                continue;
+            if (panel.FocusRequest)
+                m_Collapse.Reveal(WindowName(panel).c_str());
+            else if (m_Collapse.IsWindowHidden(WindowName(panel).c_str()))
                 continue;
             if (panel.FocusRequest)
             {
@@ -501,6 +506,8 @@ namespace Kans
                 // A panel with a drawer opens docked (its previous dock area, else the bottom area).
                 if (!panel.Open && std::find(m_Drawers.begin(), m_Drawers.end(), panel.Spec.ID) != m_Drawers.end())
                     DockInLayout(panel.Spec.ID);
+                else if (panel.Open && m_Collapse.IsWindowHidden(WindowName(panel).c_str()))
+                    Open(panel.Spec.ID); // Hidden beside another panel: shown and focused, not closed.
                 else
                     Toggle(panel.Spec.ID);
             }
