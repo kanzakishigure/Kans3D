@@ -256,10 +256,27 @@ namespace Kans
 
     // ------------------------------------------------------------------ drawers
 
-    void PanelManager::RegisterDrawer(const std::string& id)
+    void PanelManager::RegisterDrawer(const std::string& id, ImGuiKeyChord shortcut)
     {
-        if (Find(id) && std::find(m_Drawers.begin(), m_Drawers.end(), id) == m_Drawers.end())
-            m_Drawers.push_back(id);
+        if (!Find(id) || std::find(m_Drawers.begin(), m_Drawers.end(), id) != m_Drawers.end())
+            return;
+        m_Drawers.push_back(id);
+        if (shortcut)
+            m_DrawerShortcuts[id] = shortcut;
+    }
+
+    void PanelManager::ShowDrawer(const std::string& id)
+    {
+        if (m_Drawer != id)
+            ToggleDrawer(id);
+    }
+
+    void PanelManager::HandleDrawerShortcuts()
+    {
+        for (const auto& id : m_Drawers)
+            if (const auto shortcut = m_DrawerShortcuts.find(id);
+                shortcut != m_DrawerShortcuts.end() && ImGui::IsKeyChordPressed(shortcut->second))
+                ToggleDrawer(id);
     }
 
     float PanelManager::StatusBarHeight() { return EditorTheme::Px(32.0f); }

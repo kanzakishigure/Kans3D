@@ -64,7 +64,7 @@ namespace Kans
         browser.Shortcut = "Ctrl+Space";
         m_Panels.Register(browser, [this] { m_ContentBrowserPanel.onImGuiRender(); });
         m_ContentBrowserPanel.SetProgress(&m_Progress);
-        m_ProgressPopup.SetShowConsole([this] { m_Panels.Open(PanelID::Console); });
+        m_ProgressPopup.SetShowConsole([this] { m_Panels.ShowDrawer(PanelID::Console); });
         m_Panels.Register(spec(PanelID::AssetImporter, "Asset Importer", ICON_FA_FILE_IMPORT, PanelCategory::Assets,
                                PanelDock::Right, false),
                           [this] { m_ProductImportPanel.Draw(); });
@@ -179,7 +179,7 @@ namespace Kans
             spec(
                 PanelID::ActionMarkers, "Action Markers", ICON_FA_FLAG, PanelCategory::Assets, PanelDock::Right, false),
             [this] { m_ActionMarkersPanel.Draw(); });
-        m_Panels.RegisterDrawer(PanelID::ContentBrowser);
+        m_Panels.RegisterDrawer(PanelID::ContentBrowser, ImGuiMod_Ctrl | ImGuiKey_Space);
         m_Panels.RegisterDrawer(PanelID::Console);
         m_Panels.SetPreferences(&m_Preferences);
     }
@@ -265,6 +265,7 @@ namespace Kans
         }
         m_Panels.Draw();
         m_Panels.DrawDrawer();
+        m_ContentBrowserPanel.DrawDragTooltip();
         DrawPlayWindow();
         // The camera and View menu as this frame left them; written a second after they settle.
         if (m_ViewState)
@@ -558,8 +559,7 @@ namespace Kans
                 else
                     SaveCurrentScene();
             }
-            if (pressed(ImGuiKey_Space, false))
-                m_Panels.Toggle(PanelID::ContentBrowser);
+            m_Panels.HandleDrawerShortcuts(); // Ctrl+Space: the Content Browser drawer.
             // Undo and redo reach the VFX asset edited in the viewport too (UndoRouting).
             if (!material && pressed(ImGuiKey_Z, true))
             {

@@ -57,7 +57,8 @@ namespace Kans
         void Register(PanelSpec spec, std::function<void()> draw);
         // Adds a button for a registered panel to the status bar, which opens the panel as a drawer:
         // a second window over the layout showing the same panel. Buttons follow the order of these calls.
-        void RegisterDrawer(const std::string& id);
+        // `shortcut` (a key chord, optional) toggles the drawer as its button does (see HandleDrawerShortcuts).
+        void RegisterDrawer(const std::string& id, ImGuiKeyChord shortcut = 0);
         // Drawer heights the user drags are written here (per user, not the project).
         void SetPreferences(EditorPreferencesStore* store) { m_Preferences = store; }
 
@@ -80,6 +81,10 @@ namespace Kans
         // Opens the panel's drawer (one at a time: another drawer closes), or closes it when it is open.
         void               ToggleDrawer(const std::string& id);
         void               CloseDrawer();
+        // Opens the panel's drawer and leaves it open when it already is.
+        void ShowDrawer(const std::string& id);
+        // Toggles the drawers whose shortcut was pressed this frame; call where editor shortcuts are handled.
+        void HandleDrawerShortcuts();
         const std::string& OpenDrawer() const { return m_Drawer; }
         // Draws the open drawer above the panels; call after Draw().
         void DrawDrawer();
@@ -130,6 +135,7 @@ namespace Kans
         ImGuiID                                m_BottomNode = 0; // The default layout's bottom area.
         std::vector<std::string>               m_PendingDocks;
         std::vector<std::string>               m_Drawers; // Status-bar buttons, in order.
+        std::unordered_map<std::string, ImGuiKeyChord> m_DrawerShortcuts;
         std::string                            m_Drawer;  // The open drawer's panel; empty when none.
         float                                  m_DrawerReveal = 0.0f; // The slide-up, 0 to 1.
         bool                                   m_DrawerFocus  = false;

@@ -29,6 +29,9 @@ namespace Kans
 
         ContentBrowserPanel();
         void onImGuiRender() override;
+        // The tooltip of an item dragged from the browser, drawn from the payload once a frame after the
+        // panels, so it stays when the item that started the drag is no longer drawn.
+        void DrawDragTooltip();
 
         // Non-owning; the editor unbinds before destroying the service.
         void Bind(EditorAssetImportService* service);
@@ -274,6 +277,7 @@ namespace Kans
         std::vector<std::filesystem::path> m_Clipboard;
         bool                               m_ClipboardCut = false;
         std::vector<std::filesystem::path> m_DragItems;
+        bool                               m_Dragging = false; // The payload in flight came from this browser.
         std::vector<std::filesystem::path> m_MenuTargets; // Items the open context menu acts on.
         std::filesystem::path              m_MenuFolder;  // Folder for background / tree menus.
         bool                               m_OpenItemMenu = false, m_OpenFolderMenu = false;

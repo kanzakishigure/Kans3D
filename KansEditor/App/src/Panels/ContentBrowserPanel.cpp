@@ -570,6 +570,30 @@ namespace Kans
         DrawDeleteDialog();
     }
 
+    void ContentBrowserPanel::DrawDragTooltip()
+    {
+        const ImGuiPayload* payload = ImGui::GetDragDropPayload();
+        if (!payload || !payload->IsDataType("asset_payload"))
+        {
+            m_Dragging = false;
+            return;
+        }
+        if (!m_Dragging || !payload->Data || payload->DataSize <= 0)
+            return;
+        const std::string text(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
+        const fs::path    dragged = fs::u8path(text);
+        ImGui::BeginTooltip();
+        if (m_DragItems.size() > 1)
+            ImGui::Text("%s  %zu items", ICON_FA_CLONE, m_DragItems.size());
+        else
+        {
+            std::error_code error;
+            ImGui::Text("%s  %s", fs::is_directory(dragged, error) ? ICON_FA_FOLDER : ICON_FA_FILE,
+                        dragged.filename().u8string().c_str());
+        }
+        ImGui::EndTooltip();
+    }
+
     // ---------------------------------------------------------------------- toolbar
 
     void ContentBrowserPanel::DrawToolbar()
@@ -1024,12 +1048,12 @@ namespace Kans
             m_MenuTargets    = directory == m_Root ? std::vector<fs::path> {} : std::vector<fs::path> {directory};
             m_OpenFolderMenu = true;
         }
-        if (directory != m_Root && ImGui::BeginDragDropSource())
+        if (directory != m_Root && ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip))
         {
             m_DragItems                = {directory};
+            m_Dragging                 = true;
             const std::string payload = directory.generic_u8string();
             ImGui::SetDragDropPayload("asset_payload", payload.data(), payload.size());
-            ImGui::Text("%s  %s", ICON_FA_FOLDER, label.c_str());
             ImGui::EndDragDropSource();
         }
         AcceptDrop(directory);
@@ -1377,15 +1401,14 @@ namespace Kans
             m_MenuFolder   = m_Current;
             m_OpenItemMenu = true;
         }
-        if (ImGui::BeginDragDropSource())
+        // The tooltip comes from DrawDragTooltip: it stays when this item is no longer drawn (a drawer
+        // closes as the drag leaves it).
+        if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceNoPreviewTooltip))
         {
             m_DragItems                = Targets(entry.Path);
+            m_Dragging                 = true;
             const std::string payload = entry.Path.generic_u8string();
             ImGui::SetDragDropPayload("asset_payload", payload.data(), payload.size());
-            if (m_DragItems.size() > 1)
-                ImGui::Text("%s  %zu items", ICON_FA_CLONE, m_DragItems.size());
-            else
-                ImGui::Text("%s  %s", entry.Directory ? ICON_FA_FOLDER : ICON_FA_FILE, entry.Name.c_str());
             ImGui::EndDragDropSource();
         }
         if (entry.Directory)
