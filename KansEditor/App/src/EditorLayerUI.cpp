@@ -244,7 +244,6 @@ namespace Kans
         ImGui::DockSpace(dockspace, layout);
         m_Panels.DrawStatusBar();
         DrawSceneFileDialogs();
-        DrawProjectBrowser();
         ImGui::End();
 
         // A Play window that Play no longer needs (stopped, or an error ended it) closes.
@@ -266,6 +265,7 @@ namespace Kans
         m_Panels.DrawDrawer();
         m_ContentBrowserPanel.DrawDragTooltip();
         DrawPlayWindow();
+        DrawProjectBrowser();
         // The camera and View menu as this frame left them; written a second after they settle.
         if (m_ViewState)
             m_ViewState->Track(m_ViewportPanel.GetCameraState(),
@@ -805,11 +805,8 @@ namespace Kans
 
     void EditorLayer::DrawRecentProjects(const EditorMenus::Entry& entry)
     {
-        const auto openBrowser = [this](ProjectBrowser::Page page) {
-            const auto templates = (KansFileSystem::GetResoucesFolder() / ".." / "Templates").lexically_normal();
-            m_ProjectBrowser = CreateScope<ProjectBrowser>(templates);
-            m_ProjectBrowser->SetPage(page);
-            m_ProjectBrowserRequested = true;
+        const auto openBrowser = [this](ProjectBrowser::Page page) -> ProjectBrowser& {
+            return m_ProjectBrowser.Open(page, (KansFileSystem::GetResoucesFolder() / ".." / "Templates").lexically_normal());
         };
         if (!Widgets::BeginIconMenu(entry.Icon, entry.Label))
             return;
@@ -840,11 +837,8 @@ namespace Kans
     {
         using EditorMenus::DrawItem;
         using EditorMenus::Item;
-        const auto openBrowser = [this](ProjectBrowser::Page page) {
-            const auto templates = (KansFileSystem::GetResoucesFolder() / ".." / "Templates").lexically_normal();
-            m_ProjectBrowser = CreateScope<ProjectBrowser>(templates);
-            m_ProjectBrowser->SetPage(page);
-            m_ProjectBrowserRequested = true;
+        const auto openBrowser = [this](ProjectBrowser::Page page) -> ProjectBrowser& {
+            return m_ProjectBrowser.Open(page, (KansFileSystem::GetResoucesFolder() / ".." / "Templates").lexically_normal());
         };
         switch (entry.Id)
         {
@@ -871,10 +865,7 @@ namespace Kans
                 break;
             case Item::OpenProject:
                 if (DrawItem(entry))
-                {
-                    openBrowser(ProjectBrowser::Page::Recent);
-                    m_ProjectBrowser->BrowseForProject();
-                }
+                    openBrowser(ProjectBrowser::Page::Recent).BrowseForProject();
                 break;
             case Item::RecentProjects:
                 DrawRecentProjects(entry);
@@ -958,32 +949,8 @@ namespace Kans
 
     void EditorLayer::DrawProjectBrowser()
     {
-        if (!m_ProjectBrowser)
-            return;
-        if (m_ProjectBrowserRequested)
-        {
-            ImGui::OpenPopup("Projects");
-            m_ProjectBrowserRequested = false;
-        }
-        const auto* viewport = ImGui::GetMainViewport();
-        ImGui::SetNextWindowSize({std::min(1000.0f, viewport->WorkSize.x - 80.0f), std::min(640.0f, viewport->WorkSize.y - 80.0f)},
-                                 ImGuiCond_Appearing);
-        ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
-        bool open = true;
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
-        const bool visible = ImGui::BeginPopupModal("Projects", &open, ImGuiWindowFlags_NoSavedSettings);
-        ImGui::PopStyleVar();
-        if (!visible)
-        {
-            m_ProjectBrowser.reset();
-            return;
-        }
-        if (auto chosen = m_ProjectBrowser->Draw())
-        {
-            ImGui::CloseCurrentPopup();
-            SwitchProject(*chosen);
-        }
-        ImGui::EndPopup();
+        // A window of its own beside the editor (not modal); choosing a project switches to it as before.
+        m_ProjectBrowser.Draw([this](const std::filesystem::path& project) { SwitchProject(project); });
     }
 
     void EditorLayer::SwitchProject(const std::filesystem::path& project)

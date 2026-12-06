@@ -26,7 +26,7 @@
 #include "KansEditorCore/SceneOpenQueue.h"
 #include "KansEditorCore/UnsavedChanges.h"
 #include "KansEditorCore/ViewportClient.h"
-#include "Launcher/ProjectBrowser.h"
+#include "UI/ProjectBrowserWindow.h"
 #include "Panels/ActionMarkersPanel.h"
 #include "Panels/AnimatorGraphPanel.h"
 #include "Panels/AudioAttenuationEditorPanel.h"
@@ -148,8 +148,7 @@ namespace Kans
         void DrawProjectBrowser();
         // Starts an editor for `project` and closes this one.
         void SwitchProject(const std::filesystem::path& project);
-        Scope<ProjectBrowser> m_ProjectBrowser;
-        bool                  m_ProjectBrowserRequested = false;
+        ProjectBrowserWindow  m_ProjectBrowser;
         std::shared_ptr<Launcher::WindowPlacementFlow> m_Placements;
         // Project thumbnail: after a scene save the viewport image is read back without
         // waiting, then written on a worker thread.

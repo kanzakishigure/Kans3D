@@ -39,10 +39,12 @@ namespace Kans
             [this](Entity player, bool browserFolder) { CreateVideoTarget(player, browserFolder); });
         m_Panels.InstallSettingsHandler();
         DockDropOverlay::Configure(ImGui::GetIO());
-        // Floating panels and the Play window are OS windows with the Kans3D titlebar (the native frame on Windows).
+        // Floating panels, the Play window and the project browser are OS windows with the Kans3D titlebar (the
+        // native frame on Windows).
         FloatingWindows::Configure(ImGui::GetIO());
         PlatformWindowFrames::Install([](ImGuiViewport* viewport) {
-            return FloatingWindows::HasTitlebar(viewport) || PlayWindow::OwnsViewport(viewport);
+            return FloatingWindows::HasTitlebar(viewport) || PlayWindow::OwnsViewport(viewport) ||
+                   ProjectBrowserWindow::OwnsViewport(viewport);
         });
         {
             const auto& edge = EditorTheme::Colors().TextOff;

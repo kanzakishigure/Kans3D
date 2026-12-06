@@ -14,7 +14,7 @@
 namespace Kans
 {
     // Recent projects (a grid of thumbnail cards), New Project (from a template) and
-    // Open Project. Drawn full-window by the launcher and inside a modal by the editor.
+    // Open Project. Drawn full-window by the launcher and in a window of its own by the editor.
     class ProjectBrowser
     {
     public:
@@ -28,6 +28,7 @@ namespace Kans
         // Reloads the recent list and templates (call before showing it again).
         void Refresh();
         void SetPage(Page page);
+        Page GetPage() const { return m_Page; }
         // Starts the Open Project browser.
         void BrowseForProject();
         // Opens `path` (a .kproj or a folder): returned by the next Draw, or explained there.
