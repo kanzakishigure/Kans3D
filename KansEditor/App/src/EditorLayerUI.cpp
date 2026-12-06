@@ -61,7 +61,6 @@ namespace Kans
         auto browser     = spec(PanelID::ContentBrowser, "Content Browser", ICON_FA_FOLDER_TREE, PanelCategory::Assets,
                             PanelDock::Bottom, false);
         browser.Flags    = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-        browser.Shortcut = "Ctrl+Space";
         m_Panels.Register(browser, [this] { m_ContentBrowserPanel.onImGuiRender(); });
         m_ContentBrowserPanel.SetProgress(&m_Progress);
         m_ProgressPopup.SetShowConsole([this] { m_Panels.ShowDrawer(PanelID::Console); });
