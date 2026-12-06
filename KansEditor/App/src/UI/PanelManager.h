@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <vector>
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
+#include "DockCollapse.h"
 #include "DockDropOverlay.h"
 #include "IniSection.h"
 
@@ -101,6 +102,8 @@ namespace Kans
         // The docking drop zones while a panel or tab is dragged; call after every window of the frame.
         void                   DrawDockDropOverlay() { m_DockDrop.Update(); }
         const DockDropOverlay& DockDrop() const { return m_DockDrop; }
+        // Panels hidden beside another (their grey lines) and panels collapsed to their tab bar.
+        const DockCollapse& Collapse() const { return m_Collapse; }
         // Asset editors own their window/close lifecycle, but share the same recovery boundary.
         void DrawStandalone(const std::string& id, const std::string& title, const std::function<void()>& draw);
         void DrawWindowMenu();
@@ -111,7 +114,11 @@ namespace Kans
         // Saves which panels are open in imgui.ini. Install before the first
         // frame; detach before the panels are destroyed.
         void InstallSettingsHandler();
-        void UninstallSettingsHandler() { m_Settings.Detach(); }
+        void UninstallSettingsHandler()
+        {
+            m_Settings.Detach();
+            m_Collapse.UninstallSettingsHandler();
+        }
 
     private:
         struct Panel
@@ -134,6 +141,8 @@ namespace Kans
         bool                                  m_ResetLayout = false;
         IniSection                            m_Settings;
         std::unordered_map<std::string, ErrorBoundary> m_StandaloneErrors;
+        // The docked windows each standalone window drew last time: skipped while all sit in hidden nodes.
+        std::unordered_map<std::string, std::vector<ImGuiID>> m_StandaloneWindows;
 
         ImGuiID                                m_DockSpace  = 0;
         ImGuiID                                m_BottomNode = 0; // The default layout's bottom area.
@@ -150,5 +159,6 @@ namespace Kans
         std::unordered_map<std::string, float> m_DrawerHeights; // Dragged this session, pixels.
         EditorPreferencesStore*                m_Preferences = nullptr;
         DockDropOverlay                        m_DockDrop;
+        DockCollapse                           m_Collapse;
     };
 } // namespace Kans

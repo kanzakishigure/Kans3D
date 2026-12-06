@@ -23,6 +23,14 @@ namespace Kans
     void
     PanelManager::DrawStandalone(const std::string& id, const std::string& title, const std::function<void()>& draw)
     {
+        // Docked in a panel hidden beside another: not submitted, as the registered panels.
+        auto& windows = m_StandaloneWindows[id];
+        if (!windows.empty() && std::all_of(windows.begin(), windows.end(), [this](ImGuiID window) {
+                return m_Collapse.IsWindowHidden(ImGui::FindWindowByID(window));
+            }))
+            return;
+        ImGuiContext& g     = *GImGui;
+        const int     first = g.WindowsActiveCount;
         auto& error = m_StandaloneErrors[id];
         if (error.Message().empty())
         {
@@ -30,6 +38,11 @@ namespace Kans
             if (!error.Try("Panel " + title, draw))
                 recovery.Recover();
         }
+        windows.clear();
+        for (const ImGuiWindow* window : g.Windows)
+            if (window->LastFrameActive == g.FrameCount && window->BeginOrderWithinContext >= first &&
+                window->BeginOrderWithinContext < g.WindowsActiveCount && window->DockId != 0)
+                windows.push_back(window->ID);
         if (!error.Message().empty())
         {
             ImGui::Begin((title + "###" + id + "Error").c_str());
@@ -109,9 +122,11 @@ namespace Kans
     void PanelManager::PrepareDockSpace(ImGuiID dockspace, ImVec2 size)
     {
         m_DockSpace = dockspace;
+        DockCollapse::ApplyMinimumHeight();
         if (!ImGui::DockBuilderGetNode(dockspace) || m_ResetLayout)
         {
             m_ResetLayout = false;
+            m_Collapse.Reset();
             ImGui::DockBuilderRemoveNode(dockspace);
             ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
             ImGui::DockBuilderSetNodeSize(dockspace, size);
@@ -200,12 +215,16 @@ namespace Kans
 
     void PanelManager::Draw()
     {
+        // Before any docked window begins: panels dragged past their minimum hide, the others may show
+        // only their tab bar.
+        m_Collapse.Update();
         // A dock node shows the tab of the window that appears last, so draw in
         // reverse: the first registered panel of each area is the visible tab.
         for (auto it = m_Panels.rbegin(); it != m_Panels.rend(); ++it)
         {
             auto& panel = *it;
-            if (!panel.Open)
+            // A hidden panel stays open, but its window is not submitted (a focus request waits for it).
+            if (!panel.Open || m_Collapse.IsWindowHidden(WindowName(panel).c_str()))
                 continue;
             if (panel.FocusRequest)
             {
@@ -493,6 +512,7 @@ namespace Kans
 
     void PanelManager::InstallSettingsHandler()
     {
+        m_Collapse.InstallSettingsHandler();
         m_Settings.Install(
             "KansPanels",
             [this](const char* id, const char* value) {
