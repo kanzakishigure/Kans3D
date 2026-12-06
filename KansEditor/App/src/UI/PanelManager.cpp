@@ -249,7 +249,7 @@ namespace Kans
                 ImGui::SetNextWindowFocus();
                 panel.FocusRequest = false;
             }
-            // A panel never docked opens floating: a large window centred on the main viewport (Floating panels on
+            // A panel never docked opens floating: a window half the main window's size, centred on the main viewport (Floating panels on
             // their first use, any panel opened without a dock node to return to).
             const bool reopened = std::exchange(panel.Reopened, false);
             const bool place    = reopened && !HasDockLocation(WindowName(panel));
@@ -259,7 +259,7 @@ namespace Kans
                 const ImGuiViewport* main = ImGui::GetMainViewport();
                 if (place)
                     ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
-                ImGui::SetNextWindowSize({main->WorkSize.x * 0.8f, main->WorkSize.y * 0.75f}, when);
+                ImGui::SetNextWindowSize({main->WorkSize.x * 0.5f, main->WorkSize.y * 0.5f}, when);
                 ImGui::SetNextWindowPos({main->WorkPos.x + main->WorkSize.x * 0.5f, main->WorkPos.y + main->WorkSize.y * 0.5f},
                                         when, {0.5f, 0.5f});
             }

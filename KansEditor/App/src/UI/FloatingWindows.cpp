@@ -19,7 +19,8 @@ namespace Kans
         ImVec2 SavedPadding {0.0f, 0.0f};
 
         // ImGui lays out floating windows' dock nodes (their tab bars) inside NewFrame: with the band's padding,
-        // and without the node's own close button (the window has one, each tab another).
+        // and no dock node has a close button of its own (each tab has one; a floating window
+        // closes all its panels with its titlebar button).
         void BeforeNewFrame(ImGuiContext* context, ImGuiContextHook*)
         {
             ImGuiContext& g = *context;
@@ -28,10 +29,7 @@ namespace Kans
             for (int n = 0; n < g.DockContext.Nodes.Data.Size; ++n)
                 if (auto* node = static_cast<ImGuiDockNode*>(g.DockContext.Nodes.Data[n].val_p))
                 {
-                    if (FloatingWindows::IsFloating(node))
-                        node->LocalFlags |= ImGuiDockNodeFlags_NoCloseButton;
-                    else
-                        node->LocalFlags &= ~ImGuiDockNodeFlags_NoCloseButton;
+                    node->LocalFlags |= ImGuiDockNodeFlags_NoCloseButton;
                     node->UpdateMergedFlags();
                 }
         }
