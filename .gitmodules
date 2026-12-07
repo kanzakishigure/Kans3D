@@ -45,3 +45,7 @@
 	path = Kans3D/vendor/bc7enc_rdo
 	url = https://github.com/richgel999/bc7enc_rdo
 	shallow = true
+[submodule "Kans3D/vendor/json"]
+	path = Kans3D/vendor/json
+	url = https://github.com/nlohmann/json
+	shallow = true
