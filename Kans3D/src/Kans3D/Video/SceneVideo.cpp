@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include <atomic>
 #include <cmath>
+#include <thread>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
@@ -191,6 +192,7 @@ namespace Kans
                 playback.Seek  = false;
             }
             const auto& component = entity.GetComponent<VideoPlayerComponent>();
+            playback.UploadMilliseconds = 0;
             if (component.Target.IsValid())
                 cache.PresentVideoTexture(component.Target,
                                           playback.Owner,
@@ -201,6 +203,32 @@ namespace Kans
                                           playback.UploadMilliseconds);
         }
         cache.EndVideoTextures();
+    }
+
+    std::optional<AssetError> Scene::WaitForVideoFrames(std::chrono::steady_clock::time_point deadline)
+    {
+        for (;;)
+        {
+            UpdateVideoPlayers(0);
+            bool pending = false;
+            for (const auto& [id, playback] : m_VideoPlayers)
+            {
+                const auto entity = GetEntityByUUID(id);
+                if (!entity || !IsEntityActive(entity) || !entity.GetComponent<VideoPlayerComponent>().Clip.IsValid())
+                    continue;
+                if (auto error = GetVideoPlayerError(entity); !error.empty())
+                    return AssetError {AssetErrorCode::InvalidData, std::move(error)};
+                if (!playback.HasTime ||
+                    (!playback.Clear && (!playback.Frame || playback.Time >= playback.Frame->End ||
+                                         (playback.Frame->Time > playback.Time && playback.Time != 0))))
+                    pending = true;
+            }
+            if (!pending)
+                return {};
+            if (std::chrono::steady_clock::now() >= deadline)
+                return AssetError {AssetErrorCode::IoError, "Timed out decoding the requested video frame"};
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
     }
 
     namespace

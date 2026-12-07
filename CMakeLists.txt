@@ -232,6 +232,7 @@ endif()
 # Editor - KansEditor console application
 # ============================================================
 add_subdirectory(${KANSEDITOR_DIR})
+add_subdirectory(KansCLI)
 
 # Tests live in the Kans3D-tests submodule; the engine builds without it
 # (submodule not pulled, KANS_BUILD_TESTS=OFF, or GoogleTest not installed).
@@ -275,7 +276,7 @@ if(DOTNET)
     # The test executables share one output directory, so the copies run one after another
     # instead of writing the same files in parallel.
     set(KANS_PREVIOUS_SCRIPTS "")
-    foreach(consumer KansEditor SceneRender Kans3DTests RenderFeatureTests GpuTests
+    foreach(consumer KansEditor KansCLI SceneRender Kans3DTests RenderFeatureTests GpuTests
             RHIConformanceTests WindowPresentationTests AnimationPerformanceTests ScriptingTests)
         if(TARGET ${consumer})
             add_custom_target(${consumer}Scripts

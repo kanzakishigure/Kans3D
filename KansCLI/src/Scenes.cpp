@@ -1,0 +1,494 @@
+#include "Tools.h"
+
+#include <cmath>
+#include <fstream>
+#include <thread>
+#include <yaml-cpp/yaml.h>
+#include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/RHI/Vulkan/VulkanDevice.h"
+#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Renderer/ViewTarget.h"
+#include "Kans3D/Scene/Entity.h"
+#include "Kans3D/Scene/SceneSerializer.h"
+#include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/HeadlessPlayback.h"
+
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "../../Kans3D/vendor/GLFW/deps/stb_image_write.h"
+
+namespace Kans::CLI
+{
+    namespace RH = RenderHardware;
+    namespace
+    {
+        using Clock           = std::chrono::steady_clock;
+        constexpr double Step = 1.0 / 60.0;
+
+        std::vector<Entity> Entities(Scene& scene)
+        {
+            auto entities = scene.GetRootEntities();
+            for (size_t i = 0; i < entities.size(); ++i)
+            {
+                const auto children = scene.GetChildren(entities[i]);
+                entities.insert(entities.end(), children.begin(), children.end());
+            }
+            return entities;
+        }
+
+        std::string EntityID(Entity entity) { return std::to_string(static_cast<uint64_t>(entity.GetUUID())); }
+
+        Json ToJson(const YAML::Node& node, const std::string& field = {})
+        {
+            if (!node || node.IsNull())
+                return nullptr;
+            if (node.IsMap())
+            {
+                auto result = Json::object();
+                for (const auto& entry : node)
+                {
+                    const auto key = entry.first.Scalar();
+                    result[key]    = ToJson(entry.second, key);
+                }
+                return result;
+            }
+            if (node.IsSequence())
+            {
+                auto result = Json::array();
+                for (const auto& entry : node)
+                    result.push_back(ToJson(entry));
+                return result;
+            }
+            const auto& value = node.Scalar();
+            if (field == "Tag" || field == "Name" || field == "Text" || field == "Node" || node.Tag() == "!" ||
+                node.Tag() == "tag:yaml.org,2002:str")
+                return value;
+            auto scalar = Json::parse(value, nullptr, false);
+            return !scalar.is_discarded() && (scalar.is_number() || scalar.is_boolean()) ? scalar : Json(value);
+        }
+
+        Json Inspect(Scene& scene, const Json& arguments, const fs::path& file)
+        {
+            const auto                     document = SceneSerializer::SerializeNode(scene, true);
+            std::map<uint64_t, YAML::Node> components;
+            for (const auto& node : document["Entities"])
+                components.emplace(node["Entity"].as<uint64_t>(), node);
+            const auto emit = [&](const auto& visit, Entity entity, unsigned depth) -> Json {
+                const auto& node   = components.at(entity.GetUUID());
+                auto        fields = Json::object();
+                for (const auto& entry : node)
+                {
+                    const auto key = entry.first.Scalar();
+                    if (key != "Entity" && key != "Parent")
+                        fields[key] = ToJson(entry.second, key);
+                }
+                auto children = Json::array();
+                if (depth)
+                    for (const auto child : scene.GetChildren(entity))
+                        children.push_back(visit(visit, child, depth - 1));
+                return {{"entity", EntityID(entity)},
+                        {"tag", node["TagComponent"]["Tag"].Scalar()},
+                        {"components", std::move(fields)},
+                        {"children", std::move(children)}};
+            };
+            auto selected = scene.GetRootEntities();
+            if (arguments.contains("entity"))
+            {
+                const auto entity = scene.GetEntityByUUID(std::stoull(arguments["entity"].get<std::string>()));
+                if (!entity)
+                {
+                    auto error               = Error("entity_not_found", "Scene has no entity with this UUID", file);
+                    error["error"]["entity"] = arguments["entity"];
+                    return error;
+                }
+                selected = {entity};
+            }
+            else if (arguments.contains("tag"))
+            {
+                selected.clear();
+                for (const auto entity : Entities(scene))
+                    if (arguments["tag"] == components.at(entity.GetUUID())["TagComponent"]["Tag"].Scalar())
+                        selected.push_back(entity);
+                if (selected.empty())
+                    return Error("entity_not_found", "Scene has no entity with this tag", file);
+            }
+            auto tree = Json::array();
+            for (const auto entity : selected)
+                tree.push_back(emit(emit, entity, arguments.value("depth", 65535u)));
+            return {{"scene", file.generic_u8string()}, {"entities", std::move(tree)}};
+        }
+
+        bool EntityReference(std::string_view component, std::string_view key)
+        {
+            return key == "Parent" || key == "ClockEntity" || key == "SourceEntity" || key == "FocusTarget" ||
+                   key == "target_entity" || key == "pole_entity" ||
+                   (component == "AimConstraintComponent" && (key == "Entity" || key == "UpObject")) ||
+                   (component == "JointComponent" && (key == "BodyA" || key == "BodyB")) ||
+                   ((component == "PrefabParent" || component == "PrefabOwnedComponent") && key == "Instance");
+        }
+
+        void AddIssue(Json&              issues,
+                      const char*        code,
+                      std::string        message,
+                      const fs::path&    file,
+                      const std::string& entity,
+                      const std::string& field,
+                      AssetID            asset = {})
+        {
+            auto item = Error(code, std::move(message), file).at("error");
+            if (!entity.empty())
+                item["entity"] = entity;
+            if (asset.IsValid())
+                item["asset"] = asset.ToString();
+            item["component_path"] = field;
+            if (std::find(issues.begin(), issues.end(), item) == issues.end())
+                issues.push_back(std::move(item));
+        }
+
+        Json Validate(Scene&                                      scene,
+                      AssetManager&                               assets,
+                      const fs::path&                             file,
+                      const fs::path&                             root,
+                      const std::shared_ptr<RH::Device>&          device,
+                      const std::map<SourceAssetID, std::string>& importFailures)
+        {
+            auto       issues   = Json::array();
+            const auto deadline = Clock::now() + std::chrono::seconds(120);
+            scene.BeginLoad(device);
+            auto           renderer = Renderer::Acquire(device);
+            auto           cache    = renderer->AcquireAssetCache(assets);
+            ViewTarget     target(device, 1);
+            SceneLoadState state;
+            RenderResult   result;
+            const auto     pending = [](const AssetLoadRequests& requests) {
+                return std::any_of(
+                    requests.Items.begin(), requests.Items.end(), [](const auto& request) { return !request.second; });
+            };
+            const auto failed = [](const AssetLoadRequests& requests) {
+                return std::any_of(requests.Items.begin(), requests.Items.end(), [](const auto& request) {
+                    return request.second.has_value();
+                });
+            };
+            // Pump all requests even if a reference has failed, to retain independent diagnostics.
+            do
+            {
+                scene.PumpLoad();
+                auto view     = MakeRuntimeView(scene, {64, 64}).value_or(RenderView {});
+                view.Viewport = {64, 64};
+                view.Assets   = cache;
+                RH::PrepareVulkanHeadlessFrame(*device);
+                try
+                {
+                    result = renderer->Render(scene.GetRenderWorld(), view, target);
+                }
+                catch (const std::exception& error)
+                {
+                    AddIssue(issues, "pipeline_failed", error.what(), file, {}, "Render");
+                    break;
+                }
+                state = scene.GetLoadState();
+                if (state.Prefabs.empty() && !pending(state.Assets) && !pending(result.MissingAssets) &&
+                    (state.HasFailures() || failed(result.MissingAssets) || (!state.PendingVfx && result.Complete)))
+                    break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            } while (Clock::now() < deadline);
+            device->WaitIdle();
+
+            const auto        document = SceneSerializer::SerializeNode(scene, true);
+            const auto        registry = assets.GetRegistry();
+            std::set<AssetID> attributed;
+            const auto        assetIssue = [&](AssetID id, const std::string& entity, const std::string& field) {
+                std::set<AssetID> visited;
+                const auto        check = [&](const auto& self, AssetID asset, const std::string& path) -> void {
+                    if (!visited.insert(asset).second || IsStandardShader(asset) || asset == SixWaySmokeShaderID() ||
+                        asset == SixWaySmokeMaterialID())
+                        return;
+                    attributed.insert(asset);
+                    const auto error   = importFailures.find(asset.GetSourceID());
+                    const auto product = registry->Find(asset, EditorAssetTarget);
+                    if (error != importFailures.end())
+                        AddIssue(issues, "import_failed", error->second, file, entity, path, asset);
+                    else if (!product)
+                        AddIssue(issues, "missing_asset", "Asset has no published product", file, entity, path, asset);
+                    for (const auto* requests : {&state.Assets, &result.MissingAssets})
+                        for (const auto& [request, failure] : requests->Items)
+                            if (request.first == asset && failure)
+                                AddIssue(issues, "asset_load_failed", failure->Message, file, entity, path, asset);
+                    if (product)
+                        for (const auto dependency : product->Metadata.Dependencies)
+                            self(self, dependency, path + ".dependencies[" + dependency.ToString() + "]");
+                };
+                check(check, id, field);
+            };
+            const auto visit = [&](const auto&        self,
+                                   const YAML::Node&  node,
+                                   const std::string& entity,
+                                   const std::string& component,
+                                   const std::string& field,
+                                   const std::string& key,
+                                   bool               binding) -> void {
+                if (!node)
+                    return;
+                if (node.IsMap())
+                {
+                    for (const auto& entry : node)
+                    {
+                        const auto child = entry.first.Scalar();
+                        self(self,
+                             entry.second,
+                             entity,
+                             component,
+                             field + "." + child,
+                             child,
+                             component == "TimelinePlayerComponent" && key == "Bindings");
+                    }
+                }
+                else if (node.IsSequence())
+                    for (size_t index = 0; index < node.size(); ++index)
+                        self(self,
+                             node[index],
+                             entity,
+                             component,
+                             field + "[" + std::to_string(index) + "]",
+                             key,
+                             binding);
+                else if (node.IsScalar())
+                {
+                    const auto asset = AssetID::FromString(node.Scalar());
+                    if (asset.IsValid())
+                        assetIssue(asset, entity, field);
+                    if (binding || EntityReference(component, key))
+                    {
+                        const auto id = node.as<uint64_t>(0);
+                        if (id && !scene.GetEntityByUUID(id))
+                            AddIssue(issues,
+                                     "dangling_entity",
+                                     "Entity " + std::to_string(id) + " does not exist",
+                                     file,
+                                     entity,
+                                     field);
+                    }
+                }
+            };
+            for (const auto& node : document["Entities"])
+            {
+                const auto entity = node["Entity"].Scalar();
+                for (const auto& entry : node)
+                {
+                    const auto key = entry.first.Scalar();
+                    if (key != "Entity")
+                        visit(visit, entry.second, entity, key, key, key, false);
+                }
+            }
+            for (const auto* key : {"Environment", "PostProcess", "MaterialParameterCollections"})
+                visit(visit, document[key], {}, key, key, key, false);
+            const auto map = scene.GetEnvironmentSettings().Map;
+            if (!map.empty() && !fs::is_regular_file(root / map))
+                AddIssue(issues, "missing_asset", "Environment map does not exist", file, {}, "Environment.Map");
+            for (const auto& [entity, asset] : state.Prefabs)
+                AddIssue(issues,
+                         "prefab_unresolved",
+                         "Prefab did not expand",
+                         file,
+                         std::to_string(uint64_t(entity)),
+                         "PrefabInstanceComponent.Prefab",
+                         asset);
+            for (const auto* requests : {&state.Assets, &result.MissingAssets})
+                for (const auto& [request, failure] : requests->Items)
+                    if (failure && !attributed.count(request.first))
+                        AddIssue(issues, "asset_load_failed", failure->Message, file, {}, "Render", request.first);
+            if (state.VfxError)
+                AddIssue(issues, "pipeline_failed", state.VfxError->Message, file, {}, "ParticleSystemComponent");
+            if (!result.Complete && issues.empty())
+                AddIssue(issues, "pipeline_failed", "Scene render did not complete", file, {}, "Render");
+            auto answer     = issues.empty() ? Json::object() : Error("scene_invalid", "Scene validation failed", file);
+            answer["scene"] = file.generic_u8string();
+            answer["valid"] = issues.empty();
+            answer["issues"] = std::move(issues);
+            return answer;
+        }
+
+        void WritePng(RH::Device& device, ViewTarget& target, glm::uvec2 size, const fs::path& file)
+        {
+            const size_t stride = size_t(size.x) * 4;
+            const auto   bytes  = stride * size.y;
+            auto buffer   = device.CreateBuffer({bytes, RH::BufferUsage::CopyDestination, RH::MemoryUsage::Readback});
+            auto commands = device.CreateCommandList();
+            commands->CopyTextureToBuffer(target.GetColors().at(0), {}, buffer);
+            device.Submit(commands);
+            device.WaitIdle();
+            auto pixels = buffer->Read(0, bytes);
+            if (device.GetCoordinateConventions().Origin == RH::FramebufferOrigin::LowerLeft)
+                for (uint32_t y = 0; y < size.y / 2; ++y)
+                    std::swap_ranges(pixels.begin() + y * stride,
+                                     pixels.begin() + (y + 1) * stride,
+                                     pixels.begin() + (size.y - 1 - y) * stride);
+            std::ofstream output(file, std::ios::binary);
+            const auto    write = [](void* context, void* data, int count) {
+                static_cast<std::ofstream*>(context)->write(static_cast<const char*>(data), count);
+            };
+            if (!output ||
+                !stbi_write_png_to_func(write, &output, int(size.x), int(size.y), 4, pixels.data(), int(stride)))
+                throw std::runtime_error("Cannot write PNG " + file.u8string());
+            output.close();
+            if (!output)
+                throw std::runtime_error("Cannot write PNG " + file.u8string());
+        }
+
+        Json
+        Render(Scene& scene, AssetManager& assets, const Json& arguments, const std::shared_ptr<RH::Device>& device)
+        {
+            const auto       dimensions = arguments["size"].get<std::string>();
+            const glm::uvec2 size {unsigned(std::stoul(dimensions)),
+                                   unsigned(std::stoul(dimensions.substr(dimensions.find('x') + 1)))};
+            const double     time    = arguments.at("time").get<double>();
+            const double     start   = (std::max)(0.0, time - arguments.value("settle", 2.0));
+            const auto       frames  = arguments.value("frames", 8u);
+            const auto       preset  = arguments.value("quality", std::string("high"));
+            const auto       quality = preset == "low"    ? ScalabilityTier::Low :
+                                       preset == "medium" ? ScalabilityTier::Medium :
+                                       preset == "epic"   ? ScalabilityTier::Epic :
+                                                            ScalabilityTier::High;
+            scene.OnViewportResize(size.x, size.y);
+            HeadlessPlayback playback(scene);
+            if (start > 0)
+            {
+                const auto steps = static_cast<uint64_t>(start / Step);
+                for (uint64_t step = 0; step < steps; ++step)
+                    scene.UpdateAnimations(Step);
+                scene.UpdateAnimations(start - double(steps) * Step);
+                playback.Seek(assets, start);
+            }
+            const auto steps = static_cast<uint64_t>((time - start) / Step);
+            for (uint64_t step = 0; step < steps; ++step)
+            {
+                playback.MixAudio(Step);
+                scene.OnUpdate(TimeStep(Step));
+            }
+            const double tail = time - start - double(steps) * Step;
+            playback.MixAudio(tail);
+            scene.OnUpdate(TimeStep(tail));
+            scene.UpdateMaterialParameterDrivers();
+            if (const auto error = scene.WaitForVideoFrames(Clock::now() + std::chrono::seconds(30)))
+                return Error("video_failed", error->Message);
+            auto camera = arguments.contains("camera") ?
+                              scene.GetEntityByUUID(std::stoull(arguments.at("camera").get<std::string>())) :
+                              scene.GetCameraEntity();
+            if (!camera || !camera.HasComponent<CameraComponent>())
+            {
+                auto error = Error("camera_not_found", "Render requires a camera entity");
+                if (arguments.contains("camera"))
+                    error["error"]["entity"] = arguments.at("camera");
+                return error;
+            }
+            const auto transform = scene.GetWorldTransform(camera);
+            auto       renderer  = Renderer::Acquire(device);
+            RenderView view;
+            view.Viewport                     = size;
+            view.Quality                      = quality;
+            view.Time                         = float(time);
+            view.FrameTimeDelta               = TimeStep(Step);
+            view.Scene.PostProcess            = scene.GetPostProcessSettings();
+            view.Scene.sceneCamera.camera     = camera.GetComponent<CameraComponent>().SceneCamera;
+            view.Scene.sceneCamera.Position   = glm::vec3(transform[3]);
+            view.Scene.sceneCamera.viewMatrix = glm::inverse(transform);
+            view.Assets                       = renderer->AcquireAssetCache(assets);
+            ViewTarget target(device, 1);
+            double     upload = 0;
+            for (unsigned frame = 0; frame < frames; ++frame)
+            {
+                RH::PrepareVulkanHeadlessFrame(*device);
+                view.RenderTextureFrame = frame + 1;
+                const auto rendered     = renderer->Render(scene.GetRenderWorld(), view, target);
+                upload += scene.GetVideoPlayerStats().UploadMilliseconds;
+                if (!rendered.Complete)
+                {
+                    SceneLoadState state;
+                    state.Assets = rendered.MissingAssets;
+                    return Error("render_incomplete", "Scene render incomplete:" + state.Describe());
+                }
+            }
+            auto videos = Json::array(), timelines = Json::array();
+            for (const auto entity : Entities(scene))
+            {
+                if (entity.HasComponent<VideoPlayerComponent>())
+                    if (const auto presented = scene.GetVideoFrameTime(entity))
+                        videos.push_back({{"entity", EntityID(entity)},
+                                          {"seconds", *presented},
+                                          {"texture", entity.GetComponent<VideoPlayerComponent>().Target.ToString()}});
+                if (entity.HasComponent<TimelinePlayerComponent>())
+                    if (const auto& timeline = entity.GetComponent<TimelinePlayerComponent>().Player)
+                        timelines.push_back({{"entity", EntityID(entity)}, {"seconds", timeline->Time()}});
+            }
+            const auto file = fs::absolute(fs::u8path(arguments["out"].get<std::string>())).lexically_normal();
+            WritePng(*device, target, size, file);
+            const auto position = view.Scene.sceneCamera.Position;
+            return {{"path", file.generic_u8string()},
+                    {"time", time},
+                    {"camera", EntityID(camera)},
+                    {"frames", target.GetFrameNumber()},
+                    {"camera_position", {position.x, position.y, position.z}},
+                    {"width", size.x},
+                    {"height", size.y},
+                    {"timelines", std::move(timelines)},
+                    {"video_frames", std::move(videos)},
+                    {"video_upload_ms", upload}};
+        }
+    } // namespace
+
+    Json HeadlessTools::Scenes(Tool tool, const Json& arguments)
+    {
+        const auto file   = m_Session.ResolveScene(fs::u8path(arguments.at("scene").get<std::string>()));
+        auto       loaded = SceneSerializer::DeserializeChecked(file);
+        if (const auto* error = std::get_if<AssetError>(&loaded))
+            return Error(error->Code == AssetErrorCode::NotFound ? "scene_not_found" : "scene_load_failed",
+                         error->Message,
+                         file);
+        auto& project = m_Session.GetProject();
+        if (tool != Tool::SceneInspect)
+        {
+            auto imported = LoadSceneSources(*std::get<Ref<Scene>>(loaded));
+            if (tool == Tool::RenderFrame && imported.contains("error"))
+            {
+                imported["error"]["path"] = file.generic_u8string();
+                return imported;
+            }
+        }
+        AssetManagerSpecification spec;
+        spec.Target = EditorAssetTarget;
+        AssetManager assets(project.CreateAssetProvider(), project.GetRuntimeAssetRegistry(), spec);
+        auto         scene = std::get<Ref<Scene>>(std::move(loaded));
+        scene->SetPrefabAssetManager(&assets);
+        const auto& root                                               = project.GetConfig().RootDirectory;
+        scene->GetRenderWorld().EnvironmentRoot                        = root;
+        scene->GetRenderWorld().Settings.Piplinestate.EnableGridShader = false;
+        if (tool == Tool::SceneInspect)
+        {
+            scene->BeginLoad({}, false);
+            const auto deadline = Clock::now() + std::chrono::seconds(30);
+            while (Clock::now() < deadline)
+            {
+                scene->PumpLoad();
+                const auto state = scene->GetLoadState();
+                if (state.Prefabs.empty() || state.HasFailures())
+                    break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            return Inspect(*scene, arguments, file);
+        }
+        const auto& device = m_Session.Device();
+        if (tool == Tool::SceneValidate)
+            return Validate(*scene, assets, file, root, device, m_ImportFailures);
+        if (!m_ImportFailures.empty())
+            for (auto asset : scene->GetReferencedAssets())
+                if (const auto failure = m_ImportFailures.find(asset.GetSourceID()); failure != m_ImportFailures.end())
+                {
+                    auto result              = Error("import_failed", failure->second, file);
+                    result["error"]["asset"] = asset.ToString();
+                    return result;
+                }
+        return Render(*scene, assets, arguments, device);
+    }
+} // namespace Kans::CLI

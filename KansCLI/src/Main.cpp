@@ -1,0 +1,257 @@
+#include "Tools.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include "Kans3D/Core/Log/Log.h"
+#include "KansEditorCore/Launcher/EditorProcess.h"
+#include "KansEditorCore/Launcher/LauncherModel.h"
+#include "KansEditorCore/Profiling/BenchmarkProgress.h"
+#include "KansEditorCore/Profiling/BenchmarkRun.h"
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
+namespace Kans::CLI
+{
+    namespace
+    {
+        constexpr auto Usage =
+            "kans3d project info <project>\n"
+            "kans3d assets list <project> [--type T] [--path glob]\n"
+            "kans3d assets import <project> [paths...|--all]\n"
+            "kans3d scene validate <project> <scene>\n"
+            "kans3d scene inspect <project> <scene> [--entity uuid|--tag name] [--depth n]\n"
+            "kans3d render <project> <scene> --time s --size WxH --out file.png "
+            "[--camera uuid] [--quality low|medium|high|epic] [--frames n] [--settle s]\n"
+            "kans3d benchmark <project> <scene|builtin:complex> [--benchmark-* options]\n"
+            "kans3d mcp <project>\n"
+            "Benchmark options\n"
+            "  --benchmark-resolution WxH --benchmark-quality LEVEL --benchmark-start SECONDS\n"
+            "  --benchmark-frames N --benchmark-warmup N --benchmark-frames-in-flight N\n"
+            "  --benchmark-target-gpu-ms MS --benchmark-load-timeout SECONDS\n"
+            "  --benchmark-out FILE --benchmark-pass-frames --benchmark-progress FILE\n"
+            "  --benchmark-baseline FILE --benchmark-threshold PERCENT\n"
+            "  builtin:complex also takes --benchmark-instances N --benchmark-lights N\n"
+            "  --benchmark-shadowed-lights N --benchmark-seed N\n"
+            "Use --format text for a human-readable response. Project paths may be .kproj files or directories.";
+
+        // Reserve the original stdout for protocol data. Dependencies that write directly
+        // to stdout (including native libraries) then share stderr with engine logs.
+        FILE* OpenOutput()
+        {
+#ifdef _WIN32
+            const int descriptor = _dup(_fileno(stdout));
+            if (descriptor < 0)
+                return nullptr;
+            if (_dup2(_fileno(stderr), _fileno(stdout)) == 0)
+                if (auto* output = _fdopen(descriptor, "wb"))
+                    return output;
+            _close(descriptor);
+#else
+            const int descriptor = dup(STDOUT_FILENO);
+            if (descriptor < 0)
+                return nullptr;
+            if (dup2(STDERR_FILENO, STDOUT_FILENO) >= 0)
+                if (auto* output = fdopen(descriptor, "w"))
+                    return output;
+            close(descriptor);
+#endif
+            return nullptr;
+        }
+
+        Json ParseValue(const Json& field, const std::string& text)
+        {
+            if (field.at("type") == "integer" || field.at("type") == "number")
+            {
+                const auto value = Json::parse(text, nullptr, false);
+                if (value.is_discarded())
+                    throw std::invalid_argument("Expected a number, got " + text);
+                return value;
+            }
+            return text;
+        }
+
+        Json Bench(const Launcher::LaunchArguments& args)
+        {
+            const auto&               options = *args.Benchmark;
+            Benchmark::ProgressWriter progress(options.Progress);
+            progress.Report(Benchmark::Phase::Loading, 0, 0);
+            HeadlessSession session(args.Project);
+            const auto&     device = session.Device(options.FramesInFlight);
+            auto            report =
+                options.Scene == Benchmark::ComplexScene ?
+                    Benchmark::RunComplex(options, device) :
+                    Benchmark::RunProjectScene(
+                        session.GetProject(), session.ResolveScene(fs::u8path(options.Scene)), options, device);
+            progress.Report(Benchmark::Phase::Writing, 0, 0);
+            const int code = Benchmark::Finish(options, report);
+            progress.Report(Benchmark::Phase::Done, 0, 0);
+            Json result = {{"path", fs::absolute(options.Output).generic_u8string()}};
+            if (code)
+                result["error"] =
+                    Error("benchmark_regression", "Benchmark exceeded the regression threshold").at("error");
+            return result;
+        }
+
+        Launcher::LaunchArguments ParseBenchmark(const std::vector<std::string>& args)
+        {
+            std::vector<std::string> flags {"kans3d"};
+            if (args.size() >= 4 && args[2].rfind("--", 0) != 0)
+            {
+                flags.insert(flags.end(), {"--project", args[2], "--benchmark", args[3]});
+                flags.insert(flags.end(), args.begin() + 4, args.end());
+            }
+            else
+                flags.insert(flags.end(), args.begin() + 2, args.end());
+            std::vector<const char*> pointers;
+            for (const auto& flag : flags)
+                pointers.push_back(flag.c_str());
+            auto parsed = Launcher::ParseLaunchArguments(static_cast<int>(pointers.size()), pointers.data());
+            if (!parsed.Error.empty())
+                throw std::invalid_argument(parsed.Error);
+            if (parsed.Project.empty() || !parsed.Benchmark)
+                throw std::invalid_argument("Benchmark requires a project and a scene");
+            return parsed;
+        }
+
+        Json Run(const std::vector<std::string>& args, const Output& output, bool& usage)
+        {
+            if (args.size() < 2)
+                throw std::invalid_argument("Expected a command. See --help.");
+            const auto& command    = args[1];
+            const auto  subcommand = args.size() > 2 ? args[2] : std::string();
+            if (command == "benchmark")
+            {
+                const auto parsed = ParseBenchmark(args);
+                usage             = false;
+                return Bench(parsed);
+            }
+            if (command == "mcp")
+            {
+                if (args.size() != 3 || subcommand.rfind("--", 0) == 0)
+                    throw std::invalid_argument("Expected mcp <project>");
+                usage = false;
+                HeadlessTools backend(fs::u8path(subcommand), true);
+                ServeMcp([&](Tool tool, const Json& arguments) { return backend.Invoke(tool, arguments); }, output);
+                return nullptr;
+            }
+            Tool   tool;
+            size_t index = 3;
+            if (command == "project" && subcommand == "info")
+                tool = Tool::ProjectInfo;
+            else if (command == "assets" && subcommand == "list")
+                tool = Tool::AssetsList;
+            else if (command == "assets" && subcommand == "import")
+                tool = Tool::AssetsImport;
+            else if (command == "scene" && subcommand == "validate")
+                tool = Tool::SceneValidate;
+            else if (command == "scene" && subcommand == "inspect")
+                tool = Tool::SceneInspect;
+            else if (command == "render")
+            {
+                tool  = Tool::RenderFrame;
+                index = 2;
+            }
+            else
+                throw std::invalid_argument("Unknown command. See --help.");
+
+            if (index == args.size() || args[index].rfind("--", 0) == 0)
+                throw std::invalid_argument("Expected project path");
+            const auto  project    = fs::u8path(args[index++]);
+            Json        arguments  = Json::object();
+            const auto& definition = Definition(tool);
+            const auto& fields     = definition.Schema.at("properties");
+            if (fields.contains("scene"))
+            {
+                if (index == args.size() || args[index].rfind("--", 0) == 0)
+                    throw std::invalid_argument("Expected scene path");
+                arguments["scene"] = args[index++];
+            }
+            for (; index < args.size(); ++index)
+            {
+                const auto& flag = args[index];
+                if (flag.rfind("--", 0) != 0 && tool == Tool::AssetsImport)
+                {
+                    if (!arguments.contains("paths"))
+                        arguments["paths"] = Json::array();
+                    arguments["paths"].push_back(flag);
+                    continue;
+                }
+                const auto key = flag.size() > 2 ? flag.substr(2) : "";
+                if (flag.rfind("--", 0) != 0 || !fields.contains(key) || arguments.contains(key) || key == "paths" ||
+                    key == "scene")
+                    throw std::invalid_argument("Unexpected argument " + flag);
+                const auto& field = fields.at(key);
+                if (field.at("type") == "boolean")
+                    arguments[key] = true;
+                else
+                {
+                    if (++index == args.size() || args[index].rfind("--", 0) == 0)
+                        throw std::invalid_argument("Expected a value for " + flag);
+                    arguments[key] = ParseValue(field, args[index]);
+                }
+            }
+            CheckArguments(definition, arguments);
+            usage = false;
+            HeadlessTools backend(project, false);
+            return backend.Invoke(tool, arguments);
+        }
+    } // namespace
+} // namespace Kans::CLI
+
+int main(int argc, char** argv)
+{
+    using namespace Kans;
+    using namespace Kans::CLI;
+    const std::unique_ptr<FILE, decltype(&std::fclose)> stream(OpenOutput(), &std::fclose);
+    if (!stream)
+        return 1;
+    Log::Init();
+    bool         plain = false, usage = true, formatSpecified = false;
+    const Output output = [&](const Json& result) {
+        const auto line = result.dump(plain ? 2 : -1, ' ', false, Json::error_handler_t::replace);
+        std::fwrite(line.data(), 1, line.size(), stream.get());
+        std::fputc('\n', stream.get());
+        std::fflush(stream.get());
+    };
+    try
+    {
+        const auto               input = EditorProcess::Arguments(argc, argv);
+        std::vector<std::string> args {input.front()};
+        for (size_t index = 1; index < input.size(); ++index)
+        {
+            if (input[index] != "--format")
+                args.push_back(input[index]);
+            else
+            {
+                if (formatSpecified || ++index == input.size() || (input[index] != "json" && input[index] != "text"))
+                    throw std::invalid_argument("Expected --format json or --format text");
+                plain           = input[index] == "text";
+                formatSpecified = true;
+            }
+        }
+        if (std::find(args.begin() + 1, args.end(), "--help") != args.end())
+        {
+            if (plain)
+                std::fprintf(stream.get(), "%s\n", Usage);
+            else
+                output({{"usage", Usage}});
+            return 0;
+        }
+        if (args.size() > 1 && args[1] == "mcp" && plain)
+            throw std::invalid_argument("MCP uses JSON output");
+        const auto result = Run(args, output, usage);
+        if (!result.is_null())
+            output(result);
+        return result.contains("error") ? 1 : 0;
+    }
+    catch (const std::exception& error)
+    {
+        output(Error(usage ? "bad_usage" : "operation_failed", error.what()));
+        return usage ? 2 : 1;
+    }
+}

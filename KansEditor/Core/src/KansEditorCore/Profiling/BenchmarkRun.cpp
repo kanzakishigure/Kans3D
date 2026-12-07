@@ -13,6 +13,7 @@
 #include "Kans3D/Renderer/ViewTarget.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/HeadlessPlayback.h"
 #include "KansEditorCore/Profiling/BenchmarkProgress.h"
 #include "KansEditorCore/Profiling/BenchmarkScene.h"
 #include "KansEditorCore/Profiling/FrameProfilerModel.h"
@@ -371,6 +372,7 @@ namespace Kans::Benchmark
             uint32_t           loadFrames = 0, consecutive = 0, loadingTotal = 0;
             uint32_t           readyDraws      = 0;
             bool               firstFrameReady = false, initialized = false;
+            std::optional<HeadlessPlayback> playback;
             double             firstFrameSeconds = 0, lastUploadSeconds = 0, openUploadMilliseconds = 0;
             const auto         recordStreaming = [&](const FrameStatistics& stats, bool opening) {
                 const auto elapsed = std::chrono::duration<double>(LoadClock::now() - loadStart).count();
@@ -394,7 +396,18 @@ namespace Kans::Benchmark
                 if (!initialized && state.IsReady())
                 {
                     const auto entities = Entities(scene);
-                    StartTimelines(scene, entities, options.StartSeconds);
+                    if (std::any_of(entities.begin(), entities.end(), [](Entity entity) {
+                            return entity.HasComponent<VideoPlayerComponent>() &&
+                                   entity.GetComponent<VideoPlayerComponent>().PlayOnStart;
+                        }))
+                    {
+                        playback.emplace(scene);
+                        if (options.StartSeconds > 0)
+                            playback->Seek(assets, options.StartSeconds);
+                        scene.OnUpdate(TimeStep(0));
+                    }
+                    else
+                        StartTimelines(scene, entities, options.StartSeconds);
                     scene.UpdateAnimations(0);
                     scene.UpdateTransformConstraints(0);
                     if (asyncLoad)
@@ -471,6 +484,8 @@ namespace Kans::Benchmark
 
             const uint64_t end = uint64_t(options.Warmup) + options.Frames;
             TextureStreamingStats streaming;
+            VideoPlayerStats      video;
+            uint64_t              initialDrops = 0, framesUploaded = 0;
             for (uint64_t i = 0; i < end; ++i)
             {
                 // Written between frames, outside the measured CPU time.
@@ -498,6 +513,14 @@ namespace Kans::Benchmark
                 const double time        = double(i) * FixedStepSeconds;
                 if (complex)
                     complex->Advance(double(frame) * FixedStepSeconds);
+                else if (playback)
+                {
+                    if (i == options.Warmup)
+                        initialDrops = scene.GetVideoPlayerStats().DroppedFrames;
+                    playback->MixAudio(step);
+                    scene.OnUpdate(TimeStep(step));
+                    scene.UpdateMaterialParameterDrivers();
+                }
                 else
                 {
                     scene.UpdatePrefabs();
@@ -509,7 +532,7 @@ namespace Kans::Benchmark
                 const double phase =
                     measured ? double(i - options.Warmup) / double(options.Frames) : double(i) / double(options.Warmup);
                 path.Apply(scene, view, phase);
-                if (!complex)
+                if (!complex && !playback)
                     scene.UpdateVfxPreview(float(step), view.Scene.sceneCamera.Position);
                 view.Scene.PostProcess  = scene.GetPostProcessSettings();
                 view.Time               = float(time);
@@ -535,6 +558,15 @@ namespace Kans::Benchmark
 #endif
                 if (measured)
                 {
+                    if (playback)
+                    {
+                        const auto sample   = scene.GetVideoPlayerStats();
+                        video.ActivePlayers = (std::max)(video.ActivePlayers, sample.ActivePlayers);
+                        video.DecodedFPS += sample.DecodedFPS;
+                        video.DroppedFrames = (std::max)(video.DroppedFrames, sample.DroppedFrames);
+                        video.UploadMilliseconds += sample.UploadMilliseconds;
+                        framesUploaded += sample.UploadMilliseconds > 0;
+                    }
                     if (!result.Complete)
                     {
                         SceneLoadState state;
@@ -588,6 +620,11 @@ namespace Kans::Benchmark
                                      frameTimings,
                                      compileNames,
                                      options.PassFrames);
+            report["video"]["active_players"]  = video.ActivePlayers;
+            report["video"]["decoded_fps"]     = video.DecodedFPS / options.Frames;
+            report["video"]["dropped_frames"]  = video.DroppedFrames - (std::min)(initialDrops, video.DroppedFrames);
+            report["video"]["upload_ms"]       = video.UploadMilliseconds;
+            report["video"]["frames_uploaded"] = framesUploaded;
             for (auto triangles : lodTriangles)
                 report["average_counters"]["mesh_triangles_by_lod"].push_back(double(triangles) / options.Frames);
             report["load"]["seconds"]                       = loadSeconds;
