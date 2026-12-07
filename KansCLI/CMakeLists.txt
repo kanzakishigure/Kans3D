@@ -1,5 +1,4 @@
 add_executable(KansCLI src/Main.cpp src/Tools.cpp src/Mcp.cpp src/Scenes.cpp)
-set_target_properties(KansCLI PROPERTIES OUTPUT_NAME kans3d)
 target_include_directories(KansCLI PRIVATE "${VENDOR_DIR}/json/include")
 if(UNIX AND NOT APPLE)
     target_link_libraries(KansCLI PRIVATE -Wl,--start-group KansEditorPlugins KansEditorCore Kans3D -Wl,--end-group)

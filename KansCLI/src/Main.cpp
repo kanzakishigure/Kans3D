@@ -20,15 +20,15 @@ namespace Kans::CLI
     namespace
     {
         constexpr auto Usage =
-            "kans3d project info <project>\n"
-            "kans3d assets list <project> [--type T] [--path glob]\n"
-            "kans3d assets import <project> [paths...|--all]\n"
-            "kans3d scene validate <project> <scene>\n"
-            "kans3d scene inspect <project> <scene> [--entity uuid|--tag name] [--depth n]\n"
-            "kans3d render <project> <scene> --time s --size WxH --out file.png "
+            "KansCLI project info <project>\n"
+            "KansCLI assets list <project> [--type T] [--path glob]\n"
+            "KansCLI assets import <project> [paths...|--all]\n"
+            "KansCLI scene validate <project> <scene>\n"
+            "KansCLI scene inspect <project> <scene> [--entity uuid|--tag name] [--depth n]\n"
+            "KansCLI render <project> <scene> --time s --size WxH --out file.png "
             "[--camera uuid] [--quality low|medium|high|epic] [--frames n] [--settle s]\n"
-            "kans3d benchmark <project> <scene|builtin:complex> [--benchmark-* options]\n"
-            "kans3d mcp <project>\n"
+            "KansCLI benchmark <project> <scene|builtin:complex> [--benchmark-* options]\n"
+            "KansCLI mcp <project>\n"
             "Benchmark options\n"
             "  --benchmark-resolution WxH --benchmark-quality LEVEL --benchmark-start SECONDS\n"
             "  --benchmark-frames N --benchmark-warmup N --benchmark-frames-in-flight N\n"
@@ -99,7 +99,7 @@ namespace Kans::CLI
 
         Launcher::LaunchArguments ParseBenchmark(const std::vector<std::string>& args)
         {
-            std::vector<std::string> flags {"kans3d"};
+            std::vector<std::string> flags {"KansCLI"};
             if (args.size() >= 4 && args[2].rfind("--", 0) != 0)
             {
                 flags.insert(flags.end(), {"--project", args[2], "--benchmark", args[3]});

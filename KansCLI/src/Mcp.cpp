@@ -77,7 +77,7 @@ namespace Kans::CLI
     void ServeMcp(const InvokeTool& invoke, const Output& output)
     {
         const Json  capabilities = {{"tools", {{"listChanged", false}}}};
-        const Json  server       = {{"name", "kans3d"}, {"version", PluginEngineVersion}};
+        const Json  server       = {{"name", "KansCLI"}, {"version", PluginEngineVersion}};
         bool        legacy       = false;
         std::string line;
         while (std::getline(std::cin, line))

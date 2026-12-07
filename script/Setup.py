@@ -7,6 +7,7 @@
     python script/Setup.py --yes              install everything missing without asking, configure
     python script/Setup.py --build            also build the editor (Debug)
     python script/Setup.py --tests            include test dependencies (GoogleTest, software Vulkan)
+    python script/Setup.py --no-cli           leave KansCLI (command-line tool and MCP server) out of the build
 
 Linux: Arch (pacman), Debian/Ubuntu (apt), Fedora (dnf). Windows: winget.
 The menu uses prompt_toolkit from the pure-Python wheels in script/third_party (no pip, no network);
@@ -482,7 +483,7 @@ def run_install(commands, windows):
     return True
 
 
-def configure(preset, build):
+def configure(preset, build, cli=True):
     if not check_submodules()[0]:
         print(bold("$ git submodule update --init --recursive"))
         if subprocess.call(["git", "submodule", "update", "--init", "--recursive"], cwd=ROOT) != 0:
@@ -490,8 +491,9 @@ def configure(preset, build):
     # The engine's submodule check misses a tests checkout that predates its GoogleTest submodule.
     if not update_test_vendor():
         return False
-    print(bold(f"$ cmake --preset {preset}"))
-    if subprocess.call(["cmake", "--preset", preset], cwd=ROOT) != 0:
+    command = ["cmake", "--preset", preset, f"-DKANS_BUILD_CLI={'ON' if cli else 'OFF'}"]
+    print(bold("$ " + " ".join(command)))
+    if subprocess.call(command, cwd=ROOT) != 0:
         return False
     if build:
         jobs = str(os.cpu_count() or 2)
@@ -534,7 +536,7 @@ def print_status(rows, manager):
     print()
 
 
-def interactive(prompts, preset, tests, build):
+def interactive(prompts, preset, tests, build, cli):
     windows = platform.system() == "Windows"
     manager = package_manager()
     presets = ["windows-msvc", "windows-clangd"] if windows else ["linux-gcc", "linux-clang"]
@@ -572,6 +574,8 @@ def interactive(prompts, preset, tests, build):
                               True, "tests"))
         options.append(Option(f"Build after configure: {'on' if build else 'off'}", "KansEditor, Debug",
                               True, "build"))
+        options.append(Option(f"KansCLI: {'on' if cli else 'off'}", "command-line tool and MCP server for AI tools",
+                              True, "cli"))
         options.append(Option("Re-check", "", True, "recheck"))
         options.append(Option("Quit", "", True, "quit"))
 
@@ -594,7 +598,7 @@ def interactive(prompts, preset, tests, build):
             pause()
         elif action == "configure":
             print()
-            ok = configure(preset, build)
+            ok = configure(preset, build, cli)
             print(green("\nDone.") if ok else red("\nStopped."))
             return 0 if ok else 1
         elif action == "preset":
@@ -603,6 +607,8 @@ def interactive(prompts, preset, tests, build):
             tests, selected = not tests, None
         elif action == "build":
             build = not build
+        elif action == "cli":
+            cli = not cli
 
 
 # ---------------------------------------------------------------- non-interactive
@@ -615,6 +621,7 @@ def main():
     parser.add_argument("--yes", action="store_true", help="install everything missing without asking")
     parser.add_argument("--tests", action="store_true", help="include test dependencies")
     parser.add_argument("--build", action="store_true", help="build KansEditor (Debug) after configuring")
+    parser.add_argument("--no-cli", action="store_true", help="leave KansCLI out of the build")
     parser.add_argument("--preset", help="CMake configure preset (default: linux-gcc / windows-msvc)")
     parser.add_argument("--non-interactive", action="store_true", help="no menu, even in a terminal")
     args = parser.parse_args()
@@ -630,7 +637,7 @@ def main():
     if terminal and not (args.check or args.yes or args.non_interactive):
         prompts = load_prompts()
         if prompts:
-            sys.exit(interactive(prompts, preset, args.tests, args.build))
+            sys.exit(interactive(prompts, preset, args.tests, args.build, not args.no_cli))
         print(yellow("Interactive menu needs Python 3.10+; using the plain mode.\n"))
 
     dependencies = windows_dependencies() if windows else linux_dependencies()
@@ -670,7 +677,7 @@ def main():
     if still_missing:
         print("\nStill missing: " + ", ".join(still_missing) + ". Configure skipped.")
         sys.exit(1)
-    if not configure(preset, args.build):
+    if not configure(preset, args.build, not args.no_cli):
         sys.exit(1)
     print("\nDone.")
 

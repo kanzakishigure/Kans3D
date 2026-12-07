@@ -209,6 +209,7 @@ set(CMAKE_SHARED_LINKER_FLAGS_DIST "${CMAKE_SHARED_LINKER_FLAGS_RELEASE}" CACHE 
 # Dependencies - vendor static libraries (centralized in vendor/CMakeLists.txt)
 # ============================================================
 option(KANS_BUILD_TESTS "Build the Kans3D-tests submodule when it is present" ON)
+option(KANS_BUILD_CLI "Build KansCLI, the headless command-line tool and MCP server" ON)
 add_subdirectory(${VENDOR_DIR})
 set(MESHOPT_BUILD_SHARED_LIBS OFF)
 set(MESHOPT_INSTALL OFF)
@@ -232,7 +233,9 @@ endif()
 # Editor - KansEditor console application
 # ============================================================
 add_subdirectory(${KANSEDITOR_DIR})
-add_subdirectory(KansCLI)
+if(KANS_BUILD_CLI)
+    add_subdirectory(KansCLI)
+endif()
 
 # Tests live in the Kans3D-tests submodule; the engine builds without it
 # (submodule not pulled, KANS_BUILD_TESTS=OFF, or GoogleTest not installed).
