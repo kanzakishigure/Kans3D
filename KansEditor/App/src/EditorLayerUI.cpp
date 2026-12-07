@@ -96,9 +96,10 @@ namespace Kans
         animatorGraph.Flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
         m_Panels.Register(animatorGraph, [this] { m_AnimatorGraphPanel.Draw(); });
         m_PropertiesPanel.SetOpenAnimatorGraph([this] { m_Panels.Open(PanelID::AnimatorGraph); });
-        m_Panels.Register(
-            spec(PanelID::Timeline, "Timeline", ICON_FA_FILM, PanelCategory::Scene, PanelDock::Bottom, false),
-            [this] { m_TimelinePanel.Draw(); });
+        // Closed by default; opened, it docks in the bottom area under the Viewport, in the Viewport's column.
+        auto timeline  = spec(PanelID::Timeline, "Timeline", ICON_FA_FILM, PanelCategory::Scene, PanelDock::Bottom, false);
+        timeline.Flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+        m_Panels.Register(timeline, [this] { m_TimelinePanel.Draw(); });
         BindSecondaryMotion();
         BindRagdolls();
         BindVfxSceneHandles();

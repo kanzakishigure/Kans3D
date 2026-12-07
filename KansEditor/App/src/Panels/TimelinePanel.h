@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 #include "Kans3D/Timeline/Timeline.h"
+#include "UI/IniSection.h"
 #include "HierarchyPanel.h"
 #include "KansEditorCore/Audio/AudioPreviewCache.h"
 #include "KansEditorCore/EditorAssetChoice.h"
@@ -98,6 +99,29 @@ namespace Kans
         };
         const std::vector<AudioClipBox>& GetAudioClipBoxes() const { return m_AudioBoxes; }
 
+        // The window's regions as the last frame drew them (screen space), for tests: the toolbar along the top
+        // (the open timeline's name on its right), the track list on the left and the time area on the right with
+        // the divider between them, the transport under the list, the visible-range bar under the time area (its
+        // track and thumb) and the selected item's editor at the right edge; and each row's top in the list and in
+        // the time area.
+        struct Layout
+        {
+            ImRect             Toolbar, AssetName, List, Divider, TimeArea, Transport, RangeBar, RangeTrack, RangeThumb, Inspector;
+            std::vector<float> ListRows, TimeRows;
+        };
+        const Layout& GetLayout() const { return m_Layout; }
+        // The toolbar's, the list header's and the transport's actions as the last frame drew them, with whether each
+        // was enabled.
+        const std::vector<std::pair<std::string, bool>>& GetToolbarItems() const { return m_ToolbarItems; }
+        // The track list's width (dragged on the divider), in pixels; saved in imgui.ini.
+        float ListWidth() const;
+        void  SetListWidth(float pixels);
+        void  InstallSettingsHandler();
+        void  UninstallSettingsHandler() { m_Settings.Detach(); }
+        // The time area's view: its first second and how many seconds it shows.
+        double VisibleStart() const { return m_Scroll; }
+        double VisibleSeconds() const;
+
     private:
         enum class RowKind
         {
@@ -154,7 +178,13 @@ namespace Kans
         float                    ToX(double time) const;
         double                   ToTime(float x) const;
 
-        void DrawToolbar();
+        void DrawToolbar(bool open);
+        void DrawListHeader(bool open, bool readOnly, Scene* scene);
+        void DrawTransport(bool open);
+        void DrawRangeBar(bool open);
+        std::string FollowPillLabel() const;
+        float       HeaderHeight() const;
+        void        RecordToolbarItem(const char* name);
         void DrawFollowPill();
         void DrawNames(const std::vector<Row>& rows, float rowHeight);
         void DrawCanvas(const std::vector<Row>& rows, float rowHeight);
@@ -196,7 +226,21 @@ namespace Kans
         float     m_Zoom = 120; // Pixels per second.
         float     m_RowScroll = 0; // Vertical scroll of the track rows, shared by the names and the canvas.
         bool      m_Snap = true, m_Playing = false;
-        float     m_CanvasX = 0;
+        float     m_CanvasX = 0, m_CanvasWidth = 0;
+        float     m_ListWidth = 220.0f, m_DividerGrab = 0.0f; // List width at scale 1.
+        enum class RangeDrag
+        {
+            None,
+            Pan,
+            Start,
+            End
+        };
+        RangeDrag  m_RangeDrag = RangeDrag::None;
+        float      m_RangeGrab = 0.0f;
+        double     m_RangeFrom = 0, m_RangeTo = 1, m_RangeGrabScroll = 0, m_RangeGrabEnd = 0;
+        Layout     m_Layout;
+        std::vector<std::pair<std::string, bool>> m_ToolbarItems;
+        IniSection m_Settings;
         Selection m_Selected;
         DragKind  m_Drag = DragKind::None;
         Selection m_DragTarget;

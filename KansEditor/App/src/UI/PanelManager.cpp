@@ -17,7 +17,7 @@ namespace Kans
     {
         constexpr float DrawerSlideSeconds = 0.12f;
         // The default layout's bottom area takes this share of the centre.
-        constexpr float BottomShare = 0.32f;
+        constexpr float BottomShare = 0.40f;
 
         std::string DrawerWindowName(const std::string& id) { return "##Drawer." + id; }
         std::string SidebarWindowName(const std::string& id) { return "##Sidebar." + id; }

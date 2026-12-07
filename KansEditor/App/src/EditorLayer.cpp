@@ -51,6 +51,7 @@ namespace Kans
             PlatformWindowFrames::SetWindowEdgeColor(edge.x, edge.y, edge.z);
         }
         m_ContentBrowserPanel.InstallSettingsHandler();
+        m_TimelinePanel.InstallSettingsHandler();
         // The splash keeps the window's own titlebar, so it can be moved and closed while loading.
         m_Titlebar.Attach(Application::Get().GetWindow());
         Application::Get().GetWindow().SetTitle(m_ProjectFile.stem().u8string() + " - Kans3D Editor");
@@ -221,6 +222,7 @@ namespace Kans
             m_ThumbnailWrite.wait();
         m_Panels.UninstallSettingsHandler();
         m_ContentBrowserPanel.UninstallSettingsHandler();
+        m_TimelinePanel.UninstallSettingsHandler();
         m_ContentBrowserPanel.Bind(nullptr);
         m_ContentBrowserPanel.SetOpenFileCallback({});
         m_ContentBrowserPanel.SetCreateMaterialCallback({});

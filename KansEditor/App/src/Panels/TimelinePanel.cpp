@@ -2,6 +2,8 @@
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <misc/cpp/imgui_stdlib.h>
 #include <yaml-cpp/yaml.h>
@@ -25,7 +27,9 @@ namespace Kans
 {
     namespace
     {
-        constexpr float NameWidth = 220.0f, InspectorWidth = 280.0f, RulerHeight = 24.0f;
+        constexpr float InspectorWidth = 280.0f, RulerHeight = 24.0f;
+        // The narrowest the track list gets, at scale 1.
+        constexpr float ListWidthLowest = 120.0f;
 
         // The rows scroll down until the last one sits above two empty rows (the drop zone for new bindings).
         float ClampRowScroll(float scroll, size_t rows, float rowHeight, float visible)
@@ -612,6 +616,43 @@ namespace Kans
     float  TimelinePanel::ToX(double time) const { return m_CanvasX + float((time - m_Scroll) * m_Zoom); }
     double TimelinePanel::ToTime(float x) const { return m_Scroll + (x - m_CanvasX) / m_Zoom; }
 
+    float TimelinePanel::HeaderHeight() const
+    {
+        // The ruler and the track list's header (its add-track buttons) share one height, so the rows line up.
+        return std::max(EditorTheme::Px(RulerHeight), ImGui::GetFrameHeight() + EditorTheme::Px(4.0f));
+    }
+
+    float TimelinePanel::ListWidth() const { return EditorTheme::Px(m_ListWidth); }
+
+    void TimelinePanel::SetListWidth(float pixels)
+    {
+        m_ListWidth = std::max(ListWidthLowest, pixels / EditorTheme::Scale());
+        ImGui::MarkIniSettingsDirty();
+    }
+
+    void TimelinePanel::InstallSettingsHandler()
+    {
+        // The track list's width (at scale 1), with the layout in imgui.ini.
+        m_Settings.Install(
+            "KansTimeline",
+            [this](const char* key, const char* value) {
+                if (std::strcmp(key, "ListWidth") == 0)
+                    m_ListWidth = std::max(ListWidthLowest, float(std::atof(value)));
+            },
+            [this](ImGuiTextBuffer& buffer) { buffer.appendf("ListWidth=%.1f\n", m_ListWidth); });
+    }
+
+    double TimelinePanel::VisibleSeconds() const
+    {
+        const float usable = std::max(1.0f, m_CanvasWidth - EditorTheme::Px(8.0f));
+        return usable / m_Zoom;
+    }
+
+    void TimelinePanel::RecordToolbarItem(const char* name)
+    {
+        m_ToolbarItems.push_back({name, !(GImGui->LastItemData.ItemFlags & ImGuiItemFlags_Disabled)});
+    }
+
     void TimelinePanel::Draw()
     {
         m_LastDrawnFrame = ImGui::GetFrameCount();
@@ -640,168 +681,197 @@ namespace Kans
         Entity selected = m_Hierarchy.GetSelected();
         if (selected && selected.HasComponent<TimelinePlayerComponent>() && selected.GetUUID() != m_Owner)
             Open(selected);
-        auto* c = Component();
+        // Without a timeline the window keeps its arrangement: an empty body saying why, its actions disabled.
+        std::string empty;
+        bool        create = false;
+        auto*       c      = Component();
         if (!c)
         {
             m_Owner = 0;
             StopPreviewAudio();
-            ImGui::TextDisabled("Select an entity with a Timeline Player to edit its timeline.");
-            return;
+            empty = "Select an entity with a Timeline Player to edit its timeline.";
         }
-        // A new timeline file is assigned once its build has published it.
-        if (!m_PendingFile.empty())
-            for (const auto& choice : m_Choices)
-                if (choice.Type == AssetType::Timeline && Canonical(choice.SourcePath) == m_PendingFile)
-                {
-                    GetScene()->GetEntityByUUID(m_Owner).PatchComponent<TimelinePlayerComponent>(
-                        [&](auto& player) { player.Timeline = choice.ID; });
-                    m_Asset = choice.ID;
-                    m_PendingFile.clear();
-                }
-        if (c->Timeline != m_Asset && m_PendingFile.empty())
+        else
         {
-            StopPreview();
-            m_Asset = c->Timeline;
-            Load();
-        }
-        if (!m_Loaded && m_File.empty() && !m_Asset.IsValid() && m_PendingFile.empty())
-        {
-            ImGui::TextDisabled("This Timeline Player has no timeline yet.");
-            if (ImGui::Button(ICON_FA_PLUS "  Create timeline"))
-                CreateAsset();
-            return;
-        }
-        if (!m_Loaded)
-        {
-            if (m_File.empty())
-                Load(); // The asset list may have arrived since.
-            ImGui::TextDisabled("%s", m_Status.empty() ? "Loading the timeline..." : m_Status.c_str());
-            return;
-        }
-
-        m_Follow.Update(scene, m_Asset, play, ImGui::GetTime());
-        const bool readOnly = m_Follow.ReadOnly();
-        m_Active = m_Follow.GetMode() == TimelineFollow::Mode::Following ? TimelineSectionsAt(m_Data, m_Follow.Time()) :
-                                                                          TimelineActiveSections {};
-        const auto& io = ImGui::GetIO();
-        if (m_Focused && !readOnly && io.KeyCtrl && !io.WantTextInput)
-        {
-            if (ImGui::IsKeyPressed(ImGuiKey_Z, true))
-                io.KeyShift ? Redo() : Undo();
-            else if (ImGui::IsKeyPressed(ImGuiKey_Y, true))
-                Redo();
-        }
-        if (m_Playing && !readOnly)
-        {
-            // Playing is not a seek: the audio keeps its schedule unless the playhead wraps.
-            const bool seek = m_AudioSeek;
-            double     next = m_Time + io.DeltaTime * std::max(0.0, c->Speed);
-            // With audio as the clock, the playhead follows the music as the running player does.
-            if (m_Audio && m_AudioPlaying && c->ClockSource == TimelineClockSource::Audio && c->Speed > 0)
-                if (const auto clock = m_Audio->GetClockTime(c->AudioClockTrack))
-                    next = *clock;
-            bool wrapped = false;
-            if (next >= m_Data.Length)
-            {
-                wrapped = c->Loop;
-                next = c->Loop ? std::fmod(next, std::max(m_Data.Length, 1e-6)) : m_Data.Length, m_Playing = c->Loop;
-            }
-            SetPlayhead(next);
-            m_AudioSeek = seek || wrapped;
-        }
-        DrawToolbar();
-        if (!readOnly)
-        {
-            if (ImGui::Button(ICON_FA_MUSIC "  Audio track"))
-                AddAudioTrack();
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("A 2D audio track (drop an audio clip here to add one with it)");
-            if (ImGui::BeginDragDropTarget())
-            {
-                if (const auto* payload = ImGui::AcceptDragDropPayload("asset_payload"))
-                    if (const AssetID clip = AudioChoice(*payload); clip.IsValid())
-                        AddAudioClip(AddAudioTrack(), clip, Snap(m_Time));
-                ImGui::EndDragDropTarget();
-            }
-            if (scene && !scene->GetMaterialParameterCollections().empty())
-                ImGui::SameLine();
-        }
-        if (scene && !scene->GetMaterialParameterCollections().empty() && !readOnly)
-        {
-            if (ImGui::Button(ICON_FA_PLUS "  Material parameter track"))
-                ImGui::OpenPopup("##materialParameterTrack");
-            if (ImGui::BeginPopup("##materialParameterTrack"))
-            {
-                for (const auto& id : scene->GetMaterialParameterCollections())
-                    if (const auto asset = scene->GetMaterialParameterCollection(id))
+            // A new timeline file is assigned once its build has published it.
+            if (!m_PendingFile.empty())
+                for (const auto& choice : m_Choices)
+                    if (choice.Type == AssetType::Timeline && Canonical(choice.SourcePath) == m_PendingFile)
                     {
-                        const auto& collection = asset->GetData();
-                        if (ImGui::BeginMenu(collection.Name.c_str()))
-                        {
-                            for (const auto& p : collection.Parameters)
-                            {
-                                const auto path   = "MaterialParameters." + collection.Name + "." + p.Name;
-                                const bool exists = std::any_of(m_Data.Properties.begin(),
-                                                                m_Data.Properties.end(),
-                                                                [&](const auto& track) { return track.Path == path; });
-                                if (ImGui::BeginMenu(p.Name.c_str(), !exists))
-                                {
-                                    const bool keyed = ImGui::MenuItem("Keyframed");
-                                    const bool clock =
-                                        p.Type == MaterialParameterType::Scalar && ImGui::MenuItem("Timeline time");
-                                    if (keyed || clock)
-                                    {
-                                        TimelinePropertyTrack track;
-                                        track.Path            = path;
-                                        track.UseTimelineTime = clock;
-                                        if (keyed)
-                                            SetKey(track.Curve,
-                                                   std::clamp(Snap(m_Time), 0.0, m_Data.Length),
-                                                   scene->GetMaterialParameter(collection.Name, p.Name)
-                                                       .value_or(p.Default));
-                                        m_Data.Properties.push_back(std::move(track));
-                                        Changed();
-                                    }
-                                    ImGui::EndMenu();
-                                }
-                            }
-                            ImGui::EndMenu();
-                        }
+                        GetScene()->GetEntityByUUID(m_Owner).PatchComponent<TimelinePlayerComponent>(
+                            [&](auto& player) { player.Timeline = choice.ID; });
+                        m_Asset = choice.ID;
+                        m_PendingFile.clear();
                     }
-                ImGui::EndPopup();
+            if (c->Timeline != m_Asset && m_PendingFile.empty())
+            {
+                StopPreview();
+                m_Asset = c->Timeline;
+                Load();
+            }
+            if (!m_Loaded && m_File.empty() && !m_Asset.IsValid() && m_PendingFile.empty())
+            {
+                empty  = "This Timeline Player has no timeline yet.";
+                create = true;
+            }
+            else if (!m_Loaded)
+            {
+                if (m_File.empty())
+                    Load(); // The asset list may have arrived since.
+                empty = m_Status.empty() ? "Loading the timeline..." : m_Status;
             }
         }
-        UpdatePreview();
+        const bool open = empty.empty();
 
-        const float rowHeight = ImGui::GetFrameHeight() + EditorTheme::Px(4.0f);
-        const auto  rows      = Rows();
-        const float inspector = EditorTheme::Px(InspectorWidth);
-        if (ImGui::BeginChild("##tracks", {ImGui::GetContentRegionAvail().x - inspector, 0}, ImGuiChildFlags_Borders))
+        bool readOnly = false;
+        if (open)
         {
-            const float names = EditorTheme::Px(NameWidth);
-            ImGui::BeginChild("##names",
-                              {names, 0},
-                              ImGuiChildFlags_None,
-                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-            DrawNames(rows, rowHeight);
-            ImGui::EndChild();
-            ImGui::SameLine(0, 0);
-            ImGui::BeginChild("##canvas",
-                              {0, 0},
-                              ImGuiChildFlags_None,
-                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-            DrawCanvas(rows, rowHeight);
-            ImGui::EndChild();
+            m_Follow.Update(scene, m_Asset, play, ImGui::GetTime());
+            readOnly = m_Follow.ReadOnly();
+            m_Active = m_Follow.GetMode() == TimelineFollow::Mode::Following ? TimelineSectionsAt(m_Data, m_Follow.Time()) :
+                                                                              TimelineActiveSections {};
+            const auto& io = ImGui::GetIO();
+            if (m_Focused && !readOnly && io.KeyCtrl && !io.WantTextInput)
+            {
+                if (ImGui::IsKeyPressed(ImGuiKey_Z, true))
+                    io.KeyShift ? Redo() : Undo();
+                else if (ImGui::IsKeyPressed(ImGuiKey_Y, true))
+                    Redo();
+            }
+            if (m_Playing && !readOnly)
+            {
+                // Playing is not a seek: the audio keeps its schedule unless the playhead wraps.
+                const bool seek = m_AudioSeek;
+                double     next = m_Time + io.DeltaTime * std::max(0.0, c->Speed);
+                // With audio as the clock, the playhead follows the music as the running player does.
+                if (m_Audio && m_AudioPlaying && c->ClockSource == TimelineClockSource::Audio && c->Speed > 0)
+                    if (const auto clock = m_Audio->GetClockTime(c->AudioClockTrack))
+                        next = *clock;
+                bool wrapped = false;
+                if (next >= m_Data.Length)
+                {
+                    wrapped = c->Loop;
+                    next = c->Loop ? std::fmod(next, std::max(m_Data.Length, 1e-6)) : m_Data.Length, m_Playing = c->Loop;
+                }
+                SetPlayhead(next);
+                m_AudioSeek = seek || wrapped;
+            }
+        }
+        else
+            m_Active = {};
+
+        // The regions, as Unreal's Sequencer: the toolbar along the top; the track list on the left (its add-track
+        // buttons above it) and the time area on the right, split by a draggable divider; the transport under the
+        // list and the visible-range bar under the time area; the selected item's editor at the right edge.
+        using EditorTheme::Px;
+        const ImVec2 origin   = ImGui::GetCursorScreenPos();
+        const ImVec2 avail    = ImGui::GetContentRegionAvail();
+        const float  spacing  = Px(4.0f);
+        const float  barRow   = ImGui::GetFrameHeight() + Px(6.0f);
+        const float  right    = origin.x + std::max(avail.x, 1.0f);
+        const float  bottom   = origin.y + std::max(avail.y, barRow * 3.0f);
+        const float  top      = origin.y + barRow + spacing;
+        const float  rowsEnd  = bottom - barRow - spacing;
+        const float  mainEnd  = std::max(origin.x + Px(200.0f), right - Px(InspectorWidth) - spacing);
+        const float  divider  = Px(6.0f);
+        const float  list     = std::clamp(ListWidth(), Px(ListWidthLowest), std::max(Px(ListWidthLowest), mainEnd - origin.x - divider - Px(160.0f)));
+        const float  timeLeft = origin.x + list + divider;
+        m_Layout              = {};
+        m_Layout.Toolbar      = {origin.x, origin.y, right, origin.y + barRow};
+        m_Layout.List         = {origin.x, top, origin.x + list, rowsEnd};
+        m_Layout.Divider      = {origin.x + list, top, timeLeft, rowsEnd};
+        m_Layout.TimeArea     = {timeLeft, top, mainEnd, rowsEnd};
+        m_Layout.Transport    = {origin.x, rowsEnd + spacing, origin.x + list, bottom};
+        m_Layout.RangeBar     = {timeLeft, rowsEnd + spacing, mainEnd, bottom};
+        m_Layout.Inspector    = {mainEnd + spacing, top, right, bottom};
+        m_ToolbarItems.clear();
+
+        ImGui::SetCursorScreenPos(m_Layout.Toolbar.Min);
+        DrawToolbar(open);
+        if (open)
+            UpdatePreview();
+
+        const auto rows      = open ? Rows() : std::vector<Row> {};
+        const float rowHeight = ImGui::GetFrameHeight() + Px(4.0f);
+        const auto child     = [](const char* id, const ImRect& rect, ImGuiWindowFlags flags = 0) {
+            ImGui::SetCursorScreenPos(rect.Min);
+            return ImGui::BeginChild(id, {std::max(rect.GetWidth(), 1.0f), std::max(rect.GetHeight(), 1.0f)}, ImGuiChildFlags_None,
+                                     flags | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+        };
+        if (child("##names", m_Layout.List))
+        {
+            DrawListHeader(open, readOnly, scene);
+            if (open)
+                DrawNames(rows, rowHeight);
+            else
+            {
+                // The empty body: why there are no tracks, and the way to make a timeline when there is none.
+                ImGui::SetCursorScreenPos({ImGui::GetWindowPos().x + Px(6.0f), ImGui::GetWindowPos().y + HeaderHeight() + Px(6.0f)});
+                ImGui::PushTextWrapPos(ImGui::GetWindowWidth() - Px(6.0f)); // Window-local.
+                ImGui::TextDisabled("%s", empty.c_str());
+                ImGui::PopTextWrapPos();
+                if (create)
+                {
+                    ImGui::SetCursorScreenPos({ImGui::GetWindowPos().x + Px(6.0f), ImGui::GetCursorScreenPos().y});
+                    if (ImGui::Button(ICON_FA_PLUS "  Create timeline"))
+                        CreateAsset();
+                }
+            }
         }
         ImGui::EndChild();
-        ImGui::SameLine();
-        if (ImGui::BeginChild("##inspector", {0, 0}, ImGuiChildFlags_Borders))
+
+        // The divider: dragging it sets the track list's width, kept in imgui.ini.
+        ImGui::SetCursorScreenPos(m_Layout.Divider.Min);
+        ImGui::InvisibleButton("##ListDivider", {std::max(m_Layout.Divider.GetWidth(), 1.0f), std::max(m_Layout.Divider.GetHeight(), 1.0f)});
+        if (ImGui::IsItemActivated())
+            m_DividerGrab = ImGui::GetIO().MousePos.x - m_Layout.Divider.Min.x;
+        if (ImGui::IsItemActive())
+            SetListWidth(ImGui::GetIO().MousePos.x - m_DividerGrab - origin.x);
+        const bool overDivider = ImGui::IsItemHovered() || ImGui::IsItemActive();
+        if (overDivider)
+            ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
         {
-            ImGui::BeginDisabled(readOnly);
-            DrawInspector();
-            ImGui::EndDisabled();
+            const float x = IM_ROUND(m_Layout.Divider.GetCenter().x);
+            ImGui::GetWindowDrawList()->AddLine({x, top}, {x, rowsEnd},
+                                                overDivider ? Color(EditorTheme::Colors().Accent) : ImGui::GetColorU32(ImGuiCol_Separator),
+                                                overDivider ? Px(2.0f) : 1.0f);
+        }
+
+        if (child("##canvas", m_Layout.TimeArea))
+        {
+            if (open)
+                DrawCanvas(rows, rowHeight);
+            else
+            {
+                // No timeline: the ruler's band, nothing on it.
+                const ImVec2 at = ImGui::GetCursorScreenPos();
+                ImGui::GetWindowDrawList()->AddRectFilled(at, {at.x + ImGui::GetContentRegionAvail().x, at.y + HeaderHeight()},
+                                                          Color(EditorTheme::Colors().Raised));
+                m_CanvasWidth = ImGui::GetContentRegionAvail().x;
+            }
         }
         ImGui::EndChild();
+
+        if (child("##transport", m_Layout.Transport))
+            DrawTransport(open);
+        ImGui::EndChild();
+        if (child("##range", m_Layout.RangeBar))
+            DrawRangeBar(open);
+        ImGui::EndChild();
+
+        ImGui::SetCursorScreenPos(m_Layout.Inspector.Min);
+        if (ImGui::BeginChild("##inspector", {std::max(m_Layout.Inspector.GetWidth(), 1.0f), std::max(m_Layout.Inspector.GetHeight(), 1.0f)}, ImGuiChildFlags_Borders))
+        {
+            if (open)
+            {
+                ImGui::BeginDisabled(readOnly);
+                DrawInspector();
+                ImGui::EndDisabled();
+            }
+        }
+        ImGui::EndChild();
+        if (!open)
+            return;
         if (!readOnly && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive())
         {
             if (ImGui::IsKeyPressed(ImGuiKey_Delete))
@@ -815,48 +885,118 @@ namespace Kans
         m_History.Settle(m_Data, m_Drag != DragKind::None || ImGui::IsAnyItemActive());
     }
 
-    void TimelinePanel::DrawToolbar()
+    void TimelinePanel::DrawListHeader(bool open, bool readOnly, Scene* scene)
     {
-        const bool locked = m_Follow.ReadOnly();
-        if (locked)
+        // Above the track list, as tall as the ruler: the add-track buttons.
+        using EditorTheme::Px;
+        const ImVec2 at = ImGui::GetCursorScreenPos();
+        ImGui::GetWindowDrawList()->AddRectFilled(at, {at.x + ImGui::GetContentRegionAvail().x, at.y + HeaderHeight()},
+                                                  Color(EditorTheme::Colors().Raised));
+        ImGui::SetCursorScreenPos({at.x + Px(4.0f), at.y + (HeaderHeight() - ImGui::GetFrameHeight()) * 0.5f});
+        ImGui::BeginDisabled(!open || readOnly);
+        if (ImGui::Button(ICON_FA_PLUS " " ICON_FA_MUSIC "##AudioTrack"))
+            AddAudioTrack();
+        RecordToolbarItem("Audio track");
+        if (readOnly)
+            LockedTooltip(readOnly);
+        else if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("A 2D audio track (drop an audio clip here to add one with it)");
+        if (open && !readOnly && ImGui::BeginDragDropTarget())
         {
-            DrawFollowPill();
-            ImGui::SameLine();
+            if (const auto* payload = ImGui::AcceptDragDropPayload("asset_payload"))
+                if (const AssetID clip = AudioChoice(*payload); clip.IsValid())
+                    AddAudioClip(AddAudioTrack(), clip, Snap(m_Time));
+            ImGui::EndDragDropTarget();
         }
-        ImGui::BeginDisabled(!m_Dirty || locked);
+        const bool collections = open && scene && !scene->GetMaterialParameterCollections().empty();
+        if (collections)
+        {
+            ImGui::SameLine(0.0f, Px(2.0f));
+            if (ImGui::Button(ICON_FA_PLUS " " ICON_FA_SLIDERS "##MaterialParameterTrack"))
+                ImGui::OpenPopup("##materialParameterTrack");
+            RecordToolbarItem("Material parameter track");
+            if (readOnly)
+                LockedTooltip(readOnly);
+            else if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Material parameter track");
+        }
+        ImGui::EndDisabled();
+        if (collections && ImGui::BeginPopup("##materialParameterTrack"))
+        {
+            for (const auto& id : scene->GetMaterialParameterCollections())
+                if (const auto asset = scene->GetMaterialParameterCollection(id))
+                {
+                    const auto& collection = asset->GetData();
+                    if (ImGui::BeginMenu(collection.Name.c_str()))
+                    {
+                        for (const auto& p : collection.Parameters)
+                        {
+                            const auto path   = "MaterialParameters." + collection.Name + "." + p.Name;
+                            const bool exists = std::any_of(m_Data.Properties.begin(),
+                                                            m_Data.Properties.end(),
+                                                            [&](const auto& track) { return track.Path == path; });
+                            if (ImGui::BeginMenu(p.Name.c_str(), !exists))
+                            {
+                                const bool keyed = ImGui::MenuItem("Keyframed");
+                                const bool clock =
+                                    p.Type == MaterialParameterType::Scalar && ImGui::MenuItem("Timeline time");
+                                if (keyed || clock)
+                                {
+                                    TimelinePropertyTrack track;
+                                    track.Path            = path;
+                                    track.UseTimelineTime = clock;
+                                    if (keyed)
+                                        SetKey(track.Curve,
+                                               std::clamp(Snap(m_Time), 0.0, m_Data.Length),
+                                               scene->GetMaterialParameter(collection.Name, p.Name)
+                                                   .value_or(p.Default));
+                                    m_Data.Properties.push_back(std::move(track));
+                                    Changed();
+                                }
+                                ImGui::EndMenu();
+                            }
+                        }
+                        ImGui::EndMenu();
+                    }
+                }
+            ImGui::EndPopup();
+        }
+        ImGui::SetCursorScreenPos(at);
+    }
+
+    std::string TimelinePanel::FollowPillLabel() const
+    {
+        const bool following = m_Follow.GetMode() == TimelineFollow::Mode::Following;
+        std::string label    = following ? std::string(ICON_FA_EYE "  Following ") + m_Follow.FollowedName() :
+                                           std::string(ICON_FA_LOCK "  Not playing in this scene");
+        if (following && m_Follow.Targets().size() > 1)
+            label += "  " ICON_FA_CARET_DOWN;
+        return label;
+    }
+
+    void TimelinePanel::DrawToolbar(bool open)
+    {
+        using EditorTheme::Px;
+        const bool  locked = open && m_Follow.ReadOnly();
+        const float y      = ImGui::GetCursorScreenPos().y + Px(3.0f);
+        const float left   = ImGui::GetCursorScreenPos().x;
+        const float right  = left + ImGui::GetContentRegionAvail().x;
+        ImGui::SetCursorScreenPos({left + Px(4.0f), y});
+        // The actions on the left; with no timeline open they are all disabled.
+        ImGui::BeginDisabled(!open || !m_Dirty || locked);
         if (ImGui::Button(ICON_FA_FLOPPY_DISK "  Save"))
             Save();
+        RecordToolbarItem("Save");
         ImGui::EndDisabled();
         LockedTooltip(locked);
         ImGui::SameLine();
-        ImGui::TextDisabled("%s%s", m_File.filename().u8string().c_str(), m_Dirty ? " *" : "");
-        ImGui::SameLine();
         ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
         ImGui::SameLine();
-        ImGui::BeginDisabled(locked);
-        if (ImGui::Button(ICON_FA_BACKWARD_FAST))
-            SetPlayhead(0);
-        LockedTooltip(locked);
-        ImGui::SameLine();
-        if (ImGui::Button(m_Playing ? ICON_FA_PAUSE "##PlayPause" : ICON_FA_PLAY "##PlayPause"))
-            SetPlaying(!m_Playing);
-        LockedTooltip(locked);
-        ImGui::SameLine();
-        if (ImGui::Button(ICON_FA_FORWARD_FAST))
-            SetPlayhead(m_Data.Length);
-        LockedTooltip(locked);
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        const double fps  = m_Data.FrameRate > 0 ? m_Data.FrameRate : 30;
-        const double time = DisplayTime();
-        ImGui::Text("%s  " ICON_FA_FILM " %d", Seconds(time).c_str(), int(std::lround(time * fps)));
-        ImGui::SameLine();
-        ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
-        ImGui::SameLine();
-        ImGui::BeginDisabled(locked);
+        ImGui::BeginDisabled(!open || locked);
         bool preview = m_Previewing;
         if (ImGui::Checkbox("Preview", &preview))
             SetPreview(preview);
+        RecordToolbarItem("Preview");
         if (locked)
             LockedTooltip(locked);
         else if (ImGui::IsItemHovered())
@@ -864,42 +1004,187 @@ namespace Kans
                 "Shows the timeline in the scene at the playhead; the scene is restored when preview ends.");
         ImGui::EndDisabled();
         ImGui::SameLine();
-        ImGui::BeginDisabled(!m_Previewing || locked);
+        ImGui::BeginDisabled(!open || !m_Previewing || locked);
         bool camera = m_ViewingCamera;
         if (ImGui::Checkbox(ICON_FA_VIDEO " Cuts", &camera) && m_ViewThrough)
             m_ViewThrough(m_ViewingCamera = camera);
+        RecordToolbarItem("Cuts");
         if (locked)
             LockedTooltip(locked);
         else if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("View the preview through the camera the cuts make primary");
         ImGui::EndDisabled();
         ImGui::SameLine();
-        ImGui::BeginDisabled(locked);
+        ImGui::BeginDisabled(!open || locked);
         ImGui::Checkbox(ICON_FA_MAGNET, &m_Snap);
+        RecordToolbarItem("Snap");
         if (locked)
             LockedTooltip(locked);
         else if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Snap to frames");
         ImGui::SameLine();
         float length = float(m_Data.Length), rate = float(m_Data.FrameRate);
-        ImGui::SetNextItemWidth(EditorTheme::Px(70.0f));
+        ImGui::SetNextItemWidth(Px(70.0f));
         if (ImGui::DragFloat("##length", &length, 0.05f, 0.1f, 3600.0f, "%.2f s"))
             m_Data.Length = std::max(0.1f, length), Changed();
+        RecordToolbarItem("Length");
         if (locked)
             LockedTooltip(locked);
         else if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Length");
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(EditorTheme::Px(60.0f));
+        ImGui::SetNextItemWidth(Px(60.0f));
         if (ImGui::DragFloat("##fps", &rate, 0.1f, 1.0f, 240.0f, "%.0f fps"))
             m_Data.FrameRate = std::max(1.0f, rate), Changed();
+        RecordToolbarItem("Frame rate");
         LockedTooltip(locked);
         ImGui::EndDisabled();
-        if (!m_Status.empty())
+        if (open && !m_Status.empty())
         {
             ImGui::SameLine();
             ImGui::TextDisabled("%s", m_Status.c_str());
         }
+        const float actionsEnd = ImGui::GetItemRectMax().x;
+
+        // On the right: the open timeline's file (starred while unsaved) and, read-only during Play, what it follows.
+        if (!open)
+            return;
+        const std::string name  = m_File.filename().u8string() + (m_Dirty ? " *" : "");
+        const float       nameW = ImGui::CalcTextSize(name.c_str()).x;
+        float             pillW = 0.0f;
+        if (locked)
+            pillW = ImGui::CalcTextSize(FollowPillLabel().c_str()).x + Px(EditorTheme::Space3) * 2.0f + ImGui::GetStyle().ItemSpacing.x;
+        const float x = std::max(actionsEnd + Px(12.0f), right - Px(8.0f) - nameW - pillW);
+        ImGui::SetCursorScreenPos({x, y});
+        if (locked)
+        {
+            DrawFollowPill();
+            ImGui::SameLine();
+        }
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextDisabled("%s", name.c_str());
+        m_Layout.AssetName = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+    }
+
+    void TimelinePanel::DrawTransport(bool open)
+    {
+        // Under the track list: go to start, play / pause, go to end, and the playhead's time and frame.
+        using EditorTheme::Px;
+        const bool locked = open && m_Follow.ReadOnly();
+        ImGui::SetCursorScreenPos({ImGui::GetWindowPos().x + Px(4.0f), ImGui::GetWindowPos().y + Px(3.0f)});
+        ImGui::BeginDisabled(!open || locked);
+        if (ImGui::Button(ICON_FA_BACKWARD_FAST))
+            SetPlayhead(0);
+        RecordToolbarItem("Go to start");
+        LockedTooltip(locked);
+        ImGui::SameLine();
+        if (ImGui::Button(m_Playing ? ICON_FA_PAUSE "##PlayPause" : ICON_FA_PLAY "##PlayPause"))
+            SetPlaying(!m_Playing);
+        RecordToolbarItem("Play");
+        LockedTooltip(locked);
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_FA_FORWARD_FAST))
+            SetPlayhead(m_Data.Length);
+        RecordToolbarItem("Go to end");
+        LockedTooltip(locked);
+        ImGui::EndDisabled();
+        if (!open)
+            return;
+        ImGui::SameLine();
+        const double fps  = m_Data.FrameRate > 0 ? m_Data.FrameRate : 30;
+        const double time = DisplayTime();
+        ImGui::AlignTextToFramePadding();
+        ImGui::Text("%s  " ICON_FA_FILM " %d", Seconds(time).c_str(), int(std::lround(time * fps)));
+    }
+
+    void TimelinePanel::DrawRangeBar(bool open)
+    {
+        // Under the time area: the visible part of the timeline as a thumb on a track. Dragging the thumb pans,
+        // dragging its ends zooms; the visible range's start and end in seconds on either side.
+        using EditorTheme::Px;
+        const auto&    p      = EditorTheme::Colors();
+        const ImGuiIO& io     = ImGui::GetIO();
+        auto*          draw   = ImGui::GetWindowDrawList();
+        const ImVec2   at     = ImGui::GetWindowPos();
+        const ImVec2   size   = ImGui::GetWindowSize();
+        const double   shown  = VisibleSeconds();
+        const std::string from = Seconds(m_Scroll), to = Seconds(m_Scroll + shown);
+        const float    label  = ImGui::CalcTextSize("0000.00 s").x + Px(8.0f);
+        const float    height = std::min(size.y - Px(6.0f), ImGui::GetFrameHeight() - Px(4.0f));
+        const ImRect   track {at.x + label, at.y + (size.y - height) * 0.5f, at.x + size.x - label, at.y + (size.y + height) * 0.5f};
+        m_Layout.RangeTrack = track;
+        draw->AddRectFilled(track.Min, track.Max, Color(p.Raised), Px(3.0f));
+        const float textY = at.y + (size.y - ImGui::GetFontSize()) * 0.5f;
+        draw->AddText({track.Min.x - Px(4.0f) - ImGui::CalcTextSize(from.c_str()).x, textY}, Color(p.TextDim), from.c_str());
+        draw->AddText({track.Max.x + Px(4.0f), textY}, Color(p.TextDim), to.c_str());
+        if (!open || track.GetWidth() < Px(24.0f))
+        {
+            m_RangeDrag = RangeDrag::None;
+            return;
+        }
+        // The bar spans the timeline and whatever is in view beyond it; kept while a drag lasts.
+        if (m_RangeDrag == RangeDrag::None)
+        {
+            m_RangeFrom = std::min(0.0, m_Scroll);
+            m_RangeTo   = std::max(m_Data.Length, m_Scroll + shown);
+        }
+        const double span    = std::max(1e-6, m_RangeTo - m_RangeFrom);
+        const auto   toX     = [&](double t) { return track.Min.x + float((t - m_RangeFrom) / span) * track.GetWidth(); };
+        const auto   toTime  = [&](float x) { return m_RangeFrom + double(x - track.Min.x) / track.GetWidth() * span; };
+        const float  handle  = Px(6.0f);
+        float        x0 = toX(m_Scroll), x1 = toX(m_Scroll + shown);
+        if (x1 - x0 < handle * 3.0f)
+            x1 = x0 + handle * 3.0f;
+        m_Layout.RangeThumb = {x0, track.Min.y, x1, track.Max.y};
+        const ImRect start {x0, track.Min.y, x0 + handle, track.Max.y}, end {x1 - handle, track.Min.y, x1, track.Max.y},
+            body {x0 + handle, track.Min.y, x1 - handle, track.Max.y};
+        const auto button = [&](const char* id, const ImRect& rect, RangeDrag kind) {
+            ImGui::SetCursorScreenPos(rect.Min);
+            ImGui::InvisibleButton(id, {std::max(rect.GetWidth(), 1.0f), std::max(rect.GetHeight(), 1.0f)});
+            if (ImGui::IsItemActivated())
+            {
+                m_RangeDrag       = kind;
+                m_RangeGrab       = io.MousePos.x;
+                m_RangeGrabScroll = m_Scroll;
+                m_RangeGrabEnd    = m_Scroll + shown;
+            }
+            if (kind != RangeDrag::Pan && (ImGui::IsItemHovered() || ImGui::IsItemActive()))
+                ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            return ImGui::IsItemHovered() || ImGui::IsItemActive();
+        };
+        const bool hot = button("##RangeStart", start, RangeDrag::Start) | button("##RangeEnd", end, RangeDrag::End) |
+                         button("##RangeBody", body, RangeDrag::Pan);
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            m_RangeDrag = RangeDrag::None;
+        const float usable  = std::max(1.0f, m_CanvasWidth - Px(8.0f));
+        const double lowest = usable / 2000.0, highest = usable / 10.0; // The zoom's limits, in seconds shown.
+        const double moved  = double(io.MousePos.x - m_RangeGrab) / track.GetWidth() * span;
+        switch (m_RangeDrag)
+        {
+            case RangeDrag::Pan:
+                m_Scroll = std::max(-0.5, m_RangeGrabScroll + moved);
+                break;
+            case RangeDrag::Start: {
+                // The end stays: the start sets how much is shown.
+                const double begin = std::clamp(toTime(io.MousePos.x), m_RangeGrabEnd - highest, m_RangeGrabEnd - lowest);
+                m_Zoom             = float(usable / (m_RangeGrabEnd - begin));
+                m_Scroll           = std::max(-0.5, m_RangeGrabEnd - usable / m_Zoom);
+                break;
+            }
+            case RangeDrag::End: {
+                const double finish = std::clamp(toTime(io.MousePos.x), m_RangeGrabScroll + lowest, m_RangeGrabScroll + highest);
+                m_Zoom              = float(usable / (finish - m_RangeGrabScroll));
+                break;
+            }
+            default:
+                break;
+        }
+        if (m_RangeDrag != RangeDrag::None)
+            m_UserScrolledAt = ImGui::GetTime(); // A following window leaves the view alone for a moment.
+        draw->AddRectFilled(m_Layout.RangeThumb.Min, m_Layout.RangeThumb.Max,
+                            Color(hot || m_RangeDrag != RangeDrag::None ? p.Accent : p.TextDim, hot ? 0.8f : 0.55f), Px(3.0f));
+        draw->AddLine({start.Max.x, track.Min.y + Px(3.0f)}, {start.Max.x, track.Max.y - Px(3.0f)}, Color(p.Panel), 1.0f);
+        draw->AddLine({end.Min.x, track.Min.y + Px(3.0f)}, {end.Min.x, track.Max.y - Px(3.0f)}, Color(p.Panel), 1.0f);
     }
 
     void TimelinePanel::DrawFollowPill()
@@ -911,10 +1196,7 @@ namespace Kans
         const bool  choose    = following && targets.size() > 1;
         // The play tone (as in the band) while following; dim while nothing plays the timeline.
         const ImVec4 tone  = following ? p.TypeModel : p.TextDim;
-        std::string  label = following ? std::string(ICON_FA_EYE "  Following ") + m_Follow.FollowedName() :
-                                         std::string(ICON_FA_LOCK "  Not playing in this scene");
-        if (choose)
-            label += "  " ICON_FA_CARET_DOWN;
+        const std::string label = FollowPillLabel();
         ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, ImGui::GetFrameHeight() * 0.5f);
         ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {Px(EditorTheme::Space3), ImGui::GetStyle().FramePadding.y});
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4 {tone.x, tone.y, tone.z, 0.18f});
@@ -951,7 +1233,7 @@ namespace Kans
         // Rows sit at the same fixed pitch and vertical scroll as the canvas, so names and tracks line up.
         const ImVec2 origin = ImGui::GetCursorScreenPos();
         const float  w      = ImGui::GetContentRegionAvail().x;
-        const float  ruler  = EditorTheme::Px(RulerHeight);
+        const float  ruler  = HeaderHeight();
         const float  height = std::max(ImGui::GetContentRegionAvail().y, 1.0f);
         if (ImGui::IsWindowHovered() && ImGui::GetIO().MouseWheel != 0)
             m_RowScroll -= ImGui::GetIO().MouseWheel * rowHeight * 2.0f;
@@ -961,6 +1243,7 @@ namespace Kans
         {
             const auto&  row = rows[r];
             const ImVec2 min {origin.x, origin.y + ruler + r * rowHeight - m_RowScroll};
+            m_Layout.ListRows.push_back(min.y);
             if (min.y + rowHeight < origin.y + ruler || min.y > origin.y + height)
                 continue;
             ImGui::PushID(int(r));
@@ -1200,7 +1483,7 @@ namespace Kans
     {
         const auto& p      = EditorTheme::Colors();
         auto*       draw   = ImGui::GetWindowDrawList();
-        const float height = EditorTheme::Px(RulerHeight);
+        const float height = HeaderHeight();
         draw->AddRectFilled(origin, {origin.x + width, origin.y + height}, Color(p.Raised));
         // A tick every frame when zoomed in, otherwise every 1, 5, 10... frames, labelled in seconds.
         const double fps  = m_Data.FrameRate > 0 ? m_Data.FrameRate : 30;
@@ -1246,7 +1529,8 @@ namespace Kans
         auto*          draw   = ImGui::GetWindowDrawList();
         const ImVec2   origin = ImGui::GetCursorScreenPos();
         const float width = ImGui::GetContentRegionAvail().x, height = std::max(ImGui::GetContentRegionAvail().y, 1.0f);
-        m_CanvasX = origin.x + EditorTheme::Px(8.0f);
+        m_CanvasX     = origin.x + EditorTheme::Px(8.0f);
+        m_CanvasWidth = width;
         m_AudioBoxes.clear();
         const bool locked    = m_Follow.ReadOnly();
         const bool following = m_Follow.GetMode() == TimelineFollow::Mode::Following;
@@ -1283,7 +1567,7 @@ namespace Kans
                                                              (width - EditorTheme::Px(16.0f)) / m_Zoom,
                                                              m_Follow.Time()));
         DrawRuler(origin, width);
-        const float rulerHeight = EditorTheme::Px(RulerHeight);
+        const float rulerHeight = HeaderHeight();
         if (!locked)
         {
             ImGui::SetCursorScreenPos(origin);
@@ -1297,6 +1581,7 @@ namespace Kans
         {
             const ImVec2 min {origin.x, origin.y + rulerHeight + r * rowHeight - m_RowScroll},
                 max {origin.x + width, min.y + rowHeight};
+            m_Layout.TimeRows.push_back(min.y);
             if (max.y < origin.y + rulerHeight || min.y > origin.y + height)
                 continue;
             if (r % 2)
