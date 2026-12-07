@@ -261,6 +261,8 @@ namespace Kans
         std::vector<Panel>                    m_Panels;
         std::unordered_map<std::string, bool> m_SavedOpen; // From imgui.ini, applied on registration.
         bool                                  m_ResetLayout = false;
+        // Set when the default layout was just built: the first registered panel of each area is selected once.
+        bool                                  m_SelectDefaultTabs = false;
         IniSection                            m_Settings;
         std::unordered_map<std::string, ErrorBoundary> m_StandaloneErrors;
         // The docked windows each standalone window drew last time: skipped while all sit in hidden nodes.

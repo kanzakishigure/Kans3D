@@ -264,6 +264,7 @@ namespace Kans
                 ImGui::DockBuilderDockWindow(WindowName(panel).c_str(), node);
             }
             ImGui::DockBuilderFinish(dockspace);
+            m_SelectDefaultTabs = true;
             // Panels with a drawer are reached from the status bar: the default layout leaves them out
             // (their dock area is kept for Dock in Layout and the Window menu).
             for (const auto& id : m_Drawers)
@@ -343,11 +344,19 @@ namespace Kans
         // Before any docked window begins: panels dragged past their minimum hide, the others may show
         // only their tab bar.
         m_Collapse.Update();
-        // A dock node shows the tab of the window that appears last, so draw in
-        // reverse: the first registered panel of each area is the visible tab.
-        for (auto it = m_Panels.rbegin(); it != m_Panels.rend(); ++it)
+        // Tabs follow registration order (the first registered panel of an area is the leftmost tab); right after
+        // the default layout is built, the first registered panel of each area is the selected tab.
+        const bool selectDefaults = std::exchange(m_SelectDefaultTabs, false);
+        std::vector<PanelDock> selectedAreas;
+        for (auto& panel : m_Panels)
         {
-            auto& panel = *it;
+            if (selectDefaults && panel.Open && !panel.Spec.DrawerOnly && panel.Spec.Dock != PanelDock::Floating &&
+                !IsInSidebar(panel.Spec.ID) &&
+                std::find(selectedAreas.begin(), selectedAreas.end(), panel.Spec.Dock) == selectedAreas.end())
+            {
+                selectedAreas.push_back(panel.Spec.Dock);
+                panel.FocusRequest = true;
+            }
             // A hidden panel stays open, but its window is not submitted; opening or focusing it (a focus
             // request) brings its node back at the minimum width.
             if (!panel.Open || panel.Spec.DrawerOnly)
