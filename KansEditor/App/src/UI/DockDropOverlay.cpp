@@ -473,8 +473,12 @@ namespace Kans
         DrawZones(draw, target);
         draw->PopClipRect();
         ImGui::End();
+        // The dragged panel is usually an OS window of its own; the zones then go over every window of theirs, or
+        // a panel raised after the overlay was created covers them.
         if (dragged && dragged->Viewport == window->Viewport)
             ImGui::BringWindowToDisplayBehind(window, dragged);
+        else
+            ImGui::BringWindowToDisplayFront(window);
     }
 
     void DockDropOverlay::DrawZones(ImDrawList* draw, const Target& target) const
