@@ -299,6 +299,11 @@ namespace Kans
             break;
         }
 
+        // A panel docks only where its dock class does: an asset editor window's panels stay in that window, and no
+        // other panel docks there.
+        const ImGuiID payload = dragged->DockNodeAsHost ? dragged->DockNodeAsHost->WindowClass.ClassId : dragged->WindowClass.ClassId;
+        if ((root && root->WindowClass.ClassId != payload) || (plain && plain->WindowClass.ClassId != payload))
+            return target;
         DockDropGeometry geometry;
         geometry.Mouse = mouse;
         geometry.Band  = EditorTheme::Px(DockDropBandPixels);

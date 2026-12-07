@@ -37,7 +37,7 @@
 #include "Panels/EditorPreferencesPanel.h"
 #include "Panels/FrameGraphPanel.h"
 #include "Panels/HierarchyPanel.h"
-#include "Panels/MaterialEditorPanel.h"
+#include "Panels/MaterialEditorWindow.h"
 #include "Panels/MaterialParameterCollectionPanel.h"
 #include "Panels/MusicSetEditorPanel.h"
 #include "Panels/PhysicsMaterialPanel.h"
@@ -72,7 +72,6 @@ namespace Kans
         inline constexpr const char* Console        = "Console";
         inline constexpr const char* Stats          = "Stats";
         inline constexpr const char* AssetImporter  = "AssetImporter";
-        inline constexpr const char* MaterialEditor = "MaterialEditor";
         inline constexpr const char* FrameGraph     = "FrameGraph";
         inline constexpr const char* AnimatorGraph  = "AnimatorGraph";
         inline constexpr const char* Timeline       = "Timeline";
@@ -445,7 +444,7 @@ namespace Kans
         ViewportPanel       m_ViewportPanel {m_HierarchyPanel};
         ContentBrowserPanel m_ContentBrowserPanel;
         ProductImportPanel  m_ProductImportPanel;
-        MaterialEditorPanel m_MaterialEditorPanel;
+        MaterialEditorWindow m_MaterialEditor; // Its own OS window, a tab per open material.
         FrameGraphPanel     m_FrameGraphPanel;
         AnimatorGraphPanel  m_AnimatorGraphPanel {m_HierarchyPanel};
         TimelinePanel       m_TimelinePanel {m_HierarchyPanel};

@@ -16,11 +16,7 @@ namespace Kans
     namespace
     {
         constexpr float DrawerSlideSeconds = 0.12f;
-        // The default layout's bottom area takes this share of the centre.
-        constexpr float BottomShare = 0.40f;
 
-        std::string DrawerWindowName(const std::string& id) { return "##Drawer." + id; }
-        std::string SidebarWindowName(const std::string& id) { return "##Sidebar." + id; }
         // The narrowest a slid-out sidebar panel gets, at scale 1.
         constexpr float SidebarWidthLowest = 160.0f;
         // A restored panel whose node is gone gets this share of the layout on its side.
@@ -170,6 +166,28 @@ namespace Kans
 
     float PanelManager::LayoutGap() { return EditorTheme::Px(4.0f); }
 
+    const ImGuiViewport* PanelManager::HostViewport() const
+    {
+        const ImGuiViewport* host = m_HostViewport ? ImGui::FindViewportByID(m_HostViewport) : nullptr;
+        return host ? host : ImGui::GetMainViewport();
+    }
+
+    void PanelManager::SetNextPanelClass() const
+    {
+        if (!m_Class)
+            return;
+        ImGuiWindowClass dockClass;
+        dockClass.ClassId               = m_Class;
+        dockClass.DockingAllowUnclassed = false;
+        ImGui::SetNextWindowClass(&dockClass);
+    }
+
+    bool PanelManager::IsHidden(const std::string& id) const
+    {
+        const Panel* panel = Find(id);
+        return panel && m_Collapse.IsWindowHidden(WindowName(*panel).c_str());
+    }
+
     void PanelManager::DrawDockSpace(ImGuiID dockspace)
     {
         const float  gap   = LayoutGap();
@@ -192,9 +210,13 @@ namespace Kans
             m_LayoutRect.Max.x -= strip + gap;
         }
         const ImVec2 size {std::max(1.0f, m_LayoutRect.GetWidth()), std::max(1.0f, m_LayoutRect.GetHeight())};
+        m_HostViewport = ImGui::GetWindowViewport()->ID;
         PrepareDockSpace(dockspace, size);
         ImGui::SetCursorScreenPos(m_LayoutRect.Min);
-        ImGui::DockSpace(dockspace, size);
+        ImGuiWindowClass dockClass;
+        dockClass.ClassId               = m_Class;
+        dockClass.DockingAllowUnclassed = false;
+        ImGui::DockSpace(dockspace, size, 0, m_Class ? &dockClass : nullptr);
     }
 
     void PanelManager::PrepareDockSpace(ImGuiID dockspace, ImVec2 size)
@@ -214,14 +236,26 @@ namespace Kans
             ImGui::DockBuilderRemoveNode(dockspace);
             ImGui::DockBuilderAddNode(dockspace, ImGuiDockNodeFlags_DockSpace);
             ImGui::DockBuilderSetNodeSize(dockspace, size);
-            ImGuiID center = dockspace, left = 0, right = 0, bottom = 0;
-            ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, 0.18f, &left, &center);
-            ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, 0.26f, &right, &center);
-            ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, BottomShare, &bottom, &center);
+            // The left and right columns take the full height; the bottom area lies under the centre, in its column.
+            // An area no panel uses is left out.
+            const auto used = [this](PanelDock dock) {
+                return std::any_of(m_Panels.begin(), m_Panels.end(),
+                                   [dock](const Panel& panel) { return panel.Spec.Dock == dock && !panel.Spec.DrawerOnly; });
+            };
+            ImGuiID center = dockspace, left = dockspace, right = dockspace, bottom = dockspace;
+            if (m_LeftShare > 0.0f && used(PanelDock::Left))
+                ImGui::DockBuilderSplitNode(center, ImGuiDir_Left, m_LeftShare, &left, &center);
+            if (m_RightShare > 0.0f && used(PanelDock::Right))
+                ImGui::DockBuilderSplitNode(center, ImGuiDir_Right, m_RightShare, &right, &center);
+            if (m_BottomShare > 0.0f && used(PanelDock::Bottom))
+                ImGui::DockBuilderSplitNode(center, ImGuiDir_Down, m_BottomShare, &bottom, &center);
+            left   = left == dockspace ? center : left;
+            right  = right == dockspace ? center : right;
+            bottom = bottom == dockspace ? center : bottom;
             m_BottomNode = bottom;
             for (const auto& panel : m_Panels)
             {
-                if (panel.Spec.Dock == PanelDock::Floating)
+                if (panel.Spec.Dock == PanelDock::Floating || panel.Spec.DrawerOnly)
                     continue;
                 const ImGuiID node = panel.Spec.Dock == PanelDock::Left   ? left :
                                      panel.Spec.Dock == PanelDock::Right  ? right :
@@ -255,7 +289,7 @@ namespace Kans
         if (!central)
             return 0;
         ImGuiID bottom = 0;
-        ImGui::DockBuilderSplitNode(central->ID, ImGuiDir_Down, BottomShare, &bottom, nullptr);
+        ImGui::DockBuilderSplitNode(central->ID, ImGuiDir_Down, m_BottomShare > 0.0f ? m_BottomShare : 0.4f, &bottom, nullptr);
         m_BottomNode = bottom;
         return bottom;
     }
@@ -288,7 +322,7 @@ namespace Kans
     void PanelManager::DockInLayout(const std::string& id)
     {
         auto* panel = Find(id);
-        if (!panel)
+        if (!panel || panel->Spec.DrawerOnly)
             return;
         if (std::find(m_PendingDocks.begin(), m_PendingDocks.end(), id) == m_PendingDocks.end())
             m_PendingDocks.push_back(id);
@@ -316,7 +350,7 @@ namespace Kans
             auto& panel = *it;
             // A hidden panel stays open, but its window is not submitted; opening or focusing it (a focus
             // request) brings its node back at the minimum width.
-            if (!panel.Open)
+            if (!panel.Open || panel.Spec.DrawerOnly)
                 continue;
             // In a sidebar: drawn there (DrawSidebar), its window not submitted, so its node closes.
             if (IsInSidebar(panel.Spec.ID))
@@ -341,7 +375,7 @@ namespace Kans
             if (panel.Spec.Dock == PanelDock::Floating || place)
             {
                 const ImGuiCond      when = place ? ImGuiCond_Always : ImGuiCond_FirstUseEver;
-                const ImGuiViewport* main = ImGui::GetMainViewport();
+                const ImGuiViewport* main = HostViewport();
                 if (place)
                     ImGui::SetNextWindowDockID(0, ImGuiCond_Always);
                 ImGui::SetNextWindowSize({main->WorkSize.x * 0.5f, main->WorkSize.y * 0.5f}, when);
@@ -351,6 +385,7 @@ namespace Kans
             if (panel.Spec.NoPadding)
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
             bool       open    = true;
+            SetNextPanelClass();
             const bool visible = FloatingWindows::BeginWindow(
                 WindowName(panel).c_str(), panel.Spec.Closable ? &open : nullptr, panel.Spec.Flags);
             if (panel.Spec.NoPadding)
@@ -499,7 +534,7 @@ namespace Kans
         using EditorTheme::Px;
         ImGuiContext&        g    = *GImGui;
         const ImGuiIO&       io   = ImGui::GetIO();
-        const ImGuiViewport* main = ImGui::GetMainViewport();
+        const ImGuiViewport* main = HostViewport(); // Over the layout's own window.
         const bool           side = edge != SlideEdge::Bottom;
         const float          span = side ? area.GetWidth() : area.GetHeight();
         const float margin  = Px(6.0f);
@@ -623,7 +658,7 @@ namespace Kans
             CloseDrawer();
             return;
         }
-        const ImGuiViewport* main = ImGui::GetMainViewport();
+        const ImGuiViewport* main = HostViewport();
         // Over the layout, along its whole width (it follows the layout's gap).
         ImRect area = m_LayoutRect;
         if (area.GetWidth() <= 0.0f)
@@ -636,6 +671,8 @@ namespace Kans
         const auto result = DrawSlideOut(DrawerWindowName(m_Drawer), SlideEdge::Bottom, area, DrawerHeight(m_Drawer),
                                          Px(DrawerHeightLowest), m_DrawerSlide, *panel, !m_StatusBarHovered.empty(),
                                          [&](ImGuiWindow* window) {
+                                             if (panel->Spec.DrawerOnly)
+                                                 return; // Another window's panel: it does not dock here.
                                              // Dock in Layout on the right.
                                              const float pad       = Px(8.0f);
                                              const char* dockLabel = "Dock in Layout";
@@ -683,7 +720,7 @@ namespace Kans
     {
         const Panel* panel = Find(id);
         // A drawer panel only while it is docked, not while it shows as its status-bar drawer.
-        if (!panel || !panel->Open || IsInSidebar(id) || !m_DockSpace || m_Drawer == id)
+        if (!panel || !panel->Open || panel->Spec.DrawerOnly || IsInSidebar(id) || !m_DockSpace || m_Drawer == id)
             return false;
         const ImGuiWindow* window = ImGui::FindWindowByName(WindowName(*panel).c_str());
         return window && window->DockIsActive && window->DockNode &&
@@ -961,7 +998,7 @@ namespace Kans
         std::vector<std::string> listed;
         for (const auto category : {PanelCategory::Scene, PanelCategory::Assets, PanelCategory::Debug})
             for (const auto& panel : m_Panels)
-                if (panel.Spec.Category == category && !EditorMenus::OpenedFromMainMenus(panel.Spec.ID))
+                if (panel.Spec.Category == category && !panel.Spec.DrawerOnly && !EditorMenus::OpenedFromMainMenus(panel.Spec.ID))
                     listed.push_back(panel.Spec.ID);
         return listed;
     }
@@ -975,7 +1012,7 @@ namespace Kans
             Widgets::MenuSection(name);
             for (auto& panel : m_Panels)
             {
-                if (panel.Spec.Category != category || EditorMenus::OpenedFromMainMenus(panel.Spec.ID))
+                if (panel.Spec.Category != category || panel.Spec.DrawerOnly || EditorMenus::OpenedFromMainMenus(panel.Spec.ID))
                     continue;
                 if (!Widgets::IconMenuItem(panel.Spec.Icon, panel.Spec.Title.c_str(), panel.Spec.Shortcut, panel.Open, panel.Spec.Closable))
                     continue;
@@ -996,10 +1033,12 @@ namespace Kans
 
     void PanelManager::InstallSettingsHandler()
     {
-        m_Collapse.InstallSettingsHandler();
+        // The main layout's sections are KansPanels, KansSidebars and KansDockHidden; a second layout's take its prefix.
+        const std::string prefix = m_Prefix.empty() ? std::string("Kans") : m_Prefix;
+        m_Collapse.InstallSettingsHandler((prefix + "DockHidden").c_str());
         // One line per sidebar panel, in tab order: side, pinned, width at scale 1, the dock node it left.
         m_SidebarSettings.Install(
-            "KansSidebars",
+            (prefix + "Sidebars").c_str(),
             [this](const char* id, const char* value) {
                 char         side   = 'L';
                 int          pinned = 0;
@@ -1028,7 +1067,7 @@ namespace Kans
                                    entry.Node);
             });
         m_Settings.Install(
-            "KansPanels",
+            (prefix + "Panels").c_str(),
             [this](const char* id, const char* value) {
                 const bool open  = std::strcmp(value, "1") == 0;
                 m_SavedOpen[id] = open;

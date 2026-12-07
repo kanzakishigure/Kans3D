@@ -44,7 +44,7 @@ namespace Kans
         FloatingWindows::Configure(ImGui::GetIO());
         PlatformWindowFrames::Install([](ImGuiViewport* viewport) {
             return FloatingWindows::HasTitlebar(viewport) || PlayWindow::OwnsViewport(viewport) ||
-                   ProjectBrowserWindow::OwnsViewport(viewport);
+                   ProjectBrowserWindow::OwnsViewport(viewport) || AssetEditorWindow::OwnsViewport(viewport);
         });
         {
             const auto& edge = EditorTheme::Colors().TextOff;
@@ -52,15 +52,35 @@ namespace Kans
         }
         m_ContentBrowserPanel.InstallSettingsHandler();
         m_TimelinePanel.InstallSettingsHandler();
+        m_MaterialEditor.Window().InstallSettingsHandler();
         // The splash keeps the window's own titlebar, so it can be moved and closed while loading.
         m_Titlebar.Attach(Application::Get().GetWindow());
         Application::Get().GetWindow().SetTitle(m_ProjectFile.stem().u8string() + " - Kans3D Editor");
         // Closing the window asks about unsaved changes like File > Exit; nothing is unsaved
         // before the editor has started.
         Application::Get().SetCloseRequestHandler([this] {
-            if (!m_Startup.Finished() || !m_History.IsModified())
+            if (!m_Startup.Finished())
                 return true;
-            ConfirmDiscard("closing the editor", [] { Application::Get().Close(); });
+            // The Material Editor window closes with the editor: each unsaved material asks first, then the scene.
+            if (m_MaterialEditor.Window().HasUnsavedChanges())
+            {
+                m_MaterialEditor.Window().CloseAll([this] {
+                    if (m_History.IsModified())
+                        ConfirmDiscard("closing the editor", [] { Application::Get().Close(); });
+                    else
+                        Application::Get().Close();
+                });
+                return false;
+            }
+            if (!m_History.IsModified())
+            {
+                m_MaterialEditor.Window().CloseAll();
+                return true;
+            }
+            ConfirmDiscard("closing the editor", [this] {
+                m_MaterialEditor.Window().CloseAll();
+                Application::Get().Close();
+            });
             return false;
         });
         BuildStartup();
@@ -148,7 +168,7 @@ namespace Kans
             CreateScope<MaterialPreviewRenderer>(m_Viewport->GetRenderer(), nullptr, m_Viewport->GetEnvironment());
         m_ThumbnailRenderer =
             CreateScope<MaterialPreviewRenderer>(m_Viewport->GetRenderer(), nullptr, m_Viewport->GetEnvironment());
-        m_MaterialEditorPanel.SetPreviewRenderer(m_MaterialPreview.get());
+        m_MaterialEditor.SetPreviewRenderer(m_MaterialPreview.get());
         m_ContentBrowserPanel.SetMaterialThumbnailProvider(
             [this](const std::filesystem::path& file, uint32_t size) { return MaterialThumbnail(file, size); });
         m_PropertiesPanel.SetMaterialThumbnailProvider(
@@ -223,6 +243,7 @@ namespace Kans
         m_Panels.UninstallSettingsHandler();
         m_ContentBrowserPanel.UninstallSettingsHandler();
         m_TimelinePanel.UninstallSettingsHandler();
+        m_MaterialEditor.Window().UninstallSettingsHandler();
         m_ContentBrowserPanel.Bind(nullptr);
         m_ContentBrowserPanel.SetOpenFileCallback({});
         m_ContentBrowserPanel.SetCreateMaterialCallback({});
@@ -254,7 +275,7 @@ namespace Kans
         m_ProjectSettingsPanel.SetAudioChangedCallback({});
         m_PluginsPanel.Bind({});
         m_UIDesignerPanel.Bind(nullptr);
-        m_MaterialEditorPanel.Bind(nullptr);
+        m_MaterialEditor.Bind(nullptr);
         m_VfxModuleEditors.clear(); // Waits for a running module compile.
         m_VfxSystemEditors.clear();
         if (m_AssetImports)
@@ -300,11 +321,11 @@ namespace Kans
             m_PropertiesPanel.SetAssetManager(nullptr);
             m_ProjectSettingsPanel.SetAudio(AudioSystem::Get(), nullptr);
             m_PropertiesPanel.SetRenderAssets({});
-            m_MaterialEditorPanel.SetAssetManager(nullptr);
+            m_MaterialEditor.SetAssetManager(nullptr);
             m_TimelinePanel.SetAssetManager(nullptr);
-            m_MaterialEditorPanel.SetUsageQuery({});
-            m_MaterialEditorPanel.SetSelectCallback({});
-            m_MaterialEditorPanel.SetPreviewRenderer(nullptr);
+            m_MaterialEditor.SetUsageQuery({});
+            m_MaterialEditor.SetSelectCallback({});
+            m_MaterialEditor.SetPreviewRenderer(nullptr);
             m_ContentBrowserPanel.SetMaterialThumbnailProvider({});
             m_PropertiesPanel.SetMaterialThumbnailProvider({});
             m_PropertiesPanel.SetBrowserSelection({});

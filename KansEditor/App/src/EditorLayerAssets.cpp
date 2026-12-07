@@ -116,7 +116,7 @@ namespace Kans
         }
         m_AssetImports = std::get<Scope<EditorAssetImportService>>(std::move(controller));
         m_ProductImportPanel.Bind(m_AssetImports.get());
-        m_MaterialEditorPanel.Bind(m_AssetImports.get());
+        m_MaterialEditor.Bind(m_AssetImports.get());
         m_TimelinePanel.Bind(m_AssetImports.get());
         m_PhysicsMaterialPanel.Bind(m_AssetImports.get());
         m_AudioMixerPanel.Bind(AudioSystem::Get(), m_AssetImports.get(), m_ProjectFile);
@@ -324,7 +324,7 @@ namespace Kans
         if (!snapshot)
             snapshot = m_AssetImports->GetRuntimeAssetRegistry();
         auto choices = CollectAssetChoices(*snapshot);
-        m_MaterialEditorPanel.SetAssetChoices(choices);
+        m_MaterialEditor.SetAssetChoices(choices);
         m_AnimatorGraphPanel.SetAssetChoices(choices);
         m_TimelinePanel.SetAssetChoices(choices);
         m_UIDesignerPanel.SetAssetChoices(choices);
@@ -366,13 +366,13 @@ namespace Kans
         m_PropertiesPanel.SetAssetManager(m_Assets.get());
         m_ProjectSettingsPanel.SetAudio(AudioSystem::Get(), m_Assets.get());
         m_PropertiesPanel.SetRenderAssets(m_Viewport->GetAssetCache());
-        m_MaterialEditorPanel.SetAssetManager(m_Assets.get());
+        m_MaterialEditor.SetAssetManager(m_Assets.get());
         m_TimelinePanel.SetAssetManager(m_Assets.get());
-        m_MaterialEditorPanel.SetUsageQuery([this](AssetID material) {
+        m_MaterialEditor.SetUsageQuery([this](AssetID material) {
             return m_ActiveScene ? FindMaterialUses(*m_ActiveScene, material, m_Assets.get()) :
                                    std::vector<MaterialUse> {};
         });
-        m_MaterialEditorPanel.SetSelectCallback([this](UUID entity) {
+        m_MaterialEditor.SetSelectCallback([this](UUID entity) {
             if (m_ActiveScene)
                 m_HierarchyPanel.SetSelected(m_ActiveScene->GetEntityByUUID(entity));
         });

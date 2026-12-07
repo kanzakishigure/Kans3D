@@ -47,7 +47,9 @@ namespace Kans
         static constexpr float LinePixels = 4.0f;
 
         // Saves the hidden nodes in imgui.ini.
-        void InstallSettingsHandler();
+        void InstallSettingsHandler(const char* section = "KansDockHidden");
+        // Only the layouts (and floating windows) of this dock class: a second layout keeps its own.
+        void SetDockClass(ImGuiID dockClass) { m_Class = dockClass; }
         void UninstallSettingsHandler() { m_Settings.Detach(); }
         // Forgets every hidden node (the layout was rebuilt).
         void Reset();
@@ -84,12 +86,13 @@ namespace Kans
         void           HideFromSplitter();
         void           FollowDrag();
         void           DrawLines();
-        static void    CollapseStacked();
+        void           CollapseStacked() const;
         void           Hide(ImGuiID node);
         void           Show(ImGuiDockNode* node, float width);
         static ImGuiID SplitterID(const ImGuiDockNode* node);
 
         std::set<ImGuiID>   m_Hidden;
+        ImGuiID             m_Class = 0;
         std::vector<Line>   m_Lines;
         std::optional<Drag> m_Drag;
         IniSection          m_Settings;

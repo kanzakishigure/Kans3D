@@ -71,10 +71,10 @@ namespace Kans
         return std::max(IMGUI_WINDOW_HARD_MIN_SIZE, tabBar + menuBar + std::max(0.0f, windowRounding - 1.0f));
     }
 
-    void DockCollapse::InstallSettingsHandler()
+    void DockCollapse::InstallSettingsHandler(const char* section)
     {
         m_Settings.Install(
-            "KansDockHidden",
+            section,
             [this](const char* key, const char* value) {
                 if (std::strcmp(value, "1") == 0)
                     if (const auto id = ImGuiID(std::strtoul(key, nullptr, 16)))
@@ -153,6 +153,8 @@ namespace Kans
             return;
         ImGuiDockNode* split = nullptr;
         ForEachNode([&](ImGuiDockNode* node) {
+            if (ImGui::DockNodeGetRootNode(node)->WindowClass.ClassId != m_Class)
+                return; // Another layout's.
             if (!split && node->IsSplitNode() && node->SplitAxis == ImGuiAxis_X && node->HostWindow &&
                 node->ChildNodes[0]->IsVisible && node->ChildNodes[1]->IsVisible && SplitterID(node) == g.ActiveId)
                 split = node;
@@ -251,10 +253,12 @@ namespace Kans
         }
     }
 
-    void DockCollapse::CollapseStacked()
+    void DockCollapse::CollapseStacked() const
     {
         ImGuiContext& g      = *GImGui;
         ForEachNode([&](ImGuiDockNode* node) {
+            if (ImGui::DockNodeGetRootNode(node)->WindowClass.ClassId != m_Class)
+                return; // Another layout's.
             if (!node->IsLeafNode() || !node->IsVisible || !node->HostWindow || node->IsHiddenTabBar() || node->IsNoTabBar())
                 return;
             const float tabBar = FloatingWindows::TabBarHeight(node);

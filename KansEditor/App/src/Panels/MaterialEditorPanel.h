@@ -7,14 +7,22 @@
 #include "Kans3D/Renderer/MaterialPreviewRenderer.h"
 #include "Kans3D/Renderer/Resource/Texture.h"
 #include "KansEditorCore/Components/MaterialAssignment.h"
+#include "UI/AssetEditorWindow.h"
 
 namespace Kans
 {
-    // Edits `.material` sources: the Shader (or engine PBR), its parameters and
-    // textures. Saving writes the source and builds it so the scene updates.
-    class MaterialEditorPanel
+    // One `.material` source open in the Material Editor window (a document tab with its own edits, undo history
+    // and preview): the Shader (or engine PBR), its parameters and textures. Saving writes the source and builds it
+    // so the scene updates. Its parts fill the window's inner panels (Details, Parameters, Preview, Used By).
+    class MaterialEditorPanel : public AssetEditorDocument
     {
     public:
+        // The Material Editor window's inner panels.
+        static constexpr const char* DetailsPanel    = "MaterialEditor.Details";
+        static constexpr const char* ParametersPanel = "MaterialEditor.Parameters";
+        static constexpr const char* PreviewPanel    = "MaterialEditor.Preview";
+        static constexpr const char* UsedByPanel     = "MaterialEditor.UsedBy";
+
         // Non-owning; the editor disconnects before destroying them.
         void Bind(EditorAssetImportService* service) { m_Service = service; }
         void SetAssetManager(AssetManager* assets) { m_Assets = assets; }
@@ -33,16 +41,27 @@ namespace Kans
         void SetUsageQuery(UsageQuery query) { m_Usage = std::move(query); }
         void SetSelectCallback(std::function<void(UUID)> select) { m_Select = std::move(select); }
 
-        // Loads a material for editing; the editor opens the window.
+        // Loads a material for editing.
         void Open(const std::filesystem::path& file);
-        // Creates a new engine PBR material in `directory` and loads it.
+        // Creates a new engine PBR material in `directory` and loads it (no file and a status when it cannot).
         void Create(const std::filesystem::path& directory);
-        // Contents of the window the editor's panel manager opened.
-        void Draw();
-        bool IsDirty() const { return m_Dirty; }
-        // True while the editor window has focus: Ctrl+Z / Ctrl+Y undo material edits
-        // instead of scene edits.
-        bool HasFocus() const { return m_Focused; }
+        const std::string& GetStatus() const { return m_Status; }
+
+        // AssetEditorDocument: the file, saving (false when the file could not be written), Revert (reloads the
+        // file), the undo history, and the inner panels' contents.
+        const std::filesystem::path& GetFile() const override { return m_File; }
+        bool                         IsDirty() const override { return m_Dirty; }
+        bool                         Save() override;
+        void                         Revert() override { Open(m_File); }
+        bool                         CanUndo() const override { return !m_UndoStack.empty() || m_CommittedText != CurrentText(); }
+        bool                         CanRedo() const override { return !m_RedoStack.empty(); }
+        void                         Undo() override;
+        void                         Redo() override;
+        void                         DrawPanel(const std::string& panel) override;
+        void                         Update() override;
+        // For tests: the edited source.
+        MaterialSource&       Source() { return m_Source; }
+        const MaterialSource& Source() const { return m_Source; }
 
     private:
         friend struct MaterialEditorPanelTestAccess;
@@ -76,12 +95,14 @@ namespace Kans
         void AssignDroppedFile(const std::string& slot, const std::filesystem::path& file);
         void FinishPendingTexture();
         void SetTexture(const std::string& slot, AssetID texture);
-        void Save();
+        // The inner panels: name, parent, Shader and render state; parameters and textures; the status line under
+        // the Used By list.
+        void DrawDetails();
+        void DrawStatus();
+        std::string CurrentText() const;
         // Undo history of the edited source, as serialized snapshots. An edit is
         // recorded once the interaction that made it ends (one drag, one step).
         void        TrackEdits();
-        void        Undo();
-        void        Redo();
         void        ResetHistory();
         std::string ChoiceName(AssetID id) const;
 
@@ -92,7 +113,6 @@ namespace Kans
         std::vector<EditorAssetChoice> m_Choices;
 
         bool                     m_Dirty   = false;
-        bool                     m_Focused = false;
         std::string              m_SavedText, m_CommittedText;
         std::vector<std::string> m_UndoStack, m_RedoStack;
         static constexpr size_t  MaxHistory = 100;
@@ -121,6 +141,7 @@ namespace Kans
         uintptr_t                                       m_PreviewTexture  = 0;
         bool                                            m_PreviewComplete = false;
         std::string                                     m_PreviewError;
+        int                                             m_PreviewDrawnFrame = -1;
 
         // Parent cache of an instance, keyed by the parent's material and Shader assets.
         AssetID                       m_ParentFor;

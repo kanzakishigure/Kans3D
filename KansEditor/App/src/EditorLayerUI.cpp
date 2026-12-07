@@ -67,12 +67,19 @@ namespace Kans
         m_Panels.Register(spec(PanelID::AssetImporter, "Asset Importer", ICON_FA_FILE_IMPORT, PanelCategory::Assets,
                                PanelDock::Right, false),
                           [this] { m_ProductImportPanel.Draw(); });
-        m_Panels.Register(spec(PanelID::MaterialEditor, "Material Editor", ICON_FA_PALETTE, PanelCategory::Assets,
-                               PanelDock::Right, false),
-                          [this] { m_MaterialEditorPanel.Draw(); });
 
-        m_Panels.Register(spec(PanelID::Console, "Console", ICON_FA_TERMINAL, PanelCategory::Debug, PanelDock::Bottom, false),
-                          [this] { m_Console.Draw(); });
+        const auto console = spec(PanelID::Console, "Console", ICON_FA_TERMINAL, PanelCategory::Debug, PanelDock::Bottom, false);
+        m_Panels.Register(console, [this] { m_Console.Draw(); });
+        // The Material Editor window's status bar has the same drawers.
+        m_MaterialEditor.Window().AddDrawer(browser, [this] { m_ContentBrowserPanel.onImGuiRender(); }, ImGuiMod_Ctrl | ImGuiKey_Space);
+        m_MaterialEditor.Window().AddDrawer(console, [this] { m_Console.Draw(); });
+        m_MaterialEditor.Window().SetFindInContentBrowser([this](const std::filesystem::path& file) {
+            m_ContentBrowserPanel.Reveal(file);
+            if (m_Panels.IsOpen(PanelID::ContentBrowser))
+                m_Panels.Open(PanelID::ContentBrowser);
+            else
+                m_Panels.ShowDrawer(PanelID::ContentBrowser);
+        });
         m_Panels.Register(spec(PanelID::Stats, "Stats", ICON_FA_CHART_LINE, PanelCategory::Debug, PanelDock::Left, true),
                           [this] { DrawStats(); });
         m_Panels.Register(spec(PanelID::AudioProfiler,
@@ -192,15 +199,15 @@ namespace Kans
 
     void EditorLayer::OpenMaterial(const std::filesystem::path& file)
     {
-        m_MaterialEditorPanel.Open(file);
-        m_Panels.Open(PanelID::MaterialEditor);
+        m_MaterialEditor.Open(file); // A tab in the Material Editor window, brought to the front.
     }
 
     void EditorLayer::CreateMaterial(const std::filesystem::path& directory)
     {
-        m_MaterialEditorPanel.Create(directory);
+        const auto error = m_MaterialEditor.Create(directory);
         m_ContentBrowserPanel.Refresh();
-        m_Panels.Open(PanelID::MaterialEditor);
+        if (error)
+            Record(AssetError {AssetErrorCode::IoError, *error});
     }
 
     // ------------------------------------------------------------------ frame
@@ -267,6 +274,7 @@ namespace Kans
         m_ContentBrowserPanel.DrawDragTooltip();
         DrawPlayWindow();
         DrawProjectBrowser();
+        m_MaterialEditor.Draw();
         // The camera and View menu as this frame left them; written a second after they settle.
         if (m_ViewState)
             m_ViewState->Track(m_ViewportPanel.GetCameraState(),
@@ -519,7 +527,7 @@ namespace Kans
             return;
         // The material editor has its own undo, redo and save while it has focus.
         const bool material =
-            m_MaterialEditorPanel.HasFocus() || m_RenderTexturePanel.HasFocus() ||
+            m_MaterialEditor.HasFocus() || m_RenderTexturePanel.HasFocus() ||
             m_MaterialParameterCollectionPanel.HasFocus() || m_PhysicsMaterialPanel.HasFocus() ||
             m_AudioMixerPanel.HasFocus() || m_AudioEventPanel.HasFocus() || m_AudioAttenuationPanel.HasFocus() ||
             m_MusicSetPanel.HasFocus() || m_ActionMarkersPanel.HasFocus() || m_TimelinePanel.HasFocus() ||
@@ -563,7 +571,8 @@ namespace Kans
                 else
                     SaveCurrentScene();
             }
-            m_Panels.HandleDrawerShortcuts(); // Ctrl+Space: the Content Browser drawer.
+            if (!m_MaterialEditor.HasFocus()) // The Material Editor window handles its own drawers.
+                m_Panels.HandleDrawerShortcuts(); // Ctrl+Space: the Content Browser drawer.
             // Undo and redo reach the VFX asset edited in the viewport too (UndoRouting).
             if (!material && pressed(ImGuiKey_Z, true))
             {

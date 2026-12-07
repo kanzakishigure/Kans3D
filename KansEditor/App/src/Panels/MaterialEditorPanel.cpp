@@ -597,12 +597,12 @@ namespace Kans
         }
     }
 
-    void MaterialEditorPanel::Save()
+    bool MaterialEditorPanel::Save()
     {
         if (m_Service && m_Service->IsReadOnly(m_File))
         {
             m_Status = "Plugin content is read-only.";
-            return;
+            return false;
         }
         // Values the current Shader does not declare would fail the import.
         if (const auto* schema = Schema())
@@ -613,12 +613,12 @@ namespace Kans
         if (auto error = WriteText(m_File, SerializeMaterialSource(m_Source)))
         {
             m_Status = error->Message;
-            return;
+            return false;
         }
         m_SavedText = SerializeMaterialSource(m_Source);
         m_Dirty     = m_SavedText != m_CommittedText;
         if (!m_Service)
-            return;
+            return true;
         const auto findSource = [&]() -> std::optional<SourceAssetID> {
             auto sources = m_Service->GetSources();
             if (!std::holds_alternative<std::vector<SourceAssetMetadata>>(sources))
@@ -639,7 +639,7 @@ namespace Kans
         if (!source)
         {
             m_Status = "Saved, but the file is not a project asset.";
-            return;
+            return true;
         }
         AssetBuildOptions options;
         options.Target            = EditorAssetTarget;
@@ -652,6 +652,7 @@ namespace Kans
             m_Status   = "Building...";
             m_Building = true;
         }
+        return true;
     }
 
     bool MaterialEditorPanel::OverrideMarker(bool overridden)
@@ -834,7 +835,13 @@ namespace Kans
         const auto* schema = Schema();
         if (!schema)
             m_PreviewComplete = false;
-        const float side = std::floor(std::clamp(ImGui::GetContentRegionAvail().x, 64.0f, 256.0f));
+        // As large as the panel allows (above the shape buttons); drawn again after a frame without it (another
+        // document's preview shares the renderer's target).
+        const float buttons = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+        const float side    = std::floor(std::clamp(std::min(ImGui::GetContentRegionAvail().x, ImGui::GetContentRegionAvail().y - buttons), 64.0f, 1024.0f));
+        if (m_PreviewDrawnFrame != ImGui::GetFrameCount() - 1)
+            m_PreviewKey.clear();
+        m_PreviewDrawnFrame = ImGui::GetFrameCount();
         // Re-render when the edited source, the view or the Shader asset changes, and
         // until every texture has loaded.
         const auto key = SerializeMaterialSource(m_Source) + "|" + std::to_string(int(m_PreviewShape)) + "|" +
@@ -1174,25 +1181,32 @@ namespace Kans
         ImGui::EndChild();
     }
 
-    void MaterialEditorPanel::Draw()
+    std::string MaterialEditorPanel::CurrentText() const { return SerializeMaterialSource(m_Source); }
+
+    void MaterialEditorPanel::DrawPanel(const std::string& panel)
     {
-        if (m_File.empty())
+        if (panel == DetailsPanel)
+            DrawDetails();
+        else if (panel == ParametersPanel)
         {
-            ImGui::TextWrapped("Double-click a .material file in the content browser, or right-click a folder "
-                               "there and choose Create Material.");
-            if (!m_Status.empty())
-                ImGui::TextWrapped("%s", m_Status.c_str());
-            return;
+            if (const auto* schema = Schema())
+                DrawParameters(*schema);
+            else
+                ImGui::TextWrapped("%s", m_SchemaError.c_str());
         }
-        ImGui::TextUnformatted(m_File.filename().u8string().c_str());
+        else if (panel == PreviewPanel)
+            DrawPreview();
+        else if (panel == UsedByPanel)
+        {
+            DrawUsedBy();
+            DrawStatus();
+        }
+    }
+
+    void MaterialEditorPanel::DrawDetails()
+    {
         if (m_Service && m_Service->IsReadOnly(m_File))
             ImGui::TextDisabled("Read-only plugin content");
-        if (m_Dirty)
-        {
-            ImGui::SameLine();
-            ImGui::TextDisabled("(modified)");
-        }
-
         char name[256] = {};
         m_Source.Name.copy(name, sizeof(name) - 1);
         if (ImGui::InputText("Name", name, sizeof(name)))
@@ -1237,51 +1251,22 @@ namespace Kans
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Shaders appear here once imported. Import a .shaderprog (vertex + fragment)\n"
                               "that follows the material contract, e.g. assets/shaders/Toon/Toon.shaderprog.");
-
-        FinishPendingTexture();
-        const auto* schema = Schema();
-        DrawPreview();
+        Schema(); // The render state shows the Shader's passes once it is known.
         DrawRenderState();
-        ImGui::Separator();
-        if (schema)
-            DrawParameters(*schema);
-        else
-            ImGui::TextWrapped("%s", m_SchemaError.c_str());
+    }
 
-        DrawUsedBy();
+    void MaterialEditorPanel::DrawStatus()
+    {
+        if (m_Status.empty())
+            return;
         ImGui::Separator();
+        ImGui::TextWrapped("%s", m_Status.c_str());
+    }
+
+    void MaterialEditorPanel::Update()
+    {
+        FinishPendingTexture();
         TrackEdits();
-        m_Focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-        const ImGuiIO& io = ImGui::GetIO();
-        if (m_Focused && io.KeyCtrl && !io.WantTextInput)
-        {
-            if (ImGui::IsKeyPressed(ImGuiKey_Z, true))
-                io.KeyShift ? Redo() : Undo();
-            else if (ImGui::IsKeyPressed(ImGuiKey_Y, true))
-                Redo();
-            else if (ImGui::IsKeyPressed(ImGuiKey_S, false))
-                Save();
-        }
-        ImGui::BeginDisabled(m_UndoStack.empty());
-        if (ImGui::Button("Undo"))
-            Undo();
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Undo material edit (Ctrl+Z)");
-        ImGui::SameLine();
-        ImGui::BeginDisabled(m_RedoStack.empty());
-        if (ImGui::Button("Redo"))
-            Redo();
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Redo material edit (Ctrl+Y)");
-        ImGui::SameLine();
-        if (ImGui::Button("Save"))
-            Save();
-        ImGui::SameLine();
-        if (ImGui::Button("Revert"))
-            Open(m_File);
-
         if (m_Building && m_Service)
         {
             auto snapshot = m_Service->GetSnapshot();
@@ -1295,7 +1280,5 @@ namespace Kans
                     m_Status = status->Error ? status->Error->Message : std::string("Import did not finish.");
             }
         }
-        if (!m_Status.empty())
-            ImGui::TextWrapped("%s", m_Status.c_str());
     }
 } // namespace Kans

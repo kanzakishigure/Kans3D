@@ -49,6 +49,9 @@ namespace Kans
         bool             NoPadding   = false;
         ImGuiWindowFlags Flags       = 0;
         const char*      Shortcut    = nullptr; // Shown in the Window menu only.
+        // Another window's panel shown in this layout only as its status-bar drawer: never docked here, not in the
+        // Window menu, and its drawer has no Dock in Layout.
+        bool DrawerOnly = false;
     };
 
     // Owns the editor's dockable windows. Each panel registers a function that
@@ -59,6 +62,20 @@ namespace Kans
     {
     public:
         void Register(PanelSpec spec, std::function<void()> draw);
+        // A second layout (an asset editor window's): its panels' dock class (they dock only into this layout and
+        // floating windows of their own, and no other window docks into it), the prefix of its imgui.ini sections
+        // and slide-out windows, and the default layout's shares of the left, right and bottom areas (an area
+        // without panels, or with a share of 0, is left out). Call before InstallSettingsHandler.
+        void SetWindowClass(ImGuiID dockClass) { m_Class = dockClass; m_Collapse.SetDockClass(dockClass); }
+        void SetNamePrefix(std::string prefix) { m_Prefix = std::move(prefix); }
+        void SetDefaultShares(float left, float right, float bottom)
+        {
+            m_LeftShare   = left;
+            m_RightShare  = right;
+            m_BottomShare = bottom;
+        }
+        // Whether the open panel is hidden beside another (its grey line) instead of shown.
+        bool IsHidden(const std::string& id) const;
         // Adds a button for a registered panel to the status bar, which opens the panel as a drawer:
         // a second window over the layout showing the same panel. Buttons follow the order of these calls.
         // `shortcut` (a key chord, optional) toggles the drawer as its button does (see HandleDrawerShortcuts).
@@ -235,6 +252,11 @@ namespace Kans
         const SidebarEntry* FindSidebar(const std::string& id) const;
         void                DrawSidebarStrip(const std::vector<std::string>& tabs, const ImRect& strip);
         ImGuiID      BottomArea();
+        std::string  DrawerWindowName(const std::string& id) const { return "##Drawer." + m_Prefix + id; }
+        std::string  SidebarWindowName(const std::string& id) const { return "##Sidebar." + m_Prefix + id; }
+        const ImGuiViewport* HostViewport() const;
+        // Sets the next panel window's dock class (a second layout's).
+        void         SetNextPanelClass() const;
 
         std::vector<Panel>                    m_Panels;
         std::unordered_map<std::string, bool> m_SavedOpen; // From imgui.ini, applied on registration.
@@ -245,6 +267,10 @@ namespace Kans
         std::unordered_map<std::string, std::vector<ImGuiID>> m_StandaloneWindows;
 
         ImGuiID                                m_DockSpace  = 0;
+        ImGuiID                                m_Class      = 0;
+        ImGuiID                                m_HostViewport = 0; // The viewport the layout was drawn in last.
+        std::string                            m_Prefix;
+        float                                  m_LeftShare = 0.18f, m_RightShare = 0.26f, m_BottomShare = 0.40f;
         ImGuiID                                m_BottomNode = 0; // The default layout's bottom area.
         std::vector<std::string>               m_PendingDocks;
         std::vector<std::string>               m_Drawers; // Status-bar buttons, in order.
