@@ -783,6 +783,17 @@ namespace Kans
                 m_SidebarOpen.clear(); // Slides back (a pinned panel stays).
             return;
         }
+        // While another panel is pinned the pin moves to this one (one pinned panel; the other goes back to its
+        // tab), as in Unreal.
+        const bool pinnedOther = std::any_of(m_Sidebar.begin(), m_Sidebar.end(), [&](const SidebarEntry& entry) {
+            return entry.Pinned && entry.ID != id && IsOpen(entry.ID);
+        });
+        if (pinnedOther)
+        {
+            SetSidebarPinned(id, true);
+            m_SidebarOpen.clear();
+            return;
+        }
         m_SidebarOpen = IsSidebarPinned(id) ? std::string() : id;
     }
 

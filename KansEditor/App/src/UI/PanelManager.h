@@ -106,7 +106,8 @@ namespace Kans
         // The open panels in that sidebar, top to bottom.
         std::vector<std::string> SidebarTabs(SidebarSide side) const;
         SidebarSide              SidebarSideOf(const std::string& id) const;
-        // A sidebar tab's click: slides the panel out, or back when it is out (a pinned panel stays).
+        // A sidebar tab's click: slides the panel out, or back when it is out (a pinned panel stays). While another
+        // panel is pinned, the pin moves to the clicked one.
         void ToggleSidebarPanel(const std::string& id);
         // The panel slid out (pinned or not), empty when none.
         std::string ShownSidebarPanel() const;
