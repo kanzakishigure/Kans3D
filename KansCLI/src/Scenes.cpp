@@ -395,20 +395,41 @@ namespace Kans::CLI
             view.Scene.sceneCamera.Position   = glm::vec3(transform[3]);
             view.Scene.sceneCamera.viewMatrix = glm::inverse(transform);
             view.Assets                       = renderer->AcquireAssetCache(assets);
-            ViewTarget target(device, 1);
-            double     upload = 0;
-            for (unsigned frame = 0; frame < frames; ++frame)
+            auto   target = std::make_unique<ViewTarget>(device, 1);
+            double upload = 0;
+            // The renderer's asset cache is new here, so fonts, UI and pipelines may still be loading
+            // on the first frames. An incomplete frame starts over on a fresh target, so the image
+            // never holds history from frames drawn while loading and stays the same between runs;
+            // only a failed asset or the deadline is an error.
+            const auto deadline = Clock::now() + std::chrono::seconds(30);
+            for (unsigned frame = 0; frame < frames;)
             {
                 RH::PrepareVulkanHeadlessFrame(*device);
                 view.RenderTextureFrame = frame + 1;
-                const auto rendered     = renderer->Render(scene.GetRenderWorld(), view, target);
+                const auto rendered     = renderer->Render(scene.GetRenderWorld(), view, *target);
                 upload += scene.GetVideoPlayerStats().UploadMilliseconds;
-                if (!rendered.Complete)
+                if (rendered.Complete)
+                {
+                    ++frame;
+                    continue;
+                }
+                const bool failed = std::any_of(rendered.MissingAssets.Items.begin(),
+                                                rendered.MissingAssets.Items.end(),
+                                                [](const auto& request) { return request.second.has_value(); });
+                if (failed || Clock::now() >= deadline)
                 {
                     SceneLoadState state;
-                    state.Assets = rendered.MissingAssets;
-                    return Error("render_incomplete", "Scene render incomplete:" + state.Describe());
+                    state.Assets      = rendered.MissingAssets;
+                    const auto detail = state.Describe();
+                    return Error("render_incomplete",
+                                 "Scene render incomplete:" +
+                                     (detail.empty() ? std::string(" assets were still loading after 30 s") : detail));
                 }
+                device->WaitIdle();
+                target = std::make_unique<ViewTarget>(device, 1);
+                frame  = 0;
+                upload = 0;
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
             }
             auto videos = Json::array(), timelines = Json::array();
             for (const auto entity : Entities(scene))
@@ -423,12 +444,12 @@ namespace Kans::CLI
                         timelines.push_back({{"entity", EntityID(entity)}, {"seconds", timeline->Time()}});
             }
             const auto file = fs::absolute(fs::u8path(arguments["out"].get<std::string>())).lexically_normal();
-            WritePng(*device, target, size, file);
+            WritePng(*device, *target, size, file);
             const auto position = view.Scene.sceneCamera.Position;
             return {{"path", file.generic_u8string()},
                     {"time", time},
                     {"camera", EntityID(camera)},
-                    {"frames", target.GetFrameNumber()},
+                    {"frames", target->GetFrameNumber()},
                     {"camera_position", {position.x, position.y, position.z}},
                     {"width", size.x},
                     {"height", size.y},
