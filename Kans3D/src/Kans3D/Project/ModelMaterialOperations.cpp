@@ -10,6 +10,7 @@
 #include "Kans3D/Asset/Runtime/MaterialBindings.h"
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Core/FileSystem/PathResolution.h"
 #include "Project.h"
 
 namespace Kans
@@ -126,9 +127,9 @@ namespace Kans
         ModelMaterialExtractionResult result;
         try
         {
-            const auto destination = std::filesystem::weakly_canonical(m_Config.AssetDirectory / directory);
-            const auto relative    = destination.lexically_relative(m_Config.AssetDirectory);
-            if (relative.empty() || *relative.begin() == "..")
+            const auto destination = ResolvePath(m_Config.AssetDirectory / directory);
+            const auto relative    = RelativePathWithin(destination, m_Config.AssetDirectory);
+            if (relative.empty())
                 return AssetError {AssetErrorCode::InvalidArgument,
                                    "Extraction directory must be inside the asset directory"};
             if (!AssetScanner::IsDiscoverablePath(AssetPath(relative / "material.material")))
@@ -224,7 +225,7 @@ namespace Kans
                 for (auto& created : result.Created)
                 {
                     created.Source = m_SourceAssetDatabase.FindIDByPath(
-                        AssetPath(created.File.lexically_relative(m_Config.AssetDirectory)));
+                        AssetPath(relative / created.File.filename()));
                     if (!created.Source.IsValid())
                     {
                         result.Error = AssetError {AssetErrorCode::IoError,

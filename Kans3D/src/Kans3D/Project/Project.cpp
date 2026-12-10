@@ -5,21 +5,13 @@
 #include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/SourceAssetDatabaseSerializer.h"
 #include "Kans3D/Asset/SourceAssetMetaSerializer.h"
+#include "Kans3D/Core/FileSystem/PathResolution.h"
 
 namespace Kans
 {
     namespace
     {
         namespace fs = std::filesystem;
-
-        bool IsWithin(const fs::path& path, const fs::path& root)
-        {
-            auto p = path.begin();
-            for (auto r = root.begin(); r != root.end(); ++r, ++p)
-                if (p == path.end() || *p != *r)
-                    return false;
-            return true;
-        }
 
         fs::path Sidecar(const fs::path& file)
         {
@@ -75,19 +67,19 @@ namespace Kans
             auto  project           = std::unique_ptr<Project>(new Project());
             auto& resolved          = project->m_Config;
             resolved                = config;
-            resolved.RootDirectory  = fs::canonical(config.RootDirectory);
-            resolved.AssetDirectory = fs::canonical(resolved.RootDirectory / config.AssetDirectory);
-            resolved.CacheDirectory = fs::weakly_canonical(resolved.RootDirectory / config.CacheDirectory);
+            resolved.RootDirectory  = ResolvePath(config.RootDirectory);
+            resolved.AssetDirectory = ResolvePath(resolved.RootDirectory / config.AssetDirectory);
+            resolved.CacheDirectory = ResolvePath(resolved.RootDirectory / config.CacheDirectory);
             if (!fs::is_directory(resolved.AssetDirectory) ||
-                !IsWithin(resolved.AssetDirectory, resolved.RootDirectory))
+                RelativePathWithin(resolved.AssetDirectory, resolved.RootDirectory).empty())
                 return AssetError {AssetErrorCode::InvalidArgument, "Asset directory must be within the project root"};
-            if (IsWithin(resolved.CacheDirectory, resolved.AssetDirectory) ||
-                IsWithin(resolved.AssetDirectory, resolved.CacheDirectory))
+            if (!RelativePathWithin(resolved.CacheDirectory, resolved.AssetDirectory).empty() ||
+                !RelativePathWithin(resolved.AssetDirectory, resolved.CacheDirectory).empty())
                 return AssetError {AssetErrorCode::InvalidArgument, "Cache and asset directories must not overlap"};
-            project->m_SourceAssetCachePath = fs::weakly_canonical(
+            project->m_SourceAssetCachePath = ResolvePath(
                 options.SourceAssetCachePath.empty() ? resolved.CacheDirectory / "SourceAssetDatabase.cache.yaml" :
                                                        options.SourceAssetCachePath);
-            if (IsWithin(project->m_SourceAssetCachePath, resolved.AssetDirectory))
+            if (!RelativePathWithin(project->m_SourceAssetCachePath, resolved.AssetDirectory).empty())
                 return AssetError {AssetErrorCode::InvalidArgument,
                                    "Source asset cache must be outside the asset directory"};
             fs::create_directories(resolved.CacheDirectory);

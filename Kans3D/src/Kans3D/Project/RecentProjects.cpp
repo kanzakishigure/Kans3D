@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
+#include "Kans3D/Core/FileSystem/PathResolution.h"
 #include "ProjectYaml.h"
 
 namespace Kans
@@ -12,8 +13,20 @@ namespace Kans
         fs::path Identity(const fs::path& file)
         {
             std::error_code ec;
-            auto            path = fs::weakly_canonical(fs::absolute(file), ec);
+            auto            path = ResolvePath(file, ec);
             return ec ? fs::absolute(file).lexically_normal() : path;
+        }
+
+        bool SameProjectFile(const fs::path& left, const fs::path& right)
+        {
+            if (left == right)
+                return true;
+#ifdef _WIN32
+            std::error_code error;
+            return fs::equivalent(left, right, error);
+#else
+            return false;
+#endif
         }
     } // namespace
 
@@ -59,7 +72,7 @@ namespace Kans
             for (auto& entry : m_Entries)
                 if (std::none_of(unique.begin(),
                                  unique.end(),
-                                 [&](const auto& other) { return other.ProjectFile == entry.ProjectFile; }) &&
+                                 [&](const auto& other) { return SameProjectFile(other.ProjectFile, entry.ProjectFile); }) &&
                     unique.size() < 20)
                     unique.push_back(std::move(entry));
             m_Entries = std::move(unique);
@@ -110,7 +123,9 @@ namespace Kans
         const auto path = Identity(kproj);
         m_Entries.erase(std::remove_if(m_Entries.begin(),
                                        m_Entries.end(),
-                                       [&](const auto& entry) { return Identity(entry.ProjectFile) == path; }),
+                                       [&](const auto& entry) {
+                                           return SameProjectFile(Identity(entry.ProjectFile), path);
+                                       }),
                         m_Entries.end());
     }
 
