@@ -117,6 +117,9 @@ namespace Kans
         // ---- Startup (EditorLayer.cpp, the splash in EditorLayerUI.cpp) ----
         // The startup stages run one per frame, after the frame that shows the splash.
         void BuildStartup();
+        // The window's close button and File > Exit: true when the editor may close now (see
+        // MainWindowCommands::RequestClose).
+        bool RequestClose();
         void CreateDefaultScene();
         // The editor view, its environment and the material preview renderers.
         void CreateViewport();

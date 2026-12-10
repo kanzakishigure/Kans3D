@@ -76,7 +76,7 @@ namespace Kans
     MaterialEditorPanel& MaterialEditorWindow::Open(const std::filesystem::path& file)
     {
         if (m_Window.Focus(file))
-            return *Active();
+            return *Find(file); // Open already, in either host.
         auto document = std::make_unique<MaterialEditorPanel>();
         Apply(*document);
         document->Open(file);

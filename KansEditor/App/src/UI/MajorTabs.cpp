@@ -1,5 +1,6 @@
 #include "MajorTabs.h"
 #include <algorithm>
+#include <utility>
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "EditorIcons.h"
 
@@ -9,6 +10,7 @@ namespace Kans
     {
         if (std::find(m_Editors.begin(), m_Editors.end(), &editor) == m_Editors.end())
             m_Editors.push_back(&editor);
+        editor.SetFrameDriven(true);
     }
 
     std::optional<size_t> MajorTabs::IndexIn(const AssetEditorWindow& editor, const AssetEditorDocument* document)
@@ -81,29 +83,34 @@ namespace Kans
                             m_Active = i;
                             front    = true;
                         }
+        // The tab asked for during the last frame (a click on the strip, Used By selecting in the scene).
+        if (const auto request = std::exchange(m_Request, std::nullopt))
+        {
+            if (!*request)
+                m_Active.reset();
+            for (size_t i = 0; i < m_Entries.size(); ++i)
+                if (m_Entries[i].Document == *request)
+                {
+                    m_Active = i;
+                    // Turning to the tab brings its editor's inner layout here.
+                    m_Entries[i].Editor->ShowLayoutIn(AssetEditorHost::MainWindow);
+                }
+        }
         // Play shows the scene; stopping leaves the tab the user is on.
         if (playing && !m_Playing)
             m_Active.reset();
         m_Playing = playing;
         Show();
+        // Closed documents are freed only now that the strip no longer holds them; each layout's host is fixed.
+        for (AssetEditorWindow* editor : m_Editors)
+            editor->BeginFrame();
         // An asset opened or focused in the main window brings the main window to the front.
         ImGuiViewport* main = ImGui::GetMainViewport();
         if (front && main->PlatformWindowCreated && ImGui::GetPlatformIO().Platform_SetWindowFocus)
             ImGui::GetPlatformIO().Platform_SetWindowFocus(main);
     }
 
-    void MajorTabs::Activate(size_t tab)
-    {
-        if (tab == 0 || tab > m_Entries.size())
-            m_Active.reset();
-        else
-        {
-            m_Active = tab - 1;
-            // Turning to the tab brings its editor's inner layout here.
-            m_Entries[tab - 1].Editor->ShowLayoutIn(AssetEditorHost::MainWindow);
-        }
-        Show();
-    }
+    void MajorTabs::Activate(size_t tab) { m_Request = DocumentOf(tab); }
 
     void MajorTabs::Close(size_t tab)
     {
@@ -171,8 +178,10 @@ namespace Kans
             scene.DrawSidebar();
             return;
         }
-        // The scene's panels in its layout (the viewport among them) do no work; floating ones stay.
-        scene.Draw(sceneDockSpace);
+        // The scene's panels in its layout do no work; floating ones stay, but for those kept with the scene (the
+        // viewport). Before the scene first showed, it has no layout yet: none of its panels draws.
+        if (ImGui::DockBuilderGetNode(sceneDockSpace))
+            scene.Draw(sceneDockSpace, m_SceneOnly);
         editor->DrawMainPanels();
     }
 

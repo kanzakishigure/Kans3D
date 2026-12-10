@@ -156,6 +156,8 @@ namespace Kans
         // Closes every tab of both hosts, asking about each unsaved one in turn; `then` runs once all are closed (not
         // when one was cancelled). The window's close button and the main editor's closing use it.
         void CloseAll(std::function<void()> then = {});
+        // The same for one host's tabs only (the window's close button closes the window's).
+        void CloseAll(AssetEditorHost host, std::function<void()> then = {});
         // In either host.
         bool HasUnsavedChanges() const;
         // Waiting for the user's answer about unsaved changes.
@@ -173,8 +175,16 @@ namespace Kans
         void Draw();
         // The window or one of its panels has the keyboard: Ctrl+S, Ctrl+Z and Ctrl+Y act on the active document,
         // Ctrl+Space toggles the Content Browser drawer here.
-        bool HasFocus() const { return m_Focused; }
+        // Resolved when asked, from the window that has the keyboard now.
+        bool HasFocus() const { return KeyboardHere(); }
         void HandleShortcuts();
+
+        // At the frame boundary, before either host draws: the documents closed during the last frame are freed (a
+        // closed document stays valid until then, for whoever still holds it this frame) and the host the inner layout
+        // is drawn in is fixed for the frame. MajorTabs calls it once it is driving the editor (SetFrameDriven); else
+        // Draw does.
+        void BeginFrame();
+        void SetFrameDriven(bool driven) { m_FrameDriven = driven; }
 
         // ---- The main window's host (MajorTabs) ----
         size_t               MainDocumentCount() const { return m_MainDocuments.size(); }
@@ -189,7 +199,8 @@ namespace Kans
         // tab that becomes active takes the inner layout.
         void ShowInMain(bool shown);
         bool IsShownInMain() const { return m_MainShown; }
-        // The host the inner layout (and its drawers) is drawn in this frame, and moving it there.
+        // The host the inner layout (and its drawers) is drawn in this frame (fixed by BeginFrame), and moving it there
+        // (from the next frame).
         AssetEditorHost LayoutHost() const;
         void            ShowLayoutIn(AssetEditorHost host) { m_PreferredLayout = host; }
         // In the main window while a tab of this kind is the active major tab: the menus in its band, then (under the
@@ -244,8 +255,18 @@ namespace Kans
         void                 DrawLayoutElsewhere(AssetEditorHost host);
         // The inner panels, drawers and sidebar of the host showing the layout, then its document's Update.
         void                 DrawLayoutPanels();
-        void                 DrawPrompt(ImGuiViewport* viewport);
+        void                 DrawPrompt(ImGuiViewport* viewport, ImVec2 centre);
+        // The prompt about a main-window document: over the main window whichever major tab is active.
+        void                 DrawMainPrompt();
         void                 RemoveDocument(AssetEditorHost host, size_t index);
+        void                 RemoveDocument(const AssetEditorDocument* document);
+        bool                 Holds(const AssetEditorDocument* document) const;
+        AssetEditorHost      ComputeLayoutHost() const;
+        bool                 KeyboardHere() const;
+        // The window, shown this frame or the last (before its Begin this frame).
+        ImGuiWindow*         HostWindowAnyFrame() const;
+        // Once a frame at most: Ctrl+S, Ctrl+Z and Ctrl+Y reach one host's document only.
+        bool                 TakeShortcutFrame();
         void ContinueClosingAll();
         void PlaceOnMonitor();
 
@@ -277,6 +298,12 @@ namespace Kans
         ImRect                                  m_PromptButtons[3];
         std::string                             m_PromptFile;
         bool                                    m_ClosingAll = false;
+        std::optional<AssetEditorHost>          m_ClosingScope; // CloseAll of one host; none: both.
+        AssetEditorDocument*                    m_PromptDocument = nullptr; // The document the prompt asks about.
+        DocumentList                            m_Closed;                   // Closed this frame; freed by BeginFrame.
+        std::optional<AssetEditorHost>          m_FrameLayout;
+        bool                                    m_FrameDriven   = false;
+        int                                     m_ShortcutFrame = -1;
         std::function<void()>                   m_AfterClosingAll;
     };
 } // namespace Kans

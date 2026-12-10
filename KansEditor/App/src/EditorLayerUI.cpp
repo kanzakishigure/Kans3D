@@ -15,6 +15,7 @@
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
 #include "UI/Widgets.h"
+#include "UI/MainWindowCommands.h"
 
 // Editor window layout: menu bar, main toolbar, dock space with the panels, and
 // the viewport with its overlay toolbar.
@@ -76,6 +77,7 @@ namespace Kans
         m_MaterialEditor.Window().AddDrawer(console, [this] { m_Console.Draw(); });
         m_MaterialEditor.Window().SetPreferences(&m_Preferences);
         m_MajorTabs.AddEditor(m_MaterialEditor.Window());
+        m_MajorTabs.KeepWithScene(PanelID::Viewport); // The viewport renders in its panel: never behind an asset tab.
         m_MaterialEditor.Window().SetFindInContentBrowser([this](const std::filesystem::path& file) {
             m_ContentBrowserPanel.Reveal(file);
             // From a major tab of the main window: the browser drawer of the layout shown there.
@@ -549,9 +551,10 @@ namespace Kans
                 m_VfxModuleEditors.begin(), m_VfxModuleEditors.end(), [](const auto& e) { return e->HasFocus(); }) ||
             std::any_of(
                 m_VfxSystemEditors.begin(), m_VfxSystemEditors.end(), [](const auto& e) { return e->HasFocus(); });
-        // An asset's major tab: Ctrl+S, Ctrl+Z, Ctrl+Y and Ctrl+Space act on its document and layout, not the scene.
-        const bool assetTab = m_MajorTabs.HandleShortcuts(others);
-        const bool material = m_MaterialEditor.HasFocus() || others || assetTab;
+        // The asset editors first (a separate window or an asset's major tab with the keyboard: Ctrl+S, Ctrl+Z, Ctrl+Y
+        // and Ctrl+Space act on its document and layout, not the scene).
+        const auto route    = MainWindowCommands::RouteAssetShortcuts(m_MajorTabs, {&m_MaterialEditor.Window()}, others);
+        const bool material = route.OwnsKeys;
         // Cloth painting has its own stroke undo and saves the .cloth file.
         if (io.KeyCtrl && m_ViewportPanel.IsPaintingCloth() && !material && m_ActiveScene)
         {
@@ -571,44 +574,20 @@ namespace Kans
         // the keys (the viewport's DragCapture gate): it ends before the scene can be saved, replaced,
         // undone or played.
         const DragCapture capture = m_ViewportPanel.Capture();
-        const auto        pressed = [&](ImGuiKey key, bool repeat) {
-            return ImGui::IsKeyPressed(key, repeat) && !capture.Captures(key, io.KeyCtrl);
-        };
-        if (io.KeyCtrl && !capture.Active())
-        {
-            if (pressed(ImGuiKey_N, false))
-                ConfirmDiscard("creating a new scene", [this] { Record(NewScene()); });
-            if (pressed(ImGuiKey_O, false))
-                ConfirmDiscard("opening another scene", [this] { m_SceneDialog = SceneDialog::Open; });
-            if (!material && pressed(ImGuiKey_S, false))
-            {
-                if (io.KeyShift)
-                    m_SceneDialog = SceneDialog::Save;
-                else
-                    SaveCurrentScene();
-            }
-            if (!m_MaterialEditor.HasFocus() && !assetTab) // The Material Editor handles its own drawers.
-                m_Panels.HandleDrawerShortcuts(); // Ctrl+Space: the Content Browser drawer.
-            // Undo and redo reach the VFX asset edited in the viewport too (UndoRouting).
-            if (!material && pressed(ImGuiKey_Z, true))
-            {
-                if (io.KeyShift)
-                    RedoScene();
-                else
-                    UndoScene();
-            }
-            if (!material && pressed(ImGuiKey_Y, true))
-                RedoScene();
-            if (pressed(ImGuiKey_P, false))
-            {
-                if (io.KeyShift)
-                    TogglePause();
-                else if (m_Play.IsActive())
-                    StopPlay();
-                else
-                    StartPlay();
-            }
-        }
+        MainWindowCommands::SceneCommands commands;
+        commands.NewScene    = [this] { ConfirmDiscard("creating a new scene", [this] { Record(NewScene()); }); };
+        commands.OpenScene   = [this] { ConfirmDiscard("opening another scene", [this] { m_SceneDialog = SceneDialog::Open; }); };
+        commands.SaveScene   = [this] { SaveCurrentScene(); };
+        commands.SaveSceneAs = [this] { m_SceneDialog = SceneDialog::Save; };
+        commands.UndoScene   = [this] { UndoScene(); };
+        commands.RedoScene   = [this] { RedoScene(); };
+        commands.StartPlay   = [this] { StartPlay(); };
+        commands.StopPlay    = [this] { StopPlay(); };
+        commands.TogglePause = [this] { TogglePause(); };
+        commands.Playing     = [this] { return m_Play.IsActive(); };
+        commands.CaptureActive = capture.Active();
+        commands.Captured      = [&capture, &io](ImGuiKey key) { return capture.Captures(key, io.KeyCtrl); };
+        MainWindowCommands::RouteSceneShortcuts(route, m_Panels, commands);
     }
 
     // ------------------------------------------------------------------ play mode
@@ -922,8 +901,8 @@ namespace Kans
                 DrawRecentProjects(entry);
                 break;
             case Item::Exit:
-                if (DrawItem(entry))
-                    ConfirmDiscard("exiting", [] { Application::Get().Close(); });
+                if (DrawItem(entry) && RequestClose()) // As the window's close button: every unsaved asset asks too.
+                    Application::Get().Close();
                 break;
             // Edit.
             case Item::Undo:

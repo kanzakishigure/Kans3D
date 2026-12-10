@@ -18,8 +18,12 @@ namespace Kans
     class MajorTabs
     {
     public:
-        // The editors whose main-window documents get a tab; they must outlive this.
+        // The editors whose main-window documents get a tab; they must outlive this. From then on Update starts their
+        // frames (AssetEditorWindow::BeginFrame).
         void AddEditor(AssetEditorWindow& editor);
+        // Scene panels never drawn while an asset tab is active, docked in the scene's layout or floating (the
+        // viewport: it renders the scene inside its panel).
+        void KeepWithScene(std::string panelId) { m_SceneOnly.push_back(std::move(panelId)); }
 
         struct SceneTab
         {
@@ -29,9 +33,10 @@ namespace Kans
         };
         void SetScene(SceneTab scene) { m_Scene = std::move(scene); }
 
-        // Once a frame before the band: follows the documents the editors opened, focused or closed (one opened or
-        // focused becomes the active tab and brings the main window to the front), and activates Scene when Play
-        // starts (`playing` turns true; stopping does not switch back).
+        // Once a frame before the band, the frame boundary: follows the documents the editors opened, focused or closed
+        // (one opened or focused becomes the active tab and brings the main window to the front), applies the tab
+        // Activate asked for during the last frame, and activates Scene when Play starts (`playing` turns true;
+        // stopping does not switch back). The active tab and each editor's layout host stay fixed until the next call.
         void Update(bool playing);
 
         // Tab 0 is Scene; the asset tabs follow in the order they opened.
@@ -42,6 +47,8 @@ namespace Kans
         AssetEditorDocument* DocumentOf(size_t tab) const;
         AssetEditorWindow*   ActiveEditor() const { return EditorOf(ActiveTab()); }
         AssetEditorDocument* ActiveDocument() const { return DocumentOf(ActiveTab()); }
+        // From the next Update (the frame boundary): asked during drawing, a change now would draw the old tab's
+        // content and the new one's in the same frame.
         void                 Activate(size_t tab);
         void                 ActivateScene() { Activate(0); }
         // Closes an asset tab (its document asks first when it has unsaved changes).
@@ -80,6 +87,9 @@ namespace Kans
         void Show();
 
         std::vector<AssetEditorWindow*> m_Editors;
+        std::vector<std::string>        m_SceneOnly;
+        // The tab Activate asked for: its document, or null for Scene.
+        std::optional<const AssetEditorDocument*> m_Request;
         std::vector<Entry>              m_Entries;
         std::optional<size_t>           m_Active; // Into m_Entries; none: Scene.
         SceneTab                        m_Scene;

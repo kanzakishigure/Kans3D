@@ -169,7 +169,7 @@ namespace Kans
 
         // `hiddenLayout` (a dock space kept alive with ImGuiDockNodeFlags_KeepAliveOnly while another major tab shows):
         // the panels docked in it are not submitted, so they do no work and keep their place; the others still draw.
-        void Draw(ImGuiID hiddenLayout = 0);
+        void Draw(ImGuiID hiddenLayout = 0, const std::vector<std::string>& hiddenPanels = {});
         // The docking drop zones while a panel or tab is dragged; call after every window of the frame.
         void                   DrawDockDropOverlay() { m_DockDrop.Update(); }
         const DockDropOverlay& DockDrop() const { return m_DockDrop; }

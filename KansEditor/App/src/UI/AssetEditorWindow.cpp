@@ -293,13 +293,60 @@ namespace Kans
         }
     }
 
-    AssetEditorHost AssetEditorWindow::LayoutHost() const
+    AssetEditorHost AssetEditorWindow::LayoutHost() const { return m_FrameLayout ? *m_FrameLayout : ComputeLayoutHost(); }
+
+    AssetEditorHost AssetEditorWindow::ComputeLayoutHost() const
     {
         const bool main   = m_MainShown && !m_MainDocuments.empty();
         const bool window = !m_Documents.empty();
         if (main != window)
             return main ? AssetEditorHost::MainWindow : AssetEditorHost::NewWindow;
         return m_PreferredLayout;
+    }
+
+    void AssetEditorWindow::BeginFrame()
+    {
+        // Nothing of last frame holds a closed document any more; the layout's host stays put for this frame (a change
+        // during it, as Scene turning active from an inner panel, would submit the dock space in both hosts).
+        m_Closed.clear();
+        m_FrameLayout = ComputeLayoutHost();
+    }
+
+    bool AssetEditorWindow::Holds(const AssetEditorDocument* document) const
+    {
+        for (const DocumentList* documents : {&m_Documents, &m_MainDocuments})
+            for (const auto& held : *documents)
+                if (held.get() == document)
+                    return true;
+        return false;
+    }
+
+    ImGuiWindow* AssetEditorWindow::HostWindowAnyFrame() const
+    {
+        ImGuiWindow* window = ImGui::FindWindowByName(m_WindowName.c_str());
+        return window && (window->Active || window->WasActive) ? window : nullptr;
+    }
+
+    bool AssetEditorWindow::KeyboardHere() const
+    {
+        // The window, or one of its panels (docked or floating) or its drawer while the layout is in this window.
+        const ImGuiWindow* nav  = GImGui ? GImGui->NavWindow : nullptr;
+        const ImGuiWindow* host = HostWindowAnyFrame();
+        if (m_Documents.empty() || !host || !nav)
+            return false;
+        const bool layoutHere = LayoutHost() == AssetEditorHost::NewWindow;
+        return nav->RootWindowDockTree == host || nav->RootWindow == host ||
+               (layoutHere && (nav->RootWindow->WindowClass.ClassId == m_Class || nav->RootWindow == m_Panels.DrawerWindow() ||
+                               nav->RootWindow == m_Panels.SidebarWindow()));
+    }
+
+    bool AssetEditorWindow::TakeShortcutFrame()
+    {
+        const int frame = ImGui::GetFrameCount();
+        if (m_ShortcutFrame == frame)
+            return false;
+        m_ShortcutFrame = frame;
+        return true;
     }
 
     AssetEditorHost AssetEditorWindow::ChooseHost() const
@@ -399,6 +446,8 @@ namespace Kans
         size_t&       active    = ActiveSlot(host);
         if (index >= documents.size())
             return;
+        // Kept alive until the next frame boundary: the major tabs and this frame's drawing may still hold it.
+        m_Closed.push_back(std::move(documents[index]));
         documents.erase(documents.begin() + long(index));
         if (active > index || active >= documents.size())
             active = active > 0 ? active - 1 : 0;
@@ -413,6 +462,20 @@ namespace Kans
             m_Panels.CloseDrawer();
     }
 
+    void AssetEditorWindow::RemoveDocument(const AssetEditorDocument* document)
+    {
+        for (const AssetEditorHost host : {AssetEditorHost::NewWindow, AssetEditorHost::MainWindow})
+        {
+            const DocumentList& list = Documents(host);
+            for (size_t i = 0; i < list.size(); ++i)
+                if (list[i].get() == document)
+                {
+                    RemoveDocument(host, i);
+                    return;
+                }
+        }
+    }
+
     void AssetEditorWindow::CloseDocument(size_t index) { CloseDocument(AssetEditorHost::NewWindow, index); }
 
     void AssetEditorWindow::CloseDocument(AssetEditorHost host, size_t index)
@@ -420,20 +483,13 @@ namespace Kans
         DocumentList& documents = Documents(host);
         if (index >= documents.size() || IsAsking())
             return;
-        AssetEditorDocument& document = *documents[index];
-        const auto           file     = document.GetFile();
+        AssetEditorDocument* document = documents[index].get();
         ActiveSlot(host)              = index;
         m_PromptHost                  = host;
-        m_PromptFile                  = file.filename().u8string();
-        m_Unsaved.Request(document.IsDirty(), "closing it", [this, file, host] {
-            DocumentList& list = Documents(host);
-            for (size_t i = 0; i < list.size(); ++i)
-                if (list[i]->GetFile() == file)
-                {
-                    RemoveDocument(host, i);
-                    return;
-                }
-        });
+        m_PromptFile                  = document->GetFile().filename().u8string();
+        // The answer saves and closes this document, whichever tab is active by then.
+        m_PromptDocument = document;
+        m_Unsaved.Request(document->IsDirty(), "closing it", [this, document] { RemoveDocument(document); });
         m_PromptRequested = m_Unsaved.Asking();
         if (m_PromptRequested)
         {
@@ -447,6 +503,15 @@ namespace Kans
 
     void AssetEditorWindow::CloseAll(std::function<void()> then)
     {
+        m_ClosingScope.reset();
+        m_ClosingAll      = true;
+        m_AfterClosingAll = std::move(then);
+        ContinueClosingAll();
+    }
+
+    void AssetEditorWindow::CloseAll(AssetEditorHost host, std::function<void()> then)
+    {
+        m_ClosingScope    = host;
         m_ClosingAll      = true;
         m_AfterClosingAll = std::move(then);
         ContinueClosingAll();
@@ -454,19 +519,22 @@ namespace Kans
 
     void AssetEditorWindow::ContinueClosingAll()
     {
+        const auto remaining = [this] { return m_ClosingScope ? Documents(*m_ClosingScope).size() : TotalDocuments(); };
         while (m_ClosingAll && !IsAsking())
         {
-            if (TotalDocuments() == 0)
+            if (remaining() == 0)
             {
                 m_ClosingAll = false;
                 if (auto then = std::exchange(m_AfterClosingAll, {}))
                     then();
                 return;
             }
-            // This window's tabs first, then the main window's.
-            const size_t before = TotalDocuments();
-            CloseDocument(m_Documents.empty() ? AssetEditorHost::MainWindow : AssetEditorHost::NewWindow, 0);
-            if (TotalDocuments() == before && !IsAsking())
+            // This window's tabs first, then the main window's (of the one host when closing only its tabs).
+            const size_t before = remaining();
+            CloseDocument(m_ClosingScope ? *m_ClosingScope :
+                          m_Documents.empty() ? AssetEditorHost::MainWindow : AssetEditorHost::NewWindow,
+                          0);
+            if (remaining() == before && !IsAsking())
                 return; // Nothing closed and nothing asked: try again next frame.
         }
     }
@@ -518,7 +586,7 @@ namespace Kans
     void AssetEditorWindow::HandleShortcuts()
     {
         const ImGuiIO& io = ImGui::GetIO();
-        if (!m_Focused || io.WantTextInput || IsAsking() || !io.KeyCtrl)
+        if (!KeyboardHere() || io.WantTextInput || IsAsking() || !io.KeyCtrl || !TakeShortcutFrame())
             return;
         if (ImGui::IsKeyPressed(ImGuiKey_S, false) && !io.KeyShift)
             Run(Action::Save);
@@ -532,7 +600,8 @@ namespace Kans
     void AssetEditorWindow::HandleMainShortcuts()
     {
         const ImGuiIO& io = ImGui::GetIO();
-        if (!m_MainShown || m_MainDocuments.empty() || m_Focused || io.WantTextInput || IsAsking() || !io.KeyCtrl)
+        if (!m_MainShown || m_MainDocuments.empty() || KeyboardHere() || io.WantTextInput || IsAsking() || !io.KeyCtrl ||
+            !TakeShortcutFrame())
             return;
         if (ImGui::IsKeyPressed(ImGuiKey_S, false) && !io.KeyShift)
             Run(AssetEditorHost::MainWindow, Action::Save);
@@ -553,6 +622,8 @@ namespace Kans
     void AssetEditorWindow::Draw()
     {
         using EditorTheme::Px;
+        if (!m_FrameDriven)
+            BeginFrame();
         m_Buttons.clear();
         m_Tabs.Rects.clear();
         if (m_Documents.empty())
@@ -561,6 +632,7 @@ namespace Kans
             m_Focused  = false;
             if (m_PromptHost == AssetEditorHost::NewWindow)
                 m_PromptOpen = false;
+            DrawMainPrompt();
             ContinueClosingAll();
             return;
         }
@@ -619,22 +691,18 @@ namespace Kans
                     DrawLayoutElsewhere(AssetEditorHost::NewWindow);
             }
             if (m_PromptHost == AssetEditorHost::NewWindow)
-                DrawPrompt(m_Viewport);
+                DrawPrompt(m_Viewport, ImGui::GetCurrentWindow()->Rect().GetCenter());
         }
         ImGui::End();
+        DrawMainPrompt();
         m_Focus = false;
         const bool layoutHere = LayoutHost() == AssetEditorHost::NewWindow;
         if (!m_Documents.empty() && layoutHere)
             DrawLayoutPanels();
         // The keyboard is here while the window, one of its panels (docked or floating) or its drawer has it; the
         // panels and drawer only while the layout is in this window.
-        const ImGuiWindow* nav     = GImGui->NavWindow;
-        const ImGuiWindow* host    = HostWindow();
-        const bool         focused = m_Focused;
-        m_Focused = host && nav &&
-                    (nav->RootWindowDockTree == host || nav->RootWindow == host ||
-                     (layoutHere && (nav->RootWindow->WindowClass.ClassId == m_Class || nav->RootWindow == m_Panels.DrawerWindow() ||
-                                     nav->RootWindow == m_Panels.SidebarWindow())));
+        const bool focused = m_Focused;
+        m_Focused          = KeyboardHere();
         // Turning to this window brings the inner layout here.
         if (m_Focused && !focused)
             m_PreferredLayout = AssetEditorHost::NewWindow;
@@ -685,11 +753,7 @@ namespace Kans
         m_MainButtons.clear();
         m_MainHost = ImGui::GetCurrentWindow();
         if (m_MainDocuments.empty())
-        {
-            if (m_PromptHost == AssetEditorHost::MainWindow)
-                m_PromptOpen = false;
             return;
-        }
         ImGui::PushID(m_Config.Kind.c_str());
         DrawToolbar(AssetEditorHost::MainWindow);
         if (LayoutHost() == AssetEditorHost::MainWindow)
@@ -699,8 +763,23 @@ namespace Kans
         }
         else
             DrawLayoutElsewhere(AssetEditorHost::MainWindow);
-        if (m_PromptHost == AssetEditorHost::MainWindow)
-            DrawPrompt(ImGui::GetWindowViewport());
+        ImGui::PopID();
+    }
+
+    void AssetEditorWindow::DrawMainPrompt()
+    {
+        // Outside the major tab's content: the prompt stays over the main window when another tab turns active (Play
+        // shows Scene) until it is answered.
+        if (m_PromptHost != AssetEditorHost::MainWindow)
+            return;
+        if (!m_PromptRequested && !m_Unsaved.Asking())
+        {
+            m_PromptOpen = false;
+            return;
+        }
+        ImGuiViewport* main = ImGui::GetMainViewport();
+        ImGui::PushID(m_Config.Kind.c_str());
+        DrawPrompt(main, main->GetWorkCenter());
         ImGui::PopID();
     }
 
@@ -737,7 +816,7 @@ namespace Kans
                 return regions.HitTest(float(x), float(y));
             });
         if (clicked == Titlebar::Button::Close)
-            CloseAll(); // Each unsaved document asks first.
+            CloseAll(AssetEditorHost::NewWindow); // This window's tabs; each unsaved document asks first.
         else if (clicked == Titlebar::Button::Minimize && owned)
             PlatformWindowFrames::Minimize(m_Viewport);
         else if (clicked == Titlebar::Button::Maximize && owned)
@@ -867,16 +946,17 @@ namespace Kans
             Run(host, *run);
     }
 
-    void AssetEditorWindow::DrawPrompt(ImGuiViewport* viewport)
+    void AssetEditorWindow::DrawPrompt(ImGuiViewport* viewport, ImVec2 centre)
     {
         // The editor's unsaved-changes prompt, over the host of the document it asks about.
-        if (m_PromptRequested)
+        // Opened when asked, and again while the question stands if something closed it (a window taking the focus
+        // closes the modal, as the scene's panels turning active do).
+        if (m_PromptRequested || (m_Unsaved.Asking() && !ImGui::IsPopupOpen("Unsaved Changes###AssetEditorUnsaved")))
         {
             ImGui::OpenPopup("Unsaved Changes###AssetEditorUnsaved");
             m_PromptRequested = false;
         }
-        const ImGuiWindow* host = ImGui::GetCurrentWindow();
-        ImGui::SetNextWindowPos(host->Rect().GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
+        ImGui::SetNextWindowPos(centre, ImGuiCond_Appearing, {0.5f, 0.5f});
         if (viewport)
             ImGui::SetNextWindowViewport(viewport->ID);
         m_PromptOpen = false;
@@ -914,7 +994,8 @@ namespace Kans
             ImGui::CloseCurrentPopup();
             const size_t before = TotalDocuments();
             m_Unsaved.Resolve(*choice, [this] {
-                AssetEditorDocument* document = ActiveIn(m_PromptHost);
+                // The document asked about, not whichever is active now.
+                AssetEditorDocument* document = Holds(m_PromptDocument) ? m_PromptDocument : nullptr;
                 return document && document->Save() ? UnsavedChanges::SaveResult::Saved : UnsavedChanges::SaveResult::Failed;
             });
             // Cancelled (or a failed save): the document stays, and so does every other one.

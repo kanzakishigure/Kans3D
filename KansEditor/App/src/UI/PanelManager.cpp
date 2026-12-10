@@ -350,7 +350,7 @@ namespace Kans
         }
     }
 
-    void PanelManager::Draw(ImGuiID hiddenLayout)
+    void PanelManager::Draw(ImGuiID hiddenLayout, const std::vector<std::string>& hiddenPanels)
     {
         // Before any docked window begins: panels dragged past their minimum hide, the others may show
         // only their tab bar (not while the layout is hidden: its grey lines would show over the other tab).
@@ -375,6 +375,9 @@ namespace Kans
                 continue;
             // In the layout of a major tab that is not shown: left alone until it shows again.
             if (hiddenLayout && IsDockedIn(WindowName(panel), hiddenLayout))
+                continue;
+            // Kept with that layout wherever it is (floating too).
+            if (std::find(hiddenPanels.begin(), hiddenPanels.end(), panel.Spec.ID) != hiddenPanels.end())
                 continue;
             // In a sidebar: drawn there (DrawSidebar), its window not submitted, so its node closes.
             if (IsInSidebar(panel.Spec.ID))

@@ -1,4 +1,5 @@
 #include "EditorLayer.h"
+#include "UI/MainWindowCommands.h"
 #include <imgui.h>
 #include <filesystem>
 #include <glm/gtc/matrix_transform.hpp>
@@ -61,29 +62,20 @@ namespace Kans
         Application::Get().SetCloseRequestHandler([this] {
             if (!m_Startup.Finished())
                 return true;
-            // The Material Editor window closes with the editor: each unsaved material asks first, then the scene.
-            if (m_MaterialEditor.Window().HasUnsavedChanges())
-            {
-                m_MaterialEditor.Window().CloseAll([this] {
-                    if (m_History.IsModified())
-                        ConfirmDiscard("closing the editor", [] { Application::Get().Close(); });
-                    else
-                        Application::Get().Close();
-                });
-                return false;
-            }
-            if (!m_History.IsModified())
-            {
-                m_MaterialEditor.Window().CloseAll();
-                return true;
-            }
-            ConfirmDiscard("closing the editor", [this] {
-                m_MaterialEditor.Window().CloseAll();
-                Application::Get().Close();
-            });
-            return false;
+            return RequestClose();
         });
         BuildStartup();
+    }
+
+    bool EditorLayer::RequestClose()
+    {
+        // Every unsaved asset of the asset editors (their windows and the major tabs) asks first, then the scene.
+        MainWindowCommands::CloseRequest request;
+        request.Editors       = {&m_MaterialEditor.Window()};
+        request.SceneModified = [this] { return m_History.IsModified(); };
+        request.ConfirmScene  = [this](std::function<void()> then) { ConfirmDiscard("closing the editor", std::move(then)); };
+        request.Close         = [] { Application::Get().Close(); };
+        return MainWindowCommands::RequestClose(request);
     }
 
     void EditorLayer::BuildStartup()
