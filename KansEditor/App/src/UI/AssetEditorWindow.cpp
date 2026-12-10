@@ -66,6 +66,149 @@ namespace Kans
         return "";
     }
 
+    BandTabsResult DrawBandTabs(const std::vector<BandTab>& tabs, size_t active, float top, float bottom, float left,
+                                float right, Titlebar& titlebar, BandTabsState& state, BandTabsFit fit,
+                                bool middleClickCloses)
+    {
+        // A tab per entry: its icon, its name and a close button.
+        using EditorTheme::Px;
+        const auto& theme = EditorTheme::Colors();
+        ImDrawList* draw  = ImGui::GetWindowDrawList();
+        const float pad = Px(10.0f), close = Px(18.0f), gap = Px(6.0f), spacing = Px(2.0f);
+        BandTabsResult result;
+        result.Right = left;
+        state.Rects.clear();
+        std::vector<float> widths;
+        for (const BandTab& tab : tabs)
+        {
+            const float icon = ImGui::CalcTextSize(tab.Icon).x;
+            const float text = ImGui::CalcTextSize(tab.Name.c_str()).x;
+            widths.push_back(std::min(Px(240.0f), pad + icon + gap + text + (tab.Closable ? gap + close + pad * 0.5f : pad)));
+        }
+        const bool scrolls = fit == BandTabsFit::ShrinkThenScroll;
+        float      x       = left;
+        if (scrolls)
+        {
+            const float room  = std::max(0.0f, right - left);
+            const auto  total = [&] {
+                float sum = 0.0f;
+                for (const float width : widths)
+                    sum += width;
+                return sum + spacing * float(widths.empty() ? 0 : widths.size() - 1);
+            };
+            if (total() > room)
+            {
+                // Shrink the widest tabs first, to a common width no narrower than the narrowest tab allowed.
+                const auto capped = [&](float limit) {
+                    float sum = 0.0f;
+                    for (const float width : widths)
+                        sum += std::min(width, limit);
+                    return sum + spacing * float(widths.size() - 1);
+                };
+                float lowest = Px(96.0f), highest = Px(240.0f);
+                if (capped(lowest) < room)
+                    for (int step = 0; step < 24; ++step)
+                    {
+                        const float middle = (lowest + highest) * 0.5f;
+                        (capped(middle) <= room ? lowest : highest) = middle;
+                    }
+                for (float& width : widths)
+                    width = std::min(width, lowest);
+            }
+            // Then the row scrolls (the mouse wheel over it), always keeping the active tab in view.
+            const float overflow = std::max(0.0f, total() - room);
+            const ImGuiIO& io    = ImGui::GetIO();
+            if (overflow > 0.0f && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect({left, top}, {right, bottom}))
+                state.Scroll -= (io.MouseWheel + io.MouseWheelH) * Px(40.0f);
+            float start = 0.0f;
+            for (size_t i = 0; i < active && i < widths.size(); ++i)
+                start += widths[i] + spacing;
+            if (active < widths.size())
+            {
+                state.Scroll = std::max(state.Scroll, start + widths[active] - room);
+                state.Scroll = std::min(state.Scroll, start);
+            }
+            state.Scroll = std::clamp(state.Scroll, 0.0f, overflow);
+            x            = left - state.Scroll;
+            ImGui::PushClipRect({left, top}, {right, bottom}, true);
+        }
+        else
+            state.Scroll = 0.0f;
+        size_t current = active;
+        for (size_t i = 0; i < tabs.size(); ++i)
+        {
+            const BandTab& entry = tabs[i];
+            const float    width = widths[i];
+            if (!scrolls && x + width > right)
+                break; // No room left in the band.
+            const ImRect tab {x, top, x + width, bottom};
+            const ImRect cross = entry.Closable ? ImRect {tab.Max.x - pad * 0.5f - close, IM_ROUND(tab.GetCenter().y - close * 0.5f),
+                                                          tab.Max.x - pad * 0.5f, IM_ROUND(tab.GetCenter().y + close * 0.5f)} :
+                                                  ImRect {tab.Max.x, tab.Min.y, tab.Max.x, tab.Min.y};
+            x = tab.Max.x + spacing;
+            ImRect shown = tab, shownCross = cross;
+            if (scrolls)
+            {
+                shown.ClipWith({left, top, right, bottom});
+                shownCross.ClipWith({left, top, right, bottom});
+                if (shown.GetWidth() <= 0.0f)
+                {
+                    state.Rects.push_back({{}, {}});
+                    continue;
+                }
+            }
+            state.Rects.push_back({shown, entry.Closable ? shownCross : ImRect {}});
+            ImGui::PushID(int(i));
+            bool overClose = false;
+            if (entry.Closable)
+            {
+                ImGui::SetCursorScreenPos(cross.Min);
+                if (ImGui::InvisibleButton("##CloseTab", cross.GetSize()))
+                    result.Closed = i;
+                overClose = ImGui::IsItemHovered();
+            }
+            ImGui::SetCursorScreenPos(tab.Min);
+            ImGui::InvisibleButton("##Tab", {std::max(1.0f, cross.Min.x - tab.Min.x), tab.GetHeight()},
+                                   ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
+            if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && current != i)
+            {
+                current          = i;
+                result.Activated = i;
+            }
+            if (middleClickCloses && entry.Closable && ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Middle))
+                result.Closed = i;
+            const bool hovered = ImGui::IsItemHovered() || overClose;
+            if (ImGui::IsItemHovered() && !entry.Tooltip.empty())
+                ImGui::SetTooltip("%s", entry.Tooltip.c_str());
+            const bool selected = current == i;
+            draw->AddRectFilled(tab.Min, tab.Max,
+                                ImGui::GetColorU32(selected ? ImGuiCol_TabSelected : hovered ? ImGuiCol_TabHovered : ImGuiCol_Tab),
+                                ImGui::GetStyle().TabRounding, ImDrawFlags_RoundCornersTop);
+            if (selected)
+                draw->AddLine({tab.Min.x, tab.Min.y + 1.0f}, {tab.Max.x, tab.Min.y + 1.0f}, ImGui::GetColorU32(ImGuiCol_TabSelectedOverline),
+                              Px(2.0f));
+            const float icon  = ImGui::CalcTextSize(entry.Icon).x;
+            const float textY = IM_ROUND(tab.GetCenter().y - ImGui::GetFontSize() * 0.5f);
+            draw->AddText({tab.Min.x + pad, textY}, ImGui::GetColorU32(theme.Accent), entry.Icon);
+            draw->PushClipRect(tab.Min, {entry.Closable ? cross.Min.x - Px(2.0f) : tab.Max.x - pad * 0.5f, tab.Max.y}, true);
+            draw->AddText({tab.Min.x + pad + icon + gap, textY}, ImGui::GetColorU32(selected || hovered ? theme.Text : theme.TextDim),
+                          entry.Name.c_str());
+            draw->PopClipRect();
+            if (entry.Closable)
+            {
+                if (overClose)
+                    draw->AddRectFilled(cross.Min, cross.Max, ImGui::GetColorU32(theme.Hover), Px(3.0f));
+                Widgets::CenterGlyph(ICON_FA_XMARK, cross.Min, cross.Max, ImGui::GetColorU32(overClose ? theme.Text : theme.TextDim));
+            }
+            titlebar.Client(shown.Min, shown.Max);
+            ImGui::PopID();
+            result.Right = shown.Max.x;
+        }
+        if (scrolls)
+            ImGui::PopClipRect();
+        return result;
+    }
+
     AssetEditorWindow::AssetEditorWindow(Config config) : m_Config(std::move(config))
     {
         m_WindowName = m_Config.Title + WindowTag + m_Config.Kind;
@@ -84,8 +227,9 @@ namespace Kans
             spec.Dock     = inner.Dock;
             spec.Closable = inner.Closable;
             spec.Flags    = inner.Flags;
+            // The panels show the active document of the host the layout is in.
             m_Panels.Register(spec, [this, id = inner.ID] {
-                if (AssetEditorDocument* document = Active())
+                if (AssetEditorDocument* document = ActiveIn(LayoutHost()))
                 {
                     ImGui::PushID(document);
                     document->DrawPanel(id);
@@ -120,17 +264,77 @@ namespace Kans
         return window && window->Active ? window : nullptr;
     }
 
-    AssetEditorDocument* AssetEditorWindow::Active() const
+    AssetEditorDocument* AssetEditorWindow::Active() const { return ActiveIn(AssetEditorHost::NewWindow); }
+    AssetEditorDocument* AssetEditorWindow::MainActive() const { return ActiveIn(AssetEditorHost::MainWindow); }
+
+    AssetEditorDocument* AssetEditorWindow::ActiveIn(AssetEditorHost host) const
     {
-        return m_Active < m_Documents.size() ? m_Documents[m_Active].get() : nullptr;
+        const DocumentList& documents = host == AssetEditorHost::MainWindow ? m_MainDocuments : m_Documents;
+        const size_t        active    = host == AssetEditorHost::MainWindow ? m_MainActive : m_Active;
+        return active < documents.size() ? documents[active].get() : nullptr;
+    }
+
+    void AssetEditorWindow::SetMainActive(size_t index)
+    {
+        if (index < m_MainDocuments.size())
+            m_MainActive = index;
+    }
+
+    void AssetEditorWindow::ShowInMain(bool shown)
+    {
+        // The tab the user turns to takes the inner layout.
+        if (shown && !m_MainShown)
+            m_PreferredLayout = AssetEditorHost::MainWindow;
+        m_MainShown = shown;
+        if (!shown)
+        {
+            m_MainMenus.clear();
+            m_MainButtons.clear();
+        }
+    }
+
+    AssetEditorHost AssetEditorWindow::LayoutHost() const
+    {
+        const bool main   = m_MainShown && !m_MainDocuments.empty();
+        const bool window = !m_Documents.empty();
+        if (main != window)
+            return main ? AssetEditorHost::MainWindow : AssetEditorHost::NewWindow;
+        return m_PreferredLayout;
+    }
+
+    AssetEditorHost AssetEditorWindow::ChooseHost() const
+    {
+        return m_Preferences ? ChooseAssetEditorHost(m_Preferences->Get(), m_Config.Kind) : AssetEditorHost::NewWindow;
+    }
+
+    void AssetEditorWindow::RememberHost(AssetEditorHost host)
+    {
+        if (!m_Preferences)
+            return;
+        auto preferences                               = m_Preferences->Get();
+        preferences.AssetEditorLastHosts[m_Config.Kind] = host;
+        m_Preferences->Set(preferences);
+        (void)m_Preferences->Flush(); // A failed write keeps the host for this session.
     }
 
     AssetEditorDocument* AssetEditorWindow::Find(const std::filesystem::path& file) const
     {
+        for (const DocumentList* documents : {&m_Documents, &m_MainDocuments})
+            for (const auto& document : *documents)
+                if (SameFile(document->GetFile(), file))
+                    return document.get();
+        return nullptr;
+    }
+
+    std::optional<AssetEditorHost> AssetEditorWindow::HostOf(const std::filesystem::path& file) const
+    {
         for (const auto& document : m_Documents)
             if (SameFile(document->GetFile(), file))
-                return document.get();
-        return nullptr;
+                return AssetEditorHost::NewWindow;
+        for (const auto& document : m_MainDocuments)
+            if (SameFile(document->GetFile(), file))
+                return AssetEditorHost::MainWindow;
+        return std::nullopt;
     }
 
     bool AssetEditorWindow::Focus(const std::filesystem::path& file)
@@ -138,9 +342,19 @@ namespace Kans
         for (size_t i = 0; i < m_Documents.size(); ++i)
             if (SameFile(m_Documents[i]->GetFile(), file))
             {
-                m_Active    = i;
-                m_SelectTab = true;
-                m_Focus     = true;
+                m_Active          = i;
+                m_SelectTab       = true;
+                m_Focus           = true;
+                m_PreferredLayout = AssetEditorHost::NewWindow;
+                return true;
+            }
+        for (size_t i = 0; i < m_MainDocuments.size(); ++i)
+            if (SameFile(m_MainDocuments[i]->GetFile(), file))
+            {
+                // Its major tab becomes the active one, and the main window comes to the front (MajorTabs).
+                m_MainActive      = i;
+                m_MainActivation  = true;
+                m_PreferredLayout = AssetEditorHost::MainWindow;
                 return true;
             }
         return false;
@@ -148,8 +362,22 @@ namespace Kans
 
     AssetEditorDocument& AssetEditorWindow::Open(std::unique_ptr<AssetEditorDocument> document)
     {
+        return Open(std::move(document), ChooseHost()); // An open file is only focused, where it is.
+    }
+
+    AssetEditorDocument& AssetEditorWindow::Open(std::unique_ptr<AssetEditorDocument> document, AssetEditorHost host)
+    {
         if (Focus(document->GetFile()))
-            return *m_Documents[m_Active];
+            return *Find(document->GetFile());
+        if (host == AssetEditorHost::MainWindow)
+        {
+            m_MainDocuments.push_back(std::move(document));
+            m_MainActive      = m_MainDocuments.size() - 1;
+            m_MainActivation  = true;
+            m_PreferredLayout = AssetEditorHost::MainWindow;
+            RememberHost(host);
+            return *m_MainDocuments.back();
+        }
         if (m_Documents.empty())
         {
             m_Appearing = true;
@@ -157,48 +385,64 @@ namespace Kans
             m_Viewport  = nullptr;
         }
         m_Documents.push_back(std::move(document));
-        m_Active    = m_Documents.size() - 1;
-        m_SelectTab = true;
-        m_Focus     = true;
+        m_Active          = m_Documents.size() - 1;
+        m_SelectTab       = true;
+        m_Focus           = true;
+        m_PreferredLayout = AssetEditorHost::NewWindow;
+        RememberHost(host);
         return *m_Documents.back();
     }
 
-    void AssetEditorWindow::RemoveDocument(size_t index)
+    void AssetEditorWindow::RemoveDocument(AssetEditorHost host, size_t index)
     {
-        if (index >= m_Documents.size())
+        DocumentList& documents = Documents(host);
+        size_t&       active    = ActiveSlot(host);
+        if (index >= documents.size())
             return;
-        m_Documents.erase(m_Documents.begin() + long(index));
-        if (m_Active > index || m_Active >= m_Documents.size())
-            m_Active = m_Active > 0 ? m_Active - 1 : 0;
-        if (m_Documents.empty())
+        documents.erase(documents.begin() + long(index));
+        if (active > index || active >= documents.size())
+            active = active > 0 ? active - 1 : 0;
+        if (host == AssetEditorHost::NewWindow && m_Documents.empty())
         {
             // The last tab closes the window.
-            m_Panels.CloseDrawer();
             m_Viewport = nullptr;
             m_Moving   = false;
             m_Focused  = false;
         }
+        if (TotalDocuments() == 0)
+            m_Panels.CloseDrawer();
     }
 
-    void AssetEditorWindow::CloseDocument(size_t index)
+    void AssetEditorWindow::CloseDocument(size_t index) { CloseDocument(AssetEditorHost::NewWindow, index); }
+
+    void AssetEditorWindow::CloseDocument(AssetEditorHost host, size_t index)
     {
-        if (index >= m_Documents.size() || IsAsking())
+        DocumentList& documents = Documents(host);
+        if (index >= documents.size() || IsAsking())
             return;
-        AssetEditorDocument& document = *m_Documents[index];
+        AssetEditorDocument& document = *documents[index];
         const auto           file     = document.GetFile();
-        m_Active                      = index;
+        ActiveSlot(host)              = index;
+        m_PromptHost                  = host;
         m_PromptFile                  = file.filename().u8string();
-        m_Unsaved.Request(document.IsDirty(), "closing it", [this, file] {
-            for (size_t i = 0; i < m_Documents.size(); ++i)
-                if (m_Documents[i]->GetFile() == file)
+        m_Unsaved.Request(document.IsDirty(), "closing it", [this, file, host] {
+            DocumentList& list = Documents(host);
+            for (size_t i = 0; i < list.size(); ++i)
+                if (list[i]->GetFile() == file)
                 {
-                    RemoveDocument(i);
+                    RemoveDocument(host, i);
                     return;
                 }
         });
         m_PromptRequested = m_Unsaved.Asking();
         if (m_PromptRequested)
-            m_Focus = true;
+        {
+            // The prompt shows over the host: its window comes to the front, or its major tab becomes the active one.
+            if (host == AssetEditorHost::MainWindow)
+                m_MainActivation = true;
+            else
+                m_Focus = true;
+        }
     }
 
     void AssetEditorWindow::CloseAll(std::function<void()> then)
@@ -212,30 +456,36 @@ namespace Kans
     {
         while (m_ClosingAll && !IsAsking())
         {
-            if (m_Documents.empty())
+            if (TotalDocuments() == 0)
             {
                 m_ClosingAll = false;
                 if (auto then = std::exchange(m_AfterClosingAll, {}))
                     then();
                 return;
             }
-            const size_t before = m_Documents.size();
-            CloseDocument(0);
-            if (m_Documents.size() == before && !IsAsking())
+            // This window's tabs first, then the main window's.
+            const size_t before = TotalDocuments();
+            CloseDocument(m_Documents.empty() ? AssetEditorHost::MainWindow : AssetEditorHost::NewWindow, 0);
+            if (TotalDocuments() == before && !IsAsking())
                 return; // Nothing closed and nothing asked: try again next frame.
         }
     }
 
     bool AssetEditorWindow::HasUnsavedChanges() const
     {
-        return std::any_of(m_Documents.begin(), m_Documents.end(), [](const auto& document) { return document->IsDirty(); });
+        const auto dirty = [](const auto& document) { return document->IsDirty(); };
+        return std::any_of(m_Documents.begin(), m_Documents.end(), dirty) ||
+               std::any_of(m_MainDocuments.begin(), m_MainDocuments.end(), dirty);
     }
 
-    void AssetEditorWindow::Run(Action action)
+    void AssetEditorWindow::Run(Action action) { Run(AssetEditorHost::NewWindow, action); }
+
+    void AssetEditorWindow::Run(AssetEditorHost host, Action action)
     {
-        AssetEditorDocument* document = Active();
+        AssetEditorDocument* document = ActiveIn(host);
         if (!document)
             return;
+        m_ActionHost = host;
         switch (action)
         {
             case Action::Save:
@@ -259,9 +509,10 @@ namespace Kans
 
     void AssetEditorWindow::SaveAll()
     {
-        for (const auto& document : m_Documents)
-            if (document->IsDirty())
-                document->Save();
+        for (const DocumentList* documents : {&m_Documents, &m_MainDocuments})
+            for (const auto& document : *documents)
+                if (document->IsDirty())
+                    document->Save();
     }
 
     void AssetEditorWindow::HandleShortcuts()
@@ -278,19 +529,38 @@ namespace Kans
         m_Panels.HandleDrawerShortcuts();
     }
 
-    ImRect AssetEditorWindow::TabRect(size_t index) const { return index < m_Tabs.size() ? m_Tabs[index].first : ImRect {}; }
-    ImRect AssetEditorWindow::TabCloseRect(size_t index) const { return index < m_Tabs.size() ? m_Tabs[index].second : ImRect {}; }
+    void AssetEditorWindow::HandleMainShortcuts()
+    {
+        const ImGuiIO& io = ImGui::GetIO();
+        if (!m_MainShown || m_MainDocuments.empty() || m_Focused || io.WantTextInput || IsAsking() || !io.KeyCtrl)
+            return;
+        if (ImGui::IsKeyPressed(ImGuiKey_S, false) && !io.KeyShift)
+            Run(AssetEditorHost::MainWindow, Action::Save);
+        else if (ImGui::IsKeyPressed(ImGuiKey_Z, true))
+            Run(AssetEditorHost::MainWindow, io.KeyShift ? Action::Redo : Action::Undo);
+        else if (ImGui::IsKeyPressed(ImGuiKey_Y, true))
+            Run(AssetEditorHost::MainWindow, Action::Redo);
+        if (LayoutHost() == AssetEditorHost::MainWindow)
+            m_Panels.HandleDrawerShortcuts(); // Ctrl+Space: the drawer of the layout shown here.
+    }
+
+    ImRect AssetEditorWindow::TabRect(size_t index) const { return index < m_Tabs.Rects.size() ? m_Tabs.Rects[index].first : ImRect {}; }
+    ImRect AssetEditorWindow::TabCloseRect(size_t index) const
+    {
+        return index < m_Tabs.Rects.size() ? m_Tabs.Rects[index].second : ImRect {};
+    }
 
     void AssetEditorWindow::Draw()
     {
         using EditorTheme::Px;
         m_Buttons.clear();
-        m_Tabs.clear();
+        m_Tabs.Rects.clear();
         if (m_Documents.empty())
         {
-            m_Viewport   = nullptr;
-            m_Focused    = false;
-            m_PromptOpen = false;
+            m_Viewport = nullptr;
+            m_Focused  = false;
+            if (m_PromptHost == AssetEditorHost::NewWindow)
+                m_PromptOpen = false;
             ContinueClosingAll();
             return;
         }
@@ -338,31 +608,106 @@ namespace Kans
             DrawTitleRow(owned, native, maximized);
             if (!m_Documents.empty())
             {
-                DrawToolbar();
+                DrawToolbar(AssetEditorHost::NewWindow);
                 // The inner layout under the toolbar, inset by the layout gap, above the status bar.
-                m_Panels.DrawDockSpace(m_DockSpace);
-                m_Panels.DrawStatusBar();
+                if (LayoutHost() == AssetEditorHost::NewWindow)
+                {
+                    m_Panels.DrawDockSpace(m_DockSpace);
+                    m_Panels.DrawStatusBar();
+                }
+                else
+                    DrawLayoutElsewhere(AssetEditorHost::NewWindow);
             }
-            DrawPrompt();
+            if (m_PromptHost == AssetEditorHost::NewWindow)
+                DrawPrompt(m_Viewport);
         }
         ImGui::End();
         m_Focus = false;
-        if (!m_Documents.empty())
-        {
-            m_Panels.Draw();
-            m_Panels.DrawDrawer();
-            m_Panels.DrawSidebar();
-            if (AssetEditorDocument* document = Active())
-                document->Update();
-        }
-        // The keyboard is here while the window, one of its panels (docked or floating) or its drawer has it.
-        const ImGuiWindow* nav  = GImGui->NavWindow;
-        const ImGuiWindow* host = HostWindow();
+        const bool layoutHere = LayoutHost() == AssetEditorHost::NewWindow;
+        if (!m_Documents.empty() && layoutHere)
+            DrawLayoutPanels();
+        // The keyboard is here while the window, one of its panels (docked or floating) or its drawer has it; the
+        // panels and drawer only while the layout is in this window.
+        const ImGuiWindow* nav     = GImGui->NavWindow;
+        const ImGuiWindow* host    = HostWindow();
+        const bool         focused = m_Focused;
         m_Focused = host && nav &&
                     (nav->RootWindowDockTree == host || nav->RootWindow == host ||
-                     nav->RootWindow->WindowClass.ClassId == m_Class || nav->RootWindow == m_Panels.DrawerWindow() ||
-                     nav->RootWindow == m_Panels.SidebarWindow());
+                     (layoutHere && (nav->RootWindow->WindowClass.ClassId == m_Class || nav->RootWindow == m_Panels.DrawerWindow() ||
+                                     nav->RootWindow == m_Panels.SidebarWindow())));
+        // Turning to this window brings the inner layout here.
+        if (m_Focused && !focused)
+            m_PreferredLayout = AssetEditorHost::NewWindow;
         ContinueClosingAll();
+    }
+
+    void AssetEditorWindow::DrawLayoutPanels()
+    {
+        m_Panels.Draw();
+        m_Panels.DrawDrawer();
+        m_Panels.DrawSidebar();
+        if (AssetEditorDocument* document = ActiveIn(LayoutHost()))
+            document->Update();
+    }
+
+    void AssetEditorWindow::DrawLayoutElsewhere(AssetEditorHost host)
+    {
+        // The space of the inner layout, above where the status bar would be.
+        using EditorTheme::Px;
+        const ImVec2 at    = ImGui::GetCursorScreenPos();
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const ImRect area {at.x, at.y, at.x + avail.x, at.y + avail.y};
+        const std::string note = m_Config.Title + (host == AssetEditorHost::MainWindow ? " panels are in its own window."
+                                                                                       : " panels are in the main window.");
+        const char* label = ICON_FA_TABLE_COLUMNS "  Show the panels here";
+        const float noteWidth   = ImGui::CalcTextSize(note.c_str()).x;
+        const float buttonWidth = ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2.0f;
+        const float centreY     = area.GetCenter().y;
+        ImGui::GetWindowDrawList()->AddText({IM_ROUND(area.GetCenter().x - noteWidth * 0.5f), IM_ROUND(centreY - ImGui::GetFontSize() * 1.5f)},
+                                            ImGui::GetColorU32(EditorTheme::Colors().TextDim), note.c_str());
+        ImGui::SetCursorScreenPos({IM_ROUND(area.GetCenter().x - buttonWidth * 0.5f), IM_ROUND(centreY)});
+        if (ImGui::Button(label))
+            m_PreferredLayout = host;
+        ImGui::SetCursorScreenPos(at);
+        ImGui::Dummy({avail.x, std::max(1.0f, avail.y)});
+    }
+
+    void AssetEditorWindow::DrawMainMenus()
+    {
+        m_MainMenus.clear();
+        if (m_MainDocuments.empty())
+            return;
+        DrawMenus(AssetEditorHost::MainWindow);
+    }
+
+    void AssetEditorWindow::DrawMainContent()
+    {
+        m_MainButtons.clear();
+        m_MainHost = ImGui::GetCurrentWindow();
+        if (m_MainDocuments.empty())
+        {
+            if (m_PromptHost == AssetEditorHost::MainWindow)
+                m_PromptOpen = false;
+            return;
+        }
+        ImGui::PushID(m_Config.Kind.c_str());
+        DrawToolbar(AssetEditorHost::MainWindow);
+        if (LayoutHost() == AssetEditorHost::MainWindow)
+        {
+            m_Panels.DrawDockSpace(m_DockSpace);
+            m_Panels.DrawStatusBar();
+        }
+        else
+            DrawLayoutElsewhere(AssetEditorHost::MainWindow);
+        if (m_PromptHost == AssetEditorHost::MainWindow)
+            DrawPrompt(ImGui::GetWindowViewport());
+        ImGui::PopID();
+    }
+
+    void AssetEditorWindow::DrawMainPanels()
+    {
+        if (m_MainShown && !m_MainDocuments.empty() && LayoutHost() == AssetEditorHost::MainWindow)
+            DrawLayoutPanels();
     }
 
     void AssetEditorWindow::DrawTitleRow(bool owned, bool native, bool maximized)
@@ -379,7 +724,7 @@ namespace Kans
         // The Kans3D icon, the window's menus, a tab per document, the window buttons.
         ImGui::GetCurrentWindow()->DC.CursorPos.x = m_Titlebar.Icon(band.Min.x + Px(EditorTheme::Space3)) + Px(EditorTheme::Space1);
         const float menusLeft = ImGui::GetCursorScreenPos().x;
-        DrawMenus();
+        DrawMenus(AssetEditorHost::NewWindow);
         const float menusRight = ImGui::GetCursorScreenPos().x;
         m_Titlebar.Client({menusLeft, band.Min.y}, {menusRight, band.Max.y});
         DrawTabs(menusRight + Px(EditorTheme::Space3), m_Titlebar.ButtonsLeft() - Px(EditorTheme::Space2));
@@ -415,36 +760,42 @@ namespace Kans
             m_Moving = false;
     }
 
-    void AssetEditorWindow::DrawMenus()
+    void AssetEditorWindow::DrawMenus(AssetEditorHost host)
     {
-        AssetEditorDocument* document = Active();
+        AssetEditorDocument* document = ActiveIn(host);
         const bool           asking   = IsAsking();
-        if (Widgets::BeginMenu("File"))
+        const bool           main     = host == AssetEditorHost::MainWindow;
+        const auto           begin    = [&](const char* name) {
+            if (main)
+                m_MainMenus.push_back(name);
+            return Widgets::BeginMenu(name);
+        };
+        if (begin("File"))
         {
             if (Widgets::IconMenuItem(ICON_FA_FLOPPY_DISK, "Save", "Ctrl+S", false, document && document->IsDirty()))
-                Run(Action::Save);
+                Run(host, Action::Save);
             if (Widgets::IconMenuItem("", "Save All", nullptr, false, HasUnsavedChanges()))
                 SaveAll();
             ImGui::Separator();
             if (Widgets::IconMenuItem(ICON_FA_XMARK, "Close Tab", nullptr, false, document && !asking))
-                CloseDocument(m_Active);
+                CloseDocument(host, ActiveSlot(host));
             Widgets::EndMenu();
         }
-        if (Widgets::BeginMenu("Edit"))
+        if (begin("Edit"))
         {
             if (Widgets::IconMenuItem(ICON_FA_ROTATE_LEFT, "Undo", "Ctrl+Z", false, document && document->CanUndo()))
-                Run(Action::Undo);
+                Run(host, Action::Undo);
             if (Widgets::IconMenuItem(ICON_FA_ROTATE_RIGHT, "Redo", "Ctrl+Y", false, document && document->CanRedo()))
-                Run(Action::Redo);
+                Run(host, Action::Redo);
             Widgets::EndMenu();
         }
-        if (Widgets::BeginMenu("Asset"))
+        if (begin("Asset"))
         {
             if (Widgets::IconMenuItem(ICON_FA_FOLDER_OPEN, "Find in Content Browser", nullptr, false, document && m_Find))
-                Run(Action::FindInContentBrowser);
+                Run(host, Action::FindInContentBrowser);
             Widgets::EndMenu();
         }
-        if (Widgets::BeginMenu("Window"))
+        if (begin("Window"))
         {
             // The window's own panels, and its layout as it first opened.
             for (const auto& inner : m_Config.Panels)
@@ -467,67 +818,24 @@ namespace Kans
     void AssetEditorWindow::DrawTabs(float left, float right)
     {
         // A tab per document: its asset icon, its name (a star while unsaved) and a close button.
-        using EditorTheme::Px;
-        const auto& theme = EditorTheme::Colors();
-        ImDrawList* draw  = ImGui::GetWindowDrawList();
-        const float top = m_Band.Min.y + Px(6.0f), bottom = m_Band.Max.y;
-        const float pad = Px(10.0f), close = Px(18.0f), gap = Px(6.0f);
-        float       x   = left;
-        std::optional<size_t> closing;
-        for (size_t i = 0; i < m_Documents.size(); ++i)
-        {
-            AssetEditorDocument& document = *m_Documents[i];
-            const std::string    name     = document.GetName() + (document.IsDirty() ? " *" : "");
-            const float          icon     = ImGui::CalcTextSize(m_Config.DocumentIcon).x;
-            const float          width    = std::min(Px(240.0f), pad + icon + gap + ImGui::CalcTextSize(name.c_str()).x + gap + close + pad * 0.5f);
-            if (x + width > right)
-                break; // No room left in the band.
-            const ImRect tab {x, top, x + width, bottom};
-            const ImRect cross {tab.Max.x - pad * 0.5f - close, IM_ROUND(tab.GetCenter().y - close * 0.5f), tab.Max.x - pad * 0.5f,
-                                IM_ROUND(tab.GetCenter().y + close * 0.5f)};
-            m_Tabs.push_back({tab, cross});
-            ImGui::PushID(int(i));
-            ImGui::SetCursorScreenPos(cross.Min);
-            if (ImGui::InvisibleButton("##CloseTab", cross.GetSize()))
-                closing = i;
-            const bool overClose = ImGui::IsItemHovered();
-            ImGui::SetCursorScreenPos(tab.Min);
-            ImGui::InvisibleButton("##Tab", {cross.Min.x - tab.Min.x, tab.GetHeight()});
-            if (ImGui::IsItemActivated() && m_Active != i)
-                m_Active = i;
-            const bool hovered = ImGui::IsItemHovered() || overClose;
-            if (ImGui::IsItemHovered())
-                ImGui::SetTooltip("%s", document.GetFile().u8string().c_str());
-            const bool active = m_Active == i;
-            draw->AddRectFilled(tab.Min, tab.Max,
-                                ImGui::GetColorU32(active ? ImGuiCol_TabSelected : hovered ? ImGuiCol_TabHovered : ImGuiCol_Tab),
-                                ImGui::GetStyle().TabRounding, ImDrawFlags_RoundCornersTop);
-            if (active)
-                draw->AddLine({tab.Min.x, tab.Min.y + 1.0f}, {tab.Max.x, tab.Min.y + 1.0f}, ImGui::GetColorU32(ImGuiCol_TabSelectedOverline),
-                              Px(2.0f));
-            const float textY = IM_ROUND(tab.GetCenter().y - ImGui::GetFontSize() * 0.5f);
-            draw->AddText({tab.Min.x + pad, textY}, ImGui::GetColorU32(theme.Accent), m_Config.DocumentIcon);
-            draw->PushClipRect(tab.Min, {cross.Min.x - Px(2.0f), tab.Max.y}, true);
-            draw->AddText({tab.Min.x + pad + icon + gap, textY}, ImGui::GetColorU32(active || hovered ? theme.Text : theme.TextDim),
-                          name.c_str());
-            draw->PopClipRect();
-            if (overClose)
-                draw->AddRectFilled(cross.Min, cross.Max, ImGui::GetColorU32(theme.Hover), Px(3.0f));
-            Widgets::CenterGlyph(ICON_FA_XMARK, cross.Min, cross.Max, ImGui::GetColorU32(overClose ? theme.Text : theme.TextDim));
-            m_Titlebar.Client(tab.Min, tab.Max);
-            ImGui::PopID();
-            x = tab.Max.x + Px(2.0f);
-        }
+        std::vector<BandTab> tabs;
+        for (const auto& document : m_Documents)
+            tabs.push_back({m_Config.DocumentIcon, document->GetName() + (document->IsDirty() ? " *" : ""), document->GetFile().u8string()});
+        const auto result = DrawBandTabs(tabs, m_Active, m_Band.Min.y + EditorTheme::Px(6.0f), m_Band.Max.y, left, right, m_Titlebar,
+                                         m_Tabs, BandTabsFit::Clip);
+        if (result.Activated)
+            m_Active = *result.Activated;
         m_SelectTab = false;
-        if (closing)
-            CloseDocument(*closing);
+        if (result.Closed)
+            CloseDocument(*result.Closed);
     }
 
-    void AssetEditorWindow::DrawToolbar()
+    void AssetEditorWindow::DrawToolbar(AssetEditorHost host)
     {
         // The active document's actions, on a row under the title row.
         using EditorTheme::Px;
-        AssetEditorDocument* document = Active();
+        AssetEditorDocument* document = ActiveIn(host);
+        std::vector<Button>& buttons  = host == AssetEditorHost::MainWindow ? m_MainButtons : m_Buttons;
         ImGuiWindow*         window   = ImGui::GetCurrentWindow();
         const float          height   = Px(36.0f);
         const ImVec2         at       = ImGui::GetCursorScreenPos();
@@ -552,16 +860,16 @@ namespace Kans
             if (Widgets::TextButton(ActionIcon(action), ActionName(action), tips[i]))
                 run = action;
             ImGui::EndDisabled();
-            m_Buttons.push_back({action, {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()}, enabled});
+            buttons.push_back({action, {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()}, enabled});
         }
         ImGui::SetCursorScreenPos({at.x, at.y + height});
         if (run)
-            Run(*run);
+            Run(host, *run);
     }
 
-    void AssetEditorWindow::DrawPrompt()
+    void AssetEditorWindow::DrawPrompt(ImGuiViewport* viewport)
     {
-        // The editor's unsaved-changes prompt, over this window.
+        // The editor's unsaved-changes prompt, over the host of the document it asks about.
         if (m_PromptRequested)
         {
             ImGui::OpenPopup("Unsaved Changes###AssetEditorUnsaved");
@@ -569,8 +877,8 @@ namespace Kans
         }
         const ImGuiWindow* host = ImGui::GetCurrentWindow();
         ImGui::SetNextWindowPos(host->Rect().GetCenter(), ImGuiCond_Appearing, {0.5f, 0.5f});
-        if (m_Viewport)
-            ImGui::SetNextWindowViewport(m_Viewport->ID);
+        if (viewport)
+            ImGui::SetNextWindowViewport(viewport->ID);
         m_PromptOpen = false;
         for (ImRect& rect : m_PromptButtons)
             rect = {};
@@ -604,13 +912,13 @@ namespace Kans
         if (choice)
         {
             ImGui::CloseCurrentPopup();
-            const size_t before = m_Documents.size();
+            const size_t before = TotalDocuments();
             m_Unsaved.Resolve(*choice, [this] {
-                AssetEditorDocument* document = Active();
+                AssetEditorDocument* document = ActiveIn(m_PromptHost);
                 return document && document->Save() ? UnsavedChanges::SaveResult::Saved : UnsavedChanges::SaveResult::Failed;
             });
             // Cancelled (or a failed save): the document stays, and so does every other one.
-            if (m_Documents.size() == before && !m_Unsaved.Asking())
+            if (TotalDocuments() == before && !m_Unsaved.Asking())
             {
                 m_ClosingAll = false;
                 m_AfterClosingAll = {};

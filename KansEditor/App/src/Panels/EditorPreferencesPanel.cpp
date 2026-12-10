@@ -1,6 +1,7 @@
 #include "EditorPreferencesPanel.h"
 #include <imgui.h>
 #include <algorithm>
+#include <iterator>
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
@@ -18,6 +19,8 @@ namespace Kans
         const float list = EditorTheme::Px(140.0f);
         if (ImGui::BeginChild("##Pages", {list, 0}, ImGuiChildFlags_Borders))
         {
+            if (ImGui::Selectable(ICON_FA_GEAR "  General", m_Page == Page::General))
+                m_Page = Page::General;
             if (ImGui::Selectable(ICON_FA_PLAY "  Play", m_Page == Page::Play))
                 m_Page = Page::Play;
             if (ImGui::Selectable(ICON_FA_VIDEO "  Viewports", m_Page == Page::Viewports))
@@ -32,7 +35,9 @@ namespace Kans
                 ImGui::TextColored(EditorTheme::Colors().Danger, ICON_FA_TRIANGLE_EXCLAMATION "  %s", m_Status.c_str());
             ImGui::TextDisabled("Saved for this user in %s, not in the project.",
                                 m_Store->File().filename().u8string().c_str());
-            if (m_Page == Page::Play)
+            if (m_Page == Page::General)
+                DrawGeneral(preferences);
+            else if (m_Page == Page::Play)
                 DrawPlay(preferences);
             else
                 DrawViewports(preferences);
@@ -42,6 +47,40 @@ namespace Kans
         // Written once the edit ends, so a drag saves once.
         if (m_Store->IsDirty() && !ImGui::IsAnyItemActive())
             m_Status = m_Store->Flush() ? std::string() : "Not saved: the preferences file could not be written";
+    }
+
+    void EditorPreferencesPanel::DrawGeneral(EditorPreferences& p)
+    {
+        const EditorPreferences defaults;
+        if (!PropertyGrid::BeginGroup("Asset Editors"))
+            return;
+        // Where an opened asset (a material, ...) shows: a major tab of the main window or the editor's own window.
+        const char* names[] = {"Default", "Always new window", "Always main window"};
+        const AssetEditorOpenLocation values[] = {AssetEditorOpenLocation::Default, AssetEditorOpenLocation::NewWindow,
+                                                  AssetEditorOpenLocation::MainWindow};
+        const bool modified = p.AssetEditorOpen != defaults.AssetEditorOpen;
+        if (PropertyGrid::Row("Asset editor open location",
+                              "Where an asset editor opens. Default: where that kind of editor was last (a tab of the "
+                              "main window the first time)",
+                              modified))
+        {
+            ImGui::PushID("AssetEditorOpenLocation");
+            const char* current = names[0];
+            for (size_t i = 0; i < std::size(values); ++i)
+                if (p.AssetEditorOpen == values[i])
+                    current = names[i];
+            if (ImGui::BeginCombo("##location", current))
+            {
+                for (size_t i = 0; i < std::size(values); ++i)
+                    if (ImGui::Selectable(names[i], p.AssetEditorOpen == values[i]))
+                        p.AssetEditorOpen = values[i];
+                ImGui::EndCombo();
+            }
+            if (PropertyGrid::RowReset(modified))
+                p.AssetEditorOpen = defaults.AssetEditorOpen;
+            ImGui::PopID();
+        }
+        PropertyGrid::EndGroup();
     }
 
     void EditorPreferencesPanel::DrawPlay(EditorPreferences& p)

@@ -55,6 +55,7 @@
 #include "Panels/ViewportPanel.h"
 #include "UI/ConsolePanel.h"
 #include "UI/EditorMenus.h"
+#include "UI/MajorTabs.h"
 #include "UI/PanelManager.h"
 #include "UI/PlayWindow.h"
 #include "UI/SceneFileDialog.h"
@@ -447,7 +448,10 @@ namespace Kans
         ViewportPanel       m_ViewportPanel {m_HierarchyPanel};
         ContentBrowserPanel m_ContentBrowserPanel;
         ProductImportPanel  m_ProductImportPanel;
-        MaterialEditorWindow m_MaterialEditor; // Its own OS window, a tab per open material.
+        // A tab per open material: in its own OS window, or a major tab of the main window (m_MajorTabs).
+        MaterialEditorWindow m_MaterialEditor;
+        // The title band's major tabs: Scene and the asset documents open in the main window.
+        MajorTabs            m_MajorTabs;
         FrameGraphPanel     m_FrameGraphPanel;
         AnimatorGraphPanel  m_AnimatorGraphPanel {m_HierarchyPanel};
         TimelinePanel       m_TimelinePanel {m_HierarchyPanel};

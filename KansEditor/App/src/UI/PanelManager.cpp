@@ -164,6 +164,17 @@ namespace Kans
         return dock && ImGui::DockBuilderGetNode(dock);
     }
 
+    bool PanelManager::IsDockedIn(const std::string& name, ImGuiID dockspace)
+    {
+        ImGuiID dock = 0;
+        if (const ImGuiWindow* window = ImGui::FindWindowByName(name.c_str()))
+            dock = window->DockId;
+        else if (const ImGuiWindowSettings* settings = ImGui::FindWindowSettingsByID(ImHashStr(name.c_str())))
+            dock = settings->DockId;
+        ImGuiDockNode* node = dock ? ImGui::DockBuilderGetNode(dock) : nullptr;
+        return node && ImGui::DockNodeGetRootNode(node)->ID == dockspace;
+    }
+
     float PanelManager::LayoutGap() { return EditorTheme::Px(4.0f); }
 
     const ImGuiViewport* PanelManager::HostViewport() const
@@ -339,11 +350,12 @@ namespace Kans
         }
     }
 
-    void PanelManager::Draw()
+    void PanelManager::Draw(ImGuiID hiddenLayout)
     {
         // Before any docked window begins: panels dragged past their minimum hide, the others may show
-        // only their tab bar.
-        m_Collapse.Update();
+        // only their tab bar (not while the layout is hidden: its grey lines would show over the other tab).
+        if (!hiddenLayout)
+            m_Collapse.Update();
         // Tabs follow registration order (the first registered panel of an area is the leftmost tab); right after
         // the default layout is built, the first registered panel of each area is the selected tab.
         const bool selectDefaults = std::exchange(m_SelectDefaultTabs, false);
@@ -360,6 +372,9 @@ namespace Kans
             // A hidden panel stays open, but its window is not submitted; opening or focusing it (a focus
             // request) brings its node back at the minimum width.
             if (!panel.Open || panel.Spec.DrawerOnly)
+                continue;
+            // In the layout of a major tab that is not shown: left alone until it shows again.
+            if (hiddenLayout && IsDockedIn(WindowName(panel), hiddenLayout))
                 continue;
             // In a sidebar: drawn there (DrawSidebar), its window not submitted, so its node closes.
             if (IsInSidebar(panel.Spec.ID))

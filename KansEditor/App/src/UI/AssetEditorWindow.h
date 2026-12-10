@@ -4,8 +4,11 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
+#include "KansEditorCore/EditorPreferences.h"
 #include "KansEditorCore/UnsavedChanges.h"
 #include "PanelManager.h"
 #include "Titlebar.h"
@@ -34,6 +37,37 @@ namespace Kans
         virtual void Update() {}
     };
 
+    // Tabs in a titlebar band, drawn the same way everywhere: an asset editor window's document tabs and the main window's
+    // major tabs (MajorTabs). Each has an icon, its name and, when it can close, a close button.
+    struct BandTab
+    {
+        const char* Icon = "";
+        std::string Name;
+        std::string Tooltip;
+        bool        Closable = true;
+    };
+    enum class BandTabsFit
+    {
+        Clip,             // Tabs that do not fit are left out.
+        ShrinkThenScroll, // Tabs shrink to a narrowest width, then the row scrolls; the active tab is always shown.
+    };
+    struct BandTabsState
+    {
+        std::vector<std::pair<ImRect, ImRect>> Rects; // Each drawn tab and its close button (visible parts).
+        float                                  Scroll = 0.0f;
+    };
+    struct BandTabsResult
+    {
+        std::optional<size_t> Activated, Closed;
+        float                 Right = 0.0f; // The right edge of the last tab drawn.
+    };
+    // Draws `tabs` between `left` and `right` from `top` to `bottom` of the current window's band; each drawn tab is a
+    // client region of `titlebar`. A press on a tab activates it; its close button (and, with `middleClickCloses`, a
+    // middle click on the tab) closes it.
+    BandTabsResult DrawBandTabs(const std::vector<BandTab>& tabs, size_t active, float top, float bottom, float left,
+                                float right, Titlebar& titlebar, BandTabsState& state, BandTabsFit fit,
+                                bool middleClickCloses = false);
+
     // An asset editor window, as Unreal's: an OS window of its own with the Kans3D titlebar (the native frame on
     // Windows), which never docks into the main window and takes none of its panels. Its title row holds the Kans3D
     // icon, the window's menus (File, Edit, Asset, Window), a tab per open document and the window buttons; below it
@@ -41,6 +75,11 @@ namespace Kans
     // sidebar as the main window's panels, but only inside this window), and a status bar with the main window's
     // drawers. The inner layout belongs to the window, not to a document, and is saved in imgui.ini.
     // A kind of asset editor gives the inner panels and fills them per document (AssetEditorDocument).
+    //
+    // The kind's documents live in one of two hosts: this OS window, or the main window, where each is a major tab
+    // (MajorTabs) showing the same toolbar, menus, inner layout and status bar under the main window's band. The inner
+    // layout is the kind's, one for both hosts: it is drawn in one host at a time (LayoutHost), the other host showing
+    // its toolbar and a note with a button that brings the panels to it.
     class AssetEditorWindow
     {
     public:
@@ -87,11 +126,22 @@ namespace Kans
         void InstallSettingsHandler();
         void UninstallSettingsHandler() { m_Panels.UninstallSettingsHandler(); }
 
-        // Adds the document as a tab of the window (opening the window) and brings the window to the front; a
-        // document whose file is open already only focuses its tab. Returns the document shown.
+        // Where Open puts a new document: from the user's Editor Preferences (Asset editor open location, and where this
+        // kind was last) once they are bound, else this window. Opening a document in a host remembers it as the
+        // kind's last host (RememberHost, also for a tab moved between hosts).
+        void            SetPreferences(EditorPreferencesStore* store) { m_Preferences = store; }
+        AssetEditorHost ChooseHost() const;
+        void            RememberHost(AssetEditorHost host);
+
+        // Adds the document as a tab in the host ChooseHost gives: of the window (opening it, and bringing it to the
+        // front), or of the main window. A document whose file is open already (in either host) only focuses its tab.
+        // Returns the document shown.
         AssetEditorDocument& Open(std::unique_ptr<AssetEditorDocument> document);
-        // Focuses the tab of the open file (and brings the window to the front); false when it is not open.
-        bool                 Focus(const std::filesystem::path& file);
+        AssetEditorDocument& Open(std::unique_ptr<AssetEditorDocument> document, AssetEditorHost host);
+        // Focuses the tab of the open file in its host (and brings the host to the front); false when it is not open.
+        bool                           Focus(const std::filesystem::path& file);
+        std::optional<AssetEditorHost> HostOf(const std::filesystem::path& file) const;
+        // In either host.
         AssetEditorDocument* Find(const std::filesystem::path& file) const;
         bool                 IsOpen() const { return !m_Documents.empty(); }
         size_t               DocumentCount() const { return m_Documents.size(); }
@@ -102,15 +152,21 @@ namespace Kans
         // Closes the tab; a document with unsaved changes asks first (Save, Don't Save, Cancel). The last tab closes
         // the window.
         void CloseDocument(size_t index);
-        // Closes every tab, asking about each unsaved one in turn; `then` runs once all are closed (not when one
-        // was cancelled). The window's close button and the main editor's closing use it.
+        void CloseDocument(AssetEditorHost host, size_t index);
+        // Closes every tab of both hosts, asking about each unsaved one in turn; `then` runs once all are closed (not
+        // when one was cancelled). The window's close button and the main editor's closing use it.
         void CloseAll(std::function<void()> then = {});
+        // In either host.
         bool HasUnsavedChanges() const;
         // Waiting for the user's answer about unsaved changes.
         bool IsAsking() const { return m_PromptRequested || m_Unsaved.Asking(); }
 
-        // Runs an action on the active document (the toolbar's buttons and the menus).
+        // Runs an action on the active document of the window, or of `host` (the toolbar's buttons and the menus).
         void Run(Action action);
+        void Run(AssetEditorHost host, Action action);
+        // The host whose document the running action is for (Find in Content Browser shows the browser there).
+        AssetEditorHost ActionHost() const { return m_ActionHost; }
+        // Saves the unsaved documents of both hosts.
         void SaveAll();
 
         // Draws the window and its panels (nothing while no document is open).
@@ -119,6 +175,32 @@ namespace Kans
         // Ctrl+Space toggles the Content Browser drawer here.
         bool HasFocus() const { return m_Focused; }
         void HandleShortcuts();
+
+        // ---- The main window's host (MajorTabs) ----
+        size_t               MainDocumentCount() const { return m_MainDocuments.size(); }
+        AssetEditorDocument& GetMainDocument(size_t index) const { return *m_MainDocuments[index]; }
+        AssetEditorDocument* MainActive() const;
+        size_t               MainActiveIndex() const { return m_MainActive; }
+        void                 SetMainActive(size_t index);
+        // A document was opened or focused in the main window, or one there asks before closing, since the last call:
+        // its major tab is to become the active one.
+        bool TakeMainActivation() { return std::exchange(m_MainActivation, false); }
+        // Once a frame before either host draws: whether a main-window tab of this kind is the active major tab. A
+        // tab that becomes active takes the inner layout.
+        void ShowInMain(bool shown);
+        bool IsShownInMain() const { return m_MainShown; }
+        // The host the inner layout (and its drawers) is drawn in this frame, and moving it there.
+        AssetEditorHost LayoutHost() const;
+        void            ShowLayoutIn(AssetEditorHost host) { m_PreferredLayout = host; }
+        // In the main window while a tab of this kind is the active major tab: the menus in its band, then (under the
+        // band, in the host window) the toolbar, the inner layout and the status bar, and the inner panels after the
+        // host window ends.
+        void DrawMainMenus();
+        void DrawMainContent();
+        void DrawMainPanels();
+        // Ctrl+S, Ctrl+Z and Ctrl+Y on the main window's active document of this kind, Ctrl+Space on its drawer; not
+        // while this window has the keyboard (it handles its own).
+        void HandleMainShortcuts();
 
         // Whether the viewport is the OS window of an asset editor window.
         static bool OwnsViewport(const ImGuiViewport* viewport);
@@ -138,6 +220,9 @@ namespace Kans
             bool   Enabled = true;
         };
         const std::vector<Button>& ToolbarButtons() const { return m_Buttons; }
+        // The main host's toolbar buttons and the menus its band drew last frame.
+        const std::vector<Button>&      MainToolbarButtons() const { return m_MainButtons; }
+        const std::vector<std::string>& MainMenuNames() const { return m_MainMenus; }
         ImRect                     TabRect(size_t index) const;
         ImRect                     TabCloseRect(size_t index) const;
         ImRect                     MenuBarRect() const { return m_Band; }
@@ -146,12 +231,21 @@ namespace Kans
         bool   IsPromptOpen() const { return m_PromptOpen; }
 
     private:
-        void DrawTitleRow(bool owned, bool native, bool maximized);
-        void DrawMenus();
-        void DrawTabs(float left, float right);
-        void DrawToolbar();
-        void DrawPrompt();
-        void RemoveDocument(size_t index);
+        using DocumentList = std::vector<std::unique_ptr<AssetEditorDocument>>;
+        DocumentList&        Documents(AssetEditorHost host) { return host == AssetEditorHost::MainWindow ? m_MainDocuments : m_Documents; }
+        size_t&              ActiveSlot(AssetEditorHost host) { return host == AssetEditorHost::MainWindow ? m_MainActive : m_Active; }
+        AssetEditorDocument* ActiveIn(AssetEditorHost host) const;
+        size_t               TotalDocuments() const { return m_Documents.size() + m_MainDocuments.size(); }
+        void                 DrawTitleRow(bool owned, bool native, bool maximized);
+        void                 DrawMenus(AssetEditorHost host);
+        void                 DrawTabs(float left, float right);
+        void                 DrawToolbar(AssetEditorHost host);
+        // The inner layout's area in a host that does not show it: a note and a button bringing the panels here.
+        void                 DrawLayoutElsewhere(AssetEditorHost host);
+        // The inner panels, drawers and sidebar of the host showing the layout, then its document's Update.
+        void                 DrawLayoutPanels();
+        void                 DrawPrompt(ImGuiViewport* viewport);
+        void                 RemoveDocument(AssetEditorHost host, size_t index);
         void ContinueClosingAll();
         void PlaceOnMonitor();
 
@@ -159,8 +253,17 @@ namespace Kans
         std::string                                       m_WindowName;
         ImGuiID                                           m_DockSpace = 0, m_Class = 0;
         PanelManager                                      m_Panels;
-        std::vector<std::unique_ptr<AssetEditorDocument>> m_Documents;
-        size_t                                            m_Active = 0;
+        DocumentList                                      m_Documents;     // This window's tabs.
+        DocumentList                                      m_MainDocuments; // The main window's major tabs.
+        size_t                                            m_Active = 0, m_MainActive = 0;
+        EditorPreferencesStore*                           m_Preferences = nullptr;
+        bool                                              m_MainShown = false, m_MainActivation = false;
+        AssetEditorHost                                   m_PreferredLayout = AssetEditorHost::NewWindow;
+        AssetEditorHost                                   m_PromptHost      = AssetEditorHost::NewWindow;
+        AssetEditorHost                                   m_ActionHost      = AssetEditorHost::NewWindow;
+        std::vector<Button>                               m_MainButtons;
+        std::vector<std::string>                          m_MainMenus;
+        ImGuiWindow*                                      m_MainHost = nullptr; // The main window's host window.
         std::function<void(const std::filesystem::path&)> m_Find;
         ImGuiViewport*                                    m_Viewport = nullptr;
         Titlebar                                          m_Titlebar;
@@ -168,7 +271,7 @@ namespace Kans
         ImVec2 m_Grab {};
         ImRect m_Band;
         std::vector<Button>                     m_Buttons;
-        std::vector<std::pair<ImRect, ImRect>>  m_Tabs; // Each tab and its close button.
+        BandTabsState                           m_Tabs; // Each tab and its close button.
         UnsavedChanges                          m_Unsaved;
         bool                                    m_PromptRequested = false, m_PromptOpen = false;
         ImRect                                  m_PromptButtons[3];

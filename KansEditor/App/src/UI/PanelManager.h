@@ -167,7 +167,9 @@ namespace Kans
         // The drawer window (nullptr while none is open), for tests.
         ImGuiWindow* DrawerWindow() const;
 
-        void Draw();
+        // `hiddenLayout` (a dock space kept alive with ImGuiDockNodeFlags_KeepAliveOnly while another major tab shows):
+        // the panels docked in it are not submitted, so they do no work and keep their place; the others still draw.
+        void Draw(ImGuiID hiddenLayout = 0);
         // The docking drop zones while a panel or tab is dragged; call after every window of the frame.
         void                   DrawDockDropOverlay() { m_DockDrop.Update(); }
         const DockDropOverlay& DockDrop() const { return m_DockDrop; }
@@ -208,6 +210,8 @@ namespace Kans
         std::string  WindowName(const Panel& panel) const;
         // Whether the window has a dock node to return to (in the layout or a floating window).
         static bool HasDockLocation(const std::string& name);
+        // Whether the window is docked in the layout `dockspace` (by its window, else its imgui.ini settings).
+        static bool IsDockedIn(const std::string& name, ImGuiID dockspace);
         void         DrawContents(Panel& panel);
         void         DockPending();
         void         RestorePending();

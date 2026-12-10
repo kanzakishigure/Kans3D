@@ -386,6 +386,7 @@ namespace Kans
         m_MaterialEditor.SetSelectCallback([this](UUID entity) {
             if (m_ActiveScene)
                 m_HierarchyPanel.SetSelected(m_ActiveScene->GetEntityByUUID(entity));
+            m_MajorTabs.ActivateScene(); // The selection shows in the scene.
         });
         return std::monostate {};
     }

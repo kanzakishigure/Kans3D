@@ -16,6 +16,21 @@ namespace Kans
         NewEditorWindow   // A window of its own at the New Viewport Resolution.
     };
 
+    // Where an asset editor (the Material Editor, ...) shows a document it opens: a major tab of the main window, or
+    // the editor's own window.
+    enum class AssetEditorHost : uint8_t
+    {
+        MainWindow,
+        NewWindow
+    };
+    // Editor Preferences > General > Asset editor open location.
+    enum class AssetEditorOpenLocation : uint8_t
+    {
+        Default,    // Where this kind of editor was last; the first time, the main window.
+        NewWindow,  // Always the editor's own window.
+        MainWindow  // Always a major tab of the main window.
+    };
+
     // The common sizes Editor Preferences > Play offers for the new window.
     struct PlayResolutionPreset
     {
@@ -34,6 +49,9 @@ namespace Kans
         glm::ivec2 NewWindowPosition {0, 0}; // Left and top on the desktop when not centred.
         // Viewports.
         GridSettings Grid;
+        // Asset editors: where they open, and where each kind (AssetEditorWindow::Config::Kind) was last.
+        AssetEditorOpenLocation                  AssetEditorOpen = AssetEditorOpenLocation::Default;
+        std::map<std::string, AssetEditorHost>   AssetEditorLastHosts;
         // Layout: the height of each drawer (by panel ID) the user dragged, in pixels at scale 1.
         std::map<std::string, float> DrawerHeights;
     };
@@ -42,6 +60,9 @@ namespace Kans
     inline constexpr float DrawerHeightHighest = 8192.0f;
     bool        operator==(const EditorPreferences& a, const EditorPreferences& b);
     inline bool operator!=(const EditorPreferences& a, const EditorPreferences& b) { return !(a == b); }
+
+    // Where a document of the editor kind `kind` opens under these preferences.
+    AssetEditorHost ChooseAssetEditorHost(const EditorPreferences& preferences, const std::string& kind);
 
     // The new Play window's client area on a desktop (its work area's position and size): the chosen
     // size (the whole desktop for 0 x 0), centred or at the chosen left and top.

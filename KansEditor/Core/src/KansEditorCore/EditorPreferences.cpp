@@ -98,6 +98,14 @@ namespace Kans
                    g.FadeDistance == h.FadeDistance;
         }
 
+        const char* HostName(AssetEditorHost host) { return host == AssetEditorHost::NewWindow ? "NewWindow" : "MainWindow"; }
+        const char* OpenLocationName(AssetEditorOpenLocation location)
+        {
+            return location == AssetEditorOpenLocation::NewWindow  ? "NewWindow" :
+                   location == AssetEditorOpenLocation::MainWindow ? "MainWindow" :
+                                                                     "Default";
+        }
+
         // The largest window size accepted from the file (larger values keep the default).
         constexpr uint32_t MaxResolution = 16384;
     } // namespace
@@ -116,7 +124,23 @@ namespace Kans
     {
         return a.Mode == b.Mode && a.NewWindowResolution == b.NewWindowResolution &&
                a.CentreNewWindow == b.CentreNewWindow && a.NewWindowPosition == b.NewWindowPosition &&
-               SameGrid(a.Grid, b.Grid) && a.DrawerHeights == b.DrawerHeights;
+               SameGrid(a.Grid, b.Grid) && a.DrawerHeights == b.DrawerHeights && a.AssetEditorOpen == b.AssetEditorOpen &&
+               a.AssetEditorLastHosts == b.AssetEditorLastHosts;
+    }
+
+    AssetEditorHost ChooseAssetEditorHost(const EditorPreferences& preferences, const std::string& kind)
+    {
+        switch (preferences.AssetEditorOpen)
+        {
+            case AssetEditorOpenLocation::NewWindow:
+                return AssetEditorHost::NewWindow;
+            case AssetEditorOpenLocation::MainWindow:
+                return AssetEditorHost::MainWindow;
+            case AssetEditorOpenLocation::Default:
+                break;
+        }
+        const auto last = preferences.AssetEditorLastHosts.find(kind);
+        return last != preferences.AssetEditorLastHosts.end() ? last->second : AssetEditorHost::MainWindow;
     }
 
     PlayWindowPlacement PlacePlayWindow(const EditorPreferences& preferences, glm::ivec2 desktopPosition,
@@ -171,6 +195,32 @@ namespace Kans
             }
             if (const auto viewports = root["Viewports"]; viewports && viewports.IsMap())
                 ReadGrid(viewports["Grid"], p.Grid);
+            if (const auto editors = root["AssetEditors"]; editors && editors.IsMap())
+            {
+                std::string location;
+                Read(editors, "OpenLocation", location);
+                if (location == "NewWindow")
+                    p.AssetEditorOpen = AssetEditorOpenLocation::NewWindow;
+                else if (location == "MainWindow")
+                    p.AssetEditorOpen = AssetEditorOpenLocation::MainWindow;
+                if (const auto last = editors["LastLocation"]; last && last.IsMap())
+                    for (const auto& entry : last)
+                    {
+                        std::string kind, host;
+                        try
+                        {
+                            kind = entry.first.as<std::string>();
+                            host = entry.second.as<std::string>();
+                        }
+                        catch (const std::exception&)
+                        {
+                            continue;
+                        }
+                        if (!kind.empty() && (host == "NewWindow" || host == "MainWindow"))
+                            p.AssetEditorLastHosts[kind] =
+                                host == "NewWindow" ? AssetEditorHost::NewWindow : AssetEditorHost::MainWindow;
+                    }
+            }
             if (const auto drawers = root["Drawers"]; drawers && drawers.IsMap())
                 for (const auto& drawer : drawers)
                 {
@@ -228,6 +278,16 @@ namespace Kans
             out << YAML::EndMap;
             out << YAML::Key << "Viewports" << YAML::Value << YAML::BeginMap;
             WriteGrid(out, p.Grid);
+            out << YAML::EndMap;
+            out << YAML::Key << "AssetEditors" << YAML::Value << YAML::BeginMap;
+            out << YAML::Key << "OpenLocation" << YAML::Value << OpenLocationName(p.AssetEditorOpen);
+            if (!p.AssetEditorLastHosts.empty())
+            {
+                out << YAML::Key << "LastLocation" << YAML::Value << YAML::BeginMap;
+                for (const auto& [kind, host] : p.AssetEditorLastHosts)
+                    out << YAML::Key << kind << YAML::Value << HostName(host);
+                out << YAML::EndMap;
+            }
             out << YAML::EndMap;
             if (!p.DrawerHeights.empty())
             {

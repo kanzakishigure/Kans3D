@@ -4,7 +4,7 @@
 
 namespace Kans
 {
-    // Edit > Editor Preferences: per-user editor settings, a page per area (Play, Viewports), laid out
+    // Edit > Editor Preferences: per-user editor settings, a page per area (General, Play, Viewports), laid out
     // like Project Settings. Edits apply at once and are written to the user's preferences file (not
     // the project) once the interaction ends.
     class EditorPreferencesPanel
@@ -13,7 +13,8 @@ namespace Kans
         enum class Page
         {
             Play,
-            Viewports
+            Viewports,
+            General
         };
 
         // The store must outlive its use here; null unbinds.
@@ -23,6 +24,7 @@ namespace Kans
         void Draw();
 
     private:
+        void DrawGeneral(EditorPreferences& preferences);
         void DrawPlay(EditorPreferences& preferences);
         void DrawViewports(EditorPreferences& preferences);
 

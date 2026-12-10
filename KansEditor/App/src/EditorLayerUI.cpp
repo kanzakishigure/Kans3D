@@ -70,12 +70,19 @@ namespace Kans
 
         const auto console = spec(PanelID::Console, "Console", ICON_FA_TERMINAL, PanelCategory::Debug, PanelDock::Bottom, false);
         m_Panels.Register(console, [this] { m_Console.Draw(); });
-        // The Material Editor window's status bar has the same drawers.
+        // The Material Editor's status bar has the same drawers. Its documents open in its window or as major tabs of
+        // the main window (Editor Preferences > General > Asset editor open location).
         m_MaterialEditor.Window().AddDrawer(browser, [this] { m_ContentBrowserPanel.onImGuiRender(); }, ImGuiMod_Ctrl | ImGuiKey_Space);
         m_MaterialEditor.Window().AddDrawer(console, [this] { m_Console.Draw(); });
+        m_MaterialEditor.Window().SetPreferences(&m_Preferences);
+        m_MajorTabs.AddEditor(m_MaterialEditor.Window());
         m_MaterialEditor.Window().SetFindInContentBrowser([this](const std::filesystem::path& file) {
             m_ContentBrowserPanel.Reveal(file);
-            if (m_Panels.IsOpen(PanelID::ContentBrowser))
+            // From a major tab of the main window: the browser drawer of the layout shown there.
+            auto& editor = m_MaterialEditor.Window();
+            if (editor.ActionHost() == AssetEditorHost::MainWindow && editor.LayoutHost() == AssetEditorHost::MainWindow)
+                editor.Panels().ShowDrawer(PanelID::ContentBrowser);
+            else if (m_Panels.IsOpen(PanelID::ContentBrowser))
                 m_Panels.Open(PanelID::ContentBrowser);
             else
                 m_Panels.ShowDrawer(PanelID::ContentBrowser);
@@ -199,7 +206,9 @@ namespace Kans
 
     void EditorLayer::OpenMaterial(const std::filesystem::path& file)
     {
-        m_MaterialEditor.Open(file); // A tab in the Material Editor window, brought to the front.
+        // A tab in the Material Editor window or a major tab of the main window (focused when it is open), brought to
+        // the front.
+        m_MaterialEditor.Open(file);
     }
 
     void EditorLayer::CreateMaterial(const std::filesystem::path& directory)
@@ -222,6 +231,10 @@ namespace Kans
         }
         m_ThumbnailBudget = 2; // Material thumbnails rendered per frame.
         PollProjectThumbnail();
+        // The major tabs follow the opened and closed asset documents; Play shows the scene.
+        m_MajorTabs.SetScene({m_ScenePath.empty() ? std::string("Untitled scene") : m_ScenePath.stem().u8string(),
+                              m_History.IsModified(), m_ScenePath.empty() ? std::string("Not saved yet") : m_ScenePath.u8string()});
+        m_MajorTabs.Update(m_Play.IsActive());
         HandleShortcuts();
 
         // Full-window host for the menu bar, the main toolbar and the dock space.
@@ -247,9 +260,8 @@ namespace Kans
         DrawMenuBar();
         const ImGuiID dockspace = ImGui::GetID("EditorDockSpace");
         // The status bar takes the bottom band; drawers slide up from it over the dock space. The layout keeps a
-        // gap from the band, the status bar and the window's edges.
-        m_Panels.DrawDockSpace(dockspace);
-        m_Panels.DrawStatusBar();
+        // gap from the band, the status bar and the window's edges. An asset tab shows its editor here instead.
+        m_MajorTabs.DrawContent(m_Panels, dockspace);
         DrawSceneFileDialogs();
         ImGui::End();
 
@@ -268,9 +280,9 @@ namespace Kans
             m_Viewport->SetDebugCapture(m_Panels.IsOpen(PanelID::FrameGraph) ? m_FrameGraphPanel.CaptureSettings() :
                                                                                GraphCaptureSettings {});
         }
-        m_Panels.Draw();
-        m_Panels.DrawDrawer();
-        m_Panels.DrawSidebar();
+        // The scene's panels (none in its layout while an asset tab shows: the viewport does not render), or the asset
+        // tab's.
+        m_MajorTabs.DrawPanels(m_Panels, dockspace);
         m_ContentBrowserPanel.DrawDragTooltip();
         DrawPlayWindow();
         DrawProjectBrowser();
@@ -319,7 +331,8 @@ namespace Kans
         m_Panels.DrawFloatingTitlebars();
         // After every window: the drop zones go over all of them, and the dragged panel is drawn.
         m_Panels.DrawDockDropOverlay();
-        Application::Get().GetImGuiLayer()->BlockEvents(m_ViewportPanel.IsFocused() || m_ViewportPanel.IsHovered());
+        Application::Get().GetImGuiLayer()->BlockEvents(m_MajorTabs.SceneActive() &&
+                                                        (m_ViewportPanel.IsFocused() || m_ViewportPanel.IsHovered()));
         TrackSceneEdits();
     }
 
@@ -525,9 +538,9 @@ namespace Kans
         const ImGuiIO& io = ImGui::GetIO();
         if (io.WantTextInput)
             return;
-        // The material editor has its own undo, redo and save while it has focus.
-        const bool material =
-            m_MaterialEditor.HasFocus() || m_RenderTexturePanel.HasFocus() ||
+        // The asset editors have their own undo, redo and save while they have focus.
+        const bool others =
+            m_RenderTexturePanel.HasFocus() ||
             m_MaterialParameterCollectionPanel.HasFocus() || m_PhysicsMaterialPanel.HasFocus() ||
             m_AudioMixerPanel.HasFocus() || m_AudioEventPanel.HasFocus() || m_AudioAttenuationPanel.HasFocus() ||
             m_MusicSetPanel.HasFocus() || m_ActionMarkersPanel.HasFocus() || m_TimelinePanel.HasFocus() ||
@@ -536,6 +549,9 @@ namespace Kans
                 m_VfxModuleEditors.begin(), m_VfxModuleEditors.end(), [](const auto& e) { return e->HasFocus(); }) ||
             std::any_of(
                 m_VfxSystemEditors.begin(), m_VfxSystemEditors.end(), [](const auto& e) { return e->HasFocus(); });
+        // An asset's major tab: Ctrl+S, Ctrl+Z, Ctrl+Y and Ctrl+Space act on its document and layout, not the scene.
+        const bool assetTab = m_MajorTabs.HandleShortcuts(others);
+        const bool material = m_MaterialEditor.HasFocus() || others || assetTab;
         // Cloth painting has its own stroke undo and saves the .cloth file.
         if (io.KeyCtrl && m_ViewportPanel.IsPaintingCloth() && !material && m_ActiveScene)
         {
@@ -571,7 +587,7 @@ namespace Kans
                 else
                     SaveCurrentScene();
             }
-            if (!m_MaterialEditor.HasFocus()) // The Material Editor window handles its own drawers.
+            if (!m_MaterialEditor.HasFocus() && !assetTab) // The Material Editor handles its own drawers.
                 m_Panels.HandleDrawerShortcuts(); // Ctrl+Space: the Content Browser drawer.
             // Undo and redo reach the VFX asset edited in the viewport too (UndoRouting).
             if (!material && pressed(ImGuiKey_Z, true))
@@ -606,6 +622,7 @@ namespace Kans
         m_AudioEventPanel.StopPreview();
         m_MusicSetPanel.StopPreview();
         m_VideoPreview.End();          // Before the runtime starts: the players start over from their clock.
+        m_MajorTabs.ActivateScene();   // Play shows the scene (Stop leaves it there).
         if (!m_Play.IsActive())
         {
             // Play starts clean: no preview state, and painting ends (its strokes saved).
@@ -726,6 +743,7 @@ namespace Kans
         m_AudioEventPanel.StopPreview();
         m_MusicSetPanel.StopPreview();
         m_VideoPreview.End();
+        m_MajorTabs.ActivateScene(); // Simulate runs in the scene's viewport.
         FinishClothPaint();
         SecondaryMotionEditing::SetPreview(*m_ActiveScene, false);
         m_History.Record(*m_ActiveScene);
@@ -1012,29 +1030,39 @@ namespace Kans
         ImGui::PopStyleVar();
         if (!bar)
             return;
+        using EditorTheme::Px;
         const ImRect band = ImGui::GetCurrentWindow()->MenuBarRect();
         m_BandRight       = band.Max.x;
         // On Windows the band is the window's titlebar: the icon first, the window buttons
-        // last, and everything that is not a control drags the window.
+        // last, and everything that is not a control drags the window. (Without it the regions are
+        // recorded too, unused.)
         const bool custom = m_Titlebar.IsCustom();
+        m_Titlebar.Begin(band.Min, band.Max, ImGui::GetMainViewport()->Pos);
         if (custom)
         {
-            m_Titlebar.Begin(band.Min, band.Max, ImGui::GetMainViewport()->Pos);
-            ImGui::GetCurrentWindow()->DC.CursorPos.x =
-                m_Titlebar.Icon(band.Min.x + EditorTheme::Px(EditorTheme::Space3)) + EditorTheme::Px(EditorTheme::Space1);
+            ImGui::GetCurrentWindow()->DC.CursorPos.x = m_Titlebar.Icon(band.Min.x + Px(EditorTheme::Space3)) + Px(EditorTheme::Space1);
             m_BandRight = m_Titlebar.ButtonsLeft();
         }
+        // The active major tab's menus: the scene's, or its asset editor's (File, Edit, Asset, Window).
         const float menusLeft = ImGui::GetCursorScreenPos().x;
-        DrawMenus();
-        if (custom)
-            m_Titlebar.Client({menusLeft, band.Min.y}, {ImGui::GetCursorScreenPos().x, band.Max.y});
+        if (!m_MajorTabs.DrawMenus())
+            DrawMenus();
+        const float menusRight = ImGui::GetCursorScreenPos().x;
+        m_Titlebar.Client({menusLeft, band.Min.y}, {menusRight, band.Max.y});
+        // The major tabs after the menus, in the room the band's controls leave (the scene's save and undo, the
+        // project pill without the titlebar, the play controls in the middle); they shrink, then scroll.
+        const float stripLeft  = menusRight + Px(EditorTheme::Space3);
+        const float controls   = (m_MajorTabs.SceneActive() ? Px(100.0f) : 0.0f) + (custom ? 0.0f : Px(160.0f)) + Px(EditorTheme::Space4);
+        const float centreLeft = (band.Min.x + band.Max.x - Widgets::TransportWidth()) * 0.5f;
+        const float stripRight = std::max(stripLeft + Px(220.0f), centreLeft - controls);
+        ImGui::GetCurrentWindow()->DC.CursorPos.x = m_MajorTabs.DrawStrip(stripLeft, stripRight, m_Titlebar);
         DrawToolbar();
         if (custom)
         {
             auto& window = Application::Get().GetWindow();
             RunTitlebarButton(m_Titlebar.WindowButtons(window.IsMaximized(), window.GetTitlebarButtonState()));
-            m_Titlebar.End();
         }
+        m_Titlebar.End();
         ImGui::EndMenuBar();
     }
 
@@ -1063,22 +1091,9 @@ namespace Kans
         const bool        custom    = m_Titlebar.IsCustom();
         const std::string sceneName = (m_ScenePath.empty() ? std::string("Untitled scene") : m_ScenePath.filename().u8string()) +
                                       (m_History.IsModified() ? "  " ICON_FA_CIRCLE : "");
-        if (custom)
-        {
-            // The titlebar names the project and the scene; the label drags the window like
-            // the rest of the caption (the project commands are in File).
-            const float textY = bar.Min.y + (bar.GetHeight() - ImGui::GetTextLineHeight()) * 0.5f;
-            auto*       draw  = ImGui::GetWindowDrawList();
-            auto& fonts = ImGui::GetIO().Fonts->Fonts;
-            ImGui::PushFont(fonts.Size > 1 ? fonts[1] : ImGui::GetFont(), 0.0f); // Bold.
-            draw->AddText({x, textY}, ImGui::GetColorU32(EditorTheme::Colors().Text), m_ProjectName.c_str());
-            x += ImGui::CalcTextSize(m_ProjectName.c_str()).x;
-            ImGui::PopFont();
-            const std::string scene = "  \xC2\xB7  " + sceneName;
-            draw->AddText({x, textY}, ImGui::GetColorU32(EditorTheme::Colors().TextDim), scene.c_str());
-            x += ImGui::CalcTextSize(scene.c_str()).x + EditorTheme::Px(EditorTheme::Space4);
-        }
-        else
+        // The Scene tab names the scene; with the titlebar the project is named at the band's right end (the project
+        // commands are in File).
+        if (!custom)
             // The project name opens the project commands (new, open, recent).
             x = Widgets::Pill({x, y}, [&] {
                     if (Widgets::TextButton(ICON_FA_CUBES, m_ProjectName.c_str(), "Projects", false, true))
@@ -1091,9 +1106,11 @@ namespace Kans
                         ImGui::EndPopup();
                     }
                 }) + gap;
-        // Only the actions used all the time; the rest live in the menus and shortcuts.
+        // Only the actions used all the time; the rest live in the menus and shortcuts. They act on the scene: an
+        // asset tab has its own toolbar.
         const float toolsLeft = x;
-        x = Widgets::Pill({x, y}, [&] {
+        if (m_MajorTabs.SceneActive())
+            x = Widgets::Pill({x, y}, [&] {
                 if (ToolButton("##SaveScene", ICON_FA_FLOPPY_DISK, "Save scene (Ctrl+S)", false, !m_Play.IsActive()))
                     SaveCurrentScene();
                 ImGui::SameLine();
@@ -1109,7 +1126,7 @@ namespace Kans
                 if (ToolButton("##Redo", ICON_FA_REDO, redoTip.c_str(), false, editing && !redo.empty()))
                     RedoScene();
             }) + gap;
-        if (custom)
+        if (custom && x > toolsLeft)
             m_Titlebar.Client({toolsLeft, bar.Min.y}, {x - gap, bar.Max.y});
 
         // Play controls in the middle of the band unless the left side reaches past it.
@@ -1126,7 +1143,7 @@ namespace Kans
 
         // Right side: the last error, import progress and the scene name (in the titlebar
         // the scene is named next to the project instead).
-        std::string status = custom ? std::string() : ICON_FA_CUBE "  " + sceneName;
+        std::string status = custom ? m_ProjectName : ICON_FA_CUBE "  " + sceneName;
         if (m_Play.IsActive())
         {
             char clock[64];
@@ -1137,7 +1154,7 @@ namespace Kans
                           m_Play.IsSimulating()                                ? "Simulating" :
                                                                                  "Playing",
                           m_Play.GetPlayTime());
-            status = custom ? std::string(clock, std::strlen(clock) - 3) : clock + status; // Without the gap.
+            status = clock + status;
         }
         // The first running task, in short; the progress popup has the details.
         const auto        sceneLoad    = m_ActiveScene ? m_ActiveScene->GetLoadState() : SceneLoadState {};
