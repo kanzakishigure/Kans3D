@@ -23,6 +23,7 @@ namespace Kans
         constexpr const char* TargetLabels[] = {"60 fps", "144 fps"};
 
         ImRect LastItem() { return {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()}; }
+        using HeaderLayoutItem = FrameProfiling::HeaderItem;
 
         ImVec4 Mix(ImVec4 a, ImVec4 b, float t)
         {
@@ -201,10 +202,85 @@ namespace Kans
             ImGui::EndChild();
     }
 
+    void ProfilerPanel::LayoutHeaderItems()
+    {
+        const auto& style  = ImGui::GetStyle();
+        const auto  text   = [](const char* value) { return ImGui::CalcTextSize(value, nullptr, true).x; };
+        const auto  button = [&](const char* label) { return text(label) + style.FramePadding.x * 2.0f; };
+        const bool  paused = m_History.IsPaused();
+        std::vector<HeaderLayoutItem> items(size_t(HeaderLegend) + size_t(CpuStage::Count) + 1);
+        items[HeaderPause].Width = button(paused ? ICON_FA_PLAY " Resume##pause" : ICON_FA_PAUSE " Pause##pause");
+        items[HeaderClear]       = {button(ICON_FA_TRASH_CAN " Clear##clear"), 0, 0, style.ItemSpacing.x};
+        items[HeaderStep] = {button(ICON_FA_BACKWARD_STEP "##previous") + Px(2.0f) + button(ICON_FA_FORWARD_STEP "##next"), 0, 0,
+                             Px(16.0f)};
+        char frame[64];
+        if (m_Boxes.Detail)
+            std::snprintf(frame, sizeof(frame), "Frame %" PRIu64, m_History.At(*m_Boxes.Detail).Frame);
+        else
+            std::snprintf(frame, sizeof(frame), "No frame");
+        items[HeaderFrame] = {text(frame) + (m_Boxes.Detail ? style.ItemSpacing.x +
+                                                                  text(m_Selected ? "(selected)" : "(newest with GPU timings)") :
+                                                              0.0f),
+                              0, 0, Px(10.0f)};
+        items[HeaderFrameCount] = {text(m_FrameCount), 0, HideFrameCount, Px(10.0f)};
+        items[HeaderTracy]      = {text(m_Boxes.Tracy), text(m_TracyShort), HideTracyAddress, Px(16.0f)};
+        items[HeaderTracy].AlignRight = true;
+        const float swatch = ImGui::GetTextLineHeight() * 0.7f;
+        for (size_t s = 0; s <= size_t(CpuStage::Count); ++s)
+        {
+            const char* label = s < size_t(CpuStage::Count) ? StageLabel(CpuStage(s)) : "GPU pass sum";
+            auto&       item  = items[size_t(HeaderLegend) + s];
+            item              = {swatch + Px(4.0f) + text(label), swatch, HideLegendText, Px(12.0f)};
+            item.NewRow       = s == 0;
+        }
+        m_Boxes.Header = FrameProfiling::LayoutHeader(items, ImGui::GetContentRegionAvail().x);
+        m_Boxes.HeaderRects.assign(items.size(), ImRect());
+    }
+
+    void ProfilerPanel::PlaceHeaderItem(int index, int& row)
+    {
+        const auto& placed = m_Boxes.Header.Items[size_t(index)];
+        if (row == placed.Row)
+            ImGui::SameLine(m_HeaderStartX + placed.X);
+        else
+        {
+            row = placed.Row;
+            ImGui::SetCursorPosX(m_HeaderStartX + placed.X);
+        }
+    }
+
+    void ProfilerPanel::RecordHeaderItem(int index) { m_Boxes.HeaderRects[size_t(index)] = LastItem(); }
+
     void ProfilerPanel::DrawToolbar()
     {
         const auto& p      = EditorTheme::Colors();
         const bool  paused = m_History.IsPaused();
+        // Tracy: whether it is built in and a client is connected. Nothing is launched from here.
+#ifdef TRACY_ENABLE
+        const bool connected = KANS_PROFILE_CONNECTED();
+        std::snprintf(m_Boxes.Tracy,
+                      sizeof(m_Boxes.Tracy),
+                      connected ? "Tracy connected (127.0.0.1:8086)" : "Tracy: no client (127.0.0.1:8086)");
+        std::snprintf(m_TracyShort, sizeof(m_TracyShort), connected ? "Tracy connected" : "Tracy: no client");
+#else
+        const bool connected = false;
+        std::snprintf(m_Boxes.Tracy, sizeof(m_Boxes.Tracy), "Tracy not compiled in");
+        std::snprintf(m_TracyShort, sizeof(m_TracyShort), "%s", m_Boxes.Tracy);
+#endif
+        std::snprintf(m_FrameCount,
+                      sizeof(m_FrameCount),
+                      "%zu / %zu frames%s",
+                      m_History.Size(),
+                      FrameHistory::Capacity,
+                      paused ? ", paused" : ", recording");
+        m_HeaderStartX = ImGui::GetCursorPosX();
+        LayoutHeaderItems();
+        const auto& header = m_Boxes.Header.Items;
+        int         row    = 0;
+
+        // Items wrap onto the next row when they do not fit, and only at very small widths do the Tracy address,
+        // the legend's text and the frame count hide (in that order); the item left shows them as a tooltip.
+        ImGui::SetCursorPosX(m_HeaderStartX + header[HeaderPause].X);
         if (ToggleButton(paused ? ICON_FA_PLAY " Resume##pause" : ICON_FA_PAUSE " Pause##pause",
                          paused ? "Records new frames again (the history is kept)" :
                                   "Stops recording and keeps the history, to step through it",
@@ -212,14 +288,16 @@ namespace Kans
                          p.AccentHover))
             SetPaused(!paused);
         m_Boxes.Pause = LastItem();
-        ImGui::SameLine();
+        RecordHeaderItem(HeaderPause);
+        PlaceHeaderItem(HeaderClear, row);
         if (ImGui::Button(ICON_FA_TRASH_CAN " Clear##clear"))
             Clear();
         m_Boxes.Clear = LastItem();
+        RecordHeaderItem(HeaderClear);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Empties the history");
 
-        ImGui::SameLine(0.0f, Px(16.0f));
+        PlaceHeaderItem(HeaderStep, row);
         ImGui::BeginDisabled(!paused || m_History.Size() == 0);
         if (ImGui::Button(ICON_FA_BACKWARD_STEP "##previous"))
             Step(-1);
@@ -233,9 +311,12 @@ namespace Kans
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Next frame (while paused)");
         ImGui::EndDisabled();
+        m_Boxes.HeaderRects[HeaderStep] = {m_Boxes.Previous.Min, m_Boxes.Next.Max};
 
-        ImGui::SameLine(0.0f, Px(10.0f));
+        const bool frameCount = header[HeaderFrameCount].Visible;
+        PlaceHeaderItem(HeaderFrame, row);
         ImGui::AlignTextToFramePadding();
+        ImGui::BeginGroup();
         if (m_Boxes.Detail)
         {
             const auto& sample = m_History.At(*m_Boxes.Detail);
@@ -245,31 +326,33 @@ namespace Kans
         }
         else
             ImGui::TextDisabled("No frame");
-        ImGui::SameLine(0.0f, Px(10.0f));
-        ImGui::TextDisabled(
-            "%zu / %zu frames%s", m_History.Size(), FrameHistory::Capacity, paused ? ", paused" : ", recording");
+        ImGui::EndGroup();
+        RecordHeaderItem(HeaderFrame);
+        if (!frameCount && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", m_FrameCount);
+        if (frameCount)
+        {
+            PlaceHeaderItem(HeaderFrameCount, row);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("%s", m_FrameCount);
+            RecordHeaderItem(HeaderFrameCount);
+        }
 
-        // Tracy: whether it is built in and a client is connected. Nothing is launched from here.
-#ifdef TRACY_ENABLE
-        const bool connected = KANS_PROFILE_CONNECTED();
-        std::snprintf(m_Boxes.Tracy,
-                      sizeof(m_Boxes.Tracy),
-                      connected ? "Tracy connected (127.0.0.1:8086)" : "Tracy: no client (127.0.0.1:8086)");
-#else
-        const bool connected = false;
-        std::snprintf(m_Boxes.Tracy, sizeof(m_Boxes.Tracy), "Tracy not compiled in");
-#endif
-        const float textWidth = ImGui::CalcTextSize(m_Boxes.Tracy).x;
-        const float right     = ImGui::GetWindowContentRegionMax().x - textWidth;
-        ImGui::SameLine(std::max(ImGui::GetCursorPosX() + Px(16.0f), right));
+        const bool  shortTracy = header[HeaderTracy].Reduced;
+        const char* tracy      = shortTracy ? m_TracyShort : m_Boxes.Tracy;
+        PlaceHeaderItem(HeaderTracy, row);
+        ImGui::AlignTextToFramePadding();
         if (connected)
-            ImGui::TextColored(p.Success, "%s", m_Boxes.Tracy);
+            ImGui::TextColored(p.Success, "%s", tracy);
         else
-            ImGui::TextDisabled("%s", m_Boxes.Tracy);
+            ImGui::TextDisabled("%s", tracy);
+        RecordHeaderItem(HeaderTracy);
         if (ImGui::IsItemHovered())
 #ifdef TRACY_ENABLE
-            ImGui::SetTooltip("Connect the Tracy profiler (0.15) to this address for full zones, GPU passes and "
-                              "plots; this panel works without it");
+            ImGui::SetTooltip("%s%sConnect the Tracy profiler (0.15) to this address for full zones, GPU passes and "
+                              "plots; this panel works without it",
+                              shortTracy ? m_Boxes.Tracy : "",
+                              shortTracy ? "\n" : "");
 #else
             ImGui::SetTooltip("Debug and Release builds with the Tracy submodule checked out include it");
 #endif
@@ -353,27 +436,31 @@ namespace Kans
 
     void ProfilerPanel::DrawGraphs()
     {
-        // Legend: one swatch per CPU layer, then the GPU colour.
+        // Legend: one swatch per CPU layer, then the GPU colour; rows and hidden text as the header layout says.
         auto*       draw   = ImGui::GetWindowDrawList();
         const float swatch = ImGui::GetTextLineHeight() * 0.7f;
-        for (size_t s = 0; s < size_t(CpuStage::Count); ++s)
+        int         row    = -1;
+        for (size_t s = 0; s <= size_t(CpuStage::Count); ++s)
         {
+            const int   index = int(HeaderLegend + s);
+            const auto& item  = m_Boxes.Header.Items[size_t(index)];
+            const char* label = s < size_t(CpuStage::Count) ? StageLabel(CpuStage(s)) : "GPU pass sum";
+            const ImVec4 color = s < size_t(CpuStage::Count) ? StageColor(CpuStage(s)) : GpuColor();
+            PlaceHeaderItem(index, row);
             const ImVec2 at = ImGui::GetCursorScreenPos();
+            ImGui::BeginGroup();
             ImGui::Dummy({swatch, ImGui::GetTextLineHeight()});
             const float y = at.y + (ImGui::GetTextLineHeight() - swatch) * 0.5f;
-            draw->AddRectFilled(
-                {at.x, y}, {at.x + swatch, y + swatch}, ImGui::GetColorU32(StageColor(CpuStage(s))), Px(2.0f));
-            ImGui::SameLine(0.0f, Px(4.0f));
-            ImGui::TextDisabled("%s", StageLabel(CpuStage(s)));
-            ImGui::SameLine(0.0f, Px(12.0f));
-        }
-        {
-            const ImVec2 at = ImGui::GetCursorScreenPos();
-            ImGui::Dummy({swatch, ImGui::GetTextLineHeight()});
-            const float y = at.y + (ImGui::GetTextLineHeight() - swatch) * 0.5f;
-            draw->AddRectFilled({at.x, y}, {at.x + swatch, y + swatch}, ImGui::GetColorU32(GpuColor()), Px(2.0f));
-            ImGui::SameLine(0.0f, Px(4.0f));
-            ImGui::TextDisabled("GPU pass sum");
+            draw->AddRectFilled({at.x, y}, {at.x + swatch, y + swatch}, ImGui::GetColorU32(color), Px(2.0f));
+            if (!item.Reduced)
+            {
+                ImGui::SameLine(0.0f, Px(4.0f));
+                ImGui::TextDisabled("%s", label);
+            }
+            ImGui::EndGroup();
+            RecordHeaderItem(index);
+            if (item.Reduced && ImGui::IsItemHovered())
+                ImGui::SetTooltip("%s", label);
         }
 
         ImGui::TextDisabled("CPU");

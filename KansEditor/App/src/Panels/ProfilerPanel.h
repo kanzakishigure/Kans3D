@@ -7,6 +7,7 @@
 #include <utility>
 #include <vector>
 #include "KansEditorCore/Profiling/FrameProfilerModel.h"
+#include "KansEditorCore/Profiling/ProfilerHeaderLayout.h"
 
 namespace Kans
 {
@@ -51,11 +52,31 @@ namespace Kans
             std::array<int, 3>    TopPasses {-1, -1, -1}; // Pass indices marked as the slowest on the GPU.
             bool                  CompileStutter = false; // The details marked a compile.
             char                  Hint[160] {}, Average[160] {}, Tracy[96] {};
+            // The header (toolbar, then the graphs' legend): where its items went at the panel's width, in the
+            // order of the HeaderItem enum.
+            FrameProfiling::HeaderLayout Header;
+            std::vector<ImRect>          HeaderRects; // Screen space; empty for a hidden item.
+        };
+        // The header's items, in layout order; the legend has one entry per CPU stage, then the GPU colour.
+        enum HeaderItem : int
+        {
+            HeaderPause,
+            HeaderClear,
+            HeaderStep,
+            HeaderFrame,
+            HeaderFrameCount,
+            HeaderTracy,
+            HeaderLegend, // First legend entry.
         };
         const Boxes& GetBoxes() const { return m_Boxes; }
 
     private:
         void DrawToolbar();
+        // Lays the header out for the current width (Boxes::Header).
+        void LayoutHeaderItems();
+        // Moves the cursor to header item `index` (after the previous item drawn, or on its new row).
+        void PlaceHeaderItem(int index, int& row);
+        void RecordHeaderItem(int index);
         void DrawHints();
         void DrawGraphs();
         // A bar graph over the history; returns the hovered sample index.
@@ -71,5 +92,7 @@ namespace Kans
         std::vector<uint32_t>                        m_Order;
         std::vector<std::pair<GraphDebugID, double>> m_Scratch;
         Boxes                                        m_Boxes;
+        float                                        m_HeaderStartX = 0.0f; // Window-local x of the header's rows.
+        char                                         m_FrameCount[64] {}, m_TracyShort[48] {};
     };
 } // namespace Kans
