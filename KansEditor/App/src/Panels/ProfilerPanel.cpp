@@ -218,10 +218,11 @@ namespace Kans
             std::snprintf(frame, sizeof(frame), "Frame %" PRIu64, m_History.At(*m_Boxes.Detail).Frame);
         else
             std::snprintf(frame, sizeof(frame), "No frame");
+        // "Frame N (detail)", shortened to "Frame N" at very small widths.
         items[HeaderFrame] = {text(frame) + (m_Boxes.Detail ? style.ItemSpacing.x +
                                                                   text(m_Selected ? "(selected)" : "(newest with GPU timings)") :
                                                               0.0f),
-                              0, 0, Px(10.0f)};
+                              text(frame), HideFrameDetail, Px(10.0f)};
         items[HeaderFrameCount] = {text(m_FrameCount), 0, HideFrameCount, Px(10.0f)};
         items[HeaderTracy]      = {text(m_Boxes.Tracy), text(m_TracyShort), HideTracyAddress, Px(16.0f)};
         items[HeaderTracy].AlignRight = true;
@@ -313,7 +314,9 @@ namespace Kans
         ImGui::EndDisabled();
         m_Boxes.HeaderRects[HeaderStep] = {m_Boxes.Previous.Min, m_Boxes.Next.Max};
 
-        const bool frameCount = header[HeaderFrameCount].Visible;
+        const bool  frameCount = header[HeaderFrameCount].Visible;
+        const bool  detail     = !header[HeaderFrame].Reduced;
+        const char* note       = m_Selected ? "(selected)" : "(newest with GPU timings)";
         PlaceHeaderItem(HeaderFrame, row);
         ImGui::AlignTextToFramePadding();
         ImGui::BeginGroup();
@@ -321,15 +324,23 @@ namespace Kans
         {
             const auto& sample = m_History.At(*m_Boxes.Detail);
             ImGui::Text("Frame %" PRIu64, sample.Frame);
-            ImGui::SameLine();
-            ImGui::TextDisabled(m_Selected ? "(selected)" : "(newest with GPU timings)");
+            if (detail)
+            {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", note);
+            }
         }
         else
             ImGui::TextDisabled("No frame");
         ImGui::EndGroup();
         RecordHeaderItem(HeaderFrame);
-        if (!frameCount && ImGui::IsItemHovered())
-            ImGui::SetTooltip("%s", m_FrameCount);
+        // What the narrow header left out: the frame's note and the frame count.
+        const bool noteHidden = !detail && m_Boxes.Detail;
+        if ((noteHidden || !frameCount) && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s%s%s",
+                              noteHidden ? note : "",
+                              noteHidden && !frameCount ? "\n" : "",
+                              frameCount ? "" : m_FrameCount);
         if (frameCount)
         {
             PlaceHeaderItem(HeaderFrameCount, row);

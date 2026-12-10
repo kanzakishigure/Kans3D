@@ -30,6 +30,6 @@ namespace Kans::FrameProfiling
     };
     HeaderLayout LayoutHeader(const std::vector<HeaderItem>& items, float available);
 
-    // The Profiler's hiding levels, lowest priority first.
-    inline constexpr int HideTracyAddress = 1, HideLegendText = 2, HideFrameCount = 3;
+    // The Profiler's hiding levels, lowest priority first (FrameDetail: "Frame N (…)" shortens to "Frame N").
+    inline constexpr int HideTracyAddress = 1, HideLegendText = 2, HideFrameDetail = 3, HideFrameCount = 4;
 } // namespace Kans::FrameProfiling
