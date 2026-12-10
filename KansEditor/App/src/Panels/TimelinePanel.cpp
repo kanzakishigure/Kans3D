@@ -1532,6 +1532,7 @@ namespace Kans
         m_CanvasX     = origin.x + EditorTheme::Px(8.0f);
         m_CanvasWidth = width;
         m_AudioBoxes.clear();
+        m_ParticleBoxes.clear();
         const bool locked    = m_Follow.ReadOnly();
         const bool following = m_Follow.GetMode() == TimelineFollow::Mode::Following;
         if (locked)
@@ -1653,6 +1654,14 @@ namespace Kans
                             range.Start = t;
                         else if (m_Drag == DragKind::End && t > range.Start)
                             range.End = t;
+                        break;
+                    }
+                    case RowKind::Particle: {
+                        using Edge      = TimelineParticleEditing::Edge;
+                        const Edge edge = m_Drag == DragKind::Start ? Edge::Start :
+                                          m_Drag == DragKind::End   ? Edge::End :
+                                                                      Edge::Move;
+                        moved = TimelineParticleEditing::DragSection(m_Data, sel.Track, sel.Item, m_DragParticle, edge, t);
                         break;
                     }
                     case RowKind::Events:
@@ -1840,6 +1849,28 @@ namespace Kans
                         press({RowKind::Activation, row.Track, i, ranges[i].Start},
                               part,
                               part == DragKind::End ? ranges[i].End : ranges[i].Start);
+                }
+                break;
+            }
+            case RowKind::Particle: {
+                const auto& sections = m_Data.Particles[row.Track].Sections;
+                for (size_t i = 0; i < sections.size(); ++i)
+                {
+                    const bool selected =
+                        m_Selected.Kind == RowKind::Particle && m_Selected.Track == row.Track && m_Selected.Item == i;
+                    auto part = bar(sections[i].Start, sections[i].End, p.TypeShader, selected, "Particles",
+                                    active(m_Active.Particles, row.Track, i));
+                    if (part != DragKind::None && clicked)
+                    {
+                        press({RowKind::Particle, row.Track, i, sections[i].Start},
+                              part,
+                              part == DragKind::End ? sections[i].End : sections[i].Start);
+                        m_DragParticle = sections[i];
+                    }
+                    if (part == DragKind::Start || part == DragKind::End)
+                        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    m_ParticleBoxes.push_back(
+                        {row.Track, i, ImRect({ToX(sections[i].Start), mid - half * 1.4f}, {ToX(sections[i].End), mid + half * 1.4f})});
                 }
                 break;
             }
@@ -2087,6 +2118,15 @@ namespace Kans
                     if (ImGui::MenuItem(ICON_FA_PLUS "  Add active range here"))
                         m_Data.Activations[row.Track].Ranges.push_back({t, std::min(m_Data.Length, t + 1)}), Changed();
                     break;
+                case RowKind::Particle:
+                    if (ImGui::MenuItem(ICON_FA_PLUS "  Add particle section here"))
+                    {
+                        if (TimelineParticleEditing::AddSection(m_Data, row.Track, t))
+                            Changed();
+                        else
+                            m_Status = "Refused: no room for a particle section here.";
+                    }
+                    break;
                 case RowKind::Events:
                     if (ImGui::MenuItem(ICON_FA_PLUS "  Add event here"))
                     {
@@ -2277,6 +2317,30 @@ namespace Kans
                         PropertyGrid::EndGroup();
                     }
                     break;
+                case RowKind::Particle:
+                    if (PropertyGrid::BeginGroup("Particle section"))
+                    {
+                        // Start and End stay between the neighbouring sections, as a drag does.
+                        using Edge          = TimelineParticleEditing::Edge;
+                        const auto original = m_Data.Particles[s.Track].Sections[s.Item];
+                        double     start = original.Start, end = original.End;
+                        time("Start", start);
+                        if (start != original.Start)
+                            TimelineParticleEditing::DragSection(m_Data, s.Track, s.Item, original, Edge::Start, start);
+                        time("End", end);
+                        if (end != original.End)
+                            TimelineParticleEditing::DragSection(
+                                m_Data, s.Track, s.Item, m_Data.Particles[s.Track].Sections[s.Item], Edge::End, end);
+                        const char* onEnd[] {"Finish", "Kill"};
+                        int         index = int(original.OnEnd);
+                        if (PropertyGrid::Combo("On end", onEnd, 2, index))
+                            changed |= TimelineParticleEditing::SetOnEnd(
+                                m_Data, s.Track, s.Item, TimelineParticleOnEnd(index));
+                        if (ImGui::IsItemHovered())
+                            ImGui::SetTooltip("Finish: stop emitting and let live particles end.\nKill: remove them at the end.");
+                        PropertyGrid::EndGroup();
+                    }
+                    break;
                 case RowKind::Events:
                     if (PropertyGrid::BeginGroup("Event"))
                     {
@@ -2357,6 +2421,9 @@ namespace Kans
                 break;
             case RowKind::Activation:
                 m_Data.Activations[s.Track].Ranges.erase(m_Data.Activations[s.Track].Ranges.begin() + long(s.Item));
+                break;
+            case RowKind::Particle:
+                TimelineParticleEditing::DeleteSection(m_Data, s.Track, s.Item);
                 break;
             case RowKind::Events:
                 m_Data.Events.erase(m_Data.Events.begin() + long(s.Item));

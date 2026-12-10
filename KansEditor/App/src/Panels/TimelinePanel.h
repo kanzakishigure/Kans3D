@@ -13,6 +13,7 @@
 #include "KansEditorCore/EditorAssetChoice.h"
 #include "KansEditorCore/Panels/TimelineAudioEditing.h"
 #include "KansEditorCore/Panels/TimelineFollow.h"
+#include "KansEditorCore/Panels/TimelineParticleEditing.h"
 
 namespace Kans
 {
@@ -98,6 +99,13 @@ namespace Kans
             size_t WaveformColumns = 0;
         };
         const std::vector<AudioClipBox>& GetAudioClipBoxes() const { return m_AudioBoxes; }
+        // Where the last frame drew each particle section (screen space), for UI tests.
+        struct ParticleSectionBox
+        {
+            size_t Track = 0, Section = 0;
+            ImRect Bar;
+        };
+        const std::vector<ParticleSectionBox>& GetParticleSectionBoxes() const { return m_ParticleBoxes; }
 
         // The window's regions as the last frame drew them (screen space), for tests: the toolbar along the top
         // (the open timeline's name on its right), the track list on the left and the time area on the right with
@@ -262,11 +270,13 @@ namespace Kans
         TimelineAudioEditing::History        m_History;
         bool                                 m_Focused = false;
         TimelineAudioClip                    m_DragAudio;  // The dragged audio clip when its drag began.
+        TimelineParticleSection              m_DragParticle; // The dragged particle section when its drag began.
         std::string                          m_AudioError; // Why the last audio edit was refused.
         AudioEngine*                         m_Engine = nullptr;
         std::unique_ptr<TimelineAudioPlayer> m_Audio;
         bool                                 m_AudioDirty = true, m_AudioSeek = false, m_AudioPlaying = false;
         std::vector<AudioClipBox>            m_AudioBoxes;
+        std::vector<ParticleSectionBox>      m_ParticleBoxes;
         AudioPreviewCache                    m_AudioSummaries;
         struct WaveformKey
         {
