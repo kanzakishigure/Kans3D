@@ -37,9 +37,13 @@ namespace Kans
         };
         using SceneSource   = std::function<Ref<Scene>()>;
         using SceneRenderer = std::function<SceneImage(const Ref<Scene>&, glm::uvec2 size)>;
+        // A number that changes with each edit of the open scene (its undo history version).
+        using SceneVersion = std::function<uint64_t()>;
         // Where the canvas image comes from (none: an empty canvas). Pass nothing before the cache goes.
         void SetRenderer(std::shared_ptr<Renderer>, std::shared_ptr<RenderAssetCache>);
-        void SetScene(SceneSource scene, SceneRenderer render);
+        // The Scene background is rendered again for another scene, size or a reopen at once, and
+        // after an edit (a new version, or the main camera moved) at most a few times a second.
+        void SetScene(SceneSource scene, SceneRenderer render, SceneVersion version = {});
 
         void Draw();
         bool Open(const std::filesystem::path& file);
@@ -141,10 +145,14 @@ namespace Kans
         std::string                                     m_BackgroundNote;
         glm::vec4                                       m_BackgroundColor {.2f, .2f, .22f, 1};
         UIVisualState                                   m_PreviewState = UIVisualState::Normal;
-        // The Scene background: rendered again only for another scene, another size or a reopen
-        // (and until the scene's assets have loaded).
+        // The Scene background: rendered again for another scene, another size or a reopen, and
+        // (throttled) for edits and until the scene's assets have loaded.
         SceneSource                                     m_SceneSource;
         SceneRenderer                                   m_SceneRenderer;
+        SceneVersion                                    m_SceneVersion;
+        uint64_t                                        m_SceneVersionShown = 0;
+        glm::mat4                                       m_SceneCameraShown {1};
+        double                                          m_SceneRenderedAt = 0;
         SceneImage                                      m_SceneImage;
         std::weak_ptr<Scene>                            m_SceneShown;
         glm::uvec2                                      m_SceneSize {0, 0};

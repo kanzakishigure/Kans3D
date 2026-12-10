@@ -4,7 +4,6 @@
 #include "Kans3D/Renderer/Features/MaterialPassFeature.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
-#include "Kans3D/UI/UIComponents.h"
 #include "KansEditorCore/Renderer/EditorRenderFeatures.h"
 
 namespace Kans
@@ -141,39 +140,6 @@ namespace Kans
 
     bool ViewportClient::RenderGameBackdrop() { return RenderGameView(true); }
 
-    namespace
-    {
-        // Hides the scene's screen and world UI for one render and shows it again after, without
-        // a component change anyone observes (the render reads the flags while collecting UI).
-        class HiddenSceneUI
-        {
-        public:
-            explicit HiddenSceneUI(Scene& scene)
-            {
-                std::function<void(Entity)> visit = [&](Entity e) {
-                    if (e.HasComponent<UIScreenComponent>() && e.GetComponent<UIScreenComponent>().Visible)
-                        m_Screen.push_back(e), e.GetComponent<UIScreenComponent>().Visible = false;
-                    if (e.HasComponent<UIWorldComponent>() && e.GetComponent<UIWorldComponent>().Visible)
-                        m_World.push_back(e), e.GetComponent<UIWorldComponent>().Visible = false;
-                    for (Entity child : scene.GetChildren(e))
-                        visit(child);
-                };
-                for (Entity root : scene.GetRootEntities())
-                    visit(root);
-            }
-            ~HiddenSceneUI()
-            {
-                for (Entity e : m_Screen)
-                    e.GetComponent<UIScreenComponent>().Visible = true;
-                for (Entity e : m_World)
-                    e.GetComponent<UIWorldComponent>().Visible = true;
-            }
-
-        private:
-            std::vector<Entity> m_Screen, m_World;
-        };
-    } // namespace
-
     bool ViewportClient::RenderGameView(bool backdrop)
     {
         bool       hasCamera = false;
@@ -183,10 +149,8 @@ namespace Kans
             auto runtime = MakeRuntimeView(*m_Scene, m_Size);
             if (!runtime)
                 return;
-            std::optional<HiddenSceneUI> hiddenUI;
             if (backdrop)
             {
-                hiddenUI.emplace(*m_Scene);
                 // The scene's cameras keep the aspect the scene views set; this copy takes ours.
                 const auto& source = m_Scene->GetCameraEntity().GetComponent<CameraComponent>();
                 if (!source.FixedAspectRatio)
@@ -197,6 +161,7 @@ namespace Kans
                 }
             }
             RenderView view;
+            view.ExtractWorldUI    = !backdrop; // A backdrop leaves the scene's own UI out.
             view.Scene             = runtime->Scene;
             view.DebugMode         = SceneViewMode::Lit;
             m_Highlights           = {}; // Editor intents never reach a game view.

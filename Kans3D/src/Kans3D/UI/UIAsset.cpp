@@ -127,6 +127,13 @@ namespace Kans
             w.Rect      = UIDecodeRect(n["Rect"]);
             if (n["Properties"])
                 w.Properties = YAML::Clone(n["Properties"]);
+            // Panels saved with their fill as Color (older UI Designer files) fill as BackgroundColor.
+            if (w.Type == UIWidgetType::Panel && w.Properties.IsMap() && w.Properties["Color"] &&
+                !w.Properties["BackgroundColor"])
+            {
+                w.Properties["BackgroundColor"] = YAML::Clone(w.Properties["Color"]);
+                w.Properties.remove("Color");
+            }
             if (n["Children"])
             {
                 if (!n["Children"].IsSequence())

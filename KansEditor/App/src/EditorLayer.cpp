@@ -172,7 +172,8 @@ namespace Kans
         m_UIDesignerPanel.SetScene([this] { return m_ActiveScene; },
                                    [this](const Ref<Scene>& scene, glm::uvec2 size) {
                                        return RenderUIDesignerScene(scene, size);
-                                   });
+                                   },
+                                   [this] { return m_History.Version(); });
         m_ContentBrowserPanel.SetMaterialThumbnailProvider(
             [this](const std::filesystem::path& file, uint32_t size) { return MaterialThumbnail(file, size); });
         m_PropertiesPanel.SetMaterialThumbnailProvider(

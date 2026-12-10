@@ -576,7 +576,7 @@ namespace Kans
         statistics.ProxiesRemoved               = world.GetStats().Removed;
         {
             KANS_PROFILE_SCOPE("Prepare render view UI and sprites");
-            if (view.ExtractWorld)
+            if (view.ExtractWorld && view.ExtractWorldUI)
             {
                 auto uis = world.CollectUIs(view.Scene.sceneCamera, view.HiddenHierarchy);
                 view.UIs.insert(view.UIs.end(), uis.begin(), uis.end());

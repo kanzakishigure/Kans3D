@@ -334,6 +334,8 @@ namespace Kans
         std::unordered_map<UUID, RenderHardware::Handle<RenderHardware::Texture>> AreaLightSources;
         ShadowStatistics                                  ShadowStats;
         bool                                              ExtractWorld = true;
+        // With ExtractWorld: the scene's screen and world UI join the view (off: the view leaves them out).
+        bool                                              ExtractWorldUI = true;
         EnvironmentSettings Environment; // Effective settings; independent when UseWorldEnvironment is false.
         std::optional<std::filesystem::path> EnvironmentPath; // nullopt inherits world; empty disables IBL.
         bool                                 DrawEnvironment     = true;

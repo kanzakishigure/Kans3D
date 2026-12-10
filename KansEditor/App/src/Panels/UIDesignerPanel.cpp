@@ -17,6 +17,8 @@ namespace Kans
     namespace
     {
         constexpr float TreeWidth = 240.0f, DetailsWidth = 320.0f;
+        // While the scene is being edited its backdrop is rendered again at most this often.
+        constexpr double SceneRefreshSeconds = 0.25;
 
         struct Preset
         {
@@ -252,8 +254,8 @@ namespace Kans
         switch (type)
         {
             case UIWidgetType::Panel:
-                w                     = Make(type, named("Panel"), {400, 300});
-                w.Properties["Color"] = UIEncode(glm::vec4(.1f, .1f, .12f, .85f));
+                w                               = Make(type, named("Panel"), {400, 300});
+                w.Properties["BackgroundColor"] = UIEncode(glm::vec4(.1f, .1f, .12f, .85f));
                 break;
             case UIWidgetType::Image:
                 w = Make(type, named("Image"), {200, 200});
@@ -666,10 +668,11 @@ namespace Kans
             m_Preview = std::make_unique<UIPreviewRenderer>(m_Renderer, std::move(assets));
     }
 
-    void UIDesignerPanel::SetScene(SceneSource scene, SceneRenderer render)
+    void UIDesignerPanel::SetScene(SceneSource scene, SceneRenderer render, SceneVersion version)
     {
         m_SceneSource   = std::move(scene);
         m_SceneRenderer = std::move(render);
+        m_SceneVersion  = std::move(version);
         m_SceneImage    = {};
         m_SceneShown.reset();
     }
@@ -727,12 +730,21 @@ namespace Kans
         switch (Background())
         {
             case Backdrop::Scene: {
-                const auto scene = m_SceneSource();
-                if (m_SceneShown.lock() != scene || m_SceneSize != options.Size || !m_SceneImage.Complete)
+                const auto      scene   = m_SceneSource();
+                const uint64_t  version = m_SceneVersion ? m_SceneVersion() : 0;
+                const glm::mat4 camera  = scene->GetWorldTransform(scene->GetCameraEntity());
+                const double    now     = ImGui::GetTime();
+                const bool      other   = m_SceneShown.lock() != scene || m_SceneSize != options.Size;
+                const bool      edited  = version != m_SceneVersionShown || camera != m_SceneCameraShown ||
+                                    !m_SceneImage.Complete;
+                if (other || (edited && now - m_SceneRenderedAt >= SceneRefreshSeconds))
                 {
-                    m_SceneImage = m_SceneRenderer(scene, options.Size);
-                    m_SceneShown = scene;
-                    m_SceneSize  = options.Size;
+                    m_SceneImage        = m_SceneRenderer(scene, options.Size);
+                    m_SceneShown        = scene;
+                    m_SceneSize         = options.Size;
+                    m_SceneVersionShown = version;
+                    m_SceneCameraShown  = camera;
+                    m_SceneRenderedAt   = now;
                     ++m_SceneRevision;
                 }
                 options.Background = UIPreviewBackground::Texture {m_SceneImage.Texture, m_SceneRevision};
@@ -1059,7 +1071,7 @@ namespace Kans
             switch (w.Type)
             {
                 case UIWidgetType::Panel:
-                    color("Color", {0, 0, 0, 0});
+                    color("BackgroundColor", {0, 0, 0, 0});
                     asset("Texture", AssetType::Texture);
                     break;
                 case UIWidgetType::Image:
