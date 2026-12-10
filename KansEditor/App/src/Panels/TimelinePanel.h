@@ -271,6 +271,7 @@ namespace Kans
         bool                                 m_Focused = false;
         TimelineAudioClip                    m_DragAudio;  // The dragged audio clip when its drag began.
         TimelineParticleSection              m_DragParticle; // The dragged particle section when its drag began.
+        double                               m_MenuTime = 0;   // Where the track area was last right-clicked.
         std::string                          m_AudioError; // Why the last audio edit was refused.
         AudioEngine*                         m_Engine = nullptr;
         std::unique_ptr<TimelineAudioPlayer> m_Audio;

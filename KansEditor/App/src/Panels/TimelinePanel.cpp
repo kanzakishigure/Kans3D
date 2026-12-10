@@ -1853,24 +1853,34 @@ namespace Kans
                 break;
             }
             case RowKind::Particle: {
-                const auto& sections = m_Data.Particles[row.Track].Sections;
+                const auto&                         sections = m_Data.Particles[row.Track].Sections;
+                std::vector<std::pair<float, float>> spans;
                 for (size_t i = 0; i < sections.size(); ++i)
                 {
                     const bool selected =
                         m_Selected.Kind == RowKind::Particle && m_Selected.Track == row.Track && m_Selected.Item == i;
-                    auto part = bar(sections[i].Start, sections[i].End, p.TypeShader, selected, "Particles",
-                                    active(m_Active.Particles, row.Track, i));
-                    if (part != DragKind::None && clicked)
-                    {
-                        press({RowKind::Particle, row.Track, i, sections[i].Start},
-                              part,
-                              part == DragKind::End ? sections[i].End : sections[i].Start);
-                        m_DragParticle = sections[i];
-                    }
-                    if (part == DragKind::Start || part == DragKind::End)
-                        ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                    bar(sections[i].Start, sections[i].End, p.TypeShader, selected, "Particles",
+                        active(m_Active.Particles, row.Track, i));
+                    spans.emplace_back(ToX(sections[i].Start), ToX(sections[i].End));
                     m_ParticleBoxes.push_back(
-                        {row.Track, i, ImRect({ToX(sections[i].Start), mid - half * 1.4f}, {ToX(sections[i].End), mid + half * 1.4f})});
+                        {row.Track, i, ImRect({spans.back().first, mid - half * 1.4f}, {spans.back().second, mid + half * 1.4f})});
+                }
+                // One hit for the whole lane: short sections keep a move target, a shared boundary picks one side.
+                using Edge = TimelineParticleEditing::Edge;
+                const auto hit =
+                    hovered ? TimelineParticleEditing::HitSection(spans, io.MousePos.x) : std::nullopt;
+                if (hit && hit->Part != Edge::Move)
+                    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                if (hit && clicked)
+                {
+                    const auto& section = sections[hit->Section];
+                    const auto  part    = hit->Part == Edge::Start ? DragKind::Start :
+                                          hit->Part == Edge::End   ? DragKind::End :
+                                                                     DragKind::Move;
+                    press({RowKind::Particle, row.Track, hit->Section, section.Start},
+                          part,
+                          part == DragKind::End ? section.End : section.Start);
+                    m_DragParticle = section;
                 }
                 break;
             }
@@ -2052,6 +2062,9 @@ namespace Kans
                     AddAudioClip(row.Track, clip, Snap(std::max(0.0, ToTime(io.MousePos.x))));
             ImGui::EndDragDropTarget();
         }
+        // Particle sections are added where the row was right-clicked.
+        if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
+            m_MenuTime = std::clamp(Snap(ToTime(io.MousePos.x)), 0.0, m_Data.Length);
         if (ImGui::BeginPopupContextItem("##add"))
         {
             const double t = Snap(m_Time);
@@ -2121,8 +2134,12 @@ namespace Kans
                 case RowKind::Particle:
                     if (ImGui::MenuItem(ICON_FA_PLUS "  Add particle section here"))
                     {
-                        if (TimelineParticleEditing::AddSection(m_Data, row.Track, t))
+                        if (const auto added = TimelineParticleEditing::AddSection(m_Data, row.Track, m_MenuTime))
+                        {
+                            // Select the new section: the indices after it moved up by one.
+                            m_Selected = {RowKind::Particle, row.Track, *added, m_MenuTime};
                             Changed();
+                        }
                         else
                             m_Status = "Refused: no room for a particle section here.";
                     }
@@ -2320,17 +2337,17 @@ namespace Kans
                 case RowKind::Particle:
                     if (PropertyGrid::BeginGroup("Particle section"))
                     {
-                        // Start and End stay between the neighbouring sections, as a drag does.
+                        // Start and End stay between the neighbouring sections, as a drag does; an edit the
+                        // neighbours block changes nothing (no undo step).
                         using Edge          = TimelineParticleEditing::Edge;
                         const auto original = m_Data.Particles[s.Track].Sections[s.Item];
-                        double     start = original.Start, end = original.End;
-                        time("Start", start);
-                        if (start != original.Start)
-                            TimelineParticleEditing::DragSection(m_Data, s.Track, s.Item, original, Edge::Start, start);
-                        time("End", end);
-                        if (end != original.End)
-                            TimelineParticleEditing::DragSection(
-                                m_Data, s.Track, s.Item, m_Data.Particles[s.Track].Sections[s.Item], Edge::End, end);
+                        float      start = float(original.Start), end = float(original.End);
+                        if (PropertyGrid::Float("Start", start, 0.01f, 0.0f, float(m_Data.Length), "%.3f s"))
+                            changed |= TimelineParticleEditing::DragSection(
+                                m_Data, s.Track, s.Item, original, Edge::Start, double(start));
+                        if (PropertyGrid::Float("End", end, 0.01f, 0.0f, float(m_Data.Length), "%.3f s"))
+                            changed |= TimelineParticleEditing::DragSection(
+                                m_Data, s.Track, s.Item, m_Data.Particles[s.Track].Sections[s.Item], Edge::End, double(end));
                         const char* onEnd[] {"Finish", "Kill"};
                         int         index = int(original.OnEnd);
                         if (PropertyGrid::Combo("On end", onEnd, 2, index))

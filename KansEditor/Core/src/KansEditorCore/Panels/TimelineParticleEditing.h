@@ -1,6 +1,8 @@
 #pragma once
 #include <cstddef>
 #include <optional>
+#include <utility>
+#include <vector>
 #include "Kans3D/Timeline/Timeline.h"
 
 // Editing the sections (clips) of a timeline's particle tracks in the Timeline window. No UI.
@@ -23,8 +25,8 @@ namespace Kans::TimelineParticleEditing
         End,   // Trims the end.
     };
     // Applies a drag of `edge` to `time` on section `index`, starting from `original` (the section when the drag
-    // began). The section stays within the timeline, between its neighbours and at least the minimum length long.
-    // False when there is no such section.
+    // began). The section stays within the timeline, between its neighbours and at least the minimum length long;
+    // an end that reaches a bound takes the bound's exact value. True only when Start or End changed.
     bool DragSection(TimelineData&                  data,
                      size_t                         track,
                      size_t                         index,
@@ -37,4 +39,16 @@ namespace Kans::TimelineParticleEditing
 
     // What the particles do when section `index` ends; false when there is no such section.
     bool SetOnEnd(TimelineData& data, size_t track, size_t index, TimelineParticleOnEnd onEnd);
+
+    // Which section a press at `mouseX` picks in a lane, from the sections' screen spans [Start, End) (pixels, in
+    // order): at most one section and one part. A section narrower than MinimumHitPixels keeps a move target of
+    // that width around its centre, with its trims only outside it. Inside a body beats an edge; between edges the
+    // nearest wins, preferring the section the cursor is inside, then the earlier one.
+    inline constexpr float EdgeHitPixels = 5.0f, MinimumHitPixels = 12.0f;
+    struct SectionHit
+    {
+        size_t Section = 0;
+        Edge   Part    = Edge::Move;
+    };
+    std::optional<SectionHit> HitSection(const std::vector<std::pair<float, float>>& spans, float mouseX);
 } // namespace Kans::TimelineParticleEditing
