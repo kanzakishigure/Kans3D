@@ -6,6 +6,8 @@
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "UI/EditorIcons.h"
+#include "UI/PropertyGrid.h"
+#include "Kans3D/ImGui/EditorTheme.h"
 
 namespace Kans
 {
@@ -249,23 +251,9 @@ namespace Kans
         const bool color = chunks == 1 && floating && width >= 3 &&
                            (hint == Hint::Color || (!hint && LooksLikeColor(parameter.Name)));
 
-        bool changed = false;
+        bool changed = false, reset = false;
         ImGui::PushID(parameter.Name.c_str());
-        if (instance)
-        {
-            if (OverrideMarker(overridden))
-            {
-                m_Source.Parameters.erase(parameter.Name);
-                m_Dirty = true;
-                ImGui::PopID();
-                return;
-            }
-            ImGui::SameLine();
-            ImGui::BeginGroup();
-        }
-        // Inherited values are dimmed; editing one makes it an override.
-        if (instance && !overridden)
-            ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.6f);
+        // One grid row per array element / matrix column: the label on the left, the value in the value column.
         for (uint32_t chunk = 0; chunk < chunks; ++chunk)
         {
             std::string label = parameter.Name;
@@ -275,13 +263,28 @@ namespace Kans
                 label += " col " + std::to_string(chunk % parameter.Columns);
             double* slice = values.data() + size_t(chunk) * width;
             ImGui::PushID(static_cast<int>(chunk));
+            if (!PropertyGrid::Row(label.c_str()))
+            {
+                ImGui::PopID();
+                continue;
+            }
+            if (instance)
+            {
+                // The marker leads the value cell; clicking it on any row resets the whole parameter.
+                reset |= OverrideMarker(overridden);
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(-FLT_MIN);
+            }
+            // Inherited values are dimmed; editing one makes it an override.
+            if (instance && !overridden)
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.6f);
             if (toggle)
             {
                 for (int i = 0; i < width; ++i)
                 {
                     bool flag = slice[i] != 0.0;
                     ImGui::PushID(i);
-                    if (ImGui::Checkbox(i + 1 == width ? label.c_str() : "##flag", &flag))
+                    if (ImGui::Checkbox("##flag", &flag))
                     {
                         slice[i] = flag ? 1.0 : 0.0;
                         changed  = true;
@@ -298,15 +301,15 @@ namespace Kans
                     f[i] = static_cast<float>(slice[i]);
                 bool edited = false;
                 if (color)
-                    edited = width == 4 ? ImGui::ColorEdit4(label.c_str(), f, ImGuiColorEditFlags_Float) :
-                                          ImGui::ColorEdit3(label.c_str(), f, ImGuiColorEditFlags_Float);
+                    edited = width == 4 ? ImGui::ColorEdit4("##value", f, ImGuiColorEditFlags_Float) :
+                                          ImGui::ColorEdit3("##value", f, ImGuiColorEditFlags_Float);
                 else if (hint == Hint::Range)
                 {
                     const float min = float(parameter.Hint->Min), max = float(parameter.Hint->Max);
-                    edited = ImGui::SliderScalarN(label.c_str(), ImGuiDataType_Float, f, width, &min, &max);
+                    edited = ImGui::SliderScalarN("##value", ImGuiDataType_Float, f, width, &min, &max);
                 }
                 else
-                    edited = ImGui::DragScalarN(label.c_str(), ImGuiDataType_Float, f, width, 0.01f);
+                    edited = ImGui::DragScalarN("##value", ImGuiDataType_Float, f, width, 0.01f);
                 if (edited)
                     for (int i = 0; i < width; ++i)
                         slice[i] = f[i];
@@ -330,7 +333,7 @@ namespace Kans
                     const int32_t  smin = int32_t(parameter.Hint->Min), smax = int32_t(parameter.Hint->Max);
                     const uint32_t umin = uint32_t(std::max(0.0, parameter.Hint->Min)),
                                    umax = uint32_t(std::max(0.0, parameter.Hint->Max));
-                    edited = ImGui::SliderScalarN(label.c_str(),
+                    edited = ImGui::SliderScalarN("##value",
                                                   type,
                                                   data,
                                                   width,
@@ -338,19 +341,23 @@ namespace Kans
                                                   signedValue ? static_cast<const void*>(&smax) : &umax);
                 }
                 else
-                    edited = ImGui::DragScalarN(label.c_str(), type, data, width, 0.1f);
+                    edited = ImGui::DragScalarN("##value", type, data, width, 0.1f);
                 if (edited)
                     for (int i = 0; i < width; ++i)
                         slice[i] = signedValue ? double(s[i]) : double(u[i]);
                 changed |= edited;
             }
+            if (instance && !overridden)
+                ImGui::PopStyleVar();
             ImGui::PopID();
         }
-        if (instance && !overridden)
-            ImGui::PopStyleVar();
-        if (instance)
-            ImGui::EndGroup();
         ImGui::PopID();
+        if (reset)
+        {
+            m_Source.Parameters.erase(parameter.Name);
+            m_Dirty = true;
+            return;
+        }
         if (changed)
         {
             m_Source.Parameters[parameter.Name] = std::move(values);
@@ -390,7 +397,7 @@ namespace Kans
         }
         if (!thumbnail)
         {
-            ImGui::Button(texture.IsValid() ? "..." : "None", {size, size});
+            ImGui::Button(texture.IsValid() ? "..." : "-", {size, size});
             return;
         }
         // Uploads store the image bottom row first (OpenGL convention).
@@ -412,7 +419,6 @@ namespace Kans
 
     void MaterialEditorPanel::DrawTexture(const std::string& name)
     {
-        constexpr float Size       = 48.0f;
         const auto      found      = m_Source.Textures.find(name);
         const bool      instance   = IsInstance();
         const bool      overridden = found != m_Source.Textures.end();
@@ -423,6 +429,12 @@ namespace Kans
                     current = inherited->second;
 
         ImGui::PushID(name.c_str());
+        // A grid row: the slot name in the label column; a small thumbnail and the picker in the value column.
+        if (!PropertyGrid::Row(name.c_str()))
+        {
+            ImGui::PopID();
+            return;
+        }
         if (instance)
         {
             if (OverrideMarker(overridden))
@@ -437,14 +449,12 @@ namespace Kans
         if (instance && !overridden)
             ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.6f);
         ImGui::BeginGroup();
-        DrawThumbnail(current, Size);
+        DrawThumbnail(current, ImGui::GetFrameHeight());
         ImGui::SameLine();
-        ImGui::BeginGroup();
-        ImGui::TextUnformatted(name.c_str());
         const bool pending = m_PendingTexture && m_PendingTexture->first == name;
         const std::string preview =
             pending ? "Importing..." : current.IsValid() ? ChoiceName(current) : std::string("(none)");
-        ImGui::SetNextItemWidth(-1);
+        ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::BeginCombo("##texture", preview.c_str(), ImGuiComboFlags_HeightLarge))
         {
             if (ImGui::IsWindowAppearing())
@@ -501,7 +511,6 @@ namespace Kans
                 ImGui::TextDisabled("No imported textures match.");
             ImGui::EndCombo();
         }
-        ImGui::EndGroup();
         ImGui::EndGroup();
         if (instance && !overridden)
             ImGui::PopStyleVar();
@@ -729,7 +738,9 @@ namespace Kans
     void MaterialEditorPanel::DrawParent()
     {
         const std::string current = IsInstance() ? ChoiceName(m_Source.Parent) : std::string("None");
-        if (ImGui::BeginCombo("Parent", current.c_str(), ImGuiComboFlags_HeightLarge))
+        if (!PropertyGrid::Row("Parent"))
+            return;
+        if (ImGui::BeginCombo("##parent", current.c_str(), ImGuiComboFlags_HeightLarge))
         {
             if (ImGui::Selectable("None", !IsInstance()) && IsInstance())
             {
@@ -772,8 +783,12 @@ namespace Kans
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip(IsInstance() ? "Values not overridden here come from this material." :
                                              "Choose a material to make this an instance of it.");
-        if (IsInstance() && !m_ParentError.empty())
+        if (IsInstance() && !m_ParentError.empty() && PropertyGrid::Row(""))
+        {
+            ImGui::PushTextWrapPos(0.0f);
             ImGui::TextColored({0.95f, 0.38f, 0.35f, 1.0f}, "%s", m_ParentError.c_str());
+            ImGui::PopTextWrapPos();
+        }
     }
 
     void MaterialEditorPanel::DrawParameters(const MaterialSchema& schema)
@@ -793,16 +808,18 @@ namespace Kans
             if (std::find(schema.Textures.begin(), schema.Textures.end(), name) != schema.Textures.end())
                 DrawTexture(name);
         };
+        // Each group the Shader declares is a grid group (heading band, rows with the labels on the left).
         std::set<std::string> grouped;
         for (const auto& group : schema.Groups)
         {
             for (const auto& member : group.Members)
                 grouped.insert(member);
-            ImGui::PushID(group.Name.c_str());
-            if (ImGui::CollapsingHeader(group.Name.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+            if (PropertyGrid::BeginGroup(group.Name.c_str()))
+            {
                 for (const auto& member : group.Members)
                     drawMember(member);
-            ImGui::PopID();
+                PropertyGrid::EndGroup();
+            }
         }
         // Whatever the Shader does not group: all of it for shaders without groups.
         std::vector<std::string> rest;
@@ -813,18 +830,20 @@ namespace Kans
         for (const auto& texture : schema.Textures)
             if (!grouped.count(texture))
                 rest.push_back(texture);
-        if (rest.empty())
-            return;
-        if (!schema.Groups.empty() && !ImGui::CollapsingHeader("Other", ImGuiTreeNodeFlags_DefaultOpen))
-            return;
-        for (size_t i = 0; i < rest.size(); ++i)
+        // The rest: "Other" after the Shader's groups; without groups, its parameters, then its textures.
+        const auto drawGroup = [&](const char* title, size_t begin, size_t end) {
+            if (begin == end || !PropertyGrid::BeginGroup(title))
+                return;
+            for (size_t i = begin; i < end; ++i)
+                drawMember(rest[i]);
+            PropertyGrid::EndGroup();
+        };
+        if (!schema.Groups.empty())
+            drawGroup("Other", 0, rest.size());
+        else
         {
-            if (i == parameters && schema.Groups.empty())
-            {
-                ImGui::Spacing();
-                ImGui::TextDisabled("Textures");
-            }
-            drawMember(rest[i]);
+            drawGroup("Parameters", 0, parameters);
+            drawGroup("Textures", parameters, rest.size());
         }
     }
 
@@ -948,12 +967,11 @@ namespace Kans
 
     void MaterialEditorPanel::DrawRenderState()
     {
-        ImGui::Spacing();
-        ImGui::TextDisabled("Rendering");
         // An instance edits a copy of its effective state; changed fields become overrides.
         const bool          instance = IsInstance();
         const auto*         parent   = instance ? ParentEffective() : nullptr;
         MaterialRenderState effective = parent ? parent->Render : m_Source.Render;
+        bool                any       = false;
         if (instance)
         {
             const auto& overrides = m_Source.RenderOverrides;
@@ -965,18 +983,30 @@ namespace Kans
                 effective.DoubleSided = *overrides.DoubleSided;
             if (overrides.TemporalResponse)
                 effective.TemporalResponse = *overrides.TemporalResponse;
-            const bool any =
-                overrides.AlphaMode || overrides.AlphaCutoff || overrides.DoubleSided || overrides.TemporalResponse;
-            if (any)
-            {
-                ImGui::SameLine();
-                if (ImGui::SmallButton("Use parent's"))
-                {
-                    m_Source.RenderOverrides = {};
-                    m_Dirty                  = true;
-                }
-            }
+            any = overrides.AlphaMode || overrides.AlphaCutoff || overrides.DoubleSided || overrides.TemporalResponse;
         }
+        // "Use parent's" sits at the right end of the group heading.
+        const char* useParent = "Use parent's";
+        const float buttonWidth =
+            ImGui::CalcTextSize(useParent).x + ImGui::GetStyle().FramePadding.x * 2.0f + EditorTheme::Px(4.0f);
+        if (any)
+            PropertyGrid::SetNextGroupTrailer(buttonWidth);
+        const bool open = PropertyGrid::BeginGroup("Rendering");
+        ImVec2     headingMin, headingMax;
+        if (any && PropertyGrid::LastGroupHeading(headingMin, headingMax))
+        {
+            const ImVec2 cursor = ImGui::GetCursorScreenPos();
+            ImGui::SetCursorScreenPos({headingMax.x - buttonWidth + EditorTheme::Px(4.0f),
+                                       headingMin.y + (headingMax.y - headingMin.y - ImGui::GetTextLineHeight()) * 0.5f});
+            if (ImGui::SmallButton(useParent))
+            {
+                m_Source.RenderOverrides = {};
+                m_Dirty                  = true;
+            }
+            ImGui::SetCursorScreenPos(cursor);
+        }
+        if (!open)
+            return;
         const MaterialRenderState before = effective;
         auto&                     render = instance ? effective : m_Source.Render;
         const struct
@@ -1003,7 +1033,7 @@ namespace Kans
         for (const auto& mode : modes)
             if (mode.Mode == render.AlphaMode)
                 current = &mode;
-        if (ImGui::BeginCombo("Alpha mode", current->Name))
+        if (PropertyGrid::Row("Alpha mode") && ImGui::BeginCombo("##alphaMode", current->Name))
         {
             for (const auto& mode : modes)
             {
@@ -1024,13 +1054,13 @@ namespace Kans
                                   "\nCustom shaders apply it through KansAlphaClip / KansOutputAlpha "
                                   "(#include <Kans3D/Alpha.glsl>)." :
                                   "");
-        if (render.AlphaMode == MaterialAlphaMode::Mask &&
-            ImGui::SliderFloat("Alpha cutoff", &render.AlphaCutoff, 0.0f, 1.0f, "%.2f"))
+        if (render.AlphaMode == MaterialAlphaMode::Mask && PropertyGrid::Row("Alpha cutoff") &&
+            ImGui::SliderFloat("##alphaCutoff", &render.AlphaCutoff, 0.0f, 1.0f, "%.2f"))
         {
             render.AlphaCutoff = std::clamp(render.AlphaCutoff, 0.0f, 1.0f);
             m_Dirty            = true;
         }
-        if (ImGui::Checkbox("Double-sided", &render.DoubleSided))
+        if (PropertyGrid::Row("Double-sided") && ImGui::Checkbox("##doubleSided", &render.DoubleSided))
             m_Dirty = true;
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Draw back faces too, lit with the flipped normal (leaves, cloth, thin planes).");
@@ -1057,7 +1087,7 @@ namespace Kans
         for (const auto& entry : responses)
             if (entry.Response == render.TemporalResponse)
                 response = &entry;
-        if (ImGui::BeginCombo("Temporal response", response->Name))
+        if (PropertyGrid::Row("Temporal response") && ImGui::BeginCombo("##temporalResponse", response->Name))
         {
             for (const auto& entry : responses)
             {
@@ -1090,6 +1120,7 @@ namespace Kans
                 overrides.DoubleSided = render.DoubleSided;
         }
         DrawPasses(instance, parent);
+        PropertyGrid::EndGroup();
     }
 
     void MaterialEditorPanel::DrawPasses(bool instance, const MaterialSource* parent)
@@ -1102,8 +1133,9 @@ namespace Kans
         const auto  listed = [](const std::vector<std::string>& names, const std::string& name) {
             return std::find(names.begin(), names.end(), name) != names.end();
         };
-        ImGui::Spacing();
-        ImGui::TextDisabled("Shader passes");
+        // A group inside Rendering.
+        if (!PropertyGrid::BeginGroup("Shader passes"))
+            return;
         for (const auto& pass : passes)
         {
             // The shadow pass follows Receive/Cast settings, not this list.
@@ -1111,8 +1143,14 @@ namespace Kans
                 continue;
             const bool inherited = instance && parent && listed(parent->DisabledPasses, pass.Name);
             bool       enabled   = !inherited && !listed(m_Source.DisabledPasses, pass.Name);
+            ImGui::PushID(pass.Name.c_str());
+            if (!PropertyGrid::Row(pass.Name.c_str()))
+            {
+                ImGui::PopID();
+                continue;
+            }
             ImGui::BeginDisabled(inherited);
-            if (ImGui::Checkbox(pass.Name.c_str(), &enabled))
+            if (ImGui::Checkbox("##enabled", &enabled))
             {
                 auto& disabled = m_Source.DisabledPasses;
                 if (enabled)
@@ -1125,7 +1163,9 @@ namespace Kans
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 ImGui::SetTooltip(inherited ? "Disabled by the parent material." : "Shader pass (tag %s).",
                                   pass.Tag.c_str());
+            ImGui::PopID();
         }
+        PropertyGrid::EndGroup();
     }
 
     AssetID MaterialEditorPanel::PublishedMaterial() const
@@ -1146,20 +1186,23 @@ namespace Kans
             return;
         const AssetID material = PublishedMaterial();
         const auto    uses     = material.IsValid() ? m_Usage(material) : std::vector<MaterialUse> {};
-        ImGui::Separator();
+        // A group of free-form content (a list, not rows); the ID part keeps its fold when the count changes.
         const auto title = "Used by (" + std::to_string(uses.size()) + ")###UsedBy";
-        if (!ImGui::CollapsingHeader(title.c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+        if (!PropertyGrid::BeginGroup(title.c_str()))
             return;
+        PropertyGrid::BeginFree();
         if (!material.IsValid())
-        {
             ImGui::TextDisabled("Not imported yet: save to use it in scenes.");
-            return;
-        }
-        if (uses.empty())
-        {
+        else if (uses.empty())
             ImGui::TextDisabled("No mesh in the open scene draws this material.");
-            return;
-        }
+        else
+            DrawUses(uses);
+        PropertyGrid::EndFree();
+        PropertyGrid::EndGroup();
+    }
+
+    void MaterialEditorPanel::DrawUses(const std::vector<MaterialUse>& uses)
+    {
         // Scrolls past a dozen rows: a character can use one material on many parts.
         const float rows = float(std::min<size_t>(uses.size(), 12));
         if (ImGui::BeginChild("##UsedBy", {0, rows * ImGui::GetTextLineHeightWithSpacing() + 4.0f}))
@@ -1207,9 +1250,21 @@ namespace Kans
     {
         if (m_Service && m_Service->IsReadOnly(m_File))
             ImGui::TextDisabled("Read-only plugin content");
+        // Name, parent and Shader, then the render state: grid groups as in the component cards.
+        if (PropertyGrid::BeginGroup("Material"))
+        {
+            DrawIdentity();
+            PropertyGrid::EndGroup();
+        }
+        Schema(); // The render state shows the Shader's passes once it is known.
+        DrawRenderState();
+    }
+
+    void MaterialEditorPanel::DrawIdentity()
+    {
         char name[256] = {};
         m_Source.Name.copy(name, sizeof(name) - 1);
-        if (ImGui::InputText("Name", name, sizeof(name)))
+        if (PropertyGrid::Row("Name") && ImGui::InputText("##name", name, sizeof(name)))
         {
             m_Source.Name = name;
             m_Dirty       = true;
@@ -1220,9 +1275,11 @@ namespace Kans
         const std::string shaderName  = !IsStandardShader(shownShader) ? ChoiceName(shownShader) : "Standard";
         // Disable only for instances: a disabled combo never opens, so the pair cannot
         // straddle the combo's popup window (ImGui asserts on a mismatched stack there).
+        if (!PropertyGrid::Row("Shader"))
+            return;
         if (IsInstance())
             ImGui::BeginDisabled();
-        const bool shaderOpen = ImGui::BeginCombo("Shader", shaderName.c_str());
+        const bool shaderOpen = ImGui::BeginCombo("##shader", shaderName.c_str());
         if (IsInstance())
             ImGui::EndDisabled();
         if (IsInstance() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -1251,8 +1308,6 @@ namespace Kans
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Shaders appear here once imported. Import a .shaderprog (vertex + fragment)\n"
                               "that follows the material contract, e.g. assets/shaders/Toon/Toon.shaderprog.");
-        Schema(); // The render state shows the Shader's passes once it is known.
-        DrawRenderState();
     }
 
     void MaterialEditorPanel::DrawStatus()

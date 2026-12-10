@@ -49,6 +49,9 @@ namespace Kans::PropertyGrid
             // The last group heading drawn, and room kept free at the next heading's right end.
             ImVec2 HeadingMin, HeadingMax;
             float  NextTrailer = 0.0f;
+            // Tests: headings and rows laid out while recording.
+            bool                 Recording = false;
+            std::vector<LaidOut> Recorded;
         };
         State g;
 
@@ -299,6 +302,8 @@ namespace Kans::PropertyGrid
         const bool hovered = ImGui::IsItemHovered();
         g.HeadingMin       = at;
         g.HeadingMax       = {at.x + width, at.y + height};
+        if (g.Recording)
+            g.Recorded.push_back({true, std::string(title, ImGui::FindRenderedTextEnd(title)), int(g.Groups.size()), g.HeadingMin, g.HeadingMax, 0.0f});
         auto*      draw    = ImGui::GetWindowDrawList();
         {
             // A band one step lighter than the card; nested bands step back towards it.
@@ -327,9 +332,11 @@ namespace Kans::PropertyGrid
                 ImGui::SetTooltip(*enabled ? "Turn %s off" : "Turn %s on", title);
             x = ImGui::GetItemRectMax().x + Px(6.0f);
         }
+        // As ImGui labels: "##" starts the hidden part (an ID suffix that keeps the group's state).
+        const char* titleEnd = ImGui::FindRenderedTextEnd(title);
         ImGui::PushFont(Bold(), 0.0f);
-        draw->AddText({x, textY}, ImGui::GetColorU32(enabled && !*enabled ? p.TextDim : p.Text), title);
-        const float titleRight = x + ImGui::CalcTextSize(title).x;
+        draw->AddText({x, textY}, ImGui::GetColorU32(enabled && !*enabled ? p.TextDim : p.Text), title, titleEnd);
+        const float titleRight = x + ImGui::CalcTextSize(title, titleEnd).x;
         ImGui::PopFont();
         // "N modified" from last frame's rows, at the right end (left out where it would cover the title).
         if (const int modified = storage->GetInt(modifiedID, 0))
@@ -487,6 +494,9 @@ namespace Kans::PropertyGrid
             ImGui::SetTooltip("%s", tooltip ? tooltip : label);
         ImGui::SameLine();
         g.ValueRight = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+        if (g.Recording)
+            g.Recorded.push_back({false, label, int(g.Groups.size()), start, {start.x + width, start.y + height},
+                                  ImGui::GetCursorScreenPos().x});
         ImGui::SetNextItemWidth(modified ? ImGui::GetContentRegionAvail().x - ResetReserve(true) : -FLT_MIN);
         return true;
     }
@@ -727,5 +737,16 @@ namespace Kans::PropertyGrid
         for (int other = 0; other < 3; ++other)
             if (other != axis)
                 value[other] = std::abs(before) > 1e-6f ? value[other] * (value[axis] / before) : value[axis];
+    }
+
+    void StartRecording()
+    {
+        g.Recorded.clear();
+        g.Recording = true;
+    }
+    std::vector<LaidOut> StopRecording()
+    {
+        g.Recording = false;
+        return std::move(g.Recorded);
     }
 } // namespace Kans::PropertyGrid

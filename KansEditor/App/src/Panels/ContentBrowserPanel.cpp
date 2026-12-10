@@ -1605,23 +1605,22 @@ namespace Kans
         }
 
         ImGui::Spacing();
-        if (ImGui::CollapsingHeader("Details", ImGuiTreeNodeFlags_DefaultOpen) && PropertyGrid::Begin("##Details", 72.0f))
+        if (PropertyGrid::BeginGroup("Details"))
         {
             if (!entry.Directory)
                 PropertyGrid::Text("Size", FormatSize(entry.Size));
             PropertyGrid::Text("Modified", FormatTime(entry.Modified));
             const auto folder = path.parent_path().lexically_relative(m_Root).generic_u8string();
             PropertyGrid::Text("Folder", folder == "." ? m_Root.filename().u8string() : folder);
-            PropertyGrid::End();
+            PropertyGrid::EndGroup();
         }
 
         const auto* status = entry.Directory ? nullptr : StatusOf(path);
         if (!status)
             return;
-        if (!ImGui::CollapsingHeader("Asset", ImGuiTreeNodeFlags_DefaultOpen))
+        if (!PropertyGrid::BeginGroup("Asset"))
             return;
         const auto& source = status->Source;
-        if (PropertyGrid::Begin("##Asset", 72.0f))
         {
             PropertyGrid::Row("Source ID");
             ImGui::AlignTextToFramePadding();
@@ -1671,7 +1670,7 @@ namespace Kans
                 else
                     ImGui::TextDisabled("Not imported");
             }
-            PropertyGrid::End();
+            PropertyGrid::EndGroup();
         }
         if (status->Products && m_Registry && ImGui::TreeNode("Products"))
         {

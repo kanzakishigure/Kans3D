@@ -79,6 +79,7 @@ namespace Kans
         void DrawPasses(bool instance, const MaterialSource* parent);
         // The open scene's entities and slots using the published material; click to select.
         void DrawUsedBy();
+        void DrawUses(const std::vector<MaterialUse>& uses);
         // The published Material of the open file, or invalid.
         AssetID PublishedMaterial() const;
         // Instances: a parent material whose values are inherited unless overridden.
@@ -98,6 +99,8 @@ namespace Kans
         // The inner panels: name, parent, Shader and render state; parameters and textures; the status line under
         // the Used By list.
         void DrawDetails();
+        // Name, parent and Shader rows.
+        void DrawIdentity();
         void DrawStatus();
         std::string CurrentText() const;
         // Undo history of the edited source, as serialized snapshots. An edit is

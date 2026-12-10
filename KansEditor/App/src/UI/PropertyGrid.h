@@ -1,6 +1,7 @@
 #pragma once
 #include <functional>
 #include <string>
+#include <vector>
 #include <glm/glm.hpp>
 #include <imgui.h>
 
@@ -74,4 +75,16 @@ namespace Kans::PropertyGrid
     // Uniform scale: after `axis` changed from `before`, the other axes keep their ratio to it
     // (or take its value when it was zero).
     void KeepRatio(glm::vec3& value, int axis, float before);
+
+    // ---- For tests: what was laid out while recording ----
+    struct LaidOut
+    {
+        bool        Group = false; // A group heading; otherwise a row.
+        std::string Text;          // The heading's title or the row's label.
+        int         Depth = 0;     // Groups open around it (a heading counts its own group).
+        ImVec2      Min, Max;      // The heading band, or the row (label column to value end, one line).
+        float       ValueX = 0.0f; // Rows: where the value cell starts.
+    };
+    void                 StartRecording();
+    std::vector<LaidOut> StopRecording();
 } // namespace Kans::PropertyGrid
