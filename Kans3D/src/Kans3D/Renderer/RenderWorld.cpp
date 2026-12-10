@@ -544,6 +544,11 @@ namespace Kans
             return SpriteGroup {};
         }();
         m_SpritePositions.clear();
+        // Restored prefab parts can have new handles and the same sort keys. Remove all
+        // dirty mesh entries before inserting any replacements with those keys.
+        for (auto handle : m_Dirty)
+            if (auto old = m_Records.find(handle); old != m_Records.end() && old->second.Mesh)
+                m_Order.erase(old->second.Sort);
         for (auto handle : m_Dirty)
         {
             ++m_Stats.EntitiesVisited;
@@ -605,7 +610,6 @@ namespace Kans
             {
                 if (old->second.Mesh)
                 {
-                    m_Order.erase(old->second.Sort);
                     auto users = m_MeshUsers.find(old->second.Mesh->Mesh.Mesh);
                     if (users != m_MeshUsers.end())
                     {
