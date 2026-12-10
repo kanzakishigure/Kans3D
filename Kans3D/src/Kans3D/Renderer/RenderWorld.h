@@ -87,6 +87,8 @@ namespace Kans
         std::unordered_set<UUID> CollectDynamicShadowEntities() const;
         bool IsIsolated(const ViewHighlights& highlights, UUID entity, UUID instanceRoot, uint32_t slot) const;
         const Stats&                  GetStats() const { return m_Stats; }
+        // Counts the scene's render-relevant changes (component patches, transforms, removals).
+        uint64_t                      GetChangeCount() const { return m_ChangeCount; }
         const std::vector<DrawProxy>& GetEntityDraws(entt::entity entity) const;
         void                          SetValidationEnabled(bool enabled) { m_Validate = enabled; }
         // Debug-only full reference extraction. Throws with the stale UUID.
@@ -122,7 +124,11 @@ namespace Kans
             std::vector<UUID>                 Ancestors;
         };
         Record                                   ExtractEntity(Entity entity) const;
-        void                                     Dirty(entt::entity entity) { m_Dirty.insert(entity); }
+        void                                     Dirty(entt::entity entity)
+        {
+            m_Dirty.insert(entity);
+            ++m_ChangeCount;
+        }
         void                                     AssetChanged(AssetID asset);
         Scene*                                                        m_Scene = nullptr;
         std::vector<DrawProxy>                                        m_ProceduralDraws;
@@ -131,6 +137,7 @@ namespace Kans
         std::vector<AreaLight>                                        m_ProceduralAreaLights;
         std::optional<DirLight>                                       m_ProceduralDirectional;
         std::unordered_set<entt::entity>         m_Dirty;
+        uint64_t                                 m_ChangeCount = 0;
         std::unordered_map<entt::entity, Record> m_Records;
         std::map<Order, entt::entity>            m_Order;
         std::map<size_t, entt::entity>           m_SpriteOrder;

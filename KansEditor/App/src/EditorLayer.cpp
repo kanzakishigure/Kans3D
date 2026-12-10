@@ -316,6 +316,7 @@ namespace Kans
         // The UI Designer's preview and scene backdrop hold asset leases.
         m_UIDesignerPanel.SetRenderer({}, {});
         m_UIDesignerPanel.SetScene({}, {});
+        m_UIDesignerPanel.SetResolvers({}, {});
         m_UIDesignerScene.reset();
         (void)m_Preferences.Flush();
         if (m_Viewport)

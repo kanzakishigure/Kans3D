@@ -363,6 +363,16 @@ namespace Kans
         m_RenderTexturePanel.SetResources(m_Viewport->GetAssetCache());
         m_MaterialPreview->SetResources(m_Viewport->GetAssetCache(), m_Viewport->GetEnvironment());
         m_UIDesignerPanel.SetRenderer(m_Viewport->GetRenderer(), m_Viewport->GetAssetCache());
+        // The designer resolves nested UI and fonts as the game does.
+        m_UIDesignerPanel.SetResolvers(
+            [assets = m_Assets.get()](AssetID id) -> Ref<const UIAsset> {
+                auto s = assets->Request<UIAsset>(id);
+                return s.IsReady() ? s.Asset : Ref<const UIAsset>();
+            },
+            [assets = m_Assets.get()](AssetID id) -> Ref<const FontAsset> {
+                auto s = assets->Request<FontAsset>(id);
+                return s.IsReady() ? s.Asset : Ref<const FontAsset>();
+            });
         m_ThumbnailRenderer->SetResources(m_Viewport->GetAssetCache(), m_Viewport->GetEnvironment());
         m_PropertiesPanel.SetAssetManager(m_Assets.get());
         m_ProjectSettingsPanel.SetAudio(AudioSystem::Get(), m_Assets.get());
@@ -960,7 +970,9 @@ namespace Kans
         m_PendingCloth.clear();
         m_VideoPreview.End();
         m_PendingVideoTargets.Clear();
-        m_UIDesignerScene.reset(); // It renders the scene being left; the designer renders the new one when shown.
+        // It renders the scene being left; the designer renders the new one when shown.
+        m_UIDesignerPanel.ClearSceneBackdrop();
+        m_UIDesignerScene.reset();
         m_ActiveScene = std::move(scene);
         auto visibilityKey = EditorVisibilityStore::ProjectKey(path, KansFileSystem::GetProjectRoot());
         // The editor camera is kept under the same key as the Hierarchy's eye column. A scene

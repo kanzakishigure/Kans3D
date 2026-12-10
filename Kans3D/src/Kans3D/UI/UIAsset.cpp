@@ -105,7 +105,8 @@ namespace Kans
                 glm::any(glm::lessThan(r.Size, glm::vec2(0))))
                 throw std::runtime_error("Invalid rect: anchor range, pivot, size or non-finite value");
         }
-        UIWidget ReadWidget(const YAML::Node& n, size_t depth, size_t& count)
+        // `migrated` collects the Panels whose fill was read from Color as BackgroundColor.
+        UIWidget ReadWidget(const YAML::Node& n, size_t depth, size_t& count, std::set<uint64_t>& migrated)
         {
             if (depth > 128 || ++count > 100000)
                 throw std::runtime_error("UI widget tree limit exceeded");
@@ -133,13 +134,14 @@ namespace Kans
             {
                 w.Properties["BackgroundColor"] = YAML::Clone(w.Properties["Color"]);
                 w.Properties.remove("Color");
+                migrated.insert(w.ID);
             }
             if (n["Children"])
             {
                 if (!n["Children"].IsSequence())
                     throw std::runtime_error("Children must be a sequence");
                 for (auto c : n["Children"])
-                    w.Children.push_back(ReadWidget(c, depth + 1, count));
+                    w.Children.push_back(ReadWidget(c, depth + 1, count, migrated));
             }
             return w;
         }
@@ -391,9 +393,10 @@ namespace Kans
             d.Match = n["Match"].as<float>(.5f);
             if (!n["Widgets"] || !n["Widgets"].IsSequence())
                 throw std::runtime_error("Widgets must be a sequence");
-            size_t count = 0;
+            size_t             count = 0;
+            std::set<uint64_t> migrated;
             for (auto w : n["Widgets"])
-                d.Widgets.push_back(ReadWidget(w, 0, count));
+                d.Widgets.push_back(ReadWidget(w, 0, count, migrated));
             if (n["Exposed"])
             {
                 if (!n["Exposed"].IsSequence())
@@ -401,6 +404,10 @@ namespace Kans
                 for (auto e : n["Exposed"])
                     d.Exposed.push_back(
                         {e["Name"].as<std::string>(), e["WidgetID"].as<uint64_t>(), e["Property"].as<std::string>()});
+                // An exposed fill of a migrated Panel follows it; its public name stays.
+                for (auto& e : d.Exposed)
+                    if (e.Property == "Color" && migrated.count(e.WidgetID))
+                        e.Property = "BackgroundColor";
             }
             auto valid = ValidateUI(d);
             if (auto e = std::get_if<AssetError>(&valid))

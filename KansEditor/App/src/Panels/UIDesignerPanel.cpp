@@ -6,6 +6,8 @@
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Text/FontSystem.h"
 #include "Kans3D/Scene/Scene.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
@@ -19,6 +21,7 @@ namespace Kans
         constexpr float TreeWidth = 240.0f, DetailsWidth = 320.0f;
         // While the scene is being edited its backdrop is rendered again at most this often.
         constexpr double SceneRefreshSeconds = 0.25;
+        constexpr float  MaxPreviewSide      = 4096.0f;
 
         struct Preset
         {
@@ -190,11 +193,15 @@ namespace Kans
     {
         if (!m_Layout || m_LayoutDirty)
         {
-            m_Layout = std::make_shared<UIInstance>(CreateRef<const UIAsset>(m_Data));
-            (void)m_Layout->Refresh(); // Builds the widget tree; a failed build shows an empty canvas.
+            m_Layout      = std::make_shared<UIInstance>(CreateRef<const UIAsset>(m_Data), m_UIResolver);
             m_LayoutDirty = false;
         }
-        m_Layout->Update(m_Resolution);
+        // Builds the widget tree, and again once nested UI assets are ready; a failure keeps the last tree.
+        const auto refreshed = m_Layout->Refresh();
+        const auto* error    = std::get_if<AssetError>(&refreshed);
+        m_LayoutError        = error ? error->Message : std::string();
+        // Laid out with the fonts the game and the preview use (text that fits its size measures the same).
+        m_Layout->Update(m_Resolution, &FontSystem::Default(), m_FontResolver);
         return *m_Layout;
     }
 
@@ -489,6 +496,11 @@ namespace Kans
             ImGui::SameLine();
             ImGui::TextDisabled("%s", m_Status.c_str());
         }
+        if (!m_LayoutError.empty())
+        {
+            ImGui::SameLine();
+            ImGui::TextColored(EditorTheme::Colors().Warning, ICON_FA_TRIANGLE_EXCLAMATION "  %s", m_LayoutError.c_str());
+        }
     }
 
     void UIDesignerPanel::DrawBackgroundChoice()
@@ -663,9 +675,26 @@ namespace Kans
     {
         m_PreviewImage = {};
         m_Preview.reset();
-        m_Renderer = std::move(renderer);
+        m_Renderer      = std::move(renderer);
+        m_PreviewAssets = std::move(assets);
         if (m_Renderer)
-            m_Preview = std::make_unique<UIPreviewRenderer>(m_Renderer, std::move(assets));
+            m_Preview = std::make_unique<UIPreviewRenderer>(m_Renderer, m_PreviewAssets);
+    }
+
+    void UIDesignerPanel::ClearSceneBackdrop()
+    {
+        m_SceneImage = {};
+        m_SceneShown.reset();
+        // The preview keeps its last background; a new one holds nothing of the old scene.
+        if (m_Preview)
+            SetRenderer(m_Renderer, m_PreviewAssets);
+    }
+
+    void UIDesignerPanel::SetResolvers(UIAssetResolver ui, UIInstance::FontResolver fonts)
+    {
+        m_UIResolver   = std::move(ui);
+        m_FontResolver = std::move(fonts);
+        m_LayoutDirty  = true;
     }
 
     void UIDesignerPanel::SetScene(SceneSource scene, SceneRenderer render, SceneVersion version)
@@ -725,17 +754,20 @@ namespace Kans
             const ImVec2 dpi = ImGui::GetIO().DisplayFramebufferScale;
             pixels *= zoom * glm::vec2(dpi.x > 0 ? dpi.x : 1.0f, dpi.y > 0 ? dpi.y : 1.0f);
         }
+        // At most 4096 pixels a side, keeping the aspect (as the preview does), for the scene image too.
+        pixels = glm::max(glm::round(pixels * std::min(1.0f, MaxPreviewSide / std::max(pixels.x, pixels.y))),
+                          glm::vec2(1));
         UIPreviewOptions options;
-        options.Size = glm::uvec2(glm::max(glm::round(pixels), glm::vec2(1)));
+        options.Size = glm::uvec2(pixels);
         switch (Background())
         {
             case Backdrop::Scene: {
                 const auto      scene   = m_SceneSource();
-                const uint64_t  version = m_SceneVersion ? m_SceneVersion() : 0;
-                const glm::mat4 camera  = scene->GetWorldTransform(scene->GetCameraEntity());
-                const double    now     = ImGui::GetTime();
-                const bool      other   = m_SceneShown.lock() != scene || m_SceneSize != options.Size;
-                const bool      edited  = version != m_SceneVersionShown || camera != m_SceneCameraShown ||
+                const uint64_t version = m_SceneVersion ? m_SceneVersion() : 0;
+                const uint64_t changes = scene->GetRenderWorld().GetChangeCount();
+                const double   now     = ImGui::GetTime();
+                const bool     other   = m_SceneShown.lock() != scene || m_SceneSize != options.Size;
+                const bool     edited  = version != m_SceneVersionShown || changes != m_SceneChangesShown ||
                                     !m_SceneImage.Complete;
                 if (other || (edited && now - m_SceneRenderedAt >= SceneRefreshSeconds))
                 {
@@ -743,7 +775,7 @@ namespace Kans
                     m_SceneShown        = scene;
                     m_SceneSize         = options.Size;
                     m_SceneVersionShown = version;
-                    m_SceneCameraShown  = camera;
+                    m_SceneChangesShown = changes;
                     m_SceneRenderedAt   = now;
                     ++m_SceneRevision;
                 }
@@ -779,15 +811,6 @@ namespace Kans
         const ImVec2 end = ToScreen(m_Resolution);
         draw->AddRectFilled(origin, end, Color(p.Inset));
         const auto& layout = Layout();
-        UpdatePreview(zoom);
-        // Stored bottom row first, as the game view's image.
-        if (m_PreviewImage)
-            draw->AddImage(static_cast<ImTextureID>(m_Renderer->GetDevice()->GetImGuiTextureID(m_PreviewImage)),
-                           origin,
-                           end,
-                           {0, 1},
-                           {1, 0});
-        draw->AddRect(origin, end, Color(p.TextDim, 0.6f));
 
         ImGui::SetCursorScreenPos(start);
         ImGui::InvisibleButton("##surface", {std::max(avail.x, 1.0f), std::max(avail.y, 1.0f)});
@@ -891,6 +914,17 @@ namespace Kans
             if (ImGui::IsKeyPressed(ImGuiKey_Delete))
                 DeleteSelected();
         }
+        // The image after this frame's edits, so it and the outlines show the same layout.
+        Layout();
+        UpdatePreview(zoom);
+        // Stored bottom row first, as the game view's image.
+        if (m_PreviewImage)
+            draw->AddImage(static_cast<ImTextureID>(m_Renderer->GetDevice()->GetImGuiTextureID(m_PreviewImage)),
+                           origin,
+                           end,
+                           {0, 1},
+                           {1, 0});
+        draw->AddRect(origin, end, Color(p.TextDim, 0.6f));
         // Hover and selection outlines, the resize handle, the pivot and the anchors.
         if (const auto hover = ScreenRect(m_Hovered); hover && m_Hovered != m_Selected)
             draw->AddRect({hover->x, hover->y}, {hover->z, hover->w}, Color(p.Accent, 0.5f));

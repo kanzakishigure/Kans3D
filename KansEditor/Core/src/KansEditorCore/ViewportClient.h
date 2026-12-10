@@ -81,9 +81,14 @@ namespace Kans
         void RenderEditor(const EditorCamera& camera, const std::string& name = "Editor viewport");
         bool RenderGame();
         // As RenderGame, for a backdrop under UI drawn elsewhere: the scene's own screen and world
-        // UI are left out, and the camera takes this target's aspect (unless its aspect is fixed)
-        // without changing the scene.
-        bool RenderGameBackdrop();
+        // UI are left out, and the camera takes this target's aspect without changing the scene. A
+        // camera with a fixed aspect is letterboxed (black bars) as the game view does. The image is
+        // GetBackdropTexture, of this client's size.
+        bool                                                   RenderGameBackdrop();
+        const RenderHardware::Handle<RenderHardware::Texture>& GetBackdropTexture() const { return m_Backdrop; }
+        // Whether the last render is incomplete for something still loading (assets that failed
+        // to load are not waited for).
+        bool IsWaitingForAssets() const;
 
         // A copy of the image the viewport last rendered, read back without waiting: Request
         // records the copy, Poll returns it once the GPU has finished (then forgets it).
@@ -136,6 +141,7 @@ namespace Kans
         std::vector<GizmoDraw>               m_Gizmo;
         RenderResult                         m_Last;
         RenderHardware::Handle<RenderHardware::Buffer> m_Snapshot;
+        RenderHardware::Handle<RenderHardware::Texture> m_Backdrop;
         glm::uvec2                                     m_SnapshotSize {0, 0};
 
         std::chrono::steady_clock::time_point m_StartTime = std::chrono::steady_clock::now();

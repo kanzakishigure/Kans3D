@@ -5,6 +5,7 @@
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
 #include "KansEditorCore/Renderer/EditorRenderFeatures.h"
+#include "KansEditorCore/ViewportImage.h"
 
 namespace Kans
 {
@@ -138,7 +139,66 @@ namespace Kans
 
     bool ViewportClient::RenderGame() { return RenderGameView(false); }
 
-    bool ViewportClient::RenderGameBackdrop() { return RenderGameView(true); }
+    bool ViewportClient::RenderGameBackdrop()
+    {
+        namespace RH = RenderHardware;
+        // A fixed-aspect camera renders at its aspect inside this size, as the game view letterboxes it.
+        const glm::uvec2  full   = glm::max(m_Size, glm::uvec2(1));
+        Entity            camera = m_Scene ? m_Scene->GetCameraEntity() : Entity {};
+        ViewportImageRect fit {{0, 0}, glm::vec2(full), false};
+        if (camera && camera.GetComponent<CameraComponent>().FixedAspectRatio)
+            fit = FitViewportImage(
+                {0, 0}, glm::vec2(full), camera.GetComponent<CameraComponent>().SceneCamera.GetAspectRatio());
+        const glm::uvec2 image = glm::clamp(glm::uvec2(glm::round(fit.Size)), glm::uvec2(1), full);
+        m_Size                 = image;
+        const bool hasCamera   = RenderGameView(true);
+        m_Size                 = full;
+        const auto source      = GetOutputTexture();
+        if (!source || image == full)
+        {
+            m_Backdrop = source;
+            return hasCamera;
+        }
+        auto device = m_Renderer->GetDevice();
+        if (!m_Backdrop || glm::uvec2(m_Backdrop->GetDesc().Width, m_Backdrop->GetDesc().Height) != full ||
+            m_Backdrop->GetDesc().PixelFormat != source->GetDesc().PixelFormat)
+        {
+            RH::TextureDesc desc;
+            desc.Width       = full.x;
+            desc.Height      = full.y;
+            desc.PixelFormat = source->GetDesc().PixelFormat;
+            desc.Usage = RH::TextureUsage::RenderTarget | RH::TextureUsage::Sampled | RH::TextureUsage::CopyDestination |
+                         RH::TextureUsage::CopySource;
+            desc.DebugName = "Scene backdrop (letterboxed)";
+            m_Backdrop     = device->CreateTexture(desc);
+        }
+        auto                commands = device->CreateCommandList();
+        RH::RenderingDesc   bars;
+        RH::ColorAttachment color;
+        color.Target     = m_Backdrop;
+        color.ClearColor = {0, 0, 0, 1};
+        bars.Colors.push_back(color);
+        commands->BeginRendering(bars);
+        commands->EndRendering();
+        RH::TextureCopyRegion region;
+        region.DestinationX = (full.x - image.x) / 2;
+        region.DestinationY = (full.y - image.y) / 2;
+        region.Width        = image.x;
+        region.Height       = image.y;
+        commands->CopyTextureRegion(source, {}, m_Backdrop, {}, region);
+        device->Submit(commands);
+        return hasCamera;
+    }
+
+    bool ViewportClient::IsWaitingForAssets() const
+    {
+        if (m_Last.Complete)
+            return false;
+        const auto& missing = m_Last.MissingAssets.Items;
+        return missing.empty() || std::any_of(missing.begin(), missing.end(), [](const auto& item) {
+                   return !item.second; // Still loading; an error means it failed.
+               });
+    }
 
     bool ViewportClient::RenderGameView(bool backdrop)
     {

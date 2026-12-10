@@ -33,17 +33,24 @@ namespace Kans
         struct SceneImage
         {
             RenderHardware::Handle<RenderHardware::Texture> Texture;
-            bool                                            Complete = false;
+            // Nothing left to wait for: everything loaded, or what is missing has failed.
+            bool Complete = false;
         };
         using SceneSource   = std::function<Ref<Scene>()>;
         using SceneRenderer = std::function<SceneImage(const Ref<Scene>&, glm::uvec2 size)>;
-        // A number that changes with each edit of the open scene (its undo history version).
+        // A number that changes with each edit of the open scene (its undo history version); changes
+        // that history has not recorded yet (a drag) are seen through the scene's render world.
         using SceneVersion = std::function<uint64_t()>;
         // Where the canvas image comes from (none: an empty canvas). Pass nothing before the cache goes.
         void SetRenderer(std::shared_ptr<Renderer>, std::shared_ptr<RenderAssetCache>);
         // The Scene background is rendered again for another scene, size or a reopen at once, and
         // after an edit (a new version, or the main camera moved) at most a few times a second.
         void SetScene(SceneSource scene, SceneRenderer render, SceneVersion version = {});
+        // Drops the Scene background's image (and the preview's reference to it), e.g. when the open
+        // scene is replaced; the next frame renders the new one.
+        void ClearSceneBackdrop();
+        // The project's UI and font assets, for nested UI instances and text laid out as the game does.
+        void SetResolvers(UIAssetResolver ui, UIInstance::FontResolver fonts);
 
         void Draw();
         bool Open(const std::filesystem::path& file);
@@ -75,6 +82,8 @@ namespace Kans
         void               SetBackground(Backdrop background) { m_Background = background; }
         Backdrop           Background();
         const std::string& BackgroundNote() const { return m_BackgroundNote; }
+        // Why the widget tree could not be built (a nested UI asset missing, ...); empty when it was.
+        const std::string& LayoutError() const { return m_LayoutError; }
         // The look the canvas shows the selected widget in (never saved; Normal: none).
         UIVisualState PreviewState() const { return m_PreviewState; }
         void          SetPreviewState(UIVisualState state) { m_PreviewState = state; }
@@ -137,6 +146,10 @@ namespace Kans
 
         CanvasView                                      m_Canvas;
         std::shared_ptr<Renderer>                       m_Renderer;
+        std::shared_ptr<RenderAssetCache>               m_PreviewAssets;
+        UIAssetResolver                                 m_UIResolver;
+        UIInstance::FontResolver                        m_FontResolver;
+        std::string                                     m_LayoutError;
         std::unique_ptr<UIPreviewRenderer>              m_Preview;
         RenderHardware::Handle<RenderHardware::Texture> m_PreviewImage;
         glm::uvec2                                      m_PreviewSize {0, 0};
@@ -150,8 +163,7 @@ namespace Kans
         SceneSource                                     m_SceneSource;
         SceneRenderer                                   m_SceneRenderer;
         SceneVersion                                    m_SceneVersion;
-        uint64_t                                        m_SceneVersionShown = 0;
-        glm::mat4                                       m_SceneCameraShown {1};
+        uint64_t                                        m_SceneVersionShown = 0, m_SceneChangesShown = 0;
         double                                          m_SceneRenderedAt = 0;
         SceneImage                                      m_SceneImage;
         std::weak_ptr<Scene>                            m_SceneShown;

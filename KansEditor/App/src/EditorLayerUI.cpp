@@ -687,7 +687,7 @@ namespace Kans
         m_UIDesignerScene->Resize(size);
         if (!m_UIDesignerScene->RenderGameBackdrop())
             return {};
-        return {m_UIDesignerScene->GetOutputTexture(), m_UIDesignerScene->GetLastResult().Complete};
+        return {m_UIDesignerScene->GetBackdropTexture(), !m_UIDesignerScene->IsWaitingForAssets()};
     }
 
     void EditorLayer::DrawPlayWindow()
