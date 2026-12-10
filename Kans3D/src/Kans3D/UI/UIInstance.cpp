@@ -64,6 +64,21 @@ namespace Kans
             m_ID = m_Asset->assetID;
     }
     UIInstance::UIInstance(AssetID asset, UIAssetResolver resolver) : m_ID(asset), m_Resolver(std::move(resolver)) {}
+    std::shared_ptr<UIInstance> UIInstance::CreatePreviewSnapshot() const
+    {
+        auto       snapshot = std::make_shared<UIInstance>(*this);
+        const auto detach   = [](auto& w) {
+            w.Data.Properties.reset(YAML::Clone(w.Data.Properties));
+            w.State.reset(YAML::Clone(w.State));
+        };
+        detach(snapshot->m_CanvasRoot);
+        Visit(snapshot->m_Widgets, detach);
+        for (auto& [key, properties] : snapshot->m_Changes)
+            for (auto& [property, value] : properties)
+                value.reset(YAML::Clone(value));
+        return snapshot;
+    }
+
     std::variant<bool, AssetError> UIInstance::Refresh()
     {
         auto asset = m_Resolver && m_ID.IsValid() ? m_Resolver(m_ID) : m_Asset;
@@ -101,6 +116,7 @@ namespace Kans
                     UIRuntimeWidget w;
                     w.TreeOrder = result.size();
                     w.Data      = node;
+                    w.Data.Properties.reset(YAML::Clone(node.Properties));
                     w.Data.Children.clear();
                     w.Key      = scope + std::to_string(node.ID);
                     w.Path     = path.empty() ? node.Name : path + '/' + node.Name;
@@ -137,6 +153,7 @@ namespace Kans
                                 auto target = find(data.Widgets);
                                 if (!target)
                                     throw std::runtime_error("Exposed widget ID unavailable: " + name);
+                                target->Properties.reset(YAML::Clone(target->Properties));
                                 auto applied = UISetProperty(*target, e->Property, p.second);
                                 if (auto err = std::get_if<AssetError>(&applied))
                                     throw std::runtime_error(err->Message);
@@ -213,6 +230,7 @@ namespace Kans
             m_Sources = std::move(sources);
             m_Dirty   = true;
             ++m_Revision;
+            ++m_RenderRevision;
             Visit(m_Widgets, [&](auto& w) {
                 if (w.Data.Type == UIWidgetType::Slider)
                     SetValue(w.Path, YAML::Node(UIProperty<float>(w.Data, "Value", 0)));
@@ -231,7 +249,8 @@ namespace Kans
         m_Stats = {};
         if (!m_Asset || canvas.x <= 0 || canvas.y <= 0)
             return;
-        m_Dirty |= canvas != m_Canvas;
+        const bool canvasChanged = canvas != m_Canvas;
+        m_Dirty |= canvasChanged;
         m_Canvas      = canvas;
         const auto& d = m_Asset->GetData();
         m_PixelScale  = d.ScaleMode == UIScaleMode::ConstantPixelSize ?
@@ -454,6 +473,8 @@ namespace Kans
             if (!layoutAgain)
                 break;
         }
+        if (canvasChanged || m_Stats.RectsResolved || m_Stats.TextsLaidOut)
+            ++m_RenderRevision;
     }
     UIRuntimeWidget* UIInstance::MutableFind(const std::string& path)
     {
@@ -502,6 +523,7 @@ namespace Kans
             return true;
         if (std::holds_alternative<AssetError>(UISetProperty(w->Data, p, v)))
             return false;
+        ++m_RenderRevision;
         if (path.empty())
         {
             if (p == "Rect")

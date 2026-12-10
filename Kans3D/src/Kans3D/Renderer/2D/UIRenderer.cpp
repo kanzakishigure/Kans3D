@@ -80,7 +80,8 @@ void main() {
             }
         }
     } // namespace
-    bool UIRenderer::Prepare(std::vector<ViewUI>& uis, RenderAssetCache* assets, glm::uvec2 viewport)
+    bool
+    UIRenderer::Prepare(std::vector<ViewUI>& uis, RenderAssetCache* assets, glm::uvec2 viewport, StaticPreview* preview)
     {
         bool complete = true;
         m_Stats       = {};
@@ -101,14 +102,24 @@ void main() {
             m_WhiteSampler = m_Renderer.GetDevice()->CreateSampler({});
         }
         auto fontsByID = [&](AssetID id) -> Ref<const FontAsset> {
+            if (preview)
+                preview->Dependencies.insert(id);
             if (!assets)
+            {
+                complete &= !preview;
                 return {};
+            }
             auto s = assets->GetAssetManager().Request<FontAsset>(id);
-            complete &= s.State != AssetLoadState::Loading;
+            complete &= preview ? s.IsReady() : s.State != AssetLoadState::Loading;
             return s.IsReady() ? s.Asset : Ref<const FontAsset>();
         };
         auto& fonts = FontSystem::Default();
         fonts.SetResolver(fontsByID);
+        struct ResetFontResolver
+        {
+            FontSystem& Fonts;
+            ~ResetFontResolver() { Fonts.SetResolver({}); }
+        } resetResolver {fonts};
         for (auto& ui : uis)
         {
             if (!ui.Instance)
@@ -116,15 +127,17 @@ void main() {
                 complete = false;
                 continue;
             }
-            auto refresh = ui.Instance->Refresh();
-            if (std::holds_alternative<AssetError>(refresh))
+            if (!preview && std::holds_alternative<AssetError>(ui.Instance->Refresh()))
                 complete = false;
             if (!ui.Instance->Data())
                 continue;
             ui.Instance->Update(
                 ui.Screen ? glm::vec2(viewport) : ui.Instance->Data()->ReferenceResolution, &fonts, fontsByID);
+            if (preview)
+                ui.Instance->ApplyStaticVisualState(preview->Override);
             Walk(ui.Instance->Widgets(), [&](const auto& w) {
-                if (w.Visible && (w.Data.Type == UIWidgetType::Image || UIInteractive(w.Data.Type)) && assets)
+                if (w.Visible && (w.Data.Type == UIWidgetType::Image || UIInteractive(w.Data.Type)) && assets &&
+                    !preview)
                 {
                     auto id = w.HasVisualTexture ? w.VisualTexture :
                                                    AssetID::FromString(UIProperty<std::string>(w.Data, "Texture", ""));
@@ -149,11 +162,15 @@ void main() {
             Walk(ui.Instance->Widgets(), [&](const auto& w) {
                 if (w.Visible)
                     for (auto& q : w.Text.Glyphs)
-                        complete &= q.Ready || q.Position.x == q.Position.z || q.Position.y == q.Position.w;
+                    {
+                        const bool ready = q.Ready || q.Position.x == q.Position.z || q.Position.y == q.Position.w;
+                        complete &= ready;
+                        if (preview)
+                            preview->PendingGlyphs |= !ready;
+                    }
             });
-            Build(ui, assets);
+            complete &= Build(ui, assets, preview);
         }
-        fonts.SetResolver({});
         for (auto it = m_Geometry.begin(); it != m_Geometry.end();)
             if (it->second.Instance.expired())
                 it = m_Geometry.erase(it);
@@ -161,8 +178,9 @@ void main() {
                 ++it;
         return complete;
     }
-    void UIRenderer::Build(const ViewUI& ui, RenderAssetCache* assets)
+    bool UIRenderer::Build(const ViewUI& ui, RenderAssetCache* assets, StaticPreview* preview)
     {
+        bool     complete = true;
         Geometry g;
         g.Instance = ui.Instance;
         std::vector<Vertex>                                 vertices;
@@ -219,7 +237,17 @@ void main() {
             {
                 auto id      = w.HasVisualTexture ? w.VisualTexture :
                                                     AssetID::FromString(UIProperty<std::string>(w.Data, "Texture", ""));
+                const bool trackTexture = preview && id.IsValid();
+                const bool ready =
+                    trackTexture && assets && assets->GetAssetManager().Request<TextureAsset>(id).IsReady();
                 auto image   = assets && id.IsValid() ? assets->GetTexture(id) : Ref<Texture2D>();
+                if (trackTexture)
+                {
+                    preview->Dependencies.insert(id);
+                    complete &= ready && bool(image);
+                    if (ready && assets->IsStreamingTextures())
+                        preview->StreamedTextures[id] = assets->GetStreamedTextureResource(id);
+                }
                 auto texture = image ? image->GetResource() : m_White;
                 auto sampler = m_WhiteSampler;
                 if (image)
@@ -348,6 +376,16 @@ void main() {
         }
         m_Stats.Batches += g.Batches.size();
         m_Geometry[ui.Instance.get()] = std::move(g);
+        return complete;
+    }
+    glm::mat4 UIRenderer::ScreenProjection(glm::uvec2 viewport)
+    {
+        glm::mat4 projection(1);
+        projection[0][0] = 2.f / viewport.x;
+        projection[1][1] = 2.f / viewport.y;
+        projection[3][0] = -1;
+        projection[3][1] = -1;
+        return projection;
     }
     void UIRenderer::Draw(RH::CommandList&         commands,
                           const ViewUI&            ui,

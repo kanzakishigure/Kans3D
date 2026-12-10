@@ -5,6 +5,22 @@
 namespace Kans
 {
     using UIAssetResolver = std::function<Ref<const UIAsset>(AssetID)>;
+    enum class UIVisualState
+    {
+        Normal,
+        Hover,
+        Pressed,
+        Disabled
+    };
+    struct UIStateOverride
+    {
+        std::string   WidgetPath;
+        UIVisualState State = UIVisualState::Normal;
+        bool          operator==(const UIStateOverride& other) const
+        {
+            return WidgetPath == other.WidgetPath && State == other.State;
+        }
+    };
     struct UIRuntimeWidget
     {
         UIWidget Data;
@@ -50,6 +66,8 @@ namespace Kans
                                     const std::string& hovered = {},
                                     const std::string& pressed = {},
                                     const std::string& focused = {});
+        std::shared_ptr<UIInstance> CreatePreviewSnapshot() const;
+        void                        ApplyStaticVisualState(const UIStateOverride*);
         bool                   SetValue(const std::string& path, const YAML::Node& value);
         YAML::Node             Value(const std::string& path) const;
         bool                   AddChild(const std::string& parent, UIWidget);
@@ -66,6 +84,7 @@ namespace Kans
         const UIData*                       Data() const { return m_Asset ? &m_Asset->GetData() : nullptr; }
         float                               PixelScale() const { return m_PixelScale; }
         uint64_t                            Revision() const { return m_Revision; }
+        uint64_t                            RenderRevision() const { return m_RenderRevision; }
         struct Statistics
         {
             size_t RectsResolved = 0, TextsLaidOut = 0, LayoutPasses = 0, MeasurePasses = 0;
@@ -74,6 +93,12 @@ namespace Kans
 
     private:
         friend class UIContext;
+        void               UpdateInteraction(float,
+                                             const std::string&,
+                                             const std::string&,
+                                             const std::string&,
+                                             bool snap,
+                                             const UIStateOverride*);
         void               Invalidate(const std::string& path, bool geometry = true);
         void               Measure(UIRuntimeWidget&, glm::vec2 available, FontSystem*, const FontResolver&);
         void               Arrange(UIRuntimeWidget&);
@@ -91,6 +116,7 @@ namespace Kans
         float                                                    m_PixelScale = 1;
         bool                                                     m_Dirty      = true;
         uint64_t                                                 m_Revision   = 0;
+        uint64_t                                                 m_RenderRevision = 0;
         Statistics                                               m_Stats;
     };
 } // namespace Kans

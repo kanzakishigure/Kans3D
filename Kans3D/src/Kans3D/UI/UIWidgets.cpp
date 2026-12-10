@@ -141,6 +141,7 @@ namespace Kans
         };
         prefix(w);
         nodes.push_back(std::move(w));
+        ++m_RenderRevision;
         if (parent)
             Invalidate(path);
         else
@@ -166,6 +167,7 @@ namespace Kans
                     if (at != i)
                         survivors.push_back(std::move(*at));
                 nodes = std::move(survivors);
+                ++m_RenderRevision;
                 if (parent)
                     Invalidate(parentPath);
                 else
@@ -175,6 +177,19 @@ namespace Kans
         return false;
     }
     void UIInstance::Tick(float seconds, const std::string& hover, const std::string& press, const std::string& focus)
+    {
+        UpdateInteraction(seconds, hover, press, focus, false, nullptr);
+    }
+    void UIInstance::ApplyStaticVisualState(const UIStateOverride* state)
+    {
+        UpdateInteraction(0, {}, {}, {}, true, state);
+    }
+    void UIInstance::UpdateInteraction(float                  seconds,
+                                       const std::string&     hover,
+                                       const std::string&     press,
+                                       const std::string&     focus,
+                                       bool                   snap,
+                                       const UIStateOverride* overrideState)
     {
         std::function<void(std::vector<UIRuntimeWidget>&)> visit = [&](auto& nodes) {
             for (auto& w : nodes)
@@ -187,6 +202,24 @@ namespace Kans
                                  w.Path == hover ? "Hovered" :
                                  w.Path == focus ? "Selected" :
                                                    "Normal";
+                    if (overrideState && w.Path == overrideState->WidgetPath)
+                    {
+                        switch (overrideState->State)
+                        {
+                            case UIVisualState::Normal:
+                                state = "Normal";
+                                break;
+                            case UIVisualState::Hover:
+                                state = "Hovered";
+                                break;
+                            case UIVisualState::Pressed:
+                                state = "Pressed";
+                                break;
+                            case UIVisualState::Disabled:
+                                state = "Disabled";
+                                break;
+                        }
+                    }
                     const auto& p      = w.Data.Properties;
                     auto        states = p["States"];
                     auto        style  = states ? states[state] : YAML::Node();
@@ -198,9 +231,18 @@ namespace Kans
                         w.FadeTo      = target;
                         w.FadeTime    = 0;
                     }
-                    w.FadeTime += std::max(0.f, seconds);
-                    float duration = UIProperty<float>(w.Data, "TransitionDuration", 0);
-                    w.Tint = glm::mix(w.FadeFrom, w.FadeTo, duration > 0 ? std::min(1.f, w.FadeTime / duration) : 1.f);
+                    if (snap)
+                    {
+                        w.Tint = w.FadeFrom = w.FadeTo;
+                        w.FadeTime          = 0;
+                    }
+                    else
+                    {
+                        w.FadeTime += std::max(0.f, seconds);
+                        float duration = UIProperty<float>(w.Data, "TransitionDuration", 0);
+                        w.Tint =
+                            glm::mix(w.FadeFrom, w.FadeTo, duration > 0 ? std::min(1.f, w.FadeTime / duration) : 1.f);
+                    }
                     YAML::Node texture = style ? style["Texture"] : YAML::Node();
                     w.HasVisualTexture = bool(texture);
                     w.VisualTexture    = AssetID::FromString(texture ? texture.as<std::string>() : "");
@@ -219,10 +261,10 @@ namespace Kans
                             child->Data.Visible = UIProperty<std::string>(w.Data, "Text", "").empty();
                     }
                 }
-                if (w.Data.Type == UIWidgetType::ScrollView && press != w.Path &&
+                if (!snap && w.Data.Type == UIWidgetType::ScrollView && press != w.Path &&
                     press.compare(0, w.Path.size() + 1, w.Path + '/') != 0)
                     w.ElasticOffset *= std::exp(-12.f * seconds);
-                if (w.Data.Type == UIWidgetType::ScrollView && glm::length(w.ScrollVelocity) > .01f &&
+                if (!snap && w.Data.Type == UIWidgetType::ScrollView && glm::length(w.ScrollVelocity) > .01f &&
                     press != w.Path && press.compare(0, w.Path.size() + 1, w.Path + '/') != 0)
                 {
                     SetValue(w.Path,

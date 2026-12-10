@@ -1,16 +1,27 @@
 #pragma once
+#include <map>
+#include <set>
 #include "Kans3D/Renderer/2D/GpuFontAtlas.h"
 #include "Kans3D/Renderer/RenderView.h"
 namespace Kans
 {
     class Renderer;
+    struct UIStateOverride;
     // Rectangular clips intersect in canvas space. Rotated panels use their canvas AABB,
     // not a rotated/stencil mask. Screen batches also use scissors; world batches clip in the fragment shader.
     class UIRenderer
     {
     public:
         explicit UIRenderer(Renderer& renderer) : m_Renderer(renderer) {}
-        bool Prepare(std::vector<ViewUI>&, RenderAssetCache*, glm::uvec2 viewport);
+        struct StaticPreview
+        {
+            const UIStateOverride*                                             Override = nullptr;
+            std::set<AssetID>                                                  Dependencies;
+            std::map<AssetID, RenderHardware::Handle<RenderHardware::Texture>> StreamedTextures;
+            bool                                                               PendingGlyphs = false;
+        };
+        bool Prepare(std::vector<ViewUI>&, RenderAssetCache*, glm::uvec2 viewport, StaticPreview* preview = nullptr);
+        static glm::mat4                                             ScreenProjection(glm::uvec2 viewport);
         void Draw(RenderHardware::CommandList&,
                   const ViewUI&,
                   const glm::mat4& deviceProjection,
@@ -42,7 +53,7 @@ namespace Kans
             RenderHardware::Handle<RenderHardware::Buffer> Vertices;
             std::vector<Batch>                             Batches;
         };
-        void                                                      Build(const ViewUI&, RenderAssetCache*);
+        bool Build(const ViewUI&, RenderAssetCache*, StaticPreview*);
         Renderer&                                                 m_Renderer;
         std::map<const UIInstance*, Geometry>                     m_Geometry;
         std::map<const FontAsset*, std::unique_ptr<GpuFontAtlas>> m_Atlases;

@@ -183,6 +183,12 @@ namespace Kans
         {}
         std::shared_ptr<RenderHardware::Device>         GetDevice();
         RenderHardware::Handle<RenderHardware::Texture> GetTextureResource(AssetID id, bool projectedDemand = false);
+        // Observe the published stream image without queuing demand or submitting work.
+        RenderHardware::Handle<RenderHardware::Texture> GetStreamedTextureResource(AssetID id) const
+        {
+            auto texture = m_TextureStreaming.Get(id);
+            return texture ? texture->GetResource() : nullptr;
+        }
         // Drain only textures reached by consumers in this view. The token is shared across views of a frame.
         RenderHardware::Handle<RenderHardware::Buffer>
                  GetMaterialParameterBuffer(const std::shared_ptr<const MaterialParameterUniforms>& parameters = {});

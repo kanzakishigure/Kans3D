@@ -993,11 +993,7 @@ namespace Kans
             c.Commands.BeginRendering(target);
             auto viewport = frame.View.Viewport;
             c.Commands.SetViewport({0, 0, float(viewport.x), float(viewport.y)});
-            glm::mat4 projection(1);
-            projection[0][0] = 2.f / viewport.x;
-            projection[1][1] = 2.f / viewport.y;
-            projection[3][0] = -1;
-            projection[3][1] = -1;
+            const auto projection      = UIRenderer::ScreenProjection(viewport);
             const auto worldProjection = DeviceProjection(frame.View.Scene.sceneCamera.camera.GetProjectionMatrix() *
                                                               frame.View.Scene.sceneCamera.viewMatrix,
                                                           c.Device.GetCoordinateConventions());
