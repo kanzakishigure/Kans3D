@@ -838,6 +838,8 @@ namespace Kans
                 drawMember(rest[i]);
             PropertyGrid::EndGroup();
         };
+        // In an ID scope of their own: a Shader may name one of its groups "Other" too.
+        ImGui::PushID("##generated");
         if (!schema.Groups.empty())
             drawGroup("Other", 0, rest.size());
         else
@@ -845,6 +847,7 @@ namespace Kans
             drawGroup("Parameters", 0, parameters);
             drawGroup("Textures", parameters, rest.size());
         }
+        ImGui::PopID();
     }
 
     void MaterialEditorPanel::DrawPreview()
