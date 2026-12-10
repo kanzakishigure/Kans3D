@@ -5,6 +5,8 @@
 #include <fstream>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Scene/Scene.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
@@ -139,6 +141,8 @@ namespace Kans
         m_Resolution  = m_Data.ReferenceResolution;
         m_LayoutDirty = true;
         m_Status.clear();
+        m_PreviewState = UIVisualState::Normal;
+        m_SceneShown.reset(); // Opening renders the scene background again.
         return true;
     }
 
@@ -184,7 +188,7 @@ namespace Kans
     {
         if (!m_Layout || m_LayoutDirty)
         {
-            m_Layout = std::make_unique<UIInstance>(CreateRef<const UIAsset>(m_Data));
+            m_Layout = std::make_shared<UIInstance>(CreateRef<const UIAsset>(m_Data));
             (void)m_Layout->Refresh(); // Builds the widget tree; a failed build shows an empty canvas.
             m_LayoutDirty = false;
         }
@@ -472,11 +476,71 @@ namespace Kans
         ImGui::Checkbox(ICON_FA_MAGNET, &m_Snap);
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Snap to whole pixels and to the parent's edges and centre");
+        ImGui::SameLine();
+        ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
+        ImGui::SameLine();
+        DrawBackgroundChoice();
+        ImGui::SameLine();
+        DrawStateChoice();
         if (!m_Status.empty())
         {
             ImGui::SameLine();
             ImGui::TextDisabled("%s", m_Status.c_str());
         }
+    }
+
+    void UIDesignerPanel::DrawBackgroundChoice()
+    {
+        const char* names[] {"Scene", "Grid", "Color"};
+        const auto  shown = Background();
+        ImGui::SetNextItemWidth(EditorTheme::Px(110.0f));
+        if (ImGui::BeginCombo("##background", names[int(shown)]))
+        {
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto choice = Backdrop(i);
+                // Scene stays chosen while it cannot show; the canvas shows the grid meanwhile.
+                if (ImGui::Selectable(names[i], m_Background == choice))
+                    m_Background = choice;
+                if (choice == Backdrop::Scene && ImGui::IsItemHovered() && !m_BackgroundNote.empty())
+                    ImGui::SetTooltip("%s", m_BackgroundNote.c_str());
+            }
+            ImGui::EndCombo();
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s",
+                              m_BackgroundNote.empty() ?
+                                  "Canvas background: the open scene from its main camera, a grid or a colour" :
+                                  m_BackgroundNote.c_str());
+        if (shown == Backdrop::Color)
+        {
+            ImGui::SameLine();
+            ImGui::ColorEdit4("##backgroundColor",
+                              &m_BackgroundColor.x,
+                              ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_NoLabel |
+                                  ImGuiColorEditFlags_NoAlpha);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Background colour (not saved in the asset)");
+        }
+    }
+
+    void UIDesignerPanel::DrawStateChoice()
+    {
+        const char* names[] {"Normal", "Hover", "Pressed", "Disabled"};
+        const bool  states = SelectionHasStates();
+        ImGui::SetNextItemWidth(EditorTheme::Px(100.0f));
+        ImGui::BeginDisabled(!states);
+        if (ImGui::BeginCombo("##state", names[states ? int(m_PreviewState) : 0]))
+        {
+            for (int i = 0; i < 4; ++i)
+                if (ImGui::Selectable(names[i], int(m_PreviewState) == i))
+                    SetPreviewState(UIVisualState(i)); // A look to preview, not an edit of the asset.
+            ImGui::EndCombo();
+        }
+        ImGui::EndDisabled();
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip(states ? "Show the selected widget in this state (preview only, not saved)" :
+                                       "The selected widget has no Normal / Hover / Pressed / Disabled looks");
     }
 
     void UIDesignerPanel::DrawPalette()
@@ -593,89 +657,101 @@ namespace Kans
         }
     }
 
-    void UIDesignerPanel::DrawWidget(const UIRuntimeWidget& w, ImVec2 origin, float zoom)
+    void UIDesignerPanel::SetRenderer(std::shared_ptr<Renderer> renderer, std::shared_ptr<RenderAssetCache> assets)
     {
-        if (!w.Data.Visible)
-            return;
-        auto*        draw = ImGui::GetWindowDrawList();
-        const ImVec2 a {origin.x + w.Bounds.x * zoom, origin.y + w.Bounds.y * zoom};
-        const ImVec2 b {origin.x + w.Bounds.z * zoom, origin.y + w.Bounds.w * zoom};
-        const auto&  d       = w.Data;
-        const float  opacity = w.Opacity;
-        const auto   fill    = UIVec4(d.Properties["Color"], DefaultFill(d.Type));
-        if (fill.a > 0)
-            draw->AddRectFilled(a, b, Color(fill, opacity), d.Type == UIWidgetType::Button ? 4.0f * zoom : 0.0f);
-        const auto& p = EditorTheme::Colors();
-        // Each type's schematic content.
-        const float scale = std::max(m_Layout ? m_Layout->PixelScale() : 1.0f, 1e-3f);
-        const auto  text  = [&](const std::string& value, glm::vec4 color, float size) {
-            if (value.empty())
-                return;
-            const float  px     = std::clamp(size * scale * zoom, 4.0f, 300.0f);
-            ImFont*      font   = ImGui::GetFont();
-            const auto   h      = UIProperty<std::string>(d, "HorizontalAlignment", "Left");
-            const auto   v      = UIProperty<std::string>(d, "VerticalAlignment", "Top");
-            const bool   wrap   = UIProperty<bool>(d, "Wrap", true);
-            const ImVec2 extent = font->CalcTextSizeA(px, FLT_MAX, wrap ? b.x - a.x : 0.0f, value.c_str());
-            ImVec2       at     = a;
-            if (h == "Center")
-                at.x = (a.x + b.x - extent.x) * 0.5f;
-            else if (h == "Right")
-                at.x = b.x - extent.x;
-            if (v == "Center")
-                at.y = (a.y + b.y - extent.y) * 0.5f;
-            else if (v == "Bottom")
-                at.y = b.y - extent.y;
-            const ImVec4 clip {a.x, a.y, b.x, b.y};
-            draw->AddText(font, px, at, Color(color, opacity), value.c_str(), nullptr, wrap ? b.x - a.x : 0.0f, &clip);
-        };
-        switch (d.Type)
+        m_PreviewImage = {};
+        m_Preview.reset();
+        m_Renderer = std::move(renderer);
+        if (m_Renderer)
+            m_Preview = std::make_unique<UIPreviewRenderer>(m_Renderer, std::move(assets));
+    }
+
+    void UIDesignerPanel::SetScene(SceneSource scene, SceneRenderer render)
+    {
+        m_SceneSource   = std::move(scene);
+        m_SceneRenderer = std::move(render);
+        m_SceneImage    = {};
+        m_SceneShown.reset();
+    }
+
+    UIDesignerPanel::Backdrop UIDesignerPanel::Background()
+    {
+        m_BackgroundNote.clear();
+        if (m_Background != Backdrop::Scene)
+            return m_Background;
+        const auto scene = m_SceneSource ? m_SceneSource() : nullptr;
+        if (!scene || !m_SceneRenderer)
+            m_BackgroundNote = "No scene is open, so the canvas shows the grid.";
+        else if (!scene->GetCameraEntity())
+            m_BackgroundNote = "The open scene has no main camera (a camera marked Primary), so the canvas shows the grid.";
+        return m_BackgroundNote.empty() ? Backdrop::Scene : Backdrop::Grid;
+    }
+
+    bool UIDesignerPanel::SelectionHasStates()
+    {
+        const UIWidget* w = Find(m_Selected);
+        return w && UIInteractive(w->Type);
+    }
+
+    ImVec2 UIDesignerPanel::ToScreen(glm::vec2 canvas) const
+    {
+        return {m_Canvas.Origin.x + canvas.x * m_Canvas.Zoom, m_Canvas.Origin.y + canvas.y * m_Canvas.Zoom};
+    }
+
+    std::optional<glm::vec4> UIDesignerPanel::ScreenRect(uint64_t id)
+    {
+        const auto* w = RuntimeOf(id);
+        if (!w)
+            return std::nullopt;
+        const ImVec2 a = ToScreen({w->Bounds.x, w->Bounds.y}), b = ToScreen({w->Bounds.z, w->Bounds.w});
+        return glm::vec4(a.x, a.y, b.x, b.y);
+    }
+
+    void UIDesignerPanel::UpdatePreview(float zoom)
+    {
+        if (!m_Preview || !m_Layout)
         {
-            case UIWidgetType::Text:
-                text(UIProperty<std::string>(d, "Text", ""),
-                     UIVec4(d.Properties["Color"], glm::vec4(1)),
-                     UIProperty<float>(d, "Size", 16));
-                break;
-            case UIWidgetType::Image:
-                if (!UIProperty<std::string>(d, "Texture", "").empty())
-                    draw->AddText({a.x + 4, a.y + 4}, Color(p.TextDim), ICON_FA_IMAGE);
-                break;
-            case UIWidgetType::Toggle:
-                if (UIProperty<bool>(d, "IsOn", false))
-                    draw->AddText({(a.x + b.x) * 0.5f - 6, (a.y + b.y) * 0.5f - 8}, Color(p.Accent), ICON_FA_CHECK);
-                break;
-            case UIWidgetType::Slider: {
-                const float min = UIProperty<float>(d, "Min", 0), max = UIProperty<float>(d, "Max", 1);
-                const float t =
-                    max > min ? std::clamp((UIProperty<float>(d, "Value", 0) - min) / (max - min), 0.0f, 1.0f) : 0;
-                const float y = (a.y + b.y) * 0.5f, x = a.x + (b.x - a.x) * t;
-                draw->AddRectFilled({a.x, y - 2 * zoom}, {x, y + 2 * zoom}, Color(p.Accent));
-                draw->AddCircleFilled({x, y}, std::max(3.0f, (b.y - a.y) * 0.4f), Color(p.Text));
-                break;
-            }
-            case UIWidgetType::InputField: {
-                const auto value = UIProperty<std::string>(d, "Text", "");
-                text(value.empty() ? UIProperty<std::string>(d, "Placeholder", "") : value,
-                     value.empty() ? glm::vec4(1, 1, 1, .4f) : UIVec4(d.Properties["TextColor"], glm::vec4(1)),
-                     UIProperty<float>(d, "Size", 16));
+            m_PreviewImage = {};
+            return;
+        }
+        // Scaling with the screen size scales the layout with the image, so the image can have the
+        // canvas's pixels on screen; constant pixel sizes lay out as the canvas only at its resolution.
+        glm::vec2 pixels = m_Resolution;
+        if (m_Data.ScaleMode == UIScaleMode::ScaleWithScreenSize)
+        {
+            const ImVec2 dpi = ImGui::GetIO().DisplayFramebufferScale;
+            pixels *= zoom * glm::vec2(dpi.x > 0 ? dpi.x : 1.0f, dpi.y > 0 ? dpi.y : 1.0f);
+        }
+        UIPreviewOptions options;
+        options.Size = glm::uvec2(glm::max(glm::round(pixels), glm::vec2(1)));
+        switch (Background())
+        {
+            case Backdrop::Scene: {
+                const auto scene = m_SceneSource();
+                if (m_SceneShown.lock() != scene || m_SceneSize != options.Size || !m_SceneImage.Complete)
+                {
+                    m_SceneImage = m_SceneRenderer(scene, options.Size);
+                    m_SceneShown = scene;
+                    m_SceneSize  = options.Size;
+                    ++m_SceneRevision;
+                }
+                options.Background = UIPreviewBackground::Texture {m_SceneImage.Texture, m_SceneRevision};
                 break;
             }
-            case UIWidgetType::UIInstance:
-                draw->AddRect(a, b, Color(p.TypeScene, 0.8f), 0, 0, 1.5f);
-                draw->AddText({a.x + 4, a.y + 4}, Color(p.TypeScene), ICON_FA_DESKTOP " UI");
+            case Backdrop::Grid:
+                options.Background = UIPreviewBackground::Grid {};
                 break;
-            default:
+            case Backdrop::Color:
+                options.Background = UIPreviewBackground::Color {m_BackgroundColor};
                 break;
         }
-        // A faint outline marks every widget's rectangle.
-        draw->AddRect(a, b, Color(p.TextDim, 0.25f));
-        const bool clip = UIProperty<bool>(d, "ClipChildren", false);
-        if (clip)
-            draw->PushClipRect(a, b, true);
-        for (const auto& child : w.Children)
-            DrawWidget(child, origin, zoom);
-        if (clip)
-            draw->PopClipRect();
+        if (m_PreviewState != UIVisualState::Normal && SelectionHasStates())
+            if (const auto* w = RuntimeOf(m_Selected))
+                options.StateOverride = UIStateOverride {w->Path, m_PreviewState};
+        const auto result = m_Preview->Render(m_Layout, options);
+        m_PreviewImage    = result.Texture;
+        m_PreviewSize     = result.Size;
+        m_PreviewComplete = result.Complete;
     }
 
     void UIDesignerPanel::DrawCanvas()
@@ -687,11 +763,18 @@ namespace Kans
         const float  zoom = std::max(0.01f, std::min((avail.x - 24) / m_Resolution.x, (avail.y - 24) / m_Resolution.y));
         const ImVec2 origin {start.x + (avail.x - m_Resolution.x * zoom) * 0.5f,
                              start.y + (avail.y - m_Resolution.y * zoom) * 0.5f};
-        const ImVec2 end {origin.x + m_Resolution.x * zoom, origin.y + m_Resolution.y * zoom};
+        m_Canvas         = {origin, zoom, avail};
+        const ImVec2 end = ToScreen(m_Resolution);
         draw->AddRectFilled(origin, end, Color(p.Inset));
         const auto& layout = Layout();
-        for (const auto& w : layout.Widgets())
-            DrawWidget(w, origin, zoom);
+        UpdatePreview(zoom);
+        // Stored bottom row first, as the game view's image.
+        if (m_PreviewImage)
+            draw->AddImage(static_cast<ImTextureID>(m_Renderer->GetDevice()->GetImGuiTextureID(m_PreviewImage)),
+                           origin,
+                           end,
+                           {0, 1},
+                           {1, 0});
         draw->AddRect(origin, end, Color(p.TextDim, 0.6f));
 
         ImGui::SetCursorScreenPos(start);
@@ -716,7 +799,7 @@ namespace Kans
         const float handle   = EditorTheme::Px(4.0f);
         ImVec2      corner {};
         if (selected)
-            corner = {origin.x + selected->Bounds.z * zoom, origin.y + selected->Bounds.w * zoom};
+            corner = ToScreen({selected->Bounds.z, selected->Bounds.w});
         const bool overCorner = selected && std::abs(io.MousePos.x - corner.x) <= handle * 2 &&
                                 std::abs(io.MousePos.y - corner.y) <= handle * 2;
         if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
@@ -797,14 +880,12 @@ namespace Kans
                 DeleteSelected();
         }
         // Hover and selection outlines, the resize handle, the pivot and the anchors.
-        if (const auto* hover = RuntimeOf(m_Hovered); hover && m_Hovered != m_Selected)
-            draw->AddRect({origin.x + hover->Bounds.x * zoom, origin.y + hover->Bounds.y * zoom},
-                          {origin.x + hover->Bounds.z * zoom, origin.y + hover->Bounds.w * zoom},
-                          Color(p.Accent, 0.5f));
+        if (const auto hover = ScreenRect(m_Hovered); hover && m_Hovered != m_Selected)
+            draw->AddRect({hover->x, hover->y}, {hover->z, hover->w}, Color(p.Accent, 0.5f));
         if (const auto* sel = RuntimeOf(m_Selected))
         {
-            const ImVec2 a {origin.x + sel->Bounds.x * zoom, origin.y + sel->Bounds.y * zoom};
-            const ImVec2 b {origin.x + sel->Bounds.z * zoom, origin.y + sel->Bounds.w * zoom};
+            const ImVec2 a = ToScreen({sel->Bounds.x, sel->Bounds.y});
+            const ImVec2 b = ToScreen({sel->Bounds.z, sel->Bounds.w});
             draw->AddRect(a, b, Color(p.Accent), 0, 0, 2.0f);
             for (ImVec2 c : {a, ImVec2(b.x, a.y), ImVec2(a.x, b.y), b})
                 draw->AddRectFilled({c.x - handle, c.y - handle},
@@ -819,8 +900,8 @@ namespace Kans
                                      glm::vec2(r.AnchorsMin.x, r.AnchorsMax.y),
                                      glm::vec2(r.AnchorsMax.x, r.AnchorsMin.y)})
             {
-                const ImVec2 at {origin.x + (parent.x + (parent.z - parent.x) * anchor.x) * zoom,
-                                 origin.y + (parent.y + (parent.w - parent.y) * anchor.y) * zoom};
+                const ImVec2 at = ToScreen({parent.x + (parent.z - parent.x) * anchor.x,
+                                            parent.y + (parent.w - parent.y) * anchor.y});
                 draw->AddTriangleFilled({at.x, at.y},
                                         {at.x - handle, at.y - handle * 2},
                                         {at.x + handle, at.y - handle * 2},
@@ -829,8 +910,8 @@ namespace Kans
         }
         for (const auto& g : m_Guides)
             if (g != glm::vec4(0))
-                draw->AddLine({origin.x + g.x * zoom, origin.y + g.y * zoom},
-                              {origin.x + g.z * zoom, origin.y + g.w * zoom},
+                draw->AddLine(ToScreen({g.x, g.y}),
+                              ToScreen({g.z, g.w}),
                               Color(p.Danger),
                               1.0f);
         draw->AddText({start.x + 6, start.y + 4},

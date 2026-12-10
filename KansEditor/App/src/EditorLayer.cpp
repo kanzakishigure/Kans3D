@@ -169,6 +169,10 @@ namespace Kans
         m_ThumbnailRenderer =
             CreateScope<MaterialPreviewRenderer>(m_Viewport->GetRenderer(), nullptr, m_Viewport->GetEnvironment());
         m_MaterialEditor.SetPreviewRenderer(m_MaterialPreview.get());
+        m_UIDesignerPanel.SetScene([this] { return m_ActiveScene; },
+                                   [this](const Ref<Scene>& scene, glm::uvec2 size) {
+                                       return RenderUIDesignerScene(scene, size);
+                                   });
         m_ContentBrowserPanel.SetMaterialThumbnailProvider(
             [this](const std::filesystem::path& file, uint32_t size) { return MaterialThumbnail(file, size); });
         m_PropertiesPanel.SetMaterialThumbnailProvider(
@@ -308,6 +312,10 @@ namespace Kans
         m_PlayWindow.Close();
         Input::SetGameWindow(nullptr);
         m_GameClient.reset();
+        // The UI Designer's preview and scene backdrop hold asset leases.
+        m_UIDesignerPanel.SetRenderer({}, {});
+        m_UIDesignerPanel.SetScene({}, {});
+        m_UIDesignerScene.reset();
         (void)m_Preferences.Flush();
         if (m_Viewport)
         {

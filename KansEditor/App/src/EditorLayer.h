@@ -366,6 +366,7 @@ namespace Kans
         void OpenEditorPreferences(EditorPreferencesPanel::Page page);
         // Play in a New Editor Window: renders the game at `size` through its own viewport client.
         ImTextureID RenderPlayWindow(glm::uvec2 size);
+        UIDesignerPanel::SceneImage RenderUIDesignerScene(const Ref<Scene>& scene, glm::uvec2 size);
         // Draws the Play window while it is open; closing it stops Play.
         void DrawPlayWindow();
         void ClosePlayWindow();
@@ -434,6 +435,8 @@ namespace Kans
         // Play in a New Editor Window and the client rendering it (while it is open).
         PlayWindow            m_PlayWindow;
         Scope<ViewportClient> m_GameClient;
+        // The open scene from its main camera behind the UI Designer's canvas.
+        Scope<ViewportClient> m_UIDesignerScene;
 
         Entity m_CameraEntity;
         Entity m_SecondCameraEntity;

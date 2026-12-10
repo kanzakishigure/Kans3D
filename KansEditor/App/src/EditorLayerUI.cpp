@@ -667,6 +667,29 @@ namespace Kans
         return static_cast<ImTextureID>(m_GameClient->GetOutput());
     }
 
+    UIDesignerPanel::SceneImage EditorLayer::RenderUIDesignerScene(const Ref<Scene>& scene, glm::uvec2 size)
+    {
+        if (!scene || !m_Viewport || !m_Assets)
+            return {};
+        if (!m_UIDesignerScene)
+        {
+            m_UIDesignerScene = CreateScope<ViewportClient>();
+            m_UIDesignerScene->SetAssetManager(m_Assets.get());
+            if (m_AssetImports)
+                m_AssetImports->GetPluginHost().InstallRenderFeatures(m_UIDesignerScene->GetFeatures());
+        }
+        if (m_UIDesignerScene->GetScene() != scene)
+        {
+            m_UIDesignerScene->SetScene(scene);
+            m_UIDesignerScene->PrepareEnvironment();
+        }
+        m_UIDesignerScene->SetQuality(m_Viewport->GetQuality());
+        m_UIDesignerScene->Resize(size);
+        if (!m_UIDesignerScene->RenderGameBackdrop())
+            return {};
+        return {m_UIDesignerScene->GetOutputTexture(), m_UIDesignerScene->GetLastResult().Complete};
+    }
+
     void EditorLayer::DrawPlayWindow()
     {
         if (!m_PlayWindow.IsOpen())

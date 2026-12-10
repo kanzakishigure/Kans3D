@@ -1,24 +1,46 @@
 #pragma once
 #include <imgui.h>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 #include "KansEditorCore/EditorAssetChoice.h"
+#include "Kans3D/Renderer/UIPreviewRenderer.h"
 #include "Kans3D/UI/UIInstance.h"
 
 namespace Kans
 {
     class EditorAssetImportService;
+    class Scene;
 
     // Edits a UI asset (.kui): a palette of widget types and the widget tree on the left, the
     // canvas at a chosen resolution in the middle (select, move and resize widgets with snapping
     // and guides to the parent's edges and centre), and the selected widget's details on the right.
-    // The canvas is a schematic preview (fills, outlines and text); placed UI shows in the viewport.
+    // The canvas shows the asset drawn as the game draws screen UI (UIPreviewRenderer), over the
+    // open scene seen from its main camera, a grid or a colour; the editing overlays sit on top.
     class UIDesignerPanel
     {
     public:
+        enum class Backdrop
+        {
+            Scene,
+            Grid,
+            Color
+        };
+        // The open scene seen from its main camera without UI, at `size` pixels.
+        struct SceneImage
+        {
+            RenderHardware::Handle<RenderHardware::Texture> Texture;
+            bool                                            Complete = false;
+        };
+        using SceneSource   = std::function<Ref<Scene>()>;
+        using SceneRenderer = std::function<SceneImage(const Ref<Scene>&, glm::uvec2 size)>;
+        // Where the canvas image comes from (none: an empty canvas). Pass nothing before the cache goes.
+        void SetRenderer(std::shared_ptr<Renderer>, std::shared_ptr<RenderAssetCache>);
+        void SetScene(SceneSource scene, SceneRenderer render);
+
         void Draw();
         bool Open(const std::filesystem::path& file);
         void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_Choices = std::move(choices); }
@@ -43,6 +65,30 @@ namespace Kans
         const UIInstance& Layout();
         glm::vec2         Resolution() const { return m_Resolution; }
         void              SetResolution(glm::vec2 resolution) { m_Resolution = resolution, m_LayoutDirty = true; }
+        // The background chosen in the toolbar, and the one shown: Scene falls back to Grid
+        // without a main camera (BackgroundNote says why).
+        Backdrop           ChosenBackground() const { return m_Background; }
+        void               SetBackground(Backdrop background) { m_Background = background; }
+        Backdrop           Background();
+        const std::string& BackgroundNote() const { return m_BackgroundNote; }
+        // The look the canvas shows the selected widget in (never saved; Normal: none).
+        UIVisualState PreviewState() const { return m_PreviewState; }
+        void          SetPreviewState(UIVisualState state) { m_PreviewState = state; }
+        // Whether the selected widget has Normal / Hover / Pressed / Disabled looks.
+        bool SelectionHasStates();
+        // The canvas as last drawn: its top-left corner on screen, its scale and the area it fits in.
+        struct CanvasView
+        {
+            ImVec2 Origin {0, 0};
+            float  Zoom = 1;
+            ImVec2 Area {0, 0};
+        };
+        const CanvasView& Canvas() const { return m_Canvas; }
+        // A widget's rectangle on screen (x0, y0, x1, y1) as the overlays draw it.
+        std::optional<glm::vec4>  ScreenRect(uint64_t id);
+        const UIPreviewRenderer*  Preview() const { return m_Preview.get(); }
+        glm::uvec2                PreviewSize() const { return m_PreviewSize; }
+        uint64_t                  SceneRenders() const { return m_SceneRevision; }
 
     private:
         UIWidget* Find(uint64_t id, std::vector<UIWidget>** siblings = nullptr, UIWidget** parent = nullptr);
@@ -53,7 +99,11 @@ namespace Kans
         void                   DrawPalette();
         void                   DrawTree(std::vector<UIWidget>& widgets);
         void                   DrawCanvas();
-        void                   DrawWidget(const UIRuntimeWidget& w, ImVec2 origin, float zoom);
+        void                   DrawBackgroundChoice();
+        void                   DrawStateChoice();
+        // Renders the canvas image for the canvas's zoom (cached while nothing it shows changes).
+        void                   UpdatePreview(float zoom);
+        ImVec2                 ToScreen(glm::vec2 canvas) const;
         void                   DrawDetails();
         void                   DrawAnchorPresets();
         void                   DrawProperties(UIWidget& w);
@@ -66,7 +116,7 @@ namespace Kans
         bool                           m_Loaded = false, m_Dirty = false;
         std::string                    m_Status;
 
-        std::unique_ptr<UIInstance> m_Layout;
+        std::shared_ptr<UIInstance> m_Layout;
         bool                        m_LayoutDirty = true;
         glm::vec2                   m_Resolution {1920, 1080};
         uint64_t                    m_Selected = 0, m_Hovered = 0;
@@ -80,5 +130,24 @@ namespace Kans
         } m_Drag = Drag::None;
         glm::vec2              m_DragLast {0}, m_DragRest {0};
         std::vector<glm::vec4> m_Guides; // Lines drawn while dragging (x0, y0, x1, y1 in canvas pixels).
+
+        CanvasView                                      m_Canvas;
+        std::shared_ptr<Renderer>                       m_Renderer;
+        std::unique_ptr<UIPreviewRenderer>              m_Preview;
+        RenderHardware::Handle<RenderHardware::Texture> m_PreviewImage;
+        glm::uvec2                                      m_PreviewSize {0, 0};
+        bool                                            m_PreviewComplete = false;
+        Backdrop                                        m_Background      = Backdrop::Scene;
+        std::string                                     m_BackgroundNote;
+        glm::vec4                                       m_BackgroundColor {.2f, .2f, .22f, 1};
+        UIVisualState                                   m_PreviewState = UIVisualState::Normal;
+        // The Scene background: rendered again only for another scene, another size or a reopen
+        // (and until the scene's assets have loaded).
+        SceneSource                                     m_SceneSource;
+        SceneRenderer                                   m_SceneRenderer;
+        SceneImage                                      m_SceneImage;
+        std::weak_ptr<Scene>                            m_SceneShown;
+        glm::uvec2                                      m_SceneSize {0, 0};
+        uint64_t                                        m_SceneRevision = 0;
     };
 } // namespace Kans

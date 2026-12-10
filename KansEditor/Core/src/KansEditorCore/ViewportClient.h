@@ -48,6 +48,12 @@ namespace Kans
         void       Resize(glm::uvec2 size);
         glm::uvec2 GetSize() const { return m_Size; }
         uintptr_t  GetOutput() const { return m_Target->GetColors().empty() ? 0 : m_Target->GetOutput(0); }
+        // The image GetOutput shows, for sampling in another render.
+        RenderHardware::Handle<RenderHardware::Texture> GetOutputTexture() const
+        {
+            return m_Target->GetColors().empty() ? RenderHardware::Handle<RenderHardware::Texture>() :
+                                                   m_Target->GetColors()[0];
+        }
 
         const ErrorBoundary& GetRenderError() const { return m_Target->GetError(); }
 
@@ -74,6 +80,10 @@ namespace Kans
         // with no editor features (false when the scene has no camera).
         void RenderEditor(const EditorCamera& camera, const std::string& name = "Editor viewport");
         bool RenderGame();
+        // As RenderGame, for a backdrop under UI drawn elsewhere: the scene's own screen and world
+        // UI are left out, and the camera takes this target's aspect (unless its aspect is fixed)
+        // without changing the scene.
+        bool RenderGameBackdrop();
 
         // A copy of the image the viewport last rendered, read back without waiting: Request
         // records the copy, Poll returns it once the GPU has finished (then forgets it).
@@ -100,6 +110,7 @@ namespace Kans
         ScalabilityTier           m_Quality = ScalabilityTier::High;
         DynamicResolutionSettings m_DynamicResolution;
         void Render(RenderView view, bool editorFeatures);
+        bool RenderGameView(bool backdrop);
         void RefreshEnvironment();
 
         std::shared_ptr<Renderer>            m_Renderer;

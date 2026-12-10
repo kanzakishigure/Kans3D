@@ -362,6 +362,7 @@ namespace Kans
         m_ViewportPanel.SetAssetManager(m_Assets.get());
         m_RenderTexturePanel.SetResources(m_Viewport->GetAssetCache());
         m_MaterialPreview->SetResources(m_Viewport->GetAssetCache(), m_Viewport->GetEnvironment());
+        m_UIDesignerPanel.SetRenderer(m_Viewport->GetRenderer(), m_Viewport->GetAssetCache());
         m_ThumbnailRenderer->SetResources(m_Viewport->GetAssetCache(), m_Viewport->GetEnvironment());
         m_PropertiesPanel.SetAssetManager(m_Assets.get());
         m_ProjectSettingsPanel.SetAudio(AudioSystem::Get(), m_Assets.get());
@@ -959,6 +960,7 @@ namespace Kans
         m_PendingCloth.clear();
         m_VideoPreview.End();
         m_PendingVideoTargets.Clear();
+        m_UIDesignerScene.reset(); // It renders the scene being left; the designer renders the new one when shown.
         m_ActiveScene = std::move(scene);
         auto visibilityKey = EditorVisibilityStore::ProjectKey(path, KansFileSystem::GetProjectRoot());
         // The editor camera is kept under the same key as the Hierarchy's eye column. A scene
