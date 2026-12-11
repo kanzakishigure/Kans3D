@@ -198,7 +198,9 @@ namespace Kans
 
     bool EditorLayer::OpenUIAsset(const std::filesystem::path& file)
     {
-        if (m_UIDesigner.Open(file))
+        // A tab even for a file that cannot be read: it shows why where the user opened it (the console has it too).
+        UIDesignerPanel* document = m_UIDesigner.Open(file);
+        if (document && document->IsLoaded())
             return true;
         Record(AssetError {AssetErrorCode::InvalidData, m_UIDesigner.LastError()});
         return false;
@@ -1000,7 +1002,7 @@ namespace Kans
         std::error_code ec;
         if (std::filesystem::equivalent(project, m_ProjectFile, ec))
             return;
-        ConfirmDiscard("switching projects", [this, project] {
+        const auto launch = [this, project] {
             // Before the next editor starts, so it opens where this one is.
             if (m_Placements)
                 m_Placements->Remember(Application::Get().GetWindow().GetPlacement());
@@ -1010,7 +1012,10 @@ namespace Kans
                 return;
             }
             Application::Get().Close();
-        });
+        };
+        // As closing the editor: every unsaved asset (UI assets, materials, in either host) asks, then the scene.
+        if (RequestClose("switching projects", launch))
+            launch();
     }
 
     void EditorLayer::DrawMenuBar()

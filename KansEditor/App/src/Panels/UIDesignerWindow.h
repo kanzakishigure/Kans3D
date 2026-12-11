@@ -26,8 +26,8 @@ namespace Kans
         // The open scene was replaced: every document lets the old Scene background go.
         void ClearSceneBackdrop();
 
-        // Opens the UI asset in a tab (or focuses its tab when it is open, in either host); null when the file cannot
-        // be read (LastError says why).
+        // Opens the UI asset in a tab (or focuses its tab when it is open, in either host). A file that cannot be read
+        // opens too, its tab saying why (LastError too); focusing it reads it again.
         UIDesignerPanel*   Open(const std::filesystem::path& file);
         const std::string& LastError() const { return m_LastError; }
         UIDesignerPanel*   Find(const std::filesystem::path& file) const;

@@ -68,14 +68,14 @@ namespace Kans
         BuildStartup();
     }
 
-    bool EditorLayer::RequestClose()
+    bool EditorLayer::RequestClose(std::string what, std::function<void()> close)
     {
         // Every unsaved asset of the asset editors (their windows and the major tabs) asks first, then the scene.
         MainWindowCommands::CloseRequest request;
         request.Editors       = AssetEditors();
         request.SceneModified = [this] { return m_History.IsModified(); };
-        request.ConfirmScene  = [this](std::function<void()> then) { ConfirmDiscard("closing the editor", std::move(then)); };
-        request.Close         = [] { Application::Get().Close(); };
+        request.ConfirmScene  = [this, what](std::function<void()> then) { ConfirmDiscard(what, std::move(then)); };
+        request.Close         = close ? std::move(close) : [] { Application::Get().Close(); };
         return MainWindowCommands::RequestClose(request);
     }
 

@@ -95,14 +95,18 @@ namespace Kans
     {
         m_LastError.clear();
         if (m_Window.Focus(file))
-            return Find(file); // Open already, in either host.
+        {
+            // Open already, in either host; one that could not be read tries again.
+            UIDesignerPanel* open = Find(file);
+            if (open && !open->IsLoaded() && !open->Open(file))
+                m_LastError = open->Status();
+            return open;
+        }
+        // A file that cannot be read still opens a tab, which shows why (as a material's does).
         auto document = std::make_unique<UIDesignerPanel>();
         Apply(*document);
         if (!document->Open(file))
-        {
             m_LastError = document->Status();
-            return nullptr;
-        }
         return static_cast<UIDesignerPanel*>(&m_Window.Open(std::move(document)));
     }
 

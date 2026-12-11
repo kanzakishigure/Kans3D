@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <utility>
 #include <misc/cpp/imgui_stdlib.h>
+#include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/RenderWorld.h"
@@ -151,18 +153,26 @@ namespace Kans
 
     bool UIDesignerPanel::Open(const std::filesystem::path& file)
     {
+        // The document names the file even when it cannot be read, so its tab shows why.
+        m_File = file;
         if (!Load(file))
             return false;
         ResetHistory();
         m_Selected     = 0;
         m_Resolution   = m_Data.ReferenceResolution;
         m_PreviewState = UIVisualState::Normal;
-        m_Scene->Shown.reset(); // Opening renders the scene background again.
         return true;
     }
 
     void UIDesignerPanel::Revert()
     {
+        // A document whose file could not be read tries again, as opening it.
+        if (!m_Loaded)
+        {
+            if (!m_File.empty())
+                Open(m_File);
+            return;
+        }
         // The file as saved, with a new history; the view (resolution, background, preview state) stays.
         if (m_File.empty() || !Load(m_File))
             return;
@@ -178,24 +188,56 @@ namespace Kans
         m_CommittedText = DumpUISource(m_Data);
         m_SavedText     = m_CommittedText;
         m_Dirty         = false;
+        m_EditHolder    = 0;
     }
 
-    void UIDesignerPanel::TrackEdits()
+    uint32_t UIDesignerPanel::EditHolder() const
     {
-        // Not while an interaction holds the edit: a canvas drag, a slider or a text field being edited.
-        if (!m_Loaded || m_Drag != Drag::None || (ImGui::GetCurrentContext() && ImGui::IsAnyItemActive()))
+        constexpr uint32_t CanvasDrag = 0xFFFFFFFFu;
+        if (m_Drag != Drag::None)
+            return CanvasDrag;
+        return ImGui::GetCurrentContext() ? ImGui::GetActiveID() : 0u;
+    }
+
+    void UIDesignerPanel::TrackEdits(bool finish)
+    {
+        if (!m_Loaded)
             return;
         auto text = DumpUISource(m_Data);
-        if (text != m_CommittedText)
+        if (text == m_CommittedText)
         {
-            m_UndoStack.push_back(std::move(m_Committed));
-            if (m_UndoStack.size() > MaxHistory)
-                m_UndoStack.erase(m_UndoStack.begin());
-            m_RedoStack.clear();
-            m_Committed     = m_Data;
-            m_CommittedText = std::move(text);
+            m_EditHolder = 0;
+            m_Dirty      = m_CommittedText != m_SavedText;
+            return;
         }
-        m_Dirty = m_CommittedText != m_SavedText;
+        // An edit made while a control holds the mouse or the keyboard stays pending while that control holds it;
+        // it is a step of its own once the control lets go or another one takes over (typing a name, then dragging
+        // Rotation, is two steps).
+        const uint32_t holder = finish ? 0u : EditHolder();
+        if (holder != 0 && (m_EditHolder == 0 || m_EditHolder == holder))
+        {
+            m_EditHolder = holder;
+            m_Dirty      = text != m_SavedText;
+            return;
+        }
+        m_UndoStack.push_back(std::move(m_Committed));
+        if (m_UndoStack.size() > MaxHistory)
+            m_UndoStack.erase(m_UndoStack.begin());
+        m_RedoStack.clear();
+        m_Committed     = m_Data;
+        m_CommittedText = std::move(text);
+        m_EditHolder    = 0;
+        m_Dirty         = m_CommittedText != m_SavedText;
+    }
+
+    void UIDesignerPanel::EndInteraction()
+    {
+        // The edit in progress becomes a step, and the control lets go (a held slider or a text field would write
+        // its own value over what Undo restores).
+        TrackEdits(true);
+        m_Drag = Drag::None;
+        if (ImGui::GetCurrentContext())
+            ImGui::ClearActiveID();
     }
 
     bool UIDesignerPanel::CanUndo() const
@@ -207,6 +249,7 @@ namespace Kans
     {
         m_LayoutDirty = true;
         m_Drag        = Drag::None;
+        m_EditHolder  = 0;
         m_Guides.clear();
         if (!Find(m_Selected))
             m_Selected = 0;
@@ -215,7 +258,7 @@ namespace Kans
 
     void UIDesignerPanel::Undo()
     {
-        TrackEdits(); // A pending edit becomes a step first.
+        EndInteraction(); // An edit in progress becomes the step this takes back.
         if (m_UndoStack.empty())
             return;
         m_RedoStack.push_back(std::move(m_Committed));
@@ -228,7 +271,7 @@ namespace Kans
 
     void UIDesignerPanel::Redo()
     {
-        TrackEdits();
+        EndInteraction();
         if (m_RedoStack.empty())
             return;
         m_UndoStack.push_back(std::move(m_Committed));
@@ -248,6 +291,8 @@ namespace Kans
         }
         if (!m_Loaded)
             return false;
+        // An edit in progress (Ctrl+S during a drag) is a step of its own, and part of what is written.
+        TrackEdits(true);
         if (auto problem = ValidateUI(m_Data); std::holds_alternative<AssetError>(problem))
         {
             m_Status = "Not saved: " + std::get<AssetError>(problem).Message;
@@ -259,19 +304,26 @@ namespace Kans
             m_Status = "Not saved: " + error->Message;
             return false;
         }
-        std::ofstream out(m_File, std::ios::binary | std::ios::trunc);
-        out << std::get<std::string>(text);
-        if (!out)
+        // Written beside the file first, every byte and the close checked, then put in its place: a failed write
+        // (a full disk) leaves the file as it was.
+        const auto&                  written = std::get<std::string>(text);
+        const auto*                  first   = reinterpret_cast<const std::byte*>(written.data());
+        const std::vector<std::byte> bytes(first, first + written.size());
+        auto                         temporary = m_File;
+        temporary += "." + SourceAssetID::Generate().ToString() + ".tmp";
+        std::variant<std::monostate, AssetError> stored = WriteProductFile(temporary, bytes);
+        if (std::holds_alternative<std::monostate>(stored))
+            stored = ReplaceProductCatalog(temporary, m_File);
+        if (std::holds_alternative<AssetError>(stored))
         {
+            std::error_code ignored;
+            std::filesystem::remove(temporary, ignored);
             m_Status = "Cannot write " + m_File.filename().u8string();
             return false;
         }
-        out.close();
-        // What was saved is an undo step of its own (unless an interaction still holds it); undoing past it makes the
-        // document unsaved again.
-        TrackEdits();
+        // Undoing past what was saved makes the document unsaved again.
         m_SavedText = std::get<std::string>(std::move(text));
-        m_Dirty     = m_SavedText != m_CommittedText;
+        m_Dirty     = DumpUISource(m_Data) != m_SavedText;
         m_Status    = BuildSavedSource(m_Service, m_File);
         return true;
     }
@@ -472,7 +524,7 @@ namespace Kans
         TrackEdits();
     }
 
-    void UIDesignerPanel::SetAnchors(glm::vec2 min, glm::vec2 max)
+    void UIDesignerPanel::SetAnchors(glm::vec2 anchorMin, glm::vec2 anchorMax)
     {
         TrackEdits(); // Each of these edits is an undo step of its own (a canvas drag is one).
         UIWidget*   w  = Find(m_Selected);
@@ -487,19 +539,19 @@ namespace Kans
         auto&           r = w->Rect;
         for (int i = 0; i < 2; ++i)
         {
-            if (min[i] == max[i])
+            if (anchorMin[i] == anchorMax[i])
             {
                 r.Size[i]     = size[i] / scale;
-                r.Position[i] = (localMin[i] + size[i] * r.Pivot[i] - parentSize[i] * min[i]) / scale;
+                r.Position[i] = (localMin[i] + size[i] * r.Pivot[i] - parentSize[i] * anchorMin[i]) / scale;
             }
             else
             {
-                r.Offsets[i]     = (localMin[i] - parentSize[i] * min[i]) / scale;
-                r.Offsets[i + 2] = (parentSize[i] * max[i] - (localMin[i] + size[i])) / scale;
+                r.Offsets[i]     = (localMin[i] - parentSize[i] * anchorMin[i]) / scale;
+                r.Offsets[i + 2] = (parentSize[i] * anchorMax[i] - (localMin[i] + size[i])) / scale;
             }
         }
-        r.AnchorsMin = min;
-        r.AnchorsMax = max;
+        r.AnchorsMin = anchorMin;
+        r.AnchorsMax = anchorMax;
         Changed();
         TrackEdits();
     }
@@ -532,19 +584,31 @@ namespace Kans
         if (ImGui::BeginDragDropTarget())
         {
             if (const auto* payload = ImGui::AcceptDragDropPayload("ui_widget"))
-            {
-                const uint64_t         id       = *static_cast<const uint64_t*>(payload->Data);
-                std::vector<UIWidget>* siblings = nullptr;
-                if (UIWidget* w = Find(id, &siblings))
-                {
-                    UIWidget moved = *w;
-                    siblings->erase(siblings->begin() + (w - siblings->data()));
-                    m_Data.Widgets.push_back(std::move(moved));
-                    Changed();
-                }
-            }
+                m_Drop = std::make_pair(*static_cast<const uint64_t*>(payload->Data), uint64_t(0));
             ImGui::EndDragDropTarget();
         }
+        // A drop moves the widget once the tree is drawn (never while the loop walks the widgets it would move).
+        if (const auto drop = std::exchange(m_Drop, std::nullopt))
+            Reparent(drop->first, drop->second);
+    }
+
+    bool UIDesignerPanel::Reparent(uint64_t id, uint64_t parent)
+    {
+        std::vector<UIWidget>* siblings = nullptr;
+        UIWidget*              dragged  = Find(id, &siblings);
+        if (!dragged || (parent && (Contains(*dragged, parent) || !Find(parent))))
+            return false;
+        TrackEdits(); // A step of its own.
+        UIWidget moved = std::move(*dragged);
+        siblings->erase(siblings->begin() + (dragged - siblings->data()));
+        // Found again by its ID: the erase moved the widgets after the dragged one.
+        if (UIWidget* target = parent ? Find(parent) : nullptr)
+            target->Children.push_back(std::move(moved));
+        else
+            m_Data.Widgets.push_back(std::move(moved));
+        Changed();
+        TrackEdits();
+        return true;
     }
 
     void UIDesignerPanel::DrawToolbarExtras()
@@ -696,26 +760,9 @@ namespace Kans
             }
             if (ImGui::BeginDragDropTarget())
             {
-                // Dropped widgets become children of this one (never of their own descendants).
+                // Dropped widgets become children of this one (never of their own descendants), after the tree.
                 if (const auto* payload = ImGui::AcceptDragDropPayload("ui_widget"))
-                {
-                    const uint64_t         id       = *static_cast<const uint64_t*>(payload->Data);
-                    std::vector<UIWidget>* siblings = nullptr;
-                    UIWidget*              dragged  = Find(id, &siblings);
-                    if (dragged && !Contains(*dragged, w.ID))
-                    {
-                        UIWidget moved = *dragged;
-                        siblings->erase(siblings->begin() + (dragged - siblings->data()));
-                        if (UIWidget* target = Find(w.ID))
-                            target->Children.push_back(std::move(moved));
-                        Changed();
-                        ImGui::EndDragDropTarget();
-                        if (open)
-                            ImGui::TreePop();
-                        ImGui::PopID();
-                        return; // The tree changed under the loop.
-                    }
-                }
+                    m_Drop = std::make_pair(*static_cast<const uint64_t*>(payload->Data), w.ID);
                 ImGui::EndDragDropTarget();
             }
             if (ImGui::BeginPopupContextItem("##menu"))
@@ -1003,9 +1050,12 @@ namespace Kans
             if (ImGui::IsKeyPressed(ImGuiKey_Delete))
                 DeleteSelected();
         }
-        // The image after this frame's edits, so it and the outlines show the same layout.
+        // The image after this frame's edits, so it and the outlines show the same layout; none while the OS window
+        // the canvas is in is minimized (the last image stays for when it is shown again).
         Layout();
-        UpdatePreview(zoom);
+        const ImGuiViewport* viewport = ImGui::GetWindowViewport();
+        if (!viewport || !(viewport->Flags & ImGuiViewportFlags_IsMinimized))
+            UpdatePreview(zoom);
         // Stored bottom row first, as the game view's image.
         if (m_PreviewImage)
             draw->AddImage(static_cast<ImTextureID>(m_Renderer->GetDevice()->GetImGuiTextureID(m_PreviewImage)),
@@ -1072,27 +1122,27 @@ namespace Kans
             {
                 if (col)
                     ImGui::SameLine(0, 2);
-                const glm::vec2 min {values[col].x, values[row].x}, max {values[col].y, values[row].y};
-                const bool      current = w && w->Rect.AnchorsMin == min && w->Rect.AnchorsMax == max;
+                const glm::vec2 anchorMin {values[col].x, values[row].x}, anchorMax {values[col].y, values[row].y};
+                const bool      current = w && w->Rect.AnchorsMin == anchorMin && w->Rect.AnchorsMax == anchorMax;
                 ImGui::PushID(row * 4 + col);
                 const ImVec2 at = ImGui::GetCursorScreenPos();
                 if (ImGui::Selectable("##preset", current, 0, {cell, cell}))
-                    SetAnchors(min, max);
+                    SetAnchors(anchorMin, anchorMax);
                 // A small box showing where the anchors sit (a bar for stretched axes).
                 auto*        draw = ImGui::GetWindowDrawList();
                 const float  pad = cell * 0.2f, size = cell - 2 * pad;
-                const ImVec2 lo {at.x + pad + size * min.x, at.y + pad + size * min.y};
-                const ImVec2 hi {at.x + pad + size * max.x, at.y + pad + size * max.y};
+                const ImVec2 lo {at.x + pad + size * anchorMin.x, at.y + pad + size * anchorMin.y};
+                const ImVec2 hi {at.x + pad + size * anchorMax.x, at.y + pad + size * anchorMax.y};
                 draw->AddRect({at.x + pad, at.y + pad},
                               {at.x + pad + size, at.y + pad + size},
                               Color(EditorTheme::Colors().TextDim, 0.6f));
                 draw->AddRectFilled({lo.x - 2, lo.y - 2}, {hi.x + 2, hi.y + 2}, Color(EditorTheme::Colors().Accent));
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Anchor min (%.1f, %.1f), max (%.1f, %.1f); the widget stays where it is",
-                                      min.x,
-                                      min.y,
-                                      max.x,
-                                      max.y);
+                                      anchorMin.x,
+                                      anchorMin.y,
+                                      anchorMax.x,
+                                      anchorMax.y);
                 ImGui::PopID();
             }
         }
@@ -1127,14 +1177,14 @@ namespace Kans
         bool       changed = false;
         auto&      props   = w.Properties;
         const auto number =
-            [&](const char* name, float fallback, float speed, float min, float max, const char* format = "%.2f") {
+            [&](const char* name, float fallback, float speed, float lower, float upper, const char* format = "%.2f") {
                 float value = UIProperty<float>(w, name, fallback);
-                if (PropertyGrid::Float(name, value, speed, min, max, format))
+                if (PropertyGrid::Float(name, value, speed, lower, upper, format))
                     props[name] = value, changed = true;
             };
-        const auto integer = [&](const char* name, int fallback, int min, int max) {
+        const auto integer = [&](const char* name, int fallback, int lower, int upper) {
             int value = UIProperty<int>(w, name, fallback);
-            if (PropertyGrid::Int(name, value, min, max))
+            if (PropertyGrid::Int(name, value, lower, upper))
                 props[name] = value, changed = true;
         };
         const auto flag = [&](const char* name, bool fallback) {
@@ -1316,11 +1366,11 @@ namespace Kans
             DrawAnchorPresets();
             w               = Find(m_Selected); // Anchoring rewrites the rect.
             auto&      r    = w->Rect;
-            const auto pair = [&](const char* label, glm::vec2& value, float speed, float min, float max) {
+            const auto pair = [&](const char* label, glm::vec2& value, float speed, float lower, float upper) {
                 if (!PropertyGrid::Row(label))
                     return;
                 ImGui::SetNextItemWidth(-FLT_MIN);
-                changed |= ImGui::DragFloat2((std::string("##") + label).c_str(), &value.x, speed, min, max, "%.2f");
+                changed |= ImGui::DragFloat2((std::string("##") + label).c_str(), &value.x, speed, lower, upper, "%.2f");
             };
             const bool stretchX = r.AnchorsMin.x != r.AnchorsMax.x, stretchY = r.AnchorsMin.y != r.AnchorsMax.y;
             if (!stretchX || !stretchY)

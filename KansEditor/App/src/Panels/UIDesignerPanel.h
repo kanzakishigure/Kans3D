@@ -68,8 +68,9 @@ namespace Kans
         ~UIDesignerPanel() override;
         // Where the canvas image comes from (none: an empty canvas). Pass nothing before the cache goes.
         void SetRenderer(std::shared_ptr<Renderer>, std::shared_ptr<RenderAssetCache>);
-        // The Scene background is rendered again for another scene, size or a reopen at once, and
-        // after an edit (a new version, or the main camera moved) at most a few times a second.
+        // The Scene background is rendered again for another scene or size at once, and after an edit (a new
+        // version, or the main camera moved) at most a few times a second; never while the canvas's OS window is
+        // minimized.
         void SetScene(SceneSource scene, SceneRenderer render, SceneVersion version = {});
         // Renders the Scene background with the documents sharing `backdrop` (it replaces this one's own).
         void ShareSceneBackdrop(std::shared_ptr<SceneBackdrop> backdrop) { m_Scene = std::move(backdrop); }
@@ -79,7 +80,10 @@ namespace Kans
         // The project's UI and font assets, for nested UI instances and text laid out as the game does.
         void SetResolvers(UIAssetResolver ui, UIInstance::FontResolver fonts);
 
+        // Reads the file; when it cannot be read the document still names it and shows why in its panels and status
+        // line (Revert tries again).
         bool Open(const std::filesystem::path& file);
+        bool IsLoaded() const { return m_Loaded; }
         // Why Open failed.
         const std::string& Status() const { return m_Status; }
         void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_Choices = std::move(choices); }
@@ -110,8 +114,11 @@ namespace Kans
         bool     DeleteSelected();
         // Moves the selected widget by `delta` canvas pixels (or resizes its bottom-right corner).
         void MoveSelected(glm::vec2 delta, bool resize = false);
-        // Anchors the selected widget to (min, max) of its parent without moving it on the canvas.
-        void SetAnchors(glm::vec2 min, glm::vec2 max);
+        // Anchors the selected widget to (anchorMin, anchorMax) of its parent without moving it on the canvas.
+        void SetAnchors(glm::vec2 anchorMin, glm::vec2 anchorMax);
+        // Moves widget `id` into `parent` as its last child (0: the root), as a drop in the Hierarchy does; false for
+        // a widget that is gone or a parent inside it.
+        bool Reparent(uint64_t id, uint64_t parent);
         // The laid-out canvas at the preview resolution.
         const UIInstance& Layout();
         glm::vec2         Resolution() const { return m_Resolution; }
@@ -156,8 +163,13 @@ namespace Kans
         void                   Changed();
         // Reads the file (false when it cannot be read or parsed).
         bool                   Load(const std::filesystem::path& file);
-        // An edit no interaction holds any more becomes an undo step; the dirty flag follows the saved text.
-        void                   TrackEdits();
+        // An edit becomes an undo step once the control that made it (a canvas drag, a slider, a text field) lets go
+        // or another control takes over; `finish` ends it now. The dirty flag follows the saved text.
+        void                   TrackEdits(bool finish = false);
+        // What holds the edit in progress: the canvas drag, or ImGui's active item (0: nothing).
+        uint32_t               EditHolder() const;
+        // Undo / Redo while a control holds an edit: the edit ends first (it is the step they take back or keep).
+        void                   EndInteraction();
         void                   ResetHistory();
         // After the data changed under the view (undo, redo, revert): a selection that is gone is dropped.
         void                   Restored();
@@ -186,6 +198,7 @@ namespace Kans
         UIData                         m_Committed;
         std::string                    m_CommittedText, m_SavedText;
         std::vector<UIData>            m_UndoStack, m_RedoStack;
+        uint32_t                       m_EditHolder = 0; // The control the uncommitted edit belongs to.
         static constexpr size_t        MaxHistory = 100;
 
         std::shared_ptr<UIInstance> m_Layout;
@@ -202,6 +215,8 @@ namespace Kans
         } m_Drag = Drag::None;
         glm::vec2              m_DragLast {0}, m_DragRest {0};
         std::vector<glm::vec4> m_Guides; // Lines drawn while dragging (x0, y0, x1, y1 in canvas pixels).
+        // A Hierarchy drop (the widget, its new parent or 0 for the root), applied once the tree is drawn.
+        std::optional<std::pair<uint64_t, uint64_t>> m_Drop;
 
         CanvasView                                      m_Canvas;
         std::shared_ptr<Renderer>                       m_Renderer;
