@@ -15,7 +15,6 @@
 #include "KansEditorCore/Panels/VfxPreview.h"
 #include "Panels/VfxSystemEditing.h"
 #include "UI/NodeCanvas.h"
-#include "KansEditorCore/UnsavedChanges.h"
 
 namespace Kans
 {
@@ -31,9 +30,16 @@ namespace Kans
     // Each edit is an undo step; the system compiles in the background shortly after edits and its
     // errors badge the overview node and the stack row they point to. Ctrl+S writes canonical YAML
     // and rebuilds it. Built-in templates open read-only with "Duplicate to project".
+    // Its parts fill the VFX System editor's inner panels (VfxSystemEditorWindow), one per panel ID.
     class VfxSystemEditorPanel : public NodeCanvas::Host
     {
     public:
+        static constexpr const char* OverviewPanel    = "VfxSystem.Overview";
+        static constexpr const char* StackPanel       = "VfxSystem.Stack";
+        static constexpr const char* PreviewPanel     = "VfxSystem.Preview";
+        static constexpr const char* ParametersPanel  = "VfxSystem.Parameters";
+        static constexpr const char* SpreadsheetPanel = "VfxSystem.Spreadsheet";
+        static constexpr const char* OutputPanel      = "VfxSystem.Output";
         using Result     = VfxSystemEditing::Result;
         using StackRef   = VfxSystemEditing::StackRef;
         using InputPath  = VfxSystemEditing::InputPath;
@@ -65,6 +71,8 @@ namespace Kans
         void SetProjectDirectory(std::filesystem::path directory) { m_ProjectDirectory = std::move(directory); }
         void SetOpenCallback(std::function<void(const std::filesystem::path&)> open) { m_Open = std::move(open); }
         void SetOpenModuleCallback(std::function<void(const std::filesystem::path&)> open) { m_OpenModule = std::move(open); }
+        // Brings one of the editor's inner panels to the front (by its ID): the Spreadsheet after a capture.
+        void SetShowPanel(std::function<void(const std::string&)> show) { m_ShowPanel = std::move(show); }
         // Renders the preview scene (without one the preview draws its overlay on a backdrop).
         void SetPreviewRenderer(PreviewRenderer render) { m_Render = std::move(render); }
         // The project's published assets, for the stack's asset pickers (vector fields, meshes,
@@ -93,9 +101,12 @@ namespace Kans
         Result Apply(const std::function<Result(Vfx::System&, const VfxSystemEditing::Context&)>& edit, bool continuous = false);
         // Ends a continuous edit now (one undo step).
         void   FinishEdit();
+        // A continuous edit in progress becomes its step first.
         bool   Save();
         bool   Undo();
         bool   Redo();
+        // Reads the file again and clears the history (the file stays open when it cannot be read).
+        bool   Revert();
         std::optional<std::filesystem::path> DuplicateToProject(const std::filesystem::path& directory);
 
         // "+ Add module" search for a stack, inserting at `index`.
@@ -116,6 +127,9 @@ namespace Kans
         Result SetEditedGradient(const VfxSystemEditing::Gradient& gradient, bool continuous);
         Result SetEditedCurve(const TimelineCurve& curve, bool continuous);
 
+        // Opens the module file a use of the shown stack runs (its "Open module" link) through the module callback;
+        // false when the use has no module file.
+        bool OpenModule(const std::string& use);
         // Rows shown expanded (a module use GUID), and the row a diagnostic highlights.
         void Expand(const std::string& use) { m_ExpandPending.insert(use); }
 
@@ -145,8 +159,8 @@ namespace Kans
         // Mutes or solos an emitter in the preview (recompiles the preview, not the asset).
         void SetMuted(const std::string& handle, bool muted);
         void SetSolo(const std::string& handle);
-        // The bottom area: the compile output or the attribute spreadsheet.
-        void ShowSpreadsheet(bool shown) { m_ShowSpreadsheet = shown; }
+        // The bottom area: the compile output or the attribute spreadsheet (its inner panel comes to the front).
+        void ShowSpreadsheet(bool shown);
         bool IsShowingSpreadsheet() const { return m_ShowSpreadsheet; }
         // Spreadsheet view state: sorted column and component, and a range filter on a column.
         struct SheetState
@@ -169,14 +183,18 @@ namespace Kans
         const std::string& HighlightedUse() const { return m_Highlight.Use; }
         const std::string& HighlightedInput() const { return m_Highlight.Input; }
 
-        void RequestClose(std::function<void()> closed = {});
-        bool IsAskingToClose() const { return m_Closing.Asking(); }
-        void ResolveClose(UnsavedChanges::Choice choice);
-
-        void        Draw();
-        void        DrawContents();
-        bool        HasFocus() const { return m_Focused; }
-        std::string WindowName() const;
+        // One inner panel's contents (by its ID) in the current window. The Preview renders only while it is drawn,
+        // never while its OS window is minimized.
+        void DrawPanel(const std::string& panel);
+        // On the editor's toolbar row, after its Save, Revert, Undo, Redo and Find: the mode, Duplicate to project
+        // for a read-only built-in, + Emitter, the compile state and the status line. The system compiles while its
+        // toolbar shows (Tick).
+        void DrawToolbarExtras();
+        // Once a frame after the panels: the popups (search, curve and gradient editors, menus) and the end of a
+        // continuous edit.
+        void Update();
+        // Every part in the current window in the default arrangement (no editor window around it).
+        void DrawContents();
 
         // NodeCanvas::Host: emitter links create event handlers; the rest only moves nodes.
         bool ReadOnly() const override { return m_Document.ReadOnly(); }
@@ -194,7 +212,6 @@ namespace Kans
     private:
         void Edited();
         void Refresh(); // Reloads the module library.
-        void DrawToolbar();
         void DrawOverview(float width, float height);
         void DrawPreview(float height);
         void DrawPreviewToolbar();
@@ -222,8 +239,6 @@ namespace Kans
         void DrawSearch();
         void DrawCurvePopup();
         void DrawMenus();
-        void DrawPrompts();
-        void Shortcuts();
         bool ValueEditor(const char* id, Vfx::Value& value, Vfx::Type kind, const Vfx::Parameter* spec);
         // An asset combo of `type` (choices filtered by type) taking a source dropped from the Content
         // Browser; a dropped asset of another type is refused in the status line. True when changed.
@@ -238,6 +253,7 @@ namespace Kans
         AssetList                                          m_ProjectModules, m_ProjectEmitters;
         std::filesystem::path                              m_ProjectDirectory;
         std::function<void(const std::filesystem::path&)> m_Open, m_OpenModule;
+        std::function<void(const std::string&)>           m_ShowPanel;
 
         VfxSystemEditing::SystemDocument m_Document;
         VfxSystemEditing::ModuleLibrary  m_Library;
@@ -245,7 +261,7 @@ namespace Kans
         NodeCanvas::Controller           m_Overview;
         std::map<std::string, glm::vec2> m_Positions;
         std::string                      m_Selected;
-        bool        m_IsOpen = false, m_Focused = false, m_WindowOpen = true, m_Framed = false, m_ValueEdit = false;
+        bool        m_IsOpen = false, m_Framed = false, m_ValueEdit = false;
         std::string m_Status;
 
         struct SearchState
@@ -319,9 +335,6 @@ namespace Kans
         AssetChoices                             m_AssetChoices;
         std::string                              m_AssetFilter;
         std::vector<VfxSystemEditing::StackDiagnostic> m_Diagnostics;
-
-        UnsavedChanges m_Closing;
-        bool           m_ClosePromptRequested = false;
     };
 
     // The "New VFX System" and "New VFX Emitter" dialogs.

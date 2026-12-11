@@ -75,6 +75,8 @@ namespace Kans
         // tabs of the main window (Editor Preferences > General > Asset editor open location).
         BindAssetEditor(m_MaterialEditor.Window(), browser, console);
         BindAssetEditor(m_UIDesigner.Window(), browser, console);
+        BindAssetEditor(m_VfxModules.Window(), browser, console);
+        BindAssetEditor(m_VfxSystems.Window(), browser, console);
         m_MajorTabs.KeepWithScene(PanelID::Viewport); // The viewport renders in its panel: never behind an asset tab.
         m_Panels.Register(spec(PanelID::Stats, "Stats", ICON_FA_CHART_LINE, PanelCategory::Debug, PanelDock::Left, true),
                           [this] { DrawStats(); });
@@ -106,6 +108,7 @@ namespace Kans
         BindSecondaryMotion();
         BindRagdolls();
         BindVfxSceneHandles();
+        BindVfxEditors();
         m_PropertiesPanel.SetOpenTimeline([this](Entity owner) {
             m_TimelinePanel.Open(owner);
             m_Panels.Open(PanelID::Timeline);
@@ -206,7 +209,7 @@ namespace Kans
         return false;
     }
 
-    std::vector<AssetEditorWindow*> EditorLayer::AssetEditors() { return {&m_MaterialEditor.Window(), &m_UIDesigner.Window()}; }
+    std::vector<AssetEditorWindow*> EditorLayer::AssetEditors() { return {&m_MaterialEditor.Window(), &m_UIDesigner.Window(), &m_VfxModules.Window(), &m_VfxSystems.Window()}; }
 
     void EditorLayer::BindAssetEditor(AssetEditorWindow& editor, const PanelSpec& browser, const PanelSpec& console)
     {
@@ -303,6 +306,8 @@ namespace Kans
         DrawProjectBrowser();
         m_MaterialEditor.Draw();
         m_UIDesigner.Draw();
+        m_VfxModules.Draw();
+        m_VfxSystems.Draw();
         // The camera and View menu as this frame left them; written a second after they settle.
         if (m_ViewState)
             m_ViewState->Track(m_ViewportPanel.GetCameraState(),
@@ -340,7 +345,7 @@ namespace Kans
         }
         DrawClothInfo();
         m_Panels.DrawStandalone("RagdollEditor", "Ragdoll Editor", [this] { m_RagdollEditor.Draw(); });
-        DrawVfxModuleEditors();
+        DrawVfxDialogs();
         // Bottom right of the editor window, above every panel, wherever the panels are docked.
         m_ProgressPopup.Draw(m_Progress, std::nullopt);
         // The floating windows' titlebars over their tabs, then the drop zones over every window.
@@ -560,11 +565,7 @@ namespace Kans
             m_MaterialParameterCollectionPanel.HasFocus() || m_PhysicsMaterialPanel.HasFocus() ||
             m_AudioMixerPanel.HasFocus() || m_AudioEventPanel.HasFocus() || m_AudioAttenuationPanel.HasFocus() ||
             m_MusicSetPanel.HasFocus() || m_ActionMarkersPanel.HasFocus() || m_TimelinePanel.HasFocus() ||
-            m_RagdollEditor.HasFocus() ||
-            std::any_of(
-                m_VfxModuleEditors.begin(), m_VfxModuleEditors.end(), [](const auto& e) { return e->HasFocus(); }) ||
-            std::any_of(
-                m_VfxSystemEditors.begin(), m_VfxSystemEditors.end(), [](const auto& e) { return e->HasFocus(); });
+            m_RagdollEditor.HasFocus();
         // The asset editors first (a separate window or an asset's major tab with the keyboard: Ctrl+S, Ctrl+Z, Ctrl+Y
         // and Ctrl+Space act on its document and layout, not the scene).
         const auto route    = MainWindowCommands::RouteAssetShortcuts(m_MajorTabs, AssetEditors(), others);

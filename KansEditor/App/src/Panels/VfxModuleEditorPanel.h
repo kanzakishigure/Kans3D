@@ -7,7 +7,6 @@
 #include <vector>
 #include "Panels/VfxModuleEditing.h"
 #include "UI/NodeCanvas.h"
-#include "KansEditorCore/UnsavedChanges.h"
 
 namespace Kans
 {
@@ -16,11 +15,17 @@ namespace Kans
     // Edits one .vfxmodule graph (in the manner of Niagara's module script editor): the module
     // inputs and a parameters browser on the left, the node canvas, the selected node's details on
     // the right and the compile output below. Edits are undo steps; the module compiles alone in a
-    // test context shortly after each edit; Ctrl+S writes canonical YAML and rebuilds it. Built-in
+    // test context shortly after each edit; Save writes canonical YAML and rebuilds it. Built-in
     // modules open read-only with "Duplicate to project".
+    // Its parts fill the VFX Module editor's inner panels (VfxModuleEditorWindow), one per panel ID.
     class VfxModuleEditorPanel : public NodeCanvas::Host
     {
     public:
+        static constexpr const char* InputsPanel      = "VfxModule.Inputs";
+        static constexpr const char* ParametersPanel  = "VfxModule.Parameters";
+        static constexpr const char* GraphPanel       = "VfxModule.Graph";
+        static constexpr const char* DetailsPanel     = "VfxModule.Details";
+        static constexpr const char* DiagnosticsPanel = "VfxModule.Diagnostics";
         using Diagnostic = VfxModuleEditing::Diagnostic;
         static constexpr double CompileDelay = 0.3; // Seconds after the last edit.
 
@@ -42,10 +47,14 @@ namespace Kans
         NodeCanvas::Controller&           Canvas() { return m_Canvas; }
         NodeCanvas::Graph                 BuildGraph() const;
 
-        // Edits on the selection; each is one undo step.
+        // Edits on the selection; each is one undo step. An inline value edit in progress becomes its step first.
         bool Save();
         bool Undo();
         bool Redo();
+        // Reads the file again and clears the history (the file stays open when it cannot be read).
+        bool Revert();
+        // Ends an inline value edit in progress now (one undo step).
+        void FinishEdit();
         void CopySelection();
         void CutSelection();
         void PasteAt(glm::vec2 position);
@@ -79,16 +88,18 @@ namespace Kans
         // An editable copy of a (built-in) module in `directory`, opened through the open callback.
         std::optional<std::filesystem::path> DuplicateToProject(const std::filesystem::path& directory);
 
-        // Asks before dropping unsaved changes; `closed` runs once closed.
-        void RequestClose(std::function<void()> closed = {});
-        bool IsAskingToClose() const { return m_Closing.Asking(); }
-        void ResolveClose(UnsavedChanges::Choice choice);
-
-        // Its own window (nothing once closed), or the contents in the current window.
-        void Draw();
+        // One inner panel's contents (by its ID) in the current window; the Graph panel takes the graph's shortcuts
+        // while it has the keyboard.
+        void DrawPanel(const std::string& panel);
+        // On the editor's toolbar row, after its Save, Revert, Undo, Redo and Find: the usage, Duplicate to project
+        // for a read-only built-in, snapping, the compile state and the status line. The module compiles while its
+        // toolbar shows (Tick).
+        void DrawToolbarExtras();
+        // Once a frame after the panels: the popups (node search, context menu, input removal) and the end of an
+        // inline value edit.
+        void Update();
+        // Every part in the current window in the default arrangement (no editor window around it).
         void DrawContents();
-        bool HasFocus() const { return m_Focused; }
-        std::string WindowName() const;
 
         // NodeCanvas::Host
         bool ReadOnly() const override { return m_Document.ReadOnly(); }
@@ -106,7 +117,7 @@ namespace Kans
 
     private:
         void Edited(); // Commits an undo step.
-        void DrawToolbar();
+        void DrawGraph();
         void DrawInputs();
         void DrawParameters();
         void DrawDetails();
@@ -126,7 +137,7 @@ namespace Kans
 
         VfxModuleEditing::ModuleDocument m_Document;
         NodeCanvas::Controller           m_Canvas;
-        bool                             m_IsOpen = false, m_Focused = false, m_WindowOpen = true, m_Framed = false;
+        bool                             m_IsOpen = false, m_Focused = false, m_Framed = false;
         bool                             m_ValueEdit = false; // An inline value is being edited.
         std::string                      m_Status;
 
@@ -154,8 +165,6 @@ namespace Kans
         bool           m_RemovalRequested = false;
         std::string    m_RenameFrom;
         char           m_RenameBuffer[128] {};
-        UnsavedChanges m_Closing;
-        bool           m_ClosePromptRequested = false;
     };
 
     // The "New VFX Module" dialog: a name, a usage and the allowed stages.

@@ -3,12 +3,12 @@
 #include <imgui_internal.h>
 #include <algorithm>
 #include <sstream>
+#include <utility>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
-#include "UI/FloatingWindows.h"
 #include "UI/PropertyGrid.h"
 
 namespace Kans
@@ -59,7 +59,6 @@ namespace Kans
             return false;
         }
         m_IsOpen     = true;
-        m_WindowOpen = true;
         m_Framed     = false;
         m_Status     = m_Document.ReadOnly() ? "Built-in module: read-only." : "";
         m_Canvas.ClearSelection();
@@ -80,8 +79,16 @@ namespace Kans
             m_Document.Commit();
     }
 
+    void VfxModuleEditorPanel::FinishEdit()
+    {
+        if (!std::exchange(m_ValueEdit, false))
+            return;
+        Edited();
+    }
+
     bool VfxModuleEditorPanel::Save()
     {
+        FinishEdit(); // An inline value being edited is part of what is written.
         if (m_Service && m_Service->IsReadOnly(m_Document.File()))
         {
             m_Status = "Plugin content is read-only.";
@@ -98,14 +105,24 @@ namespace Kans
 
     bool VfxModuleEditorPanel::Undo()
     {
+        FinishEdit();
         m_Canvas.SetSelection({});
         return m_Document.Undo();
     }
 
     bool VfxModuleEditorPanel::Redo()
     {
+        FinishEdit();
         m_Canvas.SetSelection({});
         return m_Document.Redo();
+    }
+
+    bool VfxModuleEditorPanel::Revert()
+    {
+        m_ValueEdit = false;
+        m_Search    = {};
+        const fs::path file = m_Document.File();
+        return Open(file);
     }
 
     void VfxModuleEditorPanel::CopySelection()
@@ -412,73 +429,47 @@ namespace Kans
         return file;
     }
 
-    // ---------------------------------------------------------------------- close
-
-    void VfxModuleEditorPanel::RequestClose(std::function<void()> closed)
-    {
-        m_Closing.Request(m_IsOpen && m_Document.IsDirty(), "closing " + m_Document.File().filename().u8string(),
-                          [this, closed] {
-                              m_IsOpen = false;
-                              if (closed)
-                                  closed();
-                          });
-        m_ClosePromptRequested = m_Closing.Asking();
-    }
-
-    void VfxModuleEditorPanel::ResolveClose(UnsavedChanges::Choice choice)
-    {
-        m_Closing.Resolve(choice, [this] { return Save() ? UnsavedChanges::SaveResult::Saved : UnsavedChanges::SaveResult::Failed; });
-    }
-
     // ---------------------------------------------------------------------- drawing
 
-    std::string VfxModuleEditorPanel::WindowName() const
+    void VfxModuleEditorPanel::DrawPanel(const std::string& panel)
     {
-        return std::string(ICON_FA_DIAGRAM_PROJECT "  ") + m_Document.File().filename().u8string() + (m_Document.IsDirty() ? " *" : "") +
-               "###VfxModule" + m_Document.File().u8string();
+        if (!m_IsOpen)
+        {
+            ImGui::TextDisabled("%s", m_Status.empty() ? "Open a .vfxmodule from the Content Browser." : m_Status.c_str());
+            return;
+        }
+        if (panel == InputsPanel)
+            DrawInputs();
+        else if (panel == ParametersPanel)
+            DrawParameters();
+        else if (panel == GraphPanel)
+            DrawGraph();
+        else if (panel == DetailsPanel)
+            DrawDetails();
+        else if (panel == DiagnosticsPanel)
+            DrawOutput();
     }
 
-    void VfxModuleEditorPanel::Draw()
+    void VfxModuleEditorPanel::Update()
     {
         if (!m_IsOpen)
             return;
-        ImGui::SetNextWindowSize({1280.0f, 720.0f}, ImGuiCond_FirstUseEver);
-        bool open = true;
-        if (FloatingWindows::BeginWindow(WindowName().c_str(), &open))
-            DrawContents();
-        else
-            m_Focused = false;
-        ImGui::End();
-        if (!open)
-            RequestClose();
-        if (m_ClosePromptRequested)
-        {
-            ImGui::OpenPopup("Unsaved VFX module");
-            m_ClosePromptRequested = false;
-        }
-        if (ImGui::BeginPopupModal("Unsaved VFX module", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-        {
-            ImGui::Text("Save the changes to %s before closing?", m_Document.File().filename().u8string().c_str());
-            if (ImGui::Button(ICON_FA_FLOPPY_DISK "  Save"))
-                ResolveClose(UnsavedChanges::Choice::Save), ImGui::CloseCurrentPopup();
-            ImGui::SameLine();
-            if (ImGui::Button("Don't save"))
-                ResolveClose(UnsavedChanges::Choice::Discard), ImGui::CloseCurrentPopup();
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel"))
-                ResolveClose(UnsavedChanges::Choice::Cancel), ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-        }
+        // The popups belong to the document, not to the panel that asked for them (it may be hidden by now).
+        ImGui::PushID(this);
+        if (m_ValueEdit && !ImGui::IsAnyItemActive())
+            FinishEdit();
+        DrawSearch();
+        DrawContextMenu();
+        DrawPrompts();
+        ImGui::PopID();
     }
 
     void VfxModuleEditorPanel::DrawContents()
     {
-        m_Focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-        Tick(ImGui::GetTime());
-        DrawToolbar();
+        DrawToolbarExtras();
         if (!m_IsOpen)
         {
-            ImGui::TextDisabled("%s", m_Status.empty() ? "Open a .vfxmodule from the Content Browser." : m_Status.c_str());
+            DrawPanel(GraphPanel);
             return;
         }
         using EditorTheme::Px;
@@ -486,27 +477,49 @@ namespace Kans
         const float  spacing = ImGui::GetStyle().ItemSpacing.x;
         const float  left = Px(250.0f), right = Px(300.0f), output = Px(130.0f);
         const float  middle = std::max(avail.x - left - right - 2 * spacing, Px(200.0f));
+        const float  canvasHeight = std::max(avail.y - output - ImGui::GetStyle().ItemSpacing.y, Px(100.0f));
+        const ImGuiWindowFlags fixed = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
 
         ImGui::BeginChild("##left", {left, avail.y}, ImGuiChildFlags_Borders);
-        DrawInputs();
-        DrawParameters();
+        DrawPanel(InputsPanel);
+        DrawPanel(ParametersPanel);
         ImGui::EndChild();
         ImGui::SameLine();
-
         ImGui::BeginGroup();
-        const float canvasHeight = std::max(avail.y - output - ImGui::GetStyle().ItemSpacing.y, Px(100.0f));
-        const auto  graph        = BuildGraph();
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
+        ImGui::BeginChild("##graph", {middle, canvasHeight}, ImGuiChildFlags_None, fixed);
+        DrawPanel(GraphPanel);
+        ImGui::EndChild();
+        ImGui::PopStyleVar();
+        ImGui::BeginChild("##output", {middle, 0}, ImGuiChildFlags_Borders);
+        DrawPanel(DiagnosticsPanel);
+        ImGui::EndChild();
+        ImGui::EndGroup();
+        ImGui::SameLine();
+        ImGui::BeginChild("##details", {0, avail.y}, ImGuiChildFlags_Borders);
+        DrawPanel(DetailsPanel);
+        ImGui::EndChild();
+        Update();
+    }
+
+    void VfxModuleEditorPanel::DrawGraph()
+    {
+        m_Focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        using EditorTheme::Px;
+        const ImVec2 avail = ImGui::GetContentRegionAvail();
+        const ImVec2 size {std::max(avail.x, Px(100.0f)), std::max(avail.y, Px(100.0f))};
+        const auto   graph = BuildGraph();
         if (!m_Framed)
         {
             // Fit the graph, but stay readable: a large graph opens at its top-left corner.
             auto& view = m_Canvas.GetView();
-            view.Size  = {middle, canvasHeight};
+            view.Size  = {size.x, size.y};
             m_Canvas.FrameAll(graph);
-            glm::vec2 min, max;
-            if (view.Zoom < 0.6f && NodeCanvas::Bounds(graph, {}, min, max))
+            glm::vec2 lowest, highest;
+            if (view.Zoom < 0.6f && NodeCanvas::Bounds(graph, {}, lowest, highest))
             {
                 view.Zoom = 0.6f;
-                view.Pan  = glm::vec2(40) - min * view.Zoom;
+                view.Pan  = glm::vec2(40) - lowest * view.Zoom;
             }
             m_Framed = true;
         }
@@ -530,12 +543,12 @@ namespace Kans
                     }
                 }
         };
-        NodeCanvas::Draw("##graph", graph, m_Canvas, *this, {middle, canvasHeight}, options);
+        NodeCanvas::Draw("##graph", graph, m_Canvas, *this, {size.x, size.y}, options);
         // Parameters dropped from the browser: Get (or Input), Alt for Set.
         if (!ReadOnly())
         {
-            const ImVec2 min = {m_Canvas.GetView().Origin.x, m_Canvas.GetView().Origin.y};
-            if (ImGui::BeginDragDropTargetCustom({min, {min.x + middle, min.y + canvasHeight}}, ImGui::GetID("##graphdrop")))
+            const ImVec2 origin = {m_Canvas.GetView().Origin.x, m_Canvas.GetView().Origin.y};
+            if (ImGui::BeginDragDropTargetCustom({origin, {origin.x + size.x, origin.y + size.y}}, ImGui::GetID("##graphdrop")))
             {
                 if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KANS_VFX_PARAMETER"))
                 {
@@ -554,35 +567,18 @@ namespace Kans
                 ImGui::EndDragDropTarget();
             }
         }
-        DrawOutput();
-        ImGui::EndGroup();
-        ImGui::SameLine();
-
-        ImGui::BeginChild("##details", {0, avail.y}, ImGuiChildFlags_Borders);
-        DrawDetails();
-        ImGui::EndChild();
-
-        if (m_ValueEdit && !ImGui::IsAnyItemActive())
-        {
-            m_ValueEdit = false;
-            Edited();
-        }
-        DrawSearch();
-        DrawContextMenu();
-        DrawPrompts();
         Shortcuts();
     }
 
-    void VfxModuleEditorPanel::DrawToolbar()
+    void VfxModuleEditorPanel::DrawToolbarExtras()
     {
+        // The active tab of a shown editor keeps compiling (debounced, in the background).
+        Tick(ImGui::GetTime());
         if (!m_IsOpen)
             return;
         auto&       m        = m_Document.Data();
         const auto& palette  = EditorTheme::Colors();
-        ImGui::TextUnformatted(ICON_FA_DIAGRAM_PROJECT);
-        ImGui::SameLine();
-        ImGui::TextUnformatted((m_Document.File().filename().u8string() + (m_Document.IsDirty() ? "  *" : "")).c_str());
-        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("%s", UsageLabels[int(m.ScriptUsage)]);
         ImGui::SameLine();
         if (ReadOnly())
@@ -593,25 +589,8 @@ namespace Kans
             if (ImGui::Button(ICON_FA_COPY "  Duplicate to project"))
                 DuplicateToProject(m_ProjectDirectory);
             ImGui::EndDisabled();
-        }
-        else
-        {
-            ImGui::BeginDisabled(!m_Document.IsDirty());
-            if (ImGui::Button(ICON_FA_FLOPPY_DISK "  Save"))
-                Save();
-            ImGui::EndDisabled();
             ImGui::SameLine();
-            ImGui::BeginDisabled(!m_Document.CanUndo());
-            if (ImGui::Button("Undo"))
-                Undo();
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-            ImGui::BeginDisabled(!m_Document.CanRedo());
-            if (ImGui::Button("Redo"))
-                Redo();
-            ImGui::EndDisabled();
         }
-        ImGui::SameLine();
         bool snap = m_Canvas.GridSnap > 0;
         if (ImGui::Checkbox("Snap", &snap))
             m_Canvas.GridSnap = snap ? 16.0f : 0.0f;
@@ -989,7 +968,6 @@ namespace Kans
     void VfxModuleEditorPanel::DrawOutput()
     {
         const auto& palette = EditorTheme::Colors();
-        ImGui::BeginChild("##output", {m_Canvas.GetView().Size.x, 0}, ImGuiChildFlags_Borders);
         ImGui::TextDisabled("Compile output");
         if (m_Diagnostics.empty())
             ImGui::TextDisabled(m_CompiledRevision == m_Document.Revision() ? "No problems." : "Compiling...");
@@ -1006,7 +984,6 @@ namespace Kans
                 ActivateDiagnostic(i);
             ImGui::PopID();
         }
-        ImGui::EndChild();
     }
 
     void VfxModuleEditorPanel::DrawSearch()
@@ -1146,15 +1123,10 @@ namespace Kans
         const ImGuiIO& io = ImGui::GetIO();
         if (!m_Focused || io.WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
             return;
+        // Ctrl+S, Ctrl+Z and Ctrl+Y are the editor's (AssetEditorWindow): they act on the active tab.
         if (io.KeyCtrl)
         {
-            if (ImGui::IsKeyPressed(ImGuiKey_S, false))
-                Save();
-            else if (ImGui::IsKeyPressed(ImGuiKey_Z, true))
-                io.KeyShift ? Redo() : Undo();
-            else if (ImGui::IsKeyPressed(ImGuiKey_Y, true))
-                Redo();
-            else if (ImGui::IsKeyPressed(ImGuiKey_C, false))
+            if (ImGui::IsKeyPressed(ImGuiKey_C, false))
                 CopySelection();
             else if (ImGui::IsKeyPressed(ImGuiKey_X, false))
                 CutSelection();

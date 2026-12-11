@@ -10,7 +10,6 @@
 #include "Panels/VfxModuleEditing.h"
 #include "UI/CurveEditor.h"
 #include "UI/EditorIcons.h"
-#include "UI/FloatingWindows.h"
 #include "UI/GradientEditor.h"
 #include "UI/PropertyGrid.h"
 
@@ -164,7 +163,6 @@ namespace Kans
         }
         Refresh();
         m_IsOpen     = true;
-        m_WindowOpen = true;
         m_Framed     = false;
         m_Status     = m_Document.ReadOnly() ? "Built-in template: read-only." : "";
         const auto& s = m_Document.Data();
@@ -259,6 +257,8 @@ namespace Kans
 
     bool VfxSystemEditorPanel::Save()
     {
+        if (m_ValueEdit)
+            FinishEdit(); // The edit in progress is part of what is written.
         if (m_Service && m_Service->IsReadOnly(m_Document.File()))
         {
             m_Status = "Plugin content is read-only.";
@@ -277,13 +277,56 @@ namespace Kans
     {
         if (m_Gizmos.IsDragging())
             return false; // A handle drag is one step; it ends first.
+        if (m_ValueEdit)
+            FinishEdit();
         return m_Document.Undo();
     }
     bool VfxSystemEditorPanel::Redo()
     {
         if (m_Gizmos.IsDragging())
             return false;
+        if (m_ValueEdit)
+            FinishEdit();
         return m_Document.Redo();
+    }
+
+    bool VfxSystemEditorPanel::Revert()
+    {
+        if (m_Gizmos.IsDragging())
+            return false;
+        m_ValueEdit = false;
+        m_Search    = {};
+        m_CurveEdit = {};
+        const fs::path file = m_Document.File();
+        return Open(file);
+    }
+
+    bool VfxSystemEditorPanel::OpenModule(const std::string& use)
+    {
+        const auto* h = FindHandle(m_Document.Data(), Handle());
+        if (!h || !m_OpenModule)
+            return false;
+        try
+        {
+            const auto  e    = Effective(*h, m_Context);
+            const auto* u    = FindUse(e, use);
+            const auto* info = u ? m_Library.Find(u->Script) : nullptr;
+            if (!info || info->File.empty())
+                return false;
+            m_OpenModule(info->File);
+            return true;
+        }
+        catch (const std::exception&)
+        {
+            return false;
+        }
+    }
+
+    void VfxSystemEditorPanel::ShowSpreadsheet(bool shown)
+    {
+        m_ShowSpreadsheet = shown;
+        if (m_ShowPanel)
+            m_ShowPanel(shown ? SpreadsheetPanel : OutputPanel);
     }
 
     std::optional<fs::path> VfxSystemEditorPanel::DuplicateToProject(const fs::path& directory)
@@ -587,23 +630,6 @@ namespace Kans
         m_Highlight = {d.Use, d.Input, m_Now + 2.0, true};
     }
 
-    // ---------------------------------------------------------------------- close
-
-    void VfxSystemEditorPanel::RequestClose(std::function<void()> closed)
-    {
-        m_Closing.Request(m_IsOpen && m_Document.IsDirty(), "closing " + m_Document.File().filename().u8string(), [this, closed] {
-            m_IsOpen = false;
-            if (closed)
-                closed();
-        });
-        m_ClosePromptRequested = m_Closing.Asking();
-    }
-
-    void VfxSystemEditorPanel::ResolveClose(UnsavedChanges::Choice choice)
-    {
-        m_Closing.Resolve(choice, [this] { return Save() ? UnsavedChanges::SaveResult::Saved : UnsavedChanges::SaveResult::Failed; });
-    }
-
     // ---------------------------------------------------------------------- overview host
 
     bool VfxSystemEditorPanel::CanConnect(const NodeCanvas::PinRef& output, const NodeCanvas::PinRef& input, std::string* reason)
@@ -672,53 +698,59 @@ namespace Kans
 
     // ---------------------------------------------------------------------- drawing
 
-    std::string VfxSystemEditorPanel::WindowName() const
+    void VfxSystemEditorPanel::DrawPanel(const std::string& panel)
     {
-        return std::string(ICON_FA_WAND_MAGIC_SPARKLES "  ") + m_Document.File().filename().u8string() +
-               (m_Document.IsDirty() ? " *" : "") + "###VfxSystem" + m_Document.File().u8string();
+        if (!m_IsOpen)
+        {
+            ImGui::TextDisabled("%s", m_Status.empty() ? "Open a .vfxsystem or .vfxemitter from the Content Browser." : m_Status.c_str());
+            return;
+        }
+        if (panel == OverviewPanel)
+        {
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            DrawOverview(std::max(avail.x, 8.0f), std::max(avail.y, 8.0f));
+        }
+        else if (panel == StackPanel)
+        {
+            ImGui::BeginDisabled(ReadOnly());
+            DrawStack();
+            ImGui::EndDisabled();
+        }
+        else if (panel == PreviewPanel)
+            DrawPreview(std::max(ImGui::GetContentRegionAvail().y, 8.0f));
+        else if (panel == ParametersPanel)
+        {
+            DrawPreviewControls();
+            ImGui::BeginDisabled(ReadOnly());
+            DrawParameters();
+            ImGui::EndDisabled();
+        }
+        else if (panel == SpreadsheetPanel)
+            DrawSpreadsheet();
+        else if (panel == OutputPanel)
+            DrawOutput();
     }
 
-    void VfxSystemEditorPanel::Draw()
+    void VfxSystemEditorPanel::Update()
     {
         if (!m_IsOpen)
             return;
-        ImGui::SetNextWindowSize({1360.0f, 820.0f}, ImGuiCond_FirstUseEver);
-        bool open = true;
-        if (FloatingWindows::BeginWindow(WindowName().c_str(), &open))
-            DrawContents();
-        else
-            m_Focused = false;
-        ImGui::End();
-        if (!open)
-            RequestClose();
-        if (m_ClosePromptRequested)
-        {
-            ImGui::OpenPopup("Unsaved VFX system");
-            m_ClosePromptRequested = false;
-        }
-        if (ImGui::BeginPopupModal("Unsaved VFX system", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-        {
-            ImGui::Text("Save the changes to %s before closing?", m_Document.File().filename().u8string().c_str());
-            if (ImGui::Button(ICON_FA_FLOPPY_DISK "  Save"))
-                ResolveClose(UnsavedChanges::Choice::Save), ImGui::CloseCurrentPopup();
-            ImGui::SameLine();
-            if (ImGui::Button("Don't save"))
-                ResolveClose(UnsavedChanges::Choice::Discard), ImGui::CloseCurrentPopup();
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel"))
-                ResolveClose(UnsavedChanges::Choice::Cancel), ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
-        }
+        // The popups belong to the document, not to the panel that asked for them (it may be hidden by now).
+        ImGui::PushID(this);
+        if (m_ValueEdit && !ImGui::IsAnyItemActive())
+            FinishEdit();
+        DrawSearch();
+        DrawCurvePopup();
+        DrawMenus();
+        ImGui::PopID();
     }
 
     void VfxSystemEditorPanel::DrawContents()
     {
-        m_Focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-        Tick(ImGui::GetTime());
-        DrawToolbar();
+        DrawToolbarExtras();
         if (!m_IsOpen)
         {
-            ImGui::TextDisabled("%s", m_Status.empty() ? "Open a .vfxsystem or .vfxemitter from the Content Browser." : m_Status.c_str());
+            DrawPanel(OverviewPanel);
             return;
         }
         using EditorTheme::Px;
@@ -728,52 +760,44 @@ namespace Kans
         const float  output   = m_ShowSpreadsheet ? std::max(Px(180.0f), avail.y * 0.3f) : Px(76.0f);
         const float  body     = std::max(avail.y - overview - output - 2 * spacing, Px(120.0f));
         const float  left     = std::floor(avail.x * 0.62f);
+        const ImGuiWindowFlags fixed = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
         // Left column: the overview over the stack. Right column: the preview over the parameters.
         ImGui::BeginGroup();
-        DrawOverview(left, overview);
+        ImGui::BeginChild("##overviewpart", {left, overview}, ImGuiChildFlags_None, fixed);
+        DrawPanel(OverviewPanel);
+        ImGui::EndChild();
         ImGui::BeginChild("##stack", {left, body}, ImGuiChildFlags_Borders);
-        ImGui::BeginDisabled(ReadOnly());
-        DrawStack();
-        ImGui::EndDisabled();
+        DrawPanel(StackPanel);
         ImGui::EndChild();
         ImGui::EndGroup();
         ImGui::SameLine();
         ImGui::BeginGroup();
         const float column  = overview + body + spacing;
         const float preview = std::floor(std::max(overview, column * 0.58f));
-        DrawPreview(preview);
+        ImGui::BeginChild("##previewpart", {0, preview}, ImGuiChildFlags_None, fixed);
+        DrawPanel(PreviewPanel);
+        ImGui::EndChild();
         ImGui::BeginChild("##parameters", {0, std::max(Px(40.0f), column - preview - spacing)}, ImGuiChildFlags_Borders);
-        DrawPreviewControls();
-        ImGui::BeginDisabled(ReadOnly());
-        DrawParameters();
-        ImGui::EndDisabled();
+        DrawPanel(ParametersPanel);
         ImGui::EndChild();
         ImGui::EndGroup();
         // Bottom: the compile output or the attribute spreadsheet.
         if (ImGui::SmallButton(m_ShowSpreadsheet ? "Output" : ICON_FA_TABLE_COLUMNS "  Spreadsheet"))
-            m_ShowSpreadsheet = !m_ShowSpreadsheet;
+            ShowSpreadsheet(!m_ShowSpreadsheet);
         ImGui::SameLine();
-        if (m_ShowSpreadsheet)
-            DrawSpreadsheet();
-        else
-            DrawOutput();
-        if (m_ValueEdit && !ImGui::IsAnyItemActive())
-            FinishEdit();
-        DrawSearch();
-        DrawCurvePopup();
-        DrawMenus();
-        Shortcuts();
+        DrawPanel(m_ShowSpreadsheet ? SpreadsheetPanel : OutputPanel);
+        Update();
     }
 
-    void VfxSystemEditorPanel::DrawToolbar()
+    void VfxSystemEditorPanel::DrawToolbarExtras()
     {
+        // The active tab of a shown editor keeps compiling (debounced, in the background) and its preview product
+        // follows.
+        Tick(ImGui::GetTime());
         if (!m_IsOpen)
             return;
         const auto& palette = EditorTheme::Colors();
-        ImGui::TextUnformatted(ICON_FA_WAND_MAGIC_SPARKLES);
-        ImGui::SameLine();
-        ImGui::TextUnformatted((m_Document.File().filename().u8string() + (m_Document.IsDirty() ? "  *" : "")).c_str());
-        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
         ImGui::TextDisabled("%s", m_Document.GetMode() == Mode::Emitter ? "Emitter" : "System");
         ImGui::SameLine();
         if (ReadOnly())
@@ -784,31 +808,14 @@ namespace Kans
             if (ImGui::Button(ICON_FA_COPY "  Duplicate to project"))
                 DuplicateToProject(m_ProjectDirectory);
             ImGui::EndDisabled();
+            ImGui::SameLine();
         }
-        else
+        else if (m_Document.GetMode() == Mode::System)
         {
-            ImGui::BeginDisabled(!m_Document.IsDirty());
-            if (ImGui::Button(ICON_FA_FLOPPY_DISK "  Save"))
-                Save();
-            ImGui::EndDisabled();
+            if (ImGui::Button(ICON_FA_PLUS "  Emitter"))
+                m_AddEmitterRequested = true;
             ImGui::SameLine();
-            ImGui::BeginDisabled(!m_Document.CanUndo());
-            if (ImGui::Button("Undo"))
-                Undo();
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-            ImGui::BeginDisabled(!m_Document.CanRedo());
-            if (ImGui::Button("Redo"))
-                Redo();
-            ImGui::EndDisabled();
-            if (m_Document.GetMode() == Mode::System)
-            {
-                ImGui::SameLine();
-                if (ImGui::Button(ICON_FA_PLUS "  Emitter"))
-                    m_AddEmitterRequested = true;
-            }
         }
-        ImGui::SameLine();
         size_t errors = 0, warnings = 0;
         for (const auto& d : m_Diagnostics)
             (d.Warning ? warnings : errors)++;
@@ -2685,8 +2692,11 @@ namespace Kans
             m_SwallowRight = false;
         if (handlesWereDragging && !m_Gizmos.IsDragging() && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
             m_SwallowRight = true; // The right click cancelled a drag: it does not orbit too.
+        // Nothing renders while the OS window the preview is in is minimized.
+        const ImGuiViewport* viewport  = ImGui::GetWindowViewport();
+        const bool           minimized = viewport && (viewport->Flags & ImGuiViewportFlags_IsMinimized);
         PreviewFrame frame;
-        if (m_Render)
+        if (m_Render && !minimized)
             frame = m_Render(m_Preview->GetScene(), m_PreviewCamera, {uint32_t(size.x), uint32_t(size.y)}, m_Look);
         m_Preview->GpuMilliseconds = frame.VfxGpuMilliseconds;
         if (frame.Image)
@@ -2774,7 +2784,7 @@ namespace Kans
                     {
                         p.CaptureHandle = h.Guid;
                         p.CaptureEmitter(h.Guid, p.CaptureLimit);
-                        m_ShowSpreadsheet = true;
+                        ShowSpreadsheet(true);
                     }
                     ImGui::EndDisabled();
                     for (const auto& x : stats)
@@ -3125,7 +3135,7 @@ namespace Kans
                             Apply([&](Vfx::System& x, const Context& c) { return ResetModule(x, c, handle, use); });
                         if (ImGui::MenuItem(ICON_FA_UP_RIGHT_FROM_SQUARE "  Open module", nullptr, false,
                                             info && !info->File.empty() && bool(m_OpenModule)))
-                            m_OpenModule(info->File);
+                            OpenModule(use);
                     }
                 }
                 catch (const std::exception&)
@@ -3177,24 +3187,6 @@ namespace Kans
                 ImGui::EndMenu();
             }
             ImGui::EndPopup();
-        }
-    }
-
-    void VfxSystemEditorPanel::DrawPrompts() {}
-
-    void VfxSystemEditorPanel::Shortcuts()
-    {
-        const ImGuiIO& io = ImGui::GetIO();
-        if (!m_Focused || io.WantTextInput || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
-            return;
-        if (io.KeyCtrl)
-        {
-            if (ImGui::IsKeyPressed(ImGuiKey_S, false))
-                Save();
-            else if (ImGui::IsKeyPressed(ImGuiKey_Z, false))
-                io.KeyShift ? Redo() : Undo();
-            else if (ImGui::IsKeyPressed(ImGuiKey_Y, false))
-                Redo();
         }
     }
 

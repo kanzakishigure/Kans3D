@@ -775,6 +775,48 @@ namespace Kans
         return *m_Documents.back();
     }
 
+    AssetEditorDocument& AssetEditorWindow::OpenInBackground(std::unique_ptr<AssetEditorDocument> document)
+    {
+        if (AssetEditorDocument* open = Find(document->GetFile()))
+            return *open;
+        const AssetEditorHost host = ChooseHost();
+        DocumentList&         list = Documents(host);
+        if (host == AssetEditorHost::NewWindow && list.empty())
+        {
+            // The window opens with it, behind the window the user is in.
+            m_Appearing = true;
+            m_Moving    = false;
+            m_Viewport  = nullptr;
+            m_Active    = 0;
+        }
+        list.push_back(std::move(document));
+        RememberHost(host);
+        return *list.back();
+    }
+
+    void AssetEditorWindow::DiscardAll()
+    {
+        for (const DocumentList* list : {&m_Documents, &m_MainDocuments})
+            for (const auto& document : *list)
+                ReleaseTab(document.get());
+        m_Documents.clear();
+        m_MainDocuments.clear();
+        m_Closed.clear();
+        m_Moves.clear();
+        m_Active = m_MainActive = 0;
+        m_Unsaved               = {};
+        m_PromptRequested = m_PromptOpen = m_ClosingAll = false;
+        m_PromptDocument  = nullptr;
+        m_ClosingKeep     = nullptr;
+        m_MenuDocument    = nullptr;
+        m_AfterClosingAll = {};
+        m_ClosingScope.reset();
+        m_TabDrop.reset();
+        m_Viewport = nullptr;
+        m_Moving = m_Focused = false;
+        m_Panels.CloseDrawer();
+    }
+
     void AssetEditorWindow::RemoveDocument(AssetEditorHost host, size_t index)
     {
         DocumentList& documents = Documents(host);

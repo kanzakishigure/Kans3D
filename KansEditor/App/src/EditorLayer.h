@@ -50,8 +50,7 @@
 #include "Panels/RenderTexturePanel.h"
 #include "Panels/TimelinePanel.h"
 #include "Panels/UIDesignerWindow.h"
-#include "Panels/VfxModuleEditorPanel.h"
-#include "Panels/VfxSystemEditorPanel.h"
+#include "Panels/VfxEditorWindows.h"
 #include "Panels/ViewportPanel.h"
 #include "UI/ConsolePanel.h"
 #include "UI/EditorMenus.h"
@@ -266,17 +265,17 @@ namespace Kans
         };
         std::vector<PendingRagdoll> m_PendingRagdolls;
         RagdollEditorPanel          m_RagdollEditor;
-        // One module graph editor per open .vfxmodule.
-        std::vector<std::unique_ptr<VfxModuleEditorPanel>> m_VfxModuleEditors;
-        std::vector<std::filesystem::path>                 m_PendingVfxModules;
-        VfxModuleCreateDialog                              m_VfxModuleCreate;
-        void                                               OpenVfxModule(const std::filesystem::path& file);
-        void                                               DrawVfxModuleEditors();
-        // One system and emitter editor per open .vfxsystem or .vfxemitter.
-        std::vector<std::unique_ptr<VfxSystemEditorPanel>> m_VfxSystemEditors;
-        std::vector<std::filesystem::path>                 m_PendingVfxSystems;
-        VfxSystemCreateDialog                              m_VfxSystemCreate;
-        void                                               OpenVfxSystem(const std::filesystem::path& file);
+        // The VFX editors' documents (m_VfxModules, m_VfxSystems) opened after this frame's drawing, and the New
+        // dialogs.
+        std::vector<std::filesystem::path> m_PendingVfxModules;
+        VfxModuleCreateDialog              m_VfxModuleCreate;
+        void                               OpenVfxModule(const std::filesystem::path& file);
+        std::vector<std::filesystem::path> m_PendingVfxSystems;
+        VfxSystemCreateDialog              m_VfxSystemCreate;
+        void                               OpenVfxSystem(const std::filesystem::path& file);
+        // What each VFX document gets as it opens (services, resolvers, its preview's renderer).
+        void                               BindVfxEditors();
+        void                               DrawVfxDialogs();
         // Project products of `type` with their source files.
         std::vector<std::pair<AssetID, std::filesystem::path>> ProjectVfxAssets(AssetType type);
         // The scene viewport's handles for particle entities, and the read-only copies of the
@@ -461,6 +460,9 @@ namespace Kans
         MaterialEditorWindow m_MaterialEditor;
         // A tab per open UI asset (.kui), in the same two hosts.
         UIDesignerWindow     m_UIDesigner;
+        // A tab per open .vfxmodule, and per open .vfxsystem or .vfxemitter, in the same two hosts.
+        VfxModuleEditorWindow m_VfxModules;
+        VfxSystemEditorWindow m_VfxSystems;
         // The title band's major tabs: Scene and the asset documents open in the main window.
         MajorTabs            m_MajorTabs;
         FrameGraphPanel     m_FrameGraphPanel;

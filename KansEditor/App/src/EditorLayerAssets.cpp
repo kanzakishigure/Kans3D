@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <fstream>
+#include <utility>
 #include <set>
 #include "Kans3D/Asset/Importer/MaterialSource.h"
 #include "Kans3D/Asset/Storage/AssetProvider.h"
@@ -1310,63 +1311,9 @@ namespace Kans
 
     void EditorLayer::OpenVfxModule(const std::filesystem::path& file)
     {
-        std::error_code error;
-        for (auto& editor : m_VfxModuleEditors)
-            if (editor->IsOpen() && std::filesystem::equivalent(editor->GetFile(), file, error))
-            {
-                ImGui::SetWindowFocus(editor->WindowName().c_str());
-                return;
-            }
-        auto panel = std::make_unique<VfxModuleEditorPanel>();
-        panel->Bind(m_AssetImports.get());
-        panel->SetOpenCallback([this](const std::filesystem::path& copy) { m_PendingVfxModules.push_back(copy); });
-        if (m_AssetImports)
-        {
-            panel->SetProjectDirectory(m_AssetImports->GetConfig().AssetDirectory / "VFX");
-            // The file of a project source, by source ID or path.
-            const auto sources = [this]() {
-                auto listed = m_AssetImports->GetSources();
-                return std::holds_alternative<std::vector<SourceAssetMetadata>>(listed) ?
-                           std::get<std::vector<SourceAssetMetadata>>(listed) :
-                           std::vector<SourceAssetMetadata> {};
-            };
-            panel->SetModuleResolver([this, sources](AssetID id) {
-                for (const auto& source : sources())
-                    if (source.sourceAssetID == id.GetSourceID())
-                        return Vfx::DecodeModule(
-                            YAML::LoadFile((m_AssetImports->ResolveSourcePath(source.Path)).string()));
-                throw std::invalid_argument("Missing VFX script " + id.ToString());
-            });
-            // Emitters and systems whose products depend on the module's products.
-            panel->SetUsageQuery([this, sources](const std::filesystem::path& module) -> std::optional<std::vector<std::string>> {
-                auto registry = m_AssetImports->GetRuntimeAssetRegistry();
-                if (!registry)
-                    return std::nullopt;
-                const auto     all = sources();
-                SourceAssetID  id;
-                std::error_code ec;
-                for (const auto& source : all)
-                    if (std::filesystem::equivalent(m_AssetImports->ResolveSourcePath(source.Path), module, ec))
-                        id = source.sourceAssetID;
-                if (!id.IsValid())
-                    return std::nullopt;
-                std::set<SourceAssetID> users;
-                for (const auto& record : registry->GetAllProducts())
-                    if (record.Metadata.Type == AssetType::VfxEmitter || record.Metadata.Type == AssetType::VfxSystem)
-                        for (const auto& dependency : record.Metadata.Dependencies)
-                            if (dependency.GetSourceID() == id)
-                                users.insert(record.Metadata.assetID.GetSourceID());
-                std::vector<std::string> names;
-                for (const auto& source : all)
-                    if (users.count(source.sourceAssetID))
-                        names.push_back(source.Path.ToString());
-                return names;
-            });
-        }
-        if (panel->Open(file))
-            m_VfxModuleEditors.push_back(std::move(panel));
-        else
-            Record(AssetError {AssetErrorCode::InvalidData, panel->Status()});
+        // A tab in the VFX Module editor's window or a major tab of the main window (focused when it is open).
+        if (!m_VfxModules.Open(file))
+            Record(AssetError {AssetErrorCode::InvalidData, m_VfxModules.LastError()});
     }
 
     std::vector<std::pair<AssetID, std::filesystem::path>> EditorLayer::ProjectVfxAssets(AssetType type)
@@ -1389,70 +1336,115 @@ namespace Kans
 
     void EditorLayer::OpenVfxSystem(const std::filesystem::path& file)
     {
-        std::error_code error;
-        for (auto& editor : m_VfxSystemEditors)
-            if (editor->IsOpen() && std::filesystem::equivalent(editor->GetFile(), file, error))
+        // A tab in the VFX System editor's window or a major tab of the main window (focused when it is open).
+        if (!m_VfxSystems.Open(file))
+            Record(AssetError {AssetErrorCode::InvalidData, m_VfxSystems.LastError()});
+    }
+
+    void EditorLayer::BindVfxEditors()
+    {
+        // Each document is bound as it opens, with the project open then.
+        m_VfxModules.SetConfigure([this](VfxModuleEditorPanel& panel) {
+            panel.Bind(m_AssetImports.get());
+            panel.SetOpenCallback([this](const std::filesystem::path& copy) { m_PendingVfxModules.push_back(copy); });
+            if (m_AssetImports)
             {
-                ImGui::SetWindowFocus(editor->WindowName().c_str());
-                return;
+                panel.SetProjectDirectory(m_AssetImports->GetConfig().AssetDirectory / "VFX");
+                // The file of a project source, by source ID or path.
+                const auto sources = [this]() {
+                    auto listed = m_AssetImports->GetSources();
+                    return std::holds_alternative<std::vector<SourceAssetMetadata>>(listed) ?
+                               std::get<std::vector<SourceAssetMetadata>>(listed) :
+                               std::vector<SourceAssetMetadata> {};
+                };
+                panel.SetModuleResolver([this, sources](AssetID id) {
+                    for (const auto& source : sources())
+                        if (source.sourceAssetID == id.GetSourceID())
+                            return Vfx::DecodeModule(
+                                YAML::LoadFile((m_AssetImports->ResolveSourcePath(source.Path)).string()));
+                    throw std::invalid_argument("Missing VFX script " + id.ToString());
+                });
+                // Emitters and systems whose products depend on the module's products.
+                panel.SetUsageQuery([this, sources](const std::filesystem::path& module) -> std::optional<std::vector<std::string>> {
+                    auto registry = m_AssetImports->GetRuntimeAssetRegistry();
+                    if (!registry)
+                        return std::nullopt;
+                    const auto     all = sources();
+                    SourceAssetID  id;
+                    std::error_code ec;
+                    for (const auto& source : all)
+                        if (std::filesystem::equivalent(m_AssetImports->ResolveSourcePath(source.Path), module, ec))
+                            id = source.sourceAssetID;
+                    if (!id.IsValid())
+                        return std::nullopt;
+                    std::set<SourceAssetID> users;
+                    for (const auto& record : registry->GetAllProducts())
+                        if (record.Metadata.Type == AssetType::VfxEmitter || record.Metadata.Type == AssetType::VfxSystem)
+                            for (const auto& dependency : record.Metadata.Dependencies)
+                                if (dependency.GetSourceID() == id)
+                                    users.insert(record.Metadata.assetID.GetSourceID());
+                    std::vector<std::string> names;
+                    for (const auto& source : all)
+                        if (users.count(source.sourceAssetID))
+                            names.push_back(source.Path.ToString());
+                    return names;
+                });
             }
-        auto panel = std::make_unique<VfxSystemEditorPanel>();
-        panel->Bind(m_AssetImports.get());
-        panel->SetOpenCallback([this](const std::filesystem::path& copy) { m_PendingVfxSystems.push_back(copy); });
-        panel->SetOpenModuleCallback([this](const std::filesystem::path& module) { m_PendingVfxModules.push_back(module); });
-        if (m_AssetImports)
-        {
-            panel->SetProjectDirectory(m_AssetImports->GetConfig().AssetDirectory / "VFX");
-            panel->SetProjectModules([this] { return ProjectVfxAssets(AssetType::VfxModule); });
-            panel->SetProjectEmitters([this] { return ProjectVfxAssets(AssetType::VfxEmitter); });
-            // Parents and referenced emitters: the project's emitter sources, by product ID.
-            panel->SetEmitterResolver([emitters = ProjectVfxAssets(AssetType::VfxEmitter)](AssetID id) {
-                for (const auto& [asset, path] : emitters)
-                    if (asset == id || asset.GetSourceID() == id.GetSourceID())
-                        return Vfx::DecodeEmitter(YAML::LoadFile(path.string()));
-                throw std::invalid_argument("Missing VFX emitter " + id.ToString());
-            });
-        }
-        // Each editor renders its preview through its own viewport client.
-        panel->SetPreviewRenderer([this, client = std::shared_ptr<ViewportClient>()](
-                                      const Ref<Scene>& scene, const EditorCamera& camera, glm::uvec2 size,
-                                      const VfxSystemEditorPanel::PreviewLook& look) mutable {
-            VfxSystemEditorPanel::PreviewFrame frame;
-            if (!scene || !m_Viewport || !m_Assets)
-                return frame;
-            if (!client)
-            {
-                client = std::make_shared<ViewportClient>();
-                client->SetAssetManager(m_Assets.get());
-            }
-            if (client->GetScene() != scene)
-            {
-                if (m_ActiveScene && scene->GetRenderWorld().EnvironmentPath.empty())
-                {
-                    scene->GetRenderWorld().EnvironmentPath = m_ActiveScene->GetRenderWorld().EnvironmentPath;
-                    scene->GetRenderWorld().EnvironmentRoot = m_ActiveScene->GetRenderWorld().EnvironmentRoot;
-                }
-                client->SetScene(scene);
-                client->PrepareEnvironment();
-            }
-            GridSettings grid;
-            grid.Enabled = look.Grid;
-            client->SetGrid(grid);
-            client->SetGizmo(look.Gizmo);
-            client->Resize(size);
-            client->RenderEditor(camera, "VFX preview");
-            frame.Image              = client->GetOutput();
-            frame.VfxGpuMilliseconds = VfxPreview::VfxGpuMilliseconds(client->GetLastResult().FrameStats);
-            return frame;
         });
-        // The preview's handles snap with the scene viewport's toolbar settings.
-        panel->SetSnapSettings([this] { return m_ViewportPanel.ToolbarSettings(); });
-        // The stack's asset pickers offer what Properties offers.
-        panel->SetAssetChoices([this]() -> const std::vector<EditorAssetChoice>& { return m_PropertiesPanel.AssetChoices(); });
-        if (panel->Open(file))
-            m_VfxSystemEditors.push_back(std::move(panel));
-        else
-            Record(AssetError {AssetErrorCode::InvalidData, panel->Status()});
+        m_VfxSystems.SetConfigure([this](VfxSystemEditorPanel& panel) {
+            panel.Bind(m_AssetImports.get());
+            panel.SetOpenCallback([this](const std::filesystem::path& copy) { m_PendingVfxSystems.push_back(copy); });
+            panel.SetOpenModuleCallback([this](const std::filesystem::path& module) { m_PendingVfxModules.push_back(module); });
+            if (m_AssetImports)
+            {
+                panel.SetProjectDirectory(m_AssetImports->GetConfig().AssetDirectory / "VFX");
+                panel.SetProjectModules([this] { return ProjectVfxAssets(AssetType::VfxModule); });
+                panel.SetProjectEmitters([this] { return ProjectVfxAssets(AssetType::VfxEmitter); });
+                // Parents and referenced emitters: the project's emitter sources, by product ID.
+                panel.SetEmitterResolver([emitters = ProjectVfxAssets(AssetType::VfxEmitter)](AssetID id) {
+                    for (const auto& [asset, path] : emitters)
+                        if (asset == id || asset.GetSourceID() == id.GetSourceID())
+                            return Vfx::DecodeEmitter(YAML::LoadFile(path.string()));
+                    throw std::invalid_argument("Missing VFX emitter " + id.ToString());
+                });
+            }
+            // Each editor renders its preview through its own viewport client.
+            panel.SetPreviewRenderer([this, client = std::shared_ptr<ViewportClient>()](
+                                          const Ref<Scene>& scene, const EditorCamera& camera, glm::uvec2 size,
+                                          const VfxSystemEditorPanel::PreviewLook& look) mutable {
+                VfxSystemEditorPanel::PreviewFrame frame;
+                if (!scene || !m_Viewport || !m_Assets)
+                    return frame;
+                if (!client)
+                {
+                    client = std::make_shared<ViewportClient>();
+                    client->SetAssetManager(m_Assets.get());
+                }
+                if (client->GetScene() != scene)
+                {
+                    if (m_ActiveScene && scene->GetRenderWorld().EnvironmentPath.empty())
+                    {
+                        scene->GetRenderWorld().EnvironmentPath = m_ActiveScene->GetRenderWorld().EnvironmentPath;
+                        scene->GetRenderWorld().EnvironmentRoot = m_ActiveScene->GetRenderWorld().EnvironmentRoot;
+                    }
+                    client->SetScene(scene);
+                    client->PrepareEnvironment();
+                }
+                GridSettings grid;
+                grid.Enabled = look.Grid;
+                client->SetGrid(grid);
+                client->SetGizmo(look.Gizmo);
+                client->Resize(size);
+                client->RenderEditor(camera, "VFX preview");
+                frame.Image              = client->GetOutput();
+                frame.VfxGpuMilliseconds = VfxPreview::VfxGpuMilliseconds(client->GetLastResult().FrameStats);
+                return frame;
+            });
+            // The preview's handles snap with the scene viewport's toolbar settings.
+            panel.SetSnapSettings([this] { return m_ViewportPanel.ToolbarSettings(); });
+            // The stack's asset pickers offer what Properties offers.
+            panel.SetAssetChoices([this]() -> const std::vector<EditorAssetChoice>& { return m_PropertiesPanel.AssetChoices(); });
+        });
     }
 
     void EditorLayer::BindVfxSceneHandles()
@@ -1468,18 +1460,18 @@ namespace Kans
         if (file.empty())
             return {};
         const auto open = [&]() -> VfxGizmos::SceneHandles::Source {
-            std::error_code e;
-            for (auto& editor : m_VfxSystemEditors)
-                if (editor->IsOpen() && std::filesystem::equivalent(editor->GetFile(), file, e))
-                    return {&editor->Document(), &editor->GetContext(), true};
+            if (VfxSystemDocument* editor = m_VfxSystems.Find(file); editor && editor->IsOpen())
+                return {&editor->Document(), &editor->GetContext(), true};
             return {};
         };
-        // Edits go through the asset's system editor (opened for them): its undo, dirty marker and Save.
+        // Edits go through the asset's system editor (opened for them): its undo, dirty marker and Save. It opens
+        // without taking the front: the viewport the handles are dragged in stays shown.
         if (auto source = open(); source.Document)
             return source;
         if (forEditing)
         {
-            OpenVfxSystem(file);
+            if (!m_VfxSystems.OpenInBackground(file))
+                Record(AssetError {AssetErrorCode::InvalidData, m_VfxSystems.LastError()});
             if (auto source = open(); source.Document)
                 return source;
         }
@@ -1508,39 +1500,22 @@ namespace Kans
         return {&cached->Document, &cached->Context, false};
     }
 
-    void EditorLayer::DrawVfxModuleEditors()
+    void EditorLayer::DrawVfxDialogs()
     {
-        for (auto& editor : m_VfxSystemEditors)
-            m_Panels.DrawStandalone(
-                editor->GetFile().u8string(), editor->GetFile().filename().u8string(), [&] { editor->Draw(); });
-        m_VfxSystemEditors.erase(std::remove_if(m_VfxSystemEditors.begin(), m_VfxSystemEditors.end(),
-                                                [](const auto& editor) { return !editor->IsOpen() && !editor->IsAskingToClose(); }),
-                                 m_VfxSystemEditors.end());
+        // Opened after this frame's drawing: a duplicate, a module link of a system, a created file.
         if (auto created = m_VfxSystemCreate.Draw())
         {
             m_ContentBrowserPanel.Refresh();
             m_PendingVfxSystems.push_back(*created);
         }
-        {
-            auto pendingSystems = std::move(m_PendingVfxSystems);
-            m_PendingVfxSystems.clear();
-            for (const auto& file : pendingSystems)
-                OpenVfxSystem(file);
-        }
-        for (auto& editor : m_VfxModuleEditors)
-            m_Panels.DrawStandalone(
-                editor->GetFile().u8string(), editor->GetFile().filename().u8string(), [&] { editor->Draw(); });
-        m_VfxModuleEditors.erase(std::remove_if(m_VfxModuleEditors.begin(), m_VfxModuleEditors.end(),
-                                                [](const auto& editor) { return !editor->IsOpen() && !editor->IsAskingToClose(); }),
-                                 m_VfxModuleEditors.end());
+        for (const auto& file : std::exchange(m_PendingVfxSystems, {}))
+            OpenVfxSystem(file);
         if (auto created = m_VfxModuleCreate.Draw())
         {
             m_ContentBrowserPanel.Refresh();
             m_PendingVfxModules.push_back(*created);
         }
-        auto pending = std::move(m_PendingVfxModules);
-        m_PendingVfxModules.clear();
-        for (const auto& file : pending)
+        for (const auto& file : std::exchange(m_PendingVfxModules, {}))
             OpenVfxModule(file);
     }
 

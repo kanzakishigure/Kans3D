@@ -193,6 +193,10 @@ namespace Kans
         // Returns the document shown.
         AssetEditorDocument& Open(std::unique_ptr<AssetEditorDocument> document);
         AssetEditorDocument& Open(std::unique_ptr<AssetEditorDocument> document, AssetEditorHost host);
+        // Adds the document as a tab in the host ChooseHost gives without making it the active tab there or bringing
+        // the host to the front (a document a tool needs while the user stays where they are; the window opens when
+        // it had no tab). A document whose file is open already stays as it is. Returns the document.
+        AssetEditorDocument& OpenInBackground(std::unique_ptr<AssetEditorDocument> document);
         // Focuses the tab of the open file in its host (and brings the host to the front); false when it is not open.
         bool                           Focus(const std::filesystem::path& file);
         std::optional<AssetEditorHost> HostOf(const std::filesystem::path& file) const;
@@ -215,6 +219,9 @@ namespace Kans
         void CloseAll(AssetEditorHost host, std::function<void()> then = {});
         // The same for one host's tabs but `keep` (a tab's Close Others).
         void CloseOthers(AssetEditorHost host, const AssetEditorDocument* keep, std::function<void()> then = {});
+        // Frees every document of both hosts now, unsaved or not, without asking (the editor shutting down once its
+        // close request was answered); a prompt or a close in progress is dropped.
+        void DiscardAll();
         // In either host.
         bool HasUnsavedChanges() const;
         // Waiting for the user's answer about unsaved changes.

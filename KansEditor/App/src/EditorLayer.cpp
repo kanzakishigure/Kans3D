@@ -55,6 +55,8 @@ namespace Kans
         m_TimelinePanel.InstallSettingsHandler();
         m_MaterialEditor.Window().InstallSettingsHandler();
         m_UIDesigner.Window().InstallSettingsHandler();
+        m_VfxModules.Window().InstallSettingsHandler();
+        m_VfxSystems.Window().InstallSettingsHandler();
         // The splash keeps the window's own titlebar, so it can be moved and closed while loading.
         m_Titlebar.Attach(Application::Get().GetWindow());
         Application::Get().GetWindow().SetTitle(m_ProjectFile.stem().u8string() + " - Kans3D Editor");
@@ -241,6 +243,8 @@ namespace Kans
         m_TimelinePanel.UninstallSettingsHandler();
         m_MaterialEditor.Window().UninstallSettingsHandler();
         m_UIDesigner.Window().UninstallSettingsHandler();
+        m_VfxModules.Window().UninstallSettingsHandler();
+        m_VfxSystems.Window().UninstallSettingsHandler();
         m_ContentBrowserPanel.Bind(nullptr);
         m_ContentBrowserPanel.SetOpenFileCallback({});
         m_ContentBrowserPanel.SetCreateMaterialCallback({});
@@ -273,8 +277,10 @@ namespace Kans
         m_PluginsPanel.Bind({});
         m_UIDesigner.Bind(nullptr);
         m_MaterialEditor.Bind(nullptr);
-        m_VfxModuleEditors.clear(); // Waits for a running module compile.
-        m_VfxSystemEditors.clear();
+        // The VFX documents go before the services they use (a running compile is waited for; each system's preview
+        // client holds asset leases).
+        m_VfxModules.Window().DiscardAll();
+        m_VfxSystems.Window().DiscardAll();
         if (m_AssetImports)
         {
             if (const auto task = m_ImportProgress.Task())
