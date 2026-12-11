@@ -515,7 +515,8 @@ namespace Kans
     {
         const ImGuiIO& io = ImGui::GetIO();
         // A modal transform takes the keys (axis letters, digits, Tab, Backspace) this frame.
-        if ((!m_Hovered && !m_Focused) || io.WantTextInput || m_Navigation != Navigation::None || m_ModalThisFrame)
+        if ((!m_Hovered && !m_Focused) || io.WantTextInput || m_Navigation != Navigation::None || m_ModalThisFrame ||
+            (!m_Focused && Widgets::ViewKeysTakenElsewhere()))
             return;
         // Keys a drag holds (DragCapture) reach no shortcut here.
         const DragCapture capture = Capture();
@@ -1042,7 +1043,9 @@ namespace Kans
         const bool     editing  = m_MeshTool.IsEditing(selected);
         if (!m_Modal.IsActive())
         {
-            const bool ready = selected && m_ImageHovered && !UsesSceneCamera() && !IsPaintingCloth() && !io.WantTextInput &&
+            // Under the pointer, unless another view (the Ragdoll editor's) has the keyboard.
+            const bool ready = selected && m_ImageHovered && !Widgets::ViewKeysTakenElsewhere() && !UsesSceneCamera() &&
+                               !IsPaintingCloth() && !io.WantTextInput &&
                                !io.KeyCtrl && !io.KeyAlt && m_Navigation == Navigation::None && !ImGui::IsAnyItemActive() &&
                                !m_Gizmo.IsDragging() && !m_MeshTool.GetGizmo().IsDragging() && !m_Handles.IsDragging() &&
                                !ImGui::IsMouseDown(ImGuiMouseButton_Left);

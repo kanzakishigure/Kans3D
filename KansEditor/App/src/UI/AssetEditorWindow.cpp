@@ -1413,6 +1413,7 @@ namespace Kans
                                  (action == Action::Save                 ? document->IsDirty() :
                                   action == Action::Undo                 ? document->CanUndo() :
                                   action == Action::Redo                 ? document->CanRedo() :
+                                  action == Action::Revert               ? document->CanRevert() :
                                   action == Action::FindInContentBrowser ? bool(m_Find) :
                                                                            true);
             if (i > 0)

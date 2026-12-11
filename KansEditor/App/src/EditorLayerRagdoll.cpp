@@ -100,11 +100,13 @@ namespace Kans
             directory = m_AssetImports->GetConfig().AssetDirectory;
         const std::string stem =
             SafeStem((model.empty() ? character.GetComponent<TagComponent>().Tag : model.stem().u8string()) + "_Ragdoll");
-        const UUID owner = character.GetUUID();
-        // A new ragdoll's tab; once Create writes the file, the character gets it when it is imported.
+        const UUID                 owner = character.GetUUID();
+        const std::weak_ptr<Scene> scene = m_ActiveScene;
+        // A new ragdoll's tab; once Create writes the file, the character gets it when it is imported, in the scene it
+        // is in.
         m_Ragdolls.SetAssetManager(m_Assets.get());
-        if (!m_Ragdolls.BeginCreate(directory, stem, created.Source, created.Mesh, [this, owner](const std::filesystem::path& file) {
-                m_PendingRagdolls.push_back({file, owner});
+        if (!m_Ragdolls.BeginCreate(directory, stem, created.Source, created.Mesh, [this, owner, scene](const std::filesystem::path& file) {
+                m_PendingRagdolls.Add(file, scene.lock(), owner);
             }))
             Record(AssetError {AssetErrorCode::InvalidArgument, m_Ragdolls.LastError()});
     }
@@ -148,26 +150,12 @@ namespace Kans
 
     void EditorLayer::AssignPendingRagdolls()
     {
-        bool assigned = false;
-        m_PendingRagdolls.erase(std::remove_if(m_PendingRagdolls.begin(),
-                                               m_PendingRagdolls.end(),
-                                               [&](const PendingRagdoll& pending) {
-                                                   const AssetID ragdoll = FindPublished(pending.File, AssetType::Ragdoll);
-                                                   if (!ragdoll.IsValid())
-                                                       return false;
-                                                   if (Entity e = m_ActiveScene ? m_ActiveScene->GetEntityByUUID(pending.Entity) : Entity {})
-                                                   {
-                                                       if (!e.HasComponent<RagdollComponent>())
-                                                           e.AddComponent<RagdollComponent>();
-                                                       e.PatchComponent<RagdollComponent>(
-                                                           [&](RagdollComponent& c) { c.Asset = ragdoll; });
-                                                       assigned = true;
-                                                   }
-                                                   return true;
-                                               }),
-                                m_PendingRagdolls.end());
-        // The assignment is one undoable step.
-        if (assigned && !m_Play.IsActive())
+        // Only while the scene is edited: Stop restores the scene as it was when Play started (StopPlay assigns
+        // those that waited). The assignment is one undoable step.
+        const bool editing = !m_Play.IsActive();
+        if (m_PendingRagdolls.Assign(m_ActiveScene, editing,
+                                     [this](const std::filesystem::path& file) { return FindPublished(file, AssetType::Ragdoll); }) &&
+            editing && m_ActiveScene)
             m_History.Record(*m_ActiveScene);
     }
 } // namespace Kans

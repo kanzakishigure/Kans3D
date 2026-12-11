@@ -1,5 +1,6 @@
 #pragma once
 #include <imgui.h>
+#include <imgui_internal.h>
 #include <utility>
 #include "KansEditorCore/Gizmo/ModalTransform.h"
 
@@ -34,6 +35,23 @@ namespace Kans::Widgets
         if (ImGui::IsKeyPressed(ImGuiKey_Backspace, true))
             input.Keys.push_back({'\b', io.KeyShift});
         return input;
+    }
+
+    // The window whose view takes G, R and S from the keyboard: a view claims them each frame it has the keyboard.
+    inline ImGuiID& ViewKeysOwner()
+    {
+        static ImGuiID owner = 0;
+        return owner;
+    }
+    inline void ClaimViewKeys() { ViewKeysOwner() = ImGui::GetCurrentWindow()->RootWindow->ID; }
+    // Whether another view (not the current window's) has the keyboard and claimed the view keys: a view under the
+    // pointer only leaves them to it.
+    inline bool ViewKeysTakenElsewhere()
+    {
+        const ImGuiWindow* focused = ImGui::GetCurrentContext()->NavWindow;
+        const ImGuiID      owner   = ViewKeysOwner();
+        return owner != 0 && focused && focused->RootWindow && focused->RootWindow->ID == owner &&
+               ImGui::GetCurrentWindow()->RootWindow->ID != owner;
     }
 
     // The status line of a modal transform along the bottom of a view, and its value by the cursor.

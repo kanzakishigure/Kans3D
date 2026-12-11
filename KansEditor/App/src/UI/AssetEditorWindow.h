@@ -27,6 +27,8 @@ namespace Kans
         // Writes the asset; false when it could not (the document stays unsaved).
         virtual bool Save()   = 0;
         virtual void Revert() = 0;
+        // Whether Revert has a file to read again (the toolbar's Revert is disabled otherwise).
+        virtual bool CanRevert() const { return true; }
         virtual bool CanUndo() const = 0;
         virtual bool CanRedo() const = 0;
         virtual void Undo() = 0;

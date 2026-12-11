@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_set>
@@ -149,10 +150,11 @@ namespace Kans::RagdollEditing
 
     std::variant<RagdollData, AssetError>           LoadRagdollFile(const std::filesystem::path& file);
     std::optional<AssetError>                       SaveRagdollFile(const std::filesystem::path& file, const RagdollData& data);
-    // "<stem>.ragdoll" in `directory`, numbered when taken.
-    std::variant<std::filesystem::path, AssetError> CreateRagdollFile(const std::filesystem::path& directory,
-                                                                      const std::string&           stem,
-                                                                      const RagdollData&           data);
+    // "<stem>.ragdoll" in `directory`, numbered when taken: by a file, or by `taken` (a path a document already uses).
+    std::variant<std::filesystem::path, AssetError> CreateRagdollFile(const std::filesystem::path&                    directory,
+                                                                      const std::string&                              stem,
+                                                                      const RagdollData&                              data,
+                                                                      const std::function<bool(const std::filesystem::path&)>& taken = {});
 
     // ---- Session ----
 
@@ -284,5 +286,29 @@ namespace Kans::RagdollEditing
         std::vector<glm::mat4> m_Bind;
         float                  m_Ground = 0.0f;
         bool                   m_Simulating = false, m_PoseMatching = false;
+    };
+
+    // ---- Assignment ----
+
+    // Ragdolls created for a character: each is given to its character once its file is published, in the scene the
+    // character was in and only while that scene is edited (not played: Stop would restore the scene without it).
+    class PendingAssignments
+    {
+    public:
+        void Add(std::filesystem::path file, const Ref<Scene>& scene, UUID character);
+        // Gives every published ragdoll whose scene is `active`, when `editing`; the others wait, and one whose scene
+        // is gone is dropped. `published` is the ragdoll asset of a file (invalid while it is not published). True
+        // when a character was given one.
+        bool   Assign(const Ref<Scene>& active, bool editing, const std::function<AssetID(const std::filesystem::path&)>& published);
+        size_t Count() const { return m_Pending.size(); }
+
+    private:
+        struct Pending
+        {
+            std::filesystem::path File;
+            std::weak_ptr<Scene>  Owner;
+            UUID                  Character = 0;
+        };
+        std::vector<Pending> m_Pending;
     };
 } // namespace Kans::RagdollEditing

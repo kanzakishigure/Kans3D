@@ -258,12 +258,8 @@ namespace Kans
         // A ragdoll document's preview scene rendered through its camera, with its own renderer.
         uintptr_t RenderRagdollPreview(RagdollPreviewRenderer& renderer, const Ref<Scene>& scene, const EditorCamera& camera,
                                        glm::uvec2 size, const std::vector<GizmoDraw>& gizmo);
-        struct PendingRagdoll
-        {
-            std::filesystem::path File;
-            UUID                  Entity = 0;
-        };
-        std::vector<PendingRagdoll> m_PendingRagdolls;
+        // Ragdolls created for a character, given to it once published (in its scene, in edit mode).
+        RagdollEditing::PendingAssignments m_PendingRagdolls;
         // The VFX editors' documents (m_VfxModules, m_VfxSystems) opened after this frame's drawing, and the New
         // dialogs.
         std::vector<std::filesystem::path> m_PendingVfxModules;

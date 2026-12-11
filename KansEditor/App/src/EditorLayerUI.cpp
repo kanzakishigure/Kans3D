@@ -757,6 +757,7 @@ namespace Kans
             ClosePlayWindow();
         m_Play.Stop(*m_ActiveScene);
         m_HierarchyPanel.SetSelected(selected ? m_ActiveScene->GetEntityByUUID(selected) : Entity {});
+        AssignPendingRagdolls(); // Ragdolls published during Play, given in the restored scene.
     }
 
     void EditorLayer::TogglePause()

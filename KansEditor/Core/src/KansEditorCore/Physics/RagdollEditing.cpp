@@ -628,13 +628,14 @@ namespace Kans::RagdollEditing
         return std::nullopt;
     }
 
-    std::variant<std::filesystem::path, AssetError> CreateRagdollFile(const std::filesystem::path& directory,
-                                                                      const std::string&           stem,
-                                                                      const RagdollData&           data)
+    std::variant<std::filesystem::path, AssetError> CreateRagdollFile(const std::filesystem::path&                    directory,
+                                                                      const std::string&                              stem,
+                                                                      const RagdollData&                              data,
+                                                                      const std::function<bool(const std::filesystem::path&)>& taken)
     {
         const std::string name = stem.empty() ? "Ragdoll" : stem;
         auto              file = directory / std::filesystem::u8path(name + ".ragdoll");
-        for (int i = 2; std::filesystem::exists(file); ++i)
+        for (int i = 2; std::filesystem::exists(file) || (taken && taken(file)); ++i)
             file = directory / std::filesystem::u8path(name + std::to_string(i) + ".ragdoll");
         if (auto error = SaveRagdollFile(file, data))
             return *error;
@@ -982,5 +983,41 @@ namespace Kans::RagdollEditing
         if (m_Scene && m_Scene->GetPhysicsWorld())
             return m_Scene->GetPhysicsWorld()->GetErrors();
         return {};
+    }
+
+    // ---------------------------------------------------------------- assignment
+
+    void PendingAssignments::Add(std::filesystem::path file, const Ref<Scene>& scene, UUID character)
+    {
+        m_Pending.push_back({std::move(file), scene, character});
+    }
+
+    bool PendingAssignments::Assign(const Ref<Scene>&                                           active,
+                                    bool                                                        editing,
+                                    const std::function<AssetID(const std::filesystem::path&)>& published)
+    {
+        bool assigned = false;
+        m_Pending.erase(std::remove_if(m_Pending.begin(), m_Pending.end(),
+                                       [&](const Pending& pending) {
+                                           const Ref<Scene> scene = pending.Owner.lock();
+                                           if (!scene)
+                                               return true; // Its scene is gone.
+                                           if (!editing || scene != active)
+                                               return false; // Played, or another scene shows: it waits.
+                                           const AssetID ragdoll = published ? published(pending.File) : AssetID {};
+                                           if (!ragdoll.IsValid())
+                                               return false;
+                                           if (Entity character = scene->GetEntityByUUID(pending.Character))
+                                           {
+                                               if (!character.HasComponent<RagdollComponent>())
+                                                   character.AddComponent<RagdollComponent>();
+                                               character.PatchComponent<RagdollComponent>(
+                                                   [&](RagdollComponent& c) { c.Asset = ragdoll; });
+                                               assigned = true;
+                                           }
+                                           return true;
+                                       }),
+                        m_Pending.end());
+        return assigned;
     }
 } // namespace Kans::RagdollEditing

@@ -77,9 +77,9 @@ namespace Kans
     {
         ImU32 Color(glm::vec4 c) { return ImGui::ColorConvertFloat4ToU32({c.r, c.g, c.b, c.a}); }
 
-        bool Degrees(const char* label, float& value, float min, float max, const float* reset = nullptr)
+        bool Degrees(const char* label, float& value, float lowerBound, float upperBound, const float* reset = nullptr)
         {
-            return PropertyGrid::Float(label, value, 0.5f, min, max, "%.1f°", reset);
+            return PropertyGrid::Float(label, value, 0.5f, lowerBound, upperBound, "%.1f°", reset);
         }
 
         bool OffsetRows(Physics::ShapeOffset& offset)
@@ -128,7 +128,12 @@ namespace Kans
             m_Selected.clear();
             return false;
         }
-        auto data = std::get<RagdollData>(std::move(loaded));
+        Adopt(file, std::get<RagdollData>(std::move(loaded)), std::move(source));
+        return true;
+    }
+
+    void RagdollEditorPanel::Adopt(const std::filesystem::path& file, RagdollData data, std::optional<Edit::PreviewSource> source)
+    {
         // A character of another skeleton cannot preview this ragdoll.
         if (source && data.Skeleton.IsValid() && source->Skeleton != data.Skeleton)
             source.reset();
@@ -162,7 +167,6 @@ namespace Kans
         if (!m_Session.GetData().Bodies.empty())
             Select(m_Session.GetData().Bodies.front().Bone);
         m_Status = m_Source.SkeletonSource ? std::string() : "The skeleton did not load; limits and preview are unavailable";
-        return true;
     }
 
     bool RagdollEditorPanel::BeginCreate(const std::filesystem::path&                      directory,
@@ -280,11 +284,18 @@ namespace Kans
     {
         if (m_Creating)
             return; // Nothing is written yet.
-        EndEdit(false); // Dropped: the file's data replaces it.
         if (m_Session.IsOpen())
         {
+            // Read first: a file that cannot be read replaces nothing (the working copy and its history stay).
+            auto loaded = Edit::LoadRagdollFile(m_File);
+            if (const auto* error = std::get_if<AssetError>(&loaded))
+            {
+                m_Status = "Cannot revert: " + m_File.filename().u8string() + ": " + error->Message;
+                return;
+            }
+            EndEdit(false); // Dropped: the file's data replaces it.
             const auto file = m_File;
-            Open(file, m_Source);
+            Adopt(file, std::get<RagdollData>(std::move(loaded)), m_Source);
         }
         else
         {
@@ -334,6 +345,12 @@ namespace Kans
                 DrawGenerate();
             DrawDetails();
             ImGui::PopItemFlag();
+            // Ctrl+S while a value is typed here: the editors' shortcuts wait while text is typed, so this document
+            // saves it itself (the typed value is part of what is written).
+            const ImGuiIO& io = ImGui::GetIO();
+            if (io.WantTextInput && io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false) &&
+                ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
+                Save();
         }
     }
 
@@ -381,15 +398,20 @@ namespace Kans
             ImGui::TextDisabled(ICON_FA_PLUS "  New Ragdoll (not created yet)");
             ImGui::SameLine();
         }
-        ImGui::BeginDisabled(!open || !Skeleton());
+        // Before Create there is nothing to regenerate, simulate or pose-match.
+        const auto enabled = [this](ToolbarItem item) {
+            m_ToolbarEnabled[size_t(item)] = !(ImGui::GetItemFlags() & ImGuiItemFlags_Disabled);
+        };
+        ImGui::BeginDisabled(!open || m_Creating || !Skeleton());
         if (ImGui::Button(ICON_FA_WAND_MAGIC_SPARKLES "  Regenerate..."))
             m_ShowGenerate = !m_ShowGenerate;
+        enabled(ToolbarItem::Regenerate);
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::TextDisabled("|");
         ImGui::SameLine();
         const bool simulating = m_Preview.IsSimulating();
-        ImGui::BeginDisabled(!open || !Skeleton());
+        ImGui::BeginDisabled(!open || m_Creating || !Skeleton());
         if (ImGui::Button(simulating ? ICON_FA_STOP "  Reset" : ICON_FA_PLAY "  Simulate"))
         {
             if (simulating)
@@ -397,14 +419,16 @@ namespace Kans
             else
                 m_Preview.Simulate(m_Session.GetData());
         }
+        enabled(ToolbarItem::Simulate);
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Drops the ragdoll from the current pose onto a ground plane in the preview only");
         ImGui::SameLine();
         bool matching = m_Preview.IsPoseMatching();
-        ImGui::BeginDisabled(!m_Preview.CanPoseMatch());
+        ImGui::BeginDisabled(!open || m_Creating || !m_Preview.CanPoseMatch());
         if (ImGui::Checkbox("Pose matching", &matching))
             m_Preview.SetPoseMatching(matching);
+        enabled(ToolbarItem::PoseMatching);
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip(m_Preview.CanPoseMatch() ? "Drives follow the animated pose while simulating" :
@@ -453,7 +477,7 @@ namespace Kans
             m_Status = *error;
             return;
         }
-        auto file = Edit::CreateRagdollFile(m_CreateDirectory, m_CreateStem, std::get<RagdollData>(generated));
+        auto file = Edit::CreateRagdollFile(m_CreateDirectory, m_CreateStem, std::get<RagdollData>(generated), m_Taken);
         if (auto* error = std::get_if<AssetError>(&file))
         {
             m_Status = error->Message;
@@ -685,7 +709,13 @@ namespace Kans
     void RagdollEditorPanel::DrawViewport(ImVec2 size)
     {
         const ImGuiIO& io = ImGui::GetIO();
-        m_Min             = ImGui::GetCursorScreenPos();
+        // A drag or a modal G/R that was going when the viewport stopped drawing (its tab hidden) ends where it last
+        // was, as its own step: it never resumes from input it did not see.
+        const int frame = ImGui::GetFrameCount();
+        if (m_ViewportFrame != frame - 1 && IsTransforming())
+            EndEdit(true);
+        m_ViewportFrame = frame;
+        m_Min           = ImGui::GetCursorScreenPos();
         m_Max             = {m_Min.x + size.x, m_Min.y + size.y};
         m_Camera.SetViewportSize(uint32_t(std::max(1.0f, size.x)), uint32_t(std::max(1.0f, size.y)));
         if (!m_Framed)
@@ -719,6 +749,10 @@ namespace Kans
         const bool hovered = ImGui::IsItemHovered();
         // G, R and the gizmo's keys act only while the viewport has the keyboard.
         const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        if (focused)
+            Widgets::ClaimViewKeys(); // The scene's view leaves G, R and S to this one meanwhile.
+        else if (m_Modal.IsActive())
+            EndEdit(true); // Another window (a prompt) took the keyboard: the move ends where it is, as its own step.
         if (hovered && io.MouseWheel != 0.0f)
             m_Camera.Dolly(io.MouseWheel);
         // A modal transform's right and middle clicks cancel it or pick its axis.
@@ -978,6 +1012,9 @@ namespace Kans
                     Edited(m_ModalStart); // Offsets do not scale: S does nothing here.
                 else
                     write(m_ModalStart, false, m_Modal.GetDelta().Matrix() * m_ModalStartWorld);
+                // Confirmed (a click that may also press a field): its own step before anything else edits.
+                if (event == Gizmo::Event::Committed)
+                    m_Session.Commit();
             }
         }
         m_Modal.AppendDraws(m_GizmoDraws);

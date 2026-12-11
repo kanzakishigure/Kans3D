@@ -80,6 +80,8 @@ namespace Kans
         }
         // After a save: rebuild the file.
         void SetSavedCallback(std::function<void(const std::filesystem::path&)> saved) { m_Saved = std::move(saved); }
+        // Paths other documents use: Create picks none of them for the new file.
+        void SetPathTaken(std::function<bool(const std::filesystem::path&)> taken) { m_Taken = std::move(taken); }
 
         // Opens a .ragdoll; `source` supplies the skeleton and model to preview (looked up through the
         // asset manager by the asset's skeleton when not given). False with the reason in the status: the
@@ -107,8 +109,10 @@ namespace Kans
         bool IsDirty() const override { return m_Session.IsOpen() && m_Session.IsDirty(); }
         // Save, Undo and Redo end an edit in progress first (Save writes it, Undo takes it back as one step).
         bool Save() override;
-        // Reads the file again (dropping an edit in progress) and clears the history.
+        // Reads the file again (dropping an edit in progress) and clears the history; a file that cannot be read keeps
+        // the working copy and its history (the status says why). Nothing to revert while generating.
         void Revert() override;
+        bool CanRevert() const override { return !m_Creating; }
         bool CanUndo() const override { return m_Session.CanUndo() || m_Session.HasPendingChange(); }
         bool CanRedo() const override { return m_Session.CanRedo(); }
         void Undo() override;
@@ -141,6 +145,14 @@ namespace Kans
         RagdollGenerationOptions& Options() { return m_Options; }
         // For tests: the Generate group's Create button as the last frame drew it (empty when not drawn).
         ImRect CreateButtonRect() const { return m_CreateRect; }
+        // For tests: the toolbar's own controls as the last frame drew them, and whether they were enabled.
+        enum class ToolbarItem
+        {
+            Regenerate,
+            Simulate,
+            PoseMatching
+        };
+        bool ToolbarItemEnabled(ToolbarItem item) const { return m_ToolbarEnabled[size_t(item)]; }
 
     private:
         void DrawTree();
@@ -158,12 +170,15 @@ namespace Kans
         // writing its value back; with `keep` the change becomes a step.
         void EndEdit(bool keep);
         void TrackEdit();
+        // Takes the file's data as the working copy (a new history), previewing `source`.
+        void Adopt(const std::filesystem::path& file, RagdollData data, std::optional<RagdollEditing::PreviewSource> source);
 
         AssetManager*                  m_Assets = nullptr;
         PreviewRenderer                m_Render;
         std::vector<EditorAssetChoice> m_Choices;
         std::function<bool(const std::filesystem::path&)> m_ReadOnly;
         std::function<void(const std::filesystem::path&)> m_Saved;
+        std::function<bool(const std::filesystem::path&)> m_Taken;
 
         std::filesystem::path                        m_File;
         std::optional<RagdollEditing::PreviewSource> m_OpenSource; // As the file was opened (read again with it).
@@ -175,6 +190,8 @@ namespace Kans
         ImVec2                         m_Min {}, m_Max {};
         bool                           m_Framed = false;
         ImGuiID                        m_EditHolder = 0; // The control holding the edit in progress.
+        int                            m_ViewportFrame = -1; // The frame the viewport last drew in.
+        bool                           m_ToolbarEnabled[3] = {};
 
         std::vector<std::string> m_Selected; // Bones; the first is the primary.
         Selection                m_Kind      = Selection::Body;

@@ -1,4 +1,5 @@
 #include "RagdollEditorWindow.h"
+#include <algorithm>
 #include <memory>
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/Scene/Components.h"
@@ -92,11 +93,16 @@ namespace Kans
         Apply(*document);
         // A renderer (its own viewport client and render target) per document, freed with it; the editor's binding
         // renders through it as it is when the preview draws.
-        document->SetPreviewRenderer([this, renderer = std::make_shared<RagdollPreviewRenderer>()](
-                                         const Ref<Scene>& scene, const EditorCamera& camera, glm::uvec2 size,
-                                         const std::vector<GizmoDraw>& gizmo) -> uintptr_t {
+        auto renderer = std::make_shared<RagdollPreviewRenderer>();
+        m_Renderers.erase(std::remove_if(m_Renderers.begin(), m_Renderers.end(), [](const auto& r) { return r.expired(); }),
+                          m_Renderers.end());
+        m_Renderers.push_back(renderer);
+        document->SetPreviewRenderer([this, renderer = std::move(renderer)](const Ref<Scene>& scene, const EditorCamera& camera,
+                                                                            glm::uvec2 size, const std::vector<GizmoDraw>& gizmo) -> uintptr_t {
             return m_Render ? m_Render(*renderer, scene, camera, size, gizmo) : 0;
         });
+        // Create never picks a file another open document uses.
+        document->SetPathTaken([this](const std::filesystem::path& file) { return Find(file) != nullptr; });
         if (m_Configure)
             m_Configure(*document);
         return document;

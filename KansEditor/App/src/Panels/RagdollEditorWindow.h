@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <memory>
 #include <filesystem>
 #include <functional>
 #include <optional>
@@ -53,6 +55,11 @@ namespace Kans
         RagdollEditorPanel* Find(const std::filesystem::path& file) const;
         // Each open document, in either host.
         std::vector<RagdollEditorPanel*> Documents() const;
+        // The documents' preview renderers still alive (each document owns one until it is freed).
+        size_t LiveRenderers() const
+        {
+            return size_t(std::count_if(m_Renderers.begin(), m_Renderers.end(), [](const auto& r) { return !r.expired(); }));
+        }
 
         void                     Draw() { m_Window.Draw(); }
         bool                     HasFocus() const { return m_Window.HasFocus(); }
@@ -76,6 +83,7 @@ namespace Kans
         std::function<bool(const std::filesystem::path&)> m_ReadOnly;
         std::function<void(const std::filesystem::path&)> m_Saved;
         RenderPreview                                     m_Render;
+        std::vector<std::weak_ptr<RagdollPreviewRenderer>> m_Renderers;
         std::function<void(RagdollEditorPanel&)>          m_Configure;
         std::string                                       m_LastError;
     };
