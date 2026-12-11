@@ -64,6 +64,7 @@ namespace Kans
         m_Canvas.ClearSelection();
         m_Diagnostics.clear();
         m_SeenRevision = m_CompiledRevision = size_t(-1);
+        m_DiscardCompile = m_Compile.valid(); // A compile still running is of what was there before.
         m_Canvas.FrameAll(BuildGraph());
         return true;
     }
@@ -81,14 +82,37 @@ namespace Kans
 
     void VfxModuleEditorPanel::FinishEdit()
     {
+        m_EditHolder = 0;
         if (!std::exchange(m_ValueEdit, false))
             return;
         Edited();
     }
 
+    namespace
+    {
+        // The control holding a value edit lets go without writing its value back (a text field that lost the
+        // keyboard writes its text on its next frame).
+        void ReleaseValueControl()
+        {
+            if (!ImGui::GetCurrentContext())
+                return;
+            ImGui::ClearActiveID();
+            ImGui::GetCurrentContext()->InputTextDeactivatedState.ID = 0;
+        }
+    } // namespace
+
+    void VfxModuleEditorPanel::EndValueEdit()
+    {
+        // The edit in progress becomes its step and its control lets go (a held field would write its value again).
+        if (!m_ValueEdit)
+            return;
+        FinishEdit();
+        ReleaseValueControl();
+    }
+
     bool VfxModuleEditorPanel::Save()
     {
-        FinishEdit(); // An inline value being edited is part of what is written.
+        EndValueEdit(); // An inline value being edited is part of what is written.
         if (m_Service && m_Service->IsReadOnly(m_Document.File()))
         {
             m_Status = "Plugin content is read-only.";
@@ -105,21 +129,23 @@ namespace Kans
 
     bool VfxModuleEditorPanel::Undo()
     {
-        FinishEdit();
+        EndValueEdit();
         m_Canvas.SetSelection({});
         return m_Document.Undo();
     }
 
     bool VfxModuleEditorPanel::Redo()
     {
-        FinishEdit();
+        EndValueEdit();
         m_Canvas.SetSelection({});
         return m_Document.Redo();
     }
 
     bool VfxModuleEditorPanel::Revert()
     {
-        m_ValueEdit = false;
+        if (std::exchange(m_ValueEdit, false))
+            ReleaseValueControl(); // The field lets go; it would write its value over the file's.
+        m_EditHolder = 0;
         m_Search    = {};
         const fs::path file = m_Document.File();
         return Open(file);
@@ -334,6 +360,9 @@ namespace Kans
 
     void VfxModuleEditorPanel::Tick(double now)
     {
+        if (m_Compile.valid() && m_Compile.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
+            std::exchange(m_DiscardCompile, false))
+            m_Compile.get(); // Of the document before the file was read again.
         if (m_Compile.valid() && m_Compile.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
         {
             m_Diagnostics = m_Compile.get();
@@ -351,7 +380,9 @@ namespace Kans
         {
             m_PendingRevision = m_SeenRevision;
             m_CompileModule   = m_Document.Data();
-            m_Compile         = std::async(std::launch::async, [module = m_CompileModule, resolve = m_Resolve] {
+            m_Compile         = std::async(std::launch::async, [module = m_CompileModule, resolve = m_Resolve, gate = m_CompileGate] {
+                if (gate)
+                    gate();
                 return TestCompile(module, resolve);
             });
         }
@@ -456,8 +487,7 @@ namespace Kans
             return;
         // The popups belong to the document, not to the panel that asked for them (it may be hidden by now).
         ImGui::PushID(this);
-        if (m_ValueEdit && !ImGui::IsAnyItemActive())
-            FinishEdit();
+        TrackEdit();
         DrawSearch();
         DrawContextMenu();
         DrawPrompts();
@@ -466,6 +496,7 @@ namespace Kans
 
     void VfxModuleEditorPanel::DrawContents()
     {
+        Tick(ImGui::GetTime());
         DrawToolbarExtras();
         if (!m_IsOpen)
         {
@@ -570,10 +601,18 @@ namespace Kans
         Shortcuts();
     }
 
+    void VfxModuleEditorPanel::TrackEdit()
+    {
+        // An inline value edit ends when its control lets go, or when another control takes over (typing in one field,
+        // then clicking straight into another, are two steps).
+        const ImGuiID active = ImGui::GetActiveID();
+        if (m_ValueEdit && (active == 0 || (m_EditHolder != 0 && active != m_EditHolder)))
+            FinishEdit();
+        m_EditHolder = m_ValueEdit ? active : 0;
+    }
+
     void VfxModuleEditorPanel::DrawToolbarExtras()
     {
-        // The active tab of a shown editor keeps compiling (debounced, in the background).
-        Tick(ImGui::GetTime());
         if (!m_IsOpen)
             return;
         auto&       m        = m_Document.Data();

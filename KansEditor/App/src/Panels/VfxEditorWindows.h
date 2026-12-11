@@ -7,50 +7,92 @@
 #include <vector>
 #include "VfxModuleEditorPanel.h"
 #include "VfxSystemEditorPanel.h"
+#include <imgui.h>
+#include "Kans3D/ImGui/EditorTheme.h"
 #include "UI/AssetEditorWindow.h"
 
 namespace Kans
 {
-    // A .vfxmodule open in the VFX Module editor: the module graph editor as an asset editor document. The toolbar's
-    // Save, Revert, Undo and Redo, the unsaved prompt and the shortcuts reach it through the editor (AssetEditorWindow).
-    class VfxModuleDocument final : public VfxModuleEditorPanel, public AssetEditorDocument
+    // A VFX asset open in its editor: the panel as an asset editor document. The toolbar's Save, Revert, Undo and Redo,
+    // the unsaved prompt and the shortcuts reach it through the editor (AssetEditorWindow). A file that cannot be read
+    // still has a document: its tab names the file and its panels say why (opening it again, or Revert, reads it again).
+    template <class Panel>
+    class VfxDocument : public Panel, public AssetEditorDocument
     {
     public:
-        const std::filesystem::path& GetFile() const override { return VfxModuleEditorPanel::GetFile(); }
-        bool                         IsDirty() const override { return Asset().IsDirty(); }
-        bool                         Save() override { return VfxModuleEditorPanel::Save(); }
-        void                         Revert() override { VfxModuleEditorPanel::Revert(); }
-        bool                         CanUndo() const override { return Asset().CanUndo(); }
-        bool                         CanRedo() const override { return Asset().CanRedo(); }
-        void                         Undo() override { VfxModuleEditorPanel::Undo(); }
-        void                         Redo() override { VfxModuleEditorPanel::Redo(); }
-        void DrawPanel(const std::string& panel) override { VfxModuleEditorPanel::DrawPanel(panel); }
-        void Update() override { VfxModuleEditorPanel::Update(); }
-        void DrawToolbarExtras() override { VfxModuleEditorPanel::DrawToolbarExtras(); }
+        // Reads the file (false when it cannot be: Status says why).
+        bool Load(const std::filesystem::path& file)
+        {
+            m_File   = file;
+            m_Loaded = Panel::Open(file);
+            m_Error  = m_Loaded ? std::string() : "Cannot read " + file.filename().u8string() + ": " + Panel::Status();
+            return m_Loaded;
+        }
+        bool               IsLoaded() const { return m_Loaded; }
+        const std::string& Status() const { return m_Loaded ? Panel::Status() : m_Error; }
+
+        const std::filesystem::path& GetFile() const override { return m_File; }
+        // An edit still in progress (a value being dragged or typed) is unsaved too.
+        bool IsDirty() const override { return m_Loaded && (Asset().IsDirty() || Panel::EditInProgress()); }
+        bool Save() override { return m_Loaded && Panel::Save(); }
+        void Revert() override
+        {
+            if (m_Loaded)
+                Panel::Revert();
+            else
+                Load(m_File);
+        }
+        bool CanUndo() const override { return m_Loaded && (Asset().CanUndo() || Panel::EditInProgress()); }
+        bool CanRedo() const override { return m_Loaded && Asset().CanRedo(); }
+        void Undo() override
+        {
+            if (m_Loaded)
+                Panel::Undo();
+        }
+        void Redo() override
+        {
+            if (m_Loaded)
+                Panel::Redo();
+        }
+        void DrawPanel(const std::string& panel) override
+        {
+            if (m_Loaded)
+                Panel::DrawPanel(panel);
+            else
+                ImGui::TextWrapped("%s", m_Error.c_str());
+        }
+        void Update() override
+        {
+            if (m_Loaded)
+                Panel::Update();
+        }
+        void DrawToolbarExtras() override
+        {
+            if (m_Loaded)
+                Panel::DrawToolbarExtras();
+            else
+            {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextColored(EditorTheme::Colors().Danger, "%s", m_Error.c_str());
+            }
+        }
 
     private:
         // The panel's document is reached through its non-const accessor.
-        VfxModuleEditing::ModuleDocument& Asset() const { return const_cast<VfxModuleDocument*>(this)->Document(); }
+        auto& Asset() const { return const_cast<VfxDocument*>(this)->Panel::Document(); }
+
+        std::filesystem::path m_File;
+        bool                  m_Loaded = false;
+        std::string           m_Error;
     };
 
-    // A .vfxsystem (or .vfxemitter) open in the VFX System editor, as VfxModuleDocument is for modules.
-    class VfxSystemDocument final : public VfxSystemEditorPanel, public AssetEditorDocument
+    // A .vfxmodule open in the VFX Module editor.
+    class VfxModuleDocument final : public VfxDocument<VfxModuleEditorPanel>
     {
-    public:
-        const std::filesystem::path& GetFile() const override { return VfxSystemEditorPanel::GetFile(); }
-        bool                         IsDirty() const override { return Asset().IsDirty(); }
-        bool                         Save() override { return VfxSystemEditorPanel::Save(); }
-        void                         Revert() override { VfxSystemEditorPanel::Revert(); }
-        bool                         CanUndo() const override { return Asset().CanUndo(); }
-        bool                         CanRedo() const override { return Asset().CanRedo(); }
-        void                         Undo() override { VfxSystemEditorPanel::Undo(); }
-        void                         Redo() override { VfxSystemEditorPanel::Redo(); }
-        void DrawPanel(const std::string& panel) override { VfxSystemEditorPanel::DrawPanel(panel); }
-        void Update() override { VfxSystemEditorPanel::Update(); }
-        void DrawToolbarExtras() override { VfxSystemEditorPanel::DrawToolbarExtras(); }
-
-    private:
-        VfxSystemEditing::SystemDocument& Asset() const { return const_cast<VfxSystemDocument*>(this)->Document(); }
+    };
+    // A .vfxsystem (or .vfxemitter) open in the VFX System editor.
+    class VfxSystemDocument final : public VfxDocument<VfxSystemEditorPanel>
+    {
     };
 
     // A VFX asset editor (AssetEditorWindow) with a document per open file, shown as a major tab of the main window or a
@@ -67,10 +109,11 @@ namespace Kans
         // Runs on each document before it reads its file (the bindings of the editor: services, resolvers, callbacks).
         void SetConfigure(Configure configure) { m_Configure = std::move(configure); }
 
-        // Opens the file in a tab (or focuses its tab when it is open, in either host); null when it cannot be read
-        // (LastError says why).
+        // Opens the file in a tab (or focuses its tab when it is open, in either host). A file that cannot be read
+        // opens a tab that says why (LastError too); one open already that could not be read is read again.
         Document* Open(const std::filesystem::path& file) { return Open(file, true); }
-        // The same without making its tab the active one or bringing its host to the front.
+        // Opens it without making its tab the active one or bringing its host to the front; null (and no tab) when it
+        // cannot be read.
         Document*          OpenInBackground(const std::filesystem::path& file) { return Open(file, false); }
         const std::string& LastError() const { return m_LastError; }
         Document*          Find(const std::filesystem::path& file) const
@@ -89,7 +132,15 @@ namespace Kans
             return documents;
         }
 
-        void                     Draw() { m_Window.Draw(); }
+        // Each open document compiles (debounced, in the background) whether its tab shows or not; then the editor draws.
+        void Draw()
+        {
+            const double now = ImGui::GetTime();
+            for (Document* document : Documents())
+                if (document->IsLoaded())
+                    document->Tick(now);
+            m_Window.Draw();
+        }
         bool                     HasFocus() const { return m_Window.HasFocus(); }
         AssetEditorWindow&       Window() { return m_Window; }
         const AssetEditorWindow& Window() const { return m_Window; }
@@ -104,6 +155,8 @@ namespace Kans
             m_LastError.clear();
             if (Document* open = Find(file))
             {
+                if (!open->IsLoaded() && !open->Load(file))
+                    m_LastError = open->Status();
                 if (focus)
                     m_Window.Focus(file);
                 return open;
@@ -112,10 +165,11 @@ namespace Kans
             Prepare(*document);
             if (m_Configure)
                 m_Configure(*document);
-            if (!document->Open(file))
+            if (!document->Load(file))
             {
                 m_LastError = document->Status();
-                return nullptr;
+                if (!focus)
+                    return nullptr;
             }
             AssetEditorDocument& shown = focus ? m_Window.Open(std::move(document)) : m_Window.OpenInBackground(std::move(document));
             return static_cast<Document*>(&shown);

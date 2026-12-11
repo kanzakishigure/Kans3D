@@ -390,6 +390,7 @@ namespace Kans
         ImGuiViewport*                                    m_Viewport = nullptr;
         Titlebar                                          m_Titlebar;
         bool   m_Appearing = false, m_Focus = false, m_Focused = false, m_Moving = false, m_SelectTab = false;
+        bool   m_Background = false; // Opened behind the window the user is in (OpenInBackground): takes no focus.
         ImVec2 m_Grab {};
         ImRect m_Band;
         std::vector<Button>                     m_Buttons;

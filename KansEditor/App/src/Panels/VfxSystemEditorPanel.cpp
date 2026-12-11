@@ -173,6 +173,9 @@ namespace Kans
         m_Overview.SetSelection({m_Selected});
         m_Diagnostics.clear();
         m_SeenRevision = m_CompiledRevision = size_t(-1);
+        // Compiles still running are of what was there before.
+        m_DiscardCompile        = m_Compile.valid();
+        m_DiscardPreviewCompile = m_PreviewCompile.valid();
         m_Product.reset();
         m_Preview       = std::make_unique<VfxPreview::Session>();
         m_PreviewKey    = {size_t(-1), 0};
@@ -251,14 +254,45 @@ namespace Kans
 
     void VfxSystemEditorPanel::FinishEdit()
     {
-        m_ValueEdit = false;
+        m_ValueEdit  = false;
+        m_EditHolder = 0;
         Edited();
+    }
+
+    namespace
+    {
+        // The control holding a value edit lets go without writing its value back (a text field that lost the
+        // keyboard writes its text on its next frame).
+        void ReleaseValueControl()
+        {
+            if (!ImGui::GetCurrentContext())
+                return;
+            ImGui::ClearActiveID();
+            ImGui::GetCurrentContext()->InputTextDeactivatedState.ID = 0;
+        }
+    } // namespace
+
+    void VfxSystemEditorPanel::EndValueEdit()
+    {
+        // The edit in progress becomes its step and its control lets go (a held field would write its value again).
+        if (!m_ValueEdit)
+            return;
+        FinishEdit();
+        ReleaseValueControl();
+    }
+
+    void VfxSystemEditorPanel::TrackEdit()
+    {
+        // A continuous edit ends when its control lets go, or when another control takes over.
+        const ImGuiID active = ImGui::GetActiveID();
+        if (m_ValueEdit && (active == 0 || (m_EditHolder != 0 && active != m_EditHolder)))
+            FinishEdit();
+        m_EditHolder = m_ValueEdit ? active : 0;
     }
 
     bool VfxSystemEditorPanel::Save()
     {
-        if (m_ValueEdit)
-            FinishEdit(); // The edit in progress is part of what is written.
+        EndValueEdit(); // The edit in progress is part of what is written.
         if (m_Service && m_Service->IsReadOnly(m_Document.File()))
         {
             m_Status = "Plugin content is read-only.";
@@ -277,16 +311,14 @@ namespace Kans
     {
         if (m_Gizmos.IsDragging())
             return false; // A handle drag is one step; it ends first.
-        if (m_ValueEdit)
-            FinishEdit();
+        EndValueEdit();
         return m_Document.Undo();
     }
     bool VfxSystemEditorPanel::Redo()
     {
         if (m_Gizmos.IsDragging())
             return false;
-        if (m_ValueEdit)
-            FinishEdit();
+        EndValueEdit();
         return m_Document.Redo();
     }
 
@@ -294,9 +326,11 @@ namespace Kans
     {
         if (m_Gizmos.IsDragging())
             return false;
-        m_ValueEdit = false;
-        m_Search    = {};
-        m_CurveEdit = {};
+        if (std::exchange(m_ValueEdit, false))
+            ReleaseValueControl(); // The field lets go; it would write its value over the file's.
+        m_EditHolder = 0;
+        m_Search     = {};
+        m_CurveEdit  = {};
         const fs::path file = m_Document.File();
         return Open(file);
     }
@@ -472,6 +506,9 @@ namespace Kans
     void VfxSystemEditorPanel::Tick(double now)
     {
         m_Now = now;
+        if (m_Compile.valid() && m_Compile.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
+            std::exchange(m_DiscardCompile, false))
+            m_Compile.get(); // Of the document before the file was read again.
         if (m_Compile.valid() && m_Compile.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
         {
             auto result = m_Compile.get();
@@ -511,7 +548,9 @@ namespace Kans
             m_PendingRevision = m_SeenRevision;
             m_PendingSystem   = m_Document.Data();
             m_Compile         = std::async(std::launch::async, [system = m_Document.Data(), modules = m_Library.Resolver(),
-                                                        emitters = m_Context.ResolveEmitter()] {
+                                                        emitters = m_Context.ResolveEmitter(), gate = m_CompileGate] {
+                if (gate)
+                    gate();
                 try
                 {
                     return Vfx::Compile(system, emitters, modules);
@@ -538,12 +577,15 @@ namespace Kans
         {
             if (m_PreviewCompile.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
                 return;
-            auto result  = m_PreviewCompile.get();
-            m_PreviewKey = m_PreviewCompileKey;
-            if (result)
-                m_Preview->SetProduct(std::move(result.Product));
-            else
-                m_Preview->SetOutdated(result.Errors.empty() ? "The preview does not compile" : result.Errors.front().Message);
+            auto result = m_PreviewCompile.get();
+            if (!std::exchange(m_DiscardPreviewCompile, false)) // Else of the document before the file was read again.
+            {
+                m_PreviewKey = m_PreviewCompileKey;
+                if (result)
+                    m_Preview->SetProduct(std::move(result.Product));
+                else
+                    m_Preview->SetOutdated(result.Errors.empty() ? "The preview does not compile" : result.Errors.front().Message);
+            }
         }
         if (m_PreviewKey == key)
             return;
@@ -737,8 +779,7 @@ namespace Kans
             return;
         // The popups belong to the document, not to the panel that asked for them (it may be hidden by now).
         ImGui::PushID(this);
-        if (m_ValueEdit && !ImGui::IsAnyItemActive())
-            FinishEdit();
+        TrackEdit();
         DrawSearch();
         DrawCurvePopup();
         DrawMenus();
@@ -747,6 +788,7 @@ namespace Kans
 
     void VfxSystemEditorPanel::DrawContents()
     {
+        Tick(ImGui::GetTime());
         DrawToolbarExtras();
         if (!m_IsOpen)
         {
@@ -791,9 +833,6 @@ namespace Kans
 
     void VfxSystemEditorPanel::DrawToolbarExtras()
     {
-        // The active tab of a shown editor keeps compiling (debounced, in the background) and its preview product
-        // follows.
-        Tick(ImGui::GetTime());
         if (!m_IsOpen)
             return;
         const auto& palette = EditorTheme::Colors();
@@ -2682,8 +2721,15 @@ namespace Kans
         if (!m_PreviewFramed)
             FramePreview();
         m_Preview->Camera = m_PreviewCamera.GetPosition();
-        m_Preview->Advance(io.DeltaTime);
-        m_Preview->UpdateSlice(ImGui::GetTime());
+        // Nothing runs or renders while the OS window the preview is in is minimized: the simulation, the slice's grid
+        // read back and the render wait until it shows again.
+        const ImGuiViewport* viewport  = ImGui::GetWindowViewport();
+        const bool           minimized = viewport && (viewport->Flags & ImGuiViewportFlags_IsMinimized);
+        if (!minimized)
+        {
+            m_Preview->Advance(io.DeltaTime);
+            m_Preview->UpdateSlice(ImGui::GetTime());
+        }
         // Handles before the image: their draws go into this frame's render, and a press on one
         // takes the left button before the camera orbits.
         const bool handlesWereDragging = m_Gizmos.IsDragging();
@@ -2692,9 +2738,6 @@ namespace Kans
             m_SwallowRight = false;
         if (handlesWereDragging && !m_Gizmos.IsDragging() && ImGui::IsMouseClicked(ImGuiMouseButton_Right))
             m_SwallowRight = true; // The right click cancelled a drag: it does not orbit too.
-        // Nothing renders while the OS window the preview is in is minimized.
-        const ImGuiViewport* viewport  = ImGui::GetWindowViewport();
-        const bool           minimized = viewport && (viewport->Flags & ImGuiViewportFlags_IsMinimized);
         PreviewFrame frame;
         if (m_Render && !minimized)
             frame = m_Render(m_Preview->GetScene(), m_PreviewCamera, {uint32_t(size.x), uint32_t(size.y)}, m_Look);

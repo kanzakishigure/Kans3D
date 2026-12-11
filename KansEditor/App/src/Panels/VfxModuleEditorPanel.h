@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <vector>
+#include <imgui.h>
 #include "Panels/VfxModuleEditing.h"
 #include "UI/NodeCanvas.h"
 
@@ -55,6 +56,8 @@ namespace Kans
         bool Revert();
         // Ends an inline value edit in progress now (one undo step).
         void FinishEdit();
+        // An inline value edit not yet a step (the document counts as unsaved while one is in progress).
+        bool EditInProgress() const { return m_ValueEdit; }
         void CopySelection();
         void CutSelection();
         void PasteAt(glm::vec2 position);
@@ -74,6 +77,10 @@ namespace Kans
         // Validation: call each frame with the time in seconds.
         void                           Tick(double now);
         bool                           IsCompiling() const { return m_Compile.valid(); }
+        // The document revision the diagnostics are of (size_t(-1): none since the file was read).
+        size_t                         CompiledRevision() const { return m_CompiledRevision; }
+        // Runs on the compile worker before each compile (tests hold one in flight).
+        void                           SetCompileGate(std::function<void()> gate) { m_CompileGate = std::move(gate); }
         void                           WaitForCompile();
         const std::vector<Diagnostic>& Diagnostics() const { return m_Diagnostics; }
         // Selects and frames the diagnostic's node and flashes its pin.
@@ -117,6 +124,8 @@ namespace Kans
 
     private:
         void Edited(); // Commits an undo step.
+        void EndValueEdit(); // FinishEdit, and the control holding the edit lets go.
+        void TrackEdit();    // Ends the edit when its control lets go or another takes over.
         void DrawGraph();
         void DrawInputs();
         void DrawParameters();
@@ -139,6 +148,7 @@ namespace Kans
         NodeCanvas::Controller           m_Canvas;
         bool                             m_IsOpen = false, m_Focused = false, m_Framed = false;
         bool                             m_ValueEdit = false; // An inline value is being edited.
+        ImGuiID                          m_EditHolder = 0;    // The control holding it.
         std::string                      m_Status;
 
         struct SearchState
@@ -158,6 +168,8 @@ namespace Kans
         size_t                                       m_PendingRevision = 0;
         double                                       m_EditTime = 0;
         std::future<std::vector<Diagnostic>>         m_Compile;
+        bool                                         m_DiscardCompile = false; // Started before the file was read again.
+        std::function<void()>                        m_CompileGate;
         Vfx::Module                                  m_CompileModule;
         std::vector<Diagnostic>                      m_Diagnostics;
 

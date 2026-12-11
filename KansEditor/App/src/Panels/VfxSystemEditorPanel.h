@@ -101,6 +101,8 @@ namespace Kans
         Result Apply(const std::function<Result(Vfx::System&, const VfxSystemEditing::Context&)>& edit, bool continuous = false);
         // Ends a continuous edit now (one undo step).
         void   FinishEdit();
+        // A continuous edit not yet a step (the document counts as unsaved while one is in progress).
+        bool   EditInProgress() const { return m_ValueEdit; }
         // A continuous edit in progress becomes its step first.
         bool   Save();
         bool   Undo();
@@ -176,6 +178,10 @@ namespace Kans
         // Validation: call each frame with the time in seconds.
         void Tick(double now);
         bool IsCompiling() const { return m_Compile.valid() || m_PreviewCompile.valid(); }
+        // The document revision the diagnostics and the product are of (size_t(-1): none since the file was read).
+        size_t CompiledRevision() const { return m_CompiledRevision; }
+        // Runs on the compile worker before each compile of the asset (tests hold one in flight).
+        void SetCompileGate(std::function<void()> gate) { m_CompileGate = std::move(gate); }
         void WaitForCompile();
         const std::vector<VfxSystemEditing::StackDiagnostic>& Diagnostics() const { return m_Diagnostics; }
         // Selects the diagnostic's emitter, expands and scrolls to its row and highlights it.
@@ -211,6 +217,8 @@ namespace Kans
 
     private:
         void Edited();
+        void EndValueEdit(); // FinishEdit, and the control holding the edit lets go.
+        void TrackEdit();    // Ends the edit when its control lets go or another takes over.
         void Refresh(); // Reloads the module library.
         void DrawOverview(float width, float height);
         void DrawPreview(float height);
@@ -262,6 +270,7 @@ namespace Kans
         std::map<std::string, glm::vec2> m_Positions;
         std::string                      m_Selected;
         bool        m_IsOpen = false, m_Framed = false, m_ValueEdit = false;
+        ImGuiID     m_EditHolder = 0; // The control holding the continuous edit.
         std::string m_Status;
 
         struct SearchState
@@ -303,6 +312,9 @@ namespace Kans
         size_t                                       m_PendingRevision = 0;
         double                                       m_EditTime = 0, m_Now = 0;
         std::future<Vfx::CompileResult>              m_Compile;
+        // Compiles started before the file was read again: their results are dropped.
+        bool                                         m_DiscardCompile = false, m_DiscardPreviewCompile = false;
+        std::function<void()>                        m_CompileGate;
         Vfx::System                                  m_PendingSystem, m_CompiledSystem;
         std::optional<Vfx::CompiledSystem>           m_Product; // The last compile's product when it succeeded.
         std::string                                  m_CompileFailure;

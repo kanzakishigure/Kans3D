@@ -77,6 +77,8 @@ namespace Kans
             m_RightShare  = right;
             m_BottomShare = bottom;
         }
+        // Off: panels take no focus as they appear (their layout shows in a window opened behind the one the user is in).
+        void SetFocusOnAppearing(bool focus) { m_FocusOnAppearing = focus; }
         // Whether the open panel is hidden beside another (its grey line) instead of shown.
         bool IsHidden(const std::string& id) const;
         // Adds a button for a registered panel to the status bar, which opens the panel as a drawer:
@@ -270,13 +272,16 @@ namespace Kans
         bool                                  m_ResetLayout = false;
         // Set when the default layout was just built: the first registered panel of each area is selected once.
         bool                                  m_SelectDefaultTabs = false;
+        bool                                  m_FocusOnAppearing  = true;
         // The panels selected so, kept the selected tab of their node until every tab of that node has been drawn
         // (ImGui selects the newest tab of a new tab bar, then a tab appearing in it) on two frames in a row and four
-        // frames have passed, or for twelve frames at most.
+        // frames have passed, or for twelve frames at most. A click (a tab chosen, a panel dragged), Ctrl+Tab, the
+        // layout hidden or the panel docked elsewhere ends the hold.
         struct DefaultTab
         {
-            int Settled = 0; // Frames in a row drawn with all its node's tabs drawn.
-            int Drawn   = 0;
+            ImGuiID Node    = 0; // The node it was first drawn in.
+            int     Settled = 0; // Frames in a row drawn with all its node's tabs drawn.
+            int     Drawn   = 0;
         };
         std::vector<std::pair<std::string, DefaultTab>> m_DefaultTabs;
         IniSection                            m_Settings;

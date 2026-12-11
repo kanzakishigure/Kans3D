@@ -783,8 +783,10 @@ namespace Kans
         DocumentList&         list = Documents(host);
         if (host == AssetEditorHost::NewWindow && list.empty())
         {
-            // The window opens with it, behind the window the user is in.
-            m_Appearing = true;
+            // The window opens with it, behind the window the user is in: neither it nor its panels take the focus
+            // until the user turns to it.
+            m_Appearing  = true;
+            m_Background = true;
             m_Moving    = false;
             m_Viewport  = nullptr;
             m_Active    = 0;
@@ -815,6 +817,7 @@ namespace Kans
         m_Viewport = nullptr;
         m_Moving = m_Focused = false;
         m_Panels.CloseDrawer();
+        m_Background = false;
     }
 
     void AssetEditorWindow::RemoveDocument(AssetEditorHost host, size_t index)
@@ -1048,7 +1051,10 @@ namespace Kans
         ImGui::SetNextWindowSizeConstraints(MinimumSize(), {FLT_MAX, FLT_MAX});
         const ImGuiIO& io = ImGui::GetIO();
         if (m_Focus)
+        {
             ImGui::SetNextWindowFocus();
+            m_Background = false;
+        }
         if (m_Moving)
             ImGui::SetNextWindowPos({io.MousePos.x - m_Grab.x, io.MousePos.y - m_Grab.y});
         // Opened by a tab dropped off the main window's strip: the window's tab row comes under the cursor.
@@ -1064,7 +1070,8 @@ namespace Kans
                                         nullptr,
                                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoDocking |
                                             ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
-                                            ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_MenuBar);
+                                            ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_MenuBar |
+                                            (m_Background ? ImGuiWindowFlags_NoFocusOnAppearing : 0));
         ImGui::PopStyleColor(2);
         ImGui::PopStyleVar(4);
         if (shown)
@@ -1076,12 +1083,17 @@ namespace Kans
             }
             m_Viewport           = ImGui::GetWindowViewport();
             const bool owned     = m_Viewport && m_Viewport != main;
+            // The OS closing the window (Alt+F4, its taskbar menu) is the window's close button: its tabs close, each
+            // unsaved one asking first.
+            const bool osClose = owned && std::exchange(m_Viewport->PlatformRequestClose, false);
             const bool native    = owned && PlatformWindowFrames::HasNativeFrame(m_Viewport);
             const bool maximized = owned && PlatformWindowFrames::IsMaximized(m_Viewport);
             // Opened again (another document, or one already open): the OS window comes to the front too.
             if (m_Focus && owned && m_Viewport->PlatformWindowCreated && ImGui::GetPlatformIO().Platform_SetWindowFocus)
                 ImGui::GetPlatformIO().Platform_SetWindowFocus(m_Viewport);
             DrawTitleRow(owned, native, maximized);
+            if (osClose)
+                CloseAll(AssetEditorHost::NewWindow);
             if (!m_Documents.empty())
             {
                 DrawToolbar(AssetEditorHost::NewWindow);
@@ -1104,6 +1116,8 @@ namespace Kans
         // panels and drawer only while the layout is in this window.
         const bool focused = m_Focused;
         m_Focused          = KeyboardHere();
+        if (m_Focused)
+            m_Background = false; // The user turned to it.
         // Turning to this window brings the inner layout here.
         if (m_Focused && !focused)
             m_PreferredLayout = AssetEditorHost::NewWindow;
@@ -1124,6 +1138,7 @@ namespace Kans
 
     void AssetEditorWindow::DrawLayoutPanels()
     {
+        m_Panels.SetFocusOnAppearing(!(m_Background && LayoutHost() == AssetEditorHost::NewWindow));
         m_Panels.Draw();
         m_Panels.DrawDrawer();
         m_Panels.DrawSidebar();

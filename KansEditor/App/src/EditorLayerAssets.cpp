@@ -1312,7 +1312,9 @@ namespace Kans
     void EditorLayer::OpenVfxModule(const std::filesystem::path& file)
     {
         // A tab in the VFX Module editor's window or a major tab of the main window (focused when it is open).
-        if (!m_VfxModules.Open(file))
+        // A file that cannot be read opens a tab that says why; the console says it too.
+        m_VfxModules.Open(file);
+        if (!m_VfxModules.LastError().empty())
             Record(AssetError {AssetErrorCode::InvalidData, m_VfxModules.LastError()});
     }
 
@@ -1337,7 +1339,9 @@ namespace Kans
     void EditorLayer::OpenVfxSystem(const std::filesystem::path& file)
     {
         // A tab in the VFX System editor's window or a major tab of the main window (focused when it is open).
-        if (!m_VfxSystems.Open(file))
+        // A file that cannot be read opens a tab that says why; the console says it too.
+        m_VfxSystems.Open(file);
+        if (!m_VfxSystems.LastError().empty())
             Record(AssetError {AssetErrorCode::InvalidData, m_VfxSystems.LastError()});
     }
 

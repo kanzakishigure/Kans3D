@@ -377,9 +377,12 @@ namespace Kans
         const bool selectDefaults = std::exchange(m_SelectDefaultTabs, false);
         std::vector<PanelDock> selectedAreas;
         if (selectDefaults)
-        {
             m_DefaultTabs.clear();
-        }
+        // The user chose (a click: a tab, a drag to dock; Ctrl+Tab): the default tabs are no longer held.
+        const ImGuiContext& context = *ImGui::GetCurrentContext();
+        if (ImGui::IsMouseClicked(ImGuiMouseButton_Left) || ImGui::IsMouseClicked(ImGuiMouseButton_Right) ||
+            ImGui::IsMouseClicked(ImGuiMouseButton_Middle) || context.NavWindowingTarget)
+            m_DefaultTabs.clear();
         for (auto& panel : m_Panels)
         {
             if (selectDefaults && panel.Open && !panel.Spec.DrawerOnly && panel.Spec.Dock != PanelDock::Floating &&
@@ -387,16 +390,23 @@ namespace Kans
                 std::find(selectedAreas.begin(), selectedAreas.end(), panel.Spec.Dock) == selectedAreas.end())
             {
                 selectedAreas.push_back(panel.Spec.Dock);
-                panel.FocusRequest = true;
+                panel.FocusRequest = m_FocusOnAppearing;
                 m_DefaultTabs.push_back({panel.Spec.ID, {}});
             }
+            const auto defaultTab = std::find_if(m_DefaultTabs.begin(), m_DefaultTabs.end(),
+                                                 [&](const auto& entry) { return entry.first == panel.Spec.ID; });
             // A hidden panel stays open, but its window is not submitted; opening or focusing it (a focus
             // request) brings its node back at the minimum width.
             if (!panel.Open || panel.Spec.DrawerOnly)
                 continue;
-            // In the layout of a major tab that is not shown: left alone until it shows again.
+            // In the layout of a major tab that is not shown: left alone until it shows again (its default tab no longer
+            // held).
             if (hiddenLayout && IsDockedIn(WindowName(panel), hiddenLayout))
+            {
+                if (defaultTab != m_DefaultTabs.end())
+                    m_DefaultTabs.erase(defaultTab);
                 continue;
+            }
             // Kept with that layout wherever it is (floating too).
             if (std::find(hiddenPanels.begin(), hiddenPanels.end(), panel.Spec.ID) != hiddenPanels.end())
                 continue;
@@ -434,8 +444,12 @@ namespace Kans
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
             bool       open    = true;
             SetNextPanelClass();
-            const bool visible = FloatingWindows::BeginWindow(
-                WindowName(panel).c_str(), panel.Spec.Closable ? &open : nullptr, panel.Spec.Flags);
+            // While default tabs are held the other panels take no focus as they appear (the focused window is its
+            // node's selected tab); no panel does while the layout shows in a window opened in the background.
+            ImGuiWindowFlags flags = panel.Spec.Flags;
+            if (!m_FocusOnAppearing || (!m_DefaultTabs.empty() && defaultTab == m_DefaultTabs.end()))
+                flags |= ImGuiWindowFlags_NoFocusOnAppearing;
+            const bool visible = FloatingWindows::BeginWindow(WindowName(panel).c_str(), panel.Spec.Closable ? &open : nullptr, flags);
             if (panel.Spec.NoPadding)
                 ImGui::PopStyleVar();
             // Right-click on a panel's tab (the last item after Begin): Dock to Sidebar, enabled in the main window's
@@ -443,18 +457,15 @@ namespace Kans
             bool               toSidebar = false;
             const ImGuiWindow* current   = ImGui::GetCurrentWindowRead(); // Not GetCurrentWindow: it hides the tab from IsItemHovered.
             const bool         tabbed    = current->DockIsActive && current->DockNode;
-            const auto defaultTab = std::find_if(m_DefaultTabs.begin(), m_DefaultTabs.end(),
-                                                 [&](const auto& entry) { return entry.first == panel.Spec.ID; });
-            if (defaultTab != m_DefaultTabs.end() && current->DockNode)
+            // Held in the node it was docked in by the default layout (docked elsewhere since: not held).
+            if (defaultTab != m_DefaultTabs.end() && current->DockNode &&
+                (defaultTab->second.Node == 0 || defaultTab->second.Node == current->DockNode->ID))
             {
-                ImGuiDockNode* node = current->DockNode;
-                node->SelectedTabId = current->TabId;
+                ImGuiDockNode* node     = current->DockNode;
+                defaultTab->second.Node = node->ID;
+                node->SelectedTabId     = current->TabId;
                 if (node->TabBar)
                     node->TabBar->NextSelectedTabId = current->TabId;
-                // A newer window of the node took the focus when it appeared: the node's tab bar follows the focus.
-                const ImGuiWindow* focused = ImGui::GetCurrentContext()->NavWindow;
-                if (focused && focused->RootWindow != current && focused->RootWindow->DockNode == node)
-                    ImGui::FocusWindow(const_cast<ImGuiWindow*>(current));
                 const bool made = node->TabBar && std::all_of(node->Windows.begin(), node->Windows.end(), [&](ImGuiWindow* window) {
                                       const ImGuiTabItem* tab = ImGui::TabBarFindTabByID(node->TabBar, window->TabId);
                                       return tab && tab->LastFrameVisible >= 0;
@@ -466,6 +477,8 @@ namespace Kans
                 if ((defaultTab->second.Settled > 1 && defaultTab->second.Drawn >= 4) || defaultTab->second.Drawn > 12)
                     m_DefaultTabs.erase(defaultTab);
             }
+            else if (defaultTab != m_DefaultTabs.end())
+                m_DefaultTabs.erase(defaultTab);
             if (tabbed && ImGui::BeginPopupContextItem("##PanelTabMenu"))
             {
                 Widgets::PushMenuStyle();
