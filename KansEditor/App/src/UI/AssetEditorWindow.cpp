@@ -166,6 +166,12 @@ namespace Kans
         return std::max(first, std::min(index, count));
     }
 
+    ImGuiWindow* BandTabsHoveredWindow()
+    {
+        const ImGuiWindow* hovered = GImGui ? GImGui->HoveredWindow : nullptr;
+        return hovered ? hovered->RootWindowDockTree : nullptr;
+    }
+
     void DrawBandTabsDropTarget(const BandTabsState& state, size_t index)
     {
         // Over the whole row, in front of its tabs; the line in the frame's colour and weight.
@@ -367,16 +373,14 @@ namespace Kans
         if (!held)
             return result;
         // The held tab: dropped where the mouse is released; along the row it takes the place under the mouse, off
-        // the row by more than the undocking threshold it leaves it (back on the row, it is in the row again).
-        const ImGuiIO& io    = ImGui::GetIO();
-        const ImVec2   mouse = io.MousePos;
-        if (!io.MouseDown[ImGuiMouseButton_Left])
+        // the row by more than the undocking threshold it leaves it (back on the row, it is in the row again). The
+        // release counts from where it happens. Losing the focus (Alt-Tab) clears the mouse without a release: the drag
+        // ends without effect.
+        const ImGuiIO& io       = ImGui::GetIO();
+        const ImVec2   mouse    = io.MousePos;
+        const bool     released = !io.MouseDown[ImGuiMouseButton_Left];
+        if (io.AppFocusLost || (released && (!io.MouseReleased[ImGuiMouseButton_Left] || !ImGui::IsMousePosValid(&mouse))))
         {
-            if (state.Detached)
-            {
-                result.Dropped = *held;
-                result.DropAt  = mouse;
-            }
             state.Held     = nullptr;
             state.Detached = false;
             return result;
@@ -388,14 +392,27 @@ namespace Kans
             state.Detached = true;
         else if (state.Detached && state.Area.Contains(mouse))
             state.Detached = false;
+        size_t first = 0;
+        while (first < tabs.size() && !tabs[first].Movable)
+            ++first;
+        if (released)
+        {
+            if (state.Detached)
+            {
+                result.Dropped = *held;
+                result.DropAt  = mouse;
+            }
+            else if (const size_t to = BandTabsInsertIndex(state, held, mouse.x, first); to != *held)
+                result.Reordered = std::pair {*held, to};
+            state.Held     = nullptr;
+            state.Detached = false;
+            return result;
+        }
         if (state.Detached)
         {
             DrawBandTabGhost(tabs[*held], {mouse.x - state.Grab.x, mouse.y - state.Grab.y}, {widths[*held], bottom - top});
             return result;
         }
-        size_t first = 0;
-        while (first < tabs.size() && !tabs[first].Movable)
-            ++first;
         const size_t to = BandTabsInsertIndex(state, held, mouse.x, first);
         if (to != *held)
             result.Reordered = std::pair {*held, to};
@@ -547,7 +564,10 @@ namespace Kans
                         active = i;
                 continue;
             }
-            const bool opening = move.To == AssetEditorHost::NewWindow && m_Documents.empty();
+            const bool opening  = move.To == AssetEditorHost::NewWindow && m_Documents.empty();
+            const bool keysHere = KeyboardHere();
+            if (*from == AssetEditorHost::NewWindow)
+                ReleaseTab(move.Document); // A drag of its tab in this window ends with it.
             auto       held    = std::move(source[index]);
             source.erase(source.begin() + long(index));
             if (active > index || active >= source.size())
@@ -557,10 +577,22 @@ namespace Kans
             ActiveSlot(move.To) = at;
             // The moved document is the one the user works on: its host shows it, with the inner layout.
             m_PreferredLayout = move.To;
+            // The keyboard goes with the document now, before this frame's shortcuts: Ctrl+S right after the move
+            // saves it, not what its old host shows.
             if (move.To == AssetEditorHost::MainWindow)
+            {
                 m_MainActivation = true;
+                if (keysHere)
+                {
+                    ImGui::FocusWindow(m_MainHost);
+                    m_Focused = false;
+                }
+            }
             else
             {
+                m_KeysFrame = ImGui::GetFrameCount();
+                if (ImGui::FindWindowByName(m_WindowName.c_str()))
+                    ImGui::FocusWindow(ImGui::FindWindowByName(m_WindowName.c_str()));
                 m_SelectTab = true;
                 m_Focus     = true;
                 if (opening)
@@ -582,6 +614,17 @@ namespace Kans
         }
     }
 
+    void AssetEditorWindow::ReleaseTab(const AssetEditorDocument* document)
+    {
+        if (m_Tabs.Held == document)
+        {
+            m_Tabs.Held     = nullptr;
+            m_Tabs.Detached = false;
+        }
+        if (m_TabDrop && m_TabDrop->Document == document)
+            m_TabDrop.reset();
+    }
+
     const AssetEditorDocument* AssetEditorWindow::DetachedTab() const
     {
         const void* key = m_Tabs.DetachedKey();
@@ -593,7 +636,8 @@ namespace Kans
 
     std::optional<size_t> AssetEditorWindow::WindowTabDropIndex(ImVec2 point) const
     {
-        if (m_Documents.empty() || !HostWindowAnyFrame() || !m_Tabs.Area.Contains(point))
+        ImGuiWindow* host = HostWindowAnyFrame();
+        if (m_Documents.empty() || !host || !m_Tabs.Area.Contains(point) || BandTabsHoveredWindow() != host)
             return std::nullopt;
         return BandTabsInsertIndex(m_Tabs, std::nullopt, point.x, 0);
     }
@@ -616,6 +660,9 @@ namespace Kans
     bool AssetEditorWindow::KeyboardHere() const
     {
         // The window, or one of its panels (docked or floating) or its drawer while the layout is in this window.
+        // A document that moved here this frame brings the keyboard, the window opening or not.
+        if (m_KeysFrame == ImGui::GetFrameCount() && !m_Documents.empty())
+            return true;
         const ImGuiWindow* nav  = GImGui ? GImGui->NavWindow : nullptr;
         const ImGuiWindow* host = HostWindowAnyFrame();
         if (m_Documents.empty() || !host || !nav)
@@ -732,6 +779,7 @@ namespace Kans
         size_t&       active    = ActiveSlot(host);
         if (index >= documents.size())
             return;
+        ReleaseTab(documents[index].get());
         // Kept alive until the next frame boundary: the major tabs and this frame's drawing may still hold it.
         m_Closed.push_back(std::move(documents[index]));
         documents.erase(documents.begin() + long(index));
@@ -1231,9 +1279,9 @@ namespace Kans
         if (result.Reordered)
             Move(m_Documents[result.Reordered->first].get(), AssetEditorHost::NewWindow, result.Reordered->second);
         if (result.Dropped)
-            m_TabDrop = TabDrop {m_Documents[*result.Dropped].get(), result.DropAt};
+            m_TabDrop = TabDrop {m_Documents[*result.Dropped].get(), result.DropAt, BandTabsHoveredWindow()};
         // A main-window tab of this kind over the row: it joins it there.
-        if (std::exchange(m_Incoming, false) && m_Tabs.Area.Contains(ImGui::GetIO().MousePos))
+        if (std::exchange(m_Incoming, false) && WindowTabDropIndex(ImGui::GetIO().MousePos))
             DrawBandTabsDropTarget(m_Tabs, BandTabsInsertIndex(m_Tabs, std::nullopt, ImGui::GetIO().MousePos.x, 0));
         if (result.ContextMenu)
         {

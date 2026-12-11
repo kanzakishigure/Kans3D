@@ -40,6 +40,12 @@ namespace Kans
         m_Entries.erase(std::remove_if(m_Entries.begin(), m_Entries.end(),
                                        [](const Entry& entry) { return !IndexIn(*entry.Editor, entry.Document); }),
                         m_Entries.end());
+        // A tab held by the mouse whose document closed or left the strip: its drag ends.
+        if (m_Tabs.Held && std::none_of(m_Entries.begin(), m_Entries.end(), [&](const Entry& entry) { return entry.Document == m_Tabs.Held; }))
+        {
+            m_Tabs.Held     = nullptr;
+            m_Tabs.Detached = false;
+        }
         for (AssetEditorWindow* editor : m_Editors)
             for (size_t i = 0; i < editor->MainDocumentCount(); ++i)
             {
@@ -83,7 +89,7 @@ namespace Kans
         // (drops, context menus) are applied, at this frame boundary.
         for (AssetEditorWindow* editor : m_Editors)
             if (const auto drop = editor->TakeTabDrop())
-                if (m_Tabs.Area.Contains(drop->At))
+                if (m_Tabs.Area.Contains(drop->At) && drop->Over && drop->Over == m_StripWindow)
                 {
                     m_Placements.push_back({drop->Document, BandTabsInsertIndex(m_Tabs, std::nullopt, drop->At.x, 1) - 1});
                     editor->Move(drop->Document, AssetEditorHost::MainWindow);
@@ -190,6 +196,7 @@ namespace Kans
         const ImRect band    = ImGui::GetCurrentWindow()->MenuBarRect();
         const float  top     = band.Min.y + EditorTheme::Px(6.0f);
         const bool   canDrag = !Asking() && !ImGui::GetTopMostPopupModal();
+        m_StripWindow        = ImGui::GetCurrentWindow()->RootWindowDockTree;
         ImGui::PushID("##MajorTabs");
         const auto result = DrawBandTabs(tabs, ActiveTab(), top, band.Max.y, left, std::max(left, right), titlebar, m_Tabs,
                                          BandTabsFit::ShrinkThenScroll, true, canDrag);
@@ -214,7 +221,7 @@ namespace Kans
         for (AssetEditorWindow* editor : m_Editors)
         {
             editor->SetIncomingTab(detached && editor->Find(detached->GetFile()) == detached);
-            if (editor->DetachedTab() && m_Tabs.Area.Contains(mouse))
+            if (editor->DetachedTab() && m_Tabs.Area.Contains(mouse) && BandTabsHoveredWindow() == m_StripWindow)
                 m_DropTarget = true;
         }
         if (m_DropTarget)

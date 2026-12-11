@@ -115,6 +115,7 @@ namespace Kans
         bool                            m_Playing = false;
         BandTabsState                   m_Tabs;
         ImRect                          m_Strip;
+        const ImGuiWindow*              m_StripWindow = nullptr; // The window the strip is drawn in (its root).
         // Applied at the next Update: an asset tab dragged to another place in the strip (its index among the asset
         // tabs), and where documents dropped from an editor's window join it.
         std::optional<std::pair<const AssetEditorDocument*, size_t>> m_Reorder;

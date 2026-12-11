@@ -82,6 +82,9 @@ namespace Kans
     // Where a tab dropped at `x` goes among the tabs drawn in `state` (not before the first movable one, `first`),
     // `held` being the dragged tab's index in the row (none: it comes from another row).
     size_t BandTabsInsertIndex(const BandTabsState& state, std::optional<size_t> held, float x, size_t first);
+    // The window under the mouse (its root, a panel's dock host): a dropped tab goes to the row of the window it is
+    // over, not to a row another window covers there. The preview and the drop both ask it.
+    ImGuiWindow* BandTabsHoveredWindow();
     // The drop target over a row a dragged tab from another row would join at `index`: the overlay's tab bar frame
     // and a line where it lands.
     void DrawBandTabsDropTarget(const BandTabsState& state, size_t index);
@@ -251,14 +254,18 @@ namespace Kans
         {
             const AssetEditorDocument* Document = nullptr;
             ImVec2                     At {};
+            const ImGuiWindow*         Over = nullptr; // BandTabsHoveredWindow on the release.
         };
         std::optional<TabDrop> TakeTabDrop() { return std::exchange(m_TabDrop, std::nullopt); }
         // The document whose tab is dragged off this window's row now (its ghost follows the mouse).
         const AssetEditorDocument* DetachedTab() const;
-        // Where a tab dropped at `point` joins this window's row (none when the window or its row is not there).
+        // Where a tab dropped at `point` joins this window's row (none when the window or its row is not there, or another
+        // window covers it).
         std::optional<size_t> WindowTabDropIndex(ImVec2 point) const;
         // This frame, a main-window tab of this kind is dragged off its strip: the window's row is a drop target.
         void SetIncomingTab(bool incoming) { m_Incoming = incoming; }
+        // A tab of this window is held by the mouse (for tests).
+        bool HoldsTab() const { return m_Tabs.Held != nullptr; }
 
         // ---- The main window's host (MajorTabs) ----
         size_t               MainDocumentCount() const { return m_MainDocuments.size(); }
@@ -402,6 +409,9 @@ namespace Kans
         const AssetEditorDocument*              m_MenuDocument = nullptr; // The tab whose context menu is open.
         BandTabMenuItems                        m_MenuItems;
         std::vector<AssetEditorHost>            m_LayoutDrawnIn;
+        int                                     m_KeysFrame = -1; // The frame a document moved into this window.
+        // Ends a drag of the document's tab (it left this window, or closed).
+        void ReleaseTab(const AssetEditorDocument* document);
         int                                     m_LayoutFrame = -1;
     };
 } // namespace Kans
