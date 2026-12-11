@@ -3,6 +3,7 @@
 #include <utility>
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "EditorIcons.h"
+#include "Widgets.h"
 
 namespace Kans
 {
@@ -43,9 +44,15 @@ namespace Kans
             for (size_t i = 0; i < editor->MainDocumentCount(); ++i)
             {
                 AssetEditorDocument* document = &editor->GetMainDocument(i);
-                if (std::none_of(m_Entries.begin(), m_Entries.end(), [&](const Entry& entry) { return entry.Document == document; }))
-                    m_Entries.push_back({editor, document});
+                if (std::any_of(m_Entries.begin(), m_Entries.end(), [&](const Entry& entry) { return entry.Document == document; }))
+                    continue;
+                // One dropped from its window joins the strip where it was dropped.
+                const auto placed = std::find_if(m_Placements.begin(), m_Placements.end(),
+                                                 [&](const auto& placement) { return placement.first == document; });
+                const size_t at = placed != m_Placements.end() ? std::min(placed->second, m_Entries.size()) : m_Entries.size();
+                m_Entries.insert(m_Entries.begin() + long(at), Entry {editor, document});
             }
+        m_Placements.clear();
         if (!active)
             return;
         m_Active.reset();
@@ -72,7 +79,33 @@ namespace Kans
 
     void MajorTabs::Update(bool playing)
     {
+        // A tab of an editor's window dropped on the strip in the last frame joins it there; then the moves asked for
+        // (drops, context menus) are applied, at this frame boundary.
+        for (AssetEditorWindow* editor : m_Editors)
+            if (const auto drop = editor->TakeTabDrop())
+                if (m_Tabs.Area.Contains(drop->At))
+                {
+                    m_Placements.push_back({drop->Document, BandTabsInsertIndex(m_Tabs, std::nullopt, drop->At.x, 1) - 1});
+                    editor->Move(drop->Document, AssetEditorHost::MainWindow);
+                }
+        for (AssetEditorWindow* editor : m_Editors)
+            editor->ApplyMoves();
         Sync();
+        // An asset tab dragged along the strip takes its new place; the active tab stays the active one.
+        if (const auto reorder = std::exchange(m_Reorder, std::nullopt))
+        {
+            const AssetEditorDocument* active = m_Active ? m_Entries[*m_Active].Document : nullptr;
+            const auto found = std::find_if(m_Entries.begin(), m_Entries.end(), [&](const Entry& entry) { return entry.Document == reorder->first; });
+            if (found != m_Entries.end())
+            {
+                const Entry moved = *found;
+                m_Entries.erase(found);
+                m_Entries.insert(m_Entries.begin() + long(std::min(reorder->second, m_Entries.size())), moved);
+                for (size_t i = 0; i < m_Entries.size(); ++i)
+                    if (m_Entries[i].Document == active)
+                        m_Active = i;
+            }
+        }
         bool front = false;
         for (AssetEditorWindow* editor : m_Editors)
             if (editor->TakeMainActivation())
@@ -122,6 +155,21 @@ namespace Kans
             editor->CloseDocument(AssetEditorHost::MainWindow, *index);
     }
 
+    bool MajorTabs::Asking() const
+    {
+        return std::any_of(m_Editors.begin(), m_Editors.end(), [](const AssetEditorWindow* editor) { return editor->IsAsking(); });
+    }
+
+    void MajorTabs::CloseOthers(const AssetEditorDocument* keep) { CloseOthersFrom(0, keep); }
+
+    void MajorTabs::CloseOthersFrom(size_t editor, const AssetEditorDocument* keep)
+    {
+        // Each editor's main-window tabs in turn; the next editor starts once the last one closed all of its (not
+        // after a Cancel).
+        if (editor < m_Editors.size())
+            m_Editors[editor]->CloseOthers(AssetEditorHost::MainWindow, keep, [this, editor, keep] { CloseOthersFrom(editor + 1, keep); });
+    }
+
     bool MajorTabs::DrawMenus()
     {
         AssetEditorWindow* editor = ActiveEditor();
@@ -133,23 +181,102 @@ namespace Kans
 
     float MajorTabs::DrawStrip(float left, float right, Titlebar& titlebar)
     {
+        // Scene cannot move; the asset tabs drag along the strip and off it (not while an unsaved prompt waits).
         std::vector<BandTab> tabs;
-        tabs.push_back({ICON_FA_CUBE, m_Scene.Name + (m_Scene.Modified ? " *" : ""), m_Scene.Tooltip, false});
+        tabs.push_back({ICON_FA_CUBE, m_Scene.Name + (m_Scene.Modified ? " *" : ""), m_Scene.Tooltip, false, &m_Scene, false});
         for (const Entry& entry : m_Entries)
             tabs.push_back({entry.Editor->GetConfig().DocumentIcon, entry.Document->GetName() + (entry.Document->IsDirty() ? " *" : ""),
-                            entry.Document->GetFile().u8string(), true});
-        const ImRect band   = ImGui::GetCurrentWindow()->MenuBarRect();
-        const float  top    = band.Min.y + EditorTheme::Px(6.0f);
+                            entry.Document->GetFile().u8string(), true, entry.Document, true});
+        const ImRect band    = ImGui::GetCurrentWindow()->MenuBarRect();
+        const float  top     = band.Min.y + EditorTheme::Px(6.0f);
+        const bool   canDrag = !Asking() && !ImGui::GetTopMostPopupModal();
         ImGui::PushID("##MajorTabs");
         const auto result = DrawBandTabs(tabs, ActiveTab(), top, band.Max.y, left, std::max(left, right), titlebar, m_Tabs,
-                                         BandTabsFit::ShrinkThenScroll, true);
-        ImGui::PopID();
+                                         BandTabsFit::ShrinkThenScroll, true, canDrag);
         m_Strip = {left, top, std::max(left, result.Right), band.Max.y};
         if (result.Activated)
             Activate(*result.Activated);
         if (result.Closed)
             Close(*result.Closed);
+        if (result.Reordered)
+            m_Reorder = std::pair {DocumentOf(result.Reordered->first), result.Reordered->second - 1};
+        // Off the strip: into its editor's window, at the place in its row under the mouse, else at its end (the
+        // window opens at the cursor when it was closed).
+        if (result.Dropped)
+            if (AssetEditorWindow* editor = EditorOf(*result.Dropped))
+                editor->Move(DocumentOf(*result.Dropped), AssetEditorHost::NewWindow, editor->WindowTabDropIndex(result.DropAt),
+                             result.DropAt);
+        // A tab dragged off its editor's window over the strip: where it would join, in the drop overlay's look. The
+        // window whose kind has a tab dragged off the strip shows the same over its row.
+        const AssetEditorDocument* detached = DetachedTab();
+        const ImVec2               mouse    = ImGui::GetIO().MousePos;
+        m_DropTarget                        = false;
+        for (AssetEditorWindow* editor : m_Editors)
+        {
+            editor->SetIncomingTab(detached && editor->Find(detached->GetFile()) == detached);
+            if (editor->DetachedTab() && m_Tabs.Area.Contains(mouse))
+                m_DropTarget = true;
+        }
+        if (m_DropTarget)
+            DrawBandTabsDropTarget(m_Tabs, BandTabsInsertIndex(m_Tabs, std::nullopt, mouse.x, 1));
+        if (result.ContextMenu)
+        {
+            m_MenuDocument = DocumentOf(*result.ContextMenu);
+            ImGui::OpenPopup("##MajorTabMenu");
+        }
+        DrawTabMenu();
+        ImGui::PopID();
         return result.Right;
+    }
+
+    void MajorTabs::DrawTabMenu()
+    {
+        // An asset tab: Move to New Window, Close, Close Others, Close All. Scene: Close Others only (it never moves or
+        // closes). Every unsaved document asks first.
+        if (!ImGui::BeginPopup("##MajorTabMenu"))
+        {
+            m_MenuItems.clear();
+            return;
+        }
+        const AssetEditorDocument* document = m_MenuDocument;
+        AssetEditorWindow*         editor   = nullptr;
+        size_t                     tab      = 0;
+        for (size_t i = 0; i < m_Entries.size(); ++i)
+            if (m_Entries[i].Document == document)
+            {
+                editor = m_Entries[i].Editor;
+                tab    = i + 1;
+            }
+        Widgets::PushMenuStyle();
+        BandTabMenu menu;
+        if (document)
+        {
+            menu.MoveIcon  = ICON_FA_UP_RIGHT_FROM_SQUARE;
+            menu.MoveLabel = "Move to New Window";
+        }
+        menu.Closable = document != nullptr;
+        menu.Enabled  = !Asking() && (!document || editor);
+        const BandTabCommand command = DrawBandTabMenu(menu, m_MenuItems);
+        Widgets::PopMenuStyle();
+        ImGui::EndPopup();
+        switch (command)
+        {
+            case BandTabCommand::Move:
+                if (editor)
+                    editor->Move(document, AssetEditorHost::NewWindow);
+                break;
+            case BandTabCommand::Close:
+                Close(tab);
+                break;
+            case BandTabCommand::CloseOthers:
+                CloseOthers(document);
+                break;
+            case BandTabCommand::CloseAll:
+                CloseOthers(nullptr);
+                break;
+            case BandTabCommand::None:
+                break;
+        }
     }
 
     void MajorTabs::DrawContent(PanelManager& scene, ImGuiID sceneDockSpace)

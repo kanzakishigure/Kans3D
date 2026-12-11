@@ -10,7 +10,7 @@ namespace Kans
     {
         constexpr float FadeSeconds = 0.1f;  // The overlay fades in when a target is first hovered.
         constexpr float MoveSeconds = 0.08f; // The result frame moves between zones.
-        constexpr float GhostAlpha  = 0.6f;  // The dragged panel while it follows the mouse.
+        constexpr float GhostAlpha  = DockDropGhostAlpha; // The dragged panel while it follows the mouse.
         constexpr float FaintFrameAlpha = 0.5f;  // The layout's frame during a tab drag, away from its edges.
 
         bool Inside(const ImRect& rect, ImVec2 point)
@@ -565,16 +565,29 @@ namespace Kans
         draw->AddRect(zones.Min, zones.Max, line, rounding, 0, thin);
         // The tab bar, when it is the target: framed around it, not drawn over its titles.
         if (target.Zone.Side == DockDropSide::Tab && HasArea(target.TabBar) && Inside(target.TabBar, ImGui::GetIO().MousePos))
-        {
-            const ImRect bar = Inset(target.TabBar, thin);
-            draw->AddRect(bar.Min, bar.Max, Colour(theme.Accent, m_Fade), rounding, 0, bold);
-        }
+            DrawDockDropTabBarTarget(draw, target.TabBar, m_Fade);
         // Where the panel goes, over the area below the tab bar.
         ImRect shown = m_Shown;
         shown.Min.y  = std::max(shown.Min.y, target.Zone.Zones.Min.y);
         shown        = Inset(shown, frameInset);
         if (HasArea(shown))
             draw->AddRect(shown.Min, shown.Max, Colour(theme.Accent, m_Fade), rounding, 0, bold);
+    }
+
+    ImVec2 DockTabDetachThreshold()
+    {
+        // As TabItemEx (imgui_widgets.cpp) undocks a dragged tab.
+        const ImGuiContext& g    = *GImGui;
+        const float         base = g.FontSize;
+        return {base * 2.2f, base * 1.5f + ImClamp((ImFabs(g.IO.MouseDragMaxDistanceAbs[0].x) - base * 2.0f) * 0.20f, 0.0f, base * 4.0f)};
+    }
+
+    void DrawDockDropTabBarTarget(ImDrawList* draw, const ImRect& bar, float fade)
+    {
+        using EditorTheme::Px;
+        const ImRect frame    = Inset(bar, Px(1.0f));
+        const float  rounding = std::min(ImGui::GetStyle().WindowRounding, 0.5f * std::min(frame.GetWidth(), frame.GetHeight()));
+        draw->AddRect(frame.Min, frame.Max, Colour(EditorTheme::Colors().Accent, fade), rounding, 0, Px(2.0f));
     }
 
     void DockDropOverlay::ApplyPending()

@@ -6,6 +6,7 @@
 #include "Kans3D/Core/WindowGeometry.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/ImGui/PlatformWindowFrames.h"
+#include "DockDropOverlay.h"
 #include "EditorIcons.h"
 #include "Widgets.h"
 
@@ -66,18 +67,182 @@ namespace Kans
         return "";
     }
 
+    namespace
+    {
+        constexpr float TabPad = 10.0f, TabClose = 18.0f, TabGap = 6.0f;
+
+        // A tab's look: its background in the theme's tab colours (the selected one with its overline), its icon, its
+        // name and its close button.
+        void DrawBandTabLook(ImDrawList* draw, const ImRect& tab, const ImRect& cross, const BandTab& entry, bool selected,
+                             bool hovered, bool overClose)
+        {
+            using EditorTheme::Px;
+            const auto& theme = EditorTheme::Colors();
+            const float pad = Px(TabPad), gap = Px(TabGap);
+            draw->AddRectFilled(tab.Min, tab.Max,
+                                ImGui::GetColorU32(selected ? ImGuiCol_TabSelected : hovered ? ImGuiCol_TabHovered : ImGuiCol_Tab),
+                                ImGui::GetStyle().TabRounding, ImDrawFlags_RoundCornersTop);
+            if (selected)
+                draw->AddLine({tab.Min.x, tab.Min.y + 1.0f}, {tab.Max.x, tab.Min.y + 1.0f}, ImGui::GetColorU32(ImGuiCol_TabSelectedOverline),
+                              Px(2.0f));
+            const float icon  = ImGui::CalcTextSize(entry.Icon).x;
+            const float textY = IM_ROUND(tab.GetCenter().y - ImGui::GetFontSize() * 0.5f);
+            draw->AddText({tab.Min.x + pad, textY}, ImGui::GetColorU32(theme.Accent), entry.Icon);
+            draw->PushClipRect(tab.Min, {entry.Closable ? cross.Min.x - Px(2.0f) : tab.Max.x - pad * 0.5f, tab.Max.y}, true);
+            draw->AddText({tab.Min.x + pad + icon + gap, textY}, ImGui::GetColorU32(selected || hovered ? theme.Text : theme.TextDim),
+                          entry.Name.c_str());
+            draw->PopClipRect();
+            if (entry.Closable)
+            {
+                if (overClose)
+                    draw->AddRectFilled(cross.Min, cross.Max, ImGui::GetColorU32(theme.Hover), Px(3.0f));
+                Widgets::CenterGlyph(ICON_FA_XMARK, cross.Min, cross.Max, ImGui::GetColorU32(overClose ? theme.Text : theme.TextDim), draw);
+            }
+        }
+
+        ImRect CloseRect(const ImRect& tab, bool closable)
+        {
+            using EditorTheme::Px;
+            const float pad = Px(TabPad), close = Px(TabClose);
+            return closable ? ImRect {tab.Max.x - pad * 0.5f - close, IM_ROUND(tab.GetCenter().y - close * 0.5f), tab.Max.x - pad * 0.5f,
+                                      IM_ROUND(tab.GetCenter().y + close * 0.5f)} :
+                              ImRect {tab.Max.x, tab.Min.y, tab.Max.x, tab.Min.y};
+        }
+
+        // The dragged tab off its row: a translucent copy following the mouse, as a dragged panel (DockDropOverlay), in a
+        // window of its own above every other that takes no input.
+        void DrawBandTabGhost(const BandTab& entry, ImVec2 at, ImVec2 size)
+        {
+            ImGuiWindowClass ghostClass;
+            ghostClass.ViewportFlagsOverrideSet = ImGuiViewportFlags_NoInputs | ImGuiViewportFlags_NoDecoration |
+                                                  ImGuiViewportFlags_NoTaskBarIcon | ImGuiViewportFlags_NoFocusOnAppearing |
+                                                  ImGuiViewportFlags_TopMost;
+            ImGui::SetNextWindowClass(&ghostClass);
+            ImGui::SetNextWindowPos(at);
+            ImGui::SetNextWindowSize(size);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0.0f, 0.0f});
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, {1.0f, 1.0f});
+            ImGui::Begin("##BandTabGhost", nullptr,
+                         ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoSavedSettings |
+                             ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav |
+                             ImGuiWindowFlags_NoBackground);
+            ImGui::PopStyleVar(3);
+            ImGuiWindow* window = ImGui::GetCurrentWindow();
+            // An OS window of its own is made translucent whole; inside another window the tab is drawn translucent.
+            const bool owned = window->ViewportOwned && window->Viewport;
+            if (owned)
+                window->Viewport->Alpha = std::min(window->Viewport->Alpha, DockDropGhostAlpha);
+            else
+                ImGui::PushStyleVar(ImGuiStyleVar_Alpha, DockDropGhostAlpha);
+            const ImRect tab {window->Pos, {window->Pos.x + size.x, window->Pos.y + size.y}};
+            ImDrawList*  draw = window->DrawList;
+            draw->PushClipRectFullScreen();
+            DrawBandTabLook(draw, tab, CloseRect(tab, entry.Closable), entry, true, false, false);
+            draw->PopClipRect();
+            if (!owned)
+                ImGui::PopStyleVar();
+            ImGui::BringWindowToDisplayFront(window);
+            ImGui::End();
+        }
+    } // namespace
+
+    size_t BandTabsInsertIndex(const BandTabsState& state, std::optional<size_t> held, float x, size_t first)
+    {
+        // Before every other tab whose middle is right of `x`. Tabs scrolled out of view count by their side.
+        size_t index   = 0;
+        bool   visible = false;
+        for (size_t i = 0; i < state.Rects.size(); ++i)
+        {
+            const ImRect& rect = state.Rects[i].first;
+            const bool    shown = rect.GetWidth() > 0.0f;
+            visible = visible || shown;
+            if (held && i == *held)
+                continue;
+            if (shown ? rect.GetCenter().x < x : !visible)
+                ++index;
+        }
+        const size_t count = state.Rects.size() - (held && *held < state.Rects.size() ? 1 : 0);
+        return std::max(first, std::min(index, count));
+    }
+
+    void DrawBandTabsDropTarget(const BandTabsState& state, size_t index)
+    {
+        // Over the whole row, in front of its tabs; the line in the frame's colour and weight.
+        using EditorTheme::Px;
+        ImDrawList* draw = ImGui::GetForegroundDrawList(ImGui::GetWindowViewport());
+        DrawDockDropTabBarTarget(draw, state.Area);
+        float x = state.Area.Min.x + Px(2.0f);
+        for (size_t i = 0; i < state.Rects.size(); ++i)
+        {
+            const ImRect& rect = state.Rects[i].first;
+            if (rect.GetWidth() <= 0.0f)
+                continue;
+            if (i < index)
+                x = rect.Max.x + Px(1.0f);
+            else
+            {
+                x = std::max(x, rect.Min.x - Px(1.0f));
+                break;
+            }
+        }
+        draw->AddLine({x, state.Area.Min.y + Px(3.0f)}, {x, state.Area.Max.y - Px(3.0f)},
+                      ImGui::ColorConvertFloat4ToU32(EditorTheme::Colors().Accent), Px(2.0f));
+    }
+
+    BandTabCommand DrawBandTabMenu(const BandTabMenu& menu, BandTabMenuItems& items)
+    {
+        items.clear();
+        BandTabCommand chosen = BandTabCommand::None;
+        const auto     item   = [&](const char* icon, const char* label, BandTabCommand command) {
+            if (Widgets::IconMenuItem(icon, label, nullptr, false, menu.Enabled))
+                chosen = command;
+            items.push_back({label, {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()}});
+        };
+        if (menu.MoveLabel)
+        {
+            item(menu.MoveIcon, menu.MoveLabel, BandTabCommand::Move);
+            ImGui::Separator();
+        }
+        if (menu.Closable)
+            item(ICON_FA_XMARK, "Close", BandTabCommand::Close);
+        item("", "Close Others", BandTabCommand::CloseOthers);
+        if (menu.Closable)
+            item("", "Close All", BandTabCommand::CloseAll);
+        return chosen;
+    }
+
+    ImRect BandTabMenuItem(const BandTabMenuItems& items, const std::string& label)
+    {
+        for (const auto& [name, rect] : items)
+            if (name == label)
+                return rect;
+        return {};
+    }
+
     BandTabsResult DrawBandTabs(const std::vector<BandTab>& tabs, size_t active, float top, float bottom, float left,
                                 float right, Titlebar& titlebar, BandTabsState& state, BandTabsFit fit,
-                                bool middleClickCloses)
+                                bool middleClickCloses, bool canDrag)
     {
         // A tab per entry: its icon, its name and a close button.
         using EditorTheme::Px;
-        const auto& theme = EditorTheme::Colors();
         ImDrawList* draw  = ImGui::GetWindowDrawList();
-        const float pad = Px(10.0f), close = Px(18.0f), gap = Px(6.0f), spacing = Px(2.0f);
+        const float pad = Px(TabPad), close = Px(TabClose), gap = Px(TabGap), spacing = Px(2.0f);
         BandTabsResult result;
         result.Right = left;
         state.Rects.clear();
+        state.Area = {left, top, std::max(left, right), bottom};
+        // The held tab, while it is still there and dragging is allowed (an unsaved prompt ends the drag).
+        std::optional<size_t> held;
+        for (size_t i = 0; i < tabs.size() && state.Held; ++i)
+            if (tabs[i].Key == state.Held)
+                held = i;
+        if (state.Held && (!held || !canDrag))
+        {
+            state.Held     = nullptr;
+            state.Detached = false;
+            held.reset();
+        }
         std::vector<float> widths;
         for (const BandTab& tab : tabs)
         {
@@ -142,9 +307,7 @@ namespace Kans
             if (!scrolls && x + width > right)
                 break; // No room left in the band.
             const ImRect tab {x, top, x + width, bottom};
-            const ImRect cross = entry.Closable ? ImRect {tab.Max.x - pad * 0.5f - close, IM_ROUND(tab.GetCenter().y - close * 0.5f),
-                                                          tab.Max.x - pad * 0.5f, IM_ROUND(tab.GetCenter().y + close * 0.5f)} :
-                                                  ImRect {tab.Max.x, tab.Min.y, tab.Max.x, tab.Min.y};
+            const ImRect cross = CloseRect(tab, entry.Closable);
             x = tab.Max.x + spacing;
             ImRect shown = tab, shownCross = cross;
             if (scrolls)
@@ -158,7 +321,10 @@ namespace Kans
                 }
             }
             state.Rects.push_back({shown, entry.Closable ? shownCross : ImRect {}});
-            ImGui::PushID(int(i));
+            if (entry.Key)
+                ImGui::PushID(entry.Key);
+            else
+                ImGui::PushID(int(i));
             bool overClose = false;
             if (entry.Closable)
             {
@@ -170,42 +336,69 @@ namespace Kans
             ImGui::SetCursorScreenPos(tab.Min);
             ImGui::InvisibleButton("##Tab", {std::max(1.0f, cross.Min.x - tab.Min.x), tab.GetHeight()},
                                    ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonMiddle);
-            if (ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && current != i)
+            const bool pressed = ImGui::IsItemActivated() && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+            if (pressed && current != i)
             {
                 current          = i;
                 result.Activated = i;
             }
+            // Held from the press until the release: along the row it reorders, off the row it leaves it.
+            if (pressed && canDrag && entry.Movable && entry.Key)
+            {
+                state.Held     = entry.Key;
+                state.Detached = false;
+                state.Grab     = {ImGui::GetIO().MousePos.x - tab.Min.x, ImGui::GetIO().MousePos.y - tab.Min.y};
+                held           = i;
+            }
+            if (ImGui::IsItemHovered() && ImGui::IsMouseReleased(ImGuiMouseButton_Right))
+                result.ContextMenu = i;
             if (middleClickCloses && entry.Closable && ImGui::IsItemHovered() && ImGui::IsMouseClicked(ImGuiMouseButton_Middle))
                 result.Closed = i;
             const bool hovered = ImGui::IsItemHovered() || overClose;
             if (ImGui::IsItemHovered() && !entry.Tooltip.empty())
                 ImGui::SetTooltip("%s", entry.Tooltip.c_str());
-            const bool selected = current == i;
-            draw->AddRectFilled(tab.Min, tab.Max,
-                                ImGui::GetColorU32(selected ? ImGuiCol_TabSelected : hovered ? ImGuiCol_TabHovered : ImGuiCol_Tab),
-                                ImGui::GetStyle().TabRounding, ImDrawFlags_RoundCornersTop);
-            if (selected)
-                draw->AddLine({tab.Min.x, tab.Min.y + 1.0f}, {tab.Max.x, tab.Min.y + 1.0f}, ImGui::GetColorU32(ImGuiCol_TabSelectedOverline),
-                              Px(2.0f));
-            const float icon  = ImGui::CalcTextSize(entry.Icon).x;
-            const float textY = IM_ROUND(tab.GetCenter().y - ImGui::GetFontSize() * 0.5f);
-            draw->AddText({tab.Min.x + pad, textY}, ImGui::GetColorU32(theme.Accent), entry.Icon);
-            draw->PushClipRect(tab.Min, {entry.Closable ? cross.Min.x - Px(2.0f) : tab.Max.x - pad * 0.5f, tab.Max.y}, true);
-            draw->AddText({tab.Min.x + pad + icon + gap, textY}, ImGui::GetColorU32(selected || hovered ? theme.Text : theme.TextDim),
-                          entry.Name.c_str());
-            draw->PopClipRect();
-            if (entry.Closable)
-            {
-                if (overClose)
-                    draw->AddRectFilled(cross.Min, cross.Max, ImGui::GetColorU32(theme.Hover), Px(3.0f));
-                Widgets::CenterGlyph(ICON_FA_XMARK, cross.Min, cross.Max, ImGui::GetColorU32(overClose ? theme.Text : theme.TextDim));
-            }
+            DrawBandTabLook(draw, tab, cross, entry, current == i, hovered, overClose);
             titlebar.Client(shown.Min, shown.Max);
             ImGui::PopID();
             result.Right = shown.Max.x;
         }
         if (scrolls)
             ImGui::PopClipRect();
+        if (!held)
+            return result;
+        // The held tab: dropped where the mouse is released; along the row it takes the place under the mouse, off
+        // the row by more than the undocking threshold it leaves it (back on the row, it is in the row again).
+        const ImGuiIO& io    = ImGui::GetIO();
+        const ImVec2   mouse = io.MousePos;
+        if (!io.MouseDown[ImGuiMouseButton_Left])
+        {
+            if (state.Detached)
+            {
+                result.Dropped = *held;
+                result.DropAt  = mouse;
+            }
+            state.Held     = nullptr;
+            state.Detached = false;
+            return result;
+        }
+        const ImVec2 limit = DockTabDetachThreshold();
+        const float  dx    = std::max({state.Area.Min.x - mouse.x, 0.0f, mouse.x - state.Area.Max.x});
+        const float  dy    = std::max({state.Area.Min.y - mouse.y, 0.0f, mouse.y - state.Area.Max.y});
+        if (!state.Detached && (dx >= limit.x || dy >= limit.y))
+            state.Detached = true;
+        else if (state.Detached && state.Area.Contains(mouse))
+            state.Detached = false;
+        if (state.Detached)
+        {
+            DrawBandTabGhost(tabs[*held], {mouse.x - state.Grab.x, mouse.y - state.Grab.y}, {widths[*held], bottom - top});
+            return result;
+        }
+        size_t first = 0;
+        while (first < tabs.size() && !tabs[first].Movable)
+            ++first;
+        const size_t to = BandTabsInsertIndex(state, held, mouse.x, first);
+        if (to != *held)
+            result.Reordered = std::pair {*held, to};
         return result;
     }
 
@@ -309,7 +502,100 @@ namespace Kans
         // Nothing of last frame holds a closed document any more; the layout's host stays put for this frame (a change
         // during it, as Scene turning active from an inner panel, would submit the dock space in both hosts).
         m_Closed.clear();
+        ApplyMoves();
+        m_TabDrop.reset(); // Not taken by the main window's strip: dropped where nothing takes it.
         m_FrameLayout = ComputeLayoutHost();
+    }
+
+    void AssetEditorWindow::Move(const AssetEditorDocument* document, AssetEditorHost to, std::optional<size_t> index,
+                                 std::optional<ImVec2> openAt)
+    {
+        if (document)
+            m_Moves.push_back({document, to, index, openAt});
+    }
+
+    void AssetEditorWindow::ApplyMoves()
+    {
+        for (const PendingMove& move : std::exchange(m_Moves, {}))
+        {
+            std::optional<AssetEditorHost> from;
+            size_t                         index = 0;
+            for (const AssetEditorHost host : {AssetEditorHost::NewWindow, AssetEditorHost::MainWindow})
+                for (size_t i = 0; i < Documents(host).size() && !from; ++i)
+                    if (Documents(host)[i].get() == move.Document)
+                    {
+                        from  = host;
+                        index = i;
+                    }
+            // Closed since, or asked about by the prompt, which shows over its host.
+            if (!from || (IsAsking() && move.Document == m_PromptDocument))
+                continue;
+            DocumentList& source = Documents(*from);
+            DocumentList& target = Documents(move.To);
+            size_t&       active = ActiveSlot(*from);
+            if (*from == move.To)
+            {
+                // Reordered within the host; its active tab stays the active one.
+                if (!move.Index)
+                    continue;
+                const AssetEditorDocument* shown = ActiveIn(*from);
+                auto                       held  = std::move(source[index]);
+                source.erase(source.begin() + long(index));
+                source.insert(source.begin() + long(std::min(*move.Index, source.size())), std::move(held));
+                for (size_t i = 0; i < source.size(); ++i)
+                    if (source[i].get() == shown)
+                        active = i;
+                continue;
+            }
+            const bool opening = move.To == AssetEditorHost::NewWindow && m_Documents.empty();
+            auto       held    = std::move(source[index]);
+            source.erase(source.begin() + long(index));
+            if (active > index || active >= source.size())
+                active = active > 0 ? active - 1 : 0;
+            const size_t at = std::min(move.Index.value_or(target.size()), target.size());
+            target.insert(target.begin() + long(at), std::move(held));
+            ActiveSlot(move.To) = at;
+            // The moved document is the one the user works on: its host shows it, with the inner layout.
+            m_PreferredLayout = move.To;
+            if (move.To == AssetEditorHost::MainWindow)
+                m_MainActivation = true;
+            else
+            {
+                m_SelectTab = true;
+                m_Focus     = true;
+                if (opening)
+                {
+                    m_Appearing = true;
+                    m_Moving    = false;
+                    m_Viewport  = nullptr;
+                    m_OpenAt    = move.OpenAt;
+                }
+            }
+            if (*from == AssetEditorHost::NewWindow && m_Documents.empty())
+            {
+                // The window's last tab left: the window closes.
+                m_Viewport = nullptr;
+                m_Moving   = false;
+                m_Focused  = false;
+            }
+            RememberHost(move.To);
+        }
+    }
+
+    const AssetEditorDocument* AssetEditorWindow::DetachedTab() const
+    {
+        const void* key = m_Tabs.DetachedKey();
+        for (const auto& document : m_Documents)
+            if (document.get() == key)
+                return document.get();
+        return nullptr;
+    }
+
+    std::optional<size_t> AssetEditorWindow::WindowTabDropIndex(ImVec2 point) const
+    {
+        if (m_Documents.empty() || !HostWindowAnyFrame() || !m_Tabs.Area.Contains(point))
+            return std::nullopt;
+        return BandTabsInsertIndex(m_Tabs, std::nullopt, point.x, 0);
     }
 
     bool AssetEditorWindow::Holds(const AssetEditorDocument* document) const
@@ -503,7 +789,17 @@ namespace Kans
 
     void AssetEditorWindow::CloseAll(std::function<void()> then)
     {
+        m_ClosingKeep = nullptr;
         m_ClosingScope.reset();
+        m_ClosingAll      = true;
+        m_AfterClosingAll = std::move(then);
+        ContinueClosingAll();
+    }
+
+    void AssetEditorWindow::CloseOthers(AssetEditorHost host, const AssetEditorDocument* keep, std::function<void()> then)
+    {
+        m_ClosingScope    = host;
+        m_ClosingKeep     = keep;
         m_ClosingAll      = true;
         m_AfterClosingAll = std::move(then);
         ContinueClosingAll();
@@ -511,6 +807,7 @@ namespace Kans
 
     void AssetEditorWindow::CloseAll(AssetEditorHost host, std::function<void()> then)
     {
+        m_ClosingKeep     = nullptr;
         m_ClosingScope    = host;
         m_ClosingAll      = true;
         m_AfterClosingAll = std::move(then);
@@ -519,22 +816,34 @@ namespace Kans
 
     void AssetEditorWindow::ContinueClosingAll()
     {
-        const auto remaining = [this] { return m_ClosingScope ? Documents(*m_ClosingScope).size() : TotalDocuments(); };
+        // This window's tabs first, then the main window's (of the one host when closing only its tabs), but the one
+        // Close Others keeps.
+        const auto next = [this]() -> std::optional<std::pair<AssetEditorHost, size_t>> {
+            for (const AssetEditorHost host : {AssetEditorHost::NewWindow, AssetEditorHost::MainWindow})
+            {
+                if (m_ClosingScope && *m_ClosingScope != host)
+                    continue;
+                const DocumentList& documents = Documents(host);
+                for (size_t i = 0; i < documents.size(); ++i)
+                    if (documents[i].get() != m_ClosingKeep)
+                        return std::pair {host, i};
+            }
+            return std::nullopt;
+        };
         while (m_ClosingAll && !IsAsking())
         {
-            if (remaining() == 0)
+            const auto target = next();
+            if (!target)
             {
-                m_ClosingAll = false;
+                m_ClosingAll  = false;
+                m_ClosingKeep = nullptr;
                 if (auto then = std::exchange(m_AfterClosingAll, {}))
                     then();
                 return;
             }
-            // This window's tabs first, then the main window's (of the one host when closing only its tabs).
-            const size_t before = remaining();
-            CloseDocument(m_ClosingScope ? *m_ClosingScope :
-                          m_Documents.empty() ? AssetEditorHost::MainWindow : AssetEditorHost::NewWindow,
-                          0);
-            if (remaining() == before && !IsAsking())
+            const size_t before = TotalDocuments();
+            CloseDocument(target->first, target->second);
+            if (TotalDocuments() == before && !IsAsking())
                 return; // Nothing closed and nothing asked: try again next frame.
         }
     }
@@ -650,6 +959,9 @@ namespace Kans
             ImGui::SetNextWindowFocus();
         if (m_Moving)
             ImGui::SetNextWindowPos({io.MousePos.x - m_Grab.x, io.MousePos.y - m_Grab.y});
+        // Opened by a tab dropped off the main window's strip: the window's tab row comes under the cursor.
+        if (const auto at = std::exchange(m_OpenAt, std::nullopt))
+            ImGui::SetNextWindowPos({at->x - Px(240.0f), at->y - Titlebar::BandHeight() * 0.5f});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, 0});
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
@@ -683,10 +995,7 @@ namespace Kans
                 DrawToolbar(AssetEditorHost::NewWindow);
                 // The inner layout under the toolbar, inset by the layout gap, above the status bar.
                 if (LayoutHost() == AssetEditorHost::NewWindow)
-                {
-                    m_Panels.DrawDockSpace(m_DockSpace);
-                    m_Panels.DrawStatusBar();
-                }
+                    DrawLayout(AssetEditorHost::NewWindow);
                 else
                     DrawLayoutElsewhere(AssetEditorHost::NewWindow);
             }
@@ -707,6 +1016,18 @@ namespace Kans
         if (m_Focused && !focused)
             m_PreferredLayout = AssetEditorHost::NewWindow;
         ContinueClosingAll();
+    }
+
+    void AssetEditorWindow::DrawLayout(AssetEditorHost host)
+    {
+        if (m_LayoutFrame != ImGui::GetFrameCount())
+        {
+            m_LayoutFrame = ImGui::GetFrameCount();
+            m_LayoutDrawnIn.clear();
+        }
+        m_LayoutDrawnIn.push_back(host);
+        m_Panels.DrawDockSpace(m_DockSpace);
+        m_Panels.DrawStatusBar();
     }
 
     void AssetEditorWindow::DrawLayoutPanels()
@@ -757,10 +1078,7 @@ namespace Kans
         ImGui::PushID(m_Config.Kind.c_str());
         DrawToolbar(AssetEditorHost::MainWindow);
         if (LayoutHost() == AssetEditorHost::MainWindow)
-        {
-            m_Panels.DrawDockSpace(m_DockSpace);
-            m_Panels.DrawStatusBar();
-        }
+            DrawLayout(AssetEditorHost::MainWindow);
         else
             DrawLayoutElsewhere(AssetEditorHost::MainWindow);
         ImGui::PopID();
@@ -896,17 +1214,74 @@ namespace Kans
 
     void AssetEditorWindow::DrawTabs(float left, float right)
     {
-        // A tab per document: its asset icon, its name (a star while unsaved) and a close button.
+        // A tab per document: its asset icon, its name (a star while unsaved) and a close button. A tab dragged along the
+        // row reorders; dragged off it, onto the main window's strip, it moves there (MajorTabs takes the drop).
         std::vector<BandTab> tabs;
         for (const auto& document : m_Documents)
-            tabs.push_back({m_Config.DocumentIcon, document->GetName() + (document->IsDirty() ? " *" : ""), document->GetFile().u8string()});
-        const auto result = DrawBandTabs(tabs, m_Active, m_Band.Min.y + EditorTheme::Px(6.0f), m_Band.Max.y, left, right, m_Titlebar,
-                                         m_Tabs, BandTabsFit::Clip);
+            tabs.push_back({m_Config.DocumentIcon, document->GetName() + (document->IsDirty() ? " *" : ""), document->GetFile().u8string(),
+                            true, document.get(), true});
+        const bool canDrag = !IsAsking() && !ImGui::GetTopMostPopupModal();
+        const auto result  = DrawBandTabs(tabs, m_Active, m_Band.Min.y + EditorTheme::Px(6.0f), m_Band.Max.y, left, right, m_Titlebar,
+                                         m_Tabs, BandTabsFit::Clip, false, canDrag);
         if (result.Activated)
             m_Active = *result.Activated;
         m_SelectTab = false;
         if (result.Closed)
             CloseDocument(*result.Closed);
+        if (result.Reordered)
+            Move(m_Documents[result.Reordered->first].get(), AssetEditorHost::NewWindow, result.Reordered->second);
+        if (result.Dropped)
+            m_TabDrop = TabDrop {m_Documents[*result.Dropped].get(), result.DropAt};
+        // A main-window tab of this kind over the row: it joins it there.
+        if (std::exchange(m_Incoming, false) && m_Tabs.Area.Contains(ImGui::GetIO().MousePos))
+            DrawBandTabsDropTarget(m_Tabs, BandTabsInsertIndex(m_Tabs, std::nullopt, ImGui::GetIO().MousePos.x, 0));
+        if (result.ContextMenu)
+        {
+            m_MenuDocument = m_Documents[*result.ContextMenu].get();
+            ImGui::OpenPopup("##AssetTabMenu");
+        }
+        DrawTabMenu();
+    }
+
+    void AssetEditorWindow::DrawTabMenu()
+    {
+        // Move to Main Window, Close, Close Others, Close All; each unsaved document asks first.
+        if (!ImGui::BeginPopup("##AssetTabMenu"))
+        {
+            m_MenuItems.clear();
+            return;
+        }
+        Widgets::PushMenuStyle();
+        BandTabMenu menu;
+        menu.MoveIcon  = ICON_FA_WINDOW_RESTORE;
+        menu.MoveLabel = "Move to Main Window";
+        menu.Enabled   = !IsAsking() && Holds(m_MenuDocument);
+        const BandTabCommand command = DrawBandTabMenu(menu, m_MenuItems);
+        Widgets::PopMenuStyle();
+        ImGui::EndPopup();
+        const AssetEditorDocument* document = m_MenuDocument;
+        switch (command)
+        {
+            case BandTabCommand::Move:
+                Move(document, AssetEditorHost::MainWindow);
+                break;
+            case BandTabCommand::Close:
+                for (size_t i = 0; i < m_Documents.size(); ++i)
+                    if (m_Documents[i].get() == document)
+                    {
+                        CloseDocument(AssetEditorHost::NewWindow, i);
+                        break;
+                    }
+                break;
+            case BandTabCommand::CloseOthers:
+                CloseOthers(AssetEditorHost::NewWindow, document);
+                break;
+            case BandTabCommand::CloseAll:
+                CloseAll(AssetEditorHost::NewWindow);
+                break;
+            case BandTabCommand::None:
+                break;
+        }
     }
 
     void AssetEditorWindow::DrawToolbar(AssetEditorHost host)

@@ -45,6 +45,10 @@ namespace Kans
         std::string Name;
         std::string Tooltip;
         bool        Closable = true;
+        // Names the tab across frames (its document); a tab with a key and Movable can be dragged: along the row it
+        // reorders, off the row (DockTabDetachThreshold) it leaves it.
+        const void* Key     = nullptr;
+        bool        Movable = false;
     };
     enum class BandTabsFit
     {
@@ -55,18 +59,61 @@ namespace Kans
     {
         std::vector<std::pair<ImRect, ImRect>> Rects; // Each drawn tab and its close button (visible parts).
         float                                  Scroll = 0.0f;
+        ImRect                                 Area;  // The row the tabs are drawn in (left to right, top to bottom).
+        // The tab held by the left button since it was pressed on it, and whether it is off the row now.
+        const void* Held     = nullptr;
+        bool        Detached = false;
+        ImVec2      Grab {}; // The mouse inside the held tab when it was pressed.
+        // The held tab, off its row (its ghost follows the mouse).
+        const void* DetachedKey() const { return Held && Detached ? Held : nullptr; }
     };
     struct BandTabsResult
     {
         std::optional<size_t> Activated, Closed;
         float                 Right = 0.0f; // The right edge of the last tab drawn.
+        // A held tab dragged along the row to another place (indices into the tabs), and one released off the row
+        // (where the mouse was).
+        std::optional<std::pair<size_t, size_t>> Reordered;
+        std::optional<size_t>                    Dropped;
+        ImVec2                                   DropAt {};
+        // A right click on the tab: its context menu is to open.
+        std::optional<size_t> ContextMenu;
     };
+    // Where a tab dropped at `x` goes among the tabs drawn in `state` (not before the first movable one, `first`),
+    // `held` being the dragged tab's index in the row (none: it comes from another row).
+    size_t BandTabsInsertIndex(const BandTabsState& state, std::optional<size_t> held, float x, size_t first);
+    // The drop target over a row a dragged tab from another row would join at `index`: the overlay's tab bar frame
+    // and a line where it lands.
+    void DrawBandTabsDropTarget(const BandTabsState& state, size_t index);
+    // An asset tab's context menu, in a popup: Move to the other host (when `MoveLabel` is set), Close, Close Others and
+    // Close All (Close Others only for a tab that cannot close). Returns the item chosen; `items` keeps each item's
+    // label and place (for tests).
+    enum class BandTabCommand
+    {
+        None,
+        Move,
+        Close,
+        CloseOthers,
+        CloseAll,
+    };
+    struct BandTabMenu
+    {
+        const char* MoveIcon  = "";
+        const char* MoveLabel = nullptr;
+        bool        Closable  = true;
+        bool        Enabled   = true; // Not while an unsaved prompt waits.
+    };
+    using BandTabMenuItems = std::vector<std::pair<std::string, ImRect>>;
+    BandTabCommand DrawBandTabMenu(const BandTabMenu& menu, BandTabMenuItems& items);
+    ImRect         BandTabMenuItem(const BandTabMenuItems& items, const std::string& label);
+
     // Draws `tabs` between `left` and `right` from `top` to `bottom` of the current window's band; each drawn tab is a
     // client region of `titlebar`. A press on a tab activates it; its close button (and, with `middleClickCloses`, a
-    // middle click on the tab) closes it.
+    // middle click on the tab) closes it; a right click asks for its context menu. With `canDrag`, a movable tab is
+    // dragged (a drag in progress ends without effect once it is false: an unsaved prompt opened).
     BandTabsResult DrawBandTabs(const std::vector<BandTab>& tabs, size_t active, float top, float bottom, float left,
                                 float right, Titlebar& titlebar, BandTabsState& state, BandTabsFit fit,
-                                bool middleClickCloses = false);
+                                bool middleClickCloses = false, bool canDrag = false);
 
     // An asset editor window, as Unreal's: an OS window of its own with the Kans3D titlebar (the native frame on
     // Windows), which never docks into the main window and takes none of its panels. Its title row holds the Kans3D
@@ -158,6 +205,8 @@ namespace Kans
         void CloseAll(std::function<void()> then = {});
         // The same for one host's tabs only (the window's close button closes the window's).
         void CloseAll(AssetEditorHost host, std::function<void()> then = {});
+        // The same for one host's tabs but `keep` (a tab's Close Others).
+        void CloseOthers(AssetEditorHost host, const AssetEditorDocument* keep, std::function<void()> then = {});
         // In either host.
         bool HasUnsavedChanges() const;
         // Waiting for the user's answer about unsaved changes.
@@ -185,6 +234,31 @@ namespace Kans
         // Draw does.
         void BeginFrame();
         void SetFrameDriven(bool driven) { m_FrameDriven = driven; }
+
+        // ---- Moving a document between the hosts (a tab dragged across, or its context menu) ----
+        // Moves the document into `to`'s tabs (at `index`, else the end) at the next frame boundary, as the same
+        // object: its unsaved edits, undo history, selection and view go with it. It becomes the active tab there and
+        // brings the inner layout along; the kind's last host is now `to` (RememberHost). Moving into this window
+        // while it is closed opens it (at `openAt`, the cursor, when given); the window's last tab leaving closes it.
+        // Within one host it only reorders. A document an unsaved prompt asks about stays.
+        void Move(const AssetEditorDocument* document, AssetEditorHost to, std::optional<size_t> index = std::nullopt,
+                  std::optional<ImVec2> openAt = std::nullopt);
+        // The moves asked for since the last frame boundary (BeginFrame applies them too).
+        void ApplyMoves();
+        // A tab of this window released off its row in the last frame, and where (the main window's major tabs take
+        // it when it is over their strip; nothing happens elsewhere).
+        struct TabDrop
+        {
+            const AssetEditorDocument* Document = nullptr;
+            ImVec2                     At {};
+        };
+        std::optional<TabDrop> TakeTabDrop() { return std::exchange(m_TabDrop, std::nullopt); }
+        // The document whose tab is dragged off this window's row now (its ghost follows the mouse).
+        const AssetEditorDocument* DetachedTab() const;
+        // Where a tab dropped at `point` joins this window's row (none when the window or its row is not there).
+        std::optional<size_t> WindowTabDropIndex(ImVec2 point) const;
+        // This frame, a main-window tab of this kind is dragged off its strip: the window's row is a drop target.
+        void SetIncomingTab(bool incoming) { m_Incoming = incoming; }
 
         // ---- The main window's host (MajorTabs) ----
         size_t               MainDocumentCount() const { return m_MainDocuments.size(); }
@@ -240,6 +314,11 @@ namespace Kans
         // The unsaved-changes prompt's Save, Don't Save and Cancel buttons while it is open (empty otherwise).
         ImRect PromptButton(UnsavedChanges::Choice choice) const { return m_PromptButtons[int(choice)]; }
         bool   IsPromptOpen() const { return m_PromptOpen; }
+        // The window's tab context menu item with `label` while it is open (empty otherwise).
+        ImRect TabMenuItem(const std::string& label) const { return BandTabMenuItem(m_MenuItems, label); }
+        // The hosts the inner layout was drawn in during frame `LayoutFrame` (the last frame that drew it).
+        const std::vector<AssetEditorHost>& LayoutDrawnIn() const { return m_LayoutDrawnIn; }
+        int                                 LayoutFrame() const { return m_LayoutFrame; }
 
     private:
         using DocumentList = std::vector<std::unique_ptr<AssetEditorDocument>>;
@@ -268,6 +347,9 @@ namespace Kans
         // Once a frame at most: Ctrl+S, Ctrl+Z and Ctrl+Y reach one host's document only.
         bool                 TakeShortcutFrame();
         void ContinueClosingAll();
+        // The inner layout's dock space and status bar, in the host drawing them.
+        void DrawLayout(AssetEditorHost host);
+        void DrawTabMenu();
         void PlaceOnMonitor();
 
         Config                                            m_Config;
@@ -305,5 +387,21 @@ namespace Kans
         bool                                    m_FrameDriven   = false;
         int                                     m_ShortcutFrame = -1;
         std::function<void()>                   m_AfterClosingAll;
+        const AssetEditorDocument*              m_ClosingKeep = nullptr; // Close Others: the tab that stays.
+        struct PendingMove
+        {
+            const AssetEditorDocument* Document = nullptr;
+            AssetEditorHost            To       = AssetEditorHost::NewWindow;
+            std::optional<size_t>      Index;
+            std::optional<ImVec2>      OpenAt;
+        };
+        std::vector<PendingMove>                m_Moves;
+        std::optional<ImVec2>                   m_OpenAt; // The window opens there (a tab dropped while it was closed).
+        std::optional<TabDrop>                  m_TabDrop;
+        bool                                    m_Incoming = false;
+        const AssetEditorDocument*              m_MenuDocument = nullptr; // The tab whose context menu is open.
+        BandTabMenuItems                        m_MenuItems;
+        std::vector<AssetEditorHost>            m_LayoutDrawnIn;
+        int                                     m_LayoutFrame = -1;
     };
 } // namespace Kans

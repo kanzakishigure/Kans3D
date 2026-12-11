@@ -41,6 +41,15 @@ namespace Kans
     inline constexpr float DockDropLayoutShare = 0.3f;
     // The layout-edge band at scale 1 (scaled by EditorTheme::Px).
     inline constexpr float DockDropBandPixels = 32.0f;
+    // The opacity of what is dragged while it follows the mouse (a panel, a titlebar tab).
+    inline constexpr float DockDropGhostAlpha = 0.6f;
+
+    // How far past a tab row a dragged tab must go to leave it: ImGui's threshold for pulling a docked panel's tab out
+    // of its tab bar (TabItemEx), the one the floating panels undock with. x: beyond the row's ends; y: above or below
+    // it (it grows with the drag's horizontal travel, as ImGui's).
+    ImVec2 DockTabDetachThreshold();
+    // A tab bar that takes the dragged item as a tab: framed as the overlay frames a hovered tab bar, `fade` its opacity.
+    void DrawDockDropTabBarTarget(ImDrawList* draw, const ImRect& bar, float fade = 1.0f);
 
     // Five zones per node, over its area below the tab bar: the centred inner rectangle (half that area's width
     // and height) docks as a tab, the four trapezoids between it and the edges (cut by the diagonals) split that
