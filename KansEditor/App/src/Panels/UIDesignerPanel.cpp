@@ -18,7 +18,6 @@ namespace Kans
 {
     namespace
     {
-        constexpr float TreeWidth = 240.0f, DetailsWidth = 320.0f;
         // While the scene is being edited its backdrop is rendered again at most this often.
         constexpr double SceneRefreshSeconds = 0.25;
         constexpr float  MaxPreviewSide      = 4096.0f;
@@ -123,7 +122,10 @@ namespace Kans
         ImU32 Color(const ImVec4& c, float alpha = 1) { return ImGui::GetColorU32(ImVec4(c.x, c.y, c.z, c.w * alpha)); }
     } // namespace
 
-    bool UIDesignerPanel::Open(const std::filesystem::path& file)
+    UIDesignerPanel::UIDesignerPanel() : m_Scene(std::make_shared<SceneBackdrop>()) {}
+    UIDesignerPanel::~UIDesignerPanel() = default;
+
+    bool UIDesignerPanel::Load(const std::filesystem::path& file)
     {
         std::ifstream in(file, std::ios::binary);
         std::string   text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -141,46 +143,137 @@ namespace Kans
         m_File        = file;
         m_Data        = std::get<UIData>(std::move(parsed));
         m_Loaded      = true;
-        m_Dirty       = false;
-        m_Selected    = 0;
-        m_Resolution  = m_Data.ReferenceResolution;
         m_LayoutDirty = true;
+        m_Drag        = Drag::None;
         m_Status.clear();
-        m_PreviewState = UIVisualState::Normal;
-        m_SceneShown.reset(); // Opening renders the scene background again.
         return true;
     }
 
-    void UIDesignerPanel::Save()
+    bool UIDesignerPanel::Open(const std::filesystem::path& file)
+    {
+        if (!Load(file))
+            return false;
+        ResetHistory();
+        m_Selected     = 0;
+        m_Resolution   = m_Data.ReferenceResolution;
+        m_PreviewState = UIVisualState::Normal;
+        m_Scene->Shown.reset(); // Opening renders the scene background again.
+        return true;
+    }
+
+    void UIDesignerPanel::Revert()
+    {
+        // The file as saved, with a new history; the view (resolution, background, preview state) stays.
+        if (m_File.empty() || !Load(m_File))
+            return;
+        ResetHistory();
+        Restored();
+    }
+
+    void UIDesignerPanel::ResetHistory()
+    {
+        m_UndoStack.clear();
+        m_RedoStack.clear();
+        m_Committed     = m_Data;
+        m_CommittedText = DumpUISource(m_Data);
+        m_SavedText     = m_CommittedText;
+        m_Dirty         = false;
+    }
+
+    void UIDesignerPanel::TrackEdits()
+    {
+        // Not while an interaction holds the edit: a canvas drag, a slider or a text field being edited.
+        if (!m_Loaded || m_Drag != Drag::None || (ImGui::GetCurrentContext() && ImGui::IsAnyItemActive()))
+            return;
+        auto text = DumpUISource(m_Data);
+        if (text != m_CommittedText)
+        {
+            m_UndoStack.push_back(std::move(m_Committed));
+            if (m_UndoStack.size() > MaxHistory)
+                m_UndoStack.erase(m_UndoStack.begin());
+            m_RedoStack.clear();
+            m_Committed     = m_Data;
+            m_CommittedText = std::move(text);
+        }
+        m_Dirty = m_CommittedText != m_SavedText;
+    }
+
+    bool UIDesignerPanel::CanUndo() const
+    {
+        return !m_UndoStack.empty() || (m_Loaded && DumpUISource(m_Data) != m_CommittedText);
+    }
+
+    void UIDesignerPanel::Restored()
+    {
+        m_LayoutDirty = true;
+        m_Drag        = Drag::None;
+        m_Guides.clear();
+        if (!Find(m_Selected))
+            m_Selected = 0;
+        m_Dirty = m_CommittedText != m_SavedText;
+    }
+
+    void UIDesignerPanel::Undo()
+    {
+        TrackEdits(); // A pending edit becomes a step first.
+        if (m_UndoStack.empty())
+            return;
+        m_RedoStack.push_back(std::move(m_Committed));
+        m_Committed = std::move(m_UndoStack.back());
+        m_UndoStack.pop_back();
+        m_Data          = m_Committed;
+        m_CommittedText = DumpUISource(m_Committed);
+        Restored();
+    }
+
+    void UIDesignerPanel::Redo()
+    {
+        TrackEdits();
+        if (m_RedoStack.empty())
+            return;
+        m_UndoStack.push_back(std::move(m_Committed));
+        m_Committed = std::move(m_RedoStack.back());
+        m_RedoStack.pop_back();
+        m_Data          = m_Committed;
+        m_CommittedText = DumpUISource(m_Committed);
+        Restored();
+    }
+
+    bool UIDesignerPanel::Save()
     {
         if (m_Service && m_Service->IsReadOnly(m_File))
         {
             m_Status = "Plugin content is read-only.";
-            return;
+            return false;
         }
         if (!m_Loaded)
-            return;
+            return false;
         if (auto problem = ValidateUI(m_Data); std::holds_alternative<AssetError>(problem))
         {
             m_Status = "Not saved: " + std::get<AssetError>(problem).Message;
-            return;
+            return false;
         }
         auto text = SerializeUISource(m_Data);
         if (auto* error = std::get_if<AssetError>(&text))
         {
             m_Status = "Not saved: " + error->Message;
-            return;
+            return false;
         }
         std::ofstream out(m_File, std::ios::binary | std::ios::trunc);
         out << std::get<std::string>(text);
         if (!out)
         {
             m_Status = "Cannot write " + m_File.filename().u8string();
-            return;
+            return false;
         }
         out.close();
-        m_Dirty  = false;
-        m_Status = BuildSavedSource(m_Service, m_File);
+        // What was saved is an undo step of its own (unless an interaction still holds it); undoing past it makes the
+        // document unsaved again.
+        TrackEdits();
+        m_SavedText = std::get<std::string>(std::move(text));
+        m_Dirty     = m_SavedText != m_CommittedText;
+        m_Status    = BuildSavedSource(m_Service, m_File);
+        return true;
     }
 
     void UIDesignerPanel::Changed()
@@ -255,6 +348,7 @@ namespace Kans
 
     uint64_t UIDesignerPanel::AddWidget(UIWidgetType type)
     {
+        TrackEdits(); // Each of these edits is an undo step of its own (a canvas drag is one).
         uint64_t   id    = MaxID(m_Data.Widgets) + 1;
         const auto named = [&](const char* base) { return std::string(base) + std::to_string(id); };
         UIWidget   w;
@@ -326,11 +420,13 @@ namespace Kans
         targets.push_back(std::move(w));
         m_Selected = id;
         Changed();
+        TrackEdits();
         return id;
     }
 
     bool UIDesignerPanel::DeleteSelected()
     {
+        TrackEdits(); // Each of these edits is an undo step of its own (a canvas drag is one).
         std::vector<UIWidget>* siblings = nullptr;
         UIWidget*              parent   = nullptr;
         UIWidget*              w        = Find(m_Selected, &siblings, &parent);
@@ -339,11 +435,13 @@ namespace Kans
         siblings->erase(siblings->begin() + (w - siblings->data()));
         m_Selected = parent ? parent->ID : 0;
         Changed();
+        TrackEdits();
         return true;
     }
 
     void UIDesignerPanel::MoveSelected(glm::vec2 delta, bool resize)
     {
+        TrackEdits(); // Each of these edits is an undo step of its own (a canvas drag is one).
         UIWidget* w = Find(m_Selected);
         if (!w || delta == glm::vec2(0))
             return;
@@ -371,10 +469,12 @@ namespace Kans
             }
         }
         Changed();
+        TrackEdits();
     }
 
     void UIDesignerPanel::SetAnchors(glm::vec2 min, glm::vec2 max)
     {
+        TrackEdits(); // Each of these edits is an undo step of its own (a canvas drag is one).
         UIWidget*   w  = Find(m_Selected);
         const auto* rt = w ? RuntimeOf(w->ID) : nullptr;
         if (!w || !rt)
@@ -401,72 +501,58 @@ namespace Kans
         r.AnchorsMin = min;
         r.AnchorsMax = max;
         Changed();
+        TrackEdits();
     }
 
-    void UIDesignerPanel::Draw()
+    void UIDesignerPanel::DrawPanel(const std::string& panel)
     {
         if (!m_Loaded)
         {
-            ImGui::TextDisabled("%s",
-                                m_Status.empty() ?
-                                    "Double-click a UI asset (.kui) in the Content Browser to design it." :
-                                    m_Status.c_str());
+            ImGui::TextDisabled("%s", m_Status.c_str());
             return;
         }
-        DrawToolbar();
-        const float tree = EditorTheme::Px(TreeWidth), details = EditorTheme::Px(DetailsWidth);
-        if (ImGui::BeginChild("##left", {tree, 0}, ImGuiChildFlags_Borders))
-        {
+        if (panel == PalettePanel)
             DrawPalette();
-            ImGui::Separator();
-            DrawTree(m_Data.Widgets);
-            // Dropping a widget on empty space moves it to the root.
-            const ImVec2 rest = ImGui::GetContentRegionAvail();
-            ImGui::InvisibleButton("##root", {std::max(rest.x, 1.0f), std::max(rest.y, 1.0f)});
-            if (ImGui::IsItemClicked())
-                m_Selected = 0;
-            if (ImGui::BeginDragDropTarget())
-            {
-                if (const auto* payload = ImGui::AcceptDragDropPayload("ui_widget"))
-                {
-                    const uint64_t         id       = *static_cast<const uint64_t*>(payload->Data);
-                    std::vector<UIWidget>* siblings = nullptr;
-                    if (UIWidget* w = Find(id, &siblings))
-                    {
-                        UIWidget moved = *w;
-                        siblings->erase(siblings->begin() + (w - siblings->data()));
-                        m_Data.Widgets.push_back(std::move(moved));
-                        Changed();
-                    }
-                }
-                ImGui::EndDragDropTarget();
-            }
-        }
-        ImGui::EndChild();
-        ImGui::SameLine();
-        if (ImGui::BeginChild("##canvas",
-                              {ImGui::GetContentRegionAvail().x - details - ImGui::GetStyle().ItemSpacing.x, 0},
-                              ImGuiChildFlags_Borders,
-                              ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
+        else if (panel == WidgetTreePanel)
+            DrawWidgetTree();
+        else if (panel == DesignerPanel)
             DrawCanvas();
-        ImGui::EndChild();
-        ImGui::SameLine();
-        if (ImGui::BeginChild("##details", {0, 0}, ImGuiChildFlags_Borders))
+        else if (panel == DetailsPanel)
             DrawDetails();
-        ImGui::EndChild();
     }
 
-    void UIDesignerPanel::DrawToolbar()
+    void UIDesignerPanel::DrawWidgetTree()
     {
-        ImGui::BeginDisabled(!m_Dirty);
-        if (ImGui::Button(ICON_FA_FLOPPY_DISK "  Save"))
-            Save();
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::TextDisabled("%s%s", m_File.filename().u8string().c_str(), m_Dirty ? " *" : "");
-        ImGui::SameLine();
+        DrawTree(m_Data.Widgets);
+        // Dropping a widget on empty space moves it to the root.
+        const ImVec2 rest = ImGui::GetContentRegionAvail();
+        ImGui::InvisibleButton("##root", {std::max(rest.x, 1.0f), std::max(rest.y, 1.0f)});
+        if (ImGui::IsItemClicked())
+            m_Selected = 0;
+        if (ImGui::BeginDragDropTarget())
+        {
+            if (const auto* payload = ImGui::AcceptDragDropPayload("ui_widget"))
+            {
+                const uint64_t         id       = *static_cast<const uint64_t*>(payload->Data);
+                std::vector<UIWidget>* siblings = nullptr;
+                if (UIWidget* w = Find(id, &siblings))
+                {
+                    UIWidget moved = *w;
+                    siblings->erase(siblings->begin() + (w - siblings->data()));
+                    m_Data.Widgets.push_back(std::move(moved));
+                    Changed();
+                }
+            }
+            ImGui::EndDragDropTarget();
+        }
+    }
+
+    void UIDesignerPanel::DrawToolbarExtras()
+    {
+        // After the editor's Save, Revert, Undo, Redo and Find: the preview resolution, snapping, the background, the
+        // preview state and the status line (none of them is an edit of the asset).
         ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
-        ImGui::SameLine();
+        ImGui::SameLine(0.0f, EditorTheme::Px(12.0f));
         char current[48];
         std::snprintf(current, sizeof(current), "%.0f x %.0f", m_Resolution.x, m_Resolution.y);
         ImGui::SetNextItemWidth(EditorTheme::Px(150.0f));
@@ -673,21 +759,20 @@ namespace Kans
 
     void UIDesignerPanel::SetRenderer(std::shared_ptr<Renderer> renderer, std::shared_ptr<RenderAssetCache> assets)
     {
+        // The preview is made when the canvas first draws: a document never shown holds nothing.
         m_PreviewImage = {};
         m_Preview.reset();
         m_Renderer      = std::move(renderer);
         m_PreviewAssets = std::move(assets);
-        if (m_Renderer)
-            m_Preview = std::make_unique<UIPreviewRenderer>(m_Renderer, m_PreviewAssets);
     }
 
     void UIDesignerPanel::ClearSceneBackdrop()
     {
-        m_SceneImage = {};
-        m_SceneShown.reset();
-        // The preview keeps its last background; a new one holds nothing of the old scene.
-        if (m_Preview)
-            SetRenderer(m_Renderer, m_PreviewAssets);
+        m_Scene->Image = {};
+        m_Scene->Shown.reset();
+        // The preview keeps its last background; the next one made holds nothing of the old scene.
+        m_PreviewImage = {};
+        m_Preview.reset();
     }
 
     void UIDesignerPanel::SetResolvers(UIAssetResolver ui, UIInstance::FontResolver fonts)
@@ -699,11 +784,11 @@ namespace Kans
 
     void UIDesignerPanel::SetScene(SceneSource scene, SceneRenderer render, SceneVersion version)
     {
-        m_SceneSource   = std::move(scene);
-        m_SceneRenderer = std::move(render);
-        m_SceneVersion  = std::move(version);
-        m_SceneImage    = {};
-        m_SceneShown.reset();
+        m_Scene->Source  = std::move(scene);
+        m_Scene->Render  = std::move(render);
+        m_Scene->Version = std::move(version);
+        m_Scene->Image   = {};
+        m_Scene->Shown.reset();
     }
 
     UIDesignerPanel::Backdrop UIDesignerPanel::Background()
@@ -711,8 +796,8 @@ namespace Kans
         m_BackgroundNote.clear();
         if (m_Background != Backdrop::Scene)
             return m_Background;
-        const auto scene = m_SceneSource ? m_SceneSource() : nullptr;
-        if (!scene || !m_SceneRenderer)
+        const auto scene = m_Scene->Source ? m_Scene->Source() : nullptr;
+        if (!scene || !m_Scene->Render)
             m_BackgroundNote = "No scene is open, so the canvas shows the grid.";
         else if (!scene->GetCameraEntity())
             m_BackgroundNote = "The open scene has no main camera (a camera marked Primary), so the canvas shows the grid.";
@@ -741,11 +826,13 @@ namespace Kans
 
     void UIDesignerPanel::UpdatePreview(float zoom)
     {
-        if (!m_Preview || !m_Layout)
+        if (!m_Renderer || !m_Layout)
         {
             m_PreviewImage = {};
             return;
         }
+        if (!m_Preview)
+            m_Preview = std::make_unique<UIPreviewRenderer>(m_Renderer, m_PreviewAssets);
         // Scaling with the screen size scales the layout with the image, so the image can have the
         // canvas's pixels on screen; constant pixel sizes lay out as the canvas only at its resolution.
         glm::vec2 pixels = m_Resolution;
@@ -762,24 +849,26 @@ namespace Kans
         switch (Background())
         {
             case Backdrop::Scene: {
-                const auto      scene   = m_SceneSource();
-                const uint64_t version = m_SceneVersion ? m_SceneVersion() : 0;
+                // One image for the documents sharing the backdrop: another document's size renders it again.
+                SceneBackdrop&  shared  = *m_Scene;
+                const auto      scene   = shared.Source();
+                const uint64_t version = shared.Version ? shared.Version() : 0;
                 const uint64_t changes = scene->GetRenderWorld().GetChangeCount();
                 const double   now     = ImGui::GetTime();
-                const bool     other   = m_SceneShown.lock() != scene || m_SceneSize != options.Size;
-                const bool     edited  = version != m_SceneVersionShown || changes != m_SceneChangesShown ||
-                                    !m_SceneImage.Complete;
-                if (other || (edited && now - m_SceneRenderedAt >= SceneRefreshSeconds))
+                const bool     other   = shared.Shown.lock() != scene || shared.Size != options.Size;
+                const bool     edited  = version != shared.VersionShown || changes != shared.ChangesShown ||
+                                    !shared.Image.Complete;
+                if (other || (edited && now - shared.RenderedAt >= SceneRefreshSeconds))
                 {
-                    m_SceneImage        = m_SceneRenderer(scene, options.Size);
-                    m_SceneShown        = scene;
-                    m_SceneSize         = options.Size;
-                    m_SceneVersionShown = version;
-                    m_SceneChangesShown = changes;
-                    m_SceneRenderedAt   = now;
-                    ++m_SceneRevision;
+                    shared.Image        = shared.Render(scene, options.Size);
+                    shared.Shown        = scene;
+                    shared.Size         = options.Size;
+                    shared.VersionShown = version;
+                    shared.ChangesShown = changes;
+                    shared.RenderedAt   = now;
+                    ++shared.Revision;
                 }
-                options.Background = UIPreviewBackground::Texture {m_SceneImage.Texture, m_SceneRevision};
+                options.Background = UIPreviewBackground::Texture {shared.Image.Texture, shared.Revision};
                 break;
             }
             case Backdrop::Grid:

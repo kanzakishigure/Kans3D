@@ -49,7 +49,7 @@
 #include "Panels/RagdollEditorPanel.h"
 #include "Panels/RenderTexturePanel.h"
 #include "Panels/TimelinePanel.h"
-#include "Panels/UIDesignerPanel.h"
+#include "Panels/UIDesignerWindow.h"
 #include "Panels/VfxModuleEditorPanel.h"
 #include "Panels/VfxSystemEditorPanel.h"
 #include "Panels/ViewportPanel.h"
@@ -76,7 +76,6 @@ namespace Kans
         inline constexpr const char* FrameGraph     = "FrameGraph";
         inline constexpr const char* AnimatorGraph  = "AnimatorGraph";
         inline constexpr const char* Timeline       = "Timeline";
-        inline constexpr const char* UIDesigner     = "UIDesigner";
         inline constexpr const char* Plugins         = "Plugins";
         inline constexpr const char* ProjectSettings = "ProjectSettings";
         inline constexpr const char* EditorPreferences = "EditorPreferences";
@@ -381,6 +380,12 @@ namespace Kans
         void OpenImporter(const std::filesystem::path& file);
         void OpenMaterial(const std::filesystem::path& file);
         void CreateMaterial(const std::filesystem::path& directory);
+        // A UI asset in the UI Designer (a major tab or its window; focused when it is open); false when it cannot be
+        // read (the reason goes to the console).
+        bool OpenUIAsset(const std::filesystem::path& file);
+        // The asset editors (Material Editor, UI Designer): their windows, drawers, preferences and major tabs.
+        std::vector<AssetEditorWindow*> AssetEditors();
+        void                            BindAssetEditor(AssetEditorWindow& editor, const PanelSpec& browser, const PanelSpec& console);
         void  OpenPhysicsMaterial(const std::filesystem::path& file);
 
         // Project C# scripts: <project root>/Scripts/GameScripts.csproj, built with the SDK.
@@ -453,12 +458,13 @@ namespace Kans
         ProductImportPanel  m_ProductImportPanel;
         // A tab per open material: in its own OS window, or a major tab of the main window (m_MajorTabs).
         MaterialEditorWindow m_MaterialEditor;
+        // A tab per open UI asset (.kui), in the same two hosts.
+        UIDesignerWindow     m_UIDesigner;
         // The title band's major tabs: Scene and the asset documents open in the main window.
         MajorTabs            m_MajorTabs;
         FrameGraphPanel     m_FrameGraphPanel;
         AnimatorGraphPanel  m_AnimatorGraphPanel {m_HierarchyPanel};
         TimelinePanel       m_TimelinePanel {m_HierarchyPanel};
-        UIDesignerPanel     m_UIDesignerPanel;
         PluginsPanel         m_PluginsPanel;
         ProjectSettingsPanel m_ProjectSettingsPanel;
         PhysicsMaterialPanel m_PhysicsMaterialPanel;

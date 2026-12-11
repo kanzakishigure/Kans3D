@@ -264,16 +264,32 @@ namespace Kans
             right  = right == dockspace ? center : right;
             bottom = bottom == dockspace ? center : bottom;
             m_BottomNode = bottom;
+            // Each panel's node: its area's, or (under another panel) the lower part of that panel's node.
+            std::vector<std::pair<const Panel*, ImGuiID>> placed;
+            for (const auto& panel : m_Panels)
+                if (panel.Spec.Dock != PanelDock::Floating && !panel.Spec.DrawerOnly && panel.Spec.Under.empty())
+                    placed.push_back({&panel, panel.Spec.Dock == PanelDock::Left   ? left :
+                                              panel.Spec.Dock == PanelDock::Right  ? right :
+                                              panel.Spec.Dock == PanelDock::Bottom ? bottom :
+                                                                                     center});
             for (const auto& panel : m_Panels)
             {
-                if (panel.Spec.Dock == PanelDock::Floating || panel.Spec.DrawerOnly)
+                if (panel.Spec.Dock == PanelDock::Floating || panel.Spec.DrawerOnly || panel.Spec.Under.empty())
                     continue;
-                const ImGuiID node = panel.Spec.Dock == PanelDock::Left   ? left :
-                                     panel.Spec.Dock == PanelDock::Right  ? right :
-                                     panel.Spec.Dock == PanelDock::Bottom ? bottom :
-                                                                            center;
-                ImGui::DockBuilderDockWindow(WindowName(panel).c_str(), node);
+                const auto above = std::find_if(placed.begin(), placed.end(),
+                                                [&](const auto& entry) { return entry.first->Spec.ID == panel.Spec.Under; });
+                if (above == placed.end())
+                    continue;
+                const ImGuiID split = above->second;
+                ImGuiID       upper = split, lower = split;
+                ImGui::DockBuilderSplitNode(split, ImGuiDir_Down, panel.Spec.UnderShare, &lower, &upper);
+                for (auto& entry : placed)
+                    if (entry.second == split)
+                        entry.second = upper;
+                placed.push_back({&panel, lower});
             }
+            for (const auto& [panel, node] : placed)
+                ImGui::DockBuilderDockWindow(WindowName(*panel).c_str(), node);
             ImGui::DockBuilderFinish(dockspace);
             m_SelectDefaultTabs = true;
             // Panels with a drawer are reached from the status bar: the default layout leaves them out

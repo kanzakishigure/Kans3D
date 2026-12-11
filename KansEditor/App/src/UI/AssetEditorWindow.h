@@ -35,6 +35,8 @@ namespace Kans
         virtual void DrawPanel(const std::string& panel) = 0;
         // Once a frame while the document is the window's active tab, after its panels (edit tracking).
         virtual void Update() {}
+        // The document's own controls on the toolbar's row, after the editor's buttons.
+        virtual void DrawToolbarExtras() {}
     };
 
     // Tabs in a titlebar band, drawn the same way everywhere: an asset editor window's document tabs and the main window's
@@ -141,6 +143,9 @@ namespace Kans
             PanelDock        Dock     = PanelDock::Center;
             bool             Closable = true;
             ImGuiWindowFlags Flags    = 0;
+            // In the default layout: under this panel (by its ID), taking `UnderShare` of its area's height.
+            std::string Under;
+            float       UnderShare = 0.5f;
         };
         struct Config
         {

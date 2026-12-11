@@ -71,24 +71,11 @@ namespace Kans
 
         const auto console = spec(PanelID::Console, "Console", ICON_FA_TERMINAL, PanelCategory::Debug, PanelDock::Bottom, false);
         m_Panels.Register(console, [this] { m_Console.Draw(); });
-        // The Material Editor's status bar has the same drawers. Its documents open in its window or as major tabs of
-        // the main window (Editor Preferences > General > Asset editor open location).
-        m_MaterialEditor.Window().AddDrawer(browser, [this] { m_ContentBrowserPanel.onImGuiRender(); }, ImGuiMod_Ctrl | ImGuiKey_Space);
-        m_MaterialEditor.Window().AddDrawer(console, [this] { m_Console.Draw(); });
-        m_MaterialEditor.Window().SetPreferences(&m_Preferences);
-        m_MajorTabs.AddEditor(m_MaterialEditor.Window());
+        // The asset editors' status bars have the same drawers. Their documents open in their own windows or as major
+        // tabs of the main window (Editor Preferences > General > Asset editor open location).
+        BindAssetEditor(m_MaterialEditor.Window(), browser, console);
+        BindAssetEditor(m_UIDesigner.Window(), browser, console);
         m_MajorTabs.KeepWithScene(PanelID::Viewport); // The viewport renders in its panel: never behind an asset tab.
-        m_MaterialEditor.Window().SetFindInContentBrowser([this](const std::filesystem::path& file) {
-            m_ContentBrowserPanel.Reveal(file);
-            // From a major tab of the main window: the browser drawer of the layout shown there.
-            auto& editor = m_MaterialEditor.Window();
-            if (editor.ActionHost() == AssetEditorHost::MainWindow && editor.LayoutHost() == AssetEditorHost::MainWindow)
-                editor.Panels().ShowDrawer(PanelID::ContentBrowser);
-            else if (m_Panels.IsOpen(PanelID::ContentBrowser))
-                m_Panels.Open(PanelID::ContentBrowser);
-            else
-                m_Panels.ShowDrawer(PanelID::ContentBrowser);
-        });
         m_Panels.Register(spec(PanelID::Stats, "Stats", ICON_FA_CHART_LINE, PanelCategory::Debug, PanelDock::Left, true),
                           [this] { DrawStats(); });
         m_Panels.Register(spec(PanelID::AudioProfiler,
@@ -127,10 +114,6 @@ namespace Kans
         m_TimelinePanel.SetPlayModeQuery([this] { return m_Play.IsActive(); }); // Follows the running player.
         m_AudioEventPanel.SetPlayModeQuery([this] { return m_Play.IsActive(); }); // No audition in Play.
         m_MusicSetPanel.SetPlayModeQuery([this] { return m_Play.IsActive(); });
-        m_Panels.Register(
-            spec(
-                PanelID::UIDesigner, "UI Designer", ICON_FA_DESKTOP, PanelCategory::Assets, PanelDock::Floating, false),
-            [this] { m_UIDesignerPanel.Draw(); });
         m_Panels.Register(
             spec(PanelID::Plugins, "Plugins", ICON_FA_CUBES, PanelCategory::Assets, PanelDock::Floating, false),
             [this] { m_PluginsPanel.Draw(); });
@@ -213,6 +196,34 @@ namespace Kans
         m_MaterialEditor.Open(file);
     }
 
+    bool EditorLayer::OpenUIAsset(const std::filesystem::path& file)
+    {
+        if (m_UIDesigner.Open(file))
+            return true;
+        Record(AssetError {AssetErrorCode::InvalidData, m_UIDesigner.LastError()});
+        return false;
+    }
+
+    std::vector<AssetEditorWindow*> EditorLayer::AssetEditors() { return {&m_MaterialEditor.Window(), &m_UIDesigner.Window()}; }
+
+    void EditorLayer::BindAssetEditor(AssetEditorWindow& editor, const PanelSpec& browser, const PanelSpec& console)
+    {
+        editor.AddDrawer(browser, [this] { m_ContentBrowserPanel.onImGuiRender(); }, ImGuiMod_Ctrl | ImGuiKey_Space);
+        editor.AddDrawer(console, [this] { m_Console.Draw(); });
+        editor.SetPreferences(&m_Preferences);
+        m_MajorTabs.AddEditor(editor);
+        editor.SetFindInContentBrowser([this, &editor](const std::filesystem::path& file) {
+            m_ContentBrowserPanel.Reveal(file);
+            // From a major tab of the main window: the browser drawer of the layout shown there.
+            if (editor.ActionHost() == AssetEditorHost::MainWindow && editor.LayoutHost() == AssetEditorHost::MainWindow)
+                editor.Panels().ShowDrawer(PanelID::ContentBrowser);
+            else if (m_Panels.IsOpen(PanelID::ContentBrowser))
+                m_Panels.Open(PanelID::ContentBrowser);
+            else
+                m_Panels.ShowDrawer(PanelID::ContentBrowser);
+        });
+    }
+
     void EditorLayer::CreateMaterial(const std::filesystem::path& directory)
     {
         const auto error = m_MaterialEditor.Create(directory);
@@ -289,6 +300,7 @@ namespace Kans
         DrawPlayWindow();
         DrawProjectBrowser();
         m_MaterialEditor.Draw();
+        m_UIDesigner.Draw();
         // The camera and View menu as this frame left them; written a second after they settle.
         if (m_ViewState)
             m_ViewState->Track(m_ViewportPanel.GetCameraState(),
@@ -553,7 +565,7 @@ namespace Kans
                 m_VfxSystemEditors.begin(), m_VfxSystemEditors.end(), [](const auto& e) { return e->HasFocus(); });
         // The asset editors first (a separate window or an asset's major tab with the keyboard: Ctrl+S, Ctrl+Z, Ctrl+Y
         // and Ctrl+Space act on its document and layout, not the scene).
-        const auto route    = MainWindowCommands::RouteAssetShortcuts(m_MajorTabs, {&m_MaterialEditor.Window()}, others);
+        const auto route    = MainWindowCommands::RouteAssetShortcuts(m_MajorTabs, AssetEditors(), others);
         const bool material = route.OwnsKeys;
         // Cloth painting has its own stroke undo and saves the .cloth file.
         if (io.KeyCtrl && m_ViewportPanel.IsPaintingCloth() && !material && m_ActiveScene)

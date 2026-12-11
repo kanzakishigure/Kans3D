@@ -424,6 +424,10 @@ namespace Kans
         auto valid = ValidateUI(d);
         if (auto e = std::get_if<AssetError>(&valid))
             return *e;
+        return DumpUISource(d);
+    }
+    std::string DumpUISource(const UIData& d)
+    {
         YAML::Node n;
         n["Version"]             = 1;
         n["ReferenceResolution"] = UIEncode(d.ReferenceResolution);

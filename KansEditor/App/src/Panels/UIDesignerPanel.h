@@ -9,20 +9,28 @@
 #include "KansEditorCore/EditorAssetChoice.h"
 #include "Kans3D/Renderer/UIPreviewRenderer.h"
 #include "Kans3D/UI/UIInstance.h"
+#include "UI/AssetEditorWindow.h"
 
 namespace Kans
 {
     class EditorAssetImportService;
     class Scene;
 
-    // Edits a UI asset (.kui): a palette of widget types and the widget tree on the left, the
-    // canvas at a chosen resolution in the middle (select, move and resize widgets with snapping
-    // and guides to the parent's edges and centre), and the selected widget's details on the right.
-    // The canvas shows the asset drawn as the game draws screen UI (UIPreviewRenderer), over the
-    // open scene seen from its main camera, a grid or a colour; the editing overlays sit on top.
-    class UIDesignerPanel
+    // One UI asset (.kui) open in the UI Designer (UIDesignerWindow), a document with its own edits, undo history,
+    // selection and view. Its parts fill the designer's inner panels: the palette of widget types, the widget tree
+    // (Hierarchy), the canvas at a chosen resolution (Designer: select, move and resize widgets with snapping and
+    // guides to the parent's edges and centre) and the selected widget's Details. The toolbar row holds its
+    // resolution, snapping, background and preview state. The canvas shows the asset drawn as the game draws screen UI
+    // (UIPreviewRenderer), over the open scene seen from its main camera, a grid or a colour; the editing overlays sit
+    // on top.
+    class UIDesignerPanel : public AssetEditorDocument
     {
     public:
+        static constexpr const char* PalettePanel    = "UIDesigner.Palette";
+        static constexpr const char* WidgetTreePanel = "UIDesigner.Hierarchy";
+        static constexpr const char* DesignerPanel   = "UIDesigner.Designer";
+        static constexpr const char* DetailsPanel    = "UIDesigner.Details";
+
         enum class Backdrop
         {
             Scene,
@@ -41,27 +49,59 @@ namespace Kans
         // A number that changes with each edit of the open scene (its undo history version); changes
         // that history has not recorded yet (a drag) are seen through the scene's render world.
         using SceneVersion = std::function<uint64_t()>;
+        // The Scene background: one image for every document sharing it (the designer's documents), rendered again
+        // for another scene, size or a reopen at once, and (throttled) for edits and until the scene's assets have
+        // loaded. Only a document drawing its canvas renders it.
+        struct SceneBackdrop
+        {
+            SceneSource          Source;
+            SceneRenderer        Render;
+            SceneVersion         Version;
+            uint64_t             VersionShown = 0, ChangesShown = 0;
+            double               RenderedAt   = 0;
+            SceneImage           Image;
+            std::weak_ptr<Scene> Shown;
+            glm::uvec2           Size {0, 0};
+            uint64_t             Revision = 0; // Renders so far.
+        };
+        UIDesignerPanel();
+        ~UIDesignerPanel() override;
         // Where the canvas image comes from (none: an empty canvas). Pass nothing before the cache goes.
         void SetRenderer(std::shared_ptr<Renderer>, std::shared_ptr<RenderAssetCache>);
         // The Scene background is rendered again for another scene, size or a reopen at once, and
         // after an edit (a new version, or the main camera moved) at most a few times a second.
         void SetScene(SceneSource scene, SceneRenderer render, SceneVersion version = {});
+        // Renders the Scene background with the documents sharing `backdrop` (it replaces this one's own).
+        void ShareSceneBackdrop(std::shared_ptr<SceneBackdrop> backdrop) { m_Scene = std::move(backdrop); }
         // Drops the Scene background's image (and the preview's reference to it), e.g. when the open
         // scene is replaced; the next frame renders the new one.
         void ClearSceneBackdrop();
         // The project's UI and font assets, for nested UI instances and text laid out as the game does.
         void SetResolvers(UIAssetResolver ui, UIInstance::FontResolver fonts);
 
-        void Draw();
         bool Open(const std::filesystem::path& file);
+        // Why Open failed.
+        const std::string& Status() const { return m_Status; }
         void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_Choices = std::move(choices); }
         void Bind(EditorAssetImportService* service) { m_Service = service; }
-        // Writes the file and rebuilds it.
-        void Save();
+
+        // AssetEditorDocument: the file; Save writes it and rebuilds it (false when it could not); Revert reads the
+        // file again and clears the history. Every edit of the asset is an undo step once the interaction that
+        // made it ends (one drag, one slider edit); the view (resolution, background, preview state, zoom) is not.
+        const std::filesystem::path& GetFile() const override { return m_File; }
+        bool                         IsDirty() const override { return m_Dirty; }
+        bool                         Save() override;
+        void                         Revert() override;
+        bool                         CanUndo() const override;
+        bool                         CanRedo() const override { return !m_RedoStack.empty(); }
+        void                         Undo() override;
+        void                         Redo() override;
+        void                         DrawPanel(const std::string& panel) override;
+        void                         Update() override { TrackEdits(); }
+        void                         DrawToolbarExtras() override;
 
         // For tests.
         UIData&                      Data() { return m_Data; }
-        bool                         IsDirty() const { return m_Dirty; }
         const std::filesystem::path& File() const { return m_File; }
         // Adds a widget of `type` under the selection (or at the root) and selects it.
         uint64_t AddWidget(UIWidgetType type);
@@ -99,16 +139,29 @@ namespace Kans
         const CanvasView& Canvas() const { return m_Canvas; }
         // A widget's rectangle on screen (x0, y0, x1, y1) as the overlays draw it.
         std::optional<glm::vec4>  ScreenRect(uint64_t id);
-        const UIPreviewRenderer*  Preview() const { return m_Preview.get(); }
-        glm::uvec2                PreviewSize() const { return m_PreviewSize; }
-        uint64_t                  SceneRenders() const { return m_SceneRevision; }
+        // The canvas image's renderer, made when the canvas first draws (none before, or without a renderer), and
+        // its last image.
+        const UIPreviewRenderer*                               Preview() const { return m_Preview.get(); }
+        const RenderHardware::Handle<RenderHardware::Texture>& PreviewImage() const { return m_PreviewImage; }
+        glm::uvec2                                             PreviewSize() const { return m_PreviewSize; }
+        uint64_t                                               SceneRenders() const { return m_Scene->Revision; }
+        // Undo steps behind and ahead of the current edit.
+        size_t UndoDepth() const { return m_UndoStack.size(); }
+        size_t RedoDepth() const { return m_RedoStack.size(); }
 
     private:
         UIWidget* Find(uint64_t id, std::vector<UIWidget>** siblings = nullptr, UIWidget** parent = nullptr);
         const UIRuntimeWidget* RuntimeOf(uint64_t id);
         glm::vec4              ParentBounds(uint64_t id);
         void                   Changed();
-        void                   DrawToolbar();
+        // Reads the file (false when it cannot be read or parsed).
+        bool                   Load(const std::filesystem::path& file);
+        // An edit no interaction holds any more becomes an undo step; the dirty flag follows the saved text.
+        void                   TrackEdits();
+        void                   ResetHistory();
+        // After the data changed under the view (undo, redo, revert): a selection that is gone is dropped.
+        void                   Restored();
+        void                   DrawWidgetTree();
         void                   DrawPalette();
         void                   DrawTree(std::vector<UIWidget>& widgets);
         void                   DrawCanvas();
@@ -128,6 +181,12 @@ namespace Kans
         UIData                         m_Data;
         bool                           m_Loaded = false, m_Dirty = false;
         std::string                    m_Status;
+        // Undo history: the data as each step left it (the committed edit, and its text to compare with), and the
+        // text last saved.
+        UIData                         m_Committed;
+        std::string                    m_CommittedText, m_SavedText;
+        std::vector<UIData>            m_UndoStack, m_RedoStack;
+        static constexpr size_t        MaxHistory = 100;
 
         std::shared_ptr<UIInstance> m_Layout;
         bool                        m_LayoutDirty = true;
@@ -158,16 +217,6 @@ namespace Kans
         std::string                                     m_BackgroundNote;
         glm::vec4                                       m_BackgroundColor {.2f, .2f, .22f, 1};
         UIVisualState                                   m_PreviewState = UIVisualState::Normal;
-        // The Scene background: rendered again for another scene, another size or a reopen, and
-        // (throttled) for edits and until the scene's assets have loaded.
-        SceneSource                                     m_SceneSource;
-        SceneRenderer                                   m_SceneRenderer;
-        SceneVersion                                    m_SceneVersion;
-        uint64_t                                        m_SceneVersionShown = 0, m_SceneChangesShown = 0;
-        double                                          m_SceneRenderedAt = 0;
-        SceneImage                                      m_SceneImage;
-        std::weak_ptr<Scene>                            m_SceneShown;
-        glm::uvec2                                      m_SceneSize {0, 0};
-        uint64_t                                        m_SceneRevision = 0;
+        std::shared_ptr<SceneBackdrop>                  m_Scene;
     };
 } // namespace Kans

@@ -1,0 +1,113 @@
+#include "UIDesignerWindow.h"
+#include "UI/EditorIcons.h"
+
+namespace Kans
+{
+    AssetEditorWindow::Config UIDesignerWindow::WindowConfig()
+    {
+        AssetEditorWindow::Config config;
+        config.Kind         = "UIDesigner";
+        config.Title        = "UI Designer";
+        config.DocumentIcon = ICON_FA_DESKTOP;
+        const ImGuiWindowFlags fixed = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
+        AssetEditorWindow::InnerPanel tree {UIDesignerPanel::WidgetTreePanel, "Hierarchy", ICON_FA_LIST, PanelDock::Left, true, 0};
+        tree.Under      = UIDesignerPanel::PalettePanel;
+        tree.UnderShare = 0.7f;
+        config.Panels   = {
+            {UIDesignerPanel::PalettePanel, "Palette", ICON_FA_SHAPES, PanelDock::Left, true, 0},
+            tree,
+            {UIDesignerPanel::DesignerPanel, "Designer", ICON_FA_DESKTOP, PanelDock::Center, false, fixed},
+            {UIDesignerPanel::DetailsPanel, "Details", ICON_FA_SLIDERS, PanelDock::Right, true, 0},
+        };
+        config.LeftShare   = 0.2f;
+        config.RightShare  = 0.26f;
+        config.BottomShare = 0.0f;
+        return config;
+    }
+
+    UIDesignerWindow::UIDesignerWindow() : m_Window(WindowConfig()) {}
+
+    std::vector<UIDesignerPanel*> UIDesignerWindow::Documents() const
+    {
+        std::vector<UIDesignerPanel*> documents;
+        for (size_t i = 0; i < m_Window.DocumentCount(); ++i)
+            documents.push_back(static_cast<UIDesignerPanel*>(&m_Window.GetDocument(i)));
+        for (size_t i = 0; i < m_Window.MainDocumentCount(); ++i)
+            documents.push_back(static_cast<UIDesignerPanel*>(&m_Window.GetMainDocument(i)));
+        return documents;
+    }
+
+    void UIDesignerWindow::Apply(UIDesignerPanel& document) const
+    {
+        document.Bind(m_Service);
+        document.SetAssetChoices(m_Choices);
+        document.SetRenderer(m_Renderer, m_PreviewAssets);
+        document.SetResolvers(m_UIResolver, m_FontResolver);
+        document.ShareSceneBackdrop(m_Scene);
+    }
+
+    void UIDesignerWindow::Bind(EditorAssetImportService* service)
+    {
+        m_Service = service;
+        for (UIDesignerPanel* document : Documents())
+            document->Bind(service);
+    }
+    void UIDesignerWindow::SetAssetChoices(std::vector<EditorAssetChoice> choices)
+    {
+        m_Choices = std::move(choices);
+        for (UIDesignerPanel* document : Documents())
+            document->SetAssetChoices(m_Choices);
+    }
+    void UIDesignerWindow::SetRenderer(std::shared_ptr<Renderer> renderer, std::shared_ptr<RenderAssetCache> assets)
+    {
+        m_Renderer      = std::move(renderer);
+        m_PreviewAssets = std::move(assets);
+        for (UIDesignerPanel* document : Documents())
+            document->SetRenderer(m_Renderer, m_PreviewAssets);
+    }
+    void UIDesignerWindow::SetResolvers(UIAssetResolver ui, UIInstance::FontResolver fonts)
+    {
+        m_UIResolver   = std::move(ui);
+        m_FontResolver = std::move(fonts);
+        for (UIDesignerPanel* document : Documents())
+            document->SetResolvers(m_UIResolver, m_FontResolver);
+    }
+    void UIDesignerWindow::SetScene(UIDesignerPanel::SceneSource scene, UIDesignerPanel::SceneRenderer render,
+                                    UIDesignerPanel::SceneVersion version)
+    {
+        // The documents share m_Scene: setting it through one sets it for all.
+        UIDesignerPanel::SceneBackdrop& shared = *m_Scene;
+        shared.Source                          = std::move(scene);
+        shared.Render                          = std::move(render);
+        shared.Version                         = std::move(version);
+        shared.Image                           = {};
+        shared.Shown.reset();
+    }
+    void UIDesignerWindow::ClearSceneBackdrop()
+    {
+        m_Scene->Image = {};
+        m_Scene->Shown.reset();
+        for (UIDesignerPanel* document : Documents())
+            document->ClearSceneBackdrop();
+    }
+
+    UIDesignerPanel* UIDesignerWindow::Open(const std::filesystem::path& file)
+    {
+        m_LastError.clear();
+        if (m_Window.Focus(file))
+            return Find(file); // Open already, in either host.
+        auto document = std::make_unique<UIDesignerPanel>();
+        Apply(*document);
+        if (!document->Open(file))
+        {
+            m_LastError = document->Status();
+            return nullptr;
+        }
+        return static_cast<UIDesignerPanel*>(&m_Window.Open(std::move(document)));
+    }
+
+    UIDesignerPanel* UIDesignerWindow::Find(const std::filesystem::path& file) const
+    {
+        return static_cast<UIDesignerPanel*>(m_Window.Find(file));
+    }
+} // namespace Kans

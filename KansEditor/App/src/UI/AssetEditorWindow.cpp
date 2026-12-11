@@ -437,6 +437,8 @@ namespace Kans
             spec.Dock     = inner.Dock;
             spec.Closable = inner.Closable;
             spec.Flags    = inner.Flags;
+            spec.Under      = inner.Under;
+            spec.UnderShare = inner.UnderShare;
             // The panels show the active document of the host the layout is in.
             m_Panels.Register(spec, [this, id = inner.ID] {
                 if (AssetEditorDocument* document = ActiveIn(LayoutHost()))
@@ -1363,6 +1365,14 @@ namespace Kans
                 run = action;
             ImGui::EndDisabled();
             buttons.push_back({action, {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()}, enabled});
+        }
+        if (document)
+        {
+            // The document's own controls follow on the row.
+            ImGui::SameLine(0.0f, Px(12.0f));
+            ImGui::PushID(document);
+            document->DrawToolbarExtras();
+            ImGui::PopID();
         }
         ImGui::SetCursorScreenPos({at.x, at.y + height});
         if (run)

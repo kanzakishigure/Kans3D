@@ -54,6 +54,7 @@ namespace Kans
         m_ContentBrowserPanel.InstallSettingsHandler();
         m_TimelinePanel.InstallSettingsHandler();
         m_MaterialEditor.Window().InstallSettingsHandler();
+        m_UIDesigner.Window().InstallSettingsHandler();
         // The splash keeps the window's own titlebar, so it can be moved and closed while loading.
         m_Titlebar.Attach(Application::Get().GetWindow());
         Application::Get().GetWindow().SetTitle(m_ProjectFile.stem().u8string() + " - Kans3D Editor");
@@ -71,7 +72,7 @@ namespace Kans
     {
         // Every unsaved asset of the asset editors (their windows and the major tabs) asks first, then the scene.
         MainWindowCommands::CloseRequest request;
-        request.Editors       = {&m_MaterialEditor.Window()};
+        request.Editors       = AssetEditors();
         request.SceneModified = [this] { return m_History.IsModified(); };
         request.ConfirmScene  = [this](std::function<void()> then) { ConfirmDiscard("closing the editor", std::move(then)); };
         request.Close         = [] { Application::Get().Close(); };
@@ -161,11 +162,9 @@ namespace Kans
         m_ThumbnailRenderer =
             CreateScope<MaterialPreviewRenderer>(m_Viewport->GetRenderer(), nullptr, m_Viewport->GetEnvironment());
         m_MaterialEditor.SetPreviewRenderer(m_MaterialPreview.get());
-        m_UIDesignerPanel.SetScene([this] { return m_ActiveScene; },
-                                   [this](const Ref<Scene>& scene, glm::uvec2 size) {
-                                       return RenderUIDesignerScene(scene, size);
-                                   },
-                                   [this] { return m_History.Version(); });
+        m_UIDesigner.SetScene([this] { return m_ActiveScene; },
+                              [this](const Ref<Scene>& scene, glm::uvec2 size) { return RenderUIDesignerScene(scene, size); },
+                              [this] { return m_History.Version(); });
         m_ContentBrowserPanel.SetMaterialThumbnailProvider(
             [this](const std::filesystem::path& file, uint32_t size) { return MaterialThumbnail(file, size); });
         m_PropertiesPanel.SetMaterialThumbnailProvider(
@@ -241,6 +240,7 @@ namespace Kans
         m_ContentBrowserPanel.UninstallSettingsHandler();
         m_TimelinePanel.UninstallSettingsHandler();
         m_MaterialEditor.Window().UninstallSettingsHandler();
+        m_UIDesigner.Window().UninstallSettingsHandler();
         m_ContentBrowserPanel.Bind(nullptr);
         m_ContentBrowserPanel.SetOpenFileCallback({});
         m_ContentBrowserPanel.SetCreateMaterialCallback({});
@@ -271,7 +271,7 @@ namespace Kans
         m_ProjectSettingsPanel.SetAssetChoices({});
         m_ProjectSettingsPanel.SetAudioChangedCallback({});
         m_PluginsPanel.Bind({});
-        m_UIDesignerPanel.Bind(nullptr);
+        m_UIDesigner.Bind(nullptr);
         m_MaterialEditor.Bind(nullptr);
         m_VfxModuleEditors.clear(); // Waits for a running module compile.
         m_VfxSystemEditors.clear();
@@ -306,9 +306,9 @@ namespace Kans
         Input::SetGameWindow(nullptr);
         m_GameClient.reset();
         // The UI Designer's preview and scene backdrop hold asset leases.
-        m_UIDesignerPanel.SetRenderer({}, {});
-        m_UIDesignerPanel.SetScene({}, {});
-        m_UIDesignerPanel.SetResolvers({}, {});
+        m_UIDesigner.SetRenderer({}, {});
+        m_UIDesigner.SetScene({}, {});
+        m_UIDesigner.SetResolvers({}, {});
         m_UIDesignerScene.reset();
         (void)m_Preferences.Flush();
         if (m_Viewport)

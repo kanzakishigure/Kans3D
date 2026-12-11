@@ -52,6 +52,9 @@ namespace Kans
         // Another window's panel shown in this layout only as its status-bar drawer: never docked here, not in the
         // Window menu, and its drawer has no Dock in Layout.
         bool DrawerOnly = false;
+        // In the default layout: under this panel (its dock area is split), taking `UnderShare` of its height.
+        std::string Under;
+        float       UnderShare = 0.5f;
     };
 
     // Owns the editor's dockable windows. Each panel registers a function that

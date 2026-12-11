@@ -137,7 +137,7 @@ namespace Kans
             m_ProjectConfig.OcclusionStaleFrames     = audio.OcclusionStaleFrames;
         });
         m_PluginsPanel.Bind(m_ProjectFile);
-        m_UIDesignerPanel.Bind(m_AssetImports.get());
+        m_UIDesigner.Bind(m_AssetImports.get());
         ComponentEditors::SetMotionPresetDirectories(SecondaryMotionEditing::BuiltInPresetDirectory(),
                                                      SecondaryMotionEditing::ProjectPresetDirectory(config.RootDirectory));
         m_ContentBrowserPanel.SetOpenFileCallback([this](const std::filesystem::path& path) {
@@ -201,10 +201,7 @@ namespace Kans
             else if (path.extension() == ".ragdoll")
                 OpenRagdollFile(path, m_HierarchyPanel.GetSelected());
             else if (path.extension() == ".kui")
-            {
-                if (m_UIDesignerPanel.Open(path))
-                    m_Panels.Open(PanelID::UIDesigner);
-            }
+                OpenUIAsset(path);
             else
                 OpenImporter(path);
         });
@@ -220,8 +217,9 @@ namespace Kans
             if (auto text = SerializeUISource(data); std::holds_alternative<std::string>(text))
             {
                 std::ofstream(file, std::ios::binary) << std::get<std::string>(text);
-                if (m_UIDesignerPanel.Open(file))
-                    m_UIDesignerPanel.Save(), m_Panels.Open(PanelID::UIDesigner);
+                if (OpenUIAsset(file))
+                    if (UIDesignerPanel* document = m_UIDesigner.Find(file))
+                        document->Save(); // Builds it, so the project lists it.
             }
         });
         m_ContentBrowserPanel.SetCreateTimelineCallback([this](const std::filesystem::path& directory) {
@@ -327,7 +325,7 @@ namespace Kans
         m_MaterialEditor.SetAssetChoices(choices);
         m_AnimatorGraphPanel.SetAssetChoices(choices);
         m_TimelinePanel.SetAssetChoices(choices);
-        m_UIDesignerPanel.SetAssetChoices(choices);
+        m_UIDesigner.SetAssetChoices(choices);
         m_RagdollEditor.SetAssetChoices(choices);
         m_AudioEventPanel.SetAssetChoices(choices);
         m_MusicSetPanel.SetAssetChoices(choices);
@@ -362,9 +360,9 @@ namespace Kans
         m_ViewportPanel.SetAssetManager(m_Assets.get());
         m_RenderTexturePanel.SetResources(m_Viewport->GetAssetCache());
         m_MaterialPreview->SetResources(m_Viewport->GetAssetCache(), m_Viewport->GetEnvironment());
-        m_UIDesignerPanel.SetRenderer(m_Viewport->GetRenderer(), m_Viewport->GetAssetCache());
+        m_UIDesigner.SetRenderer(m_Viewport->GetRenderer(), m_Viewport->GetAssetCache());
         // The designer resolves nested UI and fonts as the game does.
-        m_UIDesignerPanel.SetResolvers(
+        m_UIDesigner.SetResolvers(
             [assets = m_Assets.get()](AssetID id) -> Ref<const UIAsset> {
                 auto s = assets->Request<UIAsset>(id);
                 return s.IsReady() ? s.Asset : Ref<const UIAsset>();
@@ -972,7 +970,7 @@ namespace Kans
         m_VideoPreview.End();
         m_PendingVideoTargets.Clear();
         // It renders the scene being left; the designer renders the new one when shown.
-        m_UIDesignerPanel.ClearSceneBackdrop();
+        m_UIDesigner.ClearSceneBackdrop();
         m_UIDesignerScene.reset();
         m_ActiveScene = std::move(scene);
         auto visibilityKey = EditorVisibilityStore::ProjectKey(path, KansFileSystem::GetProjectRoot());

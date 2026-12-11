@@ -95,6 +95,9 @@ namespace Kans
     UIRect                                   UIDecodeRect(const YAML::Node&);
     std::variant<UIData, AssetError>         ParseUISource(const std::byte*, size_t);
     std::variant<std::string, AssetError>    SerializeUISource(const UIData&);
+    // The source text as SerializeUISource writes it, without checking the data first (an editor's snapshot of
+    // data that may not save yet).
+    std::string                              DumpUISource(const UIData&);
     std::variant<std::monostate, AssetError> ValidateUI(const UIData&);
     std::map<AssetID, AssetType>             UIDependencies(const UIData&);
     // Applies a typed property (or common Visible/Enabled/Rect); reports invalid names/values.
