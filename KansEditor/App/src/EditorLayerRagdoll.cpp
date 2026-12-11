@@ -23,7 +23,7 @@ namespace Kans
 
     void EditorLayer::BindRagdolls()
     {
-        m_RagdollEditor.SetReadOnly(
+        m_Ragdolls.SetReadOnly(
             [this](const std::filesystem::path& file) { return m_AssetImports && m_AssetImports->IsReadOnly(file); });
         PropertiesPanel::RagdollActions actions;
         actions.Open   = [this](AssetID ragdoll) { OpenRagdollAsset(ragdoll); };
@@ -36,57 +36,37 @@ namespace Kans
             else
                 m_PendingVfxSystems.push_back(file);
         });
-        m_RagdollEditor.SetSavedCallback([this](const std::filesystem::path& file) {
+        m_Ragdolls.SetSavedCallback([this](const std::filesystem::path& file) {
             CORE_INFO("{}: {}", file.filename().u8string(), BuildSavedSource(m_AssetImports.get(), file));
             m_ContentBrowserPanel.Refresh();
         });
-        m_RagdollEditor.SetPreviewRenderer(
-            [this](const Ref<Scene>& scene, const EditorCamera& camera, glm::uvec2 size, const std::vector<GizmoDraw>& gizmo) {
-                return RenderRagdollPreview(scene, camera, size, gizmo);
-            });
+        m_Ragdolls.SetPreviewRenderer([this](RagdollPreviewRenderer& renderer, const Ref<Scene>& scene, const EditorCamera& camera,
+                                             glm::uvec2 size, const std::vector<GizmoDraw>& gizmo) {
+            return RenderRagdollPreview(renderer, scene, camera, size, gizmo);
+        });
         m_ContentBrowserPanel.SetCreateRagdollCallback(
             [this](const std::filesystem::path& model) { CreateRagdollForModel(model); });
         m_ContentBrowserPanel.SetCreateRagdollFromSkeletonCallback([this](AssetID skeleton) { CreateRagdollForSkeleton(skeleton); });
         m_ViewportPanel.SetWheelSelection([this](Entity vehicle) { return m_PropertiesPanel.GetSelectedWheel(vehicle); });
     }
 
-    uintptr_t EditorLayer::RenderRagdollPreview(const Ref<Scene>& scene, const EditorCamera& camera, glm::uvec2 size,
-                                                const std::vector<GizmoDraw>& gizmo)
+    uintptr_t EditorLayer::RenderRagdollPreview(RagdollPreviewRenderer& renderer, const Ref<Scene>& scene, const EditorCamera& camera,
+                                                glm::uvec2 size, const std::vector<GizmoDraw>& gizmo)
     {
         if (!m_Viewport || !m_Assets)
             return 0;
-        m_RagdollPreview.SetAssetManager(m_Assets.get());
-        return m_RagdollPreview.Render(scene, camera, size, gizmo, m_ActiveScene.get());
+        renderer.SetAssetManager(m_Assets.get());
+        return renderer.Render(scene, camera, size, gizmo, m_ActiveScene.get());
     }
 
     void EditorLayer::OpenRagdollFile(const std::filesystem::path& file, Entity character)
     {
-        m_RagdollEditor.SetAssetManager(m_Assets.get());
-        std::optional<RagdollEditing::PreviewSource> source;
-        // From a character: its skeleton, model and controller (pose matching follows it).
-        if (character && character.HasComponent<AnimatorComponent>())
-        {
-            const auto& a = character.GetComponent<AnimatorComponent>();
-            if (a.SkeletonSource)
-            {
-                RagdollEditing::PreviewSource s;
-                s.Skeleton       = a.Skeleton;
-                s.SkeletonSource = a.SkeletonSource;
-                s.Controller     = a.Controller;
-                if (character.HasComponent<PrefabInstanceComponent>())
-                    s.Model = character.GetComponent<PrefabInstanceComponent>().Prefab;
-                source = s;
-            }
-        }
-        const auto open = [this, file, source] {
-            if (!m_RagdollEditor.Open(file, source))
-                Record(AssetError {AssetErrorCode::InvalidData, m_RagdollEditor.Status()});
-        };
-        // Another ragdoll with unsaved edits asks first.
-        if (m_RagdollEditor.IsOpen() && m_RagdollEditor.Session().GetFile() != file)
-            m_RagdollEditor.RequestClose(open);
-        else
-            open();
+        // A tab of the Ragdoll editor, previewing the character (its skeleton, model and controller: pose matching
+        // follows it); a file open already only has its tab focused, keeping the source it was opened with.
+        m_Ragdolls.SetAssetManager(m_Assets.get());
+        m_Ragdolls.Open(file, RagdollEditorWindow::SourceOf(character));
+        if (!m_Ragdolls.LastError().empty())
+            Record(AssetError {AssetErrorCode::InvalidData, m_Ragdolls.LastError()});
     }
 
     void EditorLayer::OpenRagdollAsset(AssetID ragdoll)
@@ -121,10 +101,12 @@ namespace Kans
         const std::string stem =
             SafeStem((model.empty() ? character.GetComponent<TagComponent>().Tag : model.stem().u8string()) + "_Ragdoll");
         const UUID owner = character.GetUUID();
-        m_RagdollEditor.SetAssetManager(m_Assets.get());
-        m_RagdollEditor.BeginCreate(directory, stem, created.Source, created.Mesh, [this, owner](const std::filesystem::path& file) {
-            m_PendingRagdolls.push_back({file, owner});
-        });
+        // A new ragdoll's tab; once Create writes the file, the character gets it when it is imported.
+        m_Ragdolls.SetAssetManager(m_Assets.get());
+        if (!m_Ragdolls.BeginCreate(directory, stem, created.Source, created.Mesh, [this, owner](const std::filesystem::path& file) {
+                m_PendingRagdolls.push_back({file, owner});
+            }))
+            Record(AssetError {AssetErrorCode::InvalidArgument, m_Ragdolls.LastError()});
     }
 
     void EditorLayer::CreateRagdollForModel(const std::filesystem::path& file)
@@ -159,9 +141,9 @@ namespace Kans
             return;
         }
         auto& created = std::get<RagdollEditing::CreateSource>(found);
-        m_RagdollEditor.SetAssetManager(m_Assets.get());
-        m_RagdollEditor.BeginCreate(file.parent_path(), SafeStem(file.stem().u8string() + "_Ragdoll"), created.Source,
-                                    created.Mesh, {});
+        m_Ragdolls.SetAssetManager(m_Assets.get());
+        if (!m_Ragdolls.BeginCreate(file.parent_path(), SafeStem(file.stem().u8string() + "_Ragdoll"), created.Source, created.Mesh, {}))
+            Record(AssetError {AssetErrorCode::InvalidArgument, m_Ragdolls.LastError()});
     }
 
     void EditorLayer::AssignPendingRagdolls()

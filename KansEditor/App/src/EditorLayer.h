@@ -46,7 +46,7 @@
 #include "Panels/ProfilerPanel.h"
 #include "Panels/ProjectSettingsPanel.h"
 #include "Panels/PropertiesPanel.h"
-#include "Panels/RagdollEditorPanel.h"
+#include "Panels/RagdollEditorWindow.h"
 #include "Panels/RenderTexturePanel.h"
 #include "Panels/TimelinePanel.h"
 #include "Panels/UIDesignerWindow.h"
@@ -255,16 +255,15 @@ namespace Kans
         void CreateRagdollForSkeleton(AssetID skeleton);
         void BeginRagdollFromImport(const std::filesystem::path& file, SourceAssetID import, AssetID skeleton);
         void AssignPendingRagdolls();
-        // The preview scene rendered through the ragdoll editor's camera.
-        uintptr_t RenderRagdollPreview(const Ref<Scene>& scene, const EditorCamera& camera, glm::uvec2 size,
-                                       const std::vector<GizmoDraw>& gizmo);
+        // A ragdoll document's preview scene rendered through its camera, with its own renderer.
+        uintptr_t RenderRagdollPreview(RagdollPreviewRenderer& renderer, const Ref<Scene>& scene, const EditorCamera& camera,
+                                       glm::uvec2 size, const std::vector<GizmoDraw>& gizmo);
         struct PendingRagdoll
         {
             std::filesystem::path File;
             UUID                  Entity = 0;
         };
         std::vector<PendingRagdoll> m_PendingRagdolls;
-        RagdollEditorPanel          m_RagdollEditor;
         // The VFX editors' documents (m_VfxModules, m_VfxSystems) opened after this frame's drawing, and the New
         // dialogs.
         std::vector<std::filesystem::path> m_PendingVfxModules;
@@ -291,7 +290,6 @@ namespace Kans
         std::map<std::filesystem::path, std::unique_ptr<VfxSceneDocument>> m_VfxSceneDocuments;
         void BindVfxSceneHandles();
         VfxGizmos::SceneHandles::Source VfxSceneSource(AssetID system, bool forEditing);
-        RagdollPreviewRenderer      m_RagdollPreview;
         // Published Material of a .material source, or invalid.
         AssetID                                  FindPublishedMaterial(const std::filesystem::path& file);
         // Content-browser thumbnail of a .material file: rendered a few per frame,
@@ -463,6 +461,8 @@ namespace Kans
         // A tab per open .vfxmodule, and per open .vfxsystem or .vfxemitter, in the same two hosts.
         VfxModuleEditorWindow m_VfxModules;
         VfxSystemEditorWindow m_VfxSystems;
+        // A tab per open .ragdoll, and per new ragdoll being generated, in the same two hosts.
+        RagdollEditorWindow   m_Ragdolls;
         // The title band's major tabs: Scene and the asset documents open in the main window.
         MajorTabs            m_MajorTabs;
         FrameGraphPanel     m_FrameGraphPanel;

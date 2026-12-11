@@ -13,6 +13,7 @@
 #include "KansEditorCore/EditorCamera.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "KansEditorCore/Physics/RagdollEditing.h"
+#include "UI/AssetEditorWindow.h"
 
 namespace Kans
 {
@@ -50,7 +51,10 @@ namespace Kans
     // primitives, the constraint limit cones and their handles, and the details of the selected
     // body and constraint. Edits are steps of the session's own undo stack; Simulate drops the
     // ragdoll in a private preview scene; Save writes the file and the editor rebuilds it.
-    class RagdollEditorPanel
+    // Each open file is a document of the Ragdoll editor kind (RagdollEditorWindow): its panels are the Skeleton tree,
+    // the Viewport and Details; Save, Revert, Undo and Redo come from the editor's toolbar, menus and shortcuts. A new
+    // ragdoll being generated (BeginCreate) is a document too, until Create writes its file and it becomes that file's.
+    class RagdollEditorPanel : public AssetEditorDocument
     {
     public:
         enum class Selection
@@ -58,6 +62,10 @@ namespace Kans
             Body,
             Constraint
         };
+        // The inner panels (AssetEditorWindow::InnerPanel IDs).
+        static constexpr const char* SkeletonPanel = "Ragdoll.Skeleton";
+        static constexpr const char* ViewportPanel = "Ragdoll.Viewport";
+        static constexpr const char* DetailsPanel  = "Ragdoll.Details";
 
         void SetAssetManager(AssetManager* assets) { m_Assets = assets; }
         void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_Choices = std::move(choices); }
@@ -66,62 +74,90 @@ namespace Kans
         using PreviewRenderer =
             std::function<uintptr_t(const Ref<Scene>&, const EditorCamera&, glm::uvec2, const std::vector<GizmoDraw>&)>;
         void SetPreviewRenderer(PreviewRenderer render) { m_Render = std::move(render); }
-        // After a save: rebuild the file.
         void SetReadOnly(std::function<bool(const std::filesystem::path&)> readOnly)
         {
             m_ReadOnly = std::move(readOnly);
         }
+        // After a save: rebuild the file.
         void SetSavedCallback(std::function<void(const std::filesystem::path&)> saved) { m_Saved = std::move(saved); }
 
         // Opens a .ragdoll; `source` supplies the skeleton and model to preview (looked up through the
-        // asset manager by the asset's skeleton when not given). False with the reason in the status.
+        // asset manager by the asset's skeleton when not given). False with the reason in the status: the
+        // document then says why (IsLoaded false) and reading it again (Revert) uses the same source.
         bool Open(const std::filesystem::path& file, std::optional<RagdollEditing::PreviewSource> source = {});
-        // The generation dialog for a new ragdoll of `source`'s skeleton; Create writes
-        // "<stem>.ragdoll" in `directory` and opens it, then calls `created` with the file.
-        void BeginCreate(const std::filesystem::path&                      directory,
+        // A new ragdoll of `source`'s skeleton, generated in Details; Create writes "<stem>.ragdoll" in
+        // `directory`, this document becomes that file's, and `created` gets the file. False (the status
+        // says why) when the directory is read-only.
+        bool BeginCreate(const std::filesystem::path&                      directory,
                          const std::string&                                stem,
                          const RagdollEditing::PreviewSource&              source,
                          Ref<const MeshAsset>                              mesh,
                          std::function<void(const std::filesystem::path&)> created);
         bool IsOpen() const { return m_Session.IsOpen() || m_Creating; }
-        // Asks before dropping unsaved changes; `closed` runs once it is closed.
-        void RequestClose(std::function<void()> closed = {});
+        bool IsLoaded() const { return m_Session.IsOpen(); }
+        bool IsCreating() const { return m_Creating; }
+        // A generating document's file until Create writes the real one (it names no file on disk).
+        void SetPendingFile(std::filesystem::path file) { m_File = std::move(file); }
 
-        // Its own window; nothing when closed.
-        void Draw();
-        // The panel's contents in the current window (the screenshot test draws them directly).
+        // ---- AssetEditorDocument ----
+        const std::filesystem::path& GetFile() const override { return m_File; }
+        // A new ragdoll is named after the stem it will be created as.
+        std::string GetName() const override;
+        // An edit in progress (a drag, a field, the gizmo, a modal G/R that changed the data) is unsaved too.
+        bool IsDirty() const override { return m_Session.IsOpen() && m_Session.IsDirty(); }
+        // Save, Undo and Redo end an edit in progress first (Save writes it, Undo takes it back as one step).
+        bool Save() override;
+        // Reads the file again (dropping an edit in progress) and clears the history.
+        void Revert() override;
+        bool CanUndo() const override { return m_Session.CanUndo() || m_Session.HasPendingChange(); }
+        bool CanRedo() const override { return m_Session.CanRedo(); }
+        void Undo() override;
+        void Redo() override;
+        void DrawPanel(const std::string& panel) override;
+        // An edit ends (one undo step) when its control lets go or another control takes over.
+        void Update() override { TrackEdit(); }
+        // Regenerate, Simulate / Reset, Pose matching, Frame, and the validation and status.
+        void DrawToolbarExtras() override;
+
+        // The three panels side by side in the current window, with the toolbar's own controls above (the screenshot
+        // test draws them directly).
         void DrawContents();
-        bool HasFocus() const { return m_Focused; }
         // Whether a handle, the gizmo or a modal G/R is changing the data.
         bool IsTransforming() const { return m_Handles.IsDragging() || m_Gizmo.IsDragging() || m_Modal.IsActive(); }
         const Gizmo::HandleContext&  Handles() const { return m_Handles; }
         const Gizmo::ModalTransform& Modal() const { return m_Modal; }
         static constexpr Gizmo::HandleId GizmoHandleId = 0x7261676467697a6dull;
-        bool Save();
-        bool Undo();
-        bool Redo();
 
-        RagdollEditing::RagdollSession& Session() { return m_Session; }
-        RagdollEditing::RagdollPreview& Preview() { return m_Preview; }
-        EditorCamera&                   Camera() { return m_Camera; }
-        const std::string&              Status() const { return m_Status; }
-        void                            Select(const std::string& bone, Selection kind = Selection::Body);
+        RagdollEditing::RagdollSession&      Session() { return m_Session; }
+        RagdollEditing::RagdollPreview&      Preview() { return m_Preview; }
+        const RagdollEditing::PreviewSource& Source() const { return m_Source; }
+        EditorCamera&                        Camera() { return m_Camera; }
+        const std::string&                   Status() const { return m_Status; }
+        void                                 Select(const std::string& bone, Selection kind = Selection::Body);
+        const std::vector<std::string>&      Selected() const { return m_Selected; }
+        Selection                            SelectionKind() const { return m_Kind; }
+        int                                  GizmoOperation() const { return m_GizmoOperation; }
         // Options of the generation dialog.
         RagdollGenerationOptions& Options() { return m_Options; }
+        // For tests: the Generate group's Create button as the last frame drew it (empty when not drawn).
+        ImRect CreateButtonRect() const { return m_CreateRect; }
 
     private:
-        void DrawToolbar();
         void DrawTree();
         void DrawViewport(ImVec2 size);
         void DrawDetails();
         void DrawGenerate();
-        void DrawClosePrompt();
+        void Create();
         void Frame();
         bool ToScreen(glm::vec3 point, ImVec2& out) const;
         // The skeleton (from the preview) and its asset ID.
         const SkeletonData* Skeleton() const { return m_Preview.GetSkeleton(); }
         // Starts an edit gesture (a drag or a field) from the committed data.
         void Edited(const RagdollData& data);
+        // Ends the edit in progress: a transform stops where it is and the control holding the edit lets go without
+        // writing its value back; with `keep` the change becomes a step.
+        void EndEdit(bool keep);
+        void TrackEdit();
 
         AssetManager*                  m_Assets = nullptr;
         PreviewRenderer                m_Render;
@@ -129,13 +165,16 @@ namespace Kans
         std::function<bool(const std::filesystem::path&)> m_ReadOnly;
         std::function<void(const std::filesystem::path&)> m_Saved;
 
+        std::filesystem::path                        m_File;
+        std::optional<RagdollEditing::PreviewSource> m_OpenSource; // As the file was opened (read again with it).
         RagdollEditing::RagdollSession m_Session;
         RagdollEditing::RagdollPreview m_Preview;
         RagdollEditing::PreviewSource  m_Source;
         Ref<const MeshAsset>           m_Mesh;
         EditorCamera                   m_Camera;
         ImVec2                         m_Min {}, m_Max {};
-        bool                           m_Focused = false, m_Framed = false, m_WindowOpen = true;
+        bool                           m_Framed = false;
+        ImGuiID                        m_EditHolder = 0; // The control holding the edit in progress.
 
         std::vector<std::string> m_Selected; // Bones; the first is the primary.
         Selection                m_Kind      = Selection::Body;
@@ -163,7 +202,7 @@ namespace Kans
         std::filesystem::path                             m_CreateDirectory;
         std::string                                       m_CreateStem;
         std::function<void(const std::filesystem::path&)> m_Created;
-        bool                                              m_SimulateRequested = false;
+        ImRect                                            m_CreateRect;
         std::string                                       m_Status;
     };
 } // namespace Kans

@@ -57,6 +57,7 @@ namespace Kans
         m_UIDesigner.Window().InstallSettingsHandler();
         m_VfxModules.Window().InstallSettingsHandler();
         m_VfxSystems.Window().InstallSettingsHandler();
+        m_Ragdolls.Window().InstallSettingsHandler();
         // The splash keeps the window's own titlebar, so it can be moved and closed while loading.
         m_Titlebar.Attach(Application::Get().GetWindow());
         Application::Get().GetWindow().SetTitle(m_ProjectFile.stem().u8string() + " - Kans3D Editor");
@@ -245,6 +246,7 @@ namespace Kans
         m_UIDesigner.Window().UninstallSettingsHandler();
         m_VfxModules.Window().UninstallSettingsHandler();
         m_VfxSystems.Window().UninstallSettingsHandler();
+        m_Ragdolls.Window().UninstallSettingsHandler();
         m_ContentBrowserPanel.Bind(nullptr);
         m_ContentBrowserPanel.SetOpenFileCallback({});
         m_ContentBrowserPanel.SetCreateMaterialCallback({});
@@ -302,11 +304,11 @@ namespace Kans
         m_AudioPreview.Bind(nullptr, nullptr);
         m_TimelinePanel.SetAudioEngine(nullptr);
         m_PendingAudio.clear();
-        // The ragdoll editor's preview scene and its renderer hold asset leases.
-        m_RagdollEditor.SetPreviewRenderer({});
-        m_RagdollEditor.SetAssetManager(nullptr);
-        m_RagdollEditor.Preview().SetSource({}, nullptr);
-        m_RagdollPreview.Reset();
+        // The ragdoll documents' preview scenes and their renderers hold asset leases: every document goes, unsaved or
+        // not (the close request has asked).
+        m_Ragdolls.Window().DiscardAll();
+        m_Ragdolls.SetPreviewRenderer({});
+        m_Ragdolls.SetAssetManager(nullptr);
         // The Play window's client holds asset leases too.
         m_PlayWindow.Close();
         Input::SetGameWindow(nullptr);

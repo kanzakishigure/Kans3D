@@ -177,6 +177,8 @@ namespace Kans::RagdollEditing
         bool Apply(const std::string& label, const std::function<bool(RagdollData&)>& edit);
         bool CanUndo() const { return !m_Undo.empty(); }
         bool CanRedo() const { return !m_Redo.empty(); }
+        // Changed since the last step (an edit in progress, not yet a step).
+        bool HasPendingChange() const { return m_Open && !Equal(m_Data, m_Committed); }
         bool Undo();
         bool Redo();
         std::vector<std::string> UndoLabels() const;

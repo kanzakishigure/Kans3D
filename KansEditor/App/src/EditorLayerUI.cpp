@@ -77,6 +77,7 @@ namespace Kans
         BindAssetEditor(m_UIDesigner.Window(), browser, console);
         BindAssetEditor(m_VfxModules.Window(), browser, console);
         BindAssetEditor(m_VfxSystems.Window(), browser, console);
+        BindAssetEditor(m_Ragdolls.Window(), browser, console);
         m_MajorTabs.KeepWithScene(PanelID::Viewport); // The viewport renders in its panel: never behind an asset tab.
         m_Panels.Register(spec(PanelID::Stats, "Stats", ICON_FA_CHART_LINE, PanelCategory::Debug, PanelDock::Left, true),
                           [this] { DrawStats(); });
@@ -209,7 +210,7 @@ namespace Kans
         return false;
     }
 
-    std::vector<AssetEditorWindow*> EditorLayer::AssetEditors() { return {&m_MaterialEditor.Window(), &m_UIDesigner.Window(), &m_VfxModules.Window(), &m_VfxSystems.Window()}; }
+    std::vector<AssetEditorWindow*> EditorLayer::AssetEditors() { return {&m_MaterialEditor.Window(), &m_UIDesigner.Window(), &m_VfxModules.Window(), &m_VfxSystems.Window(), &m_Ragdolls.Window()}; }
 
     void EditorLayer::BindAssetEditor(AssetEditorWindow& editor, const PanelSpec& browser, const PanelSpec& console)
     {
@@ -308,6 +309,7 @@ namespace Kans
         m_UIDesigner.Draw();
         m_VfxModules.Draw();
         m_VfxSystems.Draw();
+        m_Ragdolls.Draw();
         // The camera and View menu as this frame left them; written a second after they settle.
         if (m_ViewState)
             m_ViewState->Track(m_ViewportPanel.GetCameraState(),
@@ -344,7 +346,6 @@ namespace Kans
             ImGui::EndPopup();
         }
         DrawClothInfo();
-        m_Panels.DrawStandalone("RagdollEditor", "Ragdoll Editor", [this] { m_RagdollEditor.Draw(); });
         DrawVfxDialogs();
         // Bottom right of the editor window, above every panel, wherever the panels are docked.
         m_ProgressPopup.Draw(m_Progress, std::nullopt);
@@ -564,8 +565,7 @@ namespace Kans
             m_RenderTexturePanel.HasFocus() ||
             m_MaterialParameterCollectionPanel.HasFocus() || m_PhysicsMaterialPanel.HasFocus() ||
             m_AudioMixerPanel.HasFocus() || m_AudioEventPanel.HasFocus() || m_AudioAttenuationPanel.HasFocus() ||
-            m_MusicSetPanel.HasFocus() || m_ActionMarkersPanel.HasFocus() || m_TimelinePanel.HasFocus() ||
-            m_RagdollEditor.HasFocus();
+            m_MusicSetPanel.HasFocus() || m_ActionMarkersPanel.HasFocus() || m_TimelinePanel.HasFocus();
         // The asset editors first (a separate window or an asset's major tab with the keyboard: Ctrl+S, Ctrl+Z, Ctrl+Y
         // and Ctrl+Space act on its document and layout, not the scene).
         const auto route    = MainWindowCommands::RouteAssetShortcuts(m_MajorTabs, AssetEditors(), others);

@@ -9,7 +9,6 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
-#include "UI/FloatingWindows.h"
 #include "Kans3D/Renderer/DebugDraw.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Scene.h"
@@ -111,10 +110,22 @@ namespace Kans
 
     bool RagdollEditorPanel::Open(const std::filesystem::path& file, std::optional<Edit::PreviewSource> source)
     {
-        auto loaded = Edit::LoadRagdollFile(file);
+        m_File       = file;
+        m_OpenSource = source;
+        m_Creating = m_ShowGenerate = false;
+        m_EditHolder                = 0;
+        auto loaded                 = Edit::LoadRagdollFile(file);
         if (const auto* error = std::get_if<AssetError>(&loaded))
         {
-            m_Status = error->Message;
+            // The document says why; reading it again (Revert, or opening it again) tries once more.
+            m_Status = "Cannot read " + file.filename().u8string() + ": " + error->Message;
+            if (m_Session.IsOpen())
+                m_Session.Close();
+            m_Preview.Reset();
+            m_Handles.Reset();
+            m_Modal.Reset();
+            m_Gizmo.Reset();
+            m_Selected.clear();
             return false;
         }
         auto data = std::get<RagdollData>(std::move(loaded));
@@ -140,22 +151,21 @@ namespace Kans
             }
             source = found;
         }
-        m_Creating = false;
         m_Session.Begin(file, std::move(data));
         m_Source = *source;
         m_Preview.SetSource(m_Source, m_Assets);
         m_Framed = false;
         m_Handles.Reset();
         m_Modal.Reset();
+        m_Gizmo.Reset();
         m_Selected.clear();
         if (!m_Session.GetData().Bodies.empty())
             Select(m_Session.GetData().Bodies.front().Bone);
         m_Status = m_Source.SkeletonSource ? std::string() : "The skeleton did not load; limits and preview are unavailable";
-        m_WindowOpen = true;
         return true;
     }
 
-    void RagdollEditorPanel::BeginCreate(const std::filesystem::path&                      directory,
+    bool RagdollEditorPanel::BeginCreate(const std::filesystem::path&                      directory,
                                          const std::string&                                stem,
                                          const Edit::PreviewSource&                        source,
                                          Ref<const MeshAsset>                              mesh,
@@ -164,7 +174,7 @@ namespace Kans
         if (m_ReadOnly && m_ReadOnly(directory))
         {
             m_Status = "Plugin content is read-only; choose a project folder for the new ragdoll";
-            return;
+            return false;
         }
         if (m_Session.IsOpen())
             m_Session.Close();
@@ -177,28 +187,15 @@ namespace Kans
         m_Mesh            = std::move(mesh);
         m_Options         = {};
         m_Preview.SetSource(m_Source, m_Assets);
-        m_Framed     = false;
-        m_WindowOpen = true;
+        m_Framed = false;
         m_Status.clear();
         m_Selected.clear();
+        return true;
     }
 
-    void RagdollEditorPanel::RequestClose(std::function<void()> closed)
+    std::string RagdollEditorPanel::GetName() const
     {
-        if (m_Creating)
-        {
-            m_Creating = m_ShowGenerate = false;
-            m_Preview.Reset();
-            if (closed)
-                closed();
-            return;
-        }
-        m_Session.RequestClose([this, closed] {
-            m_Preview.Reset();
-            m_Selected.clear();
-            if (closed)
-                closed();
-        });
+        return m_Creating ? m_CreateStem : AssetEditorDocument::GetName();
     }
 
     void RagdollEditorPanel::Select(const std::string& bone, Selection kind)
@@ -206,6 +203,56 @@ namespace Kans
         m_Selected  = {bone};
         m_Kind      = kind;
         m_Primitive = 0;
+    }
+
+    namespace
+    {
+        // The control holding an edit lets go without writing its value back (a text field that lost the keyboard
+        // writes its text on its next frame).
+        void ReleaseControl(ImGuiID holder)
+        {
+            if (!ImGui::GetCurrentContext() || holder == 0)
+                return;
+            if (ImGui::GetActiveID() == holder)
+                ImGui::ClearActiveID();
+            ImGui::GetCurrentContext()->InputTextDeactivatedState.ID = 0;
+        }
+    } // namespace
+
+    void RagdollEditorPanel::EndEdit(bool keep)
+    {
+        // A handle, the gizmo or a modal G/R stops where it is: the data it wrote stays.
+        if (m_Handles.IsDragging())
+            m_Handles.Reset();
+        if (m_Gizmo.IsDragging())
+            m_Gizmo.Reset();
+        if (m_Modal.IsActive())
+            m_Modal.Reset();
+        m_GizmoWasUsing = m_ModalWasActive = false;
+        ReleaseControl(m_EditHolder);
+        m_EditHolder = 0;
+        if (keep)
+            m_Session.Commit();
+    }
+
+    void RagdollEditorPanel::TrackEdit()
+    {
+        if (!m_Session.IsOpen())
+        {
+            m_EditHolder = 0;
+            return;
+        }
+        // A finished interaction (a drag, a field, the gizmo, a modal G/R) becomes one undo step: when its control
+        // lets go, or when another control takes over (a press straight from one field into another).
+        const ImGuiID active = ImGui::GetActiveID();
+        if (!IsTransforming() && m_Session.HasPendingChange())
+        {
+            const bool letGo     = active == 0 && !ImGui::IsMouseDown(ImGuiMouseButton_Left);
+            const bool takenOver = m_EditHolder != 0 && active != m_EditHolder;
+            if (letGo || takenOver)
+                m_Session.Commit();
+        }
+        m_EditHolder = m_Session.HasPendingChange() ? active : 0;
     }
 
     bool RagdollEditorPanel::Save()
@@ -217,6 +264,7 @@ namespace Kans
             m_Status = "Plugin content is read-only";
             return false;
         }
+        EndEdit(true); // The edit in progress is part of what is written.
         if (auto error = m_Session.Save())
         {
             m_Status = error->Message;
@@ -228,77 +276,80 @@ namespace Kans
         return true;
     }
 
-    bool RagdollEditorPanel::Undo()
+    void RagdollEditorPanel::Revert()
     {
-        m_Handles.Reset();
-        return m_Session.Undo();
+        if (m_Creating)
+            return; // Nothing is written yet.
+        EndEdit(false); // Dropped: the file's data replaces it.
+        if (m_Session.IsOpen())
+        {
+            const auto file = m_File;
+            Open(file, m_Source);
+        }
+        else
+        {
+            const auto file = m_File;
+            Open(file, m_OpenSource);
+        }
     }
 
-    bool RagdollEditorPanel::Redo()
+    void RagdollEditorPanel::Undo()
     {
+        EndEdit(true); // The edit in progress is the step taken back.
         m_Handles.Reset();
-        return m_Session.Redo();
+        m_Session.Undo();
+    }
+
+    void RagdollEditorPanel::Redo()
+    {
+        EndEdit(true);
+        m_Handles.Reset();
+        m_Session.Redo();
     }
 
     void RagdollEditorPanel::Edited(const RagdollData& data) { m_Session.Change(data); }
 
-    // ---------------------------------------------------------------------- window
+    // ---------------------------------------------------------------------- panels
 
-    void RagdollEditorPanel::Draw()
+    void RagdollEditorPanel::DrawPanel(const std::string& panel)
     {
         if (!IsOpen())
-            return;
-        ImGui::SetNextWindowSize({1100.0f, 640.0f}, ImGuiCond_FirstUseEver);
-        bool        open  = true;
-        std::string title = std::string(ICON_FA_PERSON_FALLING "  Ragdoll Editor");
-        if (m_Session.IsOpen())
-            title += "  " + m_Session.GetFile().filename().u8string() + (m_Session.IsDirty() ? " *" : "");
-        title += "###RagdollEditor";
-        if (FloatingWindows::BeginWindow(title.c_str(), &open))
-            DrawContents();
-        else
-            m_Focused = false;
-        ImGui::End();
-        if (!open)
-            RequestClose();
-        DrawClosePrompt();
-    }
-
-    void RagdollEditorPanel::DrawClosePrompt()
-    {
-        if (m_Session.IsAskingToClose() && !ImGui::IsPopupOpen("Unsaved ragdoll"))
-            ImGui::OpenPopup("Unsaved ragdoll");
-        if (ImGui::BeginPopupModal("Unsaved ragdoll", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
         {
-            ImGui::Text("Save the changes to %s before closing?", m_Session.GetFile().filename().u8string().c_str());
-            if (ImGui::Button(ICON_FA_FLOPPY_DISK "  Save"))
-                m_Session.ResolveClose(UnsavedChanges::Choice::Save, [this] { return Save(); }), ImGui::CloseCurrentPopup();
-            ImGui::SameLine();
-            if (ImGui::Button("Don't save"))
-                m_Session.ResolveClose(UnsavedChanges::Choice::Discard), ImGui::CloseCurrentPopup();
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel"))
-                m_Session.ResolveClose(UnsavedChanges::Choice::Cancel), ImGui::CloseCurrentPopup();
-            ImGui::EndPopup();
+            ImGui::TextWrapped("%s", m_Status.empty() ? "Open a .ragdoll from the Content Browser or a Ragdoll component." : m_Status.c_str());
+            return;
+        }
+        if (panel == SkeletonPanel)
+            DrawTree();
+        else if (panel == ViewportPanel)
+        {
+            const ImVec2 avail = ImGui::GetContentRegionAvail();
+            DrawViewport({std::max(avail.x, 8.0f), std::max(avail.y, 8.0f)});
+        }
+        else if (panel == DetailsPanel)
+        {
+            // A value typed into a field applies as it is typed: it is an edit in progress (unsaved, ended by Save,
+            // Undo and Revert), never text that waits for the field to let go.
+            ImGui::PushItemFlag(ImGuiItemFlags_LiveEditOnInputScalar, true);
+            if (m_Creating || m_ShowGenerate)
+                DrawGenerate();
+            DrawDetails();
+            ImGui::PopItemFlag();
         }
     }
 
     void RagdollEditorPanel::DrawContents()
     {
-        m_Focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-        DrawToolbar();
-        if (m_Creating || m_ShowGenerate)
-            DrawGenerate();
-        if (!m_Session.IsOpen() && !m_Creating)
+        DrawToolbarExtras();
+        if (!IsOpen())
         {
-            ImGui::TextDisabled("Open a .ragdoll from the Content Browser or a Ragdoll component.");
+            DrawPanel(DetailsPanel);
             return;
         }
         const float  treeWidth = EditorTheme::Px(220.0f), detailsWidth = EditorTheme::Px(330.0f);
         const ImVec2 avail     = ImGui::GetContentRegionAvail();
         const float  spacing   = ImGui::GetStyle().ItemSpacing.x;
         ImGui::BeginChild("##tree", {treeWidth, avail.y}, ImGuiChildFlags_Borders);
-        DrawTree();
+        DrawPanel(SkeletonPanel);
         ImGui::EndChild();
         ImGui::SameLine();
         const float viewWidth = std::max(EditorTheme::Px(120.0f), avail.x - treeWidth - detailsWidth - 2 * spacing);
@@ -307,47 +358,29 @@ namespace Kans
         ImGui::EndChild();
         ImGui::SameLine();
         ImGui::BeginChild("##details", {0.0f, avail.y});
-        DrawDetails();
+        DrawPanel(DetailsPanel);
         ImGui::EndChild();
-        // A finished interaction (a drag, a field, the gizmo, a modal G/R) becomes one undo step.
-        if (m_Session.IsOpen() && !m_Handles.IsDragging() && !m_Modal.IsActive() && !ImGui::IsAnyItemActive() &&
-            !ImGui::IsMouseDown(ImGuiMouseButton_Left))
-            m_Session.Commit();
-        if (m_Focused && !ImGui::GetIO().WantTextInput && ImGui::GetIO().KeyCtrl && !m_Modal.IsActive())
-        {
-            if (ImGui::IsKeyPressed(ImGuiKey_S, false))
-                Save();
-            else if (ImGui::IsKeyPressed(ImGuiKey_Z, true))
-                ImGui::GetIO().KeyShift ? Redo() : Undo();
-            else if (ImGui::IsKeyPressed(ImGuiKey_Y, true))
-                Redo();
-        }
+        Update();
     }
 
     // ---------------------------------------------------------------------- toolbar
 
-    void RagdollEditorPanel::DrawToolbar()
+    void RagdollEditorPanel::DrawToolbarExtras()
     {
+        if (!IsOpen())
+        {
+            // A file that cannot be read: why.
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(EditorTheme::Colors().Danger, "%s", m_Status.c_str());
+            return;
+        }
         const bool open = m_Session.IsOpen();
-        ImGui::BeginDisabled(!open || !m_Session.IsDirty());
-        if (ImGui::Button(ICON_FA_FLOPPY_DISK "  Save"))
-            Save();
-        ImGui::EndDisabled();
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!m_Session.CanUndo());
-        if (ImGui::Button(ICON_FA_ROTATE_LEFT "##undo"))
-            Undo();
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Undo (Ctrl+Z)");
-        ImGui::SameLine();
-        ImGui::BeginDisabled(!m_Session.CanRedo());
-        if (ImGui::Button(ICON_FA_ROTATE "##redo"))
-            Redo();
-        ImGui::EndDisabled();
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("Redo (Ctrl+Y)");
-        ImGui::SameLine();
+        if (m_Creating)
+        {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled(ICON_FA_PLUS "  New Ragdoll (not created yet)");
+            ImGui::SameLine();
+        }
         ImGui::BeginDisabled(!open || !Skeleton());
         if (ImGui::Button(ICON_FA_WAND_MAGIC_SPARKLES "  Regenerate..."))
             m_ShowGenerate = !m_ShowGenerate;
@@ -381,24 +414,67 @@ namespace Kans
             m_Framed = false;
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Frame the skeleton");
-        // Validation: what the engine says about this data.
+        // Validation: what the engine says about this data, then the status, on the same row.
         if (open)
         {
             const auto problem = Edit::Problem(m_Session.GetData(), Skeleton(), m_Source.Skeleton);
             if (!problem.empty())
+            {
+                ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(ComponentEditors::ErrorColor, ICON_FA_TRIANGLE_EXCLAMATION "  %s", problem.c_str());
+            }
             for (const auto& error : m_Preview.GetErrors())
+            {
+                ImGui::SameLine();
+                ImGui::AlignTextToFramePadding();
                 ImGui::TextColored(ComponentEditors::ErrorColor, "Preview: %s", error.c_str());
+            }
         }
         if (!m_Status.empty())
+        {
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("%s", m_Status.c_str());
+        }
     }
 
     // ---------------------------------------------------------------------- generation
 
+    void RagdollEditorPanel::Create()
+    {
+        const SkeletonData* skeleton = Skeleton();
+        if (!m_Creating || !skeleton)
+            return;
+        const MeshData* mesh      = m_Mesh ? &m_Mesh->GetData() : nullptr;
+        auto            generated = Edit::Generate(*skeleton, m_Source.Skeleton, mesh, m_Options);
+        if (auto* error = std::get_if<std::string>(&generated))
+        {
+            m_Status = *error;
+            return;
+        }
+        auto file = Edit::CreateRagdollFile(m_CreateDirectory, m_CreateStem, std::get<RagdollData>(generated));
+        if (auto* error = std::get_if<AssetError>(&file))
+        {
+            m_Status = error->Message;
+            return;
+        }
+        // This document becomes the new file's (the same tab), previewing the same source.
+        const auto path    = std::get<std::filesystem::path>(file);
+        const auto created = m_Created;
+        const auto source  = m_Source;
+        m_Created          = {};
+        Open(path, source);
+        if (m_Saved)
+            m_Saved(path);
+        if (created)
+            created(path);
+    }
+
     void RagdollEditorPanel::DrawGenerate()
     {
         const SkeletonData* skeleton = Skeleton();
+        m_CreateRect                 = {};
         if (!PropertyGrid::BeginGroup(m_Creating ? "Generate ragdoll" : "Regenerate"))
             return;
         static const RagdollGenerationOptions defaults;
@@ -424,31 +500,9 @@ namespace Kans
             ImGui::BeginDisabled(!skeleton);
             if (m_Creating)
             {
-                if (ImGui::SmallButton(ICON_FA_PLUS "  Create"))
-                {
-                    const MeshData* mesh      = m_Mesh ? &m_Mesh->GetData() : nullptr;
-                    auto            generated = Edit::Generate(*skeleton, m_Source.Skeleton, mesh, m_Options);
-                    if (auto* error = std::get_if<std::string>(&generated))
-                        m_Status = *error;
-                    else
-                    {
-                        auto file = Edit::CreateRagdollFile(m_CreateDirectory, m_CreateStem, std::get<RagdollData>(generated));
-                        if (auto* error = std::get_if<AssetError>(&file))
-                            m_Status = error->Message;
-                        else
-                        {
-                            const auto path    = std::get<std::filesystem::path>(file);
-                            const auto created = m_Created;
-                            const auto source  = m_Source;
-                            m_ShowGenerate     = false;
-                            Open(path, source);
-                            if (m_Saved)
-                                m_Saved(path);
-                            if (created)
-                                created(path);
-                        }
-                    }
-                }
+                if (ImGui::SmallButton(ICON_FA_PLUS "  Create") && skeleton)
+                    Create();
+                m_CreateRect = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
             }
             else
             {
@@ -637,13 +691,18 @@ namespace Kans
         if (!m_Framed)
             Frame();
         ImDrawList* draw = ImGui::GetWindowDrawList();
-        m_Preview.Step(io.DeltaTime);
+        // Nothing simulates or renders while the OS window the viewport is in is minimized (a hidden tab or panel
+        // does not draw here at all): the simulation waits until it shows again.
+        const ImGuiViewport* viewport  = ImGui::GetWindowViewport();
+        const bool           minimized = viewport && (viewport->Flags & ImGuiViewportFlags_IsMinimized);
+        if (!minimized)
+            m_Preview.Step(io.DeltaTime);
         // The preview scene rendered, or a plain backdrop.
         // Last frame's gizmo handles; this frame sets them again when the gizmo still shows.
         const std::vector<GizmoDraw> handles = std::move(m_GizmoDraws);
         m_GizmoDraws.clear();
         const uintptr_t image =
-            m_Render && m_Preview.GetScene() ?
+            m_Render && m_Preview.GetScene() && !minimized ?
                 m_Render(m_Preview.GetScene(), m_Camera, {uint32_t(std::max(1.0f, size.x)), uint32_t(std::max(1.0f, size.y))},
                          handles) :
                 0;
@@ -654,8 +713,12 @@ namespace Kans
         }
         else
             draw->AddRectFilled(m_Min, m_Max, IM_COL32(30, 32, 36, 255));
-        ImGui::InvisibleButton("##viewInput", size, ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
+        // The left button too: a press here never moves a floating panel, and a drag holds the edit until it ends.
+        ImGui::InvisibleButton("##viewInput", size,
+                               ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonMiddle);
         const bool hovered = ImGui::IsItemHovered();
+        // G, R and the gizmo's keys act only while the viewport has the keyboard.
+        const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
         if (hovered && io.MouseWheel != 0.0f)
             m_Camera.Dolly(io.MouseWheel);
         // A modal transform's right and middle clicks cancel it or pick its axis.
@@ -712,7 +775,7 @@ namespace Kans
         input.Down       = ImGui::IsMouseDown(ImGuiMouseButton_Left);
         input.Pressed    = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
         input.Released   = ImGui::IsMouseReleased(ImGuiMouseButton_Left);
-        input.Cancel     = ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsMouseClicked(ImGuiMouseButton_Right);
+        input.Cancel     = (focused && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) || ImGui::IsMouseClicked(ImGuiMouseButton_Right);
         input.InvertSnap = io.KeyCtrl;
         input.Alt        = io.KeyAlt;
         Gizmo::Input handleInput = input;
@@ -886,7 +949,7 @@ namespace Kans
 
         // Modal G (move) and R (rotate) on the selected primitive's offset, from the pointer.
         m_ModalWasActive = m_Modal.IsActive();
-        if (!m_Modal.IsActive() && hovered && hasPrimitive && m_Kind == Selection::Body && !m_Handles.IsDragging() &&
+        if (!m_Modal.IsActive() && hovered && focused && hasPrimitive && m_Kind == Selection::Body && !m_Handles.IsDragging() &&
             !m_Gizmo.IsDragging() && !io.KeyCtrl && !io.KeyAlt && !io.WantTextInput &&
             !ImGui::IsMouseDown(ImGuiMouseButton_Left))
         {

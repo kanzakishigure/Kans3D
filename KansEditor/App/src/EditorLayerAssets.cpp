@@ -327,7 +327,7 @@ namespace Kans
         m_AnimatorGraphPanel.SetAssetChoices(choices);
         m_TimelinePanel.SetAssetChoices(choices);
         m_UIDesigner.SetAssetChoices(choices);
-        m_RagdollEditor.SetAssetChoices(choices);
+        m_Ragdolls.SetAssetChoices(choices);
         m_AudioEventPanel.SetAssetChoices(choices);
         m_MusicSetPanel.SetAssetChoices(choices);
         m_ActionMarkersPanel.SetAssetChoices(choices);
@@ -377,6 +377,7 @@ namespace Kans
         m_ProjectSettingsPanel.SetAudio(AudioSystem::Get(), m_Assets.get());
         m_PropertiesPanel.SetRenderAssets(m_Viewport->GetAssetCache());
         m_MaterialEditor.SetAssetManager(m_Assets.get());
+        m_Ragdolls.SetAssetManager(m_Assets.get());
         m_TimelinePanel.SetAssetManager(m_Assets.get());
         m_MaterialEditor.SetUsageQuery([this](AssetID material) {
             return m_ActiveScene ? FindMaterialUses(*m_ActiveScene, material, m_Assets.get()) :
