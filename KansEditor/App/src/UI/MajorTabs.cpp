@@ -32,8 +32,19 @@ namespace Kans
         return tab > 0 && tab <= m_Entries.size() ? m_Entries[tab - 1].Document : nullptr;
     }
 
+    void MajorTabs::ShowEditor(const std::string& kind)
+    {
+        for (auto* editor : m_Editors)
+            if (editor->GetConfig().Kind == kind)
+                editor->ShowEditor();
+    }
+
     void MajorTabs::Sync()
     {
+        // A start page filled since the last frame keeps its place among other kinds.
+        for (auto& entry : m_Entries)
+            if (entry.Document == entry.Editor->m_ReplacedPage)
+                entry.Document = entry.Editor->m_Replacement;
         const std::optional<Entry> active = m_Active ? std::optional<Entry>(m_Entries[*m_Active]) : std::nullopt;
         const size_t               was    = m_Active.value_or(0);
         // Closed documents leave the strip; documents opened since join it at its end.
@@ -76,10 +87,10 @@ namespace Kans
         for (AssetEditorWindow* editor : m_Editors)
         {
             const bool shown = active && active->Editor == editor;
-            editor->ShowInMain(shown);
             if (shown)
                 if (const auto index = IndexIn(*editor, active->Document))
                     editor->SetMainActive(*index);
+            editor->ShowInMain(shown);
         }
     }
 
@@ -179,7 +190,7 @@ namespace Kans
     bool MajorTabs::DrawMenus()
     {
         AssetEditorWindow* editor = ActiveEditor();
-        if (!editor)
+        if (!editor || (editor->MainActive() && editor->MainActive()->IsStartPage()))
             return false;
         editor->DrawMainMenus();
         return true;

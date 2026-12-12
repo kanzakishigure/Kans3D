@@ -37,6 +37,7 @@ namespace Kans
 #define KANS_EACH_DOCUMENT(statement)                                                                               \
     for (size_t i = 0; i < m_Window.DocumentCount(); ++i)                                                           \
     {                                                                                                               \
+        if (m_Window.GetDocument(i).IsStartPage()) continue;                                                        \
         auto& document = GetDocument(i);                                                                            \
         statement;                                                                                                  \
     }
@@ -98,7 +99,7 @@ namespace Kans
     {
         return static_cast<MaterialEditorPanel*>(m_Window.Find(file));
     }
-    MaterialEditorPanel* MaterialEditorWindow::Active() const { return static_cast<MaterialEditorPanel*>(m_Window.Active()); }
+    MaterialEditorPanel* MaterialEditorWindow::Active() const { return dynamic_cast<MaterialEditorPanel*>(m_Window.Active()); }
     MaterialEditorPanel& MaterialEditorWindow::GetDocument(size_t index) const
     {
         return static_cast<MaterialEditorPanel&>(m_Window.GetDocument(index));

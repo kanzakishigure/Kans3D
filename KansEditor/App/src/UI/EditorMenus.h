@@ -32,6 +32,13 @@ namespace Kans::EditorMenus
         CreateScriptProject,
         BuildScripts,
         ScriptStatus,
+        MaterialEditor,
+        UIDesigner,
+        VfxModule,
+        VfxSystem,
+        AnimationController,
+        Ragdoll,
+        AudioEvent,
         // Window.
         WindowPanels,
         // Viewport: Transform.
@@ -107,6 +114,7 @@ namespace Kans::EditorMenus
         std::vector<Section> Children;
         // The panel the command opens; such a panel is listed here only, not in the Window menu.
         const char* Panel = nullptr;
+        const char* EditorKind = nullptr;
     };
     // A group of entries under a heading (Widgets::MenuSection); no title: a plain separator.
     struct Section

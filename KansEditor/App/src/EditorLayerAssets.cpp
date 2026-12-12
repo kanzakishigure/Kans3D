@@ -289,6 +289,48 @@ namespace Kans
             [this](const std::filesystem::path& directory) { m_VfxModuleCreate.Open(directory); });
         m_ContentBrowserPanel.SetCreateVfxSystemCallback(
             [this](const std::filesystem::path& directory) { m_VfxSystemCreate.OpenSystem(directory); });
+        // The same source dispatch as the browser, including mounted files and VFX emitters.
+        const auto start = [this](AssetEditorWindow& editor, std::string extension, std::function<void()> create) {
+            AssetEditorWindow::StartActions actions;
+            actions.Create = std::move(create);
+            actions.Open = [this](const auto& path) { m_ContentBrowserPanel.OpenSource(path); };
+            actions.Browse = [this, extension] {
+                std::vector<std::filesystem::path> files;
+                auto sources = m_AssetImports->GetSources();
+                if (auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
+                    for (const auto& source : *list)
+                    {
+                        const auto ext = source.Path.GetPath().extension();
+                        if (source.Exists && (ext == extension || (extension == ".vfxsystem" && ext == ".vfxemitter")))
+                            files.push_back(m_AssetImports->ResolveSourcePath(source.Path));
+                    }
+                std::sort(files.begin(), files.end());
+                return files;
+            };
+            if (extension == ".ragdoll")
+            {
+                actions.Models = [this] {
+                    std::vector<std::filesystem::path> files;
+                    for (const auto& product : ProjectVfxAssets(AssetType::Skeleton))
+                        if (std::find(files.begin(), files.end(), product.second) == files.end())
+                            files.push_back(product.second);
+                    return files;
+                };
+                actions.CreateFromModel = [this](const auto& path) { CreateRagdollForModel(path); };
+            }
+            editor.SetStartActions(std::move(actions));
+        };
+        start(m_MaterialEditor.Window(), ".material", [this] { CreateMaterial(m_ContentBrowserPanel.GetCurrentFolder()); });
+        start(m_UIDesigner.Window(), ".kui", [this] { m_ContentBrowserPanel.CreateUI(); });
+        start(m_VfxModules.Window(), ".vfxmodule", [this] { m_VfxModuleCreate.Open(m_ContentBrowserPanel.GetCurrentFolder()); });
+        start(m_VfxSystems.Window(), ".vfxsystem", [this] { m_VfxSystemCreate.OpenSystem(m_ContentBrowserPanel.GetCurrentFolder()); });
+        start(m_Controllers.Window(), ".animcontroller", [this] {
+            auto created = m_Controllers.Create(m_ContentBrowserPanel.GetCurrentFolder());
+            if (auto error = std::get_if<AssetError>(&created))
+                Record(*error);
+        });
+        start(m_Ragdolls.Window(), ".ragdoll", {});
+        start(m_AudioEvents.Window(), ".audioevent", [this] { m_AudioEvents.OpenNew(m_ContentBrowserPanel.GetCurrentFolder()); });
         m_ContentBrowserPanel.SetCreateVfxEmitterCallback([this](const std::filesystem::path& directory) {
             m_VfxSystemCreate.OpenEmitter(directory, [this] { return ProjectVfxAssets(AssetType::VfxEmitter); });
         });

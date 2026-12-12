@@ -25,6 +25,7 @@ namespace Kans
         // The editors whose main-window documents get a tab; they must outlive this. From then on Update starts their
         // frames (AssetEditorWindow::BeginFrame).
         void AddEditor(AssetEditorWindow& editor);
+        void ShowEditor(const std::string& kind);
         // Scene panels never drawn while an asset tab is active, docked in the scene's layout or floating (the
         // viewport: it renders the scene inside its panel).
         void KeepWithScene(std::string panelId) { m_SceneOnly.push_back(std::move(panelId)); }

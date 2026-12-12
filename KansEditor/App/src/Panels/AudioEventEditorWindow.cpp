@@ -24,12 +24,7 @@ namespace Kans
 
     std::vector<AudioEventDocument*> AudioEventEditorWindow::Documents() const
     {
-        std::vector<AudioEventDocument*> documents;
-        for (size_t i = 0; i < m_Window.DocumentCount(); ++i)
-            documents.push_back(static_cast<AudioEventDocument*>(&m_Window.GetDocument(i)));
-        for (size_t i = 0; i < m_Window.MainDocumentCount(); ++i)
-            documents.push_back(static_cast<AudioEventDocument*>(&m_Window.GetMainDocument(i)));
-        return documents;
+        return m_Window.FileDocuments<AudioEventDocument>();
     }
 
     void AudioEventEditorWindow::Bind(EditorAssetImportService* service, AudioEngine* engine, AssetManager* assets)

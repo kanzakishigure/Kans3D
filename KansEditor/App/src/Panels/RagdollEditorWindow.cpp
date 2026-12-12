@@ -45,12 +45,7 @@ namespace Kans
 
     std::vector<RagdollEditorPanel*> RagdollEditorWindow::Documents() const
     {
-        std::vector<RagdollEditorPanel*> documents;
-        for (size_t i = 0; i < m_Window.DocumentCount(); ++i)
-            documents.push_back(static_cast<RagdollEditorPanel*>(&m_Window.GetDocument(i)));
-        for (size_t i = 0; i < m_Window.MainDocumentCount(); ++i)
-            documents.push_back(static_cast<RagdollEditorPanel*>(&m_Window.GetMainDocument(i)));
-        return documents;
+        return m_Window.FileDocuments<RagdollEditorPanel>();
     }
 
     void RagdollEditorWindow::Apply(RagdollEditorPanel& document) const

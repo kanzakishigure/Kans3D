@@ -876,6 +876,12 @@ namespace Kans
     {
         using EditorMenus::DrawItem;
         using EditorMenus::Item;
+        if (entry.EditorKind)
+        {
+            if (DrawItem(entry))
+                m_MajorTabs.ShowEditor(entry.EditorKind);
+            return;
+        }
         const auto openBrowser = [this](ProjectBrowser::Page page) -> ProjectBrowser& {
             return m_ProjectBrowser.Open(page, (KansFileSystem::GetResoucesFolder() / ".." / "Templates").lexically_normal());
         };

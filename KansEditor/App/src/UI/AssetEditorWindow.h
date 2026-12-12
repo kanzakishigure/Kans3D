@@ -20,6 +20,13 @@ namespace Kans
     {
     public:
         virtual ~AssetEditorDocument() = default;
+        virtual bool IsStartPage() const { return false; }
+
+    private:
+        friend class AssetEditorWindow;
+        uint64_t m_LastUse = 0;
+
+    public:
         virtual const std::filesystem::path& GetFile() const = 0;
         // The tab's name: the file's name without its extension.
         virtual std::string GetName() const { return GetFile().stem().u8string(); }
@@ -183,7 +190,31 @@ namespace Kans
         void SetFindInContentBrowser(std::function<void(const std::filesystem::path&)> find) { m_Find = std::move(find); }
         // The inner layout in imgui.ini; install before the first frame, uninstall before the window is destroyed.
         void InstallSettingsHandler();
-        void UninstallSettingsHandler() { m_Panels.UninstallSettingsHandler(); }
+        void UninstallSettingsHandler() { m_RecentSettings.Detach(); m_Panels.UninstallSettingsHandler(); }
+
+        using Path = std::filesystem::path;
+        struct StartActions
+        {
+            std::function<void()> Create;
+            std::function<std::vector<Path>()> Browse;
+            std::function<void(const Path&)> Open;
+            // Ragdolls are generated from an imported model.
+            std::function<std::vector<Path>()> Models;
+            std::function<void(const Path&)> CreateFromModel;
+        };
+        void SetStartActions(StartActions actions) { m_Start = std::move(actions); }
+        void ShowEditor();
+        ImRect StartItem(size_t index) const { return index < m_StartItems.size() ? m_StartItems[index] : ImRect{}; }
+        // Only file documents are instances of the kind's concrete panel class.
+        template<class T> std::vector<T*> FileDocuments() const
+        {
+            std::vector<T*> result;
+            for (const auto* list : {&m_Documents, &m_MainDocuments})
+                for (const auto& doc : *list)
+                    if (!doc->IsStartPage())
+                        result.push_back(static_cast<T*>(doc.get()));
+            return result;
+        }
 
         // Where Open puts a new document: from the user's Editor Preferences (Asset editor open location, and where this
         // kind was last) once they are bound, else this window. Opening a document in a host remembers it as the
@@ -374,6 +405,21 @@ namespace Kans
         void DrawLayout(AssetEditorHost host);
         void DrawTabMenu();
         void PlaceOnMonitor();
+
+        void Touch(AssetEditorDocument* document);
+        void RefreshStartFiles();
+        void DrawStartPage();
+        void ActivateDocument(AssetEditorHost host, size_t index);
+        StartActions m_Start;
+        uint64_t m_UseCounter = 0;
+        std::vector<Path> m_Recent, m_Choices;
+        bool m_StartFilesDirty = true;
+        IniSection m_RecentSettings;
+        std::vector<ImRect> m_StartItems;
+        bool m_Browsing = false, m_PickingModel = false;
+        friend class MajorTabs;
+        AssetEditorDocument* m_ReplacedPage = nullptr;
+        AssetEditorDocument* m_Replacement = nullptr;
 
         Config                                            m_Config;
         std::string                                       m_WindowName;

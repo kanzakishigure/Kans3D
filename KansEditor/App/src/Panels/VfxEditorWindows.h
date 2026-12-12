@@ -124,12 +124,7 @@ namespace Kans
         // Each open document, in either host.
         std::vector<Document*> Documents() const
         {
-            std::vector<Document*> documents;
-            for (size_t i = 0; i < m_Window.DocumentCount(); ++i)
-                documents.push_back(static_cast<Document*>(&m_Window.GetDocument(i)));
-            for (size_t i = 0; i < m_Window.MainDocumentCount(); ++i)
-                documents.push_back(static_cast<Document*>(&m_Window.GetMainDocument(i)));
-            return documents;
+            return m_Window.FileDocuments<Document>();
         }
 
         // Each open document compiles (debounced, in the background) whether its tab shows or not; then the editor draws.

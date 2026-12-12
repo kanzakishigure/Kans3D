@@ -14,6 +14,28 @@ namespace Kans
 {
     namespace
     {
+        class StartPage final : public AssetEditorDocument
+        {
+        public:
+            explicit StartPage(std::string title) : m_Title(std::move(title)) {}
+            bool IsStartPage() const override { return true; }
+            const std::filesystem::path& GetFile() const override { return m_Empty; }
+            std::string GetName() const override { return m_Title; }
+            bool IsDirty() const override { return false; }
+            bool Save() override { return false; }
+            void Revert() override {}
+            bool CanRevert() const override { return false; }
+            bool CanUndo() const override { return false; }
+            bool CanRedo() const override { return false; }
+            void Undo() override {}
+            void Redo() override {}
+            void DrawPanel(const std::string&) override {}
+
+        private:
+            std::string m_Title;
+            std::filesystem::path m_Empty;
+        };
+
         constexpr const char* WindowTag = "###KansAssetEditor.";
 
         // Frame padding that makes the menu bar the titlebar's band, with centred labels (as the main window's).
@@ -461,7 +483,155 @@ namespace Kans
         m_Panels.RegisterDrawer(drawer.ID, shortcut);
     }
 
-    void AssetEditorWindow::InstallSettingsHandler() { m_Panels.InstallSettingsHandler(); }
+    void AssetEditorWindow::InstallSettingsHandler()
+    {
+        m_Panels.InstallSettingsHandler();
+        m_RecentSettings.Install((m_Config.Kind + "RecentFiles").c_str(),
+            [this](const char* key, const char* value) {
+                if (std::strcmp(key, "File") == 0 && *value && m_Recent.size() < 10)
+                {
+                    m_Recent.push_back(std::filesystem::u8path(value));
+                    m_StartFilesDirty = true;
+                }
+            },
+            [this](ImGuiTextBuffer& buffer) {
+                for (const auto& file : m_Recent)
+                    buffer.appendf("File=%s\n", file.u8string().c_str());
+            });
+    }
+
+    void AssetEditorWindow::Touch(AssetEditorDocument* document)
+    {
+        if (!document)
+            return;
+        if (document->IsStartPage())
+        {
+            m_StartFilesDirty = true;
+            return;
+        }
+        document->m_LastUse = ++m_UseCounter;
+        const auto& file = document->GetFile();
+        std::error_code ec;
+        if (file.empty() || (!m_Recent.empty() && m_Recent.front() == file) || !std::filesystem::is_regular_file(file, ec))
+            return;
+        m_Recent.erase(std::remove(m_Recent.begin(), m_Recent.end(), file), m_Recent.end());
+        m_Recent.insert(m_Recent.begin(), file);
+        m_StartFilesDirty = true;
+        if (m_Recent.size() > 10)
+            m_Recent.pop_back();
+        if (ImGui::GetCurrentContext())
+            ImGui::MarkIniSettingsDirty();
+    }
+
+    void AssetEditorWindow::ActivateDocument(AssetEditorHost host, size_t index)
+    {
+        ActiveSlot(host) = index;
+        Touch(ActiveIn(host));
+        m_PreferredLayout = host;
+        if (host == AssetEditorHost::MainWindow)
+            m_MainActivation = true;
+        else
+            m_SelectTab = m_Focus = true;
+    }
+
+    void AssetEditorWindow::ShowEditor()
+    {
+        AssetEditorDocument* latest = nullptr;
+        AssetEditorHost target = ChooseHost();
+        size_t index = 0;
+        for (auto host : {AssetEditorHost::MainWindow, AssetEditorHost::NewWindow})
+            for (size_t i = 0; i < Documents(host).size(); ++i)
+            {
+                auto* doc = Documents(host)[i].get();
+                if (!latest || latest->IsStartPage() || doc->m_LastUse > latest->m_LastUse)
+                {
+                    latest = doc;
+                    target = host;
+                    index = i;
+                }
+            }
+        if (latest)
+            ActivateDocument(target, index);
+        else
+        {
+            m_Browsing = false;
+            Open(std::make_unique<StartPage>(m_Config.Title), target);
+        }
+    }
+
+    void AssetEditorWindow::RefreshStartFiles()
+    {
+        m_StartFilesDirty = false;
+        m_Choices.clear();
+        if (m_Browsing)
+        {
+            const auto& browse = m_PickingModel ? m_Start.Models : m_Start.Browse;
+            if (browse)
+                m_Choices = browse();
+            return;
+        }
+        for (const auto& file : m_Recent)
+        {
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(file, ec))
+                m_Choices.push_back(file);
+        }
+    }
+
+    void AssetEditorWindow::DrawStartPage()
+    {
+        using EditorTheme::Px;
+        m_StartItems.clear();
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(32), Px(28)));
+        ImGui::BeginChild("##Start", {}, ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::PopStyleVar();
+        ImGui::Text("%s  %s", m_Config.DocumentIcon, m_Config.Title.c_str());
+        ImGui::Dummy({0, Px(EditorTheme::Space2)});
+        const auto remember = [&] { m_StartItems.emplace_back(ImGui::GetItemRectMin(), ImGui::GetItemRectMax()); };
+        const bool create = ImGui::Button(ICON_FA_PLUS u8"  New\u2026");
+        remember();
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_FA_FOLDER_OPEN u8"  Open\u2026") && m_Start.Browse)
+        {
+            m_PickingModel = false;
+            m_StartFilesDirty = m_Browsing = true;
+        }
+        remember();
+        ImGui::Dummy({0, Px(EditorTheme::Space2)});
+        if (create && m_Start.Models)
+        {
+            m_PickingModel = m_Browsing = true;
+            m_StartFilesDirty = true;
+        }
+        if (m_Browsing && ImGui::Button(ICON_FA_ARROW_LEFT "  Back"))
+        {
+            m_Browsing = false;
+            m_StartFilesDirty = true;
+        }
+        if (m_StartFilesDirty)
+            RefreshStartFiles();
+        ImGui::SeparatorText(m_Browsing ? (m_PickingModel ? "Choose a model with a skeleton" : "Project Files") : "Recent Files");
+        Path selected;
+        for (const auto& file : m_Choices)
+        {
+            ImGui::PushID(file.u8string().c_str());
+            if (ImGui::Selectable((std::string(m_Config.DocumentIcon) + "  " + file.filename().u8string()).c_str()))
+                selected = file;
+            remember();
+            ImGui::SameLine();
+            ImGui::TextDisabled("%s", file.parent_path().u8string().c_str());
+            ImGui::PopID();
+        }
+        if (m_StartItems.size() == 2)
+            ImGui::TextDisabled("%s", m_Browsing ? "No matching files in this project." : "No recent files.");
+        ImGui::EndChild();
+        if (create && m_Start.Create)
+            m_Start.Create();
+        if (!selected.empty() && m_Browsing && m_PickingModel)
+            m_Start.CreateFromModel(selected);
+        else if (!selected.empty() && m_Start.Open)
+            m_Start.Open(selected);
+    }
 
     bool AssetEditorWindow::OwnsViewport(const ImGuiViewport* viewport)
     {
@@ -489,14 +659,21 @@ namespace Kans
     void AssetEditorWindow::SetMainActive(size_t index)
     {
         if (index < m_MainDocuments.size())
+        {
+            if (m_MainShown && index != m_MainActive)
+                Touch(m_MainDocuments[index].get());
             m_MainActive = index;
+        }
     }
 
     void AssetEditorWindow::ShowInMain(bool shown)
     {
         // The tab the user turns to takes the inner layout.
         if (shown && !m_MainShown)
+        {
+            Touch(MainActive());
             m_PreferredLayout = AssetEditorHost::MainWindow;
+        }
         m_MainShown = shown;
         if (!shown)
         {
@@ -520,6 +697,7 @@ namespace Kans
     {
         // Nothing of last frame holds a closed document any more; the layout's host stays put for this frame (a change
         // during it, as Scene turning active from an inner panel, would submit the dock space in both hosts).
+        m_ReplacedPage = m_Replacement = nullptr;
         m_Closed.clear();
         ApplyMoves();
         m_TabDrop.reset(); // Not taken by the main window's strip: dropped where nothing takes it.
@@ -577,6 +755,7 @@ namespace Kans
             const size_t at = std::min(move.Index.value_or(target.size()), target.size());
             target.insert(target.begin() + long(at), std::move(held));
             ActiveSlot(move.To) = at;
+            Touch(target[at].get());
             // The moved document is the one the user works on: its host shows it, with the inner layout.
             m_PreferredLayout = move.To;
             // The keyboard goes with the document now, before this frame's shortcuts: Ctrl+S right after the move
@@ -703,7 +882,7 @@ namespace Kans
     {
         for (const DocumentList* documents : {&m_Documents, &m_MainDocuments})
             for (const auto& document : *documents)
-                if (SameFile(document->GetFile(), file))
+                if (!document->IsStartPage() && SameFile(document->GetFile(), file))
                     return document.get();
         return nullptr;
     }
@@ -711,10 +890,10 @@ namespace Kans
     std::optional<AssetEditorHost> AssetEditorWindow::HostOf(const std::filesystem::path& file) const
     {
         for (const auto& document : m_Documents)
-            if (SameFile(document->GetFile(), file))
+            if (!document->IsStartPage() && SameFile(document->GetFile(), file))
                 return AssetEditorHost::NewWindow;
         for (const auto& document : m_MainDocuments)
-            if (SameFile(document->GetFile(), file))
+            if (!document->IsStartPage() && SameFile(document->GetFile(), file))
                 return AssetEditorHost::MainWindow;
         return std::nullopt;
     }
@@ -722,21 +901,15 @@ namespace Kans
     bool AssetEditorWindow::Focus(const std::filesystem::path& file)
     {
         for (size_t i = 0; i < m_Documents.size(); ++i)
-            if (SameFile(m_Documents[i]->GetFile(), file))
+            if (!m_Documents[i]->IsStartPage() && SameFile(m_Documents[i]->GetFile(), file))
             {
-                m_Active          = i;
-                m_SelectTab       = true;
-                m_Focus           = true;
-                m_PreferredLayout = AssetEditorHost::NewWindow;
+                ActivateDocument(AssetEditorHost::NewWindow, i);
                 return true;
             }
         for (size_t i = 0; i < m_MainDocuments.size(); ++i)
-            if (SameFile(m_MainDocuments[i]->GetFile(), file))
+            if (!m_MainDocuments[i]->IsStartPage() && SameFile(m_MainDocuments[i]->GetFile(), file))
             {
-                // Its major tab becomes the active one, and the main window comes to the front (MajorTabs).
-                m_MainActive      = i;
-                m_MainActivation  = true;
-                m_PreferredLayout = AssetEditorHost::MainWindow;
+                ActivateDocument(AssetEditorHost::MainWindow, i);
                 return true;
             }
         return false;
@@ -751,12 +924,26 @@ namespace Kans
     {
         if (Focus(document->GetFile()))
             return *Find(document->GetFile());
+        // Replace in place, even if the user moved the start tab or changed the open preference.
+        for (auto location : {AssetEditorHost::MainWindow, AssetEditorHost::NewWindow})
+            for (size_t i = 0; i < Documents(location).size(); ++i)
+                if (auto& slot = Documents(location)[i]; slot->IsStartPage())
+                {
+                    if (location == AssetEditorHost::MainWindow)
+                    {
+                        m_ReplacedPage = slot.get();
+                        m_Replacement = document.get();
+                    }
+                    ReleaseTab(slot.get());
+                    m_Closed.push_back(std::move(slot));
+                    slot = std::move(document);
+                    ActivateDocument(location, i);
+                    return *slot;
+                }
         if (host == AssetEditorHost::MainWindow)
         {
             m_MainDocuments.push_back(std::move(document));
-            m_MainActive      = m_MainDocuments.size() - 1;
-            m_MainActivation  = true;
-            m_PreferredLayout = AssetEditorHost::MainWindow;
+            ActivateDocument(host, m_MainDocuments.size() - 1);
             RememberHost(host);
             return *m_MainDocuments.back();
         }
@@ -767,10 +954,7 @@ namespace Kans
             m_Viewport  = nullptr;
         }
         m_Documents.push_back(std::move(document));
-        m_Active          = m_Documents.size() - 1;
-        m_SelectTab       = true;
-        m_Focus           = true;
-        m_PreferredLayout = AssetEditorHost::NewWindow;
+        ActivateDocument(host, m_Documents.size() - 1);
         RememberHost(host);
         return *m_Documents.back();
     }
@@ -803,6 +987,7 @@ namespace Kans
                 ReleaseTab(document.get());
         m_Documents.clear();
         m_MainDocuments.clear();
+        m_ReplacedPage = m_Replacement = nullptr;
         m_Closed.clear();
         m_Moves.clear();
         m_Active = m_MainActive = 0;
@@ -956,13 +1141,14 @@ namespace Kans
     void AssetEditorWindow::Run(AssetEditorHost host, Action action)
     {
         AssetEditorDocument* document = ActiveIn(host);
-        if (!document)
+        if (!document || document->IsStartPage())
             return;
         m_ActionHost = host;
         switch (action)
         {
             case Action::Save:
-                document->Save();
+                if (document->Save())
+                    Touch(document);
                 break;
             case Action::Revert:
                 document->Revert();
@@ -1095,7 +1281,9 @@ namespace Kans
             DrawTitleRow(owned, native, maximized);
             if (osClose)
                 CloseAll(AssetEditorHost::NewWindow);
-            if (!m_Documents.empty())
+            if (Active() && Active()->IsStartPage())
+                DrawStartPage();
+            else if (!m_Documents.empty())
             {
                 DrawToolbar(AssetEditorHost::NewWindow);
                 // The inner layout under the toolbar, inset by the layout gap, above the status bar.
@@ -1121,7 +1309,10 @@ namespace Kans
             m_Background = false; // The user turned to it.
         // Turning to this window brings the inner layout here.
         if (m_Focused && !focused)
+        {
+            Touch(Active());
             m_PreferredLayout = AssetEditorHost::NewWindow;
+        }
         ContinueClosingAll();
     }
 
@@ -1139,6 +1330,8 @@ namespace Kans
 
     void AssetEditorWindow::DrawLayoutPanels()
     {
+        if (const auto* document = ActiveIn(LayoutHost()); document && document->IsStartPage())
+            return;
         m_Panels.SetFocusOnAppearing(!(m_Background && LayoutHost() == AssetEditorHost::NewWindow));
         m_Panels.Draw();
         m_Panels.DrawDrawer();
@@ -1184,6 +1377,12 @@ namespace Kans
         if (m_MainDocuments.empty())
             return;
         ImGui::PushID(m_Config.Kind.c_str());
+        if (MainActive() && MainActive()->IsStartPage())
+        {
+            DrawStartPage();
+            ImGui::PopID();
+            return;
+        }
         DrawToolbar(AssetEditorHost::MainWindow);
         if (LayoutHost() == AssetEditorHost::MainWindow)
             DrawLayout(AssetEditorHost::MainWindow);
@@ -1229,7 +1428,8 @@ namespace Kans
         // The Kans3D icon, the window's menus, a tab per document, the window buttons.
         ImGui::GetCurrentWindow()->DC.CursorPos.x = m_Titlebar.Icon(band.Min.x + Px(EditorTheme::Space3)) + Px(EditorTheme::Space1);
         const float menusLeft = ImGui::GetCursorScreenPos().x;
-        DrawMenus(AssetEditorHost::NewWindow);
+        if (!Active() || !Active()->IsStartPage())
+            DrawMenus(AssetEditorHost::NewWindow);
         const float menusRight = ImGui::GetCursorScreenPos().x;
         m_Titlebar.Client({menusLeft, band.Min.y}, {menusRight, band.Max.y});
         DrawTabs(menusRight + Px(EditorTheme::Space3), m_Titlebar.ButtonsLeft() - Px(EditorTheme::Space2));
@@ -1332,7 +1532,10 @@ namespace Kans
         const auto result  = DrawBandTabs(tabs, m_Active, m_Band.Min.y + EditorTheme::Px(6.0f), m_Band.Max.y, left, right, m_Titlebar,
                                          m_Tabs, BandTabsFit::Clip, false, canDrag);
         if (result.Activated)
+        {
             m_Active = *result.Activated;
+            Touch(Active());
+        }
         m_SelectTab = false;
         if (result.Closed)
             CloseDocument(*result.Closed);

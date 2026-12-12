@@ -29,12 +29,7 @@ namespace Kans
 
     std::vector<UIDesignerPanel*> UIDesignerWindow::Documents() const
     {
-        std::vector<UIDesignerPanel*> documents;
-        for (size_t i = 0; i < m_Window.DocumentCount(); ++i)
-            documents.push_back(static_cast<UIDesignerPanel*>(&m_Window.GetDocument(i)));
-        for (size_t i = 0; i < m_Window.MainDocumentCount(); ++i)
-            documents.push_back(static_cast<UIDesignerPanel*>(&m_Window.GetMainDocument(i)));
-        return documents;
+        return m_Window.FileDocuments<UIDesignerPanel>();
     }
 
     void UIDesignerWindow::Apply(UIDesignerPanel& document) const

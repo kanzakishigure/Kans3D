@@ -34,7 +34,15 @@ namespace Kans::EditorMenus
              {{"Programming",
                {{Item::CreateScriptProject, "Create Script Project", ICON_FA_CODE},
                 {Item::BuildScripts, "Build & Reload Scripts", ICON_FA_ROTATE_RIGHT},
-                {Item::ScriptStatus}}}}},
+                {Item::ScriptStatus}}},
+              {"Asset Editors",
+               {{Item::MaterialEditor, "Material Editor", ICON_FA_PALETTE, nullptr, {}, nullptr, "MaterialEditor"},
+                {Item::UIDesigner, "UI Designer", ICON_FA_DESKTOP, nullptr, {}, nullptr, "UIDesigner"},
+                {Item::VfxModule, "VFX Module Editor", ICON_FA_DIAGRAM_PROJECT, nullptr, {}, nullptr, "VfxModule"},
+                {Item::VfxSystem, "VFX System Editor", ICON_FA_WAND_MAGIC_SPARKLES, nullptr, {}, nullptr, "VfxSystem"},
+                {Item::AnimationController, "Animation Controller", ICON_FA_PERSON_RUNNING, nullptr, {}, nullptr, "AnimationController"},
+                {Item::Ragdoll, "Ragdoll Editor", ICON_FA_PERSON_FALLING, nullptr, {}, nullptr, "Ragdoll"},
+                {Item::AudioEvent, "Audio Event Editor", ICON_FA_LAYER_GROUP, nullptr, {}, nullptr, "AudioEvent"}}}}},
             {"Window", {{nullptr, {{Item::WindowPanels}}}}},
         };
         return menus;
