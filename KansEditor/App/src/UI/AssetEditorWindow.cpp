@@ -827,6 +827,7 @@ namespace Kans
         if (index >= documents.size())
             return;
         ReleaseTab(documents[index].get());
+        documents[index]->Closed();
         // Kept alive until the next frame boundary: the major tabs and this frame's drawing may still hold it.
         m_Closed.push_back(std::move(documents[index]));
         documents.erase(documents.begin() + long(index));

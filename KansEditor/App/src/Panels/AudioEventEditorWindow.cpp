@@ -1,4 +1,5 @@
 #include "AudioEventEditorWindow.h"
+#include "Kans3D/Core/Events/ApplicationEvent.h"
 #include "UI/EditorIcons.h"
 
 namespace Kans
@@ -66,6 +67,22 @@ namespace Kans
         for (AudioEventDocument* document : Documents())
             if (document != except)
                 document->StopPreview();
+    }
+
+    void AudioEventEditorWindow::OnEvent(Event& event)
+    {
+        if (event.GetEventType() != EventType::WindowResize)
+            return;
+        const auto& resize = static_cast<const WindowResizeEvent&>(event);
+        if (resize.GetWidth() == 0 || resize.GetHeight() == 0)
+            StopAuditions();
+    }
+
+    std::variant<std::filesystem::path, AssetError> AudioEventEditorWindow::CreateEvent(
+        const std::filesystem::path& directory, const std::string& stem, const AudioEventData& data) const
+    {
+        return AudioEventEditing::CreateEventFile(
+            directory, stem, data, [this](const std::filesystem::path& file) { return Find(file) != nullptr; });
     }
 
     std::unique_ptr<AudioEventDocument> AudioEventEditorWindow::Make()

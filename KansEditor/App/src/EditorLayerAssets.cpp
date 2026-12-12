@@ -466,7 +466,8 @@ namespace Kans
         if (clips.empty())
             return Record(
                 AssetError {AssetErrorCode::NotFound, "Import the audio files before making an event of them"});
-        auto created = AudioEventEditing::CreateEventFile(
+        // A name no file and no open document uses (a deleted file's tab may still be open).
+        auto created = m_AudioEvents.CreateEvent(
             files.front().parent_path(), files.front().stem().u8string(), AudioEventEditing::FromClips(clips));
         if (const auto* error = std::get_if<AssetError>(&created))
             return Record(*error);

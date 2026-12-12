@@ -678,9 +678,12 @@ namespace Kans::ComponentEditors
         }
     } // namespace
 
-    bool AudioSpatializerRow(std::optional<AudioSpatializer>& value, AudioSpatializer inherited, const char* from)
+    bool AudioSpatializerRow(std::optional<AudioSpatializer>& value,
+                             AudioSpatializer                 inherited,
+                             const char*                      from,
+                             AudioSpatialBoxes*               own)
     {
-        auto&      boxes    = LastAudioSpatialBoxes();
+        auto&      boxes    = own ? *own : LastAudioSpatialBoxes();
         const bool modified = value.has_value();
         char       tooltip[160];
         std::snprintf(tooltip,
@@ -722,9 +725,10 @@ namespace Kans::ComponentEditors
     bool AudioOcclusionRows(AudioOcclusionOverrides&       o,
                             const AudioOcclusionOverrides* event,
                             const AudioOcclusionSettings&  fallback,
-                            const char*                    fallbackName)
+                            const char*                    fallbackName,
+                            AudioSpatialBoxes*             own)
     {
-        auto&      boxes     = LastAudioSpatialBoxes();
+        auto&      boxes     = own ? *own : LastAudioSpatialBoxes();
         const auto inherited = Spatial::InheritedOcclusion(event, fallback);
         const auto sets      = [&](auto member) { return event && (event->*member).has_value(); };
         bool       changed   = false;

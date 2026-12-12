@@ -88,15 +88,20 @@ namespace Kans::ComponentEditors
         std::string LiveSpatializer, LiveOcclusion, LiveTransmission;
     };
     AudioSpatialBoxes& LastAudioSpatialBoxes();
-    // A spatializer dropdown: Inherit (showing `inherited` and where it comes from), Panning, HRTF.
-    bool AudioSpatializerRow(std::optional<AudioSpatializer>& value, AudioSpatializer inherited, const char* from);
+    // A spatializer dropdown: Inherit (showing `inherited` and where it comes from), Panning, HRTF. Its boxes go to
+    // `boxes` (an editor's own), else to LastAudioSpatialBoxes.
+    bool AudioSpatializerRow(std::optional<AudioSpatializer>& value,
+                             AudioSpatializer                 inherited,
+                             const char*                      from,
+                             AudioSpatialBoxes*               boxes = nullptr);
     // The occlusion settings: each row's toggle overrides the value `event` (when it sets the field) or
     // `fallback` (named `fallbackName`, e.g. "the project default") would give. Source radius and samples
-    // show for Volumetric only, a strength only while its mode is on. True when changed.
+    // show for Volumetric only, a strength only while its mode is on. True when changed. Boxes as AudioSpatializerRow.
     bool AudioOcclusionRows(AudioOcclusionOverrides&       value,
                             const AudioOcclusionOverrides* event,
                             const AudioOcclusionSettings&  fallback,
-                            const char*                    fallbackName);
+                            const char*                    fallbackName,
+                            AudioSpatialBoxes*             boxes = nullptr);
     // The physics material editor's Acoustics rows: the preset dropdown (a choice fills the values; any
     // other values read Custom), absorption and transmission per band, scattering. True when changed.
     struct AcousticBoxes

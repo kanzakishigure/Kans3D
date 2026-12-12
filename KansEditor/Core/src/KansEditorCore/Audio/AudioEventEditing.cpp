@@ -195,11 +195,25 @@ namespace Kans::AudioEventEditing
             m_Undo.push_back(m_Data);
             if (m_Undo.size() > MaxHistory)
                 m_Undo.erase(m_Undo.begin());
+            m_GestureRedo.clear();
+            if (continuous)
+                m_GestureRedo = m_Redo; // Given back when the gesture ends where it began.
         }
         m_GestureOpen = continuous;
         m_Redo.clear();
         Set(std::move(next));
         return true;
+    }
+
+    void EventDocument::EndGesture()
+    {
+        if (m_GestureOpen && !m_Undo.empty() && Equal(m_Undo.back(), m_Data))
+        {
+            m_Undo.pop_back();
+            m_Redo = std::move(m_GestureRedo);
+        }
+        m_GestureRedo.clear();
+        m_GestureOpen = false;
     }
 
     bool EventDocument::Undo()
@@ -249,12 +263,13 @@ namespace Kans::AudioEventEditing
         return data;
     }
 
-    std::filesystem::path UniqueEventFile(const std::filesystem::path& directory, const std::string& stem)
+    std::filesystem::path
+    UniqueEventFile(const std::filesystem::path& directory, const std::string& stem, const PathTaken& taken)
     {
         const std::string base = stem.empty() ? std::string("NewAudioEvent") : stem;
         auto              file = directory / std::filesystem::u8path(base + ".audioevent");
         std::error_code   error;
-        for (int i = 2; std::filesystem::exists(file, error); ++i)
+        for (int i = 2; std::filesystem::exists(file, error) || (taken && taken(file)); ++i)
             file = directory / std::filesystem::u8path(base + " " + std::to_string(i) + ".audioevent");
         return file;
     }
@@ -270,10 +285,12 @@ namespace Kans::AudioEventEditing
         return std::nullopt;
     }
 
-    std::variant<std::filesystem::path, AssetError>
-    CreateEventFile(const std::filesystem::path& directory, const std::string& stem, const AudioEventData& data)
+    std::variant<std::filesystem::path, AssetError> CreateEventFile(const std::filesystem::path& directory,
+                                                                    const std::string&           stem,
+                                                                    const AudioEventData&        data,
+                                                                    const PathTaken&             taken)
     {
-        const auto file = UniqueEventFile(directory, stem);
+        const auto file = UniqueEventFile(directory, stem, taken);
         if (auto error = SaveEventFile(file, data))
             return *error;
         return file;

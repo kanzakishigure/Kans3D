@@ -3,8 +3,10 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 #include "AudioEventEditorPanel.h"
+#include "Kans3D/Core/Events/Event.h"
 #include "UI/AssetEditorWindow.h"
 
 namespace Kans
@@ -38,8 +40,9 @@ namespace Kans
             return IsOpen() && !IsNew() ? AudioEventEditorPanel::GetFile() : m_Requested;
         }
         std::string GetName() const override { return IsNew() ? m_Name : AssetEditorDocument::GetName(); }
-        // Each edit applies as it is made (a drag, a typed value): an edit in progress is unsaved too.
-        bool IsDirty() const override { return IsOpen() && GetDocument().IsDirty(); }
+        // Each edit applies as it is made (a drag, a typed value): an edit in progress is unsaved too, and so is an entry
+        // being dragged to another row.
+        bool IsDirty() const override { return IsOpen() && (GetDocument().IsDirty() || IsReordering()); }
         bool Save() override { return AudioEventEditorPanel::Save(); }
         void Revert() override
         {
@@ -67,6 +70,7 @@ namespace Kans
                 AudioEventEditorPanel::Update();
         }
         void DrawToolbarExtras() override { AudioEventEditorPanel::DrawToolbarExtras(); }
+        void Closed() override { AudioEventEditorPanel::Close(); }
 
     private:
         std::filesystem::path m_Requested; // The file asked for (read again by Revert), or a new event's pending name.
@@ -105,6 +109,13 @@ namespace Kans
         std::vector<AudioEventDocument*> Documents() const;
         // Stops every document's audition but `except`'s (Play starting, another audition starting).
         void StopAuditions(const AudioEventEditorPanel* except = nullptr);
+        // The application's events: the main window minimized (resized to nothing) stops every audition, as the frames
+        // that follow draw no UI to stop it (audio still updates).
+        void OnEvent(Event& event);
+        // Writes `data` as `directory`/`stem`.audioevent, or `stem` 2, 3... when that file exists or an open document
+        // uses it (Create from clips); returns its path.
+        std::variant<std::filesystem::path, AssetError>
+        CreateEvent(const std::filesystem::path& directory, const std::string& stem, const AudioEventData& data) const;
 
         // Draws the editor's window, then stops the audition of each document not shown this frame.
         void                     Draw();

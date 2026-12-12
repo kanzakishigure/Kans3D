@@ -23,6 +23,13 @@ namespace Kans
     namespace
     {
         constexpr char EntryPayload[] = "KANS_EVENT_ENTRY";
+        // An entry being dragged to another row: the panel it belongs to (a row of another document takes none) and
+        // its row.
+        struct EntryDrag
+        {
+            const AudioEventEditorPanel* Owner = nullptr;
+            size_t                       Index = 0;
+        };
         constexpr char AssetPayload[] = "asset_payload"; // A source file dragged from the Content Browser.
 
         ImRect LastItem() { return {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()}; }
@@ -307,7 +314,10 @@ namespace Kans
     {
         auto next = m_Pending ? *m_Pending : m_Document.Get();
         change(next);
-        m_PendingContinuous = (m_Pending ? m_PendingContinuous : true) && ImGui::IsAnyItemActive();
+        // The gesture's own control, even as it lets go (Escape restoring the value it started from), adds to its step.
+        const bool holder   = m_EditHolder != 0 && ImGui::GetItemID() == m_EditHolder;
+        m_PendingContinuous = (m_Pending ? m_PendingContinuous : true) && (ImGui::IsAnyItemActive() || holder);
+        m_PendingFromHolder = (m_Pending ? m_PendingFromHolder : true) && holder;
         m_Pending           = std::move(next);
     }
 
@@ -317,6 +327,7 @@ namespace Kans
             return;
         auto data = std::move(*m_Pending);
         m_Pending.reset();
+        m_PendingFromHolder = false;
         m_Document.Commit(std::move(data), m_PendingContinuous);
     }
 
@@ -325,8 +336,16 @@ namespace Kans
         if (keep)
             CommitPending();
         else
-            m_Pending.reset();
+            m_Pending.reset(), m_PendingFromHolder = false;
         m_Document.EndGesture();
+        // An entry dragged to another row is cancelled: the entries are about to change under its row index.
+        if (IsReordering())
+        {
+            ImGuiContext& g = *ImGui::GetCurrentContext();
+            if (g.ActiveId != 0 && g.ActiveId == g.DragDropPayload.SourceId)
+                ImGui::ClearActiveID();
+            ImGui::ClearDragDrop();
+        }
         // The control holding the edit lets go without writing its value back (a text field that lost the keyboard
         // writes its text on its next frame).
         if (m_EditHolder != 0 && ImGui::GetCurrentContext())
@@ -344,7 +363,13 @@ namespace Kans
         // control takes over (a press straight from one field into another).
         const ImGuiID active = ImGui::GetActiveID();
         if (m_EditHolder != 0 && active != m_EditHolder)
+        {
+            // The control's last change is part of its step (a value cancelled with Escape: the step ends where it began
+            // and is dropped); another control's is a step of its own.
+            if (m_PendingFromHolder)
+                CommitPending();
             m_Document.EndGesture();
+        }
         CommitPending();
         m_EditHolder = m_Document.IsGestureOpen() ? active : 0;
     }
@@ -356,6 +381,49 @@ namespace Kans
         if (io.WantTextInput && io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false) &&
             ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
             Save();
+    }
+
+    void AudioEventEditorPanel::UndoWhileTyping()
+    {
+        const ImGuiIO& io = ImGui::GetIO();
+        if (!io.WantTextInput || !io.KeyCtrl || !ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
+            return;
+        const bool undo = !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false);
+        const bool redo = ImGui::IsKeyPressed(ImGuiKey_Y, false) || (io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_Z, false));
+        if (!undo && !redo)
+            return;
+        // The field lets go before it is drawn, so its text never takes the key: the edit it made is the step taken
+        // back, and a field typed into without a change closes too.
+        EndEdit(true);
+        ImGuiContext& g = *ImGui::GetCurrentContext();
+        if (g.ActiveId != 0 && g.ActiveIdWindow && g.ActiveIdWindow->RootWindow == ImGui::GetCurrentWindow()->RootWindow)
+        {
+            ImGui::ClearActiveID();
+            g.InputTextDeactivatedState.ID = 0;
+        }
+        if (undo)
+            Undo();
+        else
+            Redo();
+    }
+
+    void AudioEventEditorPanel::Close()
+    {
+        EndEdit(false);
+        m_Preview.Stop();
+        Bind(m_Service, nullptr, nullptr);
+    }
+
+    bool AudioEventEditorPanel::IsReordering() const
+    {
+        if (!ImGui::GetCurrentContext())
+            return false;
+        const ImGuiPayload* payload = ImGui::GetDragDropPayload();
+        if (!payload || !payload->IsDataType(EntryPayload) || payload->DataSize != int(sizeof(EntryDrag)))
+            return false;
+        EntryDrag drag;
+        std::memcpy(&drag, payload->Data, sizeof(drag));
+        return drag.Owner == this;
     }
 
     void AudioEventEditorPanel::StartingAudition()
@@ -380,9 +448,8 @@ namespace Kans
 
     void AudioEventEditorPanel::Draw()
     {
-        m_Boxes                                   = {};
-        ComponentEditors::LastAudioSpatialBoxes() = {};
-        m_ShownFrame                              = ImGui::GetFrameCount();
+        m_Boxes      = {};
+        m_ShownFrame = ImGui::GetFrameCount();
         TickAudition();
         if (!m_Opened)
         {
@@ -414,6 +481,7 @@ namespace Kans
                 "%s", m_Status.empty() ? "Open a .audioevent file from the Content Browser." : m_Status.c_str());
             return;
         }
+        UndoWhileTyping();
         // A value typed into a field applies as it is typed: it is an edit in progress (unsaved, ended by Save, Undo
         // and Revert), never text that waits for the field to let go.
         ImGui::PushItemFlag(ImGuiItemFlags_LiveEditOnInputScalar, true);
@@ -428,7 +496,7 @@ namespace Kans
             for (auto& range : m_Boxes.Ranges)
                 range[0] = range[1] = {};
             m_Boxes.AttenuationAsset = m_Boxes.ReverbZoneSend = m_Boxes.LfeSend = {};
-            ComponentEditors::LastAudioSpatialBoxes() = {};
+            m_Boxes.Spatial                                                 = {};
             DrawDetails();
         }
         ImGui::PopItemFlag();
@@ -659,7 +727,8 @@ namespace Kans
                         ImGui::SetTooltip("Drag onto another entry to reorder");
                     if (ImGui::BeginDragDropSource(ImGuiDragDropFlags_SourceAllowNullID))
                     {
-                        ImGui::SetDragDropPayload(EntryPayload, &i, sizeof(i));
+                        const EntryDrag drag {this, i};
+                        ImGui::SetDragDropPayload(EntryPayload, &drag, sizeof(drag));
                         ImGui::Text("Entry %zu", i + 1);
                         ImGui::EndDragDropSource();
                     }
@@ -757,9 +826,10 @@ namespace Kans
                 {
                     if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(EntryPayload))
                     {
-                        size_t from = 0;
-                        std::memcpy(&from, payload->Data, sizeof(from));
-                        Edit([from, i](AudioEventData& next) { MoveEntry(next, from, i); });
+                        EntryDrag drag;
+                        std::memcpy(&drag, payload->Data, sizeof(drag));
+                        if (drag.Owner == this) // Another document's entry is not one of these rows.
+                            Edit([from = drag.Index, i](AudioEventData& next) { MoveEntry(next, from, i); });
                     }
                     ImGui::EndDragDropTarget();
                 }
@@ -1043,14 +1113,14 @@ namespace Kans
         // A 2D event has no direction to spatialize and no path to occlude.
         if (!data.Spatial)
             return;
-        auto&       boxes   = ComponentEditors::LastAudioSpatialBoxes();
+        auto&       boxes   = m_Boxes.Spatial;
         const bool  live    = m_Engine && m_Engine->IsInitialized();
         const auto  project = live ? m_Engine->GetDefaultSpatializer() : AudioSpatializer::Panning;
         const char* from    = "the project default (Project Settings > Audio)";
         if (PropertyGrid::BeginGroup("Spatializer"))
         {
             auto spatializer = data.Spatializer;
-            if (ComponentEditors::AudioSpatializerRow(spatializer, project, from))
+            if (ComponentEditors::AudioSpatializerRow(spatializer, project, from, &boxes))
                 Edit([spatializer](AudioEventData& next) { next.Spatializer = spatializer; });
             const auto resolved = spatializer.value_or(project);
             if (resolved == AudioSpatializer::HRTF)
@@ -1081,7 +1151,7 @@ namespace Kans
         {
             auto occlusion = data.Occlusion;
             if (ComponentEditors::AudioOcclusionRows(
-                    occlusion, nullptr, live ? m_Engine->GetOcclusionDefaults() : AudioOcclusionSettings {}, from))
+                    occlusion, nullptr, live ? m_Engine->GetOcclusionDefaults() : AudioOcclusionSettings {}, from, &boxes))
                 Edit([occlusion](AudioEventData& next) { next.Occlusion = occlusion; });
             PropertyGrid::EndGroup();
         }

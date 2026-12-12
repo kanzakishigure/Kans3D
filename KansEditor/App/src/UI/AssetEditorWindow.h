@@ -39,6 +39,8 @@ namespace Kans
         virtual void Update() {}
         // The document's own controls on the toolbar's row, after the editor's buttons.
         virtual void DrawToolbarExtras() {}
+        // Its tab has closed: what it plays or holds stops now (the document is freed at the next frame boundary).
+        virtual void Closed() {}
     };
 
     // Tabs in a titlebar band, drawn the same way everywhere: an asset editor window's document tabs and the main window's

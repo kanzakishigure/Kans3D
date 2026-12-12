@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 #include <string>
 #include <utility>
@@ -73,7 +74,9 @@ namespace Kans::AudioEventEditing
         uint64_t              GetRevision() const { return m_Revision; }
         // False when `next` equals the current event (nothing recorded).
         bool Commit(AudioEventData next, bool continuous = false);
-        void EndGesture() { m_GestureOpen = false; }
+        // Closes the open gesture; one that ends where it began (a typed value cancelled with Escape, a drag back to
+        // its start) leaves no undo step and gives back the redo steps it cleared.
+        void EndGesture();
         // A continuous edit (a field held) is still joining the last undo step.
         bool IsGestureOpen() const { return m_GestureOpen; }
         bool CanUndo() const { return !m_Undo.empty(); }
@@ -91,6 +94,7 @@ namespace Kans::AudioEventEditing
         AudioEventData                m_Data;
         std::optional<AudioEventData> m_Saved;
         std::vector<AudioEventData>   m_Undo, m_Redo;
+        std::vector<AudioEventData>   m_GestureRedo; // The redo steps the open gesture cleared.
         bool                          m_GestureOpen = false;
         uint64_t                      m_Revision    = 0;
     };
@@ -98,11 +102,16 @@ namespace Kans::AudioEventEditing
     // ---- Files ----
     // An event playing each clip once (weight 1), in order; Random selection.
     AudioEventData FromClips(const std::vector<AssetID>& clips);
-    // `directory`/`stem`.audioevent, or `stem` 2, 3... when taken.
-    std::filesystem::path UniqueEventFile(const std::filesystem::path& directory, const std::string& stem);
-    // Writes `data` (which must be valid) to a new file beside the others; returns its path.
-    std::variant<std::filesystem::path, AssetError>
-    CreateEventFile(const std::filesystem::path& directory, const std::string& stem, const AudioEventData& data);
+    // Paths in use other than on disk (files open in the editor): a new file's name picks none of them.
+    using PathTaken = std::function<bool(const std::filesystem::path&)>;
+    // `directory`/`stem`.audioevent, or `stem` 2, 3... when that file exists or `taken` says it is in use.
+    std::filesystem::path
+    UniqueEventFile(const std::filesystem::path& directory, const std::string& stem, const PathTaken& taken = {});
+    // Writes `data` (which must be valid) to a new file beside the others (UniqueEventFile); returns its path.
+    std::variant<std::filesystem::path, AssetError> CreateEventFile(const std::filesystem::path& directory,
+                                                                    const std::string&           stem,
+                                                                    const AudioEventData&        data,
+                                                                    const PathTaken&             taken = {});
     // Writes `data` to `file`; refuses an invalid event without touching the file.
     std::optional<AssetError> SaveEventFile(const std::filesystem::path& file, const AudioEventData& data);
     std::variant<AudioEventData, AssetError> LoadEventFile(const std::filesystem::path& file);

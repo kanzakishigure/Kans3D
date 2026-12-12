@@ -11,6 +11,7 @@
 #include "KansEditorCore/Audio/AudioEventPreview.h"
 #include "KansEditorCore/Audio/AudioPreviewCache.h"
 #include "KansEditorCore/EditorAssetChoice.h"
+#include "Components/ComponentEditors.h"
 
 namespace Kans
 {
@@ -62,6 +63,12 @@ namespace Kans
         void Revert();
         // Stops the audition (its tab hidden or closed, Play started, another audition started).
         void StopPreview() { m_Preview.Stop(); }
+        // The document leaves the editor (its tab closed): the edit in progress is dropped, the audition stops and the
+        // preview lets go of the engine at once (the document itself is freed later).
+        void Close();
+        // An entry of this panel is being dragged to another row: an edit in progress (unsaved; Save, Undo, Redo,
+        // Revert and closing cancel it before the entries change).
+        bool IsReordering() const;
 
         // The toolbar's row, the audition, the entries and the groups in one column (the screenshot tests draw it).
         void Draw();
@@ -105,6 +112,8 @@ namespace Kans
             ImRect                  AttenuationAsset, ReverbZoneSend, LfeSend;
             ImRect                  Ranges[3][2]; // Volume, pitch, start offset; min and max.
             std::vector<EntryBoxes> Rows;
+            // The Spatializer and Occlusion rows of this document's Details (never the shared ones of the inspector).
+            ComponentEditors::AudioSpatialBoxes Spatial;
         };
         const Boxes& GetBoxes() const { return m_Boxes; }
 
@@ -130,6 +139,9 @@ namespace Kans
         void                        EndEdit(bool keep);
         // Ctrl+S while a value is typed in this panel's window (the editors' shortcuts wait while text is typed).
         void                        SaveWhileTyping();
+        // Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z while a value is typed in this panel's window: this document's Undo and Redo,
+        // before the field (drawn after) takes the key for its own text.
+        void                        UndoWhileTyping();
         // Before an audition plays: the others stop.
         void                        StartingAudition();
         // Once a frame: the audition's voices and auto-trigger (stopped in Play).
@@ -154,6 +166,7 @@ namespace Kans
         AudioEventEditing::RangeField                       m_Ranges[3];
         std::optional<AudioEventData>                       m_Pending;
         bool                                                m_PendingContinuous = false;
+        bool                                                m_PendingFromHolder = false; // Made by the gesture's control.
         std::filesystem::path                               m_File, m_NewDirectory;
         bool                                                m_Opened = false;
         ImGuiID                                             m_EditHolder = 0; // The control holding the open gesture.
