@@ -6,6 +6,12 @@
 
 namespace Kans::EditorMenus
 {
+    const Menu& BrowserAsset()
+    {
+        static const Menu menu {"Browser asset", {{nullptr, {{Item::ShowInFolder, "Show in Folder", ICON_FA_FOLDER_OPEN}}}}};
+        return menu;
+    }
+
     const std::vector<Menu>& MainMenus()
     {
         static const std::vector<Menu> menus {

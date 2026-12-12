@@ -2,6 +2,7 @@
 #include <imgui.h>
 #include <array>
 #include <functional>
+#include <map>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -128,9 +129,12 @@ namespace Kans
         // The type filter: what the Filters dropdown and its chips edit.
         Browser::Filter& GetFilter() { return m_Filter; }
         // Where last frame drew the search, Filters button and type chips (screen space).
+        const std::vector<Browser::Entry>& VisibleEntries() const { return m_Visible; }
+        uint64_t ListingRebuilds() const { return m_Rebuilds; }
         struct FilterRowLayout
         {
             ImVec2 RowMin {}, RowMax {};       // Every item of the row.
+            ImVec2 ScopeMin {}, ScopeMax {};
             ImVec2 ButtonMin {}, ButtonMax {}; // The Filters button.
             int    Chips    = 0;               // Type chips drawn.
             int    Overflow = 0;               // Types behind the "+N" chip.
@@ -166,6 +170,7 @@ namespace Kans
         const SourceStatus*          StatusOf(const std::filesystem::path& file) const;
         bool                         CanImport(const std::filesystem::path& file) const;
         void                         RebuildVisible();
+        std::string                  FolderLabel(const std::filesystem::path& file) const;
         std::vector<std::filesystem::path> VisiblePaths() const;
         std::vector<std::filesystem::path> Targets(const std::filesystem::path& clicked) const;
 
@@ -183,6 +188,7 @@ namespace Kans
         void DrawPreview();
         void DrawContextMenus();
         std::filesystem::path NavigationRoot(const std::filesystem::path& file) const;
+        void SyncMounts();
         void DrawDeleteDialog();
         void DrawIcon(const Browser::Entry& entry, ImVec2 min, ImVec2 max);
         void DrawStatusBadge(const Browser::Entry& entry, ImVec2 corner);
@@ -251,6 +257,7 @@ namespace Kans
 
         // ---- location ----
         std::filesystem::path              m_Root;
+        std::map<std::string, std::filesystem::path> m_ServiceMounts, m_Mounts;
         std::filesystem::path              m_Current;
         std::vector<std::filesystem::path> m_Back, m_Forward;
         bool                               m_RevealCurrent = true; // Opens the tree down to the current folder.
@@ -263,6 +270,16 @@ namespace Kans
         Browser::SortKey       m_SortKey    = Browser::SortKey::Name;
         bool                   m_Ascending  = true;
         Browser::Filter        m_Filter;
+        bool                   m_CurrentOnly = false;
+        // Keep the sorted, unfiltered files across edits to the query.
+        std::vector<std::filesystem::path> m_SearchRoots, m_SearchDirectories;
+        std::vector<Browser::Entry> m_Library;
+        std::chrono::steady_clock::time_point m_NextCheck {};
+        uint64_t               m_ListedGeneration = ~uint64_t(0), m_Rebuilds = 0;
+        Browser::Filter        m_ListedFilter;
+        Browser::SortKey       m_ListedSort = Browser::SortKey::Name;
+        bool                   m_ListedAscending = true;
+        Browser::Selection     m_FolderSelection;
         FilterRowLayout        m_FilterRow;
         std::array<char, 256>  m_Search {};
         std::vector<Browser::Entry> m_Visible;

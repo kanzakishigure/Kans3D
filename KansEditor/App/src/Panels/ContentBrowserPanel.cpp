@@ -14,6 +14,7 @@
 #include "KansEditorCore/EditorResources.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "UI/EditorIcons.h"
+#include "UI/EditorMenus.h"
 #include "UI/PropertyGrid.h"
 #include "UI/Widgets.h"
 
@@ -36,7 +37,8 @@ namespace Kans
             return error ? path.lexically_normal() : result;
         }
 
-        std::string Key(const fs::path& path) { return Normal(path).generic_u8string(); }
+        // Listings and source paths already start at absolute project or mount roots.
+        std::string Key(const fs::path& path) { return path.lexically_normal().generic_u8string(); }
 
         std::string FormatSize(uint64_t bytes)
         {
@@ -300,17 +302,32 @@ namespace Kans
 
     ContentBrowserPanel::ContentBrowserPanel()
     {
-        m_Root    = KansFileSystem::GetAssetFolder();
+        m_Root    = Normal(KansFileSystem::GetAssetFolder());
         m_Current = m_Root;
+    }
+
+    void ContentBrowserPanel::SyncMounts()
+    {
+        // RefreshSources can change mounts without rebinding the panel.
+        if (!m_Service || m_ServiceMounts == m_Service->GetContentMounts())
+            return;
+        m_ServiceMounts = m_Service->GetContentMounts();
+        m_Mounts.clear();
+        for (const auto& [prefix, directory] : m_ServiceMounts)
+            m_Mounts.emplace(prefix, Normal(directory));
+        Refresh();
     }
 
     void ContentBrowserPanel::Bind(EditorAssetImportService* service)
     {
         m_Service = service;
+        m_ServiceMounts.clear();
+        m_Mounts.clear();
+        SyncMounts();
         m_Operations.SetService(service);
         if (service)
         {
-            m_Root = m_Operations.AssetRoot();
+            m_Root = m_Operations.AssetRoot(); // Already weakly canonical.
             const auto saved = m_SavedDirectory.empty() ? m_Root : Normal(m_Root / fs::u8path(m_SavedDirectory));
             std::error_code error;
             m_Current = Browser::IsWithin(saved, m_Root) && fs::is_directory(saved, error) ? saved : m_Root;
@@ -323,6 +340,7 @@ namespace Kans
         m_Back.clear();
         m_Forward.clear();
         m_Selection.Clear();
+        m_FolderSelection.Clear();
         m_RevealCurrent = true;
         m_Registry.reset();
         Refresh();
@@ -352,6 +370,8 @@ namespace Kans
                 const std::string name(key);
                 if (name == "View")
                     m_View = std::atoi(value) == 1 ? View::List : View::Grid;
+                else if (name == "CurrentOnly")
+                    m_CurrentOnly = std::atoi(value) != 0;
                 else if (name == "IconSize")
                     m_IconSize = std::clamp(float(std::atof(value)), 48.0f, 192.0f);
                 else if (name == "Sort")
@@ -385,6 +405,7 @@ namespace Kans
                                m_Ascending ? 1 : 0,
                                m_ShowPreview ? 1 : 0);
                 const auto relative = m_Current.lexically_relative(m_Root).generic_u8string();
+                buffer.appendf("CurrentOnly=%d\n", int(m_CurrentOnly));
                 buffer.appendf("Directory=%s\n", relative == "." ? "" : relative.c_str());
                 for (const auto& favorite : m_Favorites)
                     buffer.appendf("Favorite=%s\n", favorite.c_str());
@@ -400,7 +421,7 @@ namespace Kans
         if (Browser::IsWithin(file, m_Root))
             return m_Root;
         if (m_Service)
-            for (const auto& [prefix, directory] : m_Service->GetContentMounts())
+            for (const auto& [prefix, directory] : m_Mounts)
                 if (Browser::IsWithin(file, directory))
                     return directory;
         return {};
@@ -419,6 +440,7 @@ namespace Kans
         }
         m_Current = target;
         m_Selection.Clear();
+        m_FolderSelection.Clear();
         m_RevealCurrent = true;
     }
 
@@ -444,7 +466,7 @@ namespace Kans
             if (const auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
                 for (const auto& source : *list)
                     if (source.Exists)
-                        m_Sources[Key(m_Service->ResolveSourcePath(source.Path))] = {source, 0};
+                        m_Sources[Key(Normal(m_Service->ResolveSourcePath(source.Path)))] = {source, 0};
         };
         read();
         // New files in the shown folder are registered as sources (when no import runs).
@@ -476,13 +498,95 @@ namespace Kans
 
     void ContentBrowserPanel::RebuildVisible()
     {
-        m_Filter.Text = m_Search.data();
+        const bool searching = m_Filter.IsActive();
+        std::vector<fs::path> roots {m_Current};
+        if (searching && !m_CurrentOnly)
+        {
+            roots.front() = m_Root;
+            if (m_Service)
+                for (const auto& [prefix, directory] : m_Mounts)
+                    roots.push_back(directory);
+        }
+
+        // Poll even collapsed branches, at the cache's cadence. A changed generation
+        // invalidates the directory set too (a subtree may have appeared or gone).
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= m_NextCheck && roots == m_SearchRoots && m_ListedGeneration == m_Cache.Generation())
+        {
+            for (const auto& directory : m_SearchDirectories)
+                m_Cache.List(directory);
+            m_NextCheck = now + std::chrono::milliseconds(500);
+        }
+        const bool changed = roots != m_SearchRoots || searching != m_ListedFilter.IsActive() ||
+                             m_ListedGeneration != m_Cache.Generation();
+        const bool sort = m_ListedSort != m_SortKey || m_ListedAscending != m_Ascending;
+        if (!changed && !sort && m_Filter.Text == m_ListedFilter.Text && m_Filter.Narrowed == m_ListedFilter.Narrowed &&
+            std::equal(std::begin(m_Filter.Kinds), std::end(m_Filter.Kinds), std::begin(m_ListedFilter.Kinds)))
+            return;
+
+        ++m_Rebuilds;
+        // A result selection in the current folder wins on clear. Otherwise
+        // restore what was selected before filtering, dropping deleted items.
+        if (searching && !m_ListedFilter.IsActive())
+            m_FolderSelection = m_Selection;
+        if (changed)
+        {
+            m_SearchRoots = roots;
+            m_SearchDirectories.clear();
+            m_Library.clear();
+            std::set<fs::path> visited;
+            while (!roots.empty())
+            {
+                const auto directory = roots.back();
+                roots.pop_back();
+                if (!visited.insert(Normal(directory)).second)
+                    continue;
+                m_SearchDirectories.push_back(directory);
+                for (const auto& entry : m_Cache.List(directory))
+                    if (searching && entry.Directory)
+                        roots.push_back(entry.Path);
+                    else
+                        m_Library.push_back(entry);
+            }
+            m_ListedGeneration = m_Cache.Generation();
+            m_NextCheck = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+        }
+        if (changed || sort)
+            Browser::SortEntries(m_Library, m_SortKey, m_Ascending);
         m_Visible.clear();
-        for (const auto& entry : m_Cache.List(m_Current))
+        for (const auto& entry : m_Library)
             if (m_Filter.Matches(entry))
                 m_Visible.push_back(entry);
-        Browser::SortEntries(m_Visible, m_SortKey, m_Ascending);
-        m_Selection.Retain(VisiblePaths());
+
+        // Retain builds a set. Feed it only selected paths, not the whole library per keystroke.
+        if (!m_Selection.Empty())
+        {
+            std::vector<fs::path> retained;
+            for (const auto& entry : m_Visible)
+                if (m_Selection.Contains(entry.Path))
+                    retained.push_back(entry.Path);
+            m_Selection.Retain(retained);
+        }
+        if (!searching && m_ListedFilter.IsActive() && m_Selection.Empty())
+        {
+            m_Selection = m_FolderSelection;
+            m_Selection.Retain(VisiblePaths());
+        }
+        m_ListedFilter = m_Filter;
+        m_ListedSort = m_SortKey;
+        m_ListedAscending = m_Ascending;
+    }
+
+    std::string ContentBrowserPanel::FolderLabel(const fs::path& file) const
+    {
+        const auto root = NavigationRoot(file);
+        std::string label = root.filename().u8string();
+        if (m_Service)
+            for (const auto& [prefix, directory] : m_Mounts)
+                if (directory == root)
+                    label = prefix;
+        const auto relative = file.parent_path().lexically_relative(root);
+        return relative == "." ? label : label + "/" + relative.generic_u8string();
     }
 
     std::vector<fs::path> ContentBrowserPanel::VisiblePaths() const
@@ -496,7 +600,7 @@ namespace Kans
 
     std::vector<fs::path> ContentBrowserPanel::Targets(const fs::path& clicked) const
     {
-        if (m_Selection.Contains(clicked))
+        if (m_Selection.Size() > 1 && m_Selection.Contains(clicked))
             return m_Selection.Ordered(VisiblePaths());
         return {clicked};
     }
@@ -525,16 +629,17 @@ namespace Kans
             ImGui::SetWindowFocus(); // Brings a docked tab to the front.
             m_FocusRequested = false;
         }
+        SyncMounts();
         m_Thumbnails.Update();
         std::error_code error;
-        if (!fs::is_directory(m_Current, error))
+        if (std::chrono::steady_clock::now() >= m_NextCheck && !fs::is_directory(m_Current, error))
             m_Current = m_Root;
-        RebuildVisible();
-        UpdateSources(false);
 
         DrawToolbar();
         m_FilterRow.MenuOpen = false;
         DrawFilterRow();
+        RebuildVisible();
+        UpdateSources(false);
         const ImGuiTableFlags flags   = ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV;
         // The preview steps aside when the panel is too narrow for three columns.
         const bool            preview = m_ShowPreview && ImGui::GetContentRegionAvail().x >= EditorTheme::Px(720.0f);
@@ -725,9 +830,22 @@ namespace Kans
         using EditorTheme::Px;
         const ImVec2 start = ImGui::GetCursorScreenPos();
         const float  right = start.x + ImGui::GetContentRegionAvail().x;
-        ImGui::SetNextItemWidth(std::min(Px(240.0f), ImGui::GetContentRegionAvail().x * 0.4f));
-        ImGui::InputTextWithHint("##search", ICON_FA_MAGNIFYING_GLASS "  Search", m_Search.data(), m_Search.size());
-        ImRect row {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+        if (Widgets::TextButton(ICON_FA_FOLDER_OPEN, m_CurrentOnly ? "Current Folder" : "All Assets",
+                                m_CurrentOnly ? "Search all assets" : "Search this folder and its subfolders", m_CurrentOnly))
+        {
+            m_CurrentOnly = !m_CurrentOnly;
+            ImGui::MarkIniSettingsDirty();
+        }
+        m_FilterRow.ScopeMin = ImGui::GetItemRectMin();
+        m_FilterRow.ScopeMax = ImGui::GetItemRectMax();
+        ImRect row {m_FilterRow.ScopeMin, m_FilterRow.ScopeMax};
+        ImGui::SameLine(0, Px(10.0f));
+        // Leave room for Filters, the overflow chip and reset even in a narrow drawer.
+        const float available = ImGui::GetContentRegionAvail().x;
+        ImGui::SetNextItemWidth(std::clamp(available - Px(215.0f), Px(40.0f), Px(240.0f)));
+        if (ImGui::InputTextWithHint("##search", ICON_FA_MAGNIFYING_GLASS "  Search", m_Search.data(), m_Search.size()))
+            m_Filter.Text = m_Search.data();
+        row.Add(ImRect {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()});
 
         // One Filters button; the selected types follow it as chips.
         const auto selected = m_Filter.SelectedTypes();
@@ -839,8 +957,9 @@ namespace Kans
     void ContentBrowserPanel::DrawStatusBar()
     {
         size_t folders = 0;
-        for (const auto& entry : m_Visible)
-            folders += entry.Directory;
+        if (!m_Filter.IsActive())
+            for (const auto& entry : m_Visible)
+                folders += entry.Directory;
         std::string text = std::to_string(m_Visible.size() - folders) + " items";
         if (folders)
             text += ", " + std::to_string(folders) + (folders == 1 ? " folder" : " folders");
@@ -881,7 +1000,7 @@ namespace Kans
         std::vector<fs::path> segments  = {root};
         std::string           rootLabel = root.filename().u8string();
         if (m_Service)
-            for (const auto& [prefix, directory] : m_Service->GetContentMounts())
+            for (const auto& [prefix, directory] : m_Mounts)
                 if (directory == root)
                     rootLabel = prefix;
         for (const auto& part : m_Current.lexically_relative(root))
@@ -1008,7 +1127,7 @@ namespace Kans
         ImGui::SetNextItemOpen(true, ImGuiCond_Once);
         DrawTreeNode(m_Root, m_Root.filename().u8string());
         if (m_Service)
-            for (const auto& [prefix, directory] : m_Service->GetContentMounts())
+            for (const auto& [prefix, directory] : m_Mounts)
                 DrawTreeNode(directory, prefix + (m_Service->IsReadOnly(directory) ? " (read-only)" : ""));
         m_RevealCurrent = false;
     }
@@ -1206,7 +1325,8 @@ namespace Kans
         const ImGuiTableFlags flags = ImGuiTableFlags_Resizable | ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
                                       ImGuiTableFlags_Sortable | ImGuiTableFlags_BordersInnerV |
                                       ImGuiTableFlags_SizingFixedFit;
-        if (!ImGui::BeginTable("##List", 5, flags))
+        const bool results = m_Filter.IsActive();
+        if (!ImGui::BeginTable(results ? "##Results" : "##List", results ? 6 : 5, flags))
             return;
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Name", ImGuiTableColumnFlags_WidthStretch | ImGuiTableColumnFlags_DefaultSort);
@@ -1214,13 +1334,15 @@ namespace Kans
         ImGui::TableSetupColumn("Size", ImGuiTableColumnFlags_WidthFixed, 80.0f);
         ImGui::TableSetupColumn("Modified", ImGuiTableColumnFlags_WidthFixed, 130.0f);
         ImGui::TableSetupColumn("Status", ImGuiTableColumnFlags_WidthFixed | ImGuiTableColumnFlags_NoSort, 100.0f);
+        if (results)
+            ImGui::TableSetupColumn("Path", ImGuiTableColumnFlags_WidthStretch | ImGuiTableColumnFlags_NoSort);
         ImGui::TableHeadersRow();
         if (auto* specs = ImGui::TableGetSortSpecs(); specs && specs->SpecsDirty && specs->SpecsCount > 0)
         {
             m_SortKey   = Browser::SortKey(std::clamp(int(specs->Specs[0].ColumnIndex), 0, 3));
             m_Ascending = specs->Specs[0].SortDirection != ImGuiSortDirection_Descending;
             specs->SpecsDirty = false;
-            Browser::SortEntries(m_Visible, m_SortKey, m_Ascending);
+            RebuildVisible();
         }
 
         const float     rowHeight = ImGui::GetFrameHeight();
@@ -1272,6 +1394,12 @@ namespace Kans
                         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(ImportedColor), ICON_FA_CHECK " Imported");
                     else if (CanImport(entry.Path))
                         ImGui::TextDisabled("Not imported");
+                }
+                if (results)
+                {
+                    ImGui::TableSetColumnIndex(5);
+                    ImGui::AlignTextToFramePadding();
+                    ImGui::TextDisabled("%s", FolderLabel(entry.Path).c_str());
                 }
                 ImGui::PopID();
             }
@@ -1363,6 +1491,8 @@ namespace Kans
     {
         ImGui::BeginTooltip();
         ImGui::TextUnformatted(entry.Name.c_str());
+        if (m_Filter.IsActive())
+            ImGui::TextDisabled("%s", FolderLabel(entry.Path).c_str());
         ImGui::TextDisabled("%s", Browser::KindName(entry.Kind));
         if (!entry.Directory)
         {
@@ -1393,14 +1523,13 @@ namespace Kans
                 Open(entry);
                 return;
             }
-            m_Selection.Click(entry.Path, io.KeyCtrl, io.KeyShift, VisiblePaths());
+            m_Selection.Click(entry.Path, io.KeyCtrl, io.KeyShift, io.KeyShift ? VisiblePaths() : std::vector<fs::path> {});
         }
         if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
         {
             if (!m_Selection.Contains(entry.Path))
                 m_Selection.Set(entry.Path);
-            m_MenuTargets  = m_Selection.Ordered(VisiblePaths());
-            m_MenuFolder   = m_Current;
+            m_MenuTargets  = Targets(entry.Path);
             m_OpenItemMenu = true;
         }
         // The tooltip comes from DrawDragTooltip: it stays when this item is no longer drawn (a drawer
@@ -1441,21 +1570,20 @@ namespace Kans
         const ImGuiIO& io = ImGui::GetIO();
         if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) || io.WantTextInput || !m_Renaming.empty())
             return;
-        const auto paths   = VisiblePaths();
-        const auto targets = m_Selection.Ordered(paths);
+        const auto& targets = m_Selection.Items();
         const auto pressed = [](ImGuiKey key) { return ImGui::IsKeyPressed(key, false); };
         if (io.KeyCtrl)
         {
             if (pressed(ImGuiKey_A))
-                m_Selection.SetAll(paths);
+                m_Selection.SetAll(VisiblePaths());
             if (pressed(ImGuiKey_C) && !targets.empty())
-                CopyToClipboard(targets, false);
+                CopyToClipboard(m_Selection.Ordered(VisiblePaths()), false);
             if (pressed(ImGuiKey_X) && !targets.empty())
-                CopyToClipboard(targets, true);
+                CopyToClipboard(m_Selection.Ordered(VisiblePaths()), true);
             if (pressed(ImGuiKey_V))
                 Paste(m_Current);
             if (pressed(ImGuiKey_D) && !targets.empty())
-                Duplicate(targets);
+                Duplicate(m_Selection.Ordered(VisiblePaths()));
             return;
         }
         if (io.KeyAlt)
@@ -1481,18 +1609,18 @@ namespace Kans
         if (pressed(ImGuiKey_Backspace) && m_Current != m_Root)
             Navigate(m_Current == NavigationRoot(m_Current) ? m_Root : m_Current.parent_path());
         if (pressed(ImGuiKey_F2) && targets.size() == 1)
-            StartRename(targets.front());
+            StartRename(*targets.begin());
         if (pressed(ImGuiKey_Delete) && !targets.empty())
-            RequestDelete(targets);
+            RequestDelete(m_Selection.Ordered(VisiblePaths()));
         if (pressed(ImGuiKey_Enter) && targets.size() == 1)
             for (const auto& entry : m_Visible)
-                if (entry.Path == targets.front())
+                if (entry.Path == *targets.begin())
                 {
                     Open(entry);
                     break;
                 }
         // Arrow keys move the selection.
-        if (paths.empty())
+        if (m_Visible.empty())
             return;
         int step = 0;
         if (pressed(ImGuiKey_RightArrow))
@@ -1505,6 +1633,7 @@ namespace Kans
             step = -columns;
         if (!step)
             return;
+        const auto paths = VisiblePaths();
         const auto anchor = std::find(paths.begin(), paths.end(), m_Selection.Anchor());
         const int  index  = anchor == paths.end() ? 0 :
                                                     std::clamp(int(anchor - paths.begin()) + step, 0, int(paths.size()) - 1);
@@ -1515,7 +1644,7 @@ namespace Kans
 
     void ContentBrowserPanel::DrawPreview()
     {
-        const auto selected = m_Selection.Ordered(VisiblePaths());
+        const auto& selected = m_Selection.Items();
         if (selected.size() != 1)
         {
             if (selected.empty())
@@ -1534,7 +1663,7 @@ namespace Kans
             }
             return;
         }
-        const auto  path  = selected.front();
+        const auto  path  = *selected.begin();
         const auto  found = std::find_if(m_Visible.begin(), m_Visible.end(), [&](const Entry& e) { return e.Path == path; });
         if (found == m_Visible.end())
             return;
@@ -1758,6 +1887,11 @@ namespace Kans
                     for (const auto& entry : m_Visible)
                         if (entry.Path == targets.front())
                             Open(entry);
+                if (!folder)
+                    EditorMenus::DrawSections(EditorMenus::BrowserAsset().Sections, [&](const EditorMenus::Entry& command) {
+                        if (EditorMenus::DrawItem(command))
+                            Reveal(targets.front());
+                    });
                 if (!folder && CanImport(targets.front()))
                 {
                     const auto* status = StatusOf(targets.front());
@@ -1813,6 +1947,8 @@ namespace Kans
             }
             if (ImGui::MenuItem(Label(ICON_FA_PEN, "Rename").c_str(), "F2", false, single))
                 StartRename(targets.front());
+            if (!single && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("Select one item to rename");
             if (ImGui::MenuItem(Label(ICON_FA_CLONE, "Duplicate").c_str(), "Ctrl+D"))
                 Duplicate(targets);
             if (ImGui::MenuItem(Label(ICON_FA_SCISSORS, "Cut").c_str(), "Ctrl+X"))
@@ -2163,7 +2299,9 @@ namespace Kans
         if (NavigationRoot(target).empty())
             return;
         Navigate(target.parent_path());
-        m_Search.fill(0); // A search could hide the file.
+        m_Search.fill(0);
+        m_Filter = {};
+        m_FolderSelection.Clear();
         Refresh();
         m_Selection.Set(target);
         m_ScrollTo       = target;

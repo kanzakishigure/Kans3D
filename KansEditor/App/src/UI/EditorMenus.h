@@ -100,6 +100,7 @@ namespace Kans::EditorMenus
         // Play options (the toolbar's button next to Play and Simulate).
         PlaySelectedViewport,
         PlayNewEditorWindow,
+        ShowInFolder,
         Count
     };
 
@@ -135,6 +136,7 @@ namespace Kans::EditorMenus
     bool OpenedFromMainMenus(const std::string& panel);
     // Where Play runs: Selected Viewport or New Editor Window.
     const Menu& PlayOptions();
+    const Menu& BrowserAsset();
 
     // The heading drawn above `sections[index]`: its title only when the menu has two or more sections
     // (a menu of one section lists its items directly); null draws a separator between sections instead.
