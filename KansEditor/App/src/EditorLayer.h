@@ -30,7 +30,7 @@
 #include "Panels/ActionMarkersPanel.h"
 #include "Panels/AnimatorGraphPanel.h"
 #include "Panels/AudioAttenuationEditorPanel.h"
-#include "Panels/AudioEventEditorPanel.h"
+#include "Panels/AudioEventEditorWindow.h"
 #include "Panels/AudioMixerPanel.h"
 #include "Panels/AudioProfilerPanel.h"
 #include "Panels/ContentBrowserPanel.h"
@@ -82,7 +82,6 @@ namespace Kans
         inline constexpr const char* RenderTexture   = "RenderTexture";
         inline constexpr const char* PhysicsMaterial = "PhysicsMaterial";
         inline constexpr const char* AudioMixer                   = "AudioMixer";
-        inline constexpr const char* AudioEvent                   = "AudioEvent";
         inline constexpr const char* AudioAttenuation             = "AudioAttenuation";
         inline constexpr const char* MusicSet                     = "MusicSet";
         inline constexpr const char* ActionMarkers                = "ActionMarkers";
@@ -459,6 +458,8 @@ namespace Kans
         VfxSystemEditorWindow m_VfxSystems;
         // A tab per open .ragdoll, and per new ragdoll being generated, in the same two hosts.
         RagdollEditorWindow   m_Ragdolls;
+        // A tab per open .audioevent, and per new event not written yet, in the same two hosts.
+        AudioEventEditorWindow m_AudioEvents;
         // The title band's major tabs: Scene and the asset documents open in the main window.
         MajorTabs            m_MajorTabs;
         FrameGraphPanel     m_FrameGraphPanel;
@@ -470,7 +471,6 @@ namespace Kans
         AudioMixerPanel                  m_AudioMixerPanel;
         AudioProfilerPanel                       m_AudioProfilerPanel;
         ProfilerPanel                            m_ProfilerPanel;
-        AudioEventEditorPanel                    m_AudioEventPanel;
         AudioAttenuationEditorPanel              m_AudioAttenuationPanel;
         MusicSetEditorPanel                      m_MusicSetPanel;
         ActionMarkersPanel                       m_ActionMarkersPanel;

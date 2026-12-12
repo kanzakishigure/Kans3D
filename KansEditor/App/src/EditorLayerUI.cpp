@@ -78,6 +78,7 @@ namespace Kans
         BindAssetEditor(m_VfxModules.Window(), browser, console);
         BindAssetEditor(m_VfxSystems.Window(), browser, console);
         BindAssetEditor(m_Ragdolls.Window(), browser, console);
+        BindAssetEditor(m_AudioEvents.Window(), browser, console);
         m_MajorTabs.KeepWithScene(PanelID::Viewport); // The viewport renders in its panel: never behind an asset tab.
         m_Panels.Register(spec(PanelID::Stats, "Stats", ICON_FA_CHART_LINE, PanelCategory::Debug, PanelDock::Left, true),
                           [this] { DrawStats(); });
@@ -116,7 +117,7 @@ namespace Kans
         });
         m_TimelinePanel.SetViewThroughCamera([this](bool show) { m_ViewportPanel.SetPreviewSceneCamera(show); });
         m_TimelinePanel.SetPlayModeQuery([this] { return m_Play.IsActive(); }); // Follows the running player.
-        m_AudioEventPanel.SetPlayModeQuery([this] { return m_Play.IsActive(); }); // No audition in Play.
+        m_AudioEvents.SetPlayModeQuery([this] { return m_Play.IsActive(); }); // No audition in Play.
         m_MusicSetPanel.SetPlayModeQuery([this] { return m_Play.IsActive(); });
         m_Panels.Register(
             spec(PanelID::Plugins, "Plugins", ICON_FA_CUBES, PanelCategory::Assets, PanelDock::Floating, false),
@@ -161,13 +162,6 @@ namespace Kans
         m_Panels.Register(
             spec(PanelID::AudioMixer, "Audio Mixer", ICON_FA_SLIDERS, PanelCategory::Assets, PanelDock::Bottom, false),
             [this] { m_AudioMixerPanel.Draw(); });
-        m_Panels.Register(spec(PanelID::AudioEvent,
-                               "Audio Event",
-                               ICON_FA_LAYER_GROUP,
-                               PanelCategory::Assets,
-                               PanelDock::Right,
-                               false),
-                          [this] { m_AudioEventPanel.Draw(); });
         m_Panels.Register(spec(PanelID::AudioAttenuation,
                                "Audio Attenuation",
                                ICON_FA_CHART_LINE,
@@ -210,7 +204,7 @@ namespace Kans
         return false;
     }
 
-    std::vector<AssetEditorWindow*> EditorLayer::AssetEditors() { return {&m_MaterialEditor.Window(), &m_UIDesigner.Window(), &m_VfxModules.Window(), &m_VfxSystems.Window(), &m_Ragdolls.Window()}; }
+    std::vector<AssetEditorWindow*> EditorLayer::AssetEditors() { return {&m_MaterialEditor.Window(), &m_UIDesigner.Window(), &m_VfxModules.Window(), &m_VfxSystems.Window(), &m_Ragdolls.Window(), &m_AudioEvents.Window()}; }
 
     void EditorLayer::BindAssetEditor(AssetEditorWindow& editor, const PanelSpec& browser, const PanelSpec& console)
     {
@@ -310,6 +304,7 @@ namespace Kans
         m_VfxModules.Draw();
         m_VfxSystems.Draw();
         m_Ragdolls.Draw();
+        m_AudioEvents.Draw();
         // The camera and View menu as this frame left them; written a second after they settle.
         if (m_ViewState)
             m_ViewState->Track(m_ViewportPanel.GetCameraState(),
@@ -564,7 +559,7 @@ namespace Kans
         const bool others =
             m_RenderTexturePanel.HasFocus() ||
             m_MaterialParameterCollectionPanel.HasFocus() || m_PhysicsMaterialPanel.HasFocus() ||
-            m_AudioMixerPanel.HasFocus() || m_AudioEventPanel.HasFocus() || m_AudioAttenuationPanel.HasFocus() ||
+            m_AudioMixerPanel.HasFocus() || m_AudioAttenuationPanel.HasFocus() ||
             m_MusicSetPanel.HasFocus() || m_ActionMarkersPanel.HasFocus() || m_TimelinePanel.HasFocus();
         // The asset editors first (a separate window or an asset's major tab with the keyboard: Ctrl+S, Ctrl+Z, Ctrl+Y
         // and Ctrl+Space act on its document and layout, not the scene).
@@ -613,7 +608,7 @@ namespace Kans
             return;
         m_TimelinePanel.StopPreview(); // Play starts from the scene as saved, not a previewed frame.
         m_AudioPreview.Stop();         // The scene's own sources take over.
-        m_AudioEventPanel.StopPreview();
+        m_AudioEvents.StopAuditions();
         m_MusicSetPanel.StopPreview();
         m_VideoPreview.End();          // Before the runtime starts: the players start over from their clock.
         m_MajorTabs.ActivateScene();   // Play shows the scene (Stop leaves it there).
@@ -734,7 +729,7 @@ namespace Kans
             return;
         m_TimelinePanel.StopPreview();
         m_AudioPreview.Stop();
-        m_AudioEventPanel.StopPreview();
+        m_AudioEvents.StopAuditions();
         m_MusicSetPanel.StopPreview();
         m_VideoPreview.End();
         m_MajorTabs.ActivateScene(); // Simulate runs in the scene's viewport.
@@ -1015,6 +1010,7 @@ namespace Kans
             }
             Application::Get().Close();
         };
+        m_AudioEvents.StopAuditions(); // Nothing auditions while the editor asks and closes.
         // As closing the editor: every unsaved asset (UI assets, materials, in either host) asks, then the scene.
         if (RequestClose("switching projects", launch))
             launch();

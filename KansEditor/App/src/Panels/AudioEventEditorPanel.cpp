@@ -51,6 +51,12 @@ namespace Kans
         }
 
         constexpr const char* RangeNames[3] = {"Volume range", "Pitch range", "Start offset"};
+        constexpr const char* NewEventHint  = "Add a clip, then Save to write the file.";
+
+        bool Minimized(const ImGuiViewport* viewport)
+        {
+            return viewport && (viewport->Flags & ImGuiViewportFlags_IsMinimized);
+        }
     } // namespace
 
     // ------------------------------------------------------------------ binding and files
@@ -83,16 +89,14 @@ namespace Kans
             m_Status = file.filename().u8string() + ": " + error->Message;
             return false;
         }
-        const bool other = m_File.empty() || Canonical(m_File) != Canonical(file);
-        // Switching files keeps valid edits instead of dropping them.
-        if (other && m_Document.IsDirty() && !m_File.empty() && !m_Document.GetError())
-            Save();
-        if (other)
-            m_Preview.Reset(); // Another asset: its audition, selection state and statistics start over.
+        // Another file: its audition, selection state and statistics start over. Nothing is saved: each file is a
+        // document of its own.
+        if (m_File.empty() || Canonical(m_File) != Canonical(file))
+            m_Preview.Reset();
+        EndEdit(false);
         m_Opened = true;
         m_File   = file;
         m_NewDirectory.clear();
-        m_Pending.reset();
         m_Document.Reset(std::get<AudioEventData>(std::move(loaded)));
         m_Status.clear();
         return true;
@@ -101,24 +105,34 @@ namespace Kans
     void AudioEventEditorPanel::OpenNew(const std::filesystem::path& directory)
     {
         m_Preview.Reset();
+        EndEdit(false);
         m_Opened = true;
         m_File.clear();
         m_NewDirectory = directory;
-        m_Pending.reset();
-        m_Document.Reset({}, false);
-        m_Status = "Add a clip, then Save to write the file.";
+        // Untouched, it has nothing to save (closing it asks nothing).
+        m_Document.Reset({}, true);
+        m_Status = NewEventHint;
     }
 
     bool AudioEventEditorPanel::Save()
     {
         if (!m_Opened)
             return false;
+        EndEdit(true); // The edit in progress is part of what is written.
         if (auto error = m_Document.GetError())
         {
             m_Status = "Not saved: " + *error;
             return false;
         }
-        auto file = m_File.empty() ? UniqueEventFile(m_NewDirectory, "NewAudioEvent") : m_File;
+        auto file = m_File;
+        if (file.empty())
+        {
+            // A new event: the first name free on disk that no other open document uses.
+            std::error_code error;
+            for (int i = 1; file.empty() || std::filesystem::exists(file, error) || (m_Taken && m_Taken(file)); ++i)
+                file = m_NewDirectory / std::filesystem::u8path(i == 1 ? std::string("NewAudioEvent.audioevent") :
+                                                                         "NewAudioEvent " + std::to_string(i) + ".audioevent");
+        }
         if (m_Service && m_Service->IsReadOnly(file))
         {
             m_Status = "Plugin content is read-only.";
@@ -134,6 +148,42 @@ namespace Kans
         m_Document.MarkSaved();
         m_Status = BuildSavedSource(m_Service, m_File);
         return true;
+    }
+
+    void AudioEventEditorPanel::Revert()
+    {
+        if (!m_Opened)
+            return;
+        if (m_File.empty())
+        {
+            // A new event: empty again, with no history.
+            EndEdit(false);
+            m_Document.Reset({}, true);
+            m_Status = NewEventHint;
+            return;
+        }
+        // Read first: a file that cannot be read replaces nothing (the working copy and its history stay).
+        auto loaded = LoadEventFile(m_File);
+        if (const auto* error = std::get_if<AssetError>(&loaded))
+        {
+            m_Status = "Cannot revert: " + m_File.filename().u8string() + ": " + error->Message;
+            return;
+        }
+        EndEdit(false); // Dropped: the file's data replaces it.
+        m_Document.Reset(std::get<AudioEventData>(std::move(loaded)));
+        m_Status.clear();
+    }
+
+    bool AudioEventEditorPanel::Undo()
+    {
+        EndEdit(true); // The edit in progress is the step taken back.
+        return m_Document.Undo();
+    }
+
+    bool AudioEventEditorPanel::Redo()
+    {
+        EndEdit(true);
+        return m_Document.Redo();
     }
 
     // ------------------------------------------------------------------ clips
@@ -270,44 +320,164 @@ namespace Kans
         m_Document.Commit(std::move(data), m_PendingContinuous);
     }
 
+    void AudioEventEditorPanel::EndEdit(bool keep)
+    {
+        if (keep)
+            CommitPending();
+        else
+            m_Pending.reset();
+        m_Document.EndGesture();
+        // The control holding the edit lets go without writing its value back (a text field that lost the keyboard
+        // writes its text on its next frame).
+        if (m_EditHolder != 0 && ImGui::GetCurrentContext())
+        {
+            if (ImGui::GetActiveID() == m_EditHolder)
+                ImGui::ClearActiveID();
+            ImGui::GetCurrentContext()->InputTextDeactivatedState.ID = 0;
+        }
+        m_EditHolder = 0;
+    }
+
+    void AudioEventEditorPanel::Update()
+    {
+        // A finished edit (a drag, a typed value) becomes one undo step: when its control lets go, or when another
+        // control takes over (a press straight from one field into another).
+        const ImGuiID active = ImGui::GetActiveID();
+        if (m_EditHolder != 0 && active != m_EditHolder)
+            m_Document.EndGesture();
+        CommitPending();
+        m_EditHolder = m_Document.IsGestureOpen() ? active : 0;
+    }
+
+    void AudioEventEditorPanel::SaveWhileTyping()
+    {
+        // The editors' shortcuts wait while text is typed: Ctrl+S here saves the value being typed with the rest.
+        const ImGuiIO& io = ImGui::GetIO();
+        if (io.WantTextInput && io.KeyCtrl && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false) &&
+            ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows))
+            Save();
+    }
+
+    void AudioEventEditorPanel::StartingAudition()
+    {
+        if (m_AuditionStarting)
+            m_AuditionStarting();
+    }
+
+    void AudioEventEditorPanel::TickAudition()
+    {
+        // Once a frame, wherever it is drawn: off in Play, else the ended voices go and auto-trigger runs.
+        const int frame = ImGui::GetFrameCount();
+        if (m_PreviewFrame == frame)
+            return;
+        m_PreviewFrame = frame;
+        if (m_PlayMode && m_PlayMode())
+            m_Preview.Stop();
+        m_Preview.Update(ImGui::GetIO().DeltaTime, m_Document.Get());
+    }
+
     // ------------------------------------------------------------------ drawing
 
     void AudioEventEditorPanel::Draw()
     {
-        m_Focused          = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
-        m_Boxes            = {};
+        m_Boxes                                   = {};
         ComponentEditors::LastAudioSpatialBoxes() = {};
-        const bool playing = m_PlayMode && m_PlayMode();
-        if (playing)
-            m_Preview.Stop();
-        m_Preview.Update(ImGui::GetIO().DeltaTime, m_Document.Get());
+        m_ShownFrame                              = ImGui::GetFrameCount();
+        TickAudition();
         if (!m_Opened)
         {
             ImGui::TextDisabled(
                 "%s", m_Status.empty() ? "Open a .audioevent file from the Content Browser." : m_Status.c_str());
             return;
         }
-        const auto& io = ImGui::GetIO();
-        if (m_Focused && io.KeyCtrl && !io.WantTextInput)
-        {
-            if (ImGui::IsKeyPressed(ImGuiKey_Z, true))
-                io.KeyShift ? Redo() : Undo();
-            else if (ImGui::IsKeyPressed(ImGuiKey_Y, true))
-                Redo();
-            else if (ImGui::IsKeyPressed(ImGuiKey_S, false) && m_Document.IsDirty())
-                Save();
-        }
+        ImGui::PushItemFlag(ImGuiItemFlags_LiveEditOnInputScalar, true);
         DrawHeader();
         DrawAudition();
+        DrawValidation();
         DrawEntries();
+        DrawDetails();
+        ImGui::PopItemFlag();
+        Update();
+    }
+
+    void AudioEventEditorPanel::DrawPanel(const std::string& panel)
+    {
+        // Nothing plays from an OS window that is minimized.
+        if (Minimized(ImGui::GetWindowViewport()))
+        {
+            m_Preview.Stop();
+            m_ShownFrame = -1;
+        }
+        if (!m_Opened)
+        {
+            ImGui::TextWrapped(
+                "%s", m_Status.empty() ? "Open a .audioevent file from the Content Browser." : m_Status.c_str());
+            return;
+        }
+        // A value typed into a field applies as it is typed: it is an edit in progress (unsaved, ended by Save, Undo
+        // and Revert), never text that waits for the field to let go.
+        ImGui::PushItemFlag(ImGuiItemFlags_LiveEditOnInputScalar, true);
+        if (panel == EntriesPanel)
+        {
+            m_Boxes.Validation = m_Boxes.Entries = m_Boxes.Add = {};
+            DrawValidation();
+            DrawEntries();
+        }
+        else if (panel == DetailsPanel)
+        {
+            for (auto& range : m_Boxes.Ranges)
+                range[0] = range[1] = {};
+            m_Boxes.AttenuationAsset = m_Boxes.ReverbZoneSend = m_Boxes.LfeSend = {};
+            ComponentEditors::LastAudioSpatialBoxes() = {};
+            DrawDetails();
+        }
+        ImGui::PopItemFlag();
+        SaveWhileTyping();
+    }
+
+    void AudioEventEditorPanel::DrawToolbarExtras()
+    {
+        if (Minimized(ImGui::GetWindowViewport()))
+        {
+            m_Preview.Stop();
+            m_ShownFrame = -1;
+        }
+        else
+        {
+            m_ShownFrame = ImGui::GetFrameCount();
+            TickAudition();
+        }
+        if (!m_Opened)
+        {
+            // A file that cannot be read: why.
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(EditorTheme::Colors().Danger, "%s", m_Status.c_str());
+            return;
+        }
+        if (IsNew())
+        {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled(ICON_FA_PLUS "  New Audio Event (not saved yet)");
+            ImGui::SameLine();
+            ImGui::TextDisabled("|");
+            ImGui::SameLine();
+        }
+        DrawAudition();
+        if (!m_Status.empty() && m_Status != NewEventHint)
+        {
+            ImGui::SameLine();
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("|  %s", m_Status.c_str());
+        }
+    }
+
+    void AudioEventEditorPanel::DrawDetails()
+    {
         DrawSelection();
         DrawVariation();
         DrawLimits();
         DrawOutput();
         DrawSpatializer();
-        CommitPending();
-        if (!ImGui::IsAnyItemActive())
-            m_Document.EndGesture();
     }
 
     void AudioEventEditorPanel::DrawHeader()
@@ -343,11 +513,15 @@ namespace Kans
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("%s", m_Status.c_str());
         }
-        // Why the event cannot be saved (or played).
-        if (error)
+    }
+
+    void AudioEventEditorPanel::DrawValidation()
+    {
+        // Why the event cannot be saved (or played), at the top of the entries.
+        if (const auto error = m_Document.GetError())
         {
             const ImVec2 start = ImGui::GetCursorScreenPos();
-            ImGui::PushStyleColor(ImGuiCol_Text, p.Danger);
+            ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().Danger);
             ImGui::TextWrapped(ICON_FA_TRIANGLE_EXCLAMATION " %s", error->c_str());
             ImGui::PopStyleColor();
             m_Boxes.Validation = {start, ImGui::GetItemRectMax()};
@@ -356,6 +530,7 @@ namespace Kans
 
     void AudioEventEditorPanel::DrawAudition()
     {
+        // One row: Trigger, Auto, the interval, Stop while voices play, then the last pick and the statistics.
         const auto& p         = EditorTheme::Colors();
         const bool  playing   = m_PlayMode && m_PlayMode();
         const bool  available = m_Preview.IsAvailable() && !playing;
@@ -364,13 +539,20 @@ namespace Kans
                                                            "Play the event once with its selection, variation, "
                                                            "cooldown and instance limit";
         if (ToolButton(ICON_FA_BOLT " Trigger", why, available))
+        {
+            StartingAudition();
             m_Preview.Trigger(m_Document.Get());
+        }
         m_Boxes.Trigger = LastItem();
         ImGui::SameLine();
         bool automatic = m_Preview.IsAutoTriggering();
         ImGui::BeginDisabled(!available);
         if (ImGui::Checkbox("Auto##trigger", &automatic))
+        {
+            if (automatic)
+                StartingAudition();
             m_Preview.SetAutoTrigger(automatic);
+        }
         ImGui::EndDisabled();
         m_Boxes.Auto = LastItem();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -395,6 +577,8 @@ namespace Kans
         }
 
         // The last pick and the preview's statistics.
+        ImGui::SameLine(0.0f, Px(12.0f));
+        ImGui::AlignTextToFramePadding();
         const ImVec2 start = ImGui::GetCursorScreenPos();
         if (const auto& last = m_Preview.GetLast())
         {
@@ -425,7 +609,7 @@ namespace Kans
             ImGui::TextDisabled("Not triggered yet");
         ImGui::SameLine();
         ImGui::TextDisabled("|  %s", EventStatsText(m_Preview.GetStats()).c_str());
-        m_Boxes.LastPick = {start, {start.x + ImGui::GetContentRegionAvail().x, ImGui::GetItemRectMax().y}};
+        m_Boxes.LastPick = {start, ImGui::GetItemRectMax()};
     }
 
     void AudioEventEditorPanel::DrawEntries()
@@ -548,7 +732,10 @@ namespace Kans
                 const bool canPlay = m_Preview.IsAvailable() && !(m_PlayMode && m_PlayMode()) && entry.Clip.IsValid();
                 ImGui::BeginDisabled(!canPlay);
                 if (ImGui::SmallButton(ICON_FA_PLAY "##play"))
+                {
+                    StartingAudition();
                     m_Preview.PlayEntry(data, i);
+                }
                 ImGui::EndDisabled();
                 box.Play = LastItem();
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))

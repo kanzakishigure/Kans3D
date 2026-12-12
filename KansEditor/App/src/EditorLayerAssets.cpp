@@ -167,10 +167,10 @@ namespace Kans
             }
             else if (path.extension() == ".audioevent")
             {
-                if (m_AudioEventPanel.Open(path))
-                    m_Panels.Open(PanelID::AudioEvent);
-                else
-                    Record(AssetError {AssetErrorCode::InvalidData, m_AudioEventPanel.GetStatus()});
+                // A tab even for a file that cannot be read: it says why where the user opened it.
+                m_AudioEvents.Open(path);
+                if (!m_AudioEvents.LastError().empty())
+                    Record(AssetError {AssetErrorCode::InvalidData, m_AudioEvents.LastError()});
             }
             else if (path.extension() == ".musicset")
             {
@@ -231,8 +231,7 @@ namespace Kans
             std::ofstream(UniqueFile(directory, "NewTimeline", ".timeline"), std::ios::binary) << out.c_str() << '\n';
         });
         m_ContentBrowserPanel.SetCreateAudioEventCallback([this](const std::filesystem::path& directory) {
-            m_AudioEventPanel.OpenNew(directory);
-            m_Panels.Open(PanelID::AudioEvent);
+            m_AudioEvents.OpenNew(directory); // A "New Audio Event" tab; its first Save writes the file.
         });
         m_ContentBrowserPanel.SetCreateAudioAttenuationCallback(
             [this](const std::filesystem::path& directory) { CreateAudioAttenuation(directory); });
@@ -328,7 +327,7 @@ namespace Kans
         m_TimelinePanel.SetAssetChoices(choices);
         m_UIDesigner.SetAssetChoices(choices);
         m_Ragdolls.SetAssetChoices(choices);
-        m_AudioEventPanel.SetAssetChoices(choices);
+        m_AudioEvents.SetAssetChoices(choices);
         m_MusicSetPanel.SetAssetChoices(choices);
         m_ActionMarkersPanel.SetAssetChoices(choices);
         m_AudioProfilerPanel.SetAssetChoices(choices);
@@ -473,8 +472,9 @@ namespace Kans
             return Record(*error);
         const auto file = std::get<std::filesystem::path>(created);
         BuildSavedSource(m_AssetImports.get(), file);
-        if (m_AudioEventPanel.Open(file))
-            m_Panels.Open(PanelID::AudioEvent);
+        m_AudioEvents.Open(file);
+        if (!m_AudioEvents.LastError().empty())
+            Record(AssetError {AssetErrorCode::InvalidData, m_AudioEvents.LastError()});
         m_ContentBrowserPanel.Reveal(file);
     }
 

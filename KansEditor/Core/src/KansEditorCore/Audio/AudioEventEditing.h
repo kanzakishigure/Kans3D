@@ -74,6 +74,8 @@ namespace Kans::AudioEventEditing
         // False when `next` equals the current event (nothing recorded).
         bool Commit(AudioEventData next, bool continuous = false);
         void EndGesture() { m_GestureOpen = false; }
+        // A continuous edit (a field held) is still joining the last undo step.
+        bool IsGestureOpen() const { return m_GestureOpen; }
         bool CanUndo() const { return !m_Undo.empty(); }
         bool CanRedo() const { return !m_Redo.empty(); }
         bool Undo();
