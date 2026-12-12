@@ -2,6 +2,7 @@
 #include "ImporterRegistry.h"
 #include <algorithm>
 #include "Kans3D/Animation/Import/ActionImporter.h"
+#include "Kans3D/Animation/Import/AnimationControllerImporter.h"
 #include "Kans3D/Animation/Import/ExpressionImporter.h"
 #include "Kans3D/Audio/Import/AudioImporter.h"
 #include "Kans3D/Physics/Import/ClothImporter.h"
@@ -131,6 +132,7 @@ namespace Kans
                 {"RenderTextureImporter", {{".rendertexture"}, std::make_shared<RenderTextureImporter>()}},
                 {"MaterialImporter", {{".material"}, std::make_shared<MaterialImporter>()}},
                 {"ActionImporter", {{".action"}, std::make_shared<ActionImporter>()}},
+                {"AnimationControllerImporter", {{".animcontroller"}, std::make_shared<AnimationControllerImporter>()}},
                 {"VfxImporter",
                  {{".vfxsystem", ".vfxemitter", ".vfxmodule", ".vfxfield"}, std::make_shared<VfxImporter>()}},
                 {"RagdollImporter", {{".ragdoll"}, std::make_shared<RagdollImporter>()}},

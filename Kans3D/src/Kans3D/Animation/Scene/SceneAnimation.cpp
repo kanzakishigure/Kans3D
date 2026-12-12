@@ -51,11 +51,23 @@ namespace Kans
         }
         if (!a.SkeletonSource)
             return false;
+        // A restored edit snapshot can still hold the product that was replaced during Play.
+        if (!a.InlineController && a.ControllerSource && a.Controller.IsValid() && m_PrefabAssets &&
+            a.ControllerSource->assetID == a.Controller &&
+            m_PrefabAssets->GetLoaded<AnimationControllerAsset>(a.Controller) != a.ControllerSource)
+        {
+            a.ControllerSource.reset();
+            a.ClipSources.clear();
+        }
         if (!a.InlineController && !a.ControllerSource && a.Controller.IsValid() && m_PrefabAssets)
         {
             auto loaded = m_PrefabAssets->Request<AnimationControllerAsset>(a.Controller);
             if (!loaded.IsReady())
+            {
+                if (loaded.Error)
+                    a.LastError = loaded.Error;
                 return false;
+            }
             a.ControllerSource = loaded.Asset;
         }
         if (!a.InlineController && a.Controller.IsValid() && !a.ControllerSource)

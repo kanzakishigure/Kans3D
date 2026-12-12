@@ -472,7 +472,57 @@ namespace Kans
         KANS_PROFILE_SCOPE("Scene asset change notifications");
         if (!m_AssetChanges)
             return;
-        for (auto id : m_AssetChanges->Drain())
+        const auto changes = m_AssetChanges->Drain();
+        if (changes.empty())
+            return;
+        const std::unordered_set<AssetID> changed(changes.begin(), changes.end());
+        for (auto handle : m_Registry.view<AnimatorComponent>())
+        {
+            auto&      animator = m_Registry.get<AnimatorComponent>(handle);
+            const auto id       = animator.Controller;
+            if (animator.InlineController || !animator.ControllerSource || !id.IsValid())
+                continue;
+            // Successful loads also notify observers. Keep the player if its asset is still current.
+            const bool replaced = changed.count(id) &&
+                                  m_PrefabAssets->GetLoaded<AnimationControllerAsset>(id) != animator.ControllerSource;
+            // A clip-only rebuild can leave the controller product byte-for-byte identical.
+            const auto& motions = animator.ControllerSource->GetData().Motions;
+            if (!replaced && std::none_of(motions.begin(), motions.end(), [&](const auto& motion) {
+                    if (motion.InlineClip || !changed.count(motion.Clip))
+                        return false;
+                    auto cached = animator.ClipSources.find(motion.Clip);
+                    return cached != animator.ClipSources.end() &&
+                           cached->second != m_PrefabAssets->GetLoaded<AnimationClipAsset>(motion.Clip);
+                }))
+                continue;
+            Entity root {handle, this};
+            // Finish a replacement before this update's PrepareAnimator pass.
+            auto replacement = m_PrefabAssets->Load<AnimationControllerAsset>(id);
+            if (auto asset = std::get_if<Ref<const AnimationControllerAsset>>(&replacement))
+            {
+                for (const auto& motion : (*asset)->GetData().Motions)
+                    if (!motion.InlineClip && motion.Clip.IsValid())
+                        (void)m_PrefabAssets->Load<AnimationClipAsset>(motion.Clip);
+            }
+            else
+            {
+                animator.LastError = std::get<AssetError>(replacement);
+                if (animator.SkeletonSource)
+                {
+                    const auto& skeleton = animator.SkeletonSource->GetData();
+                    RestPose(skeleton, animator.PreviewPose);
+                    BuildModelPose(skeleton, animator.PreviewPose);
+                    ApplyModelPose(root,
+                                   skeleton,
+                                   animator.PreviewPose,
+                                   animator.JointEntities,
+                                   animator.SkinPose,
+                                   animator.PoseVersion);
+                }
+            }
+            ResetAnimator(root);
+        }
+        for (auto id : changes)
         {
             m_RenderWorld->AssetChanged(id);
             if (std::find(m_MaterialCollectionIDs.begin(), m_MaterialCollectionIDs.end(), id) !=

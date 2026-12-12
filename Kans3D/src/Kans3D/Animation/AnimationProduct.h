@@ -1,8 +1,16 @@
 #pragma once
+#include <filesystem>
 #include <yaml-cpp/yaml.h>
 #include "AnimationData.h"
 namespace Kans
 {
+    struct AnimatorComponent;
+    std::variant<AnimationControllerData, AssetError> ReadAnimationControllerSource(const std::filesystem::path&);
+    std::variant<std::monostate, AssetError>
+    WriteAnimationControllerSource(const std::filesystem::path&, const AnimationControllerData&);
+    std::variant<std::filesystem::path, AssetError>
+    ExportInlineController(const AnimatorComponent&, const std::filesystem::path& directory, const std::string& stem);
+
     YAML::Node                                       EncodeActionNode(const ActionData&);
     ActionData                                       DecodeActionNode(const YAML::Node&);
     std::variant<std::vector<std::byte>, AssetError> EncodeActionProduct(const ActionData&);
