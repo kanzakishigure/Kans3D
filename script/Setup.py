@@ -6,7 +6,7 @@
     python script/Setup.py --check            report only; exit code 1 if anything required is missing
     python script/Setup.py --yes              install everything missing without asking, configure
     python script/Setup.py --build            also build the editor (Debug)
-    python script/Setup.py --tests            include test dependencies (GoogleTest, software Vulkan)
+    python script/Setup.py --tests            also pull the tests repository and build the tests (off by default)
     python script/Setup.py --no-cli           leave KansCLI (command-line tool and MCP server) out of the build
 
 Linux: Arch (pacman), Debian/Ubuntu (apt), Fedora (dnf). Windows: winget.
@@ -291,11 +291,25 @@ def check_lavapipe():
     return False, "lvp_icd.json not found"
 
 
-def check_submodules():
+def is_test_path(path):
+    return path == "test" or path.startswith("test/")
+
+
+def engine_submodules():
+    """The engine's submodule paths from .gitmodules, without the tests repository (test/)."""
+    code, out = run(["git", "config", "-f", ".gitmodules", "--get-regexp", r"^submodule\..*\.path$"], cwd=ROOT)
+    if code != 0:
+        return None
+    return [line.split(None, 1)[1].strip() for line in out.splitlines() if not is_test_path(line.split(None, 1)[1].strip())]
+
+
+def check_submodules(tests=False):
+    """Whether the submodules a build needs are checked out; the tests repository counts only with tests on."""
     code, out = run(["git", "submodule", "status", "--recursive"], cwd=ROOT)
     if code != 0:
         return False, "git submodule status failed"
-    missing = [line.split()[1] for line in out.splitlines() if line.startswith("-")]
+    missing = [line.split()[1] for line in out.splitlines()
+               if line.startswith("-") and (tests or not is_test_path(line.split()[1]))]
     return not missing, "initialized" if not missing else "missing: " + ", ".join(missing)
 
 
@@ -483,15 +497,22 @@ def run_install(commands, windows):
     return True
 
 
-def configure(preset, build, cli=True):
-    if not check_submodules()[0]:
-        print(bold("$ git submodule update --init --recursive"))
-        if subprocess.call(["git", "submodule", "update", "--init", "--recursive"], cwd=ROOT) != 0:
+def configure(preset, build, cli=True, tests=False):
+    # The tests repository (test/) is pulled only with tests on: without them the engine needs none of it.
+    if not check_submodules(tests)[0]:
+        paths = engine_submodules()
+        if paths is None:
+            print(red("Cannot read .gitmodules"))
+            return False
+        command = ["git", "submodule", "update", "--init", "--recursive", "--"] + paths + (["test"] if tests else [])
+        print(bold("$ " + " ".join(command)))
+        if subprocess.call(command, cwd=ROOT) != 0:
             return False
     # The engine's submodule check misses a tests checkout that predates its GoogleTest submodule.
-    if not update_test_vendor():
+    if tests and not update_test_vendor():
         return False
-    command = ["cmake", "--preset", preset, f"-DKANS_BUILD_CLI={'ON' if cli else 'OFF'}"]
+    command = ["cmake", "--preset", preset, f"-DKANS_BUILD_CLI={'ON' if cli else 'OFF'}",
+               f"-DKANS_BUILD_TESTS={'ON' if tests else 'OFF'}"]
     print(bold("$ " + " ".join(command)))
     if subprocess.call(command, cwd=ROOT) != 0:
         return False
@@ -525,10 +546,10 @@ def load_prompts():
         return None
 
 
-def print_status(rows, manager):
+def print_status(rows, manager, tests=False):
     print(bold("Kans3D setup") + dim(f"  {platform.system()} {platform.machine()} · "
                                      f"package manager: {manager or 'none found'} · "
-                                     f"submodules: {check_submodules()[1]}"))
+                                     f"submodules: {check_submodules(tests)[1]}"))
     print()
     for dependency, ok, detail in rows:
         note = dim(f" — {dependency.note}") if not ok and dependency.note else ""
@@ -556,7 +577,7 @@ def interactive(prompts, preset, tests, build, cli):
 
         if Style.enabled:
             print("\033[2J\033[H", end="")
-        print_status(rows, manager)
+        print_status(rows, manager, tests)
 
         configure_text = f"cmake --preset {preset}" + (" and build KansEditor" if build else "")
         options = []
@@ -570,7 +591,7 @@ def interactive(prompts, preset, tests, build, cli):
                               "install the missing required dependencies first", not required, "configure"))
         options.append(Option(f"Preset: {preset}", "switch to " + ", ".join(p for p in presets if p != preset),
                               True, "preset"))
-        options.append(Option(f"Test dependencies: {'on' if tests else 'off'}", "GoogleTest, software Vulkan",
+        options.append(Option(f"Tests: {'on' if tests else 'off'}", "pull the tests repository and build the tests",
                               True, "tests"))
         options.append(Option(f"Build after configure: {'on' if build else 'off'}", "KansEditor, Debug",
                               True, "build"))
@@ -598,7 +619,7 @@ def interactive(prompts, preset, tests, build, cli):
             pause()
         elif action == "configure":
             print()
-            ok = configure(preset, build, cli)
+            ok = configure(preset, build, cli, tests)
             print(green("\nDone.") if ok else red("\nStopped."))
             return 0 if ok else 1
         elif action == "preset":
@@ -619,7 +640,8 @@ def main():
     parser.add_argument("--install-steam-audio", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--check", action="store_true", help="report only, install nothing")
     parser.add_argument("--yes", action="store_true", help="install everything missing without asking")
-    parser.add_argument("--tests", action="store_true", help="include test dependencies")
+    parser.add_argument("--tests", action="store_true",
+                        help="pull the tests repository, its dependencies and build the tests (off by default)")
     parser.add_argument("--build", action="store_true", help="build KansEditor (Debug) after configuring")
     parser.add_argument("--no-cli", action="store_true", help="leave KansCLI out of the build")
     parser.add_argument("--preset", help="CMake configure preset (default: linux-gcc / windows-msvc)")
@@ -653,7 +675,7 @@ def main():
             missing.append(dependency)
             if dependency.note:
                 print(f"           {dim(dependency.note)}")
-    submodules_ok, detail = check_submodules()
+    submodules_ok, detail = check_submodules(args.tests)
     print(f"  {green('OK      ') if submodules_ok else red('MISSING ')} {'Git submodules':<30} {detail}")
 
     if args.check:
@@ -677,7 +699,7 @@ def main():
     if still_missing:
         print("\nStill missing: " + ", ".join(still_missing) + ". Configure skipped.")
         sys.exit(1)
-    if not configure(preset, args.build, not args.no_cli):
+    if not configure(preset, args.build, not args.no_cli, args.tests):
         sys.exit(1)
     print("\nDone.")
 
