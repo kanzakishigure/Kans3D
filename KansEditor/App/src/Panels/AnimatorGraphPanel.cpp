@@ -469,7 +469,7 @@ namespace Kans
         m_Boxes.Separator = last();
         ImGui::SameLine(0.0f, EditorTheme::Px(12.0f));
         Entity current = DebugCharacter();
-        ImGui::AlignTextToFramePadding();
+        // The toolbar's framed buttons already set this line's text baseline.
         ImGui::TextUnformatted("Debug");
         m_Boxes.DebugLabel = last();
         ImGui::SameLine();
