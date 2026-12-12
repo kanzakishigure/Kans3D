@@ -1,4 +1,5 @@
 #pragma once
+#include <deque>
 #include <imgui.h>
 #include <imgui_internal.h>
 #include "Kans3D/Animation/AnimatorComponent.h"
@@ -42,6 +43,7 @@ namespace Kans
             ImRect Canvas, AddState, AddLayer, RemoveLayer, AddParameter, RemoveParameter, DefaultValue;
             ImRect AddCondition, RemoveCondition, AddMotion, RemoveMotion;
             ImRect DebugCombo, DebugNone;
+            ImRect Clip, ClearClip, PickClip, MotionType, ToClip;
             std::vector<std::pair<UUID, ImRect>> Characters;
         };
         const Controls& Boxes() const { return m_Boxes; }
@@ -53,6 +55,7 @@ namespace Kans
         int Playing(size_t layer) const;
 
     private:
+        friend class AnimationControllerEditorWindow;
         Controls m_Boxes;
         void DeleteSelection(AnimationLayer& layer);
         void Finish();
@@ -67,8 +70,7 @@ namespace Kans
         static ImVec2 NodePosition(const AnimationLayer& layer, size_t state);
         static void   MoveNode(AnimationLayer& layer, size_t state, ImVec2 delta);
 
-        // A clip from the project (true when `clip` changed).
-        bool ClipCombo(const char* id, AssetID& clip);
+        bool ClipCombo(const char* id, AnimationMotion& motion);
 
         AnimationControllerEditorWindow& m_Editor;
         std::filesystem::path m_File;
@@ -96,6 +98,11 @@ namespace Kans
         std::variant<std::filesystem::path, AssetError> Create(const std::filesystem::path& directory,
                                                               const Ref<Scene>& scene = {}, Entity entity = {});
         void Assign(const Ref<Scene>& scene, bool editing, SceneHistory& history);
+        std::string QueueBuild(const std::filesystem::path& file);
+        std::variant<std::monostate, AssetError> StartNextBuild();
+        std::variant<std::monostate, AssetError> CompleteBuild();
+        void ResetImports();
+        AssetID FindController(const std::filesystem::path& file) const;
         EditorAssetImportService* Service = nullptr;
         std::vector<EditorAssetChoice> Choices;
         std::function<AssetID(const std::filesystem::path&)> Published;
@@ -108,7 +115,12 @@ namespace Kans
             std::filesystem::path File;
             std::weak_ptr<Scene> Owner;
             UUID Character;
+            AnimatorComponent Original;
         };
+        std::deque<std::filesystem::path> m_Builds;
+        std::filesystem::path m_Building;
+        void SetStatus(const std::filesystem::path& file, const std::string& message);
+        AssetError BuildFailed(const std::filesystem::path& file, AssetError error);
         std::vector<Pending> m_Pending;
         AssetEditorWindow m_Window;
     };

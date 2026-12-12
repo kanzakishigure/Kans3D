@@ -345,7 +345,8 @@ namespace Kans
             Kans::Restore(entity, item.IK);
             Kans::Restore(entity, item.AimConstraint);
             Kans::Restore(entity, item.ShapeKeys);
-            Kans::Restore(entity, item.Animator);
+            if (item.Animator)
+                entity.AddComponent<AnimatorComponent>(*item.Animator).InstanceID = item.Animator->InstanceID;
             Kans::Restore(entity, item.Timeline);
             Kans::Restore(entity, item.Video);
             Kans::Restore(entity, item.Active);

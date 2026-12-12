@@ -311,10 +311,7 @@ namespace Kans
         m_Controllers.ActiveScene = [this] { return m_ActiveScene.get(); };
         m_Controllers.Selection = [this] { return m_HierarchyPanel.GetSelected(); };
         m_Controllers.Published = [this](const std::filesystem::path& file) {
-            for (const auto& choice : m_Controllers.Choices)
-                if (choice.Type == AssetType::AnimationController && choice.SourcePath == file)
-                    return choice.ID;
-            return AssetID {};
+            return m_Controllers.FindController(file);
         };
         m_PropertiesPanel.SetControllerActions(
             [this](AssetID id) {
@@ -436,8 +433,6 @@ namespace Kans
                 if (source.Exists)
                     sources.emplace(source.sourceAssetID, source.Path.GetPath());
         }
-        const auto& assetRoot = m_AssetImports->GetConfig().AssetDirectory;
-
         std::vector<EditorAssetChoice> choices;
         for (const auto& record : registry.GetAllProducts())
         {
@@ -451,7 +446,8 @@ namespace Kans
             if (found != sources.end())
             {
                 std::error_code error;
-                choice.SourcePath = std::filesystem::weakly_canonical(assetRoot / found->second, error);
+                const auto physical = m_AssetImports->ResolveSourcePath(AssetPath(found->second));
+                choice.SourcePath = std::filesystem::weakly_canonical(physical, error);
                 choice.Name       = found->second.generic_u8string();
             }
             else if (listed)

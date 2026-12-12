@@ -4,7 +4,7 @@
 namespace Kans
 {
     AnimatorComponent::AnimatorComponent(const AnimatorComponent& c) :
-        Skeleton(c.Skeleton), Controller(c.Controller), InlineController(c.InlineController), Enabled(c.Enabled),
+        InstanceID(c.InstanceID), Skeleton(c.Skeleton), Controller(c.Controller), InlineController(c.InlineController), Enabled(c.Enabled),
         ApplyRootMotion(c.ApplyRootMotion), Speed(c.Speed), ClockSource(c.ClockSource), ClockEntity(c.ClockEntity),
         Retargets(c.Retargets), Parameters(c.Parameters), SkeletonSource(c.SkeletonSource),
         ControllerSource(c.ControllerSource), ClipSources(c.ClipSources), ActionSources(c.ActionSources)

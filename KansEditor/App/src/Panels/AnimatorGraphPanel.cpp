@@ -10,6 +10,7 @@
 #include "UI/PropertyGrid.h"
 #include "Kans3D/Animation/AnimationProduct.h"
 #include "KansEditorCore/SceneHistory.h"
+#include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 
 namespace Kans
@@ -60,23 +61,32 @@ namespace Kans
         layer.States[state].EditorPosition = glm::vec2(p.x, p.y);
     }
 
-    bool AnimationControllerDocument::ClipCombo(const char* id, AssetID& clip)
+    bool AnimationControllerDocument::ClipCombo(const char* id, AnimationMotion& motion)
     {
-        std::string current = "(none)";
+        AssetID& clip = motion.Clip;
+        std::string current = motion.InlineClip ? "(inline)" : "(none)";
         for (const auto& choice : m_Editor.Choices)
-            if (choice.ID == clip)
+            if (!motion.InlineClip && choice.ID == clip)
                 current = choice.Name;
         bool changed = false;
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::BeginCombo(id, current.c_str(), ImGuiComboFlags_HeightLarge))
         {
-            if (ImGui::Selectable("(none)", !clip.IsValid()))
+            if (ImGui::Selectable("(none)", !motion.InlineClip && !clip.IsValid()))
                 clip = {}, changed = true;
+            m_Boxes.ClearClip = ImGui::GetCurrentContext()->LastItemData.Rect;
             for (const auto& choice : m_Editor.Choices)
-                if (choice.Type == AssetType::AnimationClip && ImGui::Selectable(choice.Name.c_str(), choice.ID == clip))
-                    clip = choice.ID, changed = true;
+                if (choice.Type == AssetType::AnimationClip)
+                {
+                    if (ImGui::Selectable(choice.Name.c_str(), !motion.InlineClip && choice.ID == clip))
+                        clip = choice.ID, changed = true;
+                    m_Boxes.PickClip = ImGui::GetCurrentContext()->LastItemData.Rect;
+                }
             ImGui::EndCombo();
         }
+        m_Boxes.Clip = ImGui::GetCurrentContext()->LastItemData.Rect;
+        if (changed)
+            motion.InlineClip.reset();
         return changed;
     }
 
@@ -121,6 +131,8 @@ namespace Kans
     std::variant<std::filesystem::path, AssetError>
     AnimationControllerEditorWindow::Create(const std::filesystem::path& directory, const Ref<Scene>& scene, Entity entity)
     {
+        if (Service && Service->IsReadOnly(directory))
+            return AssetError {AssetErrorCode::InvalidArgument, "Plugin content is read-only"};
         std::string stem = entity ? entity.GetComponent<TagComponent>().Tag : "NewAnimationController";
         for (char& c : stem)
             if (std::string("\\/:*?\"<>|").find(c) != std::string::npos)
@@ -148,11 +160,91 @@ namespace Kans
         if (auto* file = std::get_if<std::filesystem::path>(&result))
         {
             if (entity)
-                m_Pending.push_back({*file, scene, entity.GetUUID()});
+                m_Pending.push_back({*file, scene, entity.GetUUID(), source});
             Open(*file);
-            BuildSavedSource(Service, *file);
+            SetStatus(*file, QueueBuild(*file));
         }
         return result;
+    }
+
+    AssetID AnimationControllerEditorWindow::FindController(const std::filesystem::path& file) const
+    {
+        std::error_code error;
+        const auto target = std::filesystem::weakly_canonical(file, error);
+        if (!error)
+            for (const auto& choice : Choices)
+                if (choice.Type == AssetType::AnimationController && choice.SourcePath == target)
+                    return choice.ID;
+        return {};
+    }
+
+    void AnimationControllerEditorWindow::ResetImports()
+    {
+        m_Pending.clear();
+        m_Builds.clear();
+        m_Building.clear();
+        Service = nullptr;
+    }
+
+    void AnimationControllerEditorWindow::SetStatus(const std::filesystem::path& file, const std::string& message)
+    {
+        if (auto* doc = static_cast<AnimationControllerDocument*>(m_Window.Find(file)))
+            doc->m_Status = message;
+    }
+
+    std::string AnimationControllerEditorWindow::QueueBuild(const std::filesystem::path& file)
+    {
+        if (!Service)
+            return "Saved.";
+        // Coalesce waiting saves only. A save during this file's own build needs another pass.
+        if (std::find(m_Builds.begin(), m_Builds.end(), file) == m_Builds.end())
+            m_Builds.push_back(file);
+        return "Saved. Import queued.";
+    }
+
+    AssetError AnimationControllerEditorWindow::BuildFailed(const std::filesystem::path& file, AssetError error)
+    {
+        error.Message = file.filename().u8string() + " import failed: " + error.Message;
+        SetStatus(file, error.Message);
+        if (std::find(m_Builds.begin(), m_Builds.end(), file) == m_Builds.end())
+            m_Pending.erase(std::remove_if(m_Pending.begin(), m_Pending.end(),
+                                           [&](const Pending& pending) { return pending.File == file; }),
+                            m_Pending.end());
+        return error;
+    }
+
+    std::variant<std::monostate, AssetError> AnimationControllerEditorWindow::StartNextBuild()
+    {
+        if (!Service || !m_Building.empty() || m_Builds.empty())
+            return std::monostate {};
+        auto snapshot = Service->GetSnapshot();
+        if (auto* state = std::get_if<EditorAssetImportSnapshot>(&snapshot);
+            state && state->State == EditorAssetImportState::Building)
+            return std::monostate {};
+        auto file = std::move(m_Builds.front());
+        m_Builds.pop_front();
+        auto started = StartSavedSource(*Service, file);
+        if (auto* error = std::get_if<AssetError>(&started))
+            return BuildFailed(file, *error);
+        SetStatus(file, "Saved. Importing...");
+        m_Building = std::move(file);
+        return std::monostate {};
+    }
+
+    // Consume the terminal snapshot before any other importer can start a new session.
+    std::variant<std::monostate, AssetError> AnimationControllerEditorWindow::CompleteBuild()
+    {
+        if (!Service || m_Building.empty())
+            return std::monostate {};
+        auto snapshot = Service->GetSnapshot();
+        auto file = std::exchange(m_Building, std::filesystem::path {});
+        if (auto* error = std::get_if<AssetError>(&snapshot))
+            return BuildFailed(file, *error);
+        const auto& state = std::get<EditorAssetImportSnapshot>(snapshot);
+        if (state.Error)
+            return BuildFailed(file, *state.Error);
+        SetStatus(file, "Imported.");
+        return std::monostate {};
     }
 
     void AnimationControllerEditorWindow::Assign(const Ref<Scene>& scene, bool editing, SceneHistory& history)
@@ -164,6 +256,11 @@ namespace Kans
                 it = m_Pending.erase(it);
                 continue;
             }
+            if (m_Building == it->File || std::find(m_Builds.begin(), m_Builds.end(), it->File) != m_Builds.end())
+            {
+                ++it;
+                continue;
+            }
             const AssetID id = editing && scene == it->Owner.lock() && Published ? Published(it->File) : AssetID {};
             if (!id.IsValid())
             {
@@ -171,7 +268,9 @@ namespace Kans
                 continue;
             }
             Entity entity = scene->GetEntityByUUID(it->Character);
-            if (entity && entity.HasComponent<AnimatorComponent>())
+            if (entity && entity.HasComponent<AnimatorComponent>() &&
+                entity.GetComponent<AnimatorComponent>().InstanceID == it->Original.InstanceID &&
+                entity.GetComponent<AnimatorComponent>() == it->Original)
             {
                 history.Record(*scene);
                 entity.PatchComponent<AnimatorComponent>([&](AnimatorComponent& animator) {
@@ -244,6 +343,11 @@ namespace Kans
         Finish();
         if (!IsLoaded())
             return false;
+        if (m_Editor.Service && m_Editor.Service->IsReadOnly(m_File))
+        {
+            m_Status = "Plugin content is read-only";
+            return false;
+        }
         auto result = WriteAnimationControllerSource(m_File, m_Data);
         if (auto error = std::get_if<AssetError>(&result))
         {
@@ -251,7 +355,7 @@ namespace Kans
             return false;
         }
         m_Saved = m_Index;
-        m_Status = BuildSavedSource(m_Editor.Service, m_File);
+        m_Status = m_Editor.QueueBuild(m_File);
         return true;
     }
 
@@ -504,6 +608,7 @@ namespace Kans
         if (!io.WantTextInput && ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Delete, false) &&
             (m_SelectedState >= 0 || m_SelectedTransition >= 0))
         {
+            Finish();
             DeleteSelection(layer);
             m_LinkFrom = -2;
             return true;
@@ -789,12 +894,31 @@ namespace Kans
             PropertyGrid::BeginFree();
             auto& motion = controller.Motions[state.Motion];
             const char* types[] = {"Clip", "1D blend tree", "2D blend tree"};
-            int         type    = int(motion.Type);
             ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::Combo("##motiontype", &type, types, 3))
-                motion.Type = AnimationMotionType(type), changed = true;
+            if (ImGui::BeginCombo("##motiontype", types[int(motion.Type)]))
+            {
+                for (int type = 0; type < 3; ++type)
+                {
+                    const bool selected = type == int(motion.Type);
+                    if (ImGui::Selectable(types[type], selected) && !selected)
+                    {
+                        motion.Type = AnimationMotionType(type);
+                        if (motion.Type == AnimationMotionType::Clip)
+                        {
+                            for (const auto& child : motion.Children)
+                                removedChildren.push_back(child.Motion);
+                            motion.Children.clear();
+                        }
+                        changed = true;
+                    }
+                    if (type == 0)
+                        m_Boxes.ToClip = ImGui::GetCurrentContext()->LastItemData.Rect;
+                }
+                ImGui::EndCombo();
+            }
+            m_Boxes.MotionType = ImGui::GetCurrentContext()->LastItemData.Rect;
             if (motion.Type == AnimationMotionType::Clip)
-                changed |= ClipCombo("##clip", motion.Clip);
+                changed |= ClipCombo("##clip", motion);
             else
             {
                 // Blend tree: parameters and children (each child is its own clip motion).
@@ -818,7 +942,7 @@ namespace Kans
                     auto& child = motion.Children[c];
                     ImGui::PushID(int(c));
                     if (child.Motion < controller.Motions.size())
-                        changed |= ClipCombo("##childclip", controller.Motions[child.Motion].Clip);
+                        changed |= ClipCombo("##childclip", controller.Motions[child.Motion]);
                     if (motion.Type == AnimationMotionType::Blend1D)
                     {
                         ImGui::SetNextItemWidth(120);

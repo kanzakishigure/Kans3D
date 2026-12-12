@@ -269,7 +269,7 @@ namespace Kans
         // (unsaved or not: the close request has asked), its audition stopped.
         m_AudioEvents.Window().DiscardAll();
         m_Controllers.Window().DiscardAll();
-        m_Controllers.Service = nullptr;
+        m_Controllers.ResetImports();
         m_Controllers.Choices.clear();
         m_AudioEvents.Bind(nullptr, nullptr, nullptr);
         m_AudioAttenuationPanel.Bind(nullptr);
@@ -382,6 +382,7 @@ namespace Kans
         PollScriptBuild();
         if (m_AssetImports)
         {
+            m_Controllers.Service = m_AssetImports.get();
             // Consume source operations before Poll: a just-completed build may
             // publish a newer catalog than this retained immutable notification.
             auto changed = m_AssetImports->ConsumeRuntimeRegistryChange();
@@ -404,6 +405,7 @@ namespace Kans
                 Record(*error);
             else if (std::get<bool>(completed))
             {
+                Record(m_Controllers.CompleteBuild());
                 // Dependencies can be published even when the root build fails.
                 Record(RefreshProductAssets());
                 AssignPendingSlotInstances();
@@ -424,6 +426,7 @@ namespace Kans
             }
         }
 
+        Record(m_Controllers.StartNextBuild());
         StartNextAutoImport();
 
         // The scene plays through the application's engine (silent when no device opened). Its
@@ -433,7 +436,6 @@ namespace Kans
         m_AudioPreview.Update();
         // The Audio Event editor's auditions (each stops once its tab is hidden or closed).
         m_AudioEvents.Bind(m_AssetImports.get(), AudioSystem::Get(), m_Assets.get());
-        m_Controllers.Service = m_AssetImports.get();
         m_AudioAttenuationPanel.Bind(m_AssetImports.get());
         m_ActionMarkersPanel.Bind(m_AssetImports.get());
         // The Music Set editor's audition, likewise.

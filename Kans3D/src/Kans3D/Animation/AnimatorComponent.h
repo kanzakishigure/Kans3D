@@ -13,6 +13,9 @@ namespace Kans
     // Authoring fields are copied/serialized. Evaluation caches are private to each scene instance.
     struct AnimatorComponent
     {
+        // Distinguishes component replacements during asynchronous edits. Scene snapshots preserve
+        // this identity across Play, but it is neither serialized nor part of authoring equality.
+        UUID                                             InstanceID = 0;
         AssetID                                          Skeleton, Controller;
         std::optional<AnimationControllerData>           InlineController;
         bool                                             Enabled = true, ApplyRootMotion = false;

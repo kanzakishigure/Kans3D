@@ -1375,8 +1375,10 @@ namespace Kans
     void Scene::OnComponentAdd<ModelPoseComponent>(Entity, ModelPoseComponent&)
     {}
     template<>
-    void Scene::OnComponentAdd<AnimatorComponent>(Entity, AnimatorComponent&)
-    {}
+    void Scene::OnComponentAdd<AnimatorComponent>(Entity, AnimatorComponent& component)
+    {
+        component.InstanceID = UUID();
+    }
 
     template<>
     void Scene::OnComponentAdd<CameraComponent>(Entity entity, CameraComponent& component)
