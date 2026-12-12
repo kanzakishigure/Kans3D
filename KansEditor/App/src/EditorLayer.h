@@ -73,7 +73,6 @@ namespace Kans
         inline constexpr const char* Stats          = "Stats";
         inline constexpr const char* AssetImporter  = "AssetImporter";
         inline constexpr const char* FrameGraph     = "FrameGraph";
-        inline constexpr const char* AnimatorGraph  = "AnimatorGraph";
         inline constexpr const char* Timeline       = "Timeline";
         inline constexpr const char* Plugins         = "Plugins";
         inline constexpr const char* ProjectSettings = "ProjectSettings";
@@ -463,7 +462,7 @@ namespace Kans
         // The title band's major tabs: Scene and the asset documents open in the main window.
         MajorTabs            m_MajorTabs;
         FrameGraphPanel     m_FrameGraphPanel;
-        AnimatorGraphPanel  m_AnimatorGraphPanel {m_HierarchyPanel};
+        AnimationControllerEditorWindow m_Controllers;
         TimelinePanel       m_TimelinePanel {m_HierarchyPanel};
         PluginsPanel         m_PluginsPanel;
         ProjectSettingsPanel m_ProjectSettingsPanel;

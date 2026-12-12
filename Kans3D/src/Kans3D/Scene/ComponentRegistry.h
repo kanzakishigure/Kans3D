@@ -77,8 +77,8 @@ namespace Kans
         virtual void RevealAsset(AssetID asset) = 0;
         // Writes an instance of `parent` beside its source and assigns it to `parts` once imported.
         virtual void CreateMaterialInstance(AssetID parent, const SlotParts& parts) = 0;
-        // Shows the Animator graph window (for the selected model).
-        virtual void OpenAnimatorGraph() {}
+        virtual void OpenAnimationController(AssetID) {}
+        virtual void CreateAnimationController(Entity) {}
         // Shows the Timeline window for this Timeline Player.
         virtual void OpenTimeline(Entity) {}
         // Cloth: writes a .cloth asset for `section` of the entity's mesh (beside the mesh's source, or

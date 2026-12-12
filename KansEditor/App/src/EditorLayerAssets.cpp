@@ -165,6 +165,8 @@ namespace Kans
                 if (m_AudioMixerPanel.Open(path))
                     m_Panels.Open(PanelID::AudioMixer);
             }
+            else if (path.extension() == ".animcontroller")
+                m_Controllers.Open(path);
             else if (path.extension() == ".audioevent")
             {
                 // A tab even for a file that cannot be read: it says why where the user opened it.
@@ -229,6 +231,11 @@ namespace Kans
             YAML::Emitter out;
             out << EncodeTimelineNode(data);
             std::ofstream(UniqueFile(directory, "NewTimeline", ".timeline"), std::ios::binary) << out.c_str() << '\n';
+        });
+        m_ContentBrowserPanel.SetCreateControllerCallback([this](const std::filesystem::path& directory) {
+            auto created = m_Controllers.Create(directory);
+            if (auto error = std::get_if<AssetError>(&created))
+                Record(*error);
         });
         m_ContentBrowserPanel.SetCreateAudioEventCallback([this](const std::filesystem::path& directory) {
             m_AudioEvents.OpenNew(directory); // A "New Audio Event" tab; its first Save writes the file.
@@ -301,6 +308,32 @@ namespace Kans
         m_ContentBrowserPanel.SetErrorCallback(
             [this](const std::string& message) { Record(AssetError {AssetErrorCode::InvalidArgument, message}); });
         m_ContentBrowserPanel.Bind(m_AssetImports.get());
+        m_Controllers.ActiveScene = [this] { return m_ActiveScene.get(); };
+        m_Controllers.Selection = [this] { return m_HierarchyPanel.GetSelected(); };
+        m_Controllers.Published = [this](const std::filesystem::path& file) {
+            for (const auto& choice : m_Controllers.Choices)
+                if (choice.Type == AssetType::AnimationController && choice.SourcePath == file)
+                    return choice.ID;
+            return AssetID {};
+        };
+        m_PropertiesPanel.SetControllerActions(
+            [this](AssetID id) {
+                const auto file = SourceFileOf(id);
+                if (!file.empty())
+                    m_Controllers.Open(file);
+                else
+                    Record(AssetError {AssetErrorCode::NotFound, "The controller has no source file"});
+            },
+            [this](Entity character) {
+                if (!m_ActiveScene || m_Play.IsActive())
+                    return;
+                auto directory = m_ScenePath.empty() ? m_ContentBrowserPanel.GetCurrentFolder() : m_ScenePath.parent_path();
+                if (directory.empty() && m_AssetImports)
+                    directory = m_AssetImports->GetConfig().AssetDirectory;
+                auto created = m_Controllers.Create(directory, m_ActiveScene, character);
+                if (auto error = std::get_if<AssetError>(&created))
+                    Record(*error);
+            });
         m_ProductImportPanel.SetPlaceCallback([this](const std::filesystem::path& file) { PlaceAsset(file); });
         m_ProductImportPanel.SetOpenMaterialCallback([this](const std::filesystem::path& file) { OpenMaterial(file); });
         m_HierarchyPanel.SetFileDropCallback(
@@ -323,7 +356,7 @@ namespace Kans
             snapshot = m_AssetImports->GetRuntimeAssetRegistry();
         auto choices = CollectAssetChoices(*snapshot);
         m_MaterialEditor.SetAssetChoices(choices);
-        m_AnimatorGraphPanel.SetAssetChoices(choices);
+        m_Controllers.Choices = choices;
         m_TimelinePanel.SetAssetChoices(choices);
         m_UIDesigner.SetAssetChoices(choices);
         m_Ragdolls.SetAssetChoices(choices);

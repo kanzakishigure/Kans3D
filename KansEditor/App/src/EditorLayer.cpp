@@ -59,6 +59,7 @@ namespace Kans
         m_VfxSystems.Window().InstallSettingsHandler();
         m_Ragdolls.Window().InstallSettingsHandler();
         m_AudioEvents.Window().InstallSettingsHandler();
+        m_Controllers.Window().InstallSettingsHandler();
         // The splash keeps the window's own titlebar, so it can be moved and closed while loading.
         m_Titlebar.Attach(Application::Get().GetWindow());
         Application::Get().GetWindow().SetTitle(m_ProjectFile.stem().u8string() + " - Kans3D Editor");
@@ -249,6 +250,7 @@ namespace Kans
         m_VfxSystems.Window().UninstallSettingsHandler();
         m_Ragdolls.Window().UninstallSettingsHandler();
         m_AudioEvents.Window().UninstallSettingsHandler();
+        m_Controllers.Window().UninstallSettingsHandler();
         m_ContentBrowserPanel.Bind(nullptr);
         m_ContentBrowserPanel.SetOpenFileCallback({});
         m_ContentBrowserPanel.SetCreateMaterialCallback({});
@@ -266,6 +268,9 @@ namespace Kans
         // The Audio Event documents' auditions play through the engine with the asset manager: every document goes
         // (unsaved or not: the close request has asked), its audition stopped.
         m_AudioEvents.Window().DiscardAll();
+        m_Controllers.Window().DiscardAll();
+        m_Controllers.Service = nullptr;
+        m_Controllers.Choices.clear();
         m_AudioEvents.Bind(nullptr, nullptr, nullptr);
         m_AudioAttenuationPanel.Bind(nullptr);
         m_MusicSetPanel.Bind(nullptr, nullptr, nullptr);
@@ -388,6 +393,7 @@ namespace Kans
                 AssignPendingSlotInstances();
                 AssignPendingCloth();
                 AssignPendingRagdolls();
+                m_Controllers.Assign(m_ActiveScene, !m_Play.IsActive(), m_History);
                 AssignPendingVideoTargets();
                 QueueMissingSceneAssets(); // Includes newly discovered scene sources.
             }
@@ -403,6 +409,7 @@ namespace Kans
                 AssignPendingSlotInstances();
                 AssignPendingCloth();
                 AssignPendingRagdolls();
+                m_Controllers.Assign(m_ActiveScene, !m_Play.IsActive(), m_History);
                 AssignPendingVideoTargets();
                 if (m_PendingPlacement && m_PendingPlacementWaiting)
                     StartPendingPlacementBuild();
@@ -426,6 +433,7 @@ namespace Kans
         m_AudioPreview.Update();
         // The Audio Event editor's auditions (each stops once its tab is hidden or closed).
         m_AudioEvents.Bind(m_AssetImports.get(), AudioSystem::Get(), m_Assets.get());
+        m_Controllers.Service = m_AssetImports.get();
         m_AudioAttenuationPanel.Bind(m_AssetImports.get());
         m_ActionMarkersPanel.Bind(m_AssetImports.get());
         // The Music Set editor's audition, likewise.

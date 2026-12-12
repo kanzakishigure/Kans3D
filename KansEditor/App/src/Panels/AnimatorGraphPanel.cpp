@@ -8,6 +8,9 @@
 #include "Components/ComponentEditors.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
+#include "Kans3D/Animation/AnimationProduct.h"
+#include "KansEditorCore/SceneHistory.h"
+#include "KansEditorCore/UI/SourceBuild.h"
 
 namespace Kans
 {
@@ -43,24 +46,24 @@ namespace Kans
         }
     } // namespace
 
-    ImVec2 AnimatorGraphPanel::NodePosition(const AnimationLayer& layer, size_t state)
+    ImVec2 AnimationControllerDocument::NodePosition(const AnimationLayer& layer, size_t state)
     {
-        // States never moved in the editor sit on a grid; the scene stores a position once moved.
+        // States never moved in the editor sit on a grid; the asset stores a position once moved.
         if (const auto& saved = layer.States[state].EditorPosition)
             return {saved->x, saved->y};
         return {float(state % 4) * 210.0f, float(state / 4) * 110.0f};
     }
 
-    void AnimatorGraphPanel::MoveNode(AnimationLayer& layer, size_t state, ImVec2 delta)
+    void AnimationControllerDocument::MoveNode(AnimationLayer& layer, size_t state, ImVec2 delta)
     {
         const ImVec2 p                     = Add(NodePosition(layer, state), delta);
         layer.States[state].EditorPosition = glm::vec2(p.x, p.y);
     }
 
-    bool AnimatorGraphPanel::ClipCombo(const char* id, AssetID& clip)
+    bool AnimationControllerDocument::ClipCombo(const char* id, AssetID& clip)
     {
         std::string current = "(none)";
-        for (const auto& choice : m_Choices)
+        for (const auto& choice : m_Editor.Choices)
             if (choice.ID == clip)
                 current = choice.Name;
         bool changed = false;
@@ -69,7 +72,7 @@ namespace Kans
         {
             if (ImGui::Selectable("(none)", !clip.IsValid()))
                 clip = {}, changed = true;
-            for (const auto& choice : m_Choices)
+            for (const auto& choice : m_Editor.Choices)
                 if (choice.Type == AssetType::AnimationClip && ImGui::Selectable(choice.Name.c_str(), choice.ID == clip))
                     clip = choice.ID, changed = true;
             ImGui::EndCombo();
@@ -77,85 +80,419 @@ namespace Kans
         return changed;
     }
 
-    void AnimatorGraphPanel::Draw()
+
+    AnimationControllerEditorWindow::AnimationControllerEditorWindow()
+        : m_Window([] {
+            AssetEditorWindow::Config config;
+            config.Kind = "AnimationController";
+            config.Title = "Animation Controller Editor";
+            config.DocumentIcon = ICON_FA_PERSON_RUNNING;
+            using D = AnimationControllerDocument;
+            config.Panels = {
+                {D::Parameters, "Parameters", ICON_FA_LIST, PanelDock::Left, true, 0},
+                {D::Graph, "Graph", ICON_FA_DIAGRAM_PROJECT, PanelDock::Center, false, 0},
+                {D::Details, "Details", ICON_FA_SLIDERS, PanelDock::Right, true, 0},
+            };
+            config.LeftShare = 0.23f;
+            config.RightShare = 0.29f;
+            config.BottomShare = 0;
+            return config;
+        }())
     {
-        Scene* scene  = m_Hierarchy.GetScene();
-        Entity picked = m_Hierarchy.GetSelected();
-        Entity root   = scene && picked ? scene->GetPrefabInstanceRoot(picked) : Entity {};
-        root          = root ? root : picked;
-        if (!scene || !root || !root.HasComponent<AnimatorComponent>())
+    }
+
+    AnimationControllerDocument* AnimationControllerEditorWindow::Open(const std::filesystem::path& file, bool focus)
+    {
+        if (auto* doc = static_cast<AnimationControllerDocument*>(m_Window.Find(file)))
         {
-            ImGui::TextDisabled("Select an animated model to see its animator.");
-            return;
+            if (!doc->IsLoaded())
+                doc->Revert();
+            if (focus)
+                m_Window.Focus(file);
+            return doc;
         }
-        auto& animator = root.GetComponent<AnimatorComponent>();
-        if (root.GetUUID() != m_Entity)
+        auto next = std::make_unique<AnimationControllerDocument>(*this, file);
+        if (!focus && !next->IsLoaded())
+            return nullptr;
+        auto& shown = focus ? m_Window.Open(std::move(next)) : m_Window.OpenInBackground(std::move(next));
+        return static_cast<AnimationControllerDocument*>(&shown);
+    }
+
+    std::variant<std::filesystem::path, AssetError>
+    AnimationControllerEditorWindow::Create(const std::filesystem::path& directory, const Ref<Scene>& scene, Entity entity)
+    {
+        std::string stem = entity ? entity.GetComponent<TagComponent>().Tag : "NewAnimationController";
+        for (char& c : stem)
+            if (std::string("\\/:*?\"<>|").find(c) != std::string::npos)
+                c = '_';
+        if (stem.empty() || stem == "." || stem == "..")
+            stem = "NewAnimationController";
+
+        // Use the exporter's exclusive file creation for new assets too. A resting state makes Base valid.
+        AnimatorComponent fresh;
+        fresh.InlineController.emplace();
+        fresh.InlineController->Motions.emplace_back();
+        fresh.InlineController->Layers.push_back({"Base"});
+        fresh.InlineController->Layers.front().States.push_back({"Rest", 0});
+        const auto& source = entity ? entity.GetComponent<AnimatorComponent>() : fresh;
+        std::string name = stem;
+        for (size_t i = 2;; ++i)
         {
-            m_Entity = root.GetUUID();
-            m_Layer = 0, m_SelectedState = m_SelectedTransition = -1, m_LinkFrom = -2;
-            m_Pan   = {240, 60};
+            const auto file = directory / std::filesystem::u8path(name + ".animcontroller");
+            std::error_code error;
+            if (!m_Window.Find(file) && !std::filesystem::exists(file, error))
+                break;
+            name = stem + std::to_string(i);
         }
-        if (!animator.InlineController)
+        auto result = ExportInlineController(source.InlineController ? source : fresh, directory, name);
+        if (auto* file = std::get_if<std::filesystem::path>(&result))
         {
-            ImGui::TextDisabled("This animator has no controller.");
-            if (ImGui::Button(ICON_FA_PLUS "  Create controller"))
+            if (entity)
+                m_Pending.push_back({*file, scene, entity.GetUUID()});
+            Open(*file);
+            BuildSavedSource(Service, *file);
+        }
+        return result;
+    }
+
+    void AnimationControllerEditorWindow::Assign(const Ref<Scene>& scene, bool editing, SceneHistory& history)
+    {
+        for (auto it = m_Pending.begin(); it != m_Pending.end();)
+        {
+            if (it->Owner.expired())
             {
-                AnimationControllerData controller;
-                controller.Layers.push_back({"Base"});
-                animator.InlineController = std::move(controller);
-                scene->ResetAnimator(root);
+                it = m_Pending.erase(it);
+                continue;
             }
+            const AssetID id = editing && scene == it->Owner.lock() && Published ? Published(it->File) : AssetID {};
+            if (!id.IsValid())
+            {
+                ++it;
+                continue;
+            }
+            Entity entity = scene->GetEntityByUUID(it->Character);
+            if (entity && entity.HasComponent<AnimatorComponent>())
+            {
+                history.Record(*scene);
+                entity.PatchComponent<AnimatorComponent>([&](AnimatorComponent& animator) {
+                    animator.Controller = id;
+                    animator.InlineController.reset();
+                });
+                scene->ResetAnimator(entity);
+                history.Record(*scene);
+            }
+            it = m_Pending.erase(it);
+        }
+    }
+
+    AnimationControllerDocument::AnimationControllerDocument(AnimationControllerEditorWindow& editor, std::filesystem::path file)
+        : m_Editor(editor), m_File(std::move(file))
+    {
+        Revert();
+    }
+
+    void AnimationControllerDocument::Commit()
+    {
+        if (m_Index < m_Saved)
+            m_Saved = size_t(-1);
+        m_History.resize(m_Index + 1);
+        m_History.push_back(m_Data);
+        ++m_Index;
+        if (m_Index > SceneHistory::Limit)
+        {
+            m_History.erase(m_History.begin());
+            --m_Index;
+            if (m_Saved != size_t(-1))
+                --m_Saved;
+        }
+        m_Holder = 0;
+        m_Status.clear();
+    }
+
+    void AnimationControllerDocument::Finish()
+    {
+        if (!m_Holder)
+            return;
+        if (ImGui::GetCurrentContext())
+        {
+            if (ImGui::GetActiveID() == m_Holder)
+                ImGui::ClearActiveID();
+            auto& deactivated = ImGui::GetCurrentContext()->InputTextDeactivatedState;
+            if (deactivated.ID == m_Holder)
+                deactivated.ID = 0;
+        }
+        Commit();
+    }
+
+    void AnimationControllerDocument::Update()
+    {
+        if (m_Holder && ImGui::GetActiveID() != m_Holder)
+            Finish();
+    }
+
+    void AnimationControllerDocument::Edit(const std::function<void(AnimationControllerData&)>& change)
+    {
+        if (!IsLoaded())
+            return;
+        Finish();
+        change(m_Data);
+        Commit();
+    }
+
+    bool AnimationControllerDocument::Save()
+    {
+        Finish();
+        if (!IsLoaded())
+            return false;
+        auto result = WriteAnimationControllerSource(m_File, m_Data);
+        if (auto error = std::get_if<AssetError>(&result))
+        {
+            m_Status = error->Message;
+            return false;
+        }
+        m_Saved = m_Index;
+        m_Status = BuildSavedSource(m_Editor.Service, m_File);
+        return true;
+    }
+
+    void AnimationControllerDocument::Revert()
+    {
+        Finish();
+        auto result = ReadAnimationControllerSource(m_File);
+        if (auto error = std::get_if<AssetError>(&result))
+        {
+            m_Status = error->Message;
             return;
         }
-        auto& controller = *animator.InlineController;
-        bool  changed    = false;
+        m_History.clear();
+        m_History.push_back(std::move(std::get<AnimationControllerData>(result)));
+        m_Index = m_Saved = 0;
+        Restore();
+    }
+
+    void AnimationControllerDocument::Restore()
+    {
+        m_Data = m_History[m_Index];
+        m_Status.clear();
+        m_SelectedState = m_SelectedTransition = -1;
+        m_LinkFrom = -2;
+        m_Layer = std::min(m_Layer, m_Data.Layers.size() - 1);
+        m_SelectLayer = true;
+    }
+
+    void AnimationControllerDocument::Undo()
+    {
+        Finish();
+        if (CanUndo())
+        {
+            --m_Index;
+            Restore();
+        }
+    }
+
+    void AnimationControllerDocument::Redo()
+    {
+        Finish();
+        if (CanRedo())
+        {
+            ++m_Index;
+            Restore();
+        }
+    }
+
+    static bool ReferencesController(Entity entity, AssetID id)
+    {
+        if (!entity || !id.IsValid() || !entity.HasComponent<AnimatorComponent>())
+            return false;
+        const auto& a = entity.GetComponent<AnimatorComponent>();
+        return !a.InlineController && a.Controller == id;
+    }
+
+    std::vector<Entity> AnimationControllerDocument::Characters() const
+    {
+        std::vector<Entity> result;
+        Scene* scene = m_Editor.ActiveScene ? m_Editor.ActiveScene() : nullptr;
+        if (!scene || !m_Editor.Published)
+            return result;
+        const auto id = m_Editor.Published(m_File);
+        auto stack = scene->GetRootEntities();
+        while (!stack.empty())
+        {
+            Entity e = stack.back();
+            stack.pop_back();
+            if (ReferencesController(e, id))
+                result.push_back(e);
+            const auto children = scene->GetChildren(e);
+            stack.insert(stack.end(), children.begin(), children.end());
+        }
+        return result;
+    }
+
+    Entity AnimationControllerDocument::DebugCharacter() const
+    {
+        Scene* scene = m_Editor.ActiveScene ? m_Editor.ActiveScene() : nullptr;
+        if (!scene || !m_Editor.Published)
+            return {};
+        Entity e = m_Debug ? scene->GetEntityByUUID(*m_Debug) : m_Editor.Selection ? m_Editor.Selection() : Entity {};
+        return ReferencesController(e, m_Editor.Published(m_File)) ? e : Entity {};
+    }
+
+    int AnimationControllerDocument::Playing(size_t layer) const
+    {
+        if (Entity e = DebugCharacter())
+            if (const auto& player = e.GetComponent<AnimatorComponent>().Player)
+                if (layer < player->GetLayers().size())
+                    return int(player->GetLayers()[layer].State);
+        return -1;
+    }
+
+    void AnimationControllerDocument::DrawToolbarExtras()
+    {
+        Entity current = DebugCharacter();
+        ImGui::TextUnformatted("Debug");
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(155);
+        if (ImGui::BeginCombo("##debug", current ? current.GetComponent<TagComponent>().Tag.c_str() : "None"))
+        {
+            m_Boxes.Characters.clear();
+            if (ImGui::Selectable("None", !current))
+                Debug(0);
+            m_Boxes.DebugNone = ImGui::GetCurrentContext()->LastItemData.Rect;
+            for (Entity e : Characters())
+            {
+                ImGui::PushID(std::to_string(uint64_t(e.GetUUID())).c_str());
+                if (ImGui::Selectable(e.GetComponent<TagComponent>().Tag.c_str(), e == current))
+                    Debug(e.GetUUID());
+                m_Boxes.Characters.emplace_back(e.GetUUID(), ImGui::GetCurrentContext()->LastItemData.Rect);
+                ImGui::PopID();
+            }
+            ImGui::EndCombo();
+        }
+        m_Boxes.DebugCombo = ImGui::GetCurrentContext()->LastItemData.Rect;
+        ImGui::SameLine();
+        auto valid = ValidateAnimationController(m_Data);
+        const auto* error = std::get_if<AssetError>(&valid);
+        ImGui::TextUnformatted(!m_Status.empty() ? m_Status.c_str() : error ? error->Message.c_str() : "Valid");
+    }
+
+    void AnimationControllerDocument::DrawPanel(const std::string& panel)
+    {
+        if (!IsLoaded())
+        {
+            ImGui::TextWrapped("%s", m_Status.c_str());
+            return;
+        }
+        auto& io = ImGui::GetIO();
+        const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        const bool typing = focused && io.WantTextInput && io.KeyCtrl;
+        // Take undo before InputText can apply its local undo buffer.
+        if (typing && (ImGui::IsKeyPressed(ImGuiKey_Z, false) || ImGui::IsKeyPressed(ImGuiKey_Y, false)))
+        {
+            ImGui::ClearActiveID();
+            ImGui::GetCurrentContext()->InputTextDeactivatedState.ID = 0;
+            if (io.KeyShift || ImGui::IsKeyPressed(ImGuiKey_Y, false))
+                Redo();
+            else
+                Undo();
+        }
+        Update();
+        // A slider can change on the very press that takes focus from a text field.
+        // Retain that field's last value before drawing the second control.
+        std::optional<AnimationControllerData> previous;
+        if (m_Holder && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            previous = m_Data;
+        ImGui::PushItemFlag(ImGuiItemFlags_LiveEditOnInputScalar, true);
+        bool changed = false;
+        if (panel == Graph)
+        {
+            DrawLayers(m_Data);
+            changed = m_Layer < m_Data.Layers.size() ? DrawGraph(m_Data, m_Layer) : DrawExpressions(m_Data);
+        }
+        else if (panel == Parameters)
+            changed = DrawParameters(m_Data);
+        else if (panel == Details)
+        {
+            if (m_Layer < m_Data.Layers.size())
+                changed = DrawSelection(m_Data, m_Layer);
+            if (Entity e = DebugCharacter())
+                if (auto player = e.GetComponent<AnimatorComponent>().Player)
+                    if (PropertyGrid::BeginGroup("Live parameters"))
+                    {
+                        for (const auto& p : m_Data.Parameters)
+                            if (auto value = player->GetParameter(p.Name))
+                                PropertyGrid::Text(p.Name.c_str(), std::to_string(*value));
+                        PropertyGrid::EndGroup();
+                    }
+        }
+        ImGui::PopItemFlag();
+        if (m_Holder && focused && ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+        {
+            m_Data = m_History[m_Index];
+            m_Holder = 0;
+            ImGui::ClearActiveID();
+            ImGui::GetCurrentContext()->InputTextDeactivatedState.ID = 0;
+        }
+        else if (changed)
+        {
+            if (previous && ImGui::GetActiveID() && m_Holder != ImGui::GetActiveID())
+            {
+                std::swap(*previous, m_Data);
+                Commit();
+                std::swap(*previous, m_Data);
+            }
+            m_Status.clear();
+            m_Holder = ImGui::GetActiveID();
+            if (!m_Holder)
+                Commit();
+        }
+        if (typing && !io.KeyShift && ImGui::IsKeyPressed(ImGuiKey_S, false))
+            Save();
+    }
+
+    void AnimationControllerDocument::DrawLayers(AnimationControllerData& controller)
+    {
         if (ImGui::BeginTabBar("##layers"))
         {
+            const size_t requested = m_SelectLayer ? m_Layer : size_t(-1);
+            m_SelectLayer = false;
             for (size_t i = 0; i < controller.Layers.size(); ++i)
                 if (ImGui::BeginTabItem(((controller.Layers[i].Slot.empty() ? "" : ICON_FA_BOLT " ") +
-                                         controller.Layers[i].Name + "##" + std::to_string(i))
-                                            .c_str()))
+                                         controller.Layers[i].Name + "###layer" + std::to_string(i))
+                                            .c_str(), nullptr, requested == i ? ImGuiTabItemFlags_SetSelected : 0))
                 {
-                    if (m_Layer != i)
-                        m_SelectedState = m_SelectedTransition = -1, m_LinkFrom = -2;
-                    m_Layer = i;
+                    if (requested == size_t(-1) && m_Layer != i)
+                    {
+                        m_SelectedState = m_SelectedTransition = -1;
+                        m_LinkFrom = -2;
+                        m_Layer = i;
+                    }
                     ImGui::EndTabItem();
                 }
             if (ImGui::TabItemButton(ICON_FA_PLUS "##addlayer", ImGuiTabItemFlags_Trailing))
             {
                 controller.Layers.push_back({"Layer" + std::to_string(controller.Layers.size())});
-                changed = true;
+                m_Layer = controller.Layers.size() - 1;
+                m_SelectLayer = true;
+                m_SelectedState = m_SelectedTransition = -1;
+                m_LinkFrom = -2;
+                Commit();
             }
+            m_Boxes.AddLayer = ImGui::GetCurrentContext()->LastItemData.Rect;
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Add a layer");
             if (ImGui::BeginTabItem(ICON_FA_FACE_SMILE " Expressions"))
             {
-                m_Layer = controller.Layers.size();
+                m_SelectedState = m_SelectedTransition = -1;
+                m_LinkFrom = -2;
+                if (!m_SelectLayer && requested == size_t(-1))
+                    m_Layer = controller.Layers.size();
                 ImGui::EndTabItem();
             }
             ImGui::EndTabBar();
         }
-        if (m_Layer >= controller.Layers.size())
-            changed |= DrawExpressions(controller);
-        else
-        {
-            const float side = 320.0f;
-            if (ImGui::BeginChild("##graph",
-                                  {ImGui::GetContentRegionAvail().x - side, 0},
-                                  ImGuiChildFlags_Borders,
-                                  ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse))
-                changed |= DrawGraph(controller, m_Layer);
-            ImGui::EndChild();
-            ImGui::SameLine();
-            if (ImGui::BeginChild("##selection", {0, 0}, ImGuiChildFlags_Borders))
-                changed |= DrawSelection(controller, m_Layer);
-            ImGui::EndChild();
-        }
-        if (changed)
-            scene->ResetAnimator(root);
     }
 
-    bool AnimatorGraphPanel::DrawGraph(AnimationControllerData& controller, size_t layerIndex)
+    bool AnimationControllerDocument::DrawGraph(AnimationControllerData& controller, size_t layerIndex)
     {
         auto&          layer  = controller.Layers[layerIndex];
         const ImVec2   origin = ImGui::GetCursorScreenPos(), size = ImGui::GetContentRegionAvail();
@@ -163,6 +500,14 @@ namespace Kans
         ImGui::InvisibleButton("##canvas", {std::max(size.x, 1.0f), std::max(size.y, 1.0f)},
                                ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight |
                                    ImGuiButtonFlags_MouseButtonMiddle);
+        m_Boxes.Canvas = ImGui::GetCurrentContext()->LastItemData.Rect;
+        if (!io.WantTextInput && ImGui::IsWindowFocused() && ImGui::IsKeyPressed(ImGuiKey_Delete, false) &&
+            (m_SelectedState >= 0 || m_SelectedTransition >= 0))
+        {
+            DeleteSelection(layer);
+            m_LinkFrom = -2;
+            return true;
+        }
         const bool hovered = ImGui::IsItemHovered();
         if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Middle))
             m_Pan = Add(m_Pan, io.MouseDelta);
@@ -177,15 +522,9 @@ namespace Kans
 
         bool changed = false;
         // The live state, when the animator is running or previewing.
-        Scene*  scene    = m_Hierarchy.GetScene();
-        Entity  root     = scene->GetEntityByUUID(m_Entity);
-        int32_t playing  = -1;
-        if (root && root.GetComponent<AnimatorComponent>().Player)
-        {
-            const auto& status = root.GetComponent<AnimatorComponent>().Player->GetLayers();
-            if (layerIndex < status.size())
-                playing = int32_t(status[layerIndex].State);
-        }
+        const int playing = Playing(layerIndex);
+        if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            m_SelectedState = m_SelectedTransition = -1;
         const auto position = [&](int32_t state) {
             return state < 0 ? AnyStatePosition : NodePosition(layer, size_t(state));
         };
@@ -222,26 +561,26 @@ namespace Kans
         ImFont* font = ImGui::GetFont();
         for (int32_t s = -1; s < int32_t(layer.States.size()); ++s)
         {
-            const ImVec2 min      = toScreen(position(s));
-            const ImVec2 max      = Add(min, {NodeWidth, NodeHeight});
-            const bool   over     = hovered && ImGui::IsMouseHoveringRect(min, max);
+            const ImVec2 topLeft      = toScreen(position(s));
+            const ImVec2 bottomRight      = Add(topLeft, {NodeWidth, NodeHeight});
+            const bool   over     = hovered && ImGui::IsMouseHoveringRect(topLeft, bottomRight);
             const bool   entry    = s >= 0 && uint32_t(s) == layer.EntryState;
             const bool   selected = s == m_SelectedState && m_SelectedTransition < 0;
             const ImU32  fill     = s < 0             ? IM_COL32(60, 90, 80, 240) :
                                     s == playing      ? IM_COL32(150, 95, 30, 245) :
                                     entry             ? IM_COL32(50, 80, 60, 240) :
                                                         IM_COL32(48, 56, 72, 240);
-            draw->AddRectFilled(min, max, fill, 6.0f);
-            draw->AddRect(min, max, selected ? IM_COL32(255, 200, 80, 255) : IM_COL32(110, 120, 140, 255), 6.0f, 0,
+            draw->AddRectFilled(topLeft, bottomRight, fill, 6.0f);
+            draw->AddRect(topLeft, bottomRight, selected ? IM_COL32(255, 200, 80, 255) : IM_COL32(110, 120, 140, 255), 6.0f, 0,
                           selected ? 2.5f : 1.0f);
             const std::string name = s < 0 ? "Any State" : layer.States[s].Name;
-            draw->AddText(font, ImGui::GetFontSize(), {min.x + 8, min.y + 6}, IM_COL32(240, 240, 240, 255), name.c_str());
+            draw->AddText(font, ImGui::GetFontSize(), {topLeft.x + 8, topLeft.y + 6}, IM_COL32(240, 240, 240, 255), name.c_str());
             if (s >= 0)
-                draw->AddText(font, ImGui::GetFontSize() * 0.85f, {min.x + 8, min.y + 24}, IM_COL32(170, 175, 185, 255),
+                draw->AddText(font, ImGui::GetFontSize() * 0.85f, {topLeft.x + 8, topLeft.y + 24}, IM_COL32(170, 175, 185, 255),
                               entry ? "entry" : s == playing ? "playing" : "");
             if (!over)
                 continue;
-            // Left drag moves a state; Shift-drag (or right-click "Make transition") links.
+            // Shift-drag links two nodes.
             if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
             {
                 if (io.KeyShift)
@@ -249,9 +588,6 @@ namespace Kans
                 else
                     m_SelectedState = s, m_SelectedTransition = -1;
             }
-            if (s >= 0 && ImGui::IsMouseDragging(ImGuiMouseButton_Left) && !io.KeyShift && m_LinkFrom == -2 &&
-                m_SelectedState == s)
-                MoveNode(layer, size_t(s), io.MouseDelta);
             if (ImGui::IsMouseReleased(ImGuiMouseButton_Left) && m_LinkFrom != -2 && s >= 0 && s != m_LinkFrom)
             {
                 layer.Transitions.push_back({m_LinkFrom, uint32_t(s)});
@@ -269,10 +605,11 @@ namespace Kans
         }
         // Dragging a selected node keeps moving it even when the cursor outruns it.
         if (m_SelectedState >= 0 && m_SelectedTransition < 0 && ImGui::IsItemActive() && m_LinkFrom == -2 &&
-            ImGui::IsMouseDragging(ImGuiMouseButton_Left) &&
-            !ImGui::IsMouseHoveringRect(toScreen(position(m_SelectedState)),
-                                        Add(toScreen(position(m_SelectedState)), {NodeWidth, NodeHeight})))
+            ImGui::IsMouseDragging(ImGuiMouseButton_Left) && (io.MouseDelta.x || io.MouseDelta.y))
+        {
             MoveNode(layer, size_t(m_SelectedState), io.MouseDelta);
+            changed = true;
+        }
         draw->PopClipRect();
 
         // Right-click: add a state where clicked.
@@ -290,6 +627,7 @@ namespace Kans
                 m_SelectedState = int(layer.States.size() - 1), m_SelectedTransition = -1;
                 changed         = true;
             }
+            m_Boxes.AddState = ImGui::GetCurrentContext()->LastItemData.Rect;
             if (ImGui::MenuItem(ICON_FA_PLUS "  Add blend tree state"))
             {
                 AnimationMotion tree;
@@ -306,7 +644,50 @@ namespace Kans
         return changed;
     }
 
-    bool AnimatorGraphPanel::DrawSelection(AnimationControllerData& controller, size_t layerIndex)
+    // The codec validates even unreachable trees. Remove the deleted roots and their children,
+    // preserving references from other states, other trees and unrelated unused motions.
+    static void RemoveOrphanMotions(AnimationControllerData& data, std::vector<uint32_t> roots)
+    {
+        std::vector<size_t> references(data.Motions.size());
+        for (const auto& layer : data.Layers)
+            for (const auto& state : layer.States)
+                ++references[state.Motion];
+        for (const auto& motion : data.Motions)
+            for (const auto& child : motion.Children)
+                if (child.Motion < references.size())
+                    ++references[child.Motion];
+        std::vector<bool> removed(references.size());
+        while (!roots.empty())
+        {
+            const auto index = roots.back();
+            roots.pop_back();
+            if (index >= references.size() || removed[index] || references[index])
+                continue;
+            removed[index] = true;
+            for (const auto& child : data.Motions[index].Children)
+                if (child.Motion < references.size() && !--references[child.Motion])
+                    roots.push_back(child.Motion);
+        }
+        std::vector<uint32_t> remap(references.size());
+        uint32_t count = 0;
+        for (size_t i = 0; i < data.Motions.size(); ++i)
+            if (!removed[i])
+            {
+                if (count != i)
+                    data.Motions[count] = std::move(data.Motions[i]);
+                remap[i] = count++;
+            }
+        data.Motions.resize(count);
+        for (auto& layer : data.Layers)
+            for (auto& state : layer.States)
+                state.Motion = remap[state.Motion];
+        for (auto& motion : data.Motions)
+            for (auto& child : motion.Children)
+                if (child.Motion < remap.size())
+                    child.Motion = remap[child.Motion];
+    }
+
+    bool AnimationControllerDocument::DrawSelection(AnimationControllerData& controller, size_t layerIndex)
     {
         auto& layer   = controller.Layers[layerIndex];
         bool  changed = false;
@@ -315,7 +696,7 @@ namespace Kans
             auto& t = layer.Transitions[m_SelectedTransition];
             ImGui::Text("%s  " ICON_FA_ARROW_RIGHT "  %s", t.Source < 0 ? "Any State" : layer.States[t.Source].Name.c_str(),
                         layer.States[t.Target].Name.c_str());
-            if (PropertyGrid::Begin("##transition"))
+            if (PropertyGrid::BeginGroup("Transition"))
             {
                 float duration = float(t.Duration);
                 if (PropertyGrid::Float("Fade", duration, 0.01f, 0.0f, 10.0f, "%.2f s"))
@@ -333,48 +714,54 @@ namespace Kans
                 int         interruption    = int(t.Interruption);
                 if (PropertyGrid::Combo("Interruption", interruptions, 4, interruption))
                     t.Interruption = AnimationInterruption(interruption), changed = true;
-                PropertyGrid::End();
+                PropertyGrid::EndGroup();
             }
-            ImGui::TextDisabled("Conditions");
-            const char* ops[] = {">", "<", "==", "!=", "If", "If not"};
-            for (size_t k = 0; k < t.Conditions.size(); ++k)
+            if (PropertyGrid::BeginGroup("Conditions"))
             {
-                auto& c = t.Conditions[k];
-                ImGui::PushID(int(k));
-                ImGui::SetNextItemWidth(110);
-                if (ImGui::BeginCombo("##param", c.Parameter.c_str()))
+                PropertyGrid::BeginFree();
+                const char* ops[] = {">", "<", "==", "!=", "If", "If not"};
+                for (size_t k = 0; k < t.Conditions.size(); ++k)
                 {
-                    for (const auto& p : controller.Parameters)
-                        if (ImGui::Selectable(p.Name.c_str(), p.Name == c.Parameter))
-                            c.Parameter = p.Name, changed = true;
-                    ImGui::EndCombo();
-                }
-                ImGui::SameLine();
-                int op = int(c.Op);
-                ImGui::SetNextItemWidth(60);
-                if (ImGui::Combo("##op", &op, ops, 6))
-                    c.Op = AnimationConditionOp(op), changed = true;
-                if (c.Op != AnimationConditionOp::If && c.Op != AnimationConditionOp::IfNot)
-                {
+                    auto& c = t.Conditions[k];
+                    ImGui::PushID(int(k));
+                    ImGui::SetNextItemWidth(110);
+                    if (ImGui::BeginCombo("##param", c.Parameter.c_str()))
+                    {
+                        for (const auto& p : controller.Parameters)
+                            if (ImGui::Selectable(p.Name.c_str(), p.Name == c.Parameter))
+                                c.Parameter = p.Name, changed = true;
+                        ImGui::EndCombo();
+                    }
                     ImGui::SameLine();
-                    float value = float(c.Value);
+                    int op = int(c.Op);
                     ImGui::SetNextItemWidth(60);
-                    if (ImGui::DragFloat("##value", &value, 0.01f))
-                        c.Value = value, changed = true;
+                    if (ImGui::Combo("##op", &op, ops, 6))
+                        c.Op = AnimationConditionOp(op), changed = true;
+                    if (c.Op != AnimationConditionOp::If && c.Op != AnimationConditionOp::IfNot)
+                    {
+                        ImGui::SameLine();
+                        float value = float(c.Value);
+                        ImGui::SetNextItemWidth(60);
+                        if (ImGui::DragFloat("##value", &value, 0.01f))
+                            c.Value = value, changed = true;
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton(ICON_FA_TRASH))
+                        t.Conditions.erase(t.Conditions.begin() + long(k)), --k, changed = true;
+                    m_Boxes.RemoveCondition = ImGui::GetCurrentContext()->LastItemData.Rect;
+                    ImGui::PopID();
                 }
-                ImGui::SameLine();
-                if (ImGui::SmallButton(ICON_FA_TRASH))
-                    t.Conditions.erase(t.Conditions.begin() + long(k)), --k, changed = true;
-                ImGui::PopID();
+                if (ImGui::SmallButton(ICON_FA_PLUS " Condition"))
+                    t.Conditions.push_back({controller.Parameters.empty() ? "" : controller.Parameters.front().Name}),
+                        changed = true;
+                m_Boxes.AddCondition = ImGui::GetCurrentContext()->LastItemData.Rect;
+                PropertyGrid::EndFree();
+                PropertyGrid::EndGroup();
             }
-            if (ImGui::SmallButton(ICON_FA_PLUS " Condition"))
-                t.Conditions.push_back({controller.Parameters.empty() ? "" : controller.Parameters.front().Name}),
-                    changed = true;
             ImGui::Separator();
             if (ImGui::Button(ICON_FA_TRASH "  Delete transition"))
             {
-                layer.Transitions.erase(layer.Transitions.begin() + m_SelectedTransition);
-                m_SelectedTransition = -1;
+                DeleteSelection(layer);
                 changed              = true;
             }
             return changed;
@@ -382,7 +769,7 @@ namespace Kans
         if (m_SelectedState < 0 || size_t(m_SelectedState) >= layer.States.size())
             return DrawLayerSettings(controller, layerIndex);
         auto& state = layer.States[m_SelectedState];
-        if (PropertyGrid::Begin("##state"))
+        if (PropertyGrid::BeginGroup("State"))
         {
             PropertyGrid::Row("Name");
             changed |= InputName("##name", state.Name);
@@ -390,76 +777,106 @@ namespace Kans
             if (PropertyGrid::Float("Speed", speed, 0.01f, -10.0f, 10.0f))
                 state.Speed = speed, changed = true;
             changed |= PropertyGrid::Checkbox("Loop", state.Loop);
-            PropertyGrid::End();
+            PropertyGrid::EndGroup();
         }
         if (layer.EntryState != uint32_t(m_SelectedState) && ImGui::Button("Make entry state"))
             layer.EntryState = uint32_t(m_SelectedState), changed = true;
         if (state.Motion >= controller.Motions.size())
             return changed;
-        auto& motion = controller.Motions[state.Motion];
-        ImGui::Separator();
-        const char* types[] = {"Clip", "1D blend tree", "2D blend tree"};
-        int         type    = int(motion.Type);
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::Combo("##motiontype", &type, types, 3))
-            motion.Type = AnimationMotionType(type), changed = true;
-        if (motion.Type == AnimationMotionType::Clip)
-            changed |= ClipCombo("##clip", motion.Clip);
-        else
+        std::vector<uint32_t> removedChildren;
+        if (PropertyGrid::BeginGroup("Motion"))
         {
-            // Blend tree: parameters and children (each child is its own clip motion).
-            const auto parameterCombo = [&](const char* label, std::string& name) {
-                ImGui::SetNextItemWidth(-FLT_MIN);
-                bool picked = false;
-                if (ImGui::BeginCombo(label, name.empty() ? "(parameter)" : name.c_str()))
-                {
-                    for (const auto& p : controller.Parameters)
-                        if (p.Type == AnimationParameterType::Float && ImGui::Selectable(p.Name.c_str(), p.Name == name))
-                            name = p.Name, picked = true;
-                    ImGui::EndCombo();
-                }
-                return picked;
-            };
-            changed |= parameterCombo("##px", motion.ParameterX);
-            if (motion.Type == AnimationMotionType::Blend2D)
-                changed |= parameterCombo("##py", motion.ParameterY);
-            for (size_t c = 0; c < motion.Children.size(); ++c)
+            PropertyGrid::BeginFree();
+            auto& motion = controller.Motions[state.Motion];
+            const char* types[] = {"Clip", "1D blend tree", "2D blend tree"};
+            int         type    = int(motion.Type);
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::Combo("##motiontype", &type, types, 3))
+                motion.Type = AnimationMotionType(type), changed = true;
+            if (motion.Type == AnimationMotionType::Clip)
+                changed |= ClipCombo("##clip", motion.Clip);
+            else
             {
-                auto& child = motion.Children[c];
-                ImGui::PushID(int(c));
-                if (child.Motion < controller.Motions.size())
-                    changed |= ClipCombo("##childclip", controller.Motions[child.Motion].Clip);
-                if (motion.Type == AnimationMotionType::Blend1D)
+                // Blend tree: parameters and children (each child is its own clip motion).
+                const auto parameterCombo = [&](const char* label, std::string& name) {
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    bool picked = false;
+                    if (ImGui::BeginCombo(label, name.empty() ? "(parameter)" : name.c_str()))
+                    {
+                        for (const auto& p : controller.Parameters)
+                            if (p.Type == AnimationParameterType::Float && ImGui::Selectable(p.Name.c_str(), p.Name == name))
+                                name = p.Name, picked = true;
+                        ImGui::EndCombo();
+                    }
+                    return picked;
+                };
+                changed |= parameterCombo("##px", motion.ParameterX);
+                if (motion.Type == AnimationMotionType::Blend2D)
+                    changed |= parameterCombo("##py", motion.ParameterY);
+                for (size_t c = 0; c < motion.Children.size(); ++c)
                 {
-                    ImGui::SetNextItemWidth(120);
-                    changed |= ImGui::DragFloat("Threshold", &child.Threshold, 0.01f);
+                    auto& child = motion.Children[c];
+                    ImGui::PushID(int(c));
+                    if (child.Motion < controller.Motions.size())
+                        changed |= ClipCombo("##childclip", controller.Motions[child.Motion].Clip);
+                    if (motion.Type == AnimationMotionType::Blend1D)
+                    {
+                        ImGui::SetNextItemWidth(120);
+                        changed |= ImGui::DragFloat("Threshold", &child.Threshold, 0.01f);
+                    }
+                    else
+                    {
+                        ImGui::SetNextItemWidth(160);
+                        changed |= ImGui::DragFloat2("Position", &child.Position.x, 0.01f);
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton(ICON_FA_TRASH))
+                    {
+                        removedChildren.push_back(child.Motion);
+                        motion.Children.erase(motion.Children.begin() + long(c)), --c, changed = true;
+                    }
+                    m_Boxes.RemoveMotion = ImGui::GetCurrentContext()->LastItemData.Rect;
+                    ImGui::Separator();
+                    ImGui::PopID();
                 }
-                else
+                if (ImGui::SmallButton(ICON_FA_PLUS " Motion"))
                 {
-                    ImGui::SetNextItemWidth(160);
-                    changed |= ImGui::DragFloat2("Position", &child.Position.x, 0.01f);
+                    controller.Motions.push_back({});
+                    // `motion` may have moved with the vector; reach it again by index.
+                    auto& tree = controller.Motions[state.Motion];
+                    tree.Children.push_back({uint32_t(controller.Motions.size() - 1),
+                                             tree.Children.empty() ? 0.0f : tree.Children.back().Threshold + 1.0f});
+                    changed = true;
                 }
-                ImGui::SameLine();
-                if (ImGui::SmallButton(ICON_FA_TRASH))
-                    motion.Children.erase(motion.Children.begin() + long(c)), --c, changed = true;
-                ImGui::Separator();
-                ImGui::PopID();
+                m_Boxes.AddMotion = ImGui::GetCurrentContext()->LastItemData.Rect;
             }
-            if (ImGui::SmallButton(ICON_FA_PLUS " Motion"))
-            {
-                controller.Motions.push_back({});
-                // `motion` may have moved with the vector; reach it again by index.
-                auto& tree = controller.Motions[state.Motion];
-                tree.Children.push_back({uint32_t(controller.Motions.size() - 1),
-                                         tree.Children.empty() ? 0.0f : tree.Children.back().Threshold + 1.0f});
-                changed = true;
-            }
+            PropertyGrid::EndFree();
+            PropertyGrid::EndGroup();
         }
+        if (!removedChildren.empty())
+            RemoveOrphanMotions(controller, std::move(removedChildren));
         ImGui::Separator();
         if (ImGui::Button(ICON_FA_TRASH "  Delete state"))
         {
+            DeleteSelection(layer);
+            changed = true;
+        }
+        return changed;
+    }
+
+    void AnimationControllerDocument::DeleteSelection(AnimationLayer& layer)
+    {
+        if (m_SelectedTransition >= 0)
+        {
+            layer.Transitions.erase(layer.Transitions.begin() + m_SelectedTransition);
+            m_SelectedTransition = -1;
+        }
+        else if (m_SelectedState >= 0)
+        {
             const auto removed = int32_t(m_SelectedState);
+            const auto motion = layer.States[removed].Motion;
             layer.States.erase(layer.States.begin() + removed);
+            RemoveOrphanMotions(m_Data, {motion});
             for (auto it = layer.Transitions.begin(); it != layer.Transitions.end();)
                 it = (it->Source == removed || int32_t(it->Target) == removed) ? layer.Transitions.erase(it) : std::next(it);
             for (auto& t : layer.Transitions)
@@ -469,22 +886,25 @@ namespace Kans
                 if (int32_t(t.Target) > removed)
                     --t.Target;
             }
-            if (layer.EntryState >= layer.States.size())
+            if (layer.EntryState > uint32_t(removed))
+                --layer.EntryState;
+            else if (layer.EntryState >= layer.States.size())
                 layer.EntryState = layer.States.empty() ? 0 : uint32_t(layer.States.size() - 1);
             m_SelectedState = -1;
-            changed         = true;
         }
-        return changed;
     }
 
-    bool AnimatorGraphPanel::DrawLayerSettings(AnimationControllerData& controller, size_t layerIndex)
+    bool AnimationControllerDocument::DrawLayerSettings(AnimationControllerData& controller, size_t layerIndex)
     {
         auto&               layer    = controller.Layers[layerIndex];
         bool                changed  = false;
-        Scene*              scene    = m_Hierarchy.GetScene();
-        Entity              root     = scene->GetEntityByUUID(m_Entity);
-        const auto&         a        = root.GetComponent<AnimatorComponent>();
-        const SkeletonData* skeleton = a.SkeletonSource ? &a.SkeletonSource->GetData() : nullptr;
+        Entity root = DebugCharacter();
+        const auto* skeleton = root ? root.GetComponent<AnimatorComponent>().SkeletonSource.get() : nullptr;
+        auto joint = [&](const char* label, std::string& name) {
+            if (skeleton)
+                return ComponentEditors::JointCombo(label, name, &skeleton->GetData());
+            return PropertyGrid::Row(label) && InputName((std::string("##") + label).c_str(), name);
+        };
         ImGui::TextDisabled("Select a state or a transition to edit it.");
         if (PropertyGrid::BeginGroup("Layer"))
         {
@@ -503,12 +923,18 @@ namespace Kans
                 PropertyGrid::BeginFree();
                 if (ImGui::Button(ICON_FA_TRASH "  Remove layer", {-FLT_MIN, 0}))
                 {
+                    std::vector<uint32_t> roots;
+                    for (const auto& state : layer.States)
+                        roots.push_back(state.Motion);
                     controller.Layers.erase(controller.Layers.begin() + long(layerIndex));
+                    RemoveOrphanMotions(controller, std::move(roots));
                     m_Layer = layerIndex - 1;
+                    m_SelectLayer = true;
                     PropertyGrid::EndFree();
                     PropertyGrid::EndGroup();
                     return true;
                 }
+                m_Boxes.RemoveLayer = ImGui::GetCurrentContext()->LastItemData.Rect;
                 PropertyGrid::EndFree();
             }
             PropertyGrid::EndGroup();
@@ -521,7 +947,7 @@ namespace Kans
             {
                 auto& m = layer.Mask[i];
                 ImGui::PushID(int(i));
-                changed |= ComponentEditors::JointCombo("Joint", m.Joint, skeleton);
+                changed |= joint("Joint", m.Joint);
                 changed |= PropertyGrid::Float("Weight", m.Weight, 0.01f, 0.0f, 1.0f);
                 changed |= PropertyGrid::Checkbox("With children", m.IncludeChildren);
                 PropertyGrid::BeginFree();
@@ -538,6 +964,19 @@ namespace Kans
             PropertyGrid::EndFree();
             PropertyGrid::EndGroup();
         }
+        if (PropertyGrid::BeginGroup("Root motion"))
+        {
+            changed |= joint("Root joint", controller.RootMotionJoint);
+            changed |= PropertyGrid::Checkbox("Planar (XZ + yaw)", controller.RootMotionPlanar);
+            changed |= PropertyGrid::Checkbox("Keep initial offset", controller.RootMotionKeepInitialOffset);
+            PropertyGrid::EndGroup();
+        }
+        return changed;
+    }
+
+    bool AnimationControllerDocument::DrawParameters(AnimationControllerData& controller)
+    {
+        bool changed = false;
         // The controller's parameters (shared by every layer) and their defaults.
         if (PropertyGrid::BeginGroup(("Parameters (" + std::to_string(controller.Parameters.size()) + ")").c_str()))
         {
@@ -545,6 +984,8 @@ namespace Kans
             PropertyGrid::BeginFree();
             for (size_t i = 0; i < controller.Parameters.size(); ++i)
             {
+                if (i != 0)
+                    ImGui::Separator();
                 auto& p = controller.Parameters[i];
                 ImGui::PushID(int(i));
                 const float spacing = ImGui::GetStyle().ItemSpacing.x, remove = ImGui::GetFrameHeight();
@@ -561,6 +1002,7 @@ namespace Kans
                 float value = float(p.Default);
                 if (p.Type != AnimationParameterType::Trigger && ImGui::DragFloat("##default", &value, 0.01f))
                     p.Default = value, changed = true;
+                m_Boxes.DefaultValue = ImGui::GetCurrentContext()->LastItemData.Rect;
                 if (p.Type == AnimationParameterType::Trigger)
                     ImGui::Dummy({avail * 0.25f, ImGui::GetFrameHeight()});
                 if (ImGui::IsItemHovered())
@@ -568,35 +1010,26 @@ namespace Kans
                 ImGui::SameLine();
                 if (ImGui::Button(ICON_FA_TRASH, {remove, remove}))
                     controller.Parameters.erase(controller.Parameters.begin() + long(i)), --i, changed = true;
+                m_Boxes.RemoveParameter = ImGui::GetCurrentContext()->LastItemData.Rect;
                 ImGui::PopID();
             }
             if (ImGui::Button(ICON_FA_PLUS "  Parameter", {-FLT_MIN, 0}))
                 controller.Parameters.push_back(
                     {"Param" + std::to_string(controller.Parameters.size()), AnimationParameterType::Float, 0}),
                     changed = true;
+            m_Boxes.AddParameter = ImGui::GetCurrentContext()->LastItemData.Rect;
             PropertyGrid::EndFree();
             PropertyGrid::EndGroup();
         }
         return changed;
     }
 
-    bool AnimatorGraphPanel::DrawExpressions(AnimationControllerData& controller)
+    bool AnimationControllerDocument::DrawExpressions(AnimationControllerData& controller)
     {
-        Scene*  scene   = m_Hierarchy.GetScene();
-        Entity  root    = scene->GetEntityByUUID(m_Entity);
-        auto&   a       = root.GetComponent<AnimatorComponent>();
-        bool    changed = false;
-        if (!a.Player)
-            scene->PrepareAnimator(root);
-        // Edit mode does not advance time: show an expression at once.
-        const auto preview = [&](const std::string& name) {
-            if (!a.Player || !a.Player->SetExpression(name, 0.0))
-                return;
-            a.Player->RebuildPose();
-            scene->ApplyAnimatorPose(root, a.Player->GetPose());
-        };
-        const std::vector<ShapeKey>* keys =
-            a.Player ? &a.Player->GetShapeKeys() : nullptr;
+        Entity root = DebugCharacter();
+        auto player = root ? root.GetComponent<AnimatorComponent>().Player : nullptr;
+        bool changed = false;
+        const auto* keys = player ? &player->GetShapeKeys() : nullptr;
         if (!keys || keys->empty())
             ImGui::TextDisabled("This model has no shape keys (or the animator is not prepared yet).");
         for (size_t e = 0; e < controller.Expressions.size(); ++e)
@@ -604,9 +1037,6 @@ namespace Kans
             auto& preset = controller.Expressions[e];
             ImGui::PushID(int(e));
             const bool open = ImGui::TreeNodeEx("##preset", ImGuiTreeNodeFlags_DefaultOpen, "%s", preset.Name.c_str());
-            ImGui::SameLine();
-            if (a.Player && ImGui::SmallButton(ICON_FA_PLAY " Preview"))
-                preview(preset.Name);
             ImGui::SameLine();
             if (ImGui::SmallButton(ICON_FA_TRASH))
             {
@@ -626,7 +1056,9 @@ namespace Kans
                     auto& weight = preset.Weights[w];
                     ImGui::PushID(int(w));
                     ImGui::SetNextItemWidth(160);
-                    if (ImGui::BeginCombo("##key", weight.Name.c_str()))
+                    if (!keys || keys->empty())
+                        changed |= InputName("##key", weight.Name);
+                    else if (ImGui::BeginCombo("##key", weight.Name.c_str()))
                     {
                         if (keys)
                             for (const auto& key : *keys)
@@ -650,9 +1082,6 @@ namespace Kans
         }
         if (ImGui::Button(ICON_FA_PLUS "  Expression"))
             controller.Expressions.push_back({"Expression" + std::to_string(controller.Expressions.size())}), changed = true;
-        ImGui::SameLine();
-        if (a.Player && ImGui::Button("Neutral"))
-            preview("");
         return changed;
     }
 } // namespace Kans

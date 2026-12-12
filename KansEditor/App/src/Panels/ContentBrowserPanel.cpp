@@ -625,6 +625,8 @@ namespace Kans
             if (ImGui::MenuItem(
                     Label(ICON_FA_LAYER_GROUP, "Audio Event").c_str(), nullptr, false, bool(m_CreateAudioEvent)))
                 m_CreateAudioEvent(m_Current);
+            if (ImGui::MenuItem(Label(ICON_FA_PERSON_RUNNING, "Animation Controller").c_str(), nullptr, false, bool(m_CreateController)))
+                m_CreateController(m_Current);
             if (ImGui::MenuItem(Label(ICON_FA_CHART_LINE, "Audio Attenuation").c_str(),
                                 nullptr,
                                 false,
@@ -1862,6 +1864,8 @@ namespace Kans
                     m_CreateTimeline(folder), Refresh();
                 if (ImGui::MenuItem(Label(ICON_FA_LAYER_GROUP, "Audio Event").c_str()) && m_CreateAudioEvent)
                     m_CreateAudioEvent(folder);
+                if (ImGui::MenuItem(Label(ICON_FA_PERSON_RUNNING, "Animation Controller").c_str()) && m_CreateController)
+                    m_CreateController(folder);
                 if (ImGui::MenuItem(Label(ICON_FA_CHART_LINE, "Audio Attenuation").c_str()) && m_CreateAudioAttenuation)
                     m_CreateAudioAttenuation(folder), Refresh();
                 if (ImGui::MenuItem(Label(ICON_FA_MUSIC, "Music Set").c_str()) && m_CreateMusicSet)

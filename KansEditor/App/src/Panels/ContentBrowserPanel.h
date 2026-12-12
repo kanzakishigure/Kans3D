@@ -50,6 +50,7 @@ namespace Kans
         void SetCreateTimelineCallback(PathCallback callback) { m_CreateTimeline = std::move(callback); }
         // "Create > Audio Event" in a folder, and "Create Audio Event" of selected audio files.
         void SetCreateAudioEventCallback(PathCallback callback) { m_CreateAudioEvent = std::move(callback); }
+        void SetCreateControllerCallback(PathCallback callback) { m_CreateController = std::move(callback); }
         // "Create > Audio Attenuation" in a folder.
         void SetCreateAudioAttenuationCallback(PathCallback callback)
         {
@@ -229,6 +230,7 @@ namespace Kans
         PathCallback m_CreateUI, m_CreateTimeline, m_CreatePhysicsMaterial, m_CreateRagdoll, m_CreateRenderTexture;
         PathCallback m_CreateMaterialParameterCollection;
         PathCallback m_CreateAudioEvent, m_CreateAudioAttenuation, m_CreateMusicSet;
+        PathCallback m_CreateController;
         std::function<void(const std::vector<std::filesystem::path>&)> m_CreateAudioEventFromClips,
             m_CreateMusicSetFromClips;
         std::function<void(AssetID)> m_CreateRagdollFromSkeleton;

@@ -79,6 +79,7 @@ namespace Kans
         BindAssetEditor(m_VfxSystems.Window(), browser, console);
         BindAssetEditor(m_Ragdolls.Window(), browser, console);
         BindAssetEditor(m_AudioEvents.Window(), browser, console);
+        BindAssetEditor(m_Controllers.Window(), browser, console);
         m_MajorTabs.KeepWithScene(PanelID::Viewport); // The viewport renders in its panel: never behind an asset tab.
         m_Panels.Register(spec(PanelID::Stats, "Stats", ICON_FA_CHART_LINE, PanelCategory::Debug, PanelDock::Left, true),
                           [this] { DrawStats(); });
@@ -98,11 +99,6 @@ namespace Kans
                                PanelDock::Floating, false);
         frameGraph.Flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
         m_Panels.Register(frameGraph, [this] { m_FrameGraphPanel.Draw(); });
-        auto animatorGraph  = spec(PanelID::AnimatorGraph, "Animator", ICON_FA_PERSON_RUNNING, PanelCategory::Scene,
-                                  PanelDock::Floating, false);
-        animatorGraph.Flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
-        m_Panels.Register(animatorGraph, [this] { m_AnimatorGraphPanel.Draw(); });
-        m_PropertiesPanel.SetOpenAnimatorGraph([this] { m_Panels.Open(PanelID::AnimatorGraph); });
         // Closed by default; opened, it docks in the bottom area under the Viewport, in the Viewport's column.
         auto timeline  = spec(PanelID::Timeline, "Timeline", ICON_FA_FILM, PanelCategory::Scene, PanelDock::Bottom, false);
         timeline.Flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
@@ -204,7 +200,7 @@ namespace Kans
         return false;
     }
 
-    std::vector<AssetEditorWindow*> EditorLayer::AssetEditors() { return {&m_MaterialEditor.Window(), &m_UIDesigner.Window(), &m_VfxModules.Window(), &m_VfxSystems.Window(), &m_Ragdolls.Window(), &m_AudioEvents.Window()}; }
+    std::vector<AssetEditorWindow*> EditorLayer::AssetEditors() { return {&m_MaterialEditor.Window(), &m_UIDesigner.Window(), &m_VfxModules.Window(), &m_VfxSystems.Window(), &m_Ragdolls.Window(), &m_AudioEvents.Window(), &m_Controllers.Window()}; }
 
     void EditorLayer::BindAssetEditor(AssetEditorWindow& editor, const PanelSpec& browser, const PanelSpec& console)
     {
@@ -305,6 +301,7 @@ namespace Kans
         m_VfxSystems.Draw();
         m_Ragdolls.Draw();
         m_AudioEvents.Draw();
+        m_Controllers.Window().Draw();
         // The camera and View menu as this frame left them; written a second after they settle.
         if (m_ViewState)
             m_ViewState->Track(m_ViewportPanel.GetCameraState(),
@@ -753,6 +750,7 @@ namespace Kans
         m_Play.Stop(*m_ActiveScene);
         m_HierarchyPanel.SetSelected(selected ? m_ActiveScene->GetEntityByUUID(selected) : Entity {});
         AssignPendingRagdolls(); // Ragdolls published during Play, given in the restored scene.
+        m_Controllers.Assign(m_ActiveScene, !m_Play.IsActive(), m_History);
     }
 
     void EditorLayer::TogglePause()

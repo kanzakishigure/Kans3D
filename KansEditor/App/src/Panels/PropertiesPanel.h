@@ -49,7 +49,11 @@ namespace Kans
             std::function<void(AssetID, const std::filesystem::path&, const SlotParts&)> CreateInstance;
         };
         void SetMaterialActions(MaterialActions actions) { m_MaterialActions = std::move(actions); }
-        void SetOpenAnimatorGraph(std::function<void()> open) { m_OpenAnimatorGraph = std::move(open); }
+        void SetControllerActions(std::function<void(AssetID)> open, std::function<void(Entity)> create)
+        {
+            m_OpenController = std::move(open);
+            m_CreateController = std::move(create);
+        }
         void SetOpenTimeline(std::function<void(Entity)> open) { m_OpenTimeline = std::move(open); }
         // Cloth: create a .cloth asset for a section, enter painting, and whether an entity is painted.
         struct ClothActions
@@ -110,11 +114,8 @@ namespace Kans
         void           OpenMaterial(AssetID material) override;
         void           RevealAsset(AssetID asset) override;
         void           CreateMaterialInstance(AssetID parent, const SlotParts& parts) override;
-        void           OpenAnimatorGraph() override
-        {
-            if (m_OpenAnimatorGraph)
-                m_OpenAnimatorGraph();
-        }
+        void OpenAnimationController(AssetID id) override { if (m_OpenController) m_OpenController(id); }
+        void CreateAnimationController(Entity e) override { if (m_CreateController) m_CreateController(e); }
         void OpenTimeline(Entity owner) override
         {
             if (m_OpenTimeline)
@@ -195,7 +196,8 @@ namespace Kans
         ThumbnailProvider                                   m_Thumbnail;
         std::function<std::vector<std::filesystem::path>()> m_BrowserSelection;
         MaterialActions                                     m_MaterialActions;
-        std::function<void()>                               m_OpenAnimatorGraph;
+        std::function<void(AssetID)> m_OpenController;
+        std::function<void(Entity)> m_CreateController;
         std::function<void(Entity)>                         m_OpenTimeline;
         ClothActions                                        m_ClothActions;
         RagdollActions                                      m_RagdollActions;

@@ -367,7 +367,7 @@ namespace Kans::ComponentEditors
         if (PropertyGrid::BeginGroup("Animator"))
         {
             if (a.InlineController)
-                PropertyGrid::Text("Controller", "Inline (saved with the scene)");
+                PropertyGrid::Text("Controller", "Inline controller (legacy)");
             else
             {
                 AssetID asset = a.Controller;
@@ -384,20 +384,15 @@ namespace Kans::ComponentEditors
             if (PropertyGrid::Float("Speed", speed, 0.01f, 0.0f, 10.0f))
                 a.Speed = speed, changed = true;
             PropertyGrid::BeginFree();
-            if (!controller)
+            if (a.InlineController || !a.Controller.IsValid())
             {
-                ImGui::TextDisabled("No controller: the model stays in its rest pose.");
-                if (ImGui::Button(ICON_FA_PLUS "  Create controller", {-FLT_MIN, 0}))
-                {
-                    AnimationControllerData created;
-                    created.Layers.push_back({"Base"});
-                    a.InlineController = std::move(created);
-                    changed            = true;
-                }
+                if (ImGui::Button(a.InlineController ? "Export to asset" : ICON_FA_PLUS "  Create controller", {-FLT_MIN, 0}))
+                    ui.CreateAnimationController(entity);
             }
-            // States, transitions, parameters and layers are edited in the graph window.
+            ImGui::BeginDisabled(a.InlineController.has_value() || !a.Controller.IsValid());
             if (ImGui::Button(ICON_FA_DIAGRAM_PROJECT "  Open graph", {-FLT_MIN, 0}))
-                ui.OpenAnimatorGraph();
+                ui.OpenAnimationController(a.Controller);
+            ImGui::EndDisabled();
             // A ragdoll generated on the skeleton (the ragdoll editor's dialog), assigned once imported.
             ImGui::BeginDisabled(!a.Skeleton.IsValid() && !a.SkeletonSource);
             if (ImGui::Button(ICON_FA_PERSON_FALLING "  Create ragdoll", {-FLT_MIN, 0}))
@@ -449,16 +444,7 @@ namespace Kans::ComponentEditors
         bool toggled = false;
         if (PropertyGrid::BeginGroup("Root motion", &a.ApplyRootMotion, &toggled, a.ApplyRootMotion))
         {
-            if (a.InlineController)
-            {
-                auto& c = *a.InlineController;
-                changed |= JointCombo("Root joint", c.RootMotionJoint, skeleton);
-                // Hips-rooted rigs (Mixamo): only ground travel and turning move the entity.
-                changed |= PropertyGrid::Checkbox("Planar (XZ + yaw)", c.RootMotionPlanar);
-                changed |= PropertyGrid::Checkbox("Keep initial offset", c.RootMotionKeepInitialOffset);
-            }
-            else
-                PropertyGrid::Text("Settings", "From the controller asset", true);
+            PropertyGrid::Text("Settings", a.InlineController ? "Inline controller (legacy)" : "From the controller asset", true);
             PropertyGrid::EndGroup();
         }
         changed |= toggled;
