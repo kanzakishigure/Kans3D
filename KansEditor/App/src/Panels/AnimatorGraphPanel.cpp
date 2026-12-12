@@ -746,13 +746,14 @@ namespace Kans
             ImGui::OpenPopup("##graphmenu");
         if (ImGui::BeginPopup("##graphmenu"))
         {
+            // Read before a MenuItem: choosing one closes the popup, and the position goes with it.
+            const ImVec2 opened = ImGui::GetMousePosOnOpeningCurrentPopup();
             if (ImGui::MenuItem(ICON_FA_PLUS "  Add state"))
             {
                 controller.Motions.push_back({});
                 layer.States.push_back({"State" + std::to_string(layer.States.size()), uint32_t(controller.Motions.size() - 1)});
                 layer.States.back().EditorPosition =
-                    glm::vec2(ImGui::GetMousePosOnOpeningCurrentPopup().x - origin.x - m_Pan.x,
-                              ImGui::GetMousePosOnOpeningCurrentPopup().y - origin.y - m_Pan.y);
+                    glm::vec2(opened.x - origin.x - m_Pan.x, opened.y - origin.y - m_Pan.y);
                 m_SelectedState = int(layer.States.size() - 1), m_SelectedTransition = -1;
                 changed         = true;
             }
