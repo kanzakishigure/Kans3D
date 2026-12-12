@@ -33,12 +33,12 @@ THIRD_PARTY = Path(__file__).resolve().parent / "third_party"
 REQUIRED_CMAKE = (4, 2)
 REQUIRED_DOTNET_MAJOR = 10
 FFMPEG_DIR = ROOT / "Kans3D" / "vendor" / "ffmpeg-bin"
-FFMPEG_ARCHIVE = "ffmpeg-n8.1.3-39-g660b5aa7db-win64-lgpl-shared-8.1"
-FFMPEG_URL = (
-    "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-11-22-12-36/"
-    + FFMPEG_ARCHIVE + ".zip"
-)
-FFMPEG_SHA256 = "fd6d485f1ed515b1ca30c99f934dbb4a9c18de2949d5f5c2a03b069a8420ce38"
+# FFmpeg-Builds keeps dated builds only a few weeks; its "latest" release always holds the newest build of the
+# 8.1 branch under this name, so the link stays valid (its content follows the branch's fixes).
+FFMPEG_ARCHIVE = "ffmpeg-n8.1-latest-win64-lgpl-shared-8.1"
+FFMPEG_URL = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/" + FFMPEG_ARCHIVE + ".zip"
+# The same release publishes the SHA-256 of every archive in it; the download is checked against it.
+FFMPEG_CHECKSUMS_URL = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/checksums.sha256"
 FFMPEG_LIBRARIES = ("avformat", "avcodec", "avutil")
 STEAM_AUDIO_DIR = ROOT / "Kans3D" / "vendor" / "steamaudio-bin"
 STEAM_AUDIO_VERSION = "4.8.1"
@@ -133,10 +133,24 @@ def ffmpeg_windows_files(directory):
 
 
 def check_windows_ffmpeg():
-    stamp = FFMPEG_DIR / ".sha256"
-    if stamp.is_file() and stamp.read_text().strip() == FFMPEG_SHA256 and ffmpeg_windows_files(FFMPEG_DIR):
-        return True, FFMPEG_ARCHIVE
-    return False, "pinned shared build not installed"
+    # Installed by Setup: ".archive" names the build; ".sha256" marks one from when builds were pinned by digest.
+    stamp = FFMPEG_DIR / ".archive"
+    if ffmpeg_windows_files(FFMPEG_DIR) and (stamp.is_file() or (FFMPEG_DIR / ".sha256").is_file()):
+        return True, stamp.read_text().strip() if stamp.is_file() else "8.1 shared build"
+    return False, "8.1 shared build not installed"
+
+
+def ffmpeg_published_sha256():
+    """The SHA-256 FFmpeg-Builds' "latest" release lists for the archive in its checksums.sha256."""
+    with urllib.request.urlopen(FFMPEG_CHECKSUMS_URL, timeout=60) as response:
+        listing = response.read().decode("utf-8", "replace")
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[1].lstrip("*") == FFMPEG_ARCHIVE + ".zip":
+            if re.fullmatch(r"[0-9a-fA-F]{64}", fields[0]):
+                return fields[0].lower()
+            break
+    raise ValueError(f"FFmpeg-Builds publishes no SHA-256 for {FFMPEG_ARCHIVE}.zip")
 
 
 def install_windows_ffmpeg():
@@ -144,20 +158,22 @@ def install_windows_ffmpeg():
         return True
     try:
         with tempfile.TemporaryDirectory(prefix="ffmpeg-", dir=FFMPEG_DIR.parent) as temp:
+            expected = ffmpeg_published_sha256()
             archive = Path(temp) / "ffmpeg.zip"
             digest = hashlib.sha256()
             with urllib.request.urlopen(FFMPEG_URL, timeout=60) as response, archive.open("wb") as output:
                 for chunk in iter(lambda: response.read(1024 * 1024), b""):
                     digest.update(chunk)
                     output.write(chunk)
-            if digest.hexdigest() != FFMPEG_SHA256:
-                raise ValueError("FFmpeg archive SHA-256 mismatch")
+            if digest.hexdigest() != expected:
+                # The release may have been replaced between the two requests: running Setup again picks up the new one.
+                raise ValueError("FFmpeg archive SHA-256 does not match the one FFmpeg-Builds publishes")
             with zipfile.ZipFile(archive) as packed:
                 packed.extractall(temp)
             extracted = Path(temp) / FFMPEG_ARCHIVE
             if not ffmpeg_windows_files(extracted):
                 raise ValueError("FFmpeg archive is missing MSVC import libraries or DLLs")
-            (extracted / ".sha256").write_text(FFMPEG_SHA256 + "\n")
+            (extracted / ".archive").write_text(FFMPEG_ARCHIVE + "\n")
             # Keep an existing usable directory intact until the replacement is ready.
             previous = Path(temp) / "previous"
             if FFMPEG_DIR.exists():
