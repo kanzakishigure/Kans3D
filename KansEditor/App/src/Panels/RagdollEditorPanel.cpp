@@ -398,11 +398,11 @@ namespace Kans
             ImGui::TextDisabled(ICON_FA_PLUS "  New Ragdoll (not created yet)");
             ImGui::SameLine();
         }
-        // Before Create there is nothing to regenerate, simulate or pose-match.
+        // Before Create there is nothing to regenerate, simulate or pose-match (no file's data is open).
         const auto enabled = [this](ToolbarItem item) {
             m_ToolbarEnabled[size_t(item)] = !(ImGui::GetItemFlags() & ImGuiItemFlags_Disabled);
         };
-        ImGui::BeginDisabled(!open || m_Creating || !Skeleton());
+        ImGui::BeginDisabled(!open || !Skeleton());
         if (ImGui::Button(ICON_FA_WAND_MAGIC_SPARKLES "  Regenerate..."))
             m_ShowGenerate = !m_ShowGenerate;
         enabled(ToolbarItem::Regenerate);
@@ -411,7 +411,7 @@ namespace Kans
         ImGui::TextDisabled("|");
         ImGui::SameLine();
         const bool simulating = m_Preview.IsSimulating();
-        ImGui::BeginDisabled(!open || m_Creating || !Skeleton());
+        ImGui::BeginDisabled(!open || !Skeleton());
         if (ImGui::Button(simulating ? ICON_FA_STOP "  Reset" : ICON_FA_PLAY "  Simulate"))
         {
             if (simulating)
@@ -425,7 +425,7 @@ namespace Kans
             ImGui::SetTooltip("Drops the ragdoll from the current pose onto a ground plane in the preview only");
         ImGui::SameLine();
         bool matching = m_Preview.IsPoseMatching();
-        ImGui::BeginDisabled(!open || m_Creating || !m_Preview.CanPoseMatch());
+        ImGui::BeginDisabled(!open || !m_Preview.CanPoseMatch());
         if (ImGui::Checkbox("Pose matching", &matching))
             m_Preview.SetPoseMatching(matching);
         enabled(ToolbarItem::PoseMatching);
@@ -751,8 +751,8 @@ namespace Kans
         const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
         if (focused)
             Widgets::ClaimViewKeys(); // The scene's view leaves G, R and S to this one meanwhile.
-        else if (m_Modal.IsActive())
-            EndEdit(true); // Another window (a prompt) took the keyboard: the move ends where it is, as its own step.
+        else if (m_Modal.IsActive() && ImGui::GetTopMostPopupModal())
+            EndEdit(true); // A prompt took the keyboard: the move ends where it is, as its own step.
         if (hovered && io.MouseWheel != 0.0f)
             m_Camera.Dolly(io.MouseWheel);
         // A modal transform's right and middle clicks cancel it or pick its axis.
