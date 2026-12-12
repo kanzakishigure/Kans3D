@@ -78,6 +78,13 @@ namespace Kans
             Require(id.ToString() == text);
             return id;
         }
+        template<class Enum>
+        Enum ReadEnum(const YAML::Node& node, Enum last)
+        {
+            const auto value = node.as<unsigned>();
+            Require(value <= static_cast<unsigned>(last));
+            return static_cast<Enum>(value);
+        }
         template<class T>
         YAML::Node Track(const AnimationTrack<T>& t)
         {
@@ -103,7 +110,7 @@ namespace Kans
         AnimationTrack<T> ReadTrack(const YAML::Node& n)
         {
             AnimationTrack<T> t;
-            t.Interpolation = TrackInterpolation(n["interpolation"].as<unsigned>());
+            t.Interpolation = ReadEnum(n["interpolation"], TrackInterpolation::Spherical);
             Sequence(n["keys"]);
             for (const auto& k : n["keys"])
             {
@@ -994,12 +1001,12 @@ namespace Kans
         }
         for (const auto& v : n["parameters"])
             c.Parameters.push_back({v["name"].as<std::string>(),
-                                    AnimationParameterType(v["type"].as<unsigned>()),
+                                    ReadEnum(v["type"], AnimationParameterType::Trigger),
                                     v["default"].as<double>()});
         for (const auto& v : n["motions"])
         {
             AnimationMotion m;
-            m.Type = AnimationMotionType(v["type"].as<unsigned>());
+            m.Type = ReadEnum(v["type"], AnimationMotionType::Blend2D);
             m.Clip = ReadID(v["clip"]);
             if (v["inline_clip"])
                 m.InlineClip = ReadClip(v["inline_clip"]);
@@ -1021,7 +1028,7 @@ namespace Kans
             l.ShapeKeyMask = ReadShapeKeyWeights(v["shape_key_mask"]);
             l.Name         = v["name"].as<std::string>();
             l.Weight       = v["weight"].as<float>();
-            l.Mode         = AnimationLayerMode(v["mode"].as<unsigned>());
+            l.Mode         = ReadEnum(v["mode"], AnimationLayerMode::Additive);
             l.EntryState   = v["entry"].as<uint32_t>();
             Sequence(v["mask"], 65536);
             Sequence(v["states"], 4096);
@@ -1043,14 +1050,14 @@ namespace Kans
                 t.Source              = a["source"].as<int32_t>();
                 t.Target              = a["target"].as<uint32_t>();
                 t.Duration            = a["duration"].as<double>();
-                t.Interruption        = AnimationInterruption(a["interruption"].as<unsigned>());
+                t.Interruption        = ReadEnum(a["interruption"], AnimationInterruption::Both);
                 t.CanTransitionToSelf = a["self"].as<bool>();
                 if (a["exit"])
                     t.ExitTime = a["exit"].as<double>();
                 Sequence(a["conditions"], 4096);
                 for (const auto& b : a["conditions"])
                     t.Conditions.push_back({b["parameter"].as<std::string>(),
-                                            AnimationConditionOp(b["op"].as<unsigned>()),
+                                            ReadEnum(b["op"], AnimationConditionOp::IfNot),
                                             b["value"].as<double>()});
                 l.Transitions.push_back(std::move(t));
             }

@@ -496,30 +496,6 @@ namespace Kans
                 }))
                 continue;
             Entity root {handle, this};
-            // Finish a replacement before this update's PrepareAnimator pass.
-            auto replacement = m_PrefabAssets->Load<AnimationControllerAsset>(id);
-            if (auto asset = std::get_if<Ref<const AnimationControllerAsset>>(&replacement))
-            {
-                for (const auto& motion : (*asset)->GetData().Motions)
-                    if (!motion.InlineClip && motion.Clip.IsValid())
-                        (void)m_PrefabAssets->Load<AnimationClipAsset>(motion.Clip);
-            }
-            else
-            {
-                animator.LastError = std::get<AssetError>(replacement);
-                if (animator.SkeletonSource)
-                {
-                    const auto& skeleton = animator.SkeletonSource->GetData();
-                    RestPose(skeleton, animator.PreviewPose);
-                    BuildModelPose(skeleton, animator.PreviewPose);
-                    ApplyModelPose(root,
-                                   skeleton,
-                                   animator.PreviewPose,
-                                   animator.JointEntities,
-                                   animator.SkinPose,
-                                   animator.PoseVersion);
-                }
-            }
             ResetAnimator(root);
         }
         for (auto id : changes)

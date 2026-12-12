@@ -51,6 +51,21 @@ namespace Kans
         }
         if (!a.SkeletonSource)
             return false;
+        const auto& rig = a.SkeletonSource->GetData();
+        auto bindJoints = [&] {
+            a.JointEntities.resize(rig.Joints.size());
+            for (size_t index = 0; index < rig.Joints.size(); ++index)
+                a.JointEntities[index] = PrefabEntityUUID(root.GetUUID(), rig.Joints[index].NodeKey);
+        };
+        auto fail = [&](const AssetError& error) {
+            a.LastError = error;
+            bindJoints();
+            RestPose(rig, a.PreviewPose);
+            BuildModelPose(rig, a.PreviewPose);
+            ApplyModelPose(root, rig, a.PreviewPose, a.JointEntities, a.SkinPose, a.PoseVersion);
+            return false;
+        };
+        a.LastError.reset();
         // A restored edit snapshot can still hold the product that was replaced during Play.
         if (!a.InlineController && a.ControllerSource && a.Controller.IsValid() && m_PrefabAssets &&
             a.ControllerSource->assetID == a.Controller &&
@@ -65,7 +80,7 @@ namespace Kans
             if (!loaded.IsReady())
             {
                 if (loaded.Error)
-                    a.LastError = loaded.Error;
+                    return fail(*loaded.Error);
                 return false;
             }
             a.ControllerSource = loaded.Asset;
@@ -78,13 +93,25 @@ namespace Kans
             a.ControllerSource = CreateRef<AnimationControllerAsset>(*a.InlineController);
         const auto& controller = a.ControllerSource ? a.ControllerSource->GetData() : RestController();
         for (const auto& motion : controller.Motions)
-            if (motion.Clip.IsValid() && !motion.InlineClip && !a.ClipSources.count(motion.Clip))
+            if (motion.Clip.IsValid() && !motion.InlineClip)
             {
+                auto cached = a.ClipSources.find(motion.Clip);
+                if (cached != a.ClipSources.end())
+                {
+                    if (!m_PrefabAssets || cached->second->assetID != motion.Clip ||
+                        cached->second == m_PrefabAssets->GetLoaded<AnimationClipAsset>(motion.Clip))
+                        continue;
+                    a.ClipSources.erase(cached);
+                }
                 if (!m_PrefabAssets)
                     return false;
                 auto loaded = m_PrefabAssets->Request<AnimationClipAsset>(motion.Clip);
                 if (!loaded.IsReady())
+                {
+                    if (loaded.Error)
+                        return fail(*loaded.Error);
                     return false;
+                }
                 a.ClipSources.emplace(motion.Clip, loaded.Asset);
             }
         if (!root.HasComponent<IKComponent>() &&
@@ -141,10 +168,7 @@ namespace Kans
                 return found == sources.end() ? nullptr : &found->second->GetData();
             });
         if (auto* error = std::get_if<AssetError>(&valid))
-        {
-            a.LastError = *error;
-            return false;
-        }
+            return fail(*error);
         for (const auto& p : a.Parameters)
         {
             const auto found = std::find_if(controller.Parameters.begin(),
@@ -161,9 +185,7 @@ namespace Kans
                     if (!std::isfinite(p.second) || p.second < INT_MIN || p.second > INT_MAX ||
                         std::floor(p.second) != p.second)
                     {
-                        a.LastError =
-                            AssetError {AssetErrorCode::InvalidData, "Animator integer parameter is out of range"};
-                        return false;
+                        return fail({AssetErrorCode::InvalidData, "Animator integer parameter is out of range"});
                     }
                     player->SetInt(p.first, int(p.second));
                     break;
@@ -193,12 +215,8 @@ namespace Kans
         a.SkinPose->MorphWeights.resize(a.SkinPose->ShapeKeys.size());
         a.Player = std::move(player);
         a.Events.reserve(64);
-        a.JointEntities.resize(a.SkeletonSource->GetData().Joints.size());
+        bindJoints();
         a.PreviewPose.Resize(a.JointEntities.size());
-        const auto& joints = a.SkeletonSource->GetData().Joints;
-        for (size_t j = 0; j < joints.size(); ++j)
-            a.JointEntities[j] = PrefabEntityUUID(root.GetUUID(), joints[j].NodeKey);
-        a.LastError.reset();
         ApplyAnimatorPose(root, a.Player->GetPose());
         return true;
     }
