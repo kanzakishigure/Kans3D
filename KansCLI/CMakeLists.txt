@@ -13,3 +13,4 @@ add_custom_target(KansCLIData
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${PROJECT_SOURCE_DIR}/Plugins" "$<TARGET_FILE_DIR:KansCLI>/Plugins"
     VERBATIM)
 add_dependencies(KansCLI KansCLIData)
+set_target_properties(KansCLI KansCLIData PROPERTIES FOLDER "Tools")

@@ -214,7 +214,7 @@ add_subdirectory(${VENDOR_DIR})
 set(MESHOPT_BUILD_SHARED_LIBS OFF)
 set(MESHOPT_INSTALL OFF)
 add_subdirectory(${VENDOR_DIR}/meshoptimizer EXCLUDE_FROM_ALL)
-set_target_properties(meshoptimizer PROPERTIES POSITION_INDEPENDENT_CODE ON)
+set_target_properties(meshoptimizer PROPERTIES POSITION_INDEPENDENT_CODE ON FOLDER "Dependencies")
 
 # ============================================================
 # Core - Kans3D engine static library
@@ -256,7 +256,7 @@ if(KANS_BUILD_TESTS)
             set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
             add_subdirectory("${KANS_VENDORED_GTEST}" "${CMAKE_CURRENT_BINARY_DIR}/vendor/googletest" EXCLUDE_FROM_ALL)
             foreach(gtest_target gtest gtest_main)
-                set_target_properties(${gtest_target} PROPERTIES FOLDER "Vendor")
+                set_target_properties(${gtest_target} PROPERTIES FOLDER "Dependencies")
             endforeach()
             set(GTest_FOUND TRUE)
             message(STATUS "Kans3D: using GoogleTest from test/vendor/googletest")
