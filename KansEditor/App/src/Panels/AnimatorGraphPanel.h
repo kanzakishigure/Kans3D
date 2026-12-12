@@ -42,7 +42,8 @@ namespace Kans
         {
             ImRect Canvas, AddState, AddLayer, RemoveLayer, AddParameter, RemoveParameter, DefaultValue;
             ImRect AddCondition, RemoveCondition, AddMotion, RemoveMotion;
-            ImRect DebugCombo, DebugNone;
+            ImRect DebugCombo, DebugNone, DebugLabel, Separator, StatusText;
+            ImVec4 StatusColor;
             ImRect Clip, ClearClip, PickClip, MotionType, ToClip;
             std::vector<std::pair<UUID, ImRect>> Characters;
         };
@@ -82,6 +83,7 @@ namespace Kans
         bool m_SelectLayer = false;
         std::optional<UUID> m_Debug;
         std::string m_Status;
+        bool m_StatusError = false;
         size_t          m_Layer = 0;
         int             m_SelectedState = -1, m_SelectedTransition = -1;
         int             m_LinkFrom = -2; // State a new transition starts from (-1 = Any State), -2 = none.
@@ -119,7 +121,7 @@ namespace Kans
         };
         std::deque<std::filesystem::path> m_Builds;
         std::filesystem::path m_Building;
-        void SetStatus(const std::filesystem::path& file, const std::string& message);
+        void SetStatus(const std::filesystem::path& file, const std::string& message, bool error = false);
         AssetError BuildFailed(const std::filesystem::path& file, AssetError error);
         std::vector<Pending> m_Pending;
         AssetEditorWindow m_Window;

@@ -6,6 +6,7 @@
 #define ICON_FA_FOLDER_OPEN            "\xef\x81\xbc" // U+F07C
 #define ICON_FA_FLOPPY_DISK            "\xef\x83\x87" // U+F0C7
 #define ICON_FA_FILE_IMPORT            "\xef\x95\xaf" // U+F56F
+#define ICON_FA_FILE_EXPORT            "\xef\x95\xae" // U+F56E
 #define ICON_FA_ARROWS_MOVE            "\xef\x81\x87" // U+F047
 #define ICON_FA_ROTATE                 "\xef\x8b\xb1" // U+F2F1
 #define ICON_FA_SCALE                  "\xef\x90\xa4" // U+F424

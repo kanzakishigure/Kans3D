@@ -386,7 +386,7 @@ namespace Kans::ComponentEditors
             PropertyGrid::BeginFree();
             if (a.InlineController || !a.Controller.IsValid())
             {
-                if (ImGui::Button(a.InlineController ? "Export to asset" : ICON_FA_PLUS "  Create controller", {-FLT_MIN, 0}))
+                if (ImGui::Button(a.InlineController ? ICON_FA_FILE_EXPORT "  Export to asset" : ICON_FA_PLUS "  Create controller", {-FLT_MIN, 0}))
                     ui.CreateAnimationController(entity);
             }
             ImGui::BeginDisabled(a.InlineController.has_value() || !a.Controller.IsValid());

@@ -8,6 +8,7 @@
 #include "Components/ComponentEditors.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
+#include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Animation/AnimationProduct.h"
 #include "KansEditorCore/SceneHistory.h"
 #include "KansEditorCore/EditorAssetImportService.h"
@@ -186,10 +187,10 @@ namespace Kans
         Service = nullptr;
     }
 
-    void AnimationControllerEditorWindow::SetStatus(const std::filesystem::path& file, const std::string& message)
+    void AnimationControllerEditorWindow::SetStatus(const std::filesystem::path& file, const std::string& message, bool error)
     {
         if (auto* doc = static_cast<AnimationControllerDocument*>(m_Window.Find(file)))
-            doc->m_Status = message;
+            doc->m_Status = message, doc->m_StatusError = error;
     }
 
     std::string AnimationControllerEditorWindow::QueueBuild(const std::filesystem::path& file)
@@ -205,7 +206,7 @@ namespace Kans
     AssetError AnimationControllerEditorWindow::BuildFailed(const std::filesystem::path& file, AssetError error)
     {
         error.Message = file.filename().u8string() + " import failed: " + error.Message;
-        SetStatus(file, error.Message);
+        SetStatus(file, error.Message, true);
         if (std::find(m_Builds.begin(), m_Builds.end(), file) == m_Builds.end())
             m_Pending.erase(std::remove_if(m_Pending.begin(), m_Pending.end(),
                                            [&](const Pending& pending) { return pending.File == file; }),
@@ -345,17 +346,17 @@ namespace Kans
             return false;
         if (m_Editor.Service && m_Editor.Service->IsReadOnly(m_File))
         {
-            m_Status = "Plugin content is read-only";
+            m_Status = "Plugin content is read-only", m_StatusError = true;
             return false;
         }
         auto result = WriteAnimationControllerSource(m_File, m_Data);
         if (auto error = std::get_if<AssetError>(&result))
         {
-            m_Status = error->Message;
+            m_Status = error->Message, m_StatusError = true;
             return false;
         }
         m_Saved = m_Index;
-        m_Status = m_Editor.QueueBuild(m_File);
+        m_Status = m_Editor.QueueBuild(m_File), m_StatusError = false;
         return true;
     }
 
@@ -365,7 +366,7 @@ namespace Kans
         auto result = ReadAnimationControllerSource(m_File);
         if (auto error = std::get_if<AssetError>(&result))
         {
-            m_Status = error->Message;
+            m_Status = error->Message, m_StatusError = true;
             return;
         }
         m_History.clear();
@@ -452,40 +453,63 @@ namespace Kans
 
     void AnimationControllerDocument::DrawToolbarExtras()
     {
+        const auto last = [] { return ImGui::GetCurrentContext()->LastItemData.Rect; };
+        m_Boxes.DebugCombo = m_Boxes.DebugLabel = m_Boxes.Separator = {};
+        if (!IsLoaded())
+        {
+            // A file that cannot be read: why (nothing else of the document is there to show).
+            ImGui::AlignTextToFramePadding();
+            m_Boxes.StatusColor = EditorTheme::Colors().Danger;
+            ImGui::TextColored(m_Boxes.StatusColor, "%s", m_Status.c_str());
+            m_Boxes.StatusText = last();
+            return;
+        }
+        // After the editor's Save, Revert, Undo, Redo and Find: the character to debug and the status line.
+        ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
+        m_Boxes.Separator = last();
+        ImGui::SameLine(0.0f, EditorTheme::Px(12.0f));
         Entity current = DebugCharacter();
+        ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Debug");
+        m_Boxes.DebugLabel = last();
         ImGui::SameLine();
-        ImGui::SetNextItemWidth(155);
+        ImGui::SetNextItemWidth(EditorTheme::Px(155.0f));
         if (ImGui::BeginCombo("##debug", current ? current.GetComponent<TagComponent>().Tag.c_str() : "None"))
         {
             m_Boxes.Characters.clear();
             if (ImGui::Selectable("None", !current))
                 Debug(0);
-            m_Boxes.DebugNone = ImGui::GetCurrentContext()->LastItemData.Rect;
+            m_Boxes.DebugNone = last();
             for (Entity e : Characters())
             {
                 ImGui::PushID(std::to_string(uint64_t(e.GetUUID())).c_str());
                 if (ImGui::Selectable(e.GetComponent<TagComponent>().Tag.c_str(), e == current))
                     Debug(e.GetUUID());
-                m_Boxes.Characters.emplace_back(e.GetUUID(), ImGui::GetCurrentContext()->LastItemData.Rect);
+                m_Boxes.Characters.emplace_back(e.GetUUID(), last());
                 ImGui::PopID();
             }
             ImGui::EndCombo();
         }
-        m_Boxes.DebugCombo = ImGui::GetCurrentContext()->LastItemData.Rect;
-        ImGui::SameLine();
+        m_Boxes.DebugCombo = last();
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Highlights the playing state of a character whose Animator uses this controller");
+        // Status: a failure or an invalid controller in the danger colour, anything else dimmed.
         auto valid = ValidateAnimationController(m_Data);
         const auto* error = std::get_if<AssetError>(&valid);
-        ImGui::TextUnformatted(!m_Status.empty() ? m_Status.c_str() : error ? error->Message.c_str() : "Valid");
+        const bool failed = !m_Status.empty() ? m_StatusError : error != nullptr;
+        ImGui::SameLine();
+        ImGui::TextDisabled("|");
+        ImGui::SameLine();
+        m_Boxes.StatusColor = failed ? EditorTheme::Colors().Danger : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled);
+        ImGui::TextColored(m_Boxes.StatusColor, "%s",
+                           !m_Status.empty() ? m_Status.c_str() : error ? error->Message.c_str() : "Valid");
+        m_Boxes.StatusText = last();
     }
 
     void AnimationControllerDocument::DrawPanel(const std::string& panel)
     {
         if (!IsLoaded())
-        {
-            ImGui::TextWrapped("%s", m_Status.c_str());
-            return;
-        }
+            return; // The toolbar says why the file cannot be read.
         auto& io = ImGui::GetIO();
         const bool focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
         const bool typing = focused && io.WantTextInput && io.KeyCtrl;
