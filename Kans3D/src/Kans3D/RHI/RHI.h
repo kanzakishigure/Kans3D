@@ -3,12 +3,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <future>
+#include <functional>
 #include <initializer_list>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <variant>
 
 namespace Kans
 {
@@ -29,7 +31,8 @@ namespace Kans::RenderHardware
         Storage         = 8,
         CopySource      = 16,
         CopyDestination = 32,
-        Indirect        = 64
+        Indirect        = 64,
+        AccelerationStructureInput = 128
     };
     enum class TextureUsage : uint32_t
     {
@@ -103,7 +106,8 @@ namespace Kans::RenderHardware
         CombinedTextureSampler,
         StorageBuffer,
         ReadOnlyStorageBuffer,
-        StorageTexture
+        StorageTexture,
+        AccelerationStructure
     };
     enum class VertexFormat
     {
@@ -237,6 +241,7 @@ namespace Kans::RenderHardware
         uint64_t            BufferUploads = 0, BufferUploadBytes = 0, TextureUploads = 0, TextureUploadBytes = 0;
         uint64_t            FenceWaitNanoseconds = 0, AcquireWaitNanoseconds = 0, PresentWaitNanoseconds = 0;
         uint64_t            ImGuiDrawCalls = 0, ImGuiTriangles = 0;
+        uint64_t Builds = 0, Updates = 0, Compactions = 0, TrianglesBuilt = 0;
         DeviceFrameCounters Since(const DeviceFrameCounters& earlier) const
         {
             return {PipelineBinds - earlier.PipelineBinds,
@@ -250,7 +255,9 @@ namespace Kans::RenderHardware
                     AcquireWaitNanoseconds - earlier.AcquireWaitNanoseconds,
                     PresentWaitNanoseconds - earlier.PresentWaitNanoseconds,
                     ImGuiDrawCalls - earlier.ImGuiDrawCalls,
-                    ImGuiTriangles - earlier.ImGuiTriangles};
+                    ImGuiTriangles - earlier.ImGuiTriangles,
+                    Builds - earlier.Builds, Updates - earlier.Updates, Compactions - earlier.Compactions,
+                    TrianglesBuilt - earlier.TrianglesBuilt};
         }
     };
     struct DeviceMemoryProfile
@@ -306,6 +313,8 @@ namespace Kans::RenderHardware
     class Buffer : public Resource
     {
     public:
+        // Shader buffer reference for acceleration structure inputs. Zero when unavailable.
+        virtual uint64_t GetDeviceAddress() const { return 0; }
         virtual const BufferDesc& GetDesc() const = 0;
         // Upload buffers only. The caller must not overwrite a recorded or in-flight range.
         virtual void Write(size_t offset, const void* data, size_t bytes) = 0;
@@ -313,6 +322,51 @@ namespace Kans::RenderHardware
         // Read returns owned bytes, rather than a pointer with backend-specific map lifetime.
         virtual std::vector<uint8_t> Read(size_t offset, size_t bytes) const = 0;
         virtual bool IsReadbackReady() const { return false; } // Nonblocking; false on unsupported backends.
+    };
+    struct RayTracingCapabilities
+    {
+        bool AccelerationStructures = false, RayQuery = false;
+        uint64_t MaxInstances = 0, MaxPrimitives = 0, MaxGeometries = 0;
+        uint32_t ScratchAlignment = 0;
+    };
+    struct RayTracingGeometryDesc
+    {
+        Handle<Buffer> Vertices;
+        size_t VertexOffset = 0;
+        uint32_t VertexStride = 0, VertexCount = 0;
+        Handle<Buffer> Indices;
+        size_t IndexOffset = 0;
+        IndexType Type = IndexType::Uint32;
+        uint32_t IndexCount = 0;
+        bool Opaque = true;
+    };
+    struct BottomLevelDesc
+    {
+        std::vector<RayTracingGeometryDesc> Geometries;
+        bool AllowUpdate = false, AllowCompaction = false, PreferFastTrace = true;
+        std::string DebugName;
+    };
+    struct TopLevelDesc
+    {
+        uint32_t MaxInstances = 0;
+        bool AllowUpdate = false;
+        std::string DebugName;
+    };
+    using AccelerationStructureDesc = std::variant<BottomLevelDesc, TopLevelDesc>;
+    class AccelerationStructure : public Resource
+    {
+    public:
+        virtual const AccelerationStructureDesc& GetDesc() const = 0;
+        virtual uint64_t GetAllocationBytes() const = 0;
+        virtual std::optional<uint64_t> GetCompactedBytes() const = 0;
+    };
+    struct RayTracingInstance
+    {
+        float Transform[3][4] {{1,0,0,0},{0,1,0,0},{0,0,1,0}};
+        uint32_t CustomIndex = 0;
+        uint8_t Mask = 0xff;
+        bool DisableTriangleCull = false, FlipFacing = false, ForceOpaque = false, ForceNoOpaque = false;
+        Handle<AccelerationStructure> BottomLevel;
     };
     class Texture : public Resource
     {
@@ -378,6 +432,7 @@ namespace Kans::RenderHardware
         // Optional single mip/layer 2D view, including cube faces.
         std::optional<TextureSubresource> Subresource;
         TextureAspect                     Aspect = TextureAspect::Default;
+        Handle<AccelerationStructure> Structure;
     };
     struct BindGroupDesc
     {
@@ -565,6 +620,16 @@ namespace Kans::RenderHardware
     public:
         virtual std::optional<CommandStatistics> GetStatistics() const { return {}; }
         virtual void                             SetDrawCategory(DrawCategory) {}
+        // Outside rendering. Empty geometry overrides use the creation description.
+        // Build inputs, scratch reuse and shader visibility are synchronized by the device.
+        virtual void BuildBottomLevel(const Handle<AccelerationStructure>&, bool update = false,
+                                      const std::vector<RayTracingGeometryDesc>& geometries = {})
+        { throw std::runtime_error("Acceleration structures unavailable"); }
+        virtual void BuildTopLevel(const Handle<AccelerationStructure>&, const std::vector<RayTracingInstance>&,
+                                   bool update = false)
+        { throw std::runtime_error("Acceleration structures unavailable"); }
+        virtual Handle<AccelerationStructure> Compact(const Handle<AccelerationStructure>&)
+        { throw std::runtime_error("Acceleration structures unavailable"); }
         // Outside rendering. Beginning inserts before previously recorded commands. Each index
         // must be written once per submission, and a pool reused only after completion.
         virtual void WriteTimestamp(const Handle<TimestampQueryPool>&, uint32_t, bool beginning = false)
@@ -717,6 +782,12 @@ namespace Kans::RenderHardware
     class Device
     {
     public:
+        virtual RayTracingCapabilities GetRayTracingCapabilities() const { return {}; }
+        virtual Handle<AccelerationStructure> CreateBottomLevel(const BottomLevelDesc&)
+        { throw std::runtime_error("Acceleration structures unavailable"); }
+        virtual Handle<AccelerationStructure> CreateTopLevel(const TopLevelDesc&)
+        { throw std::runtime_error("Acceleration structures unavailable"); }
+        virtual uint64_t GetRayTracingScratchBytes() const { return 0; }
         virtual ~Device()                                              = default;
         virtual const DeviceDesc&     GetDesc() const                  = 0;
         virtual CoordinateConventions GetCoordinateConventions() const = 0;
@@ -728,6 +799,9 @@ namespace Kans::RenderHardware
         virtual DeviceMemoryProfile GetMemoryProfile() const { return {}; }
         // All scene views submitted before the same present share a serial.
         virtual std::pair<uint64_t, uint64_t> GetFrameSerials() const { return {}; }
+        // Called after all views of each device frame. Return false to unsubscribe.
+        virtual void ObserveFrameEnd(std::function<bool()>)
+        { throw std::runtime_error("Frame observation unavailable"); }
         // Bit mask of supported sample counts (bits 1/2/4/8), for this format, usage and dimension.
         // Samples is ignored. Unsupported backends report single-sample only.
         virtual uint32_t GetSupportedSampleCounts(const TextureDesc&) const { return 1; }

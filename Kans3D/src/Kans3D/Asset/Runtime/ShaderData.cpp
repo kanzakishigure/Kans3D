@@ -157,12 +157,17 @@ namespace Kans
                     // ImageQuery: textureSize / textureQueryLod.
                     if ((opcode == spv::OpCapability && module.Words[cursor + 1] != spv::CapabilityShader &&
                          module.Words[cursor + 1] != spv::CapabilityMatrix &&
+                         module.Words[cursor + 1] != spv::CapabilityRayQueryKHR &&
+                         module.Words[cursor + 1] != spv::CapabilityPhysicalStorageBufferAddresses &&
                          module.Words[cursor + 1] != spv::CapabilitySampleRateShading &&
                          module.Words[cursor + 1] != spv::CapabilityImageQuery &&
                          module.Words[cursor + 1] != spv::CapabilityStorageImageExtendedFormats &&
                          module.Words[cursor + 1] != spv::CapabilityStorageImageReadWithoutFormat &&
                          module.Words[cursor + 1] != spv::CapabilityStorageImageWriteWithoutFormat) ||
-                        opcode == spv::OpExtension)
+                        (opcode == spv::OpExtension &&
+                         std::strcmp(reinterpret_cast<const char*>(&module.Words[cursor + 1]), "SPV_KHR_ray_query") &&
+                         std::strcmp(reinterpret_cast<const char*>(&module.Words[cursor + 1]),
+                                     "SPV_KHR_physical_storage_buffer")))
                         return AssetError {AssetErrorCode::NotImplemented,
                                            "Shader capability/extension is unsupported"};
                 }
@@ -178,7 +183,7 @@ namespace Kans
                                        "Shader reflection resource category is unsupported"};
                 if (resources.uniform_buffers.size() + resources.sampled_images.size() +
                             resources.storage_buffers.size() + resources.storage_images.size() +
-                            resources.separate_images.size() + resources.separate_samplers.size() >
+                            resources.acceleration_structures.size() + resources.separate_images.size() + resources.separate_samplers.size() >
                         4096 ||
                     resources.push_constant_buffers.size() > 1 || resources.stage_inputs.size() > 256 ||
                     resources.stage_outputs.size() > 256)
@@ -237,7 +242,7 @@ namespace Kans
                         if (compiler.get_buffer_block_flags(resource.id).get(spv::DecorationNonWritable))
                             binding.Kind = ShaderBindingKind::ReadOnlyStorageBuffer;
                     }
-                    else if (kind == ShaderBindingKind::Sampler)
+                    else if (kind == ShaderBindingKind::Sampler || kind == ShaderBindingKind::AccelerationStructure)
                     {
                     }
                     else if ((type.image.dim != spv::Dim2D && type.image.dim != spv::DimCube &&
@@ -261,6 +266,9 @@ namespace Kans
                         return *error;
                 for (const auto& resource : resources.storage_buffers)
                     if (auto error = add(resource, ShaderBindingKind::StorageBuffer))
+                        return *error;
+                for (const auto& resource : resources.acceleration_structures)
+                    if (auto error = add(resource, ShaderBindingKind::AccelerationStructure))
                         return *error;
                 for (const auto& resource : resources.storage_images)
                     if (auto error = add(resource, ShaderBindingKind::StorageImage))

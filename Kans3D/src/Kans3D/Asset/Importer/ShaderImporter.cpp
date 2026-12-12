@@ -317,6 +317,7 @@ namespace Kans
                 thread_local shaderc::Compiler compiler;
                 shaderc::CompileOptions options;
                 options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
+                options.SetTargetSpirv(shaderc_spirv_version_1_5);
                 options.SetWarningsAsErrors();
                 if (stage == ShaderProductStage::Fragment)
                     options.AddMacroDefinition(ShaderText::Depth_KANS_FRAGMENT_STAGE);

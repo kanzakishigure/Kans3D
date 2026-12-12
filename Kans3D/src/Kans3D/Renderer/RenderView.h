@@ -103,7 +103,8 @@ namespace Kans
         BaseColor,
         Normals,
         Wireframe,
-        ShadowCascades
+        ShadowCascades,
+        RayTracedInstances
     };
     struct PrefabPreview
     {

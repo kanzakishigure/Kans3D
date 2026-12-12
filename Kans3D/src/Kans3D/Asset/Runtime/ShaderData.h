@@ -33,7 +33,8 @@ namespace Kans
         ReadOnlyStorageBuffer,
         StorageImage,
         SampledImage,
-        Sampler
+        Sampler,
+        AccelerationStructure
     };
     enum class ShaderImageDimension
     {

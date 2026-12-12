@@ -3,6 +3,8 @@ VkDescriptorType DescriptorType(BindingType type)
 {
     switch (type)
     {
+        case BindingType::AccelerationStructure:
+            return VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR;
         case BindingType::UniformBuffer:
             return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         case BindingType::ReadOnlyStorageBuffer:
@@ -128,6 +130,9 @@ struct VKShader final : Shader
                     if ((module.Words[cursor] & 65535) == spv::OpCapability)
                     {
                         const auto capability = module.Words[cursor + 1];
+                        Require((capability != spv::CapabilityRayQueryKHR &&
+                                 capability != spv::CapabilityPhysicalStorageBufferAddresses) ||
+                                 Memory.Owner->Native.Rays.RayQuery, "Ray queries and device addresses unavailable");
                         Require(capability != spv::CapabilityStorageImageExtendedFormats ||
                                     features.shaderStorageImageExtendedFormats,
                                 "Shader requires shaderStorageImageExtendedFormats");
@@ -224,6 +229,7 @@ struct VKShader final : Shader
                                     "Shader stages disagree about a binding");
                     }
                 };
+                collect(resources.acceleration_structures, BindingType::AccelerationStructure);
                 collect(resources.uniform_buffers, BindingType::UniformBuffer);
                 collect(resources.storage_buffers, BindingType::StorageBuffer);
                 collect(resources.storage_images, BindingType::StorageTexture);
@@ -271,6 +277,8 @@ struct VKShader final : Shader
                                                     BindingType::StorageTexture :
                                                 binding.Kind == Kans::ShaderBindingKind::SampledImage ?
                                                     BindingType::SampledTexture :
+                                                binding.Kind == Kans::ShaderBindingKind::AccelerationStructure ?
+                                                    BindingType::AccelerationStructure :
                                                 binding.Kind == Kans::ShaderBindingKind::Sampler ?
                                                     BindingType::Sampler :
                                                     BindingType::CombinedTextureSampler),
@@ -315,6 +323,8 @@ struct VKLayout final : BindGroupLayout
         std::vector<VkDescriptorBindingFlags> flags;
         for (auto entry : Desc.Entries)
         {
+            Require(entry.Type != BindingType::AccelerationStructure || Memory.Owner->Native.Rays.RayQuery,
+                    "Ray queries unavailable");
             Require(bindings.empty() || bindings.back().binding != entry.Slot, "Duplicate group slot");
             if (entry.BindlessCount)
             {
@@ -363,7 +373,9 @@ struct VKSet
         Memory(std::move(owner)), Resources(std::move(resources))
     {
         auto device = Memory.Owner->Native.Logical;
-        if (layout.BindlessCount)
+        // Ordinary pools do not reserve any acceleration structure descriptors.
+        if (layout.BindlessCount || std::any_of(Resources.Entries.begin(), Resources.Entries.end(),
+                                                [](const auto& entry) { return bool(entry.Structure); }))
         {
             std::map<VkDescriptorType, uint32_t> counts;
             for (const auto& entry : layout.Desc.Entries)
@@ -373,7 +385,7 @@ struct VKSet
             for (const auto& [type, count] : counts)
                 sizes.push_back({type, count});
             VkDescriptorPoolCreateInfo poolInfo {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-            poolInfo.flags = VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT;
+            poolInfo.flags = layout.BindlessCount ? VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT : 0;
             poolInfo.maxSets = 1;
             poolInfo.poolSizeCount = uint32_t(sizes.size());
             poolInfo.pPoolSizes = sizes.data();
@@ -418,6 +430,7 @@ struct VKGroup final : BindGroup
         std::vector<VkDescriptorBufferInfo> buffers(entries.size());
         std::vector<VkDescriptorImageInfo>  images(entries.size());
         std::vector<VkWriteDescriptorSet>   writes(entries.size());
+        std::vector<VkWriteDescriptorSetAccelerationStructureKHR> structures;
         size_t layoutIndex = 0;
         for (size_t i = 0; i < entries.size(); ++i)
         {
@@ -434,7 +447,8 @@ struct VKGroup final : BindGroup
             bool sampler =
                 expected.Type == BindingType::Sampler || expected.Type == BindingType::CombinedTextureSampler;
             Require(bool(entry.BufferResource) == buffer && bool(entry.TextureResource) == texture &&
-                        bool(entry.SamplerResource) == sampler,
+                        bool(entry.SamplerResource) == sampler &&
+                        bool(entry.Structure) == (expected.Type == BindingType::AccelerationStructure),
                     "Bind group resource type mismatch");
             if (buffer)
             {
@@ -496,6 +510,17 @@ struct VKGroup final : BindGroup
                 add(images[i].sampler);
             }
             writes[i]                 = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            if (entry.Structure)
+            {
+                auto structure = Cast<VKStructure>(entry.Structure, Memory.Owner);
+                Require(structure->Top(), "Only top levels can be bound");
+                if (structures.empty())
+                    structures.resize(entries.size());
+                structures[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, nullptr,
+                                 1, &structure->Native};
+                writes[i].pNext = &structures[i];
+                add(structure->Native);
+            }
             writes[i].dstBinding      = entry.Slot;
             writes[i].descriptorCount = 1;
             writes[i].descriptorType  = LayoutDescriptorType(layout->Desc.Group, expected.Type);

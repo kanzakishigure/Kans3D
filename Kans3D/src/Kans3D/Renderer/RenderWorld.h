@@ -13,10 +13,12 @@ namespace Kans
     {
         class VfxWorld;
     }
-    // Persistent CPU data, owned by Scene. No device, camera or frame resources.
+    class RayTracingScene;
+    // Persistent scene data. Device-specific ray tracing state is leased only on demand.
     class RenderWorld
     {
     public:
+        std::shared_ptr<RayTracingScene> RayTracing;
         struct DrawProxy
         {
             MeshKey   Mesh;

@@ -20,6 +20,7 @@ namespace Kans
     {
         shaderc::CompileOptions options;
         options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
+        options.SetTargetSpirv(shaderc_spirv_version_1_5);
         return CompileRuntimeShader(source, kind, name, profileName, options, "vulkan1.2", {});
     }
 

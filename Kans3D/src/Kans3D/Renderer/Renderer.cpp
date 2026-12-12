@@ -20,6 +20,7 @@
 #include "MeshLodSettings.h"
 #include "RenderFeature.h"
 #include "RenderFrame.h"
+#include "RayTracing/RayTracingScene.h"
 #include "RenderPipeline.h"
 #include "Resource/MeshFactory.h"
 namespace Kans
@@ -807,7 +808,8 @@ namespace Kans
             result.Graph.ReserveDeclarations(graphCache);
             {
                 KANS_PROFILE_SCOPE("Declare frame graph");
-                pipeline->Build(result.Graph, *rendering);
+                if (!RayTracingScene::Declare(result.Graph, world, view, target, m_Device, statistics.RayTracing))
+                    pipeline->Build(result.Graph, *rendering);
             }
             statistics.DrawPreparation = rendering->DrawPreparation;
             // Graphs are per view. Shared material textures render once before this graph's views sample them.
@@ -830,6 +832,11 @@ namespace Kans
             statistics.RecordedBeforeExecuteMilliseconds = result.Graph.PassRecordMilliseconds();
             executeStart                   = RenderClockMilliseconds();
             result.Graph.Execute(*m_Device, target.GetTransientPool());
+            if (statistics.RayTracing.TlasBytes)
+            {
+                statistics.RayTracing = world.RayTracing->Statistics();
+                statistics.RayTracing.ScratchBytes = m_Device->GetRayTracingScratchBytes();
+            }
             if (capture)
                 result.Captures = capture->Latest();
             result.Graph.ReleaseRecorders();

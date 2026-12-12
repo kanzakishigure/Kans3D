@@ -55,11 +55,18 @@ namespace Kans
         bool EnableGridShader    = true;
     };
 
+    struct RayTracingSettings
+    {
+        bool Enabled = true;
+        uint64_t TriangleBudget = 2000000;
+    };
+
     struct RenderResource
     {
         PointLight   pointLight;
         DirLight     dirLight;
         PipLineState Piplinestate;
+        RayTracingSettings RayTracing;
     };
 
 } // namespace Kans

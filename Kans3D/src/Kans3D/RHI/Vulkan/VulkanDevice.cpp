@@ -37,6 +37,7 @@ namespace Kans::RenderHardware
         struct VKSet;
         struct VKTexture;
         struct State;
+        struct BuildArena;
         thread_local const State* s_RecordingDevice = nullptr;
         thread_local const State* s_PipelineDevice  = nullptr;
         thread_local unsigned     s_RecordingLane   = 0;
@@ -63,6 +64,7 @@ namespace Kans::RenderHardware
         struct State
         {
             Context         Native;
+            std::weak_ptr<BuildArena> Arena;
             VkDescriptorSetLayout                                   UITextureLayout = VK_NULL_HANDLE;
             VkDescriptorSetLayout                                   UISamplerLayout = VK_NULL_HANDLE;
             std::unordered_map<uintptr_t, std::weak_ptr<VKTexture>> UITextures;
@@ -84,6 +86,15 @@ namespace Kans::RenderHardware
             uint64_t        BufferCreations = 0;
             std::atomic<uint64_t>                                 CommandBufferAllocations {0};
             VulkanTestProbes::BufferWriteObserver BufferWrites;
+            VulkanTestProbes::BuildBarrierObserver BuildBarriers;
+            bool ReportEqualCompactSize = false;
+            std::vector<std::function<bool()>> FrameObservers;
+            void NotifyFrameEnd()
+            {
+                FrameObservers.erase(std::remove_if(FrameObservers.begin(), FrameObservers.end(),
+                                                    [](auto& observe) { return !observe(); }),
+                                     FrameObservers.end());
+            }
             VulkanTestProbes::BarrierObserver     Barriers;
             VulkanTestProbes::UploadObserver                      UploadObserver;
 #ifdef TRACY_ENABLE
@@ -467,9 +478,10 @@ namespace Kans::RenderHardware
             void*         Mapped = nullptr;
             Access        Last, Writer, Visible;
             size_t        PendingWrites = 0;
-            VKBuffer(std::shared_ptr<State> owner, BufferDesc desc) : Memory(std::move(owner)), Desc(desc)
+            VKBuffer(std::shared_ptr<State> owner, BufferDesc desc, VkBufferUsageFlags extra = 0) :
+                Memory(std::move(owner)), Desc(desc)
             {
-                Require(desc.Bytes && uint32_t(desc.Usage) && !(uint32_t(desc.Usage) & ~127u),
+                Require(desc.Bytes && uint32_t(desc.Usage) && !(uint32_t(desc.Usage) & ~255u),
                         "Invalid buffer description");
                 VkBufferCreateInfo buffer {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
                 buffer.size = desc.Bytes;
@@ -487,6 +499,13 @@ namespace Kans::RenderHardware
                     buffer.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
                 if (Has(desc.Usage, BufferUsage::CopyDestination))
                     buffer.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+                buffer.usage |= extra;
+                if (Has(desc.Usage, BufferUsage::AccelerationStructureInput))
+                {
+                    Require(Memory.Owner->Native.Rays.AccelerationStructures, "Acceleration structures unavailable");
+                    buffer.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                                    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR;
+                }
                 VmaAllocationCreateInfo allocation {};
                 allocation.usage = desc.Memory == MemoryUsage::DeviceLocal ? VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE :
                                                                              VMA_MEMORY_USAGE_AUTO_PREFER_HOST;
@@ -529,6 +548,14 @@ namespace Kans::RenderHardware
                 if (mesh)
                     Memory.Owner->Native.MeshAllocationBytes += info.size;
                 KANS_PROFILE_ALLOC(Alloc, info.size, VmaProfilerPool);
+            }
+            uint64_t GetDeviceAddress() const override
+            {
+                if (!Has(Desc.Usage, BufferUsage::AccelerationStructureInput))
+                    return 0;
+                VkBufferDeviceAddressInfo info {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+                info.buffer = Native;
+                return vkGetBufferDeviceAddress(Memory.Owner->Native.Logical, &info);
             }
             const BufferDesc& GetDesc() const override { return Desc; }
             bool              IsReadbackReady() const override
@@ -956,6 +983,7 @@ namespace Kans::RenderHardware
             Require(value && value->Memory.Owner == state, "Resource belongs to another device or backend");
             return value;
         }
+#include "VulkanRayTracing.inl"
 #include "VulkanGraphics.inl"
         constexpr Access TransferRead {VK_PIPELINE_STAGE_2_COPY_BIT,
                                        VK_ACCESS_2_TRANSFER_READ_BIT,
@@ -1186,6 +1214,10 @@ namespace Kans::RenderHardware
                 auto& total = Owner->Native.FrameCounters;
                 total.PipelineBinds += Counters.PipelineBinds;
                 total.DescriptorSetBinds += Counters.DescriptorSetBinds;
+                total.Builds += Counters.Builds;
+                total.Updates += Counters.Updates;
+                total.TrianglesBuilt += Counters.TrianglesBuilt;
+                total.Compactions += Counters.Compactions;
                 total.TextureUploads += Counters.TextureUploads;
                 total.TextureUploadBytes += Counters.TextureUploadBytes;
             }
@@ -2361,6 +2393,7 @@ namespace Kans::RenderHardware
                 Recorded.emplace_back(DirectDraw {indices, instances, firstIndex, firstInstance, baseVertex, true});
             }
 #include "VulkanCompute.inl"
+#include "VulkanBuilds.inl"
             void CopyBuffer(const Handle<Buffer>& source,
                             size_t                from,
                             const Handle<Buffer>& destination,
@@ -2801,6 +2834,7 @@ namespace Kans::RenderHardware
             if (Native.Options.AsynchronousWindowFrames)
                 frame.UIImages = TakeImGuiTextures();
             frame.Serial         = NextSerial++;
+            NotifyFrameEnd();
             FrameIndex = (FrameIndex + 1) % Frames.size();
             FrameSlotReady       = false;
         }
@@ -3048,10 +3082,33 @@ namespace Kans::RenderHardware
                 bucket.emplace_back(std::move(key), pipeline);
                 return pipeline;
             }
+            RayTracingCapabilities GetRayTracingCapabilities() const override { return Owner->Native.Rays; }
+            void ObserveFrameEnd(std::function<bool()> observe) override
+            {
+                Owner->CheckThread();
+                Owner->FrameObservers.push_back(std::move(observe));
+            }
+            uint64_t GetRayTracingScratchBytes() const override
+            {
+                auto arena = Owner->Arena.lock();
+                return arena && arena->Scratch ? arena->Scratch->Desc.Bytes : 0;
+            }
+            Handle<AccelerationStructure> CreateBottomLevel(const BottomLevelDesc& desc) override
+            {
+                return std::make_shared<VKStructure>(Owner, desc);
+            }
+            Handle<AccelerationStructure> CreateTopLevel(const TopLevelDesc& desc) override
+            {
+                return std::make_shared<VKStructure>(Owner, desc);
+            }
             Handle<Buffer> CreateBuffer(const BufferDesc& d) override
             {
                 Owner->CheckThread();
-                return std::make_shared<VKBuffer>(Owner, d);
+                auto desc = d;
+                if (Owner->Native.Rays.RayQuery && desc.MeshBuffer &&
+                    (Has(desc.Usage, BufferUsage::Vertex) || Has(desc.Usage, BufferUsage::Index)))
+                    desc.Usage = desc.Usage | BufferUsage::AccelerationStructureInput;
+                return std::make_shared<VKBuffer>(Owner, desc);
             }
             Handle<TimestampQueryPool> CreateTimestampQueryPool(uint32_t count) override
             {
@@ -3609,6 +3666,10 @@ namespace Kans::RenderHardware
                     KANS_FRAME_STAT(auto& total = Owner->Native.FrameCounters;
                                     total.PipelineBinds += jobs[i].Counters.PipelineBinds;
                                     total.DescriptorSetBinds += jobs[i].Counters.DescriptorSetBinds;
+                                    total.Builds += jobs[i].Counters.Builds;
+                                    total.Updates += jobs[i].Counters.Updates;
+                                    total.TrianglesBuilt += jobs[i].Counters.TrianglesBuilt;
+                                    total.Compactions += jobs[i].Counters.Compactions;
                                     total.TextureUploads += jobs[i].Counters.TextureUploads;
                                     total.TextureUploadBytes += jobs[i].Counters.TextureUploadBytes;)
                     if (!Owner->InFrame)
@@ -3635,6 +3696,7 @@ namespace Kans::RenderHardware
                 Owner->SubmitPending(frame.Fence);
                 Owner->Native.WaitFence(frame.Fence);
                 Owner->Retire();
+                Owner->NotifyFrameEnd();
                 Owner->InFrame    = false;
                 Owner->FrameIndex = (Owner->FrameIndex + 1) % Desc.FramesInFlight;
             }
@@ -4035,6 +4097,18 @@ namespace Kans::RenderHardware::VulkanTestProbes
         (void)device;
         return {};
 #endif
+    }
+    void ReportEqualCompactSize(const Device& device, bool enabled)
+    {
+        auto owner = dynamic_cast<const VKDevice&>(device).GetOwner();
+        owner->CheckThread();
+        owner->ReportEqualCompactSize = enabled;
+    }
+    void SetBuildBarrierObserver(const Device& device, BuildBarrierObserver observer)
+    {
+        auto owner = dynamic_cast<const VKDevice&>(device).GetOwner();
+        owner->CheckThread();
+        owner->BuildBarriers = std::move(observer);
     }
     void SetBarrierObserver(const Device& device, BarrierObserver observer)
     {

@@ -327,6 +327,37 @@ namespace Kans::RenderHardware::VulkanDetail
             if (calibration)
                 enabledExtensions.push_back(calibration);
 #endif
+            const char* required[] = {VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
+                                      VK_KHR_RAY_QUERY_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+            VkPhysicalDeviceAccelerationStructureFeaturesKHR structures {
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
+            VkPhysicalDeviceRayQueryFeaturesKHR queries {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+            const char* setting = std::getenv("KANS_RAY_TRACING");
+            if ((!setting || std::strcmp(setting, "0")) && f12.bufferDeviceAddress &&
+                std::all_of(std::begin(required), std::end(required), [&](const char* name) {
+                    return std::any_of(deviceExtensions.begin(), deviceExtensions.end(),
+                                       [&](const auto& ext) { return !std::strcmp(name, ext.extensionName); });
+                }))
+            {
+                VkPhysicalDeviceFeatures2 support {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &structures};
+                structures.pNext = &queries;
+                vkGetPhysicalDeviceFeatures2(Physical, &support);
+                if (structures.accelerationStructure && queries.rayQuery)
+                {
+                    structures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &queries};
+                    structures.accelerationStructure = VK_TRUE;
+                    queries.pNext = enabled12.pNext;
+                    enabled12.pNext = &structures;
+                    enabled12.bufferDeviceAddress = VK_TRUE;
+                    enabledExtensions.insert(enabledExtensions.end(), std::begin(required), std::end(required));
+                    VkPhysicalDeviceAccelerationStructurePropertiesKHR limits {
+                        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
+                    VkPhysicalDeviceProperties2 props {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &limits};
+                    vkGetPhysicalDeviceProperties2(Physical, &props);
+                    Rays = {true, true, limits.maxInstanceCount, limits.maxPrimitiveCount, limits.maxGeometryCount,
+                            limits.minAccelerationStructureScratchOffsetAlignment};
+                }
+            }
             device.enabledExtensionCount   = uint32_t(enabledExtensions.size());
             device.ppEnabledExtensionNames = enabledExtensions.data();
             enabled12.timelineSemaphore            = f12.timelineSemaphore;
@@ -358,6 +389,8 @@ namespace Kans::RenderHardware::VulkanDetail
             allocator.vulkanApiVersion = VK_API_VERSION_1_3;
             if (DriverMemoryBudget)
                 allocator.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+            if (Rays.AccelerationStructures)
+                allocator.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
             Check(vmaCreateAllocator(&allocator, &Allocator));
         }
         catch (...)

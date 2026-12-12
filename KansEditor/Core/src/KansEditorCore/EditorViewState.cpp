@@ -81,7 +81,7 @@ namespace Kans
             Read(node, "ReflectionDebug", reflection);
             if (reflection >= 0 && reflection <= 2)
                 o.ReflectionDebug = reflection;
-            ReadEnum(node, "ViewMode", o.ViewMode, int(SceneViewMode::ShadowCascades) + 1);
+            ReadEnum(node, "ViewMode", o.ViewMode, int(SceneViewMode::RayTracedInstances) + 1);
             Read(node, "ShowIcons", o.ShowIcons);
             Read(node, "ShowStats", o.ShowStats);
             ReadFloat(node, "GizmoSize", o.GizmoSize, 60.0f, 220.0f);

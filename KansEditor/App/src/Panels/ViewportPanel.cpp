@@ -1,4 +1,5 @@
 #include "ViewportPanel.h"
+#include "Kans3D/RHI/Backend.h"
 #include <imgui_internal.h>
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -1424,8 +1425,8 @@ namespace Kans
                   ViewportMenu::Camera,
                   "##ViewportCamera");
             ImGui::SameLine();
-            const char* modeNames[] = {"Lit", "Base color", "Normals", "Wireframe", "Cascades"};
-            const char* mode        = modeNames[std::clamp(int(m_ViewMode), 0, 4)];
+            const char* modeNames[] = {"Lit", "Base color", "Normals", "Wireframe", "Cascades", "Ray traced instances"};
+            const char* mode        = modeNames[std::clamp(int(m_ViewMode), 0, 5)];
             opens(tight ? ToolButton("##ViewMode", ICON_FA_SUN, "View Mode") :
                           Widgets::TextButton(ICON_FA_SUN, mode, "View Mode", false, true),
                   ViewportMenu::ViewMode,
@@ -1544,16 +1545,31 @@ namespace Kans
             case Item::ModeBaseColor:
             case Item::ModeNormals:
             case Item::ModeWireframe:
+            case Item::ModeRayTracedInstances:
             case Item::ModeShadowCascades:
             {
                 const SceneViewMode modes[] = {SceneViewMode::Lit,
                                                SceneViewMode::BaseColor,
                                                SceneViewMode::Normals,
                                                SceneViewMode::Wireframe,
-                                               SceneViewMode::ShadowCascades};
+                                               SceneViewMode::ShadowCascades,
+                                               SceneViewMode::RayTracedInstances};
                 const auto          mode    = modes[size_t(entry.Id) - size_t(Item::ModeLit)];
+                const char* unavailable = nullptr;
+                if (mode == SceneViewMode::RayTracedInstances)
+                {
+                    auto device = RenderHardware::FindSharedDevice();
+                    if (!device || !device->GetRayTracingCapabilities().RayQuery)
+                        unavailable = "Ray queries are unsupported or disabled by KANS_RAY_TRACING=0.";
+                    else if (m_Scene && !m_Scene->GetRenderWorld().Settings.RayTracing.Enabled)
+                        unavailable = "Ray tracing is disabled for this scene.";
+                }
+                ImGui::BeginDisabled(unavailable != nullptr);
                 if (DrawItem(entry, m_ViewMode == mode))
                     m_ViewMode = mode;
+                ImGui::EndDisabled();
+                if (unavailable && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", unavailable);
                 break;
             }
             case Item::BufferNone:

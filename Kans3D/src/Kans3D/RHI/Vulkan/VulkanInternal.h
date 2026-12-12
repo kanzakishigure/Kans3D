@@ -38,6 +38,7 @@ namespace Kans::RenderHardware::VulkanDetail
 #endif
     struct Context
     {
+        RayTracingCapabilities Rays;
         VkSurfaceKHR               Surface   = VK_NULL_HANDLE;
         VkInstance                 Instance  = VK_NULL_HANDLE;
         VkDebugUtilsMessengerEXT   Messenger = VK_NULL_HANDLE;

@@ -19,6 +19,45 @@ namespace Kans
                     "Kans3D/ClusterLights.glsl",
 #include "KansClusterLightsInclude.h"
                 },
+                {"Kans3D/RayQuery.glsl", R"(#ifndef KANS_RAY_QUERY_GLSL
+#define KANS_RAY_QUERY_GLSL
+#extension GL_EXT_ray_query : require
+struct KansRayHit {
+    float t;
+    uint customIndex;
+    uint geometry;
+    uint primitive;
+    vec2 barycentrics;
+    bool frontFace;
+};
+bool KansClosestHit(accelerationStructureEXT scene, uint mask, vec3 origin, float tMin,
+                    vec3 direction, float tMax, uint flags, out KansRayHit hit) {
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query, scene, flags, mask, origin, tMin, direction, tMax);
+    while (rayQueryProceedEXT(query)) {
+        // Non-opaque candidates await alpha testing.
+    }
+    if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionTriangleEXT)
+        return false;
+    hit.t = rayQueryGetIntersectionTEXT(query, true);
+    hit.customIndex = rayQueryGetIntersectionInstanceCustomIndexEXT(query, true);
+    hit.geometry = rayQueryGetIntersectionGeometryIndexEXT(query, true);
+    hit.primitive = rayQueryGetIntersectionPrimitiveIndexEXT(query, true);
+    hit.barycentrics = rayQueryGetIntersectionBarycentricsEXT(query, true);
+    hit.frontFace = rayQueryGetIntersectionFrontFaceEXT(query, true);
+    return true;
+}
+bool KansAnyHit(accelerationStructureEXT scene, uint mask, vec3 origin, float tMin,
+                vec3 direction, float tMax) {
+    rayQueryEXT query;
+    rayQueryInitializeEXT(query, scene, gl_RayFlagsTerminateOnFirstHitEXT, mask, origin, tMin, direction, tMax);
+    while (rayQueryProceedEXT(query)) {
+        // Non-opaque candidates await alpha testing.
+    }
+    return rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
+}
+#endif
+)"},
                 {"Kans3D/MaterialInstance.glsl", R"(#ifndef KANS3D_MATERIAL_INSTANCE_GLSL
 #define KANS3D_MATERIAL_INSTANCE_GLSL
 #ifdef KANS_BINDLESS_STANDARD

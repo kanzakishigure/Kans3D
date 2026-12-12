@@ -19,6 +19,9 @@ namespace Kans::RenderHardware::VulkanTestProbes
         uint64_t CommandBufferAllocations;
         uint64_t FrameSlotWaits;
     };
+    using BuildBarrierObserver = std::function<void(const VkMemoryBarrier2&)>;
+    void SetBuildBarrierObserver(const Device&, BuildBarrierObserver);
+    void ReportEqualCompactSize(const Device&, bool enabled);
     using BarrierObserver =
         std::function<void(const std::vector<VkBufferMemoryBarrier2>&, const std::vector<VkImageMemoryBarrier2>&)>;
     struct DebugLabelCounts

@@ -56,6 +56,7 @@ namespace Kans::EditorMenus
         ModeNormals,
         ModeWireframe,
         ModeShadowCascades,
+        ModeRayTracedInstances,
         BufferVisualization,
         BufferNone,
         BufferAmbientOcclusion,

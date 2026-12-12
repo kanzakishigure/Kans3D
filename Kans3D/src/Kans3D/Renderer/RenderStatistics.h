@@ -101,8 +101,16 @@ namespace Kans
         size_t ShadowCasterKeyHits = 0, ShadowCasterKeyBuilds = 0;
     };
     struct GpuMeshCullFrameStats;
+    struct RayTracingStatistics
+    {
+        uint64_t BlasCount = 0, BlasBytes = 0, CompactedBytes = 0;
+        uint64_t BlasBuilt = 0, TrianglesBuilt = 0, Pending = 0;
+        uint64_t Instances = 0, TlasBytes = 0, ScratchBytes = 0, ExcludedDeformable = 0;
+        double PreparationMilliseconds = 0;
+    };
     struct FrameStatistics
     {
+        RayTracingStatistics RayTracing;
         uint64_t Frame                        = 0;
         glm::uvec2   RenderSize {}, DisplaySize {};
         AntiAliasing EffectiveAA                  = AntiAliasing::None;
