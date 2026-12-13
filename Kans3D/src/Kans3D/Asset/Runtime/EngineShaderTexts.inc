@@ -119,6 +119,13 @@ void main()
         if(u_Object.MaterialRender.x==7.0)o_Color.rgb*=alpha;
         return;
     }
+#ifdef KANS_REFLECTION_PROBES
+    if (u_Frame.DebugView == 5)
+    {
+        o_Color = vec4(KansProbeResolve(v_WorldPosition, N, 0., vec3(128./255.)), alpha);
+        return;
+    }
+#endif
     if (u_Frame.DebugView == 4)
     {
         int cascade = KansShadowCascade(v_WorldPosition);

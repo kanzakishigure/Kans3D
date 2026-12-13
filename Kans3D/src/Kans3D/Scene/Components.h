@@ -203,6 +203,69 @@ namespace Kans
         UUID        Instance = 0;
         std::string NodeKey;
     };
+    enum class ReflectionProbeMode { Baked, Realtime, Custom };
+    enum class ReflectionProbeShape { Box, Sphere };
+    enum class ProbeRefreshMode { OnEnable, EveryFrame, ViaScripting };
+
+    struct ReflectionProbeComponent
+    {
+        ReflectionProbeMode Mode = ReflectionProbeMode::Baked;
+        ReflectionProbeShape Shape = ReflectionProbeShape::Box;
+        glm::vec3 Extents {5};
+        float Radius = 5, BlendDistance = 1;
+        bool BoxProjection = true, SeparateProjection = false;
+        glm::vec3 ProjectionExtents {5}, ProjectionOffset {0}, CaptureOffset {0};
+        int Importance = 0;
+        float Intensity = 1;
+        uint32_t Resolution = 256;
+        float CaptureNearClip = 0.1f;
+        ProbeRefreshMode RefreshMode = ProbeRefreshMode::OnEnable;
+        bool TimeSlicing = false;
+        AssetID Custom, Baked;
+        uint64_t BakeSignature = 0;
+
+        uint64_t Signature(const glm::mat4& world) const
+        {
+            uint64_t hash = 14695981039346656037ull;
+            auto add = [&](const auto& value) {
+                auto bytes = reinterpret_cast<const unsigned char*>(&value);
+                for (size_t i=0; i<sizeof(value); ++i) hash = (hash ^ bytes[i]) * 1099511628211ull;
+            };
+            add(world);
+            add(Shape);
+            add(Resolution);
+            add(CaptureOffset);
+            add(CaptureNearClip);
+            add(Extents);
+            add(Radius);
+            return hash;
+        }
+
+        bool operator!=(const ReflectionProbeComponent& b) const { return !(*this == b); }
+        bool operator==(const ReflectionProbeComponent& b) const
+        {
+            return Mode == b.Mode &&
+                   Shape == b.Shape &&
+                   Extents == b.Extents &&
+                   Radius == b.Radius &&
+                   BlendDistance == b.BlendDistance &&
+                   BoxProjection == b.BoxProjection &&
+                   SeparateProjection == b.SeparateProjection &&
+                   ProjectionExtents == b.ProjectionExtents &&
+                   ProjectionOffset == b.ProjectionOffset &&
+                   CaptureOffset == b.CaptureOffset &&
+                   Importance == b.Importance &&
+                   Intensity == b.Intensity &&
+                   Resolution == b.Resolution &&
+                   CaptureNearClip == b.CaptureNearClip &&
+                   RefreshMode == b.RefreshMode &&
+                   TimeSlicing == b.TimeSlicing &&
+                   Custom == b.Custom &&
+                   Baked == b.Baked &&
+                   BakeSignature == b.BakeSignature;
+        }
+    };
+
     struct PrefabNodeOverride
     {
         std::optional<RigidBodyComponent>           RigidBody;
@@ -214,6 +277,7 @@ namespace Kans
         std::optional<RagdollComponent>             Ragdoll;
         std::optional<ParticleSystemComponent>      Particles;
         std::optional<VehicleComponent>             Vehicle;
+        std::optional<ReflectionProbeComponent>     ReflectionProbe;
         std::optional<WindZoneComponent>            GlobalWind;
         std::optional<AudioSourceComponent>         AudioSource;
         std::optional<MusicSetPlayerComponent>      MusicSet;
@@ -237,7 +301,7 @@ namespace Kans
             return !LocalTransform && Materials.empty() && !Removed && !RenderCustomDepth && !CustomStencil &&
                    !CullScreenSize && !UIScreen && !UIWorld && !RigidBody && !BoxCollider && !SphereCollider &&
                    !CapsuleCollider && !MeshCollider && !ForceField && !Ragdoll && !Particles && !Vehicle &&
-                   !GlobalWind && !AudioSource && !MusicSet && !AudioReverbZone && !CharacterController &&
+                   !ReflectionProbe && !GlobalWind && !AudioSource && !MusicSet && !AudioReverbZone && !CharacterController &&
                    !AimConstraint && !Joint && !Cloth && !SpringBone && !MotionCollider;
         }
     };
@@ -451,6 +515,7 @@ namespace Kans
                                          BoundsComponent,
                                          DirLightComponent,
                                          PointLightComponent,
+                                         ReflectionProbeComponent,
                                          SpotLightComponent,
                                          AreaLightComponent,
                                          FogVolumeComponent,

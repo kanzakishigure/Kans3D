@@ -104,7 +104,8 @@ namespace Kans
         Normals,
         Wireframe,
         ShadowCascades,
-        RayTracedInstances
+        RayTracedInstances,
+        ReflectionProbeWeights
     };
     struct PrefabPreview
     {
@@ -267,6 +268,10 @@ namespace Kans
     };
     struct RenderView
     {
+        UUID CapturingProbe = 0;
+        bool ForceNoCubeArrays = false;
+        RenderHardware::Handle<RenderHardware::Buffer> ProbeList;
+        RenderHardware::Handle<RenderHardware::Texture> ProbeAtlas;
         PostProcessSettings GetPostProcessSettings() const
         {
             auto settings = Scene.sceneCamera.camera.ResolvePostProcess(Scene.PostProcess);

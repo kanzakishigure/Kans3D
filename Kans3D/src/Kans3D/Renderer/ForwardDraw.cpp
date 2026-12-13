@@ -1111,6 +1111,7 @@ namespace Kans
                                     draw.ViewMode == SceneViewMode::Normals        ? 2.0f :
                                     draw.ViewMode == SceneViewMode::Wireframe      ? 3.0f :
                                     draw.ViewMode == SceneViewMode::ShadowCascades ? 4.0f :
+                                    draw.ViewMode == SceneViewMode::ReflectionProbeWeights ? 5.0f :
                                                                                      0.0f;
             if (!uploadedDebugView || *uploadedDebugView != debugView)
             {
@@ -1179,6 +1180,8 @@ namespace Kans
             pass.Frame              = frames;
             if (draw.ViewMode == SceneViewMode::Lit)
                 pass.ClusterLights = ClusterLights;
+            pass.ProbeList = View.ProbeList;
+            pass.ProbeAtlas = View.ProbeAtlas;
             pass.Object             = objectUniform.Buffer;
             pass.UniformStorage     = UniformStorage;
             pass.FrameOffset        = frameUpload.Offset + frameRange * frameStride;
@@ -1551,7 +1554,7 @@ void main() {
         using namespace RenderHardware;
         if (!skybox || !View.Environment.ShowSkybox)
             return;
-        const bool hdrSkybox = (Samples > 1 && !MSAAResolved) || ReconstructsHDR();
+        const bool hdrSkybox = View.CapturingProbe || (Samples > 1 && !MSAAResolved) || ReconstructsHDR();
         if (hdrSkybox && !PostProcessHDR)
         {
             Services.GetToneMapping().Record(

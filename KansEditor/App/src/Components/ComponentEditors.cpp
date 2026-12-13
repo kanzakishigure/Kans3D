@@ -228,6 +228,9 @@ namespace Kans
         point.CreateOrder = 3;
         point.Create     = point.Add;
 
+        auto& probe = registry.Register<ReflectionProbeComponent>("Reflection Probe", ICON_FA_CUBE, "Lighting");
+        probe.Draw = DrawReflectionProbe;
+
         auto& spot       = registry.Register<SpotLightComponent>("Spot Light", ICON_FA_LIGHTBULB, "Lighting");
         spot.IconRank    = 4;
         spot.Draw        = DrawSpotLight;

@@ -13,6 +13,7 @@
 #include <utility>
 #include <backends/imgui_impl_vulkan.h>
 #include <spirv-tools/libspirv.hpp>
+#include <spirv-tools/optimizer.hpp>
 #include <spirv_cross/spirv_cross.hpp>
 #include "Kans3D/Asset/Runtime/ShaderData.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
@@ -681,7 +682,7 @@ namespace Kans::RenderHardware
                     desc.Dimension == TextureDimension::Texture3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D,
                     VK_IMAGE_TILING_OPTIMAL,
                     usage,
-                    desc.Dimension == TextureDimension::Cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0,
+                    (desc.Dimension == TextureDimension::Cube || desc.Dimension == TextureDimension::CubeArray) ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0,
                     &properties) != VK_SUCCESS)
                 return 0;
             uint32_t counts = properties.sampleCounts & 15u;
@@ -720,6 +721,7 @@ namespace Kans::RenderHardware
             TextureDesc              Desc;
             VkImage                  Native = VK_NULL_HANDLE;
             VkImageView              SampledView = VK_NULL_HANDLE;
+            VkImageView              ArrayView = VK_NULL_HANDLE;
             VmaAllocation            Alloc  = VK_NULL_HANDLE;
             uint64_t                 AllocationBytes = 0;
             std::vector<VkImageView> Views;
@@ -776,6 +778,8 @@ namespace Kans::RenderHardware
                                   !Has(desc.Usage, TextureUsage::DepthStencil)) :
                                  desc.Depth == 1) &&
                             (desc.Dimension != TextureDimension::Cube || desc.ArrayLayers == 1) &&
+                            (desc.Dimension != TextureDimension::CubeArray ||
+                             (desc.ArrayLayers % 6 == 0 && desc.Width == desc.Height && desc.Samples == 1)) &&
                             uint32_t(desc.Usage) && !(uint32_t(desc.Usage) & ~63u),
                         "Invalid texture description");
                 auto f = Info(desc.PixelFormat);
@@ -806,7 +810,7 @@ namespace Kans::RenderHardware
                             (!Has(desc.Usage, TextureUsage::DepthStencil) || f.Depth()),
                         "Attachment format/usage mismatch");
                 VkImageCreateInfo image {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
-                image.flags       = desc.Dimension == TextureDimension::Cube ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
+                image.flags       = (desc.Dimension == TextureDimension::Cube || desc.Dimension == TextureDimension::CubeArray) ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
                 image.imageType   = desc.Dimension == TextureDimension::Texture3D ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
                 image.format      = f.Native;
                 image.extent      = {desc.Width, desc.Height, desc.Depth};
@@ -874,6 +878,7 @@ namespace Kans::RenderHardware
                                 VK_IMAGE_VIEW_TYPE_3D :
                             desc.Dimension == TextureDimension::Cube ?
                                 VK_IMAGE_VIEW_TYPE_CUBE :
+                            desc.Dimension == TextureDimension::CubeArray ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY :
                                 (desc.ArrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D);
                         view.format           = f.Native;
                         view.subresourceRange = {f.Depth() ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT) : f.Aspects,
@@ -882,6 +887,11 @@ namespace Kans::RenderHardware
                                                  0,
                                                  image.arrayLayers};
                         Check(vkCreateImageView(device, &view, nullptr, &SampledView));
+                        if (desc.Dimension == TextureDimension::Cube && Memory.Owner->Native.CubeArrays)
+                        {
+                            view.viewType = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+                            Check(vkCreateImageView(device, &view, nullptr, &ArrayView));
+                        }
                     }
                     const bool renderTarget =
                         Has(Desc.Usage, TextureUsage::RenderTarget) || Has(Desc.Usage, TextureUsage::DepthStencil);
@@ -893,6 +903,7 @@ namespace Kans::RenderHardware
                                      alloc   = Alloc,
                                      views   = Views,
                                      sampled = SampledView,
+                                     arrayView = ArrayView,
                                      owner   = Memory.Owner.get(),
                                      bytes   = allocationInfo.size] {
                         owner->Native.TextureAllocationBytes -= bytes;
@@ -900,6 +911,7 @@ namespace Kans::RenderHardware
                             owner->Native.RenderTargetAllocationBytes -= bytes;
                         if (product)
                             owner->Native.ProductTextureAllocationBytes -= bytes;
+                        if (arrayView) vkDestroyImageView(device, arrayView, nullptr);
                         if (sampled)
                             vkDestroyImageView(device, sampled, nullptr);
                         for (auto view : views)
@@ -918,6 +930,7 @@ namespace Kans::RenderHardware
                 }
                 catch (...)
                 {
+                    if (ArrayView) vkDestroyImageView(device, ArrayView, nullptr);
                     if (SampledView)
                         vkDestroyImageView(device, SampledView, nullptr);
                     for (auto view : Views)
@@ -2207,11 +2220,13 @@ namespace Kans::RenderHardware
                     if (entry->TextureResource)
                     {
                         auto texture = Cast<VKTexture>(entry->TextureResource, Owner);
-                        Require(entry->Subresource || texture->Desc.ArrayLayers == 1,
+                        Require(entry->Subresource || texture->Desc.Dimension == TextureDimension::CubeArray || texture->Desc.ArrayLayers == 1,
                                 "Array textures require a single-layer sampled view");
                         Require((entry->Subresource && texture->Desc.Dimension != TextureDimension::Texture3D ?
                                      TextureDimension::Texture2D :
-                                     texture->Desc.Dimension) == binding.Dimension,
+                                     texture->Desc.Dimension) == binding.Dimension ||
+                                ((entry->AsCubeArray || !Owner->Native.CubeArrays) && binding.Dimension == TextureDimension::CubeArray &&
+                                 texture->Desc.Dimension == TextureDimension::Cube),
                                 "Texture dimension disagrees with shader binding");
                         Require(binding.Multisampled == (texture->Desc.Samples > 1),
                                 "Shader image sample count mismatch");
@@ -3087,6 +3102,10 @@ namespace Kans::RenderHardware
                 bucket.emplace_back(std::move(key), pipeline);
                 return pipeline;
             }
+            bool SupportsCubeArrays() const override
+            {
+                return Owner->Native.CubeArrays;
+            }
             RayTracingCapabilities GetRayTracingCapabilities() const override { return Owner->Native.Rays; }
             void ObserveFrameEnd(std::function<bool()> observe) override
             {
@@ -3138,6 +3157,7 @@ namespace Kans::RenderHardware
             Handle<Texture> CreateTexture(const TextureDesc& d) override
             {
                 Owner->CheckThread();
+                Require(d.Dimension != TextureDimension::CubeArray || SupportsCubeArrays(), "Cube arrays unavailable");
                 return std::make_shared<VKTexture>(Owner, d);
             }
             Handle<Sampler> CreateSampler(const SamplerDesc& d) override

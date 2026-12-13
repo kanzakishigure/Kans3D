@@ -63,6 +63,7 @@ void PrepareCompute(const std::shared_ptr<VKBuffer>& indirect = {})
             auto t = Cast<VKTexture>(entry->TextureResource, Owner);
             Require((entry->Subresource && t->Desc.Dimension != TextureDimension::Texture3D ?
                          TextureDimension::Texture2D :
+                         entry->AsCubeArray ? TextureDimension::CubeArray :
                          t->Desc.Dimension) == binding.Dimension,
                     "Compute image dimension mismatch");
             Require(binding.Multisampled == (t->Desc.Samples > 1), "Compute image sample count mismatch");
@@ -77,13 +78,13 @@ void PrepareCompute(const std::shared_ptr<VKBuffer>& indirect = {})
             const bool storage = binding.Type == BindingType::StorageTexture;
             if (storage)
                 ValidateStorageFormat(binding, *t);
-            Require(storage || entry->Subresource || t->Desc.ArrayLayers == 1,
+            Require(storage || entry->Subresource || t->Desc.Dimension == TextureDimension::CubeArray || t->Desc.ArrayLayers == 1,
                     "Array sampled image requires Subresource");
             const uint32_t firstMip = entry->Subresource ? entry->Subresource->Mip : 0;
             const uint32_t mipEnd   = storage ? firstMip + 1 : (entry->Subresource ? firstMip + 1 : t->Desc.MipLevels);
             const uint32_t face     = entry->Subresource ? entry->Subresource->Face : 0;
             const uint32_t faceEnd =
-                !entry->Subresource && !storage && t->Desc.Dimension == TextureDimension::Cube ? 6 : face + 1;
+                !entry->Subresource && !storage ? (t->Desc.Dimension == TextureDimension::Cube ? 6 : t->Desc.ArrayLayers) : face + 1;
             for (uint32_t mip = firstMip; mip < mipEnd; ++mip)
                 for (uint32_t layer = face; layer < faceEnd; ++layer)
                 {

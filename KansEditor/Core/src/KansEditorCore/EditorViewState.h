@@ -30,7 +30,7 @@ namespace Kans
         bool          AmbientOcclusionBuffer = false;
         int           ReflectionDebug        = 0; // 0 off, 1 radiance, 2 hit mask.
         SceneViewMode ViewMode               = SceneViewMode::Lit;
-        bool          ShowIcons = true, ShowStats = false;
+        bool          ShowIcons = true, ShowStats = false, ShowProbes = true;
         float         GizmoSize       = 85.0f; // Pixels at scale 1.
         bool          RPicksScaleTool = false;
         bool          Grid            = true;

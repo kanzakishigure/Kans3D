@@ -1,4 +1,6 @@
 #include <algorithm>
+#include "Kans3D/RHI/Backend.h"
+#include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Script/ScriptEngine.h"
@@ -237,6 +239,90 @@ namespace Kans::ComponentEditors
             auto contact = c.ContactShadows;
             if (DrawContactShadowSettings(contact))
                 c.ContactShadows = contact.Validated();
+        });
+    }
+
+    void DrawReflectionProbe(Entity entity, ComponentUI& ui)
+    {
+        entity.PatchComponent<ReflectionProbeComponent>([&](auto& p) {
+            if (PropertyGrid::BeginGroup("Influence"))
+            {
+                const char* shapes[] = {"Box", "Sphere"};
+                int         shape    = int(p.Shape);
+                if (PropertyGrid::Combo("Shape", shapes, 2, shape))
+                    p.Shape = ReflectionProbeShape(shape);
+                if (p.Shape == ReflectionProbeShape::Box)
+                {
+                    PropertyGrid::Vec3("Extents", p.Extents, 5.f);
+                    p.Extents = glm::max(p.Extents, glm::vec3(.001f));
+                }
+                else
+                    PropertyGrid::Float("Radius", p.Radius, .1f, .001f, 100000);
+                PropertyGrid::Float("Blend distance", p.BlendDistance, .01f, 0, 100000);
+                PropertyGrid::EndGroup();
+            }
+            if (PropertyGrid::BeginGroup("Projection"))
+            {
+                const bool box = p.Shape == ReflectionProbeShape::Box;
+                PropertyGrid::Checkbox(box ? "Box projection" : "Sphere projection", p.BoxProjection);
+                if (box && p.BoxProjection)
+                {
+                    PropertyGrid::Checkbox("Separate box", p.SeparateProjection);
+                    if (p.SeparateProjection)
+                    {
+                        PropertyGrid::Vec3("Projection extents", p.ProjectionExtents, 5.f);
+                        p.ProjectionExtents = glm::max(p.ProjectionExtents, glm::vec3(.001f));
+                        PropertyGrid::Vec3("Projection offset", p.ProjectionOffset);
+                    }
+                }
+                PropertyGrid::EndGroup();
+            }
+            if (PropertyGrid::BeginGroup("Capture"))
+            {
+                auto device = RenderHardware::FindSharedDevice();
+                if (!device || !device->SupportsCubeArrays())
+                    PropertyGrid::Text("Unavailable", "The device does not support cube arrays.");
+                const char* modes[] = {"Baked", "Realtime", "Custom"};
+                int         mode    = int(p.Mode);
+                if (PropertyGrid::Combo("Mode", modes, 3, mode))
+                    p.Mode = ReflectionProbeMode(mode);
+                const char* sizes[]    = {"64", "128", "256", "512"};
+                int         resolution = int(std::log2(p.Resolution)) - 6;
+                if (PropertyGrid::Combo("Resolution", sizes, 4, resolution))
+                    p.Resolution = 64u << resolution;
+                PropertyGrid::Float("Near clip", p.CaptureNearClip, .01f, .001f, 1000);
+                PropertyGrid::Vec3("Capture offset", p.CaptureOffset);
+                PropertyGrid::Int("Importance", p.Importance, -1000000, 1000000);
+                PropertyGrid::Float("Intensity", p.Intensity, .01f, 0, 10000);
+                if (p.Mode == ReflectionProbeMode::Realtime)
+                {
+                    const char* refresh[] = {"On enable", "Every frame", "Via scripting"};
+                    int         index     = int(p.RefreshMode);
+                    if (PropertyGrid::Combo("Refresh mode", refresh, 3, index))
+                        p.RefreshMode = ProbeRefreshMode(index);
+                    PropertyGrid::Checkbox("Time slicing", p.TimeSlicing);
+                }
+                else if (p.Mode == ReflectionProbeMode::Custom)
+                    ui.AssetPicker("Cube texture", AssetType::Texture, p.Custom);
+                else
+                {
+                    const auto path  = ui.AssetSource(p.Baked);
+                    const bool baked = p.Baked.IsValid() && !path.empty() && std::filesystem::exists(path);
+                    PropertyGrid::Text("State",
+                                       !baked ? "Not baked" :
+                                       p.BakeSignature != p.Signature(ui.GetScene()->GetWorldTransform(entity)) ?
+                                                "Out of date" :
+                                                "Baked");
+                    if (PropertyGrid::Row("Reflection probe"))
+                    {
+                        ImGui::BeginDisabled(!ui.BakeProbe(entity.GetUUID(), false));
+                        if (ImGui::Button("Bake"))
+                            ui.BakeProbe(entity.GetUUID(), true);
+                        ImGui::EndDisabled();
+                    }
+                }
+                PropertyGrid::EndGroup();
+            }
         });
     }
 

@@ -40,7 +40,8 @@ namespace Kans
     {
         Texture2D,
         Cube,
-        Texture3D
+        Texture3D,
+        CubeArray
     };
     enum class ShaderUniformType
     {

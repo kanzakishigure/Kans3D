@@ -113,6 +113,13 @@ namespace Kans
     };
     struct FrameStatistics
     {
+        struct ProbeStats
+        {
+            uint32_t Visible = 0, Resident = 0, Skipped = 0, FacesCaptured = 0, Filtered = 0;
+            uint64_t AtlasBytes = 0;
+            double CpuMilliseconds = 0;
+            bool Available = false;
+        } ReflectionProbes;
         RayTracingStatistics RayTracing;
         uint64_t Frame                        = 0;
         glm::uvec2   RenderSize {}, DisplaySize {};

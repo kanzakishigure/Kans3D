@@ -55,6 +55,12 @@ namespace Kans
         bool EnableGridShader    = true;
     };
 
+    struct ReflectionProbeSettings
+    {
+        bool Enabled = true;
+        uint32_t AtlasResolution = 256, MaxProbes = 64, MaxVisibleProbes = 32, MaxRealtimeFacesPerFrame = 6;
+    };
+
     struct RayTracingSettings
     {
         bool Enabled = true;
@@ -69,6 +75,7 @@ namespace Kans
         DirLight     dirLight;
         PipLineState Piplinestate;
         RayTracingSettings RayTracing;
+        ReflectionProbeSettings ReflectionProbes;
     };
 
 } // namespace Kans

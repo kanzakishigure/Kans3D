@@ -215,6 +215,8 @@ namespace Kans::RenderHardware::VulkanDetail
             BlockCompression              = supportedFeatures.textureCompressionBC && !options.DisableBlockCompression;
             graphics.textureCompressionBC = BlockCompression;
             graphics.fillModeNonSolid               = VK_TRUE;
+            CubeArrays = supportedFeatures.imageCubeArray && !options.DisableCubeArrays;
+            graphics.imageCubeArray                = CubeArrays;
             graphics.independentBlend               = VK_TRUE;
             graphics.vertexPipelineStoresAndAtomics    = supportedFeatures.vertexPipelineStoresAndAtomics;
             graphics.fragmentStoresAndAtomics          = supportedFeatures.fragmentStoresAndAtomics;

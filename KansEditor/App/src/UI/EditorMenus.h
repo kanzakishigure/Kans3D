@@ -16,6 +16,7 @@ namespace Kans::EditorMenus
         OpenScene,
         SaveScene,
         SaveSceneAs,
+        BakeReflectionProbes,
         NewProject,
         OpenProject,
         RecentProjects,
@@ -64,6 +65,7 @@ namespace Kans::EditorMenus
         ModeWireframe,
         ModeShadowCascades,
         ModeRayTracedInstances,
+        ModeProbeWeights,
         BufferVisualization,
         BufferNone,
         BufferAmbientOcclusion,
@@ -71,6 +73,7 @@ namespace Kans::EditorMenus
         BufferReflectionHitMask,
         // Viewport: Show.
         ShowGrid,
+        ShowProbes,
         ShowOutline,
         ShowStencil,
         ShowSprites,

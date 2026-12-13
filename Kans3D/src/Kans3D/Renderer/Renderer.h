@@ -52,6 +52,10 @@ namespace Kans
         static void Shutdown();
         static Ref<Texture2D> GetWhiteTexture();
         ~Renderer();
+        TextureData BakeReflectionProbe(RenderWorld&, UUID);
+        void FilterReflectionProbe(const RenderHardware::Handle<RenderHardware::Texture>& source,
+                                   const RenderHardware::Handle<RenderHardware::Texture>& atlas,
+                                   uint32_t slice, bool prefiltered = false);
         RenderResult      Render(RenderWorld& world, const RenderView& view, ViewTarget& target);
         ScenePickHit      PickSceneSurface(RenderWorld& world, const RenderView& view, glm::uvec2 pixel);
         void              AppendEntityDraws(RenderWorld&           world,
@@ -95,6 +99,11 @@ namespace Kans
         ScenePipeline(const char* name, const char* vertex, const char* fragment, bool sampled);
 
     private:
+        void CaptureProbeFace(RenderWorld&, UUID, glm::vec3, float, RenderHardware::Handle<RenderHardware::Texture>,
+                              uint32_t, const RenderView*);
+        void PrepareReflectionProbes(RenderWorld&, RenderView&, FrameStatistics::ProbeStats&);
+        RenderHardware::Handle<RenderHardware::ComputePipeline> m_ProbeFilter;
+        RenderHardware::Handle<RenderHardware::ComputePipeline> m_ProbeCopy;
         explicit Renderer(std::shared_ptr<RenderHardware::Device> device);
         std::shared_ptr<RenderHardware::Device> m_Device;
         std::vector<std::shared_ptr<FrameUniforms>> m_Uniforms;

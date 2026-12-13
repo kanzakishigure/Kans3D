@@ -19,6 +19,7 @@ namespace Kans
                 return 2;
             case TexturePixelFormat::RGBA8:
                 return 4;
+            case TexturePixelFormat::RGBA16Float:
             case TexturePixelFormat::BC1:
             case TexturePixelFormat::BC4:
                 return 8;
@@ -51,6 +52,8 @@ namespace Kans
                 uint16_t(t.Kind) > uint16_t(TextureKind::Volume3D) ||
                 uint16_t(t.Usage) > uint16_t(TextureUsage::Normal) || uint16_t(t.ColorSpace) > 1 ||
                 uint16_t(t.AlphaMode) > 2 || uint16_t(t.Origin) > 1 || uint16_t(t.Filter) > 1 || uint16_t(t.Wrap) > 2)
+                return false;
+            if (t.Format == TexturePixelFormat::RGBA16Float && t.Kind != TextureKind::Cube)
                 return false;
             if ((t.Kind == TextureKind::Texture2D && (t.Depth != 1 || t.Layers != 1)) ||
                 (t.Kind == TextureKind::Array2D && t.Depth != 1) ||

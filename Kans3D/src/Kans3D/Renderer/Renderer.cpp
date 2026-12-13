@@ -513,6 +513,7 @@ namespace Kans
             KANS_PROFILE_SCOPE("Synchronize render world");
             world.Synchronize(input.UpdatePrefabs);
         }
+        PrepareReflectionProbes(world, view, statistics.ReflectionProbes);
         AssetRequestScope loadRequests(view.Assets ? &view.Assets->GetAssetManager() : nullptr, result.MissingAssets);
         const auto hidden    = world.ResolveHiddenEntities(view.HiddenEntities);
         view.HiddenHierarchy = hidden;
@@ -646,6 +647,12 @@ namespace Kans
                 view.ImmediateOrder.push_back({ViewImmediateKind::Skybox, view.Skyboxes.size()});
                 view.Skyboxes.push_back({view.EnvironmentMaps.IrradianceMap, {}});
             }
+        }
+        if (view.CapturingProbe)
+        {
+            view.Environment.ScreenSpaceReflections.Enabled = false;
+            view.Scene.PostProcess = {};
+            view.Exposure = 1.f;
         }
         const auto& meshLod = KansFileSystem::GetProjectMeshLodSettings();
         view.MeshLodBias += meshLod.Bias;

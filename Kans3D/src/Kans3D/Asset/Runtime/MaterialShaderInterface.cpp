@@ -19,6 +19,9 @@ namespace Kans
                     "Kans3D/ClusterLights.glsl",
 #include "KansClusterLightsInclude.h"
                 },
+                {"Kans3D/ReflectionProbes.glsl",
+#include "KansReflectionProbesInclude.h"
+                },
                 {"Kans3D/RayQuery.glsl", R"(#ifndef KANS_RAY_QUERY_GLSL
 #define KANS_RAY_QUERY_GLSL
 #extension GL_EXT_ray_query : require
@@ -495,7 +498,7 @@ vec3 KansShadeVolumePbr(vec3 albedo, float metallic, float roughness, float ao, 
     vec3 kD = (1.0 - F) * (1.0 - metallic);
     vec2 brdf = texture(u_BrdfLUT, vec2(NdotV, roughness)).rg;
     vec3 ambient = (kD * KansEnvironmentDiffuse(N) + KansDirectionalAmbient()) * albedo;
-    ambient += KansEnvironmentSpecular(reflect(-V, N), roughness) * (F * brdf.x + brdf.y);
+    ambient += KansEnvironmentSpecular(worldPos, reflect(-V, N), roughness) * (F * brdf.x + brdf.y);
     vec3 uv = KansParticleVolumeUV(worldPos);
     vec4 diffuse = textureLod(kans_VolumeDiffuse, uv, 0);
     vec3 specular = textureLod(kans_VolumeSpecular, uv, 0).rgb;
@@ -1215,6 +1218,19 @@ vec3 KansEnvironmentSpecular(vec3 reflection, float roughness)
     return u_Frame.EnvironmentInfo.y == 1.0 ? value : value * u_Frame.EnvironmentInfo.y;
 }
 
+#if defined(KANS_FRAGMENT_STAGE) && !defined(KANS_PARTICLE_DIFFUSE_ONLY)
+#include <Kans3D/ReflectionProbes.glsl>
+#endif
+vec3 KansEnvironmentSpecular(vec3 position, vec3 reflection, float roughness)
+{
+    vec3 sky = KansEnvironmentSpecular(reflection,roughness);
+#if defined(KANS_FRAGMENT_STAGE) && !defined(KANS_PARTICLE_DIFFUSE_ONLY)
+    return KansProbeResolve(position,reflection,roughness,sky);
+#else
+    return sky;
+#endif
+}
+
 float KansDistributionGGX(vec3 N, vec3 H, float roughness)
 {
     float a     = roughness * roughness;
@@ -1301,7 +1317,7 @@ vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N
     vec3 F = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
     vec3 kD = (1.0 - F) * (1.0 - metallic);
     vec3 diffuse = KansAmbientIrradiance(N) * albedo;
-    vec3 prefiltered = KansEnvironmentSpecular(R, roughness);
+    vec3 prefiltered = KansEnvironmentSpecular(worldPos, R, roughness);
     vec2 brdf = texture(u_BrdfLUT, vec2(NdotV, roughness)).rg;
     float screenAO = 1.0;
 #if defined(KANS_FRAGMENT_STAGE) && !defined(KANS_PARTICLE_DIFFUSE_ONLY)
@@ -1469,6 +1485,20 @@ vec4 KansToneMap(vec3 color)
             if (binding.Binding >= EngineBindingCount || (binding.Binding >= 11 && binding.Binding <= 14))
                 return Contract("set 0 binding " + std::to_string(binding.Binding) +
                                 " is not engine data; declare engine data with #include <Kans3D/Engine.glsl>");
+            if (binding.Binding == uint32_t(EngineBinding::ReflectionProbes))
+            {
+                if (binding.Kind == ShaderBindingKind::ReadOnlyStorageBuffer && binding.Count == 1 &&
+                    binding.Name == "KansReflectionProbes" && binding.BlockBytes == 16)
+                    return std::nullopt;
+                return Contract("Invalid reflection probe list");
+            }
+            if (binding.Binding == uint32_t(EngineBinding::ProbeAtlas))
+            {
+                if (binding.Kind == ShaderBindingKind::CombinedImageSampler && binding.Count == 1 &&
+                    binding.Dimension == ShaderImageDimension::CubeArray)
+                    return std::nullopt;
+                return Contract("Invalid reflection probe atlas");
+            }
             if (binding.Binding == uint32_t(EngineBinding::ClusterLights))
             {
                 if (binding.Kind == ShaderBindingKind::ReadOnlyStorageBuffer && binding.Count == 1 &&

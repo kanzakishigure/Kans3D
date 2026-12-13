@@ -203,7 +203,7 @@ struct VKShader final : Shader
                         {
                             auto image = nativeType.image;
                             Require((image.dim == spv::Dim2D || image.dim == spv::DimCube || image.dim == spv::Dim3D) &&
-                                        !image.arrayed,
+                                        (!image.arrayed || image.dim == spv::DimCube),
                                     "Unsupported shader image dimension");
                             binding.Multisampled = image.ms;
                             if (type == BindingType::StorageTexture)
@@ -211,6 +211,7 @@ struct VKShader final : Shader
                             binding.Comparison = image.depth;
                             binding.Unsigned = reflection.get_type(image.type).basetype == spirv_cross::SPIRType::UInt;
                             binding.Dimension  = image.dim == spv::Dim3D   ? TextureDimension::Texture3D :
+                                                 image.arrayed ? TextureDimension::CubeArray :
                                                  image.dim == spv::DimCube ? TextureDimension::Cube :
                                                                              TextureDimension::Texture2D;
                         }
@@ -250,6 +251,34 @@ struct VKShader final : Shader
                 VkShaderModuleCreateInfo create {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
                 create.codeSize = module.Words.size() * sizeof(uint32_t);
                 create.pCode    = module.Words.data();
+                // On devices lacking imageCubeArray, a material's zero-count list makes its
+                // probe lookup unreachable. Bind a plain cube in its place. Explicit-LOD
+                // SPIR-V image samples allow unused trailing coordinate components.
+                std::vector<uint32_t> fallback;
+                if (!Memory.Owner->Native.CubeArrays && std::any_of(Bindings.begin(), Bindings.end(),
+                    [](const auto& b){return b.Dimension==TextureDimension::CubeArray;}))
+                {
+                    Require(!Compute, "Compute shader requires cube arrays");
+                    auto words=module.Words;
+                    for (size_t i=5; i<words.size();)
+                    {
+                        const auto op=words[i]&65535;
+                        if (op==spv::OpCapability && (words[i+1]==spv::CapabilitySampledCubeArray ||
+                            words[i+1]==spv::CapabilityImageCubeArray))
+                        {
+                            words.erase(words.begin()+i,words.begin()+i+2);
+                            continue;
+                        }
+                        if (op==spv::OpTypeImage && words[i+3]==spv::DimCube) words[i+5]=0;
+                        i+=words[i]>>16;
+                    }
+                    spvtools::Optimizer optimizer(SPV_ENV_VULKAN_1_2);
+                    optimizer.RegisterPass(spvtools::CreateRemoveDuplicatesPass());
+                    Require(optimizer.Run(words.data(),words.size(),&fallback,spvtools::ValidatorOptions{},true) &&
+                            validator.Validate(fallback), "Cannot lower material cube-array sampling");
+                    create.codeSize=fallback.size()*sizeof(uint32_t);
+                    create.pCode=fallback.data();
+                }
                 VkShaderModule native;
                 Check(vkCreateShaderModule(device, &create, nullptr, &native));
                 Modules.push_back(native);
@@ -286,7 +315,8 @@ struct VKShader final : Shader
                     if (binding.Kind == Kans::ShaderBindingKind::CombinedImageSampler ||
                         binding.Kind == Kans::ShaderBindingKind::SampledImage ||
                         binding.Kind == Kans::ShaderBindingKind::StorageImage)
-                        Require(found->Dimension == (binding.Dimension == Kans::ShaderImageDimension::Cube ?
+                        Require(found->Dimension == (binding.Dimension == Kans::ShaderImageDimension::CubeArray ? TextureDimension::CubeArray :
+                                                     binding.Dimension == Kans::ShaderImageDimension::Cube ?
                                                          TextureDimension::Cube :
                                                      binding.Dimension == Kans::ShaderImageDimension::Texture3D ?
                                                          TextureDimension::Texture3D :
@@ -494,8 +524,11 @@ struct VKGroup final : BindGroup
                         "Storage image requires a single mip/layer Subresource (or whole single-mip 3D image)");
                 Require(entry.Aspect == TextureAspect::Default || entry.Subresource.has_value(),
                         "Stencil requires a subresource view");
+                Require(!entry.AsCubeArray || (t->ArrayView && !storage && !entry.Subresource),
+                        "Single-slice cube array view unavailable");
                 images[i].imageView = storage ? t->Views[t->Index(entry.Subresource.value_or(TextureSubresource {}))] :
                                       entry.Subresource ? t->SampleViewFor(*entry.Subresource, entry.Aspect) :
+                                      entry.AsCubeArray ? t->ArrayView :
                                                           t->SampledView;
                 add(images[i].imageView);
                 images[i].imageLayout =

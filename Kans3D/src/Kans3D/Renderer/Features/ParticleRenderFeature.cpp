@@ -810,6 +810,8 @@ namespace Kans
                 pass.MaterialParameters = frame->View.MaterialParameters;
                 pass.Fog                = half ? halfFog : frame->Fog;
                 pass.ClusterLights      = frame->ClusterLights;
+                pass.ProbeList = frame->View.ProbeList;
+                pass.ProbeAtlas = frame->View.ProbeAtlas;
                 pass.DebugName = "VFX/" + draw.System->Asset()->assetID.ToString() + "/" +
                                  emitter.Compiled->Settings.Name + "/Renderer/" + r.Guid;
                 if (frame->View.GPUExposure)

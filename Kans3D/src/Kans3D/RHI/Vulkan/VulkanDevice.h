@@ -21,6 +21,7 @@ namespace Kans::RenderHardware
         bool                                    DisableIndirectCount       = false;
         bool                                    DisableBlockCompression   = false;
         bool                                    DisableBindlessMaterial    = false;
+        bool                                    DisableCubeArrays         = false;
     };
     struct VulkanDeviceIdentity
     {

@@ -56,7 +56,8 @@ namespace Kans
                     x->second.BoxCollider != y->second.BoxCollider ||
                     x->second.SphereCollider != y->second.SphereCollider ||
                     x->second.CapsuleCollider != y->second.CapsuleCollider ||
-                    x->second.MeshCollider != y->second.MeshCollider || x->second.GlobalWind != y->second.GlobalWind ||
+                    x->second.MeshCollider != y->second.MeshCollider || x->second.ReflectionProbe != y->second.ReflectionProbe ||
+                    x->second.GlobalWind != y->second.GlobalWind ||
                     !(x->second.AudioSource == y->second.AudioSource) || x->second.MusicSet != y->second.MusicSet ||
                     x->second.AudioReverbZone != y->second.AudioReverbZone ||
                     x->second.ForceField != y->second.ForceField || x->second.Ragdoll != y->second.Ragdoll ||
@@ -207,6 +208,8 @@ namespace Kans
             change.Joint      = part.HasComponent<JointComponent>() ?
                                     std::optional<JointComponent>(part.GetComponent<JointComponent>()) :
                                     std::nullopt;
+            change.ReflectionProbe = part.HasComponent<ReflectionProbeComponent>() ?
+                std::optional(part.GetComponent<ReflectionProbeComponent>()) : std::nullopt;
             change.GlobalWind = part.HasComponent<WindZoneComponent>() ?
                                     std::optional<WindZoneComponent>(part.GetComponent<WindZoneComponent>()) :
                                     std::nullopt;
@@ -556,6 +559,15 @@ namespace Kans
             }
             else if (entity.HasComponent<JointComponent>())
                 entity.RemoveComponent<JointComponent>();
+            if (change != instance.Overrides.end() && change->second.ReflectionProbe)
+            {
+                if (!entity.HasComponent<ReflectionProbeComponent>())
+                    entity.AddComponent<ReflectionProbeComponent>(*change->second.ReflectionProbe);
+                else if (entity.GetComponent<ReflectionProbeComponent>() != *change->second.ReflectionProbe)
+                    entity.SetComponent<ReflectionProbeComponent>(*change->second.ReflectionProbe);
+            }
+            else if (entity.HasComponent<ReflectionProbeComponent>())
+                entity.RemoveComponent<ReflectionProbeComponent>();
             if (change != instance.Overrides.end() && change->second.GlobalWind)
             {
                 if (!entity.HasComponent<WindZoneComponent>())

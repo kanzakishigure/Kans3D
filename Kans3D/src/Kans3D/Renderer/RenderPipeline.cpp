@@ -110,9 +110,21 @@ namespace Kans
         graph.ExportTexture(depth);
         if (view.EffectiveAA == AntiAliasing::TAA)
             clear.push_back({graph.ImportTexture("SceneHDR", renderer.Output.GetHDR()), GraphAccess::ColorWrite});
+        if (view.CapturingProbe)
+        {
+            auto hdr = graph.ImportTexture("SceneHDR",renderer.Output.GetHDR());
+            graph.ExportTexture(hdr);
+            clear.push_back({hdr, GraphAccess::ColorWrite});
+            renderer.PostProcessHDR = true;
+        }
         graph.AddPass("Clear", clear, [&renderer](auto& context) {
             context.Commands.BeginRendering(renderer.SceneTarget(LoadOp::Clear));
             context.Commands.EndRendering();
+            if (renderer.View.CapturingProbe)
+            {
+                context.Commands.BeginRendering({{{renderer.Output.GetHDR()}}});
+                context.Commands.EndRendering();
+            }
             if (renderer.View.EffectiveAA == AntiAliasing::TAA)
             {
                 // The compatibility clear is display-space .02. Decode it with the same
@@ -357,7 +369,7 @@ namespace Kans
                                               std::min(view.Scene.spotLights.size(), size_t(EngineSpotLightLimit)),
                                           contactEnabled));
         const bool ssr         = renderer.Samples == 1 && view.Environment.ScreenSpaceReflections.Enabled;
-        const bool reconstruct = ssr || renderer.ReconstructsHDR() || renderer.View.Environment.Fog.Enabled ||
+        const bool reconstruct = ssr || view.CapturingProbe || renderer.ReconstructsHDR() || renderer.View.Environment.Fog.Enabled ||
                                  view.Environment.AmbientOcclusion.Enabled || contact;
         if (reconstruct)
             renderer.DeferToneMapping = true;
@@ -395,6 +407,10 @@ namespace Kans
             target.push_back({graph.ImportTexture("SceneColor" + std::to_string(i), renderer.Output.GetColors()[i]),
                               GraphAccess::ColorReadWrite});
         const auto depth = graph.ImportTexture("SceneDepthStencil", renderer.Output.GetDepth());
+        if (view.ProbeList)
+            target.push_back({graph.ImportBuffer("Reflection probes", view.ProbeList), GraphAccess::StorageRead});
+        if (view.ProbeAtlas)
+            target.push_back({graph.ImportTexture("Reflection probe atlas", view.ProbeAtlas), GraphAccess::SampledRead});
         target.push_back({depth, GraphAccess::DepthReadWrite});
         // Preserve deterministic legacy order, even when two passes have disjoint writes.
         auto append = [&](std::string name, std::vector<GraphUse> uses, RenderGraph::Record record) {
@@ -686,7 +702,7 @@ namespace Kans
                 // Preserve the HDR transitions these batches used when recorded after Finish.
                 const bool deferToneMapping = renderer.DeferToneMapping;
                 const bool postProcessHDR   = renderer.PostProcessHDR;
-                renderer.DeferToneMapping   = false;
+                renderer.DeferToneMapping   = bool(view.CapturingProbe);
                 renderer.PostProcessHDR     = true;
                 auto cull                   = prepareCull(transparent);
                 renderer.DrawShaderMaterials(
@@ -773,7 +789,7 @@ namespace Kans
                 RenderClockMilliseconds() - recordStart - renderer.FinalPostRecordMilliseconds.value_or(0);
             scheduleCull(std::move(cull), uses);
             auto pass = std::move(commands).AddPass(
-                graph, "Materials (opaque/mask, blend)", std::move(uses), recordMilliseconds);
+                graph, view.CapturingProbe ? "Reflection probe capture" : "Materials (opaque/mask, blend)", std::move(uses), recordMilliseconds);
             if (pass)
                 graph.OrderAfter(pass, pass - 1);
             if (renderer.VelocityActive)
@@ -794,6 +810,7 @@ namespace Kans
             renderer.BuildVelocity(graph);
         renderer.CommitVelocityHistory();
         Inject(RenderExtensionPoint::AfterTransparent, featureContext);
+        if (view.CapturingProbe) return;
         if (ssr)
             renderer.CaptureReflectionHistory(graph);
         if (renderer.DisplayFrame && view.DebugBuffer != RenderView::DebugBuffer::None)

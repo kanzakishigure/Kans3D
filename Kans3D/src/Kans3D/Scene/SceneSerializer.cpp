@@ -1196,6 +1196,63 @@ namespace Kans
             EncodeUIWorld(c);
             return c;
         }
+        YAML::Node EncodeProbe(const ReflectionProbeComponent& p)
+        {
+            YAML::Node value;
+            value["Mode"] = int(p.Mode);
+            value["Shape"] = int(p.Shape);
+            value["Extents"] = Vector(p.Extents, 3);
+            value["Radius"] = p.Radius;
+            value["BlendDistance"] = p.BlendDistance;
+            value["BoxProjection"] = p.BoxProjection;
+            value["SeparateProjection"] = p.SeparateProjection;
+            value["ProjectionExtents"] = Vector(p.ProjectionExtents, 3);
+            value["ProjectionOffset"] = Vector(p.ProjectionOffset, 3);
+            value["CaptureOffset"] = Vector(p.CaptureOffset, 3);
+            value["Importance"] = p.Importance;
+            value["Intensity"] = p.Intensity;
+            value["Resolution"] = p.Resolution;
+            value["CaptureNearClip"] = p.CaptureNearClip;
+            value["RefreshMode"] = int(p.RefreshMode);
+            value["TimeSlicing"] = p.TimeSlicing;
+            value["Custom"] = IdentityText(p.Custom);
+            value["Baked"] = IdentityText(p.Baked);
+            value["BakeSignature"] = p.BakeSignature;
+            return value;
+        }
+
+        ReflectionProbeComponent DecodeProbe(const YAML::Node& value)
+        {
+            Keys(value, {"Mode", "Shape", "Extents", "Radius", "BlendDistance", "BoxProjection", "SeparateProjection", "ProjectionExtents", "ProjectionOffset", "CaptureOffset", "Importance", "Intensity", "Resolution", "CaptureNearClip", "RefreshMode", "TimeSlicing", "Custom", "Baked", "BakeSignature"});
+            ReflectionProbeComponent p;
+            if (value["Mode"]) p.Mode = ReflectionProbeMode(value["Mode"].as<int>());
+            if (value["Shape"]) p.Shape = ReflectionProbeShape(value["Shape"].as<int>());
+            if (value["Extents"]) p.Extents = Vec3(value["Extents"]);
+            if (value["Radius"]) p.Radius = Number(value["Radius"]);
+            if (value["BlendDistance"]) p.BlendDistance = Number(value["BlendDistance"]);
+            if (value["BoxProjection"]) p.BoxProjection = value["BoxProjection"].as<bool>();
+            if (value["SeparateProjection"]) p.SeparateProjection = value["SeparateProjection"].as<bool>();
+            if (value["ProjectionExtents"]) p.ProjectionExtents = Vec3(value["ProjectionExtents"]);
+            if (value["ProjectionOffset"]) p.ProjectionOffset = Vec3(value["ProjectionOffset"]);
+            if (value["CaptureOffset"]) p.CaptureOffset = Vec3(value["CaptureOffset"]);
+            if (value["Importance"]) p.Importance = value["Importance"].as<int>();
+            if (value["Intensity"]) p.Intensity = Number(value["Intensity"]);
+            if (value["Resolution"]) p.Resolution = value["Resolution"].as<uint32_t>();
+            if (value["CaptureNearClip"]) p.CaptureNearClip = Number(value["CaptureNearClip"]);
+            if (value["RefreshMode"]) p.RefreshMode = ProbeRefreshMode(value["RefreshMode"].as<int>());
+            if (value["TimeSlicing"]) p.TimeSlicing = value["TimeSlicing"].as<bool>();
+            if (value["Custom"]) p.Custom = Identity(value["Custom"]);
+            if (value["Baked"]) p.Baked = Identity(value["Baked"]);
+            if (value["BakeSignature"]) p.BakeSignature = value["BakeSignature"].as<uint64_t>();
+            Require(unsigned(p.Mode) <= 2 && unsigned(p.Shape) <= 1 && unsigned(p.RefreshMode) <= 2 &&
+                    p.Radius > 0 && p.BlendDistance >= 0 && p.CaptureNearClip > 0 &&
+                    glm::all(glm::greaterThan(p.Extents, glm::vec3(0))) &&
+                    glm::all(glm::greaterThan(p.ProjectionExtents, glm::vec3(0))) &&
+                    (p.Resolution == 64 || p.Resolution == 128 || p.Resolution == 256 || p.Resolution == 512),
+                    "Invalid reflection probe");
+            return p;
+        }
+
         YAML::Node EncodePrefab(const PrefabInstanceComponent& prefab)
         {
             YAML::Node value;
@@ -1233,6 +1290,8 @@ namespace Kans
                     item["CharacterControllerComponent"] = PhysicsYaml::Encode(*change.CharacterController);
                 if (change.Joint)
                     item["JointComponent"] = PhysicsYaml::Encode(*change.Joint);
+                if (change.ReflectionProbe)
+                    item["ReflectionProbeComponent"] = EncodeProbe(*change.ReflectionProbe);
                 if (change.GlobalWind)
                     item["WindZoneComponent"] = PhysicsYaml::Encode(*change.GlobalWind);
                 if (change.MusicSet)
@@ -1303,6 +1362,7 @@ namespace Kans
                       "SphereColliderComponent",
                       "CapsuleColliderComponent",
                       "MeshColliderComponent",
+                      "ReflectionProbeComponent",
                       "WindZoneComponent",
                       "AudioSourceComponent",
                       "MusicSetPlayerComponent",
@@ -1365,6 +1425,8 @@ namespace Kans
                     PhysicsYaml::Decode(item["JointComponent"], c);
                     change.Joint = c;
                 }
+                if (item["ReflectionProbeComponent"])
+                    change.ReflectionProbe = DecodeProbe(item["ReflectionProbeComponent"]);
                 if (item["WindZoneComponent"])
                 {
                     WindZoneComponent c;
@@ -2053,6 +2115,8 @@ namespace Kans
                 value["Shadows"]            = EncodeShadows(light.Shadows);
                 value["ContactShadows"]     = EncodeContactShadows(light.ContactShadows);
             }
+            if (entity.HasComponent<ReflectionProbeComponent>())
+                node["ReflectionProbeComponent"] = EncodeProbe(entity.GetComponent<ReflectionProbeComponent>());
             if (entity.HasComponent<SpotLightComponent>())
             {
                 const auto& light = entity.GetComponent<SpotLightComponent>();
@@ -2451,6 +2515,7 @@ namespace Kans
                       "SphereColliderComponent",
                       "CapsuleColliderComponent",
                       "MeshColliderComponent",
+                      "ReflectionProbeComponent",
                       "WindZoneComponent",
                       "ForceFieldComponent",
                       "RagdollComponent",
@@ -2950,6 +3015,8 @@ namespace Kans
                     light.Shadows = DecodeShadows(value["Shadows"], ShadowSettings::PointDefaults());
                     light.ContactShadows = DecodeContactShadows(value["ContactShadows"]);
                 }
+                if (node["ReflectionProbeComponent"])
+                    entity.AddComponent<ReflectionProbeComponent>(DecodeProbe(node["ReflectionProbeComponent"]));
                 if (node["SpotLightComponent"])
                 {
                     value.reset(node["SpotLightComponent"]);

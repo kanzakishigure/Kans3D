@@ -107,6 +107,7 @@ namespace Kans
         BindRagdolls();
         BindVfxSceneHandles();
         BindVfxEditors();
+        m_PropertiesPanel.ProbeBake = [this](UUID id,bool start) { return BakeProbes(id,start); };
         m_PropertiesPanel.SetOpenTimeline([this](Entity owner) {
             m_TimelinePanel.Open(owner);
             m_Panels.Open(PanelID::Timeline);
@@ -901,6 +902,15 @@ namespace Kans
                 if (DrawItem(entry, false, !m_Play.IsActive()))
                     SaveCurrentScene();
                 break;
+            case Item::BakeReflectionProbes:
+                if (DrawItem(entry, false, BakeProbes(0,false))) BakeProbes(0,true);
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                {
+                    if (m_Play.IsActive()) ImGui::SetTooltip("Stop playing before baking reflection probes.");
+                    else if (m_ScenePath.empty()) ImGui::SetTooltip("Save the scene before baking reflection probes.");
+                    else if (!BakeProbes(0,false)) ImGui::SetTooltip("Reflection probes are unavailable or a bake is running.");
+                }
+                break;
             case Item::SaveSceneAs:
                 if (DrawItem(entry, false, !m_Play.IsActive()))
                     m_SceneDialog = SceneDialog::Save;
@@ -1365,6 +1375,12 @@ namespace Kans
                                std::to_string(stats.DirectionalLights) + " directional, " +
                                    std::to_string(stats.PointLights) + " point (" +
                                    std::to_string(stats.ShadowedLights) + " shadowed)");
+            const auto& probes = stats.ReflectionProbes;
+            PropertyGrid::Text("Reflection probes", count(probes.Visible) + " visible, " +
+                count(probes.Resident) + " resident, " + count(probes.Skipped) + " skipped");
+            PropertyGrid::Text("Probe atlas", count(probes.AtlasBytes) + " bytes");
+            PropertyGrid::Text("Probe capture", count(probes.FacesCaptured) + " faces, " +
+                count(probes.Filtered) + " filtered, " + std::to_string(probes.CpuMilliseconds) + " ms CPU");
             PropertyGrid::Text("Proxies",
                                "+" + count(stats.ProxiesCreated) + "  ~" + count(stats.ProxiesUpdated) + "  -" +
                                    count(stats.ProxiesRemoved),

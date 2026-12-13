@@ -71,6 +71,20 @@ namespace Kans
     }
 
     Vfx::VfxWorld* RenderWorld::GetVfxWorld() const { return m_Scene ? &m_Scene->GetVfxWorld() : nullptr; }
+    std::vector<RenderWorld::Probe> RenderWorld::CollectProbes() const
+    {
+        std::vector<Probe> result;
+        if (m_Scene)
+            for (auto handle : m_Scene->m_Registry.view<ReflectionProbeComponent, TransformComponent, IDComponent>())
+            {
+                Entity entity {handle, m_Scene};
+                if (m_Scene->IsEntityActive(entity))
+                    result.push_back({entity.GetUUID(), entity.GetComponent<ReflectionProbeComponent>(),
+                                      m_Scene->GetWorldTransform(entity)});
+            }
+        return result;
+    }
+
     AssetManager*  RenderWorld::GetAssetManager() const { return m_Scene ? m_Scene->m_PrefabAssets : nullptr; }
     void           RenderWorld::RefreshSpotTransform(SpotLight& light, const glm::mat4& world)
     {

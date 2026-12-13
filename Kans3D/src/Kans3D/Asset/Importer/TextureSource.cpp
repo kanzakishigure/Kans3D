@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Asset/Product/TextureProduct.h"
 #include "TextureSource.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "CubeLutSource.h"
@@ -901,6 +902,20 @@ namespace Kans
         if (auto* error = std::get_if<AssetError>(&read))
             return *error;
         const auto& bytes = std::get<std::vector<std::byte>>(read);
+        if (file.extension()==".ktex")
+        {
+            auto texture = DecodeTextureProduct(bytes.data(), bytes.size());
+            if (auto error = std::get_if<AssetError>(&texture)) return *error;
+            const auto& cube = std::get<TextureData>(texture);
+            SourceInventory result;
+            result.Texture.emplace();
+            result.Texture->Width = cube.Width;
+            result.Texture->Height = cube.Height;
+            result.Texture->Channels = 4;
+            result.Texture->BitDepth = 16;
+            result.Texture->Format = "Reflection probe cube";
+            return result;
+        }
         if (bytes.empty())
             return AssetError {AssetErrorCode::InvalidData, "Texture source is empty"};
         if (IsCubeSourceFile(file))
@@ -965,6 +980,8 @@ namespace Kans
         if (const auto* failure = std::get_if<AssetError>(&read))
             return *failure;
         const auto& owned = std::get<std::vector<std::byte>>(read);
+        if (file.extension()==".ktex")
+            return DecodeTextureProduct(owned.data(),owned.size());
         if (owned.empty())
             return AssetError {AssetErrorCode::InvalidData, "Texture source is empty"};
         if (IsCubeSourceFile(file))

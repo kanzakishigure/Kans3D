@@ -391,6 +391,16 @@ namespace Kans
             Save
         };
         SceneDialog            m_SceneDialog = SceneDialog::None;
+        bool BakeProbes(UUID only, bool start);
+        void PumpProbeBake();
+        struct ProbeBakeJob
+        {
+            std::weak_ptr<Scene> Owner;
+            std::filesystem::path Folder, Pending;
+            std::deque<UUID> Queue;
+            uint64_t Signature = 0, Total = 0;
+            EditorProgressID Progress = 0;
+        } m_ProbeBake;
         std::filesystem::path  m_ScenePath;
         SceneFileDialog        m_SceneFileDialog;
         // Last editor error, shown in the main toolbar until dismissed.

@@ -16,6 +16,8 @@ namespace Kans
         using namespace RenderHardware;
         auto          device = cache.GetDevice();
         auto          last   = shader.EngineResources.rbegin();
+        while (last != shader.EngineResources.rend() && last->Binding > uint32_t(EngineBinding::ClusterLights))
+            ++last;
         const bool    hasClusters =
             last != shader.EngineResources.rend() && last->Binding == uint32_t(EngineBinding::ClusterLights);
         if (hasClusters)
@@ -38,6 +40,8 @@ namespace Kans
                 keyBytes += sizeof(pointer);
             };
             add(shader.EngineLayout);
+            add(data.ProbeList);
+            add(data.ProbeAtlas);
             add(data.Frame);
             add(data.Object);
             add(parameters);
@@ -94,6 +98,14 @@ namespace Kans
             }
             else if (binding.Binding == uint32_t(EngineBinding::MaterialParameters))
                 entry.BufferResource = parameters;
+            else if (binding.Binding == uint32_t(EngineBinding::ReflectionProbes))
+                entry.BufferResource = data.ProbeList ? data.ProbeList : cache.GetEmptyClusterLights();
+            else if (binding.Binding == uint32_t(EngineBinding::ProbeAtlas))
+            {
+                entry.TextureResource = data.ProbeAtlas ? data.ProbeAtlas : data.Environment[1];
+                entry.AsCubeArray = !data.ProbeAtlas && device->SupportsCubeArrays();
+                entry.SamplerResource = data.EnvironmentSampler;
+            }
             else if (binding.Binding == uint32_t(EngineBinding::ClusterLights))
                 entry.BufferResource = data.ClusterLights ? data.ClusterLights : cache.GetEmptyClusterLights();
             else if (binding.Binding == uint32_t(EngineBinding::ScreenSpaceReflections))

@@ -427,6 +427,7 @@ namespace Kans
             }
         }
 
+        PumpProbeBake();
         Record(m_Controllers.StartNextBuild());
         StartNextAutoImport();
 

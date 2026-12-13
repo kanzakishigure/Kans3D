@@ -16,6 +16,9 @@
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
 #include "Components/ComponentEditors.h"
+#include "Components/ReflectionProbeBake.h"
+#include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Renderer/RenderWorld.h"
 #include "EditorLayer.h"
 #include "KansEditorCore/Audio/AudioAttenuationEditing.h"
 #include "KansEditorCore/Audio/AudioEditing.h"
@@ -940,6 +943,98 @@ namespace Kans
         m_PendingSlotInstances.erase(
             std::remove_if(m_PendingSlotInstances.begin(), m_PendingSlotInstances.end(), assigned),
             m_PendingSlotInstances.end());
+    }
+
+    bool EditorLayer::BakeProbes(UUID only, bool start)
+    {
+        if (!m_Viewport || !m_ActiveScene || !m_AssetImports || m_Play.IsActive() || m_ProbeBake.Progress ||
+            m_ScenePath.empty() || !m_Viewport->GetRenderer()->GetDevice()->SupportsCubeArrays() ||
+            !m_ActiveScene->GetRenderWorld().Settings.ReflectionProbes.Enabled)
+            return false;
+        if (!start)
+            return true;
+        auto& job  = m_ProbeBake;
+        job.Owner  = m_ActiveScene;
+        job.Folder = ProbeBake::Folder(m_ScenePath);
+        for (auto& probe : m_ActiveScene->GetRenderWorld().CollectProbes())
+            if (probe.Settings.Mode == ReflectionProbeMode::Baked && (!only || probe.Id == only))
+                job.Queue.push_back(probe.Id);
+        job.Total    = job.Queue.size();
+        job.Progress = m_Progress.Begin(EditorProgressCategory::Import, "Bake Reflection Probes");
+        try
+        {
+            std::filesystem::create_directories(job.Folder);
+            if (!only)
+            {
+                ProbeBake::RemoveOrphans(*m_ActiveScene, job.Folder);
+                Record(m_AssetImports->RefreshSources());
+            }
+        }
+        catch (const std::exception& e)
+        {
+            m_Progress.Finish(job.Progress, EditorProgressState::Failed, e.what());
+            job = {};
+            return false;
+        }
+        return true;
+    }
+
+    void EditorLayer::PumpProbeBake()
+    {
+        auto& job = m_ProbeBake;
+        if (!job.Progress)
+            return;
+        if (!m_AssetImports || job.Owner.lock() != m_ActiveScene || m_Play.IsActive())
+        {
+            m_Progress.Finish(job.Progress, EditorProgressState::Cancelled);
+            job = {};
+            return;
+        }
+        auto snapshot = m_AssetImports->GetSnapshot();
+        auto state    = std::get_if<EditorAssetImportSnapshot>(&snapshot);
+        if (!state || state->State == EditorAssetImportState::Building)
+            return;
+        try
+        {
+            if (!job.Pending.empty())
+            {
+                auto asset = FindPublished(job.Pending, AssetType::Texture);
+                if (state->State != EditorAssetImportState::Succeeded || !asset.IsValid())
+                    throw std::runtime_error("Could not publish the reflection probe texture");
+                ProbeBake::Assign(*m_ActiveScene, job.Queue.front(), asset, job.Signature);
+                m_History.Record(*m_ActiveScene);
+                job.Pending.clear();
+                job.Queue.pop_front();
+            }
+            if (job.Queue.empty())
+            {
+                m_Progress.Finish(job.Progress, EditorProgressState::Succeeded);
+                job = {};
+                return;
+            }
+            UUID id     = job.Queue.front();
+            auto entity = m_ActiveScene->GetEntityByUUID(id);
+            if (!entity || !entity.HasComponent<ReflectionProbeComponent>())
+            {
+                job.Queue.pop_front();
+                return;
+            }
+            job.Signature =
+                entity.GetComponent<ReflectionProbeComponent>().Signature(m_ActiveScene->GetWorldTransform(entity));
+            job.Pending = ProbeBake::Product(job.Folder, id);
+            m_Progress.Update(job.Progress, job.Pending.filename().string(), job.Total - job.Queue.size(), job.Total);
+            auto texture = m_Viewport->GetRenderer()->BakeReflectionProbe(m_ActiveScene->GetRenderWorld(), id);
+            ProbeBake::Save(job.Pending, texture);
+            auto refresh = m_AssetImports->RefreshSources();
+            if (auto error = std::get_if<AssetError>(&refresh))
+                throw std::runtime_error(error->Message);
+            ImportSource(job.Pending);
+        }
+        catch (const std::exception& e)
+        {
+            m_Progress.Finish(job.Progress, EditorProgressState::Failed, e.what());
+            job = {};
+        }
     }
 
     void EditorLayer::ImportSource(const std::filesystem::path& file)

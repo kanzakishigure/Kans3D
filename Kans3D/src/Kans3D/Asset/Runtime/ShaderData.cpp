@@ -165,6 +165,7 @@ namespace Kans
                     // ImageQuery: textureSize / textureQueryLod.
                     if ((opcode == spv::OpCapability && module.Words[cursor + 1] != spv::CapabilityShader &&
                          module.Words[cursor + 1] != spv::CapabilityMatrix &&
+                         module.Words[cursor + 1] != spv::CapabilitySampledCubeArray &&
                          module.Words[cursor + 1] != spv::CapabilityRayQueryKHR &&
                          module.Words[cursor + 1] != spv::CapabilityPhysicalStorageBufferAddresses &&
                          module.Words[cursor + 1] != spv::CapabilitySampleRateShading &&
@@ -262,12 +263,13 @@ namespace Kans
                     }
                     else if ((type.image.dim != spv::Dim2D && type.image.dim != spv::DimCube &&
                               type.image.dim != spv::Dim3D) ||
-                             type.image.arrayed ||
+                             (type.image.arrayed && type.image.dim != spv::DimCube) ||
                              (compiler.get_type(type.image.type).basetype != spirv_cross::SPIRType::Float &&
                               compiler.get_type(type.image.type).basetype != spirv_cross::SPIRType::UInt))
                         return AssetError {AssetErrorCode::NotImplemented, "Shader sampled image shape is unsupported"};
                     else
                         binding.Dimension = type.image.dim == spv::Dim3D   ? ShaderImageDimension::Texture3D :
+                                            type.image.arrayed ? ShaderImageDimension::CubeArray :
                                             type.image.dim == spv::DimCube ? ShaderImageDimension::Cube :
                                                                              ShaderImageDimension::Texture2D;
                     reflection.Bindings.push_back(std::move(binding));

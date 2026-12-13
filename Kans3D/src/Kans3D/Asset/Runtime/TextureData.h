@@ -26,7 +26,8 @@ namespace Kans
         BC1         = 4,
         BC4         = 5,
         BC5         = 6,
-        BC7         = 7
+        BC7         = 7,
+        RGBA16Float = 8
     };
     constexpr bool IsBlockCompressed(TexturePixelFormat format)
     {

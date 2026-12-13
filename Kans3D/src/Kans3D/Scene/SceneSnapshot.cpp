@@ -72,7 +72,8 @@ namespace Kans
                     x->second.BoxCollider != y->second.BoxCollider ||
                     x->second.SphereCollider != y->second.SphereCollider ||
                     x->second.CapsuleCollider != y->second.CapsuleCollider ||
-                    x->second.MeshCollider != y->second.MeshCollider || x->second.GlobalWind != y->second.GlobalWind ||
+                    x->second.MeshCollider != y->second.MeshCollider || x->second.ReflectionProbe != y->second.ReflectionProbe ||
+                    x->second.GlobalWind != y->second.GlobalWind ||
                     !(x->second.AudioSource == y->second.AudioSource) || x->second.MusicSet != y->second.MusicSet ||
                     x->second.AudioReverbZone != y->second.AudioReverbZone ||
                     x->second.ForceField != y->second.ForceField || x->second.Ragdoll != y->second.Ragdoll ||
@@ -92,6 +93,7 @@ namespace Kans
         }
         bool Same(const DirLightComponent& a, const DirLightComponent& b) { return a == b; }
         bool Same(const PointLightComponent& a, const PointLightComponent& b) { return a == b; }
+        bool Same(const ReflectionProbeComponent& a, const ReflectionProbeComponent& b) { return a == b; }
         bool Same(const SpotLightComponent& a, const SpotLightComponent& b) { return a == b; }
         bool Same(const FogVolumeComponent& a, const FogVolumeComponent& b) { return a == b; }
         bool Same(const AreaLightComponent& a, const AreaLightComponent& b) { return a == b; }
@@ -170,6 +172,7 @@ namespace Kans
                Same(a.IK, b.IK) && Same(a.AimConstraint, b.AimConstraint) && Same(a.Timeline, b.Timeline) &&
                Same(a.Video, b.Video) && Same(a.Active, b.Active) && Same(a.ShapeKeys, b.ShapeKeys) &&
                Same(a.MaterialDrivers, b.MaterialDrivers) && Same(a.DirLight, b.DirLight) &&
+               Same(a.ReflectionProbe, b.ReflectionProbe) &&
                Same(a.AreaLight, b.AreaLight) && Same(a.FogVolume, b.FogVolume) && Same(a.SpotLight, b.SpotLight) &&
                Same(a.PointLight, b.PointLight) && Same(a.Script, b.Script) && Same(a.AudioSource, b.AudioSource) &&
                Same(a.AudioListener, b.AudioListener) && Same(a.MusicSet, b.MusicSet) &&
@@ -261,6 +264,7 @@ namespace Kans
                            children.end());
             Kans::Capture(entity, item.DirLight);
             Kans::Capture(entity, item.PointLight);
+            Kans::Capture(entity, item.ReflectionProbe);
             Kans::Capture(entity, item.SpotLight);
             Kans::Capture(entity, item.AreaLight);
             Kans::Capture(entity, item.FogVolume);
@@ -358,6 +362,7 @@ namespace Kans
             Kans::Restore(entity, item.PrefabParent);
             Kans::Restore(entity, item.DirLight);
             Kans::Restore(entity, item.PointLight);
+            Kans::Restore(entity, item.ReflectionProbe);
             Kans::Restore(entity, item.SpotLight);
             Kans::Restore(entity, item.AreaLight);
             Kans::Restore(entity, item.FogVolume);

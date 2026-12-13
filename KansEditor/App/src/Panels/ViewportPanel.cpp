@@ -51,6 +51,7 @@ namespace Kans
         o.ReflectionDebug        = m_ReflectionDebug;
         o.ViewMode               = m_ViewMode;
         o.ShowIcons              = m_ShowIcons;
+        o.ShowProbes             = m_ShowProbes;
         o.ShowStats              = m_ShowStats;
         o.GizmoSize              = m_GizmoSize;
         o.RPicksScaleTool        = m_RPicksScaleTool;
@@ -90,6 +91,7 @@ namespace Kans
         m_ReflectionDebug       = std::clamp(o.ReflectionDebug, 0, 2);
         m_ViewMode              = o.ViewMode;
         m_ShowIcons             = o.ShowIcons;
+        m_ShowProbes            = o.ShowProbes;
         m_ShowStats             = o.ShowStats;
         m_GizmoSize             = o.GizmoSize;
         m_RPicksScaleTool       = o.RPicksScaleTool;
@@ -609,7 +611,7 @@ namespace Kans
     {
         m_Icons.clear();
         const auto& hidden = m_Client->HiddenInEditor();
-        if (!m_ShowIcons || m_GameView || UsesSceneCamera())
+        if ((!m_ShowIcons && !m_ShowProbes) || m_GameView || UsesSceneCamera())
             return;
         ImDrawList*  draw     = ImGui::GetWindowDrawList();
         const UUID   selected = m_Hierarchy.GetSelected() ? m_Hierarchy.GetSelected().GetUUID() : UUID(0);
@@ -621,7 +623,7 @@ namespace Kans
                 draw->AddLine(sa, sb, color, 1.5f);
         };
         // The selected animated model's skeleton: a line from each joint to its parent.
-        if (Entity picked = m_Hierarchy.GetSelected(); picked && !hidden.count(picked.GetUUID()))
+        if (Entity picked = m_Hierarchy.GetSelected(); m_ShowIcons && picked && !hidden.count(picked.GetUUID()))
         {
             Entity root = m_Scene->GetPrefabInstanceRoot(picked);
             root        = root ? root : picked;
@@ -658,6 +660,59 @@ namespace Kans
                 return;
             for (Entity child : m_Scene->GetChildren(entity))
                 visit(child);
+            if (m_ShowProbes && entity.HasComponent<ReflectionProbeComponent>())
+            {
+                auto&      p      = entity.GetComponent<ReflectionProbeComponent>();
+                auto       matrix = m_Scene->GetWorldTransform(entity);
+                auto       point  = [&](glm::vec3 v) { return glm::vec3(matrix * glm::vec4(v, 1)); };
+                const auto tint   = entity.GetUUID() == selected ? accent : line;
+                const auto dim    = (tint & 0xffffffu) | IM_COL32(0, 0, 0, 90);
+                auto       box    = [&](glm::vec3 e, glm::vec3 offset, ImU32 color) {
+                    glm::vec3 corners[8];
+                    for (int i = 0; i < 8; ++i)
+                    {
+                        corners[i] =
+                            point(offset + glm::vec3(i & 1 ? e.x : -e.x, i & 2 ? e.y : -e.y, i & 4 ? e.z : -e.z));
+                        for (int bit : {1, 2, 4})
+                            if (i & bit)
+                                segment(corners[i], corners[i ^ bit], color);
+                    }
+                };
+                glm::vec3 scale(glm::length(matrix[0]), glm::length(matrix[1]), glm::length(matrix[2]));
+                if (p.Shape == ReflectionProbeShape::Box)
+                {
+                    box(p.Extents, {}, tint);
+                    box(glm::max(glm::vec3(0), p.Extents - p.BlendDistance / glm::max(scale, glm::vec3(.001f))),
+                        {},
+                        dim);
+                    if (p.BoxProjection && p.SeparateProjection)
+                        box(p.ProjectionExtents, p.ProjectionOffset, accent);
+                }
+                else
+                {
+                    float radius = p.Radius * std::max({scale.x, scale.y, scale.z});
+                    for (int axis = 0; axis < 3; ++axis)
+                        for (float r : {radius, std::max(0.f, radius - p.BlendDistance)})
+                        {
+                            glm::vec3 last {};
+                            for (int i = 0; i <= 48; ++i)
+                            {
+                                float     a = i * 6.2831853f / 48;
+                                glm::vec3 v(matrix[3]);
+                                v[axis] += r * std::cos(a);
+                                v[(axis + 1) % 3] += r * std::sin(a);
+                                if (i)
+                                    segment(last, v, r == radius ? tint : dim);
+                                last = v;
+                            }
+                        }
+                }
+                ImVec2 marker;
+                if (ToScreen(point(p.CaptureOffset), marker))
+                    draw->AddCircleFilled(marker, 4, tint);
+            }
+            if (!m_ShowIcons)
+                return;
             const char* icon = entity.HasComponent<CameraComponent>()        ? ICON_FA_VIDEO :
                                entity.HasComponent<DirLightComponent>()      ? ICON_FA_SUN :
                                entity.HasComponent<PointLightComponent>()    ? ICON_FA_LIGHTBULB :
@@ -1425,8 +1480,8 @@ namespace Kans
                   ViewportMenu::Camera,
                   "##ViewportCamera");
             ImGui::SameLine();
-            const char* modeNames[] = {"Lit", "Base color", "Normals", "Wireframe", "Cascades", "Ray traced instances"};
-            const char* mode        = modeNames[std::clamp(int(m_ViewMode), 0, 5)];
+            const char* modeNames[] = {"Lit", "Base color", "Normals", "Wireframe", "Cascades", "Ray traced instances", "Reflection probe weights"};
+            const char* mode        = modeNames[std::clamp(int(m_ViewMode), 0, 6)];
             opens(tight ? ToolButton("##ViewMode", ICON_FA_SUN, "View Mode") :
                           Widgets::TextButton(ICON_FA_SUN, mode, "View Mode", false, true),
                   ViewportMenu::ViewMode,
@@ -1546,16 +1601,25 @@ namespace Kans
             case Item::ModeNormals:
             case Item::ModeWireframe:
             case Item::ModeRayTracedInstances:
-            case Item::ModeShadowCascades:
-            {
-                const SceneViewMode modes[] = {SceneViewMode::Lit,
-                                               SceneViewMode::BaseColor,
-                                               SceneViewMode::Normals,
-                                               SceneViewMode::Wireframe,
-                                               SceneViewMode::ShadowCascades,
-                                               SceneViewMode::RayTracedInstances};
-                const auto          mode    = modes[size_t(entry.Id) - size_t(Item::ModeLit)];
-                const char* unavailable = nullptr;
+            case Item::ModeProbeWeights:
+            case Item::ModeShadowCascades: {
+                const SceneViewMode modes[]     = {SceneViewMode::Lit,
+                                                   SceneViewMode::BaseColor,
+                                                   SceneViewMode::Normals,
+                                                   SceneViewMode::Wireframe,
+                                                   SceneViewMode::ShadowCascades,
+                                                   SceneViewMode::RayTracedInstances,
+                                                   SceneViewMode::ReflectionProbeWeights};
+                const auto          mode        = modes[size_t(entry.Id) - size_t(Item::ModeLit)];
+                const char*         unavailable = nullptr;
+                if (mode == SceneViewMode::ReflectionProbeWeights)
+                {
+                    auto device = RenderHardware::FindSharedDevice();
+                    if (!device || !device->SupportsCubeArrays())
+                        unavailable = "The device does not support cube arrays.";
+                    else if (m_Scene && !m_Scene->GetRenderWorld().Settings.ReflectionProbes.Enabled)
+                        unavailable = "Reflection probes are disabled for this scene.";
+                }
                 if (mode == SceneViewMode::RayTracedInstances)
                 {
                     auto device = RenderHardware::FindSharedDevice();
@@ -1589,6 +1653,9 @@ namespace Kans
                 break;
             }
             // Show.
+            case Item::ShowProbes:
+                toggle(m_ShowProbes);
+                break;
             case Item::ShowGrid:
                 toggle(state.EnableGridShader);
                 break;

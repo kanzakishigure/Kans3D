@@ -42,6 +42,16 @@ namespace Kans
             size_t EntitiesVisited = 0, PrefabsVisited = 0, PrefabNodesVisited = 0, BoundsUpdated = 0,
                    SpriteOrderVisits = 0;
         };
+        struct Probe
+        {
+            UUID Id;
+            ReflectionProbeComponent Settings;
+            glm::mat4 Transform;
+        };
+        std::vector<Probe> CollectProbes() const;
+        std::unordered_set<UUID> ProbeRefreshRequests;
+        void RefreshReflectionProbe(UUID id) { ProbeRefreshRequests.insert(id); }
+        std::shared_ptr<struct ProbeStorage> Probes;
         explicit RenderWorld(Scene& scene) : m_Scene(&scene) {}
         uint64_t GetIdentity() const { return m_Identity; }
 

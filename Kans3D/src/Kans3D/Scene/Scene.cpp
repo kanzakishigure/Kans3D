@@ -190,6 +190,7 @@ namespace Kans
         connect(static_cast<ParticleSystemComponent*>(nullptr));
         connect(static_cast<DirLightComponent*>(nullptr));
         connect(static_cast<PointLightComponent*>(nullptr));
+        connect(static_cast<ReflectionProbeComponent*>(nullptr));
         connect(static_cast<SpotLightComponent*>(nullptr));
         connect(static_cast<AreaLightComponent*>(nullptr));
         connect(static_cast<FogVolumeComponent*>(nullptr));
@@ -1011,6 +1012,7 @@ namespace Kans
         }
         CopyComponent<DirLightComponent>(source, copy);
         CopyComponent<PointLightComponent>(source, copy);
+        CopyComponent<ReflectionProbeComponent>(source, copy);
         CopyComponent<SpotLightComponent>(source, copy);
         CopyComponent<AreaLightComponent>(source, copy);
         CopyComponent<FogVolumeComponent>(source, copy);
@@ -1436,6 +1438,9 @@ namespace Kans
     {}
     template<>
     void Scene::OnComponentAdd<PointLightComponent>(Entity entity, PointLightComponent& component)
+    {}
+    template<>
+    void Scene::OnComponentAdd<ReflectionProbeComponent>(Entity entity, ReflectionProbeComponent& component)
     {}
     template<>
     void Scene::OnComponentAdd<SpotLightComponent>(Entity entity, SpotLightComponent& component)

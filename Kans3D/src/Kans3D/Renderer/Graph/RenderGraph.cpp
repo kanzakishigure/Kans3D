@@ -245,6 +245,7 @@ namespace Kans
         if (!desc.Width || !desc.Height || !desc.Depth ||
             (desc.Dimension == RenderHardware::TextureDimension::Texture3D ? desc.ArrayLayers != 1 : desc.Depth != 1) ||
             !desc.MipLevels || !desc.ArrayLayers ||
+            (desc.Dimension == RenderHardware::TextureDimension::CubeArray && (desc.ArrayLayers % 6 || desc.Width != desc.Height)) ||
             (desc.Dimension == RenderHardware::TextureDimension::Cube && desc.ArrayLayers != 1) ||
             (desc.Dimension == RenderHardware::TextureDimension::Cube && desc.Width != desc.Height))
             throw std::invalid_argument("RenderGraph: invalid texture description '" + name + "'");

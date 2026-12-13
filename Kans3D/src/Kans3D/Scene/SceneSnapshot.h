@@ -41,6 +41,7 @@ namespace Kans
         std::optional<PrefabAttachmentComponent>         PrefabParent;
         std::optional<DirLightComponent>                 DirLight;
         std::optional<PointLightComponent>               PointLight;
+        std::optional<ReflectionProbeComponent>                ReflectionProbe;
         std::optional<SpotLightComponent>                SpotLight;
         std::optional<AreaLightComponent>                AreaLight;
         std::optional<FogVolumeComponent>                FogVolume;

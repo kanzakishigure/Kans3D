@@ -85,7 +85,8 @@ namespace Kans::RenderHardware
     {
         Texture2D,
         Cube,
-        Texture3D
+        Texture3D,
+        CubeArray
     };
     enum class Filter
     {
@@ -290,7 +291,7 @@ namespace Kans::RenderHardware
         TextureDimension Dimension   = TextureDimension::Texture2D;
         Format           PixelFormat = Format::RGBA8Unorm;
         TextureUsage     Usage       = TextureUsage::Sampled;
-        uint32_t         ArrayLayers = 1; // Cube has six faces; cube arrays are not supported.
+        uint32_t         ArrayLayers = 1; // Cube uses 1. CubeArray counts faces (6 * slice + face).
         uint32_t         Samples     = 1; // 1, 2, 4 or 8. Multisampled images have one mip and are 2D.
         uint32_t         Depth       = 1; // 3D extent; array layers must be one for Texture3D.
         std::string      DebugName {};
@@ -433,6 +434,7 @@ namespace Kans::RenderHardware
         std::optional<TextureSubresource> Subresource;
         TextureAspect                     Aspect = TextureAspect::Default;
         Handle<AccelerationStructure> Structure;
+        bool AsCubeArray = false; // Expose an existing cube as a single-slice array.
     };
     struct BindGroupDesc
     {
@@ -782,6 +784,7 @@ namespace Kans::RenderHardware
     class Device
     {
     public:
+        virtual bool SupportsCubeArrays() const { return false; }
         virtual RayTracingCapabilities GetRayTracingCapabilities() const { return {}; }
         virtual Handle<AccelerationStructure> CreateBottomLevel(const BottomLevelDesc&)
         { throw std::runtime_error("Acceleration structures unavailable"); }
