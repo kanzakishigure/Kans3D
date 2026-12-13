@@ -31,7 +31,7 @@ void main()
     vec3 lit = MyGraph(N, m.Direction);
     vec3 shade = m.Found ? MyGraph(N, -m.Direction) : u_Toon.ShadeColour;
     float vis = ToonMainLightVisibility(m, WorldPosition, N);
-    vec3 ambient = max(shade * p.AmbientStrength * KansAmbientIrradiance(N), shade * p.ShadeFloor);
+    vec3 ambient = max(shade * p.AmbientStrength * KansAmbientIrradiance(WorldPosition,N,normalize(viewDir)), shade * p.ShadeFloor);
     vec3 base = ambient + mix(shade * dot(m.Radiance, TOON_SURFACE_LUMA), lit * m.Radiance, vis);
     vec3 colour = base + ToonFillLift(WorldPosition, N, viewDir, base, lit, m, p);
     Color = vec4(ToonSurfaceCapBrightness(colour, p.MaxBrightness), 1.0);

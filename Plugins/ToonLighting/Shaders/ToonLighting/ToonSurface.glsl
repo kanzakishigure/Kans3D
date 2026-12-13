@@ -273,7 +273,7 @@ vec3 ToonSurfaceEvaluate(vec3 worldPos, vec3 referencePoint, vec3 normal, vec3 v
         max(p.RimStrength, 0.0) * (1.0 - smoothstep(0.0, rimWidth, max(dot(geometricNormal, V), 0.0))) : 0.0;
     vec3 ambient = vec3(0.0);
     if (p.AmbientStrength > 0.0)
-        ambient = shadeColour * KansAmbientIrradiance(N) * p.AmbientStrength;
+        ambient = shadeColour * KansAmbientIrradiance(worldPos,N,V) * p.AmbientStrength;
     vec3 base = max(ambient, shadeColour * clamp(p.ShadeFloor, 0.0, 1.0));
 
     ToonSurfaceLights lights = ToonSurfaceForwardLights(p.MaxLights);
