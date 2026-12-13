@@ -169,7 +169,7 @@ struct VKShader final : Shader
                         const auto& nativeType = reflection.get_type(resource.type_id);
                         const bool bindless = !nativeType.array.empty();
                         Require(!bindless ||
-                                    (module.Stage == Kans::ShaderProductStage::Fragment &&
+                                    ((module.Stage == Kans::ShaderProductStage::Fragment || module.Stage == Kans::ShaderProductStage::Compute) &&
                                      Memory.Owner->Native.BindlessTextureLimit &&
                                      type == BindingType::CombinedTextureSampler &&
                                      nativeType.array.size() == 1 && nativeType.array.front() == 0),
@@ -266,7 +266,7 @@ struct VKShader final : Shader
                     auto found = std::find_if(Bindings.begin(), Bindings.end(), [&](const auto& b) {
                         return b.Group == binding.Set && b.Slot == binding.Binding;
                     });
-                    Require(found != Bindings.end() && binding.Count == 1 && found->Bytes == binding.BlockBytes &&
+                    Require(found != Bindings.end() && binding.Count == (found->Bindless ? 0u : 1u) && found->Bytes == binding.BlockBytes &&
                                 found->Type == (binding.Kind == Kans::ShaderBindingKind::UniformBuffer ?
                                                     BindingType::UniformBuffer :
                                                 binding.Kind == Kans::ShaderBindingKind::StorageBuffer ?
@@ -338,7 +338,7 @@ struct VKLayout final : BindGroupLayout
                 {entry.Slot,
                  LayoutDescriptorType(Desc.Group, entry.Type),
                  entry.BindlessCount ? entry.BindlessCount : 1,
-                 VkShaderStageFlags(entry.BindlessCount ? VK_SHADER_STAGE_FRAGMENT_BIT : VK_SHADER_STAGE_ALL),
+                 VkShaderStageFlags(entry.BindlessCount ? VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_ALL),
                  nullptr});
             flags.push_back(entry.BindlessCount ?
                                 VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
@@ -1006,7 +1006,8 @@ struct VKComputePipeline final : ComputePipeline
             for (const auto& l : Desc.GroupLayouts)
                 if (l->GetDesc().Group == binding.Group)
                     for (const auto& entry : l->GetDesc().Entries)
-                        found |= entry.Slot == binding.Slot && entry.Type == binding.Type;
+                        found |= entry.Slot == binding.Slot && entry.Type == binding.Type &&
+                                 binding.Bindless == (entry.BindlessCount != 0);
             Require(found, "Compute pipeline layout disagrees with reflected binding");
         }
         if (std::find(layouts.begin(), layouts.end(), VK_NULL_HANDLE) != layouts.end())

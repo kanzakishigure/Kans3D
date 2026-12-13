@@ -105,7 +105,10 @@ namespace Kans
     {
         uint64_t BlasCount = 0, BlasBytes = 0, CompactedBytes = 0;
         uint64_t BlasBuilt = 0, TrianglesBuilt = 0, Pending = 0;
-        uint64_t Instances = 0, TlasBytes = 0, ScratchBytes = 0, ExcludedDeformable = 0;
+        uint64_t Instances = 0, TlasBytes = 0, ScratchBytes = 0;
+        uint64_t DeformableBlasCount = 0, DeformableBlasBytes = 0, DeformableRefits = 0, DeformableRebuilds = 0;
+        uint64_t StaleDeformable = 0, SharedDeformations = 0, DeformationDispatches = 0;
+        uint64_t AlphaTestedGeometries = 0, ExcludedTransparentSections = 0, AlphaTestFallbacks = 0;
         double PreparationMilliseconds = 0;
     };
     struct FrameStatistics

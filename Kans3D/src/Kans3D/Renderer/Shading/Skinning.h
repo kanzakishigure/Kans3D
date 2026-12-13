@@ -26,10 +26,10 @@ namespace Kans
                                                                 bool normalLines          = false);
     std::variant<ShaderData, AssetError> MakeSkinnedShader(const ShaderData&, bool smoothNormalFallback = false);
     std::variant<ShaderData, AssetError> MakeDeformedShadowShader(const ShaderData&);
-    std::string                          ShadowSkinningComputeGLSL(bool attributes, bool smoothStream);
-    inline constexpr uint32_t            ShadowPositionStride    = 3 * sizeof(float);
-    inline constexpr uint32_t            ShadowDeformedStride    = 13 * sizeof(float);
-    inline constexpr uint32_t            ShadowSkinningGroupSize = 64;
+    std::string                          SkinningComputeGLSL(bool attributes, bool smoothStream);
+    inline constexpr uint32_t            PositionStride    = 3 * sizeof(float);
+    inline constexpr uint32_t            DeformedStride    = 13 * sizeof(float);
+    inline constexpr uint32_t            SkinningGroupSize = 64;
     RenderHardware::Handle<RenderHardware::BindGroupLayout> SkinningLayout(RenderHardware::Device&);
     void   BindSkinning(RenderHardware::Device&,
                         RenderHardware::CommandList&,

@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
+#include "Kans3D/Renderer/Shading/FrameDeformation.h"
 #include <cstdlib>
 #include <cstring>
 #include <glm/gtc/matrix_transform.hpp>
@@ -529,175 +530,6 @@ namespace Kans
             crop[3][1] = (float(size) - 2.f * border.Y - border.Height) / border.Height;
             return crop * matrix;
         }
-
-        struct ShadowDeformation
-        {
-            Handle<RenderHardware::Buffer> Vertices;
-            GraphBuffer                    Resource;
-            uint32_t                       Stride = 0;
-        };
-
-        class ShadowSkinning
-        {
-            struct Dispatch
-            {
-                Handle<ComputePipeline> Pipeline;
-                Handle<BindGroup>       Group;
-                uint32_t                Vertices, Width, Height;
-            };
-
-        public:
-            ShadowSkinning(RenderGraph&      graph,
-                           RenderFrame&      frame,
-                           Device&           device,
-                           ShadowResources&  shadows,
-                           ShadowStatistics& stats) :
-                m_Graph(graph), m_Frame(frame), m_Device(device), m_Shadows(shadows), m_Stats(stats)
-            {}
-
-            const ShadowDeformation& Get(const GpuMesh&                        mesh,
-                                         const Handle<RenderHardware::Buffer>& palette,
-                                         const Ref<const SkinningPose>&        pose,
-                                         bool                                  attributes)
-            {
-                const auto [entry, inserted] = m_Meshes.try_emplace({&mesh, palette.get()});
-                auto& deformation            = entry->second;
-                if (!inserted)
-                    return deformation;
-
-                const bool                                          smooth = attributes && bool(mesh.SmoothNormals);
-                std::array<Handle<RenderHardware::Buffer>, 5> inputs {mesh.Vertices,
-                                                                      mesh.Skin,
-                                                                      palette,
-                                                                      mesh.MorphDeltas ? mesh.MorphDeltas : palette,
-                                                                      smooth ? mesh.SmoothNormals : palette};
-                const auto                                          limit = m_Device.GetBufferLimits();
-                const auto stride = attributes ? ShadowDeformedStride : ShadowPositionStride;
-                const auto bytes  = uint64_t(mesh.VertexCount) * stride;
-                if (!bytes || bytes > (std::min)(limit.MaxBufferBytes, limit.MaxStorageBytes) ||
-                    std::any_of(inputs.begin(), inputs.end(), [&](const auto& buffer) {
-                        return !buffer || !(uint32_t(buffer->GetDesc().Usage) & uint32_t(BufferUsage::Storage)) ||
-                               buffer->GetDesc().Bytes > limit.MaxStorageBytes;
-                    }))
-                    return deformation;
-
-                const auto groups = 1 + (mesh.VertexCount - 1) / ShadowSkinningGroupSize;
-                const auto count  = m_Device.GetComputeLimits().MaxGroupCount;
-                if (!count[0] || !count[1] || uint64_t(groups) > uint64_t(count[0]) * count[1])
-                    return deformation;
-                const auto width = (std::min)(groups, count[0]);
-
-                auto& pipeline = m_Shadows.SkinningPipelines[attributes ? (smooth ? 2 : 1) : 0];
-                if (!pipeline)
-                {
-                    const auto* name = !attributes ? "Shadow skinning positions" :
-                                       smooth      ? "Shadow skinning with smooth normals" :
-                                                     "Shadow skinning attributes";
-                    const auto& shader =
-                        GetInternalComputeShaderData(name, ShadowSkinningComputeGLSL(attributes, smooth));
-                    if (const auto* error = std::get_if<AssetError>(&shader))
-                        throw std::runtime_error(error->Message);
-                    // These buffers are bound whole. Set 1 avoids consuming dynamic descriptor slots.
-                    BindGroupLayoutDesc layout {1};
-                    for (uint32_t i = 0; i < inputs.size(); ++i)
-                        layout.Entries.push_back({i, BindingType::ReadOnlyStorageBuffer});
-                    layout.Entries.push_back({uint32_t(inputs.size()), BindingType::StorageBuffer});
-                    pipeline = m_Device.CreateComputePipeline({m_Device.CreateShader(std::get<ShaderData>(shader)),
-                                                               {m_Device.CreateBindGroupLayout(layout)},
-                                                               sizeof(uint32_t),
-                                                               name});
-                }
-                Handle<RenderHardware::Buffer> output;
-                try
-                {
-                    if (!m_Frame.UniformStorage)
-                        m_Frame.UniformStorage = m_Frame.Services.AcquireFrameUniforms();
-                    output = m_Frame.UniformStorage->AcquireBuffer(m_Device,
-                                                                   {size_t(bytes),
-                                                                    BufferUsage::Vertex | BufferUsage::Storage,
-                                                                    MemoryUsage::DeviceLocal,
-                                                                    "Shadow deformed vertices"});
-                    if (palette != mesh.BindPalette)
-                    {
-                        // A retained compute descriptor must not pin the mutable palette in the asset cache.
-                        // Snapshot the packed palette into this lease and reuse its descriptor after the fence.
-                        auto& snapshot = m_Palettes[palette.get()];
-                        if (!snapshot)
-                        {
-                            const auto& data   = m_Frame.Assets()->GetSkinningPaletteData(pose, &mesh);
-                            auto        upload = m_Frame.UniformStorage->AcquireBuffer(m_Device,
-                                                                                       {palette->GetDesc().Bytes,
-                                                                                        BufferUsage::Storage,
-                                                                                        MemoryUsage::Upload,
-                                                                                        "Shadow skinning palette"});
-                            upload->Write(0, data.data(), data.size() * sizeof(glm::mat4));
-                            snapshot = std::move(upload);
-                        }
-                        inputs[2] = snapshot;
-                        if (!mesh.MorphDeltas)
-                            inputs[3] = snapshot;
-                        if (!smooth)
-                            inputs[4] = snapshot;
-                    }
-                }
-                catch (const std::runtime_error&)
-                {
-                    return deformation;
-                }
-                deformation = {output, m_Graph.ImportBuffer("Shadow deformed vertices", output), stride};
-                if (!m_Dispatches)
-                {
-                    m_Dispatches = std::make_shared<std::vector<Dispatch>>();
-                    m_Pass       = m_Graph.AddPass(
-                        "Shadow skinning",
-                        GraphPassKind::Compute,
-                        {},
-                        [jobs = m_Dispatches, storage = m_Frame.UniformStorage](auto& c) {
-                            c.Commands.Retain(storage);
-                            for (const auto& job : *jobs)
-                            {
-                                c.Commands.BindComputePipeline(job.Pipeline);
-                                c.Commands.BindGroup(job.Group);
-                                c.Commands.PushConstants(0, &job.Vertices, sizeof(job.Vertices));
-                                c.Commands.Dispatch(job.Width, job.Height, 1);
-                            }
-                        },
-                        false,
-                        RenderGraph::Recording::Parallel);
-                }
-                BindGroupDesc group {pipeline->GetDesc().GroupLayouts.front()};
-                for (uint32_t i = 0; i < inputs.size(); ++i)
-                {
-                    const auto& buffer = inputs[i];
-                    const auto  id     = m_Graph.ImportBuffer("Shadow skinning input", buffer);
-                    if (m_Inputs.insert(id.Index).second)
-                        m_Graph.AddUse(m_Pass, {id, GraphAccess::StorageRead});
-                    group.Entries.push_back({i, buffer, 0, buffer->GetDesc().Bytes});
-                }
-                m_Graph.AddUse(m_Pass, {deformation.Resource, GraphAccess::StorageWrite});
-                group.Entries.push_back({uint32_t(inputs.size()), output, 0, size_t(bytes)});
-                m_Dispatches->push_back({pipeline,
-                                         m_Frame.UniformStorage->Group(m_Device, group),
-                                         mesh.VertexCount,
-                                         width,
-                                         1 + (groups - 1) / width});
-                ++m_Stats.SkinningDispatches;
-                m_Stats.SkinningBytes += bytes;
-                return deformation;
-            }
-
-        private:
-            RenderGraph&                                                                          m_Graph;
-            RenderFrame&                                                                          m_Frame;
-            std::unordered_map<const RenderHardware::Buffer*, Handle<RenderHardware::Buffer>>     m_Palettes;
-            Device&                                                                               m_Device;
-            ShadowResources&                                                                      m_Shadows;
-            ShadowStatistics&                                                                     m_Stats;
-            GraphPass                                                                             m_Pass = 0;
-            std::shared_ptr<std::vector<Dispatch>>                                                m_Dispatches;
-            std::unordered_set<uint32_t>                                                          m_Inputs;
-            std::map<std::pair<const GpuMesh*, const RenderHardware::Buffer*>, ShadowDeformation> m_Meshes;
-        };
 
         const char*                     DepthVertex         = R"(#version 450
 #include <Kans3D/Engine.glsl>
@@ -1614,7 +1446,7 @@ void main() {
         };
         MeshInstanceBatches            casterBatches;
         std::vector<InstanceMatrices>  shadowMatrices;
-        ShadowSkinning                     skinning(graph, frame, *device, *shadows, view.ShadowStats);
+        FrameDeformation skinning(graph, frame.Assets(), *device, &view.ShadowStats);
         const auto*                        skinningSwitch = std::getenv("KANS_SHADOW_SKINNING");
         const bool                         shareSkinning  = !skinningSwitch || std::string_view(skinningSwitch) != "0";
         std::unordered_set<const GpuMesh*> authoredDeformation;

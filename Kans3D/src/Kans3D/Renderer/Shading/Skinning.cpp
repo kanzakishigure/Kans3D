@@ -42,11 +42,11 @@ namespace Kans
                                                 ShaderText::Skinning_uint_vertex_uint_gl);
     }
 
-    std::string ShadowSkinningComputeGLSL(bool attributes, bool smoothStream)
+    std::string SkinningComputeGLSL(bool attributes, bool smoothStream)
     {
         auto source = std::string(R"(#version 450
 layout(local_size_x=)") +
-                      std::to_string(ShadowSkinningGroupSize) + R"() in;
+                      std::to_string(SkinningGroupSize) + R"() in;
 layout(push_constant) uniform Work { uint VertexCount; };
 layout(set=1,binding=0,std430) readonly buffer RawVertices { float rawVertices[]; };
 struct Influence { uvec4 Joints; vec4 Weights; };

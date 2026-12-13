@@ -69,7 +69,6 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Sampler>                         Compare, Raw, CookieSampler;
         RenderHardware::Handle<RenderHardware::Texture>                         Spots, Cookies;
         std::map<std::string, RenderHardware::Handle<RenderHardware::Pipeline>> DepthPipelines;
-        std::array<RenderHardware::Handle<RenderHardware::ComputePipeline>, 3>  SkinningPipelines;
         std::map<std::string, StaticShadowCache>                                StaticCaches;
         std::map<const RenderHardware::Texture*, StaticShadowImage>             StaticImages;
         SpotShadowSelection                                                     SpotSelection;

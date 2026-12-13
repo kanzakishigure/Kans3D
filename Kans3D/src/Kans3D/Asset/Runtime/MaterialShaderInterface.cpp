@@ -22,6 +22,44 @@ namespace Kans
                 {"Kans3D/RayQuery.glsl", R"(#ifndef KANS_RAY_QUERY_GLSL
 #define KANS_RAY_QUERY_GLSL
 #extension GL_EXT_ray_query : require
+// Scene queries define KANS_RAY_ALPHA and bind the instance and geometry tables
+// at set 0 slots 2 and 3, plus the standard material texture array at set 1.
+#if defined(KANS_RAY_GEOMETRY) || defined(KANS_RAY_ALPHA)
+#extension GL_EXT_buffer_reference2 : require
+layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer KansVertices { float values[]; };
+layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer KansIndices { uint ids[]; };
+struct KansGeometry {
+    KansIndices indices;
+    KansVertices vertices;
+    uint indexBytes, firstIndex, uvOffset, stride;
+    uint alphaTexture;
+    float factor, cutoff;
+    uint padding;
+};
+layout(set=0,binding=2,std430) readonly buffer KansRecords { uvec4 records[]; };
+layout(set=0,binding=3,std430) readonly buffer KansSections { KansGeometry sections[]; };
+uint KansVertex(KansGeometry g, uint i) {
+    uint index = g.firstIndex + i;
+    if (g.indexBytes == 4u) return g.indices.ids[index];
+    return (g.indices.ids[index >> 1] >> (16u * (index & 1u))) & 65535u;
+}
+#ifdef KANS_RAY_ALPHA
+#extension GL_EXT_nonuniform_qualifier : require
+layout(set=1,binding=1) uniform sampler2D kans_MaterialTextures[];
+vec2 KansUV(KansGeometry g, uint i) {
+    uint base = (KansVertex(g, i) * g.stride + g.uvOffset) / 4u;
+    return vec2(g.vertices.values[base], g.vertices.values[base+1]);
+}
+bool KansAlphaPass(uint instance, uint geometry, uint primitive, vec2 b) {
+    KansGeometry g = sections[records[instance].z + geometry];
+    if (g.alphaTexture == 0xffffffffu) return true;
+    uint i = primitive * 3u;
+    vec2 uv = KansUV(g,i) * (1.0-b.x-b.y) + KansUV(g,i+1) * b.x + KansUV(g,i+2) * b.y;
+    float alpha = textureLod(kans_MaterialTextures[nonuniformEXT(g.alphaTexture)], uv, 0.0).a;
+    return alpha * g.factor >= g.cutoff;
+}
+#endif
+#endif
 struct KansRayHit {
     float t;
     uint customIndex;
@@ -35,7 +73,14 @@ bool KansClosestHit(accelerationStructureEXT scene, uint mask, vec3 origin, floa
     rayQueryEXT query;
     rayQueryInitializeEXT(query, scene, flags, mask, origin, tMin, direction, tMax);
     while (rayQueryProceedEXT(query)) {
-        // Non-opaque candidates await alpha testing.
+        if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionTriangleEXT
+#ifdef KANS_RAY_ALPHA
+            && KansAlphaPass(rayQueryGetIntersectionInstanceCustomIndexEXT(query, false),
+                             rayQueryGetIntersectionGeometryIndexEXT(query, false),
+                             rayQueryGetIntersectionPrimitiveIndexEXT(query, false),
+                             rayQueryGetIntersectionBarycentricsEXT(query, false))
+#endif
+        ) rayQueryConfirmIntersectionEXT(query);
     }
     if (rayQueryGetIntersectionTypeEXT(query, true) != gl_RayQueryCommittedIntersectionTriangleEXT)
         return false;
@@ -52,7 +97,14 @@ bool KansAnyHit(accelerationStructureEXT scene, uint mask, vec3 origin, float tM
     rayQueryEXT query;
     rayQueryInitializeEXT(query, scene, gl_RayFlagsTerminateOnFirstHitEXT, mask, origin, tMin, direction, tMax);
     while (rayQueryProceedEXT(query)) {
-        // Non-opaque candidates await alpha testing.
+        if (rayQueryGetIntersectionTypeEXT(query, false) == gl_RayQueryCandidateIntersectionTriangleEXT
+#ifdef KANS_RAY_ALPHA
+            && KansAlphaPass(rayQueryGetIntersectionInstanceCustomIndexEXT(query, false),
+                             rayQueryGetIntersectionGeometryIndexEXT(query, false),
+                             rayQueryGetIntersectionPrimitiveIndexEXT(query, false),
+                             rayQueryGetIntersectionBarycentricsEXT(query, false))
+#endif
+        ) rayQueryConfirmIntersectionEXT(query);
     }
     return rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
 }

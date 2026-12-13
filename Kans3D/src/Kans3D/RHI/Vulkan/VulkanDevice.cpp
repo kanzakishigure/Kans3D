@@ -1990,7 +1990,12 @@ namespace Kans::RenderHardware
             void UseBindlessTexture(const Handle<Texture>& image) override
             {
                 Mutable();
-                Require(Rendering, "Bindless texture use requires active rendering");
+                if (!Rendering && BoundCompute)
+                {
+                    ComputeTextures.push_back(Cast<VKTexture>(image, Owner));
+                    return;
+                }
+                Require(Rendering, "Bindless texture use requires rendering or a compute pipeline");
                 for (const auto& color : RenderingInfo.Colors)
                     Require(image != color.Target, "Sampling a color attachment is unsupported");
                 auto texture = Cast<VKTexture>(image, Owner);

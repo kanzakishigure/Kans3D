@@ -59,6 +59,8 @@ namespace Kans
     {
         bool Enabled = true;
         uint64_t TriangleBudget = 2000000;
+        uint64_t DeformableTriangleBudget = 1000000;
+        uint32_t DeformableRebuildInterval = 60;
     };
 
     struct RenderResource

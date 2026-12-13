@@ -1,7 +1,9 @@
 #include "kspch.h"
 #include "RayTracingScene.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
+#include "Kans3D/Renderer/Shading/FrameDeformation.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/ViewTarget.h"
 
@@ -19,32 +21,128 @@ namespace Kans
                 result->Write(0, rows.data(), rows.size() * sizeof(T));
             return result;
         }
-        struct Section
+
+        struct MeshBuild
         {
-            uint64_t Vertices, Indices;
+            RH::BottomLevelDesc                            Desc;
+            std::vector<uint32_t>                          Layout;
+            std::vector<RayTracingScene::GeometryRecord>   Records;
+            std::vector<std::shared_ptr<BindlessMaterial>> Materials;
+            uint64_t                                       Triangles  = 0;
+            uint8_t                                        Mask       = 0;
+            bool                                           Attributes = false;
+            uint32_t                                       FirstSlot  = 0;
+            Bounds                                         LocalBounds;
         };
 
-        RH::BottomLevelDesc Describe(const GpuMesh& mesh, const std::shared_ptr<StaticGeometry>& pool)
+        MeshBuild Describe(const RenderView&                      view,
+                           const GpuMesh&                         mesh,
+                           const std::shared_ptr<StaticGeometry>& pool,
+                           const RenderWorld::DrawProxy*          draws,
+                           size_t                                 count,
+                           bool                                   dynamic,
+                           bool                                   whole,
+                           RayTracingStatistics&                  stats)
         {
-            RH::BottomLevelDesc desc;
-            desc.AllowCompaction  = true;
-            desc.DebugName        = "Rigid mesh BLAS";
-            const uint32_t stride = mesh.VertexBindings.front().Stride;
-            for (uint32_t i = 0; i < mesh.Sections.size(); ++i)
+            MeshBuild      build;
+            auto*          assets      = view.Assets.get();
+            const auto&    original    = pool ? pool->Vertices : mesh.Vertices;
+            const auto&    indices     = pool ? pool->Indices : mesh.Indices;
+            const uint32_t stride      = mesh.VertexBindings.front().Stride;
+            const size_t   offset      = size_t(pool ? pool->VertexOffset : 0) * stride;
+            build.Desc.AllowCompaction = !dynamic;
+            build.Desc.AllowUpdate     = dynamic;
+            build.Desc.PreferFastTrace = !dynamic;
+            build.Desc.DebugName       = dynamic ? "Deformable mesh BLAS" : "Rigid mesh BLAS";
+            for (size_t j = 0; j < (whole ? mesh.Sections.size() : count); ++j)
             {
-                auto range = mesh.IndexRange(i, 0);
-                desc.Geometries.push_back({pool ? pool->Vertices : mesh.Vertices,
-                                           size_t(pool ? pool->VertexOffset : 0) * stride,
-                                           stride,
-                                           mesh.VertexCount,
-                                           pool ? pool->Indices : mesh.Indices,
-                                           (size_t(pool ? pool->FirstIndex : 0) + range.FirstIndex) * sizeof(uint32_t),
-                                           RH::IndexType::Uint32,
-                                           range.IndexCount});
+                const auto&    draw    = draws[whole ? 0 : j];
+                const uint32_t section = whole ? uint32_t(j) : draw.Section;
+                if (section >= mesh.Sections.size())
+                    continue;
+                auto range = mesh.IndexRange(section, 0);
+                if (!range.IndexCount)
+                    continue;
+                auto        it      = view.MaterialResources.find(draw.Material);
+                const auto* binding = it != view.MaterialResources.end() ? it->second.Bindings.get() :
+                                      assets ? assets->GetMaterialBindings(draw.Material, false) :
+                                               nullptr;
+                if (binding && assets && draw.Parameters)
+                    binding = assets->GetInstanceMaterialBindings(*binding, draw.Parameters);
+                auto mode = binding ? binding->Render.AlphaMode : MaterialAlphaMode::Opaque;
+                if (IsTransparentMaterial(mode))
+                {
+                    ++stats.ExcludedTransparentSections;
+                    continue;
+                }
+                const auto* shader = it != view.MaterialResources.end() ? it->second.Shader.get() :
+                                     assets && binding                  ? assets->GetShader(binding->Shader) :
+                                                                          nullptr;
+                if (mesh.Skin && shader && binding)
+                    for (auto& pass : shader->Passes)
+                        build.Attributes |= pass.Tag == "ShadowCaster" && binding->PassEnabled(pass.Name);
+                const uint32_t                  first = (pool ? pool->FirstIndex : 0) + range.FirstIndex;
+                RayTracingScene::GeometryRecord row {indices->GetDeviceAddress(),
+                                                     original->GetDeviceAddress() + offset,
+                                                     4,
+                                                     first,
+                                                     offsetof(MeshVertexData, UV),
+                                                     stride,
+                                                     UINT32_MAX,
+                                                     1,
+                                                     0};
+                if (mode == MaterialAlphaMode::Mask || mode == MaterialAlphaMode::Dithered)
+                {
+                    if (assets && it == view.MaterialResources.end() && !IsStandardShader(binding->Shader))
+                    {
+                        binding = assets->GetMaterialBindings(draw.Material, true);
+                        if (binding && draw.Parameters)
+                            binding = assets->GetInstanceMaterialBindings(*binding, draw.Parameters);
+                        shader = binding ? assets->GetShader(binding->Shader) : nullptr;
+                    }
+                    auto material = assets && shader ? assets->GetBindlessMaterial(*shader, *binding, 0) : nullptr;
+                    if (material)
+                    {
+                        row.AlphaTexture = material->BaseColorTexture;
+                        row.AlphaFactor  = material->AlphaFactor;
+                        row.Cutoff       = mode == MaterialAlphaMode::Dithered ? 0.5f : binding->Render.AlphaCutoff;
+                        build.Materials.push_back(material);
+                    }
+                    else
+                        ++stats.AlphaTestFallbacks;
+                }
+                const bool opaque = row.AlphaTexture == UINT32_MAX;
+                build.Mask |= opaque ? 1 : 2;
+                if (build.Records.empty())
+                    build.FirstSlot = mesh.Sections[section].MaterialSlot;
+                build.Layout.push_back(section * 2 + opaque);
+                build.Records.push_back(row);
+                build.Desc.Geometries.push_back({original,
+                                                 offset,
+                                                 stride,
+                                                 mesh.VertexCount,
+                                                 indices,
+                                                 size_t(first) * 4,
+                                                 RH::IndexType::Uint32,
+                                                 range.IndexCount,
+                                                 opaque});
+                build.Triangles += range.IndexCount / 3;
+                build.LocalBounds.Expand(draw.LocalBounds);
             }
-            return desc;
+            return build;
         }
     } // namespace
+
+    RayTracingStatistics RayTracingScene::Statistics() const
+    {
+        auto stats = m_Stats;
+        if (auto cache = m_Deformations.lock(); cache && cache->Serial == m_Serial)
+        {
+            stats.SharedDeformations    = cache->Shared;
+            stats.DeformationDispatches = cache->Dispatches;
+        }
+        return stats;
+    }
 
     bool RayTracingScene::Available(const RH::Device& device, const RenderWorld& world)
     {
@@ -79,7 +177,7 @@ namespace Kans
             });
         }
         scene->m_Consumed = true;
-        auto serial = device->GetFrameSerials().first;
+        auto serial       = device->GetFrameSerials().first;
         if (!scene->m_Top || scene->m_Serial != serial)
             scene->Prepare(graph, world, view, serial);
         // The instance table represents the TLAS and its matching custom indices as one graph resource.
@@ -97,91 +195,229 @@ namespace Kans
         m_Stats               = {};
         m_Instances.clear();
         m_Records.clear();
-        std::vector<Section>   sections;
+        std::vector<std::shared_ptr<void>> leases;
+        m_Geometries.clear();
+        m_Materials.reset();
+        m_Images.clear();
         std::vector<glm::mat4> normals;
         std::vector<Bottom*>   builds, compactions;
-        uint64_t               remaining = world.Settings.RayTracing.TriangleBudget;
-        for (const auto& proxy : world.CollectDraws(0, view.HiddenHierarchy))
+        struct Update
         {
-            // Draw proxies expand sections. Each BLAS already contains all sections.
-            if (proxy.Section != 0)
-                continue;
-            if (proxy.SkinPose || proxy.Mesh.Stream)
-            {
-                ++m_Stats.ExcludedDeformable;
-                continue;
-            }
+            RH::Handle<RH::AccelerationStructure>   Target;
+            bool                                    Refit;
+            std::vector<RH::RayTracingGeometryDesc> Inputs;
+        };
+        std::vector<Update>          updates;
+        std::vector<GraphUse>        inputs;
+        std::unordered_set<uint32_t> reads;
+        auto*                        assets = view.Assets.get();
+        FrameDeformation             deformation(graph, assets, *m_Device);
+        const auto&                  settings = world.Settings.RayTracing;
+        uint64_t remaining = settings.TriangleBudget, dynamicRemaining = settings.DeformableTriangleBudget;
+        auto     draws = world.CollectDraws(0, view.HiddenHierarchy);
+        std::map<std::pair<uint64_t, uint64_t>, uint32_t> occurrences;
+        for (size_t begin = 0, end; begin < draws.size(); begin = end)
+        {
+            const auto&    proxy  = draws[begin];
+            const uint64_t entity = proxy.EntityID;
+            end                   = begin + 1;
+            while (end < draws.size() && draws[end].EntityID == proxy.EntityID && draws[end].Mesh == proxy.Mesh &&
+                   draws[end].Section > draws[end - 1].Section)
+                ++end;
             auto  resource = view.MeshResources.find(proxy.Mesh);
             auto* mesh     = resource != view.MeshResources.end() ? resource->second.get() :
-                             view.Assets                          ? view.Assets->GetMesh(proxy.Mesh, false) :
+                             assets                               ? assets->GetMesh(proxy.Mesh, false) :
                                                                     nullptr;
             if (!mesh)
                 continue;
-            if (mesh->HasSkeletonSkin || mesh->Skin || !mesh->MorphTargets.empty())
-            {
-                ++m_Stats.ExcludedDeformable;
-                continue;
-            }
-            if (!mesh->GeometryIdentity())
+            const auto& stream  = proxy.Mesh.Stream;
+            const auto& pose    = proxy.SkinPose;
+            const bool  dynamic = pose || stream || mesh->Skin || mesh->HasSkeletonSkin || !mesh->MorphTargets.empty();
+            if (!dynamic && !mesh->GeometryIdentity())
                 mesh->EnsureBuffers();
-            auto& bottom = m_Bottoms[mesh->GeometryIdentity()];
-            if (bottom.LastUse != generation)
+            auto pool = dynamic ? nullptr : assets ? assets->GetStaticGeometry(proxy.Mesh, *mesh) : mesh->Geometry;
+            if (!pool)
+                mesh->EnsureBuffers();
+            auto original = pool ? pool->Vertices : mesh->Vertices;
+            auto indices  = pool ? pool->Indices : mesh->Indices;
+
+            // Procedural draws may supply a single material for the entire mesh.
+            const bool whole = end == begin + 1 && !proxy.Section && !stream && !world.GetAssetManager();
+            auto       build = Describe(view, *mesh, pool, &draws[begin], end - begin, dynamic, whole, m_Stats);
+            if (!build.Triangles)
+                continue;
+            const uint64_t root     = proxy.InstanceRoot;
+            auto&          bottom   = dynamic ? m_Dynamic[{entity, root, occurrences[{entity, root}]++}] :
+                                                m_Bottoms[{mesh->GeometryIdentity(), build.Layout}];
+            const bool     visiting = bottom.LastUse != generation;
+            bottom.LastUse          = generation;
+            if (!visiting && !bottom.Structure)
+                continue;
+            const auto version       = pose ? pose->Version : 0;
+            const auto streamVersion = stream ? stream->Version : 0;
+            const auto extent =
+                build.LocalBounds.IsValid() ? build.LocalBounds.Max - build.LocalBounds.Min : glm::vec3(0);
+            const float volume   = extent.x * extent.y * extent.z;
+            bool        topology = !bottom.Structure;
+            if (dynamic && bottom.Structure)
             {
-                bottom.LastUse = generation;
-                if (!bottom.Structure)
+                const auto& old = std::get<RH::BottomLevelDesc>(bottom.Structure->GetDesc()).Geometries;
+                topology        = (!stream && original != bottom.Original) || old.size() != build.Records.size();
+                for (size_t i = 0; !topology && i < old.size(); ++i)
                 {
-                    uint64_t triangles = 0;
-                    for (auto& section : mesh->Sections)
-                        triangles += section.IndexCount / 3;
-                    // Only oversized meshes may carry credit. Normal builds must fit this frame.
-                    if (triangles > remaining)
+                    const auto& next = build.Desc.Geometries[i];
+                    topology         = old[i].VertexCount != next.VertexCount || old[i].IndexCount != next.IndexCount ||
+                                       old[i].IndexOffset != next.IndexOffset || old[i].Opaque != next.Opaque;
+                }
+            }
+            const bool dirty = topology || (dynamic && (bottom.Version != version || bottom.StreamVersion != streamVersion ||
+                                                  bottom.Stream.lock() != stream || bottom.Pose.lock() != pose ||
+                                                  (pose && bottom.Weights != pose->MorphWeights)));
+            bool stale = false;
+            if (dirty)
+            {
+                auto& budget = dynamic ? dynamicRemaining : remaining;
+                auto  limit  = dynamic ? settings.DeformableTriangleBudget : settings.TriangleBudget;
+                if (build.Triangles > budget)
+                {
+                    if (build.Triangles > limit)
                     {
-                        ++m_Stats.Pending;
-                        if (triangles <= world.Settings.RayTracing.TriangleBudget)
+                        bottom.Credit += budget;
+                        budget = 0;
+                    }
+                    if (bottom.Credit < build.Triangles)
+                    {
+                        if (!bottom.Structure)
+                        {
+                            ++m_Stats.Pending;
                             continue;
-                        bottom.Credit += remaining;
-                        remaining = 0;
-                        if (bottom.Credit < triangles)
-                            continue;
-                        --m_Stats.Pending;
+                        }
+                        ++m_Stats.StaleDeformable;
+                        stale = true;
+                    }
+                }
+                else
+                    budget -= build.Triangles;
+            }
+            if (dirty && !stale)
+            {
+                bottom.Credit    = 0;
+                bottom.PoolLease = pool;
+                if (dynamic)
+                {
+                    auto palette = assets && mesh->Skin ? assets->GetSkinningPalette(pose, mesh) : nullptr;
+                    if (mesh->Skin)
+                    {
+                        if (!assets)
+                            throw std::runtime_error("Skinning requires a render asset cache");
+                        // At rest use the same compute layout so a zero morph weight can refit.
+                        auto result = deformation.Get(*mesh, palette, pose, build.Attributes);
+                        if (!result.Vertices)
+                            throw std::runtime_error("Unable to deform ray tracing mesh");
+                        if (reads.insert(result.Resource.Index).second)
+                            inputs.emplace_back(result.Resource, GraphAccess::StorageRead);
+                        for (auto& geometry : build.Desc.Geometries)
+                        {
+                            geometry.Vertices     = result.Vertices;
+                            geometry.VertexStride = result.Stride;
+                        }
+                        topology |= bottom.Structure && std::get<RH::BottomLevelDesc>(bottom.Structure->GetDesc())
+                                                                .Geometries.front()
+                                                                .VertexStride != result.Stride;
+                    }
+                    const bool refit = !topology && bottom.Refits < settings.DeformableRebuildInterval &&
+                                       volume <= bottom.BuildVolume * 2.f;
+                    if (!refit)
+                    {
+                        bottom.Structure   = m_Device->CreateBottomLevel(build.Desc);
+                        bottom.BuildVolume = volume;
+                        bottom.Refits      = 0;
+                        ++m_Stats.DeformableRebuilds;
                     }
                     else
-                        remaining -= triangles;
-                    auto pool = view.Assets ? view.Assets->GetStaticGeometry(proxy.Mesh, *mesh) : mesh->Geometry;
-                    if (!pool)
-                        mesh->EnsureBuffers();
-                    bottom.PoolLease = pool;
-                    bottom.Structure = m_Device->CreateBottomLevel(Describe(*mesh, pool));
+                    {
+                        ++bottom.Refits;
+                        ++m_Stats.DeformableRefits;
+                    }
+                    updates.push_back({bottom.Structure, refit, std::move(build.Desc.Geometries)});
+                    bottom.Version       = version;
+                    bottom.StreamVersion = streamVersion;
+                    bottom.Pose          = pose;
+                    bottom.Stream        = stream;
+                    if (pose)
+                        bottom.Weights = pose->MorphWeights;
+                }
+                else
+                {
+                    bottom.Structure = m_Device->CreateBottomLevel(build.Desc);
                     builds.push_back(&bottom);
                     ++m_Stats.BlasBuilt;
-                    m_Stats.TrianglesBuilt += triangles;
+                    m_Stats.TrianglesBuilt += build.Triangles;
                 }
-                else if (auto size = bottom.Structure->GetCompactedBytes();
-                         size && *size < bottom.Structure->GetAllocationBytes())
-                    compactions.push_back(&bottom);
-                bottom.Geometry = uint32_t(sections.size());
-                for (auto& geometry : std::get<RH::BottomLevelDesc>(bottom.Structure->GetDesc()).Geometries)
-                    sections.push_back({geometry.Vertices->GetDeviceAddress() + geometry.VertexOffset,
-                                        geometry.Indices->GetDeviceAddress() + geometry.IndexOffset});
-                ++m_Stats.BlasCount;
-                m_Stats.BlasBytes += bottom.Structure->GetAllocationBytes();
-                if (bottom.Compacted)
-                    m_Stats.CompactedBytes += bottom.Structure->GetAllocationBytes();
             }
-            if (!bottom.Structure)
-                continue;
+            else if (!dynamic && visiting)
+            {
+                auto size = bottom.Structure->GetCompactedBytes();
+                if (size && *size < bottom.Structure->GetAllocationBytes())
+                    compactions.push_back(&bottom);
+            }
+            if (!stale)
+            {
+                bottom.Original  = original;
+                bottom.Indices   = indices;
+                bottom.Records   = std::move(build.Records);
+                bottom.Materials = std::move(build.Materials);
+                bottom.Mask      = build.Mask;
+                bottom.FirstSlot = build.FirstSlot;
+            }
+            if (visiting)
+            {
+                auto bytes = bottom.Structure->GetAllocationBytes();
+                ++m_Stats.BlasCount;
+                m_Stats.BlasBytes += bytes;
+                if (bottom.Compacted)
+                    m_Stats.CompactedBytes += bytes;
+                if (dynamic)
+                {
+                    ++m_Stats.DeformableBlasCount;
+                    m_Stats.DeformableBlasBytes += bytes;
+                }
+                m_Stats.AlphaTestedGeometries += bottom.Materials.size();
+            }
+            if (!bottom.Materials.empty())
+                m_Materials = assets->GetBindlessMaterialGroup();
+            for (auto& material : bottom.Materials)
+            {
+                leases.push_back(material);
+                m_Images.push_back(material->Images[0]);
+            }
+            leases.push_back(bottom.Original);
+            leases.push_back(bottom.Indices);
+            if (bottom.PoolLease)
+                leases.push_back(bottom.PoolLease);
             RH::RayTracingInstance instance;
             instance.BottomLevel = bottom.Structure;
             instance.CustomIndex = uint32_t(m_Records.size());
-            instance.Mask        = proxy.CastShadows ? 1 : 4;
+            instance.Mask        = bottom.Mask | (proxy.CastShadows ? 0 : 4);
             for (int row = 0; row < 3; ++row)
                 for (int column = 0; column < 4; ++column)
                     instance.Transform[row][column] = proxy.Transform[column][row];
-            const uint64_t entity = proxy.EntityID;
             m_Records.push_back(
-                {uint32_t(entity), uint32_t(entity >> 32), bottom.Geometry, mesh->Sections.front().MaterialSlot});
+                {uint32_t(entity), uint32_t(entity >> 32), uint32_t(m_Geometries.size()), bottom.FirstSlot});
+            m_Geometries.insert(m_Geometries.end(), bottom.Records.begin(), bottom.Records.end());
             normals.push_back(glm::transpose(glm::inverse(proxy.Transform)));
             m_Instances.push_back(instance);
+        }
+        for (auto it = m_Dynamic.begin(); it != m_Dynamic.end();)
+            if (it->second.LastUse != generation)
+                it = m_Dynamic.erase(it);
+            else
+                ++it;
+        if (assets && assets->Deformations && assets->Deformations->Serial == serial)
+        {
+            m_Deformations                = assets->Deformations;
+            m_Stats.SharedDeformations    = assets->Deformations->Shared;
+            m_Stats.DeformationDispatches = assets->Deformations->Dispatches;
         }
         for (auto it = m_Bottoms.begin(); it != m_Bottoms.end();)
             if (it->second.LastUse != generation)
@@ -193,7 +429,7 @@ namespace Kans
             m_Top = m_Device->CreateTopLevel({std::max(1u, uint32_t(m_Instances.size())), false, "World TLAS"});
         m_Stats.TlasBytes = m_Top->GetAllocationBytes();
         m_Table           = Table(*m_Device, m_Records);
-        m_Sections        = Table(*m_Device, sections);
+        m_Sections        = Table(*m_Device, m_Geometries);
         m_Normals         = Table(*m_Device, normals);
         auto geometry     = graph.ImportBuffer("Ray tracing geometry", m_Sections);
         auto table        = graph.ImportBuffer("Ray tracing TLAS", m_Table);
@@ -219,14 +455,23 @@ namespace Kans
                         if (auto found = swaps.find(instance.BottomLevel.get()); found != swaps.end())
                             instance.BottomLevel = found->second;
             });
+        if (!updates.empty())
+        {
+            inputs.emplace_back(geometry, GraphAccess::StorageReadWrite);
+            graph.AddPass("Ray tracing deformable BLAS updates",
+                          GraphPassKind::Compute,
+                          std::move(inputs),
+                          [jobs = std::move(updates)](RenderGraphContext& context) {
+                              for (auto& job : jobs)
+                                  context.Commands.BuildBottomLevel(job.Target, job.Refit, job.Inputs);
+                          });
+        }
         graph.AddPass("Ray tracing TLAS build",
                       GraphPassKind::Compute,
                       {{geometry, GraphAccess::StorageRead}, {table, GraphAccess::StorageWrite}},
-                      [this, serial](RenderGraphContext& context) {
-                          // Keep suballocations live while the debug shader follows their buffer references.
-                          for (const auto& entry : m_Bottoms)
-                              if (entry.second.PoolLease)
-                                  context.Commands.Retain(entry.second.PoolLease);
+                      [this, serial, leases = std::move(leases)](RenderGraphContext& context) {
+                          for (auto& lease : leases)
+                              context.Commands.Retain(lease);
                           context.Commands.BuildTopLevel(m_Top, m_Instances);
                           m_Serial = serial;
                       });
@@ -236,20 +481,15 @@ namespace Kans
     namespace
     {
         constexpr char DebugShader[] = R"(#version 460
-#extension GL_EXT_buffer_reference2 : require
+#define KANS_RAY_GEOMETRY
 #include <Kans3D/RayQuery.glsl>
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0) uniform accelerationStructureEXT scene;
 layout(set=0,binding=1,rgba8) uniform writeonly image2D outputImage;
-layout(set=0,binding=2,std430) readonly buffer Records { uvec4 records[]; };
-layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer Vertices { float values[]; };
-layout(buffer_reference,std430,buffer_reference_align=4) readonly buffer Indices { uint ids[]; };
-struct Section { Vertices vertices; Indices indices; };
-layout(set=0,binding=3,std430) readonly buffer Sections { Section sections[]; };
 layout(set=0,binding=4,std430) readonly buffer Normals { mat4 normalMatrices[]; };
 layout(push_constant) uniform Camera { mat4 inverseVP; vec4 background; };
-vec3 normalAt(Section section, uint index) {
-    uint base = 16u * section.indices.ids[index] + 3u;
+vec3 normalAt(KansGeometry section, uint index) {
+    uint base = (section.stride / 4u) * KansVertex(section,index) + 3u;
     return vec3(section.vertices.values[base], section.vertices.values[base+1], section.vertices.values[base+2]);
 }
 void main() {
@@ -265,7 +505,7 @@ void main() {
     KansRayHit hit;
     vec4 color = background;
     if (KansClosestHit(scene, 255u, start, 0.0, direction, length(delta), 0u, hit)) {
-        Section section = sections[records[hit.customIndex].z + hit.geometry];
+        KansGeometry section = sections[records[hit.customIndex].z + hit.geometry];
         uint first = hit.primitive * 3u;
         vec2 uv = hit.barycentrics;
         vec3 n = normalAt(section, first) * (1.0-uv.x-uv.y)
@@ -288,9 +528,13 @@ void main() {
             glm::mat4 Inverse;
             glm::vec4 Background;
         };
-        if (!m_Pipeline)
+        auto& selected = m_Materials ? m_AlphaPipeline : m_Pipeline;
+        if (!selected)
         {
-            const auto& data = GetInternalComputeShaderData("Ray traced instances", DebugShader);
+            std::string source = DebugShader;
+            if (m_Materials)
+                source.insert(source.find('#', 1), "#define KANS_RAY_ALPHA\n");
+            const auto& data = GetInternalComputeShaderData("Ray traced instances", source);
             if (auto error = std::get_if<AssetError>(&data))
                 throw std::runtime_error(error->Message);
             auto layout = m_Device->CreateBindGroupLayout({0,
@@ -299,12 +543,16 @@ void main() {
                                                             {2, BindingType::ReadOnlyStorageBuffer},
                                                             {3, BindingType::ReadOnlyStorageBuffer},
                                                             {4, BindingType::ReadOnlyStorageBuffer}}});
-            m_Pipeline  = m_Device->CreateComputePipeline({m_Device->CreateShader(std::get<ShaderData>(data)),
-                                                           {layout},
-                                                           sizeof(CameraData),
-                                                           "Ray traced instances"});
+            std::vector<RH::Handle<RH::BindGroupLayout>> layouts {layout};
+            if (m_Materials)
+                layouts.push_back(view.Assets->GetBindlessMaterialLayout());
+            selected = m_Device->CreateComputePipeline({m_Device->CreateShader(std::get<ShaderData>(data)),
+                                                        layouts,
+                                                        sizeof(CameraData),
+                                                        "Ray traced instances"});
         }
-        const auto& camera = view.Scene.sceneCamera;
+        const auto  pipeline = selected;
+        const auto& camera   = view.Scene.sceneCamera;
         auto projection = DeviceProjection(camera.camera.GetProjectionMatrix(), m_Device->GetCoordinateConventions());
         CameraData constants {glm::inverse(projection * camera.viewMatrix),
                               glm::vec4(view.Environment.BackgroundColor, 1)};
@@ -322,13 +570,17 @@ void main() {
                        {normals, GraphAccess::StorageRead},
                        {output, GraphAccess::StorageWrite}},
                       [=](RenderGraphContext& context) {
-                          RH::BindGroupDesc group {m_Pipeline->GetDesc().GroupLayouts.front()};
+                          RH::BindGroupDesc group {pipeline->GetDesc().GroupLayouts.front()};
                           group.Entries                    = {{0}, {1}, {2, m_Table}, {3, m_Sections}, {4, m_Normals}};
                           group.Entries[0].Structure       = m_Top;
                           group.Entries[1].TextureResource = context.Texture(output);
                           group.Entries[1].Subresource     = RH::TextureSubresource {};
-                          context.Commands.BindComputePipeline(m_Pipeline);
+                          context.Commands.BindComputePipeline(pipeline);
                           context.Commands.BindGroup(context.Device.CreateBindGroup(group));
+                          if (m_Materials)
+                              context.Commands.BindGroup(m_Materials);
+                          for (auto& image : m_Images)
+                              context.Commands.UseBindlessTexture(image);
                           context.Commands.PushConstants(0, &constants, sizeof(constants));
                           context.Commands.Dispatch((desc.Width + 7) / 8, (desc.Height + 7) / 8);
                       });

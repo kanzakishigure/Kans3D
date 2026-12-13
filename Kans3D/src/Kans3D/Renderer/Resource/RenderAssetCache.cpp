@@ -439,10 +439,12 @@ namespace Kans
             entry.Pool.reserve(4);
         }
         entry.Frame = m_Frame;
-        if (entry.Version == pose->Version && (entry.Current || !entry.Packed.empty()))
+        if (entry.Version == pose->Version && (!mesh || entry.MorphWeights == pose->MorphWeights) && (entry.Current || !entry.Packed.empty()))
             return entry.Current;
         entry.Current.reset();
         entry.Packed = pose->Palette;
+        if (mesh)
+            entry.MorphWeights = pose->MorphWeights;
         if (mesh && !mesh->MorphTargets.empty())
         {
             const auto joints = entry.Packed.size();
@@ -743,7 +745,8 @@ namespace Kans
             const auto& d = id.Stream->Data;
             e.Current     = nullptr;
             for (auto& mesh : e.Pool)
-                if (mesh->Vertices.use_count() == 1 && (!mesh->SmoothNormals || mesh->SmoothNormals.use_count() == 1) &&
+                if (mesh->VertexCount == d.Vertices.size() && mesh->IndexCount == d.Indices.size() &&
+                    mesh->Vertices.use_count() == 1 && (!mesh->SmoothNormals || mesh->SmoothNormals.use_count() == 1) &&
                     mesh->NormalLines.use_count() == 1)
                 {
                     e.Current = mesh.get();
@@ -762,6 +765,7 @@ namespace Kans
             }
             else
             {
+                e.Current->Indices->Write(0, d.Indices.data(), d.Indices.size() * sizeof(uint32_t));
                 e.Current->Vertices->Write(0, d.Vertices.data(), d.Vertices.size() * sizeof(MeshVertexData));
                 if (e.Current->SmoothNormals)
                     e.Current->SmoothNormals->Write(
@@ -1653,6 +1657,8 @@ namespace Kans
                 return {};
             auto material          = std::make_shared<BindlessMaterial>();
             material->Index        = next->Slot.Index;
+            material->BaseColorTexture = row.Textures[0];
+            std::memcpy(&material->AlphaFactor, row.Parameters.data() + 3 * sizeof(float), sizeof(float));
             material->ClassicGroup = classic;
             for (size_t i = 0; i < textures.size(); ++i)
                 material->Images[i] = textures[i]->Image;
@@ -1786,6 +1792,7 @@ namespace Kans
     {
         ++m_MaterialSamplerRevision;
         m_Palettes.clear();
+        Deformations.reset();
         m_InstanceBindings.clear();
         m_InstancedPrograms.clear();
         m_BindlessMaterials.reset();

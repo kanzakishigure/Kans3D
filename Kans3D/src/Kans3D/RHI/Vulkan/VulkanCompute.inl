@@ -5,6 +5,7 @@ void ComputeOutside()
     if (Rendering)
         throw std::logic_error("Compute/transfer requires no rendering scope");
 }
+std::vector<std::shared_ptr<VKTexture>> ComputeTextures;
 void BindComputePipeline(const Handle<ComputePipeline>& pipeline) override
 {
     ComputeOutside();
@@ -34,11 +35,14 @@ void PrepareCompute(const std::shared_ptr<VKBuffer>& indirect = {})
         Require(actual.Entries.size() == expected.Entries.size(), "Compute bind group layout mismatch");
         for (size_t i = 0; i < expected.Entries.size(); ++i)
             Require(actual.Entries[i].Slot == expected.Entries[i].Slot &&
-                        actual.Entries[i].Type == expected.Entries[i].Type,
+                        actual.Entries[i].Type == expected.Entries[i].Type &&
+                        actual.Entries[i].BindlessCount == expected.Entries[i].BindlessCount,
                     "Compute bind group layout mismatch");
     }
     for (const auto& binding : shader->Bindings)
     {
+        if (binding.Bindless)
+            continue;
         const auto& entries = Groups.at(binding.Group)->Desc.Entries;
         auto        entry =
             std::find_if(entries.begin(), entries.end(), [&](const auto& v) { return v.Slot == binding.Slot; });
@@ -101,6 +105,16 @@ void PrepareCompute(const std::shared_ptr<VKBuffer>& indirect = {})
                 }
         }
     }
+    for (auto& texture : ComputeTextures)
+        for (uint32_t mip = 0; mip < texture->Desc.MipLevels; ++mip)
+        {
+            auto& use = uses->StorageTextures[{texture.get(), texture->Index({mip, 0})}];
+            Require(!use.first || use.second.Layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                    "Cannot sample a storage image through a bindless descriptor");
+            use = {texture, {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+        }
+    ComputeTextures.clear();
     if (indirect)
         uses->Buffer(indirect, {VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT});
     RecordBarrierCommand([pipeline = BoundCompute, groups = Groups, offsets = GroupOffsets, push = PushData, uses](

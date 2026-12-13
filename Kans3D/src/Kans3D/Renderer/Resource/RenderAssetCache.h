@@ -86,6 +86,8 @@ namespace Kans
 
     struct BindlessMaterial
     {
+        uint32_t BaseColorTexture = 0;
+        float AlphaFactor = 1;
         uint32_t                                                       Index = 0;
         std::array<RenderHardware::Handle<RenderHardware::Texture>, 5> Images;
         RenderHardware::Handle<RenderHardware::BindGroup>              ClassicGroup;
@@ -175,6 +177,7 @@ namespace Kans
     // Assets are requested from the AssetManager without blocking. While a newer
     // version of an asset is loading, the last uploaded resource stays in use.
     // Resources are rebuilt when the AssetManager returns a different CPU object.
+    struct DeformationCache;
     class RenderAssetCache
     {
     public:
@@ -206,6 +209,7 @@ namespace Kans
                                      const VideoFrame*,
                                      double& uploadMilliseconds);
         void     EndVideoTextures();
+        std::shared_ptr<DeformationCache> Deformations;
         // Sampling belongs to an independent RHI sampler, never mutable native image state.
         void SetTextureSampler(AssetID id, const RenderHardware::SamplerDesc& desc);
         RenderHardware::Handle<RenderHardware::BindGroup>
@@ -373,6 +377,7 @@ namespace Kans
             std::weak_ptr<const SkinningPose>                           Source;
             std::weak_ptr<RenderHardware::Buffer>                       MeshSource;
             std::vector<glm::mat4>                                      Packed;
+            std::vector<float> MorphWeights;
             std::vector<int32_t>                                        ShapeIndices;
             uint64_t                                                    Version = UINT64_MAX, Frame = 0;
             RenderHardware::Handle<RenderHardware::Buffer>              Current;

@@ -1,14 +1,18 @@
 #pragma once
+#include <map>
+#include <tuple>
 #include "Kans3D/Renderer/Graph/RenderGraph.h"
 
 namespace Kans
 {
     class RenderWorld;
     struct RenderView;
+    struct BindlessMaterial;
+    struct DeformationCache;
     class ViewTarget;
 
-    // Vulkan tests any shared bit. Non-casters use only bit 2 so 0x03 excludes them.
-    // Bit 0 is opaque, bit 1 reserved for alpha testing. Use 0xff for all instances.
+    // Vulkan accepts any shared bit. Bit 0 marks opaque geometry, bit 1 alpha-tested
+    // geometry and bit 2 non-casters. Mixed instances set both geometry bits.
     class RayTracingScene
     {
     public:
@@ -16,18 +20,30 @@ namespace Kans
         {
             uint32_t EntityLow, EntityHigh, Geometry, FirstMaterialSlot;
         };
-        static bool Available(const RenderHardware::Device&, const RenderWorld&);
-        static bool Declare(RenderGraph&,
-                            RenderWorld&,
-                            const RenderView&,
-                            ViewTarget&,
-                            const std::shared_ptr<RenderHardware::Device>&,
-                            RayTracingStatistics&);
-        const auto& Statistics() const { return m_Stats; }
-        const auto& Records() const { return m_Records; }
-        const auto& Instances() const { return m_Instances; }
-        const auto& InstanceBuffer() const { return m_Table; }
-        const auto& TopLevel() const { return m_Top; }
+        struct GeometryRecord
+        {
+            uint64_t Indices, Vertices;
+            uint32_t IndexBytes, FirstIndex, UvOffset, VertexStride;
+            uint32_t AlphaTexture;
+            float    AlphaFactor, Cutoff;
+            uint32_t Padding = 0;
+        };
+        static_assert(sizeof(GeometryRecord) == 48);
+        static bool          Available(const RenderHardware::Device&, const RenderWorld&);
+        static bool          Declare(RenderGraph&,
+                                     RenderWorld&,
+                                     const RenderView&,
+                                     ViewTarget&,
+                                     const std::shared_ptr<RenderHardware::Device>&,
+                                     RayTracingStatistics&);
+        RayTracingStatistics Statistics() const;
+        const auto&          Records() const { return m_Records; }
+        const auto&          AlphaImages() const { return m_Images; }
+        const auto&          Geometries() const { return m_Geometries; }
+        const auto&          GeometryBuffer() const { return m_Sections; }
+        const auto&          Instances() const { return m_Instances; }
+        const auto&          InstanceBuffer() const { return m_Table; }
+        const auto&          TopLevel() const { return m_Top; }
 
     private:
         struct Bottom
@@ -35,7 +51,16 @@ namespace Kans
             RenderHardware::Handle<RenderHardware::AccelerationStructure> Structure;
             std::shared_ptr<void>                                         PoolLease;
             uint64_t                                                      LastUse = 0, Credit = 0;
-            uint32_t                                                      Geometry  = 0;
+            uint64_t                                                      Version = 0, StreamVersion = 0;
+            uint32_t                                                      Refits      = 0;
+            float                                                         BuildVolume = 0;
+            std::weak_ptr<const void>                                     Pose, Stream;
+            std::vector<float>                                            Weights;
+            std::vector<GeometryRecord>                                   Records;
+            std::vector<std::shared_ptr<BindlessMaterial>>                Materials;
+            RenderHardware::Handle<RenderHardware::Buffer>                Original, Indices;
+            uint8_t                                                       Mask      = 0;
+            uint32_t                                                      FirstSlot = 0;
             bool                                                          Compacted = false;
         };
         void                                    Prepare(RenderGraph&, RenderWorld&, const RenderView&, uint64_t serial);
@@ -44,11 +69,17 @@ namespace Kans
         bool                                    m_Consumed = false;
         uint64_t                                m_Serial = 0, m_Preparation = 0;
         RayTracingStatistics                    m_Stats;
-        std::unordered_map<std::shared_ptr<const void>, Bottom>       m_Bottoms;
+        std::weak_ptr<DeformationCache>         m_Deformations;
+        using RigidKey = std::pair<std::shared_ptr<const void>, std::vector<uint32_t>>;
+        std::map<RigidKey, Bottom>                                    m_Bottoms;
+        std::map<std::tuple<uint64_t, uint64_t, uint32_t>, Bottom>    m_Dynamic;
+        std::vector<GeometryRecord>                                   m_Geometries;
+        std::vector<RenderHardware::Handle<RenderHardware::Texture>>  m_Images;
+        RenderHardware::Handle<RenderHardware::BindGroup>             m_Materials;
         std::vector<Record>                                           m_Records;
         std::vector<RenderHardware::RayTracingInstance>               m_Instances;
         RenderHardware::Handle<RenderHardware::AccelerationStructure> m_Top;
         RenderHardware::Handle<RenderHardware::Buffer>                m_Table, m_Sections, m_Normals;
-        RenderHardware::Handle<RenderHardware::ComputePipeline>       m_Pipeline;
+        RenderHardware::Handle<RenderHardware::ComputePipeline>       m_Pipeline, m_AlphaPipeline;
     };
 } // namespace Kans

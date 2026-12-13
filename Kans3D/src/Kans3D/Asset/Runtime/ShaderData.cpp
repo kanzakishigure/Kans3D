@@ -157,6 +157,11 @@ namespace Kans
                 for (size_t cursor = 5; cursor < module.Words.size(); cursor += module.Words[cursor] >> 16)
                 {
                     const auto opcode = module.Words[cursor] & 65535;
+                    if (module.Stage == ShaderProductStage::Compute && opcode == spv::OpCapability &&
+                        (module.Words[cursor + 1] == spv::CapabilityShaderNonUniform ||
+                         module.Words[cursor + 1] == spv::CapabilityRuntimeDescriptorArray ||
+                         module.Words[cursor + 1] == spv::CapabilitySampledImageArrayNonUniformIndexing))
+                        continue;
                     // ImageQuery: textureSize / textureQueryLod.
                     if ((opcode == spv::OpCapability && module.Words[cursor + 1] != spv::CapabilityShader &&
                          module.Words[cursor + 1] != spv::CapabilityMatrix &&
@@ -218,6 +223,13 @@ namespace Kans
                     const auto& type = compiler.get_type(resource.type_id);
                     for (size_t i = 0; i < type.array.size(); ++i)
                     {
+                        // A zero count denotes a runtime array. The layout supplies its device limit.
+                        if (module.Stage == ShaderProductStage::Compute && kind == ShaderBindingKind::CombinedImageSampler &&
+                            type.array.size() == 1 && type.array_size_literal[i] && type.array[i] == 0)
+                        {
+                            binding.Count = 0;
+                            break;
+                        }
                         if (!type.array_size_literal[i] || !type.array[i] || type.array[i] > 4096 / binding.Count)
                             return AssetError {AssetErrorCode::NotImplemented,
                                                "Unbounded/specialized Shader descriptor array"};
