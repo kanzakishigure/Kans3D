@@ -1,0 +1,35 @@
+#pragma once
+#include <functional>
+#include "Kans3D/Renderer/Resource/Texture.h"
+#include "KansEditorCore/EditorAssetChoice.h"
+
+namespace Kans
+{
+    class AssetRegistry;
+
+    class MaterialThumbnailCache
+    {
+    public:
+        using Render = std::function<std::vector<uint8_t>(AssetID, uint32_t)>;
+        explicit MaterialThumbnailCache(std::filesystem::path cacheDirectory);
+        ~MaterialThumbnailCache();
+
+        // Choices already contain canonical physical paths, including mounted sources.
+        void           Publish(const AssetRegistry&                  registry,
+                               const std::vector<EditorAssetChoice>& choices,
+                               const std::string&                    target);
+        Ref<Texture2D> Get(const std::filesystem::path& file, uint32_t size);
+        Ref<Texture2D> Get(AssetID id, uint32_t size);
+        // After all panels have requested their visible cards.
+        void Update(bool settled, const Render& render);
+        struct Statistics
+        {
+            size_t SourceVisits = 0, DiskRequests = 0, Renders = 0;
+        };
+        Statistics Stats() const;
+
+    private:
+        struct State;
+        Scope<State> m_State;
+    };
+} // namespace Kans

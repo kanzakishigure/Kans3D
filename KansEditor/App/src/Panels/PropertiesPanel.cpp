@@ -699,12 +699,7 @@ namespace Kans
 
     Ref<Texture2D> PropertiesPanel::MaterialThumbnail(AssetID material)
     {
-        if (!m_Thumbnail || !material.IsValid())
-            return nullptr;
-        for (const auto& choice : m_AssetChoices)
-            if (choice.ID == material && choice.Type == AssetType::Material)
-                return m_Thumbnail(choice.SourcePath, 128);
-        return nullptr;
+        return m_Thumbnail && material.IsValid() ? m_Thumbnail(material, 128) : nullptr;
     }
 
     Ref<Texture2D> PropertiesPanel::TexturePreview(AssetID texture)

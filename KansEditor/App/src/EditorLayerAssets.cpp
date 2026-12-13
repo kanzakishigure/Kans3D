@@ -407,18 +407,6 @@ namespace Kans
         m_ActionMarkersPanel.SetAssetChoices(choices);
         m_AudioProfilerPanel.SetAssetChoices(choices);
         m_ProjectSettingsPanel.SetAssetChoices(choices);
-        // Index thumbnails when products change. Drawing a card must never resolve paths on disk.
-        decltype(m_MaterialThumbnails) thumbnails;
-        for (const auto& choice : choices)
-            if (choice.Type == AssetType::Material && choice.SourcePath.extension() == ".material")
-            {
-                const auto key = choice.SourcePath.lexically_normal().generic_u8string();
-                auto& entry = thumbnails[key];
-                if (auto old = m_MaterialThumbnails.find(key); old != m_MaterialThumbnails.end() && old->second.Material == choice.ID)
-                    entry = std::move(old->second);
-                entry.Material = choice.ID;
-            }
-        m_MaterialThumbnails.swap(thumbnails);
         m_AudioEventNames.clear();
         for (const auto& choice : choices)
             if (choice.Type == AssetType::AudioEvent)
@@ -430,6 +418,7 @@ namespace Kans
             auto changed = m_Assets->SetRegistry(std::move(snapshot));
             if (const auto* error = std::get_if<AssetError>(&changed))
                 return *error;
+            m_MaterialThumbnails->Publish(*m_Assets->GetRegistry(), m_PropertiesPanel.AssetChoices(), EditorAssetTarget);
             AudioSystem::ReloadProjectBusLayout(m_ProjectConfig, *m_Assets, std::get<ProductChangeSet>(changed));
             return std::monostate {};
         }
@@ -458,6 +447,7 @@ namespace Kans
                 auto s = assets->Request<FontAsset>(id);
                 return s.IsReady() ? s.Asset : Ref<const FontAsset>();
             });
+        m_MaterialThumbnails->Publish(*m_Assets->GetRegistry(), m_PropertiesPanel.AssetChoices(), EditorAssetTarget);
         m_ThumbnailRenderer->SetResources(m_Viewport->GetAssetCache(), m_Viewport->GetEnvironment());
         m_PropertiesPanel.SetAssetManager(m_Assets.get());
         m_ProjectSettingsPanel.SetAudio(AudioSystem::Get(), m_Assets.get());
@@ -813,41 +803,25 @@ namespace Kans
     Ref<Texture2D> EditorLayer::MaterialThumbnail(const std::filesystem::path& file, uint32_t size)
     {
         KANS_PROFILE_SCOPE("Material thumbnail");
-        if (!m_AssetImports || !m_Assets || !m_ThumbnailRenderer)
-            return nullptr;
-        const auto found = m_MaterialThumbnails.find(file.lexically_normal().generic_u8string());
-        if (found == m_MaterialThumbnails.end())
-            return nullptr;
-        auto& entry = found->second;
-        // Re-render when the material is rebuilt (a new asset) or a larger image is wanted.
-        const auto status = m_Assets->Request<MaterialDataAsset>(entry.Material);
-        if (status.IsReady() && (status.Asset != entry.Rendered || size > entry.Size) && m_ThumbnailBudget > 0)
-        {
-            --m_ThumbnailBudget;
+        return m_MaterialThumbnails ? m_MaterialThumbnails->Get(file, size) : nullptr;
+    }
+
+    void EditorLayer::UpdateMaterialThumbnails()
+    {
+        if (!m_AssetImports || !m_Assets || !m_MaterialThumbnails)
+            return;
+        const auto snapshot = m_AssetImports->GetSnapshot();
+        const auto* status = std::get_if<EditorAssetImportSnapshot>(&snapshot);
+        m_MaterialThumbnails->Update(status && status->State != EditorAssetImportState::Building,
+                                    [this](AssetID id, uint32_t size) -> std::vector<uint8_t> {
+            if (!m_Assets->Request<MaterialDataAsset>(id).IsReady())
+                return {};
             MaterialPreviewOptions options;
             options.Size = {size, size};
-            if (auto image = m_ThumbnailRenderer->RenderThumbnail(entry.Material, options))
-            {
-                TextureData data;
-                data.Width      = image->Size.x;
-                data.Height     = image->Size.y;
-                data.Format     = TexturePixelFormat::RGBA8;
-                data.ColorSpace = TextureColorSpace::Linear; // Already display-ready.
-                std::vector<std::byte> pixels(image->Pixels.size());
-                std::memcpy(pixels.data(), image->Pixels.data(), pixels.size());
-                data.Mips = {{std::move(pixels)}};
-                if (auto uploaded = Texture2D::CreateFromProduct(data);
-                    std::holds_alternative<Ref<Texture2D>>(uploaded))
-                {
-                    entry.Texture  = std::get<Ref<Texture2D>>(uploaded);
-                    entry.Rendered = status.Asset;
-                    entry.Size     = size;
-                }
-            }
-        }
-        if (status.Error)
-            entry.Material = {}; // Deleted or unpublished: find it again.
-        return entry.Texture;
+            if (auto image = m_ThumbnailRenderer->RenderThumbnail(id, options))
+                return std::move(image->Pixels);
+            return {};
+        });
     }
 
     AssetID EditorLayer::FindPublishedMaterial(const std::filesystem::path& file)

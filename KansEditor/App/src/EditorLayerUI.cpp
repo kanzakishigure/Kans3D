@@ -238,7 +238,6 @@ namespace Kans
             DrawStartupSplash();
             return;
         }
-        m_ThumbnailBudget = 2; // Material thumbnails rendered per frame.
         PollProjectThumbnail();
         // The major tabs follow the opened and closed asset documents; Play shows the scene.
         m_MajorTabs.SetScene({m_ScenePath.empty() ? std::string("Untitled scene") : m_ScenePath.stem().u8string(),
@@ -348,6 +347,7 @@ namespace Kans
         m_Panels.DrawDockDropOverlay();
         Application::Get().GetImGuiLayer()->BlockEvents(m_MajorTabs.SceneActive() &&
                                                         (m_ViewportPanel.IsFocused() || m_ViewportPanel.IsHovered()));
+        UpdateMaterialThumbnails();
         TrackSceneEdits();
     }
 

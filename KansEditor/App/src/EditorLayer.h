@@ -1,4 +1,5 @@
 #pragma once
+#include "KansEditorCore/MaterialThumbnailCache.h"
 #include <array>
 #include <deque>
 #include <future>
@@ -290,15 +291,8 @@ namespace Kans
         // Content-browser thumbnail of a .material file: rendered a few per frame,
         // re-rendered when the material is rebuilt. Null until ready.
         Ref<Texture2D> MaterialThumbnail(const std::filesystem::path& file, uint32_t size);
-        struct MaterialThumbnailEntry
-        {
-            AssetID                      Material;
-            Ref<const MaterialDataAsset> Rendered;
-            Ref<Texture2D>               Texture;
-            uint32_t                     Size = 0;
-        };
-        std::unordered_map<std::string, MaterialThumbnailEntry> m_MaterialThumbnails;
-        int                                                     m_ThumbnailBudget = 0;
+        void UpdateMaterialThumbnails();
+        Scope<MaterialThumbnailCache> m_MaterialThumbnails;
         Scope<MaterialPreviewRenderer>                          m_MaterialPreview, m_ThumbnailRenderer;
         AssetID                                  FindPublishedModel(SourceAssetID source) const;
         std::optional<SourceAssetID>             m_PendingPlacement;

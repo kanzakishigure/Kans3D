@@ -164,6 +164,7 @@ namespace Kans
         // asset cache is bound when the project's assets are (RefreshProductAssets).
         m_MaterialPreview =
             CreateScope<MaterialPreviewRenderer>(m_Viewport->GetRenderer(), nullptr, m_Viewport->GetEnvironment());
+        m_MaterialThumbnails = CreateScope<MaterialThumbnailCache>(m_ProjectConfig.RootDirectory / m_ProjectConfig.CacheDirectory);
         m_ThumbnailRenderer =
             CreateScope<MaterialPreviewRenderer>(m_Viewport->GetRenderer(), nullptr, m_Viewport->GetEnvironment());
         m_MaterialEditor.SetPreviewRenderer(m_MaterialPreview.get());
@@ -173,7 +174,7 @@ namespace Kans
         m_ContentBrowserPanel.SetMaterialThumbnailProvider(
             [this](const std::filesystem::path& file, uint32_t size) { return MaterialThumbnail(file, size); });
         m_PropertiesPanel.SetMaterialThumbnailProvider(
-            [this](const std::filesystem::path& file, uint32_t size) { return MaterialThumbnail(file, size); });
+            [this](AssetID id, uint32_t size) { return m_MaterialThumbnails->Get(id, size); });
         m_PropertiesPanel.SetBrowserSelection([this] { return m_ContentBrowserPanel.GetSelectedFiles(); });
         m_ViewportPanel.SetHighlightSource(
             [this](ViewHighlights& highlights) { m_PropertiesPanel.AppendSlotHighlights(highlights); });
@@ -353,7 +354,7 @@ namespace Kans
             m_PendingSlotInstances.clear();
             m_ViewportPanel.SetHighlightSource({});
             m_ViewportPanel.SetMaterialDropCallback({});
-            m_MaterialThumbnails.clear();
+            m_MaterialThumbnails.reset();
             m_MaterialPreview.reset();
             m_ThumbnailRenderer.reset();
             m_HierarchyPanel.SetVisibility(nullptr);

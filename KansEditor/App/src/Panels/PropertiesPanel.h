@@ -35,7 +35,7 @@ namespace Kans
         // Used to show model parts and material names; may be null.
         void SetAssetManager(AssetManager* assets) { m_Assets = assets; }
         // Material previews (as the Content Browser shows them) and its selected files; set by the editor.
-        using ThumbnailProvider = std::function<Ref<Texture2D>(const std::filesystem::path&, uint32_t size)>;
+        using ThumbnailProvider = std::function<Ref<Texture2D>(AssetID, uint32_t size)>;
         void SetMaterialThumbnailProvider(ThumbnailProvider provider) { m_Thumbnail = std::move(provider); }
         void SetBrowserSelection(std::function<std::vector<std::filesystem::path>()> selection)
         {
