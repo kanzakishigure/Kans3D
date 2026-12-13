@@ -13,6 +13,7 @@
 #include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
 #include "KansEditorCore/Panels/ContentBrowser/ThumbnailCache.h"
 #include "KansEditorCore/Video/VideoEditing.h"
+#include "UI/FileCard.h"
 #include "UI/IniSection.h"
 #include "UI/ProgressPopup.h"
 
@@ -33,6 +34,8 @@ namespace Kans
         // The tooltip of an item dragged from the browser, drawn from the payload once a frame after the
         // panels, so it stays when the item that started the drag is no longer drawn.
         void DrawDragTooltip();
+        // Draw the grid picture and return the colour for the card's bottom edge.
+        ImU32 DrawFilePreview(const Browser::Entry& entry, ImVec2 upperLeft, ImVec2 lowerRight);
 
         // Non-owning; the editor unbinds before destroying the service.
         void Bind(EditorAssetImportService* service);
@@ -264,7 +267,7 @@ namespace Kans
 
         // ---- view ----
         View                   m_View       = View::Grid;
-        float                  m_IconSize   = 88.0f;
+        float                  m_IconSize   = FileCard::DefaultIconSize;
         bool                   m_ShowPreview = true;
         float                  m_ColumnHeight = 0.0f; // Height of the folder, item and preview columns.
         Browser::SortKey       m_SortKey    = Browser::SortKey::Name;

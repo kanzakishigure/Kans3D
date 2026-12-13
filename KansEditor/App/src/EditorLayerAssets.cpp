@@ -292,6 +292,9 @@ namespace Kans
         // The same source dispatch as the browser, including mounted files and VFX emitters.
         const auto start = [this](AssetEditorWindow& editor, std::string extension, std::function<void()> create) {
             AssetEditorWindow::StartActions actions;
+            actions.DrawPreview = [this](const Browser::Entry& entry, ImVec2 at, ImVec2 end) {
+                return m_ContentBrowserPanel.DrawFilePreview(entry, at, end);
+            };
             actions.Create = std::move(create);
             actions.Open = [this](const auto& path) { m_ContentBrowserPanel.OpenSource(path); };
             actions.Browse = [this, extension] {
@@ -404,6 +407,18 @@ namespace Kans
         m_ActionMarkersPanel.SetAssetChoices(choices);
         m_AudioProfilerPanel.SetAssetChoices(choices);
         m_ProjectSettingsPanel.SetAssetChoices(choices);
+        // Index thumbnails when products change. Drawing a card must never resolve paths on disk.
+        decltype(m_MaterialThumbnails) thumbnails;
+        for (const auto& choice : choices)
+            if (choice.Type == AssetType::Material && choice.SourcePath.extension() == ".material")
+            {
+                const auto key = choice.SourcePath.lexically_normal().generic_u8string();
+                auto& entry = thumbnails[key];
+                if (auto old = m_MaterialThumbnails.find(key); old != m_MaterialThumbnails.end() && old->second.Material == choice.ID)
+                    entry = std::move(old->second);
+                entry.Material = choice.ID;
+            }
+        m_MaterialThumbnails.swap(thumbnails);
         m_AudioEventNames.clear();
         for (const auto& choice : choices)
             if (choice.Type == AssetType::AudioEvent)
@@ -800,26 +815,10 @@ namespace Kans
         KANS_PROFILE_SCOPE("Material thumbnail");
         if (!m_AssetImports || !m_Assets || !m_ThumbnailRenderer)
             return nullptr;
-        std::error_code error;
-        const auto      key   = std::filesystem::weakly_canonical(file, error).u8string();
-        auto&           entry = m_MaterialThumbnails[key];
-        if (!entry.Material.IsValid())
-        {
-            if (m_ThumbnailBudget <= 0)
-                return entry.Texture;
-            --m_ThumbnailBudget; // Finding the source walks the source list.
-            auto sources = m_AssetImports->GetSources();
-            if (const auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
-                for (const auto& source : *list)
-                    if (std::filesystem::weakly_canonical(m_AssetImports->ResolveSourcePath(source.Path), error)
-                            .u8string() == key)
-                        for (const auto& product : m_AssetImports->GetRuntimeAssetRegistry()->GetAllProducts())
-                            if (product.Metadata.assetID.GetSourceID() == source.sourceAssetID &&
-                                product.Metadata.Type == AssetType::Material && product.Target == EditorAssetTarget)
-                                entry.Material = product.Metadata.assetID;
-            if (!entry.Material.IsValid())
-                return nullptr; // Not imported yet; looked up again after the next import.
-        }
+        const auto found = m_MaterialThumbnails.find(file.lexically_normal().generic_u8string());
+        if (found == m_MaterialThumbnails.end())
+            return nullptr;
+        auto& entry = found->second;
         // Re-render when the material is rebuilt (a new asset) or a larger image is wanted.
         const auto status = m_Assets->Request<MaterialDataAsset>(entry.Material);
         if (status.IsReady() && (status.Asset != entry.Rendered || size > entry.Size) && m_ThumbnailBudget > 0)

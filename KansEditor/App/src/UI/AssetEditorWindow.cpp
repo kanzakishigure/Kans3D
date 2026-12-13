@@ -9,6 +9,7 @@
 #include "DockDropOverlay.h"
 #include "EditorIcons.h"
 #include "Widgets.h"
+#include "FileCard.h"
 
 namespace Kans
 {
@@ -568,13 +569,37 @@ namespace Kans
             const auto& browse = m_PickingModel ? m_Start.Models : m_Start.Browse;
             if (browse)
                 m_Choices = browse();
-            return;
         }
-        for (const auto& file : m_Recent)
+        else
+            for (const auto& file : m_Recent)
+            {
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(file, ec))
+                    m_Choices.push_back(file);
+            }
+        // Previews are looked up by canonical path (the Content Browser's form); resolve it once per list, not per frame.
+        // Models stay as given: they name the products a ragdoll is generated from.
+        if (!m_PickingModel || !m_Browsing)
+            for (auto& file : m_Choices)
+            {
+                std::error_code ec;
+                if (auto canonical = std::filesystem::weakly_canonical(file, ec); !ec)
+                    file = std::move(canonical);
+            }
+    }
+
+    void AssetEditorWindow::FilterStartFiles()
+    {
+        ++m_StartFilterRuns;
+        m_StartMatches.clear();
+        const auto query = Browser::Lowercase(m_StartSearch.data());
+        for (const auto& file : m_Choices)
         {
-            std::error_code ec;
-            if (std::filesystem::is_regular_file(file, ec))
-                m_Choices.push_back(file);
+            auto name = file.filename().u8string();
+            if (!query.empty() && Browser::Lowercase(name).find(query) == std::string::npos)
+                continue;
+            m_StartMatches.push_back({file, std::move(name), Browser::Lowercase(file.extension().u8string()),
+                                      false, Browser::KindOf(file, false)});
         }
     }
 
@@ -583,7 +608,8 @@ namespace Kans
         using EditorTheme::Px;
         m_StartItems.clear();
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(Px(32), Px(28)));
-        ImGui::BeginChild("##Start", {}, ImGuiChildFlags_AlwaysUseWindowPadding);
+        ImGui::BeginChild("##Start", {}, ImGuiChildFlags_AlwaysUseWindowPadding,
+                          ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         ImGui::PopStyleVar();
         ImGui::Text("%s  %s", m_Config.DocumentIcon, m_Config.Title.c_str());
         ImGui::Dummy({0, Px(EditorTheme::Space2)});
@@ -603,27 +629,79 @@ namespace Kans
             m_PickingModel = m_Browsing = true;
             m_StartFilesDirty = true;
         }
-        if (m_Browsing && ImGui::Button(ICON_FA_ARROW_LEFT "  Back"))
+        m_StartBack = {};
+        if (m_Browsing)
         {
-            m_Browsing = false;
-            m_StartFilesDirty = true;
+            if (ImGui::Button(ICON_FA_ARROW_LEFT "  Back"))
+            {
+                m_Browsing = false;
+                m_StartFilesDirty = true;
+            }
+            m_StartBack = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
         }
+        ImGui::SeparatorText(m_Browsing ? (m_PickingModel ? "Choose a model with a skeleton" : "Project Files") : "Recent Files");
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        const bool edited = ImGui::InputTextWithHint("##search", ICON_FA_MAGNIFYING_GLASS "  Search",
+                                                      m_StartSearch.data(), m_StartSearch.size());
+        m_StartSearchRect = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+        const bool changed = edited || m_StartFilesDirty;
         if (m_StartFilesDirty)
             RefreshStartFiles();
-        ImGui::SeparatorText(m_Browsing ? (m_PickingModel ? "Choose a model with a skeleton" : "Project Files") : "Recent Files");
-        Path selected;
-        for (const auto& file : m_Choices)
+        if (changed)
         {
-            ImGui::PushID(file.u8string().c_str());
-            if (ImGui::Selectable((std::string(m_Config.DocumentIcon) + "  " + file.filename().u8string()).c_str()))
-                selected = file;
-            remember();
-            ImGui::SameLine();
-            ImGui::TextDisabled("%s", file.parent_path().u8string().c_str());
-            ImGui::PopID();
+            FilterStartFiles();
+            ImGui::SetNextWindowScroll({0, 0});
         }
-        if (m_StartItems.size() == 2)
-            ImGui::TextDisabled("%s", m_Browsing ? "No matching files in this project." : "No recent files.");
+
+        Path selected;
+        if (ImGui::BeginChild("##StartCards"))
+        {
+            if (m_StartMatches.empty())
+            {
+                if (m_StartSearch[0])
+                    ImGui::TextDisabled("No files match \"%s\".", m_StartSearch.data());
+                else
+                    ImGui::TextDisabled("%s", m_Browsing ? "No matching files in this project." : "No recent files.");
+            }
+            const FileCard::Layout layout;
+            const int columns = layout.Columns;
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(FileCard::Gap, FileCard::Gap));
+            ImGuiListClipper clipper;
+            clipper.Begin(int((m_StartMatches.size() + columns - 1) / columns), layout.Height + FileCard::Gap);
+            while (clipper.Step())
+                for (int row = clipper.DisplayStart; row < clipper.DisplayEnd; ++row)
+                    for (int column = 0; column < columns; ++column)
+                    {
+                        const size_t index = size_t(row) * columns + column;
+                        if (index >= m_StartMatches.size())
+                            break;
+                        const auto& entry = m_StartMatches[index];
+                        if (column)
+                            ImGui::SameLine();
+                        ImGui::PushID(entry.Path.u8string().c_str());
+                        if (ImGui::InvisibleButton("##card", {layout.Width, layout.Height}))
+                            selected = entry.Path;
+                        ImGui::PopID();
+                        if (!ImGui::IsItemVisible())
+                            continue;
+                        remember();
+                        const auto at = ImGui::GetItemRectMin(), end = ImGui::GetItemRectMax();
+                        const bool hovered = ImGui::IsItemHovered();
+                        FileCard::Background(at, end, hovered);
+                        if (m_Start.DrawPreview)
+                        {
+                            const auto color = m_Start.DrawPreview(entry, layout.IconStart(at), layout.IconEnd(at));
+                            FileCard::Edge(at, end, color);
+                        }
+                        FileCard::Label(layout, at, entry.Name, ImGui::GetColorU32(EditorTheme::Colors().Text));
+                        FileCard::Label(layout, at, entry.Path.parent_path().filename().u8string(),
+                                        ImGui::GetColorU32(ImGuiCol_TextDisabled), true);
+                        if (hovered)
+                            ImGui::SetTooltip("%s", entry.Path.u8string().c_str());
+                    }
+            ImGui::PopStyleVar();
+        }
+        ImGui::EndChild();
         ImGui::EndChild();
         if (create && m_Start.Create)
             m_Start.Create();

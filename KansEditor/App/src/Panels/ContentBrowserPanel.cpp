@@ -93,26 +93,6 @@ namespace Kans
         }
 
         // `text` shortened with "..." to fit `width` pixels.
-        std::string Ellipsis(const std::string& text, float width)
-        {
-            if (ImGui::CalcTextSize(text.c_str()).x <= width)
-                return text;
-            const float dots = ImGui::CalcTextSize("...").x;
-            size_t      lo = 0, hi = text.size();
-            while (lo < hi)
-            {
-                const size_t mid = (lo + hi + 1) / 2;
-                if (ImGui::CalcTextSize(text.substr(0, mid).c_str()).x + dots <= width)
-                    lo = mid;
-                else
-                    hi = mid - 1;
-            }
-            // Do not cut inside a UTF-8 sequence.
-            while (lo > 0 && (static_cast<unsigned char>(text[lo]) & 0xC0) == 0x80)
-                --lo;
-            return text.substr(0, lo) + "...";
-        }
-
         bool IsTextFile(const std::string& extension)
         {
             static const char* const texts[] = {".txt",  ".md",   ".json", ".yaml", ".yml", ".xml", ".ini",
@@ -1229,12 +1209,9 @@ namespace Kans
 
     void ContentBrowserPanel::DrawGrid()
     {
-        const float lineHeight = ImGui::GetTextLineHeight();
-        const bool  details    = m_IconSize >= 80.0f;
-        const float cardWidth  = m_IconSize + 16.0f;
-        const float cardHeight = m_IconSize + 14.0f + lineHeight * (details ? 2.0f : 1.0f) + 4.0f;
-        const float gap        = 10.0f;
-        m_Columns = std::max(1, int((ImGui::GetContentRegionAvail().x + gap) / (cardWidth + gap)));
+        const FileCard::Layout layout {m_IconSize};
+        const float cardWidth = layout.Width, cardHeight = layout.Height, gap = FileCard::Gap;
+        m_Columns = layout.Columns;
         ImDrawList* draw = ImGui::GetWindowDrawList();
 
         // Row spacing equals the clipper's row height.
@@ -1267,50 +1244,33 @@ namespace Kans
                     HandleItem(entry);
 
                     const auto& palette = EditorTheme::Colors();
-                    const float radius  = EditorTheme::Px(6.0f);
+                    const float radius = FileCard::Radius();
+                    if (!entry.Directory || hovered)
+                        FileCard::Background(min, max, hovered);
                     if (!entry.Directory)
-                    {
-                        // A card in the raised tone with the type's colour along its bottom edge.
-                        draw->AddRectFilled(min, max, ImGui::GetColorU32(hovered ? palette.Hover : palette.Raised), radius);
-                        draw->AddRectFilled({min.x, max.y - EditorTheme::Px(3.0f)}, max,
-                                            ImGui::GetColorU32(KindColor(entry.Kind)), radius, ImDrawFlags_RoundCornersBottom);
-                    }
-                    else if (hovered)
-                        draw->AddRectFilled(min, max, ImGui::GetColorU32(palette.Hover), radius);
+                        FileCard::Edge(min, max, ImGui::GetColorU32(KindColor(entry.Kind)));
                     if (selected)
                     {
                         draw->AddRectFilled(min, max, ImGui::GetColorU32(ImVec4 {palette.Accent.x, palette.Accent.y, palette.Accent.z, 0.18f}), radius);
                         draw->AddRect(min, max, ImGui::GetColorU32(palette.Accent), radius, 0, EditorTheme::Px(1.5f));
                     }
-                    const ImVec2 iconMin(min.x + 8.0f, min.y + 7.0f);
-                    const ImVec2 iconMax(iconMin.x + m_IconSize, iconMin.y + m_IconSize);
+                    const ImVec2 iconMin = layout.IconStart(min), iconMax = layout.IconEnd(min);
                     DrawIcon(entry, iconMin, iconMax);
                     DrawStatusBadge(entry, {iconMax.x, iconMin.y});
 
-                    const float  textWidth = cardWidth - 8.0f;
-                    const ImVec2 nameAt(min.x + 4.0f, iconMax.y + 5.0f);
                     if (m_Renaming == entry.Path)
                     {
-                        ImGui::SetCursorScreenPos(nameAt);
-                        DrawRenameField(entry, textWidth);
+                        ImGui::SetCursorScreenPos(layout.NameStart(min));
+                        DrawRenameField(entry, cardWidth - 8.0f);
                     }
                     else
-                    {
-                        const auto name = Ellipsis(entry.Name, textWidth);
-                        draw->AddText({min.x + (cardWidth - ImGui::CalcTextSize(name.c_str()).x) * 0.5f, nameAt.y},
-                                      ImGui::GetColorU32(EditorTheme::Colors().Text),
-                                      name.c_str());
-                    }
-                    if (details)
+                        FileCard::Label(layout, min, entry.Name, ImGui::GetColorU32(palette.Text));
+                    if (layout.Details)
                     {
                         const std::string info =
                             entry.Directory ? std::string("Folder") :
                                               std::string(Browser::KindName(entry.Kind)) + "  " + FormatSize(entry.Size);
-                        const auto text = Ellipsis(info, textWidth);
-                        draw->AddText({min.x + (cardWidth - ImGui::CalcTextSize(text.c_str()).x) * 0.5f,
-                                       nameAt.y + lineHeight + 1.0f},
-                                      ImGui::GetColorU32(EditorTheme::Colors().TextDim),
-                                      text.c_str());
+                        FileCard::Label(layout, min, info, ImGui::GetColorU32(palette.TextDim), true);
                     }
                     // Keep the layout cursor after the card for SameLine.
                     ImGui::SetCursorScreenPos(min);
@@ -1404,6 +1364,12 @@ namespace Kans
                 ImGui::PopID();
             }
         ImGui::EndTable();
+    }
+
+    ImU32 ContentBrowserPanel::DrawFilePreview(const Entry& entry, ImVec2 upperLeft, ImVec2 lowerRight)
+    {
+        DrawIcon(entry, upperLeft, lowerRight);
+        return ImGui::GetColorU32(KindColor(entry.Kind));
     }
 
     void ContentBrowserPanel::DrawIcon(const Entry& entry, ImVec2 min, ImVec2 max)

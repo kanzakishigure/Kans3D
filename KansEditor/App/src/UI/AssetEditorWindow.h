@@ -1,5 +1,7 @@
 #pragma once
+#include <array>
 #include <imgui.h>
+#include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
 #include <imgui_internal.h>
 #include <filesystem>
 #include <functional>
@@ -201,10 +203,14 @@ namespace Kans
             // Ragdolls are generated from an imported model.
             std::function<std::vector<Path>()> Models;
             std::function<void(const Path&)> CreateFromModel;
+            std::function<ImU32(const Browser::Entry&, ImVec2, ImVec2)> DrawPreview;
         };
         void SetStartActions(StartActions actions) { m_Start = std::move(actions); }
         void ShowEditor();
         ImRect StartItem(size_t index) const { return index < m_StartItems.size() ? m_StartItems[index] : ImRect{}; }
+        ImRect StartSearch() const { return m_StartSearchRect; }
+        ImRect StartBack() const { return m_StartBack; }
+        size_t StartFilterRuns() const { return m_StartFilterRuns; }
         // Only file documents are instances of the kind's concrete panel class.
         template<class T> std::vector<T*> FileDocuments() const
         {
@@ -408,11 +414,16 @@ namespace Kans
 
         void Touch(AssetEditorDocument* document);
         void RefreshStartFiles();
+        void FilterStartFiles();
         void DrawStartPage();
         void ActivateDocument(AssetEditorHost host, size_t index);
         StartActions m_Start;
         uint64_t m_UseCounter = 0;
         std::vector<Path> m_Recent, m_Choices;
+        std::array<char, 256> m_StartSearch {};
+        ImRect m_StartSearchRect, m_StartBack;
+        std::vector<Browser::Entry> m_StartMatches;
+        size_t m_StartFilterRuns = 0;
         bool m_StartFilesDirty = true;
         IniSection m_RecentSettings;
         std::vector<ImRect> m_StartItems;
