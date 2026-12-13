@@ -424,6 +424,26 @@ namespace Kans
         m_RevealCurrent = true;
     }
 
+    void ContentBrowserPanel::GoBack()
+    {
+        if (m_Back.empty())
+            return;
+        m_Forward.push_back(m_Current);
+        const auto target = m_Back.back();
+        m_Back.pop_back();
+        Navigate(target, false);
+    }
+
+    void ContentBrowserPanel::GoForward()
+    {
+        if (m_Forward.empty())
+            return;
+        m_Back.push_back(m_Current);
+        const auto target = m_Forward.back();
+        m_Forward.pop_back();
+        Navigate(target, false);
+    }
+
     void ContentBrowserPanel::UpdateSources(bool force)
     {
         KANS_PROFILE_SCOPE("Content browser source refresh");
@@ -615,6 +635,15 @@ namespace Kans
         if (std::chrono::steady_clock::now() >= m_NextCheck && !fs::is_directory(m_Current, error))
             m_Current = m_Root;
 
+        if (ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && m_Renaming.empty() &&
+            !ImGui::GetIO().WantTextInput && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup))
+        {
+            if (ImGui::IsMouseClicked(3))
+                GoBack();
+            if (ImGui::IsMouseClicked(4))
+                GoForward();
+        }
+
         DrawToolbar();
         m_FilterRow.MenuOpen = false;
         DrawFilterRow();
@@ -744,21 +773,11 @@ namespace Kans
         ImGui::EndDisabled();
         ImGui::SameLine(0, Px(12.0f));
 
-        if (IconButton(ICON_FA_ARROW_LEFT, "Back (Alt+Left)", false, !m_Back.empty()))
-        {
-            m_Forward.push_back(m_Current);
-            const auto target = m_Back.back();
-            m_Back.pop_back();
-            Navigate(target, false);
-        }
+        if (IconButton(ICON_FA_ARROW_LEFT, "Back (Alt+Left, Mouse Back)", false, !m_Back.empty()))
+            GoBack();
         ImGui::SameLine();
-        if (IconButton(ICON_FA_ARROW_RIGHT, "Forward (Alt+Right)", false, !m_Forward.empty()))
-        {
-            m_Back.push_back(m_Current);
-            const auto target = m_Forward.back();
-            m_Forward.pop_back();
-            Navigate(target, false);
-        }
+        if (IconButton(ICON_FA_ARROW_RIGHT, "Forward (Alt+Right, Mouse Forward)", false, !m_Forward.empty()))
+            GoForward();
         ImGui::SameLine();
         if (IconButton(ICON_FA_ARROW_UP, "Parent folder (Backspace)", false, m_Current != m_Root))
             Navigate(m_Current == NavigationRoot(m_Current) ? m_Root : m_Current.parent_path());
@@ -1554,20 +1573,10 @@ namespace Kans
         }
         if (io.KeyAlt)
         {
-            if (pressed(ImGuiKey_LeftArrow) && !m_Back.empty())
-            {
-                m_Forward.push_back(m_Current);
-                const auto target = m_Back.back();
-                m_Back.pop_back();
-                Navigate(target, false);
-            }
-            if (pressed(ImGuiKey_RightArrow) && !m_Forward.empty())
-            {
-                m_Back.push_back(m_Current);
-                const auto target = m_Forward.back();
-                m_Forward.pop_back();
-                Navigate(target, false);
-            }
+            if (pressed(ImGuiKey_LeftArrow))
+                GoBack();
+            if (pressed(ImGuiKey_RightArrow))
+                GoForward();
             if (pressed(ImGuiKey_UpArrow) && m_Current != m_Root)
                 Navigate(m_Current == NavigationRoot(m_Current) ? m_Root : m_Current.parent_path());
             return;

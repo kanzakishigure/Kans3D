@@ -169,6 +169,8 @@ namespace Kans
 
         // ---- navigation and data ----
         void                         Navigate(const std::filesystem::path& directory, bool record = true);
+        void                         GoBack();
+        void                         GoForward();
         void                         UpdateSources(bool force);
         const SourceStatus*          StatusOf(const std::filesystem::path& file) const;
         bool                         CanImport(const std::filesystem::path& file) const;
