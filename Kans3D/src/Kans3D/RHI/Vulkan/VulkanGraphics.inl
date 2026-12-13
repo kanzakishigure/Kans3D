@@ -370,7 +370,10 @@ struct VKLayout final : BindGroupLayout
                  entry.BindlessCount ? entry.BindlessCount : 1,
                  VkShaderStageFlags(entry.BindlessCount ? VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_ALL),
                  nullptr});
-            flags.push_back(entry.BindlessCount ?
+            Require(!entry.PartiallyBound || (!entry.BindlessCount && Memory.Owner->Native.BindlessTextureLimit &&
+                                              entry.Type == BindingType::CombinedTextureSampler),
+                    "Optional texture descriptors unavailable");
+            flags.push_back(entry.PartiallyBound ? VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT : entry.BindlessCount ?
                                 VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
                                     VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
                                     VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT :
@@ -381,11 +384,10 @@ struct VKLayout final : BindGroupLayout
         bindingFlags.bindingCount = uint32_t(flags.size());
         bindingFlags.pBindingFlags = flags.data();
         VkDescriptorSetLayoutCreateInfo create {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-        if (BindlessCount)
-        {
+        if (BindlessCount || std::any_of(flags.begin(), flags.end(), [](auto value) { return value != 0; }))
             create.pNext = &bindingFlags;
+        if (BindlessCount)
             create.flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT;
-        }
         create.bindingCount = uint32_t(bindings.size());
         create.pBindings    = bindings.data();
         auto device         = Memory.Owner->Native.Logical;
@@ -476,6 +478,14 @@ struct VKGroup final : BindGroup
                            expected.Type == BindingType::StorageTexture;
             bool sampler =
                 expected.Type == BindingType::Sampler || expected.Type == BindingType::CombinedTextureSampler;
+            if (expected.PartiallyBound && !entry.TextureResource && !entry.SamplerResource &&
+                !entry.BufferResource && !entry.Structure)
+            {
+                // A zero-count shader path must not dynamically access this slot.
+                add(VkImageView {});
+                add(VkSampler {});
+                continue;
+            }
             Require(bool(entry.BufferResource) == buffer && bool(entry.TextureResource) == texture &&
                         bool(entry.SamplerResource) == sampler &&
                         bool(entry.Structure) == (expected.Type == BindingType::AccelerationStructure),
@@ -566,6 +576,9 @@ struct VKGroup final : BindGroup
         if (!Set)
         {
             Set = std::make_shared<VKSet>(Memory.Owner, std::move(resources), *layout);
+            writes.erase(std::remove_if(writes.begin(), writes.end(), [](const auto& write) {
+                return !write.descriptorCount;
+            }), writes.end());
             for (auto& write : writes)
                 write.dstSet = Set->Native;
             vkUpdateDescriptorSets(Memory.Owner->Native.Logical, uint32_t(writes.size()), writes.data(), 0, nullptr);

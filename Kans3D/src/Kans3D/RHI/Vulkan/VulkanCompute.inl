@@ -36,6 +36,7 @@ void PrepareCompute(const std::shared_ptr<VKBuffer>& indirect = {})
         for (size_t i = 0; i < expected.Entries.size(); ++i)
             Require(actual.Entries[i].Slot == expected.Entries[i].Slot &&
                         actual.Entries[i].Type == expected.Entries[i].Type &&
+                        actual.Entries[i].PartiallyBound == expected.Entries[i].PartiallyBound &&
                         actual.Entries[i].BindlessCount == expected.Entries[i].BindlessCount,
                     "Compute bind group layout mismatch");
     }

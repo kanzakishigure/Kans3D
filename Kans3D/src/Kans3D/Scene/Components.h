@@ -203,6 +203,47 @@ namespace Kans
         UUID        Instance = 0;
         std::string NodeKey;
     };
+    enum class IrradianceOrder { L1 = 1, L2 = 2 };
+    struct IrradianceVolumeComponent
+    {
+        glm::vec3 Extents {2.f};
+        float ProbeSpacing = 1, BlendDistance = .5f;
+        int Importance = 0;
+        float Intensity = 1, NormalBias = .2f, ViewBias = .1f; // biases in cells
+        IrradianceOrder SHOrder = IrradianceOrder::L2;
+        uint32_t CaptureResolution = 32;
+        float ValidityThreshold = .25f;
+        AssetID Baked;
+        uint64_t BakeSignature = 0;
+        uint64_t Signature(const glm::mat4& world) const
+        {
+            uint64_t hash = 14695981039346656037ull;
+            auto add = [&](const auto& value) {
+                auto bytes = reinterpret_cast<const unsigned char*>(&value);
+                for (size_t i=0; i<sizeof(value); ++i) hash = (hash ^ bytes[i]) * 1099511628211ull;
+            };
+            add(world);
+            add(Extents); add(ProbeSpacing); add(CaptureResolution); add(SHOrder); add(ValidityThreshold);
+            return hash;
+        }
+        bool operator!=(const IrradianceVolumeComponent& b) const { return !(*this == b); }
+        bool operator==(const IrradianceVolumeComponent& b) const
+        {
+            return Extents == b.Extents &&
+                   ProbeSpacing == b.ProbeSpacing &&
+                   BlendDistance == b.BlendDistance &&
+                   Importance == b.Importance &&
+                   Intensity == b.Intensity &&
+                   NormalBias == b.NormalBias &&
+                   ViewBias == b.ViewBias &&
+                   SHOrder == b.SHOrder &&
+                   CaptureResolution == b.CaptureResolution &&
+                   ValidityThreshold == b.ValidityThreshold &&
+                   Baked == b.Baked &&
+                   BakeSignature == b.BakeSignature;
+        }
+    };
+
     enum class ReflectionProbeMode { Baked, Realtime, Custom };
     enum class ReflectionProbeShape { Box, Sphere };
     enum class ProbeRefreshMode { OnEnable, EveryFrame, ViaScripting };
@@ -278,6 +319,7 @@ namespace Kans
         std::optional<ParticleSystemComponent>      Particles;
         std::optional<VehicleComponent>             Vehicle;
         std::optional<ReflectionProbeComponent>     ReflectionProbe;
+        std::optional<IrradianceVolumeComponent>     IrradianceVolume;
         std::optional<WindZoneComponent>            GlobalWind;
         std::optional<AudioSourceComponent>         AudioSource;
         std::optional<MusicSetPlayerComponent>      MusicSet;
@@ -301,7 +343,7 @@ namespace Kans
             return !LocalTransform && Materials.empty() && !Removed && !RenderCustomDepth && !CustomStencil &&
                    !CullScreenSize && !UIScreen && !UIWorld && !RigidBody && !BoxCollider && !SphereCollider &&
                    !CapsuleCollider && !MeshCollider && !ForceField && !Ragdoll && !Particles && !Vehicle &&
-                   !ReflectionProbe && !GlobalWind && !AudioSource && !MusicSet && !AudioReverbZone && !CharacterController &&
+                   !ReflectionProbe && !IrradianceVolume && !GlobalWind && !AudioSource && !MusicSet && !AudioReverbZone && !CharacterController &&
                    !AimConstraint && !Joint && !Cloth && !SpringBone && !MotionCollider;
         }
     };
@@ -516,6 +558,7 @@ namespace Kans
                                          DirLightComponent,
                                          PointLightComponent,
                                          ReflectionProbeComponent,
+                                         IrradianceVolumeComponent,
                                          SpotLightComponent,
                                          AreaLightComponent,
                                          FogVolumeComponent,

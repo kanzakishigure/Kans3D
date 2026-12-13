@@ -2135,6 +2135,7 @@ namespace Kans::RenderHardware
                     for (size_t i = 0; i < expected.Entries.size(); ++i)
                         Require(actual.Entries[i].Slot == expected.Entries[i].Slot &&
                                     actual.Entries[i].Type == expected.Entries[i].Type &&
+                                    actual.Entries[i].PartiallyBound == expected.Entries[i].PartiallyBound &&
                                     actual.Entries[i].BindlessCount == expected.Entries[i].BindlessCount,
                                 "Bind group layout mismatch");
                 }
@@ -3182,6 +3183,7 @@ namespace Kans::RenderHardware
                     key.append(reinterpret_cast<const char*>(&entry.Slot), sizeof(entry.Slot));
                     key.append(reinterpret_cast<const char*>(&entry.Type), sizeof(entry.Type));
                     key.append(reinterpret_cast<const char*>(&entry.BindlessCount), sizeof(entry.BindlessCount));
+                    key.append(reinterpret_cast<const char*>(&entry.PartiallyBound), sizeof(entry.PartiallyBound));
                 }
                 if (auto layout = LayoutCache[key].lock())
                     return layout;

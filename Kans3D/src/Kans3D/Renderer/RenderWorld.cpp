@@ -84,6 +84,19 @@ namespace Kans
             }
         return result;
     }
+    std::vector<RenderWorld::Volume> RenderWorld::CollectVolumes() const
+    {
+        std::vector<Volume> result;
+        if (m_Scene)
+            for (auto handle : m_Scene->m_Registry.view<IrradianceVolumeComponent, TransformComponent, IDComponent>())
+            {
+                Entity entity {handle, m_Scene};
+                if (m_Scene->IsEntityActive(entity))
+                    result.push_back({entity.GetUUID(), entity.GetComponent<IrradianceVolumeComponent>(),
+                                      m_Scene->GetWorldTransform(entity)});
+            }
+        return result;
+    }
 
     AssetManager*  RenderWorld::GetAssetManager() const { return m_Scene ? m_Scene->m_PrefabAssets : nullptr; }
     void           RenderWorld::RefreshSpotTransform(SpotLight& light, const glm::mat4& world)

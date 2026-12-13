@@ -811,6 +811,8 @@ namespace Kans
                 pass.Fog                = half ? halfFog : frame->Fog;
                 pass.ClusterLights      = frame->ClusterLights;
                 pass.ProbeList = frame->View.ProbeList;
+                pass.VolumeList = frame->View.VolumeList;
+                pass.VolumeTextures = frame->View.VolumeTextures;
                 pass.ProbeAtlas = frame->View.ProbeAtlas;
                 pass.DebugName = "VFX/" + draw.System->Asset()->assetID.ToString() + "/" +
                                  emitter.Compiled->Settings.Name + "/Renderer/" + r.Guid;
@@ -860,7 +862,7 @@ namespace Kans
                 pass.Shadows            = context.View.Shadows;
                 pass.ColorFormats.clear();
                 const bool previousHDR = workingHDR;
-                pass.AccumulateParticleCoverage = half;
+                pass.WriteCoverage = half;
                 pass.WriteTemporalMasks         = frame->TemporalMasks != invalid;
                 auto uses = half ? std::vector<GraphUse> {{halfDepth, GraphAccess::DepthReadWrite},
                                                           {halfColor, GraphAccess::ColorReadWrite}} :

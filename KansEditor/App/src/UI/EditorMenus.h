@@ -66,6 +66,7 @@ namespace Kans::EditorMenus
         ModeShadowCascades,
         ModeRayTracedInstances,
         ModeProbeWeights,
+        ModeIndirectDiffuse,
         BufferVisualization,
         BufferNone,
         BufferAmbientOcclusion,
@@ -74,6 +75,8 @@ namespace Kans::EditorMenus
         // Viewport: Show.
         ShowGrid,
         ShowProbes,
+        ShowVolumes,
+        ShowVolumeSamples,
         ShowOutline,
         ShowStencil,
         ShowSprites,

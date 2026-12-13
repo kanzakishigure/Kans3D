@@ -391,13 +391,16 @@ namespace Kans
             Save
         };
         SceneDialog            m_SceneDialog = SceneDialog::None;
-        bool BakeProbes(UUID only, bool start);
+        bool BakeProbes(UUID only, bool start, bool volume = false);
         void PumpProbeBake();
         struct ProbeBakeJob
         {
             std::weak_ptr<Scene> Owner;
             std::filesystem::path Folder, Pending;
-            std::deque<UUID> Queue;
+            std::deque<UUID> Queue, Volumes;
+            std::shared_ptr<struct IrradianceBake> Bake;
+            bool VolumePhase = false, Cancelled = false;
+            std::function<void()> Rollback;
             uint64_t Signature = 0, Total = 0;
             EditorProgressID Progress = 0;
         } m_ProbeBake;

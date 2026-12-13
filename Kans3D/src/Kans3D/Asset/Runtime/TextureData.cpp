@@ -53,7 +53,8 @@ namespace Kans
                 uint16_t(t.Usage) > uint16_t(TextureUsage::Normal) || uint16_t(t.ColorSpace) > 1 ||
                 uint16_t(t.AlphaMode) > 2 || uint16_t(t.Origin) > 1 || uint16_t(t.Filter) > 1 || uint16_t(t.Wrap) > 2)
                 return false;
-            if (t.Format == TexturePixelFormat::RGBA16Float && t.Kind != TextureKind::Cube)
+            if (t.Format == TexturePixelFormat::RGBA16Float && t.Kind != TextureKind::Cube &&
+                t.Kind != TextureKind::Volume3D)
                 return false;
             if ((t.Kind == TextureKind::Texture2D && (t.Depth != 1 || t.Layers != 1)) ||
                 (t.Kind == TextureKind::Array2D && t.Depth != 1) ||
@@ -266,6 +267,8 @@ namespace Kans
 
     std::variant<TextureData, AssetError> GenerateTextureMips(const TextureData& texture)
     {
+        if (texture.Kind == TextureKind::Volume3D && texture.Format == TexturePixelFormat::RGBA16Float)
+            return AssetError {AssetErrorCode::NotImplemented, "Half-float products supply their own mip levels"};
         if (IsBlockCompressed(texture.Format))
             return AssetError {AssetErrorCode::InvalidArgument, "Generate mipmaps before texture compression"};
         if (texture.RenderTexture)

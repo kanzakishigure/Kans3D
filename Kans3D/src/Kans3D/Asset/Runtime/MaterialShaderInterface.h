@@ -47,9 +47,11 @@ namespace Kans
         ClusterLights          = 40,
         ReflectionProbes       = 41,
         ProbeAtlas             = 42,
+        IrradianceVolumes = 43,
+        VolumeTextures = 44,
         AreaSource0            = 20, // One sampled 2D texture per selected area light (20..35).
     };
-    constexpr uint32_t EngineBindingCount = 43;
+    constexpr uint32_t EngineBindingCount = 52;
 
     // std140 images of the engine uniform blocks.
     struct EngineFrameUniforms

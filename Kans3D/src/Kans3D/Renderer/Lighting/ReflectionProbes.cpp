@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/RHI/ProfileSubmission.h"
 #include "Kans3D/Core/Application.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include "Kans3D/Renderer/RenderWorld.h"
@@ -150,7 +151,7 @@ void main(){
                                     float             nearClip,
                                     Image             source,
                                     uint32_t          face,
-                                    const RenderView* parent)
+                                    const RenderView* parent, bool irradiance, Ref<const TextureAsset> previous)
     {
         static const glm::vec3 directions[] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
         static const glm::vec3 up[]         = {{0, -1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}, {0, -1, 0}, {0, -1, 0}};
@@ -158,6 +159,8 @@ void main(){
         ViewTarget             target(device);
         RenderView             view;
         view.CapturingProbe = id;
+        view.CapturingIrradiance = irradiance;
+        view.PreviousIrradiance = std::move(previous);
         if (parent)
         {
             view.Assets              = parent->Assets;
@@ -209,7 +212,10 @@ void main(){
         uint32_t flip = device->GetCoordinateConventions().Origin == FramebufferOrigin::UpperLeft;
         commands->PushConstants(0, &flip, sizeof(flip));
         commands->Dispatch((view.Viewport.x + 7) / 8, (view.Viewport.y + 7) / 8);
-        device->Submit(commands);
+        if (irradiance)
+            RenderHardware::QueueGraphCommands(*device, commands, "Irradiance volume capture");
+        else
+            device->Submit(commands);
     }
 
     void Renderer::FilterReflectionProbe(const Image& source, const Image& atlas, uint32_t slice, bool prefiltered)
@@ -320,9 +326,10 @@ void main(){
         if (!token && Application::TryGet())
             token = Application::TryGet()->GetFrameNumber();
         // Multiple cameras share the same realtime face budget and publication point.
-        if (!view.CapturingProbe && (!token || token != storage->LastUpdate))
+        if ((view.CapturingIrradiance || !view.CapturingProbe) && (!token || token != storage->LastUpdate))
         {
-            storage->LastUpdate = token;
+            if (!view.CapturingIrradiance)
+                storage->LastUpdate = token;
             std::vector<bool> used(slices);
             for (auto it = slots.begin(); it != slots.end();)
             {
@@ -400,7 +407,7 @@ void main(){
                 slot.Ready = true;
                 ++stats.Filtered;
             }
-            uint32_t budget = settings.MaxRealtimeFacesPerFrame;
+            uint32_t budget = view.CapturingIrradiance ? 0 : settings.MaxRealtimeFacesPerFrame;
             auto     first  = storage->Cursor;
             for (size_t i = 0; i < probes.size(); ++i)
             {
@@ -458,7 +465,7 @@ void main(){
         for (auto& probe : probes)
         {
             auto it = slots.find(probe.Id);
-            if (it == slots.end() || !it->second.Ready || probe.Id == view.CapturingProbe)
+            if (it == slots.end() || !it->second.Ready || (!view.CapturingIrradiance && probe.Id == view.CapturingProbe))
                 continue;
             ++stats.Resident;
             auto record = Pack(probe, it->second.Slice);

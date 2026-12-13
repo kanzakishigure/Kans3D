@@ -1,4 +1,6 @@
 #include "ViewportPanel.h"
+#include <glm/gtc/packing.hpp>
+#include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/RHI/Backend.h"
 #include <imgui_internal.h>
 #include <glm/gtc/constants.hpp>
@@ -52,6 +54,8 @@ namespace Kans
         o.ViewMode               = m_ViewMode;
         o.ShowIcons              = m_ShowIcons;
         o.ShowProbes             = m_ShowProbes;
+        o.ShowVolumes             = m_ShowVolumes;
+        o.ShowVolumeSamples             = m_ShowVolumeSamples;
         o.ShowStats              = m_ShowStats;
         o.GizmoSize              = m_GizmoSize;
         o.RPicksScaleTool        = m_RPicksScaleTool;
@@ -92,6 +96,8 @@ namespace Kans
         m_ViewMode              = o.ViewMode;
         m_ShowIcons             = o.ShowIcons;
         m_ShowProbes            = o.ShowProbes;
+        m_ShowVolumes            = o.ShowVolumes;
+        m_ShowVolumeSamples            = o.ShowVolumeSamples;
         m_ShowStats             = o.ShowStats;
         m_GizmoSize             = o.GizmoSize;
         m_RPicksScaleTool       = o.RPicksScaleTool;
@@ -607,11 +613,57 @@ namespace Kans
         return true;
     }
 
+    namespace
+    {
+        void DrawProbeSphere(ImDrawList&                      draw,
+                             ImVec2                           center,
+                             const glm::mat3&                 cameraToWorld,
+                             const TextureData&               data,
+                             const IrradianceVolumeComponent& p,
+                             uint32_t                         count,
+                             uint32_t                         index)
+        {
+            glm::vec3  sh[9] {};
+            const bool l2 = p.SHOrder == IrradianceOrder::L2;
+            for (int k = 0; k < (l2 ? 27 : 12); ++k)
+            {
+                uint16_t half;
+                std::memcpy(&half, data.Mips[0].Pixels.data() + 8 * (index + count * (k / 4)) + 2 * (k % 4), 2);
+                sh[k / 3][k % 3] = glm::unpackHalf1x16(half);
+            }
+            uint16_t validity = 0;
+            if (l2)
+                std::memcpy(&validity, data.Mips[0].Pixels.data() + 8 * (index + 6 * count) + 6, 2);
+            if (l2 ? glm::unpackHalf1x16(validity) <= 0 : sh[0].r < 0)
+            {
+                draw.AddCircleFilled(center, 4, IM_COL32(255, 0, 0, 255));
+                return;
+            }
+            for (int row = -4; row < 4; ++row)
+                for (int column = -4; column < 4; ++column)
+                {
+                    glm::vec2 uv(column + .5f, -row - .5f);
+                    float     radius = glm::dot(uv, uv);
+                    if (radius >= 16)
+                        continue;
+                    glm::vec3 n   = cameraToWorld * glm::vec3(uv, std::sqrt(16.f - radius)) * .25f;
+                    auto      rgb = .886227f * sh[0] + 1.023327f * (n.y * sh[1] + n.z * sh[2] + n.x * sh[3]);
+                    if (l2)
+                        rgb += .858086f * (n.x * n.y * sh[4] + n.y * n.z * sh[5] + n.x * n.z * sh[7]) +
+                               .247708f * (3 * n.z * n.z - 1) * sh[6] + .429043f * (n.x * n.x - n.y * n.y) * sh[8];
+                    rgb     = glm::sqrt(glm::clamp(rgb * p.Intensity, 0.f, 1.f));
+                    float x = center.x + column, y = center.y + row;
+                    draw.AddRectFilled(
+                        {x, y}, {x + 1, y + 1}, ImGui::ColorConvertFloat4ToU32({rgb.r, rgb.g, rgb.b, 1}));
+                }
+        }
+    } // namespace
+
     void ViewportPanel::DrawSceneOverlays()
     {
         m_Icons.clear();
         const auto& hidden = m_Client->HiddenInEditor();
-        if ((!m_ShowIcons && !m_ShowProbes) || m_GameView || UsesSceneCamera())
+        if ((!m_ShowIcons && !m_ShowProbes && !m_ShowVolumes) || m_GameView || UsesSceneCamera())
             return;
         ImDrawList*  draw     = ImGui::GetWindowDrawList();
         const UUID   selected = m_Hierarchy.GetSelected() ? m_Hierarchy.GetSelected().GetUUID() : UUID(0);
@@ -660,6 +712,55 @@ namespace Kans
                 return;
             for (Entity child : m_Scene->GetChildren(entity))
                 visit(child);
+            if (m_ShowVolumes && entity.HasComponent<IrradianceVolumeComponent>())
+            {
+                auto&          p     = entity.GetComponent<IrradianceVolumeComponent>();
+                auto&          world = m_Scene->GetRenderWorld();
+                IrradianceGrid grid(
+                    p, m_Scene->GetWorldTransform(entity), world.Settings.IrradianceVolumes.MaxProbesPerVolume);
+                auto tint = entity.GetUUID() == selected ? accent : line;
+                for (int inner = 0; inner < 2; ++inner)
+                {
+                    auto      extent = glm::max(grid.Extents - float(inner) * p.BlendDistance, glm::vec3(0));
+                    glm::vec3 corners[8];
+                    for (int i = 0; i < 8; ++i)
+                    {
+                        corners[i] = grid.Basis *
+                                     glm::vec4(extent * glm::vec3(i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1), 1);
+                        for (int bit : {1, 2, 4})
+                            if (i & bit)
+                                segment(corners[i],
+                                        corners[i ^ bit],
+                                        inner ? (tint & 0xffffffu) | IM_COL32(0, 0, 0, 90) : tint);
+                    }
+                }
+                if (m_ShowVolumeSamples && entity.GetUUID() == selected && p.Baked.IsValid() && world.GetAssetManager())
+                {
+                    auto request = world.GetAssetManager()->Request<TextureAsset>(p.Baked);
+                    if (request.IsReady())
+                    {
+                        auto& data  = request.Asset->GetData();
+                        auto  count = grid.Count();
+                        if (data.Kind == TextureKind::Volume3D && data.Format == TexturePixelFormat::RGBA16Float &&
+                            !data.Mips.empty() &&
+                            data.Mips[0].Pixels.size() == size_t(count) * (p.SHOrder == IrradianceOrder::L2 ? 56 : 24))
+                            for (uint32_t i = 0; i < count; i += (count + 255) / 256)
+                            {
+                                ImVec2 center;
+                                if (!ToScreen(grid.Position(i), center))
+                                    continue;
+                                DrawProbeSphere(*draw,
+                                                center,
+                                                glm::transpose(glm::mat3(m_Camera.GetViewMatrix())),
+                                                data,
+                                                p,
+                                                count,
+                                                i);
+                                draw->AddCircle(center, 4, tint);
+                            }
+                    }
+                }
+            }
             if (m_ShowProbes && entity.HasComponent<ReflectionProbeComponent>())
             {
                 auto&      p      = entity.GetComponent<ReflectionProbeComponent>();
@@ -1480,7 +1581,7 @@ namespace Kans
                   ViewportMenu::Camera,
                   "##ViewportCamera");
             ImGui::SameLine();
-            const char* modeNames[] = {"Lit", "Base color", "Normals", "Wireframe", "Cascades", "Ray traced instances", "Reflection probe weights"};
+            const char* modeNames[] = {"Lit", "Base color", "Normals", "Wireframe", "Cascades", "Ray traced instances", "Reflection probe weights", "Indirect diffuse"};
             const char* mode        = modeNames[std::clamp(int(m_ViewMode), 0, 6)];
             opens(tight ? ToolButton("##ViewMode", ICON_FA_SUN, "View Mode") :
                           Widgets::TextButton(ICON_FA_SUN, mode, "View Mode", false, true),
@@ -1602,6 +1703,7 @@ namespace Kans
             case Item::ModeWireframe:
             case Item::ModeRayTracedInstances:
             case Item::ModeProbeWeights:
+            case Item::ModeIndirectDiffuse:
             case Item::ModeShadowCascades: {
                 const SceneViewMode modes[]     = {SceneViewMode::Lit,
                                                    SceneViewMode::BaseColor,
@@ -1609,9 +1711,12 @@ namespace Kans
                                                    SceneViewMode::Wireframe,
                                                    SceneViewMode::ShadowCascades,
                                                    SceneViewMode::RayTracedInstances,
-                                                   SceneViewMode::ReflectionProbeWeights};
+                                                   SceneViewMode::ReflectionProbeWeights, SceneViewMode::IndirectDiffuse};
                 const auto          mode        = modes[size_t(entry.Id) - size_t(Item::ModeLit)];
                 const char*         unavailable = nullptr;
+                if (mode == SceneViewMode::IndirectDiffuse && (!m_Scene || !RenderHardware::FindSharedDevice() ||
+                    !m_Scene->GetRenderWorld().Settings.IrradianceVolumes.Enabled))
+                    unavailable = "Irradiance volumes are unavailable or disabled for this scene.";
                 if (mode == SceneViewMode::ReflectionProbeWeights)
                 {
                     auto device = RenderHardware::FindSharedDevice();
@@ -1653,6 +1758,12 @@ namespace Kans
                 break;
             }
             // Show.
+            case Item::ShowVolumes:
+                toggle(m_ShowVolumes);
+                break;
+            case Item::ShowVolumeSamples:
+                toggle(m_ShowVolumeSamples);
+                break;
             case Item::ShowProbes:
                 toggle(m_ShowProbes);
                 break;

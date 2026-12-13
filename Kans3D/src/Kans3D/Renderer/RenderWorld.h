@@ -49,6 +49,14 @@ namespace Kans
             glm::mat4 Transform;
         };
         std::vector<Probe> CollectProbes() const;
+        struct Volume
+        {
+            UUID Id;
+            IrradianceVolumeComponent Settings;
+            glm::mat4 Transform;
+        };
+        std::vector<Volume> CollectVolumes() const;
+        std::shared_ptr<struct IrradianceStorage> Irradiance;
         std::unordered_set<UUID> ProbeRefreshRequests;
         void RefreshReflectionProbe(UUID id) { ProbeRefreshRequests.insert(id); }
         std::shared_ptr<struct ProbeStorage> Probes;

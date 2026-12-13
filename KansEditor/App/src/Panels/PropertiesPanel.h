@@ -82,7 +82,8 @@ namespace Kans
         // Adds the slot rows' hovered, highlighted and isolated parts to the viewport's highlights.
         void AppendSlotHighlights(ViewHighlights& highlights) const;
 
-        std::function<bool(UUID,bool)> ProbeBake;
+        std::function<bool(UUID,bool)> ProbeBake, VolumeBake;
+        bool BakeVolume(UUID id,bool start) override { return VolumeBake && VolumeBake(id,start); }
         bool BakeProbe(UUID id,bool start) override { return ProbeBake && ProbeBake(id,start); }
 
         // ComponentUI

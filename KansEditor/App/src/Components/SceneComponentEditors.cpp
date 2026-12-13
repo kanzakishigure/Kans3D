@@ -1,4 +1,6 @@
 #include <algorithm>
+#include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
@@ -239,6 +241,61 @@ namespace Kans::ComponentEditors
             auto contact = c.ContactShadows;
             if (DrawContactShadowSettings(contact))
                 c.ContactShadows = contact.Validated();
+        });
+    }
+
+    void DrawIrradianceVolume(Entity entity, ComponentUI& ui)
+    {
+        entity.PatchComponent<IrradianceVolumeComponent>([&](auto& p) {
+            auto transform = ui.GetScene()->GetWorldTransform(entity);
+            if (PropertyGrid::BeginGroup("Volume"))
+            {
+                PropertyGrid::Vec3("Extents", p.Extents, 2.f);
+                p.Extents = glm::max(p.Extents, glm::vec3(.001f));
+                PropertyGrid::Float("Spacing (m)", p.ProbeSpacing, .01f, .001f, 100000);
+                IrradianceGrid grid(
+                    p, transform, ui.GetScene()->GetRenderWorld().Settings.IrradianceVolumes.MaxProbesPerVolume);
+                PropertyGrid::Text("Grid",
+                                   std::to_string(grid.Size.x) + " x " + std::to_string(grid.Size.y) + " x " +
+                                       std::to_string(grid.Size.z) + " (" + std::to_string(grid.Count()) + " probes)");
+                PropertyGrid::Text(
+                    "Memory", std::to_string(grid.Count() * (p.SHOrder == IrradianceOrder::L1 ? 24 : 56)) + " bytes");
+                PropertyGrid::EndGroup();
+            }
+            if (PropertyGrid::BeginGroup("Sampling"))
+            {
+                PropertyGrid::Int("Importance", p.Importance, -1000000, 1000000);
+                PropertyGrid::Float("Intensity", p.Intensity, .01f, 0, 10000);
+                PropertyGrid::Float("Blend distance", p.BlendDistance, .01f, 0, 100000);
+                PropertyGrid::Float("Normal bias (cells)", p.NormalBias, .01f, 0, 10);
+                PropertyGrid::Float("View bias (cells)", p.ViewBias, .01f, 0, 10);
+                PropertyGrid::EndGroup();
+            }
+            if (PropertyGrid::BeginGroup("Bake"))
+            {
+                const char* orders[] = {"L1", "L2"};
+                int         order    = int(p.SHOrder) - 1;
+                if (PropertyGrid::Combo("SH order", orders, 2, order))
+                    p.SHOrder = IrradianceOrder(order + 1);
+                const char* sizes[]    = {"16", "32", "64"};
+                int         resolution = int(std::log2(p.CaptureResolution)) - 4;
+                if (PropertyGrid::Combo("Capture resolution", sizes, 3, resolution))
+                    p.CaptureResolution = 16u << resolution;
+                PropertyGrid::Float("Validity threshold", p.ValidityThreshold, .01f, 0, 1);
+                auto path = ui.AssetSource(p.Baked);
+                PropertyGrid::Text("State",
+                                   !p.Baked.IsValid() || path.empty() || !std::filesystem::exists(path) ? "Not baked" :
+                                   p.BakeSignature != p.Signature(transform) ? "Out of date" :
+                                                                               "Baked");
+                if (PropertyGrid::Row("Irradiance volume"))
+                {
+                    ImGui::BeginDisabled(!ui.BakeVolume(entity.GetUUID(), false));
+                    if (ImGui::Button("Bake"))
+                        ui.BakeVolume(entity.GetUUID(), true);
+                    ImGui::EndDisabled();
+                }
+                PropertyGrid::EndGroup();
+            }
         });
     }
 

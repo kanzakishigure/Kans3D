@@ -399,6 +399,9 @@ namespace Kans::RenderHardware
         BindingType Type = BindingType::UniformBuffer;
         // Nonzero for a partially bound array of combined 2D image samplers.
         uint32_t BindlessCount = 0;
+        // An unused combined sampler may be empty when descriptor indexing is enabled.
+        // The shader must not dynamically access the missing descriptor.
+        bool PartiallyBound = false;
     };
     struct BindGroupLayoutDesc
     {

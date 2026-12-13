@@ -55,6 +55,11 @@ namespace Kans
         bool EnableGridShader    = true;
     };
 
+    struct IrradianceVolumeSettings
+    {
+        bool Enabled = true;
+        uint32_t MaxProbesPerVolume = 32768, MaxVisibleVolumes = 8, BakeProbesPerFrame = 32;
+    };
     struct ReflectionProbeSettings
     {
         bool Enabled = true;
@@ -76,6 +81,7 @@ namespace Kans
         PipLineState Piplinestate;
         RayTracingSettings RayTracing;
         ReflectionProbeSettings ReflectionProbes;
+        IrradianceVolumeSettings IrradianceVolumes;
     };
 
 } // namespace Kans

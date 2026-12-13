@@ -14,6 +14,19 @@
 
 namespace Kans
 {
+    RenderHardware::Handle<RenderHardware::Texture> RenderAssetCache::GetEmptyVolume()
+    {
+        if (!m_EmptyVolume)
+        {
+            RenderHardware::TextureDesc desc;
+            desc.Dimension = RenderHardware::TextureDimension::Texture3D;
+            desc.Width = desc.Height = 1;
+            desc.PixelFormat = RenderHardware::Format::RGBA8Unorm;
+            desc.Usage = RenderHardware::TextureUsage::Sampled;
+            m_EmptyVolume = GetDevice()->CreateTexture(desc);
+        }
+        return m_EmptyVolume;
+    }
     RenderHardware::Handle<RenderHardware::Texture> RenderAssetCache::GetWhiteAO()
     {
         if (!m_WhiteAO)
@@ -1814,6 +1827,7 @@ namespace Kans
         m_MaterialParameterBuffers.clear();
         m_EmptyMaterialParameters.reset();
         m_EmptyClusterLights.reset();
+        m_EmptyVolume.reset();
         m_PendingRenderTextures.clear();
         m_Shaders.clear();
         m_Bindings.clear();

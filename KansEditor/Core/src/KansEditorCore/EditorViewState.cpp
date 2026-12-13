@@ -81,9 +81,11 @@ namespace Kans
             Read(node, "ReflectionDebug", reflection);
             if (reflection >= 0 && reflection <= 2)
                 o.ReflectionDebug = reflection;
-            ReadEnum(node, "ViewMode", o.ViewMode, int(SceneViewMode::ReflectionProbeWeights) + 1);
+            ReadEnum(node, "ViewMode", o.ViewMode, int(SceneViewMode::IndirectDiffuse) + 1);
             Read(node, "ShowIcons", o.ShowIcons);
             Read(node, "ShowProbes", o.ShowProbes);
+            Read(node, "ShowVolumes", o.ShowVolumes);
+            Read(node, "ShowVolumeSamples", o.ShowVolumeSamples);
             Read(node, "ShowStats", o.ShowStats);
             ReadFloat(node, "GizmoSize", o.GizmoSize, 60.0f, 220.0f);
             Read(node, "RPicksScaleTool", o.RPicksScaleTool);
@@ -119,6 +121,8 @@ namespace Kans
             out << YAML::Key << "ViewMode" << YAML::Value << int(o.ViewMode);
             out << YAML::Key << "ShowIcons" << YAML::Value << o.ShowIcons;
             out << YAML::Key << "ShowProbes" << YAML::Value << o.ShowProbes;
+            out << YAML::Key << "ShowVolumes" << YAML::Value << o.ShowVolumes;
+            out << YAML::Key << "ShowVolumeSamples" << YAML::Value << o.ShowVolumeSamples;
             out << YAML::Key << "ShowStats" << YAML::Value << o.ShowStats;
             out << YAML::Key << "GizmoSize" << YAML::Value << o.GizmoSize;
             out << YAML::Key << "RPicksScaleTool" << YAML::Value << o.RPicksScaleTool;
@@ -177,7 +181,7 @@ namespace Kans
     bool operator==(const ViewportOptions& a, const ViewportOptions& b)
     {
         return a.AmbientOcclusionBuffer == b.AmbientOcclusionBuffer && a.ReflectionDebug == b.ReflectionDebug &&
-               a.ViewMode == b.ViewMode && a.ShowIcons == b.ShowIcons && a.ShowProbes == b.ShowProbes && a.ShowStats == b.ShowStats &&
+               a.ViewMode == b.ViewMode && a.ShowIcons == b.ShowIcons && a.ShowProbes == b.ShowProbes && a.ShowVolumes == b.ShowVolumes && a.ShowVolumeSamples == b.ShowVolumeSamples && a.ShowStats == b.ShowStats &&
                a.GizmoSize == b.GizmoSize && a.RPicksScaleTool == b.RPicksScaleTool && a.Grid == b.Grid &&
                a.Outline == b.Outline && a.Stencil == b.Stencil && a.DebugNormals == b.DebugNormals &&
                a.PhysicsView == b.PhysicsView && a.ShowAllAudio == b.ShowAllAudio &&

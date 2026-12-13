@@ -107,6 +107,7 @@ namespace Kans
         BindRagdolls();
         BindVfxSceneHandles();
         BindVfxEditors();
+        m_PropertiesPanel.VolumeBake = [this](UUID id,bool start) { return BakeProbes(id,start,true); };
         m_PropertiesPanel.ProbeBake = [this](UUID id,bool start) { return BakeProbes(id,start); };
         m_PropertiesPanel.SetOpenTimeline([this](Entity owner) {
             m_TimelinePanel.Open(owner);
@@ -906,9 +907,9 @@ namespace Kans
                 if (DrawItem(entry, false, BakeProbes(0,false))) BakeProbes(0,true);
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                 {
-                    if (m_Play.IsActive()) ImGui::SetTooltip("Stop playing before baking reflection probes.");
-                    else if (m_ScenePath.empty()) ImGui::SetTooltip("Save the scene before baking reflection probes.");
-                    else if (!BakeProbes(0,false)) ImGui::SetTooltip("Reflection probes are unavailable or a bake is running.");
+                    if (m_Play.IsActive()) ImGui::SetTooltip("Stop playing before baking lighting.");
+                    else if (m_ScenePath.empty()) ImGui::SetTooltip("Save the scene before baking lighting.");
+                    else if (!BakeProbes(0,false)) ImGui::SetTooltip("Lighting is unavailable or a bake is running.");
                 }
                 break;
             case Item::SaveSceneAs:
@@ -1381,6 +1382,11 @@ namespace Kans
             PropertyGrid::Text("Probe atlas", count(probes.AtlasBytes) + " bytes");
             PropertyGrid::Text("Probe capture", count(probes.FacesCaptured) + " faces, " +
                 count(probes.Filtered) + " filtered, " + std::to_string(probes.CpuMilliseconds) + " ms CPU");
+            const auto& volumes = stats.IrradianceVolumes;
+            PropertyGrid::Text("Irradiance volumes", count(volumes.Visible) + " visible, " +
+                count(volumes.TextureBytes) + " bytes, " + count(volumes.Invalid) + " invalid");
+            PropertyGrid::Text("Volume bake", count(volumes.Captured) + " captured, " +
+                std::to_string(volumes.CpuMilliseconds) + " ms CPU");
             PropertyGrid::Text("Proxies",
                                "+" + count(stats.ProxiesCreated) + "  ~" + count(stats.ProxiesUpdated) + "  -" +
                                    count(stats.ProxiesRemoved),

@@ -41,6 +41,7 @@ namespace Kans
             };
             add(shader.EngineLayout);
             add(data.ProbeList);
+            add(data.VolumeList);
             add(data.ProbeAtlas);
             add(data.Frame);
             add(data.Object);
@@ -98,6 +99,16 @@ namespace Kans
             }
             else if (binding.Binding == uint32_t(EngineBinding::MaterialParameters))
                 entry.BufferResource = parameters;
+            else if (binding.Binding == uint32_t(EngineBinding::IrradianceVolumes))
+                entry.BufferResource = data.VolumeList ? data.VolumeList : cache.GetEmptyClusterLights();
+            else if (binding.Binding >= uint32_t(EngineBinding::VolumeTextures) && binding.Binding < EngineBindingCount)
+            {
+                entry.TextureResource = data.VolumeTextures[binding.Binding - uint32_t(EngineBinding::VolumeTextures)];
+                if (!entry.TextureResource && !device->GetBindlessTextureLimit())
+                    entry.TextureResource = data.VolumeTextures[0] ? data.VolumeTextures[0] : cache.GetEmptyVolume();
+                if (entry.TextureResource)
+                    entry.SamplerResource = data.EnvironmentSampler;
+            }
             else if (binding.Binding == uint32_t(EngineBinding::ReflectionProbes))
                 entry.BufferResource = data.ProbeList ? data.ProbeList : cache.GetEmptyClusterLights();
             else if (binding.Binding == uint32_t(EngineBinding::ProbeAtlas))
@@ -188,7 +199,7 @@ namespace Kans
         key |= uint32_t(bool(data.VertexSource)) << 30;
         key |= uint32_t(data.ParticleMesh) << 27;
         key |= uint64_t(data.DeferFog) << 12;
-        key |= uint64_t(data.AccumulateParticleCoverage) << 13;
+        key |= uint64_t(data.WriteCoverage) << 13;
         // Ribbons and sprites both use procedural vertices, but have different storage contracts.
         key |= uint64_t(data.VertexSource && (data.VertexSource == shader.SpriteVolumeProgram ||
                                               data.VertexSource == shader.RibbonVolumeProgram))
@@ -435,7 +446,7 @@ namespace Kans
                 blend.DestinationColor = BlendFactor::One;
             if (data.Render.AlphaMode == MaterialAlphaMode::Premultiplied)
                 blend.SourceColor = BlendFactor::One;
-            if (data.AccumulateParticleCoverage)
+            if (data.WriteCoverage)
             {
                 blend.WriteMask = 15;
                 if (data.Render.AlphaMode != MaterialAlphaMode::Additive)

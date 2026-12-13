@@ -119,6 +119,18 @@ void main()
         if(u_Object.MaterialRender.x==7.0)o_Color.rgb*=alpha;
         return;
     }
+#ifdef KANS_IRRADIANCE_VOLUMES
+    if (u_Frame.DebugView == 6)
+    {
+        o_Color = vec4(KansEnvironmentDiffuse(v_WorldPosition,N,normalize(u_Frame.CameraPosition.xyz-v_WorldPosition)),1);
+        return;
+    }
+    if (u_Frame.DebugView == 7 && !gl_FrontFacing)
+    {
+        o_Color = vec4(0,0,0,-1);
+        return;
+    }
+#endif
 #ifdef KANS_REFLECTION_PROBES
     if (u_Frame.DebugView == 5)
     {

@@ -303,6 +303,8 @@ namespace Kans
             HasSelectedLods |= draw.Lod != 0;
             draw.LocalBounds = geometry->Sections[draw.Section].LocalBounds;
             draw.Render      = state.Bindings->Render;
+            if (View.CapturingIrradiance)
+                draw.Render.DoubleSided = true;
             if (!PreparedDrawAssets.empty() && state.Shader && !draw.Mesh.Stream && !geometry->Skin &&
                 geometry->MorphTargets.empty() && !draw.Parameters)
                 PreparedDrawAssets[i] = {geometry, state.Bindings, state.Shader};
@@ -1111,6 +1113,8 @@ namespace Kans
                                     draw.ViewMode == SceneViewMode::Normals        ? 2.0f :
                                     draw.ViewMode == SceneViewMode::Wireframe      ? 3.0f :
                                     draw.ViewMode == SceneViewMode::ShadowCascades ? 4.0f :
+                                    View.CapturingIrradiance ? 7.0f :
+                                    draw.ViewMode == SceneViewMode::IndirectDiffuse ? 6.0f :
                                     draw.ViewMode == SceneViewMode::ReflectionProbeWeights ? 5.0f :
                                                                                      0.0f;
             if (!uploadedDebugView || *uploadedDebugView != debugView)
@@ -1181,6 +1185,8 @@ namespace Kans
             if (draw.ViewMode == SceneViewMode::Lit)
                 pass.ClusterLights = ClusterLights;
             pass.ProbeList = View.ProbeList;
+            pass.VolumeList = View.VolumeList;
+            pass.VolumeTextures = View.VolumeTextures;
             pass.ProbeAtlas = View.ProbeAtlas;
             pass.Object             = objectUniform.Buffer;
             pass.UniformStorage     = UniformStorage;
@@ -1219,6 +1225,8 @@ namespace Kans
             pass.Wireframe    = draw.ViewMode == SceneViewMode::Wireframe;
             pass.WriteStencil = draw.Stencil == ModelStencilMode::WriteReference;
             pass.Render       = render;
+            // Normal opaque passes mask alpha. Capture needs the back-face flag there.
+            pass.WriteCoverage = View.CapturingIrradiance && !IsTransparentMaterial(render.AlphaMode);
             pass.Parameters   = draw.Parameters;
             pass.Samples      = SceneTarget(LoadOp::Load, nextHDR).Colors[0].Target->GetDesc().Samples;
             pass.Section      = draw.Section;

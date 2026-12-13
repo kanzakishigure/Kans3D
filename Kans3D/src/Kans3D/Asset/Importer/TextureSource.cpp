@@ -913,7 +913,7 @@ namespace Kans
             result.Texture->Height = cube.Height;
             result.Texture->Channels = 4;
             result.Texture->BitDepth = 16;
-            result.Texture->Format = "Reflection probe cube";
+            result.Texture->Format = cube.Kind == TextureKind::Volume3D ? "Irradiance volume" : "Reflection probe cube";
             return result;
         }
         if (bytes.empty())

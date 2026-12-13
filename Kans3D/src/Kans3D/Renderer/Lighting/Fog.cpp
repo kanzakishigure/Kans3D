@@ -256,7 +256,7 @@ namespace Kans
                             RenderHardware::TextureUsage::CopySource;
             return d;
         }
-        Handle<BindGroupLayout> CreateLightingLayout(Device& device)
+        Handle<BindGroupLayout> CreateLightingLayout(Device& device, bool volumes = false)
         {
             BindGroupLayoutDesc engine {0,
                                         {{0, BindingType::UniformBuffer},
@@ -268,6 +268,12 @@ namespace Kans
                  {3u, 4u, 18u, 19u, 20u, 21u, 22u, 23u, 24u, 25u, 26u, 27u, 28u, 29u, 30u, 31u, 32u, 33u, 34u, 35u})
                 engine.Entries.push_back({slot, BindingType::CombinedTextureSampler});
             engine.Entries.push_back({uint32_t(EngineBinding::ClusterLights), BindingType::ReadOnlyStorageBuffer});
+            if (volumes)
+            {
+                engine.Entries.push_back({uint32_t(EngineBinding::IrradianceVolumes), BindingType::ReadOnlyStorageBuffer});
+                for (uint32_t slot = uint32_t(EngineBinding::VolumeTextures); slot < EngineBindingCount; ++slot)
+                    engine.Entries.push_back({slot, BindingType::CombinedTextureSampler});
+            }
             return device.CreateBindGroupLayout(engine);
         }
         void InitializeLightingInputs(Device& device, FogState& state)
@@ -292,7 +298,7 @@ namespace Kans
             {
                 std::string source = "#version 450\n";
                 if (i == 1)
-                    source += "#include <Kans3D/Lighting.glsl>\n";
+                    source += "#include <Kans3D/Lighting.glsl>\n#include <Kans3D/IrradianceVolumes.glsl>\n";
                 source += FogShaders::Parameters;
                 if (i == 1 || i == 2)
                     source += FogShaders::FroxelBounds;
@@ -320,7 +326,7 @@ namespace Kans
                 state.ComputeLayouts[i] = device.CreateBindGroupLayout(layout);
                 std::vector<Handle<BindGroupLayout>> groups {state.ComputeLayouts[i]};
                 if (i == 1)
-                    groups.insert(groups.begin(), state.EngineLayout);
+                    groups.insert(groups.begin(), CreateLightingLayout(device, true));
                 state.ComputePipelines[i] =
                     device.CreateComputePipeline({shader, groups, 0, "Froxel fog " + std::to_string(i)});
             }
@@ -386,7 +392,7 @@ namespace Kans
                                         const Parameters&   p,
                                         EngineFrameUniforms ef,
                                         bool                beam       = false,
-                                        bool                reuseArena = false)
+                                        bool                reuseArena = false, bool volumes = false)
         {
             auto device           = frame.GetDevice();
             ef.View               = glm::inverse(p.InverseView);
@@ -409,11 +415,11 @@ namespace Kans
                                                  {16, {}, 0, 0, shadows->Cookies, shadows->CookieSampler}}});
             auto          env = frame.GetMaterialEnvironment();
             BindGroupDesc group;
-            group.Layout  = state.EngineLayout;
+            group.Layout = volumes ? state.ComputePipelines[1]->GetDesc().GroupLayouts[0] : state.EngineLayout;
             group.Entries = {LightingUniform(frame, 0, ef, reuseArena),
                              LightingUniform(frame, 1, EngineObjectUniforms {}, reuseArena),
                              {2, {}, 0, 0, env[0], state.Linear}};
-            if (!frame.ClusterLights && !state.EmptyClusterLights)
+            if ((!frame.ClusterLights || (volumes && !frame.View.VolumeList)) && !state.EmptyClusterLights)
                 state.EmptyClusterLights = CreateEmptyClusterLights(*device);
             group.Entries.push_back({uint32_t(EngineBinding::ClusterLights),
                                      frame.ClusterLights ? frame.ClusterLights : state.EmptyClusterLights});
@@ -438,6 +444,14 @@ namespace Kans
             group.Entries.push_back({19, {}, 0, 0, area->Amplitude, area->Sampler});
             for (uint32_t i = 0; i < EngineAreaLightLimit; ++i)
                 group.Entries.push_back({20 + i, {}, 0, 0, area->Sources[i], area->Sampler});
+            if (volumes)
+            {
+                group.Entries.push_back({uint32_t(EngineBinding::IrradianceVolumes),
+                                         frame.View.VolumeList ? frame.View.VolumeList : state.EmptyClusterLights});
+                uint32_t slot = uint32_t(EngineBinding::VolumeTextures);
+                for (const auto& image : frame.View.VolumeTextures)
+                    group.Entries.push_back({slot++, {}, 0, 0, image ? image : state.Noise, state.Linear});
+            }
             return device->CreateBindGroup(group);
         }
 
@@ -658,7 +672,7 @@ namespace Kans
         changedLights->Write(0, changes.data(), bytes);
         auto uniform     = Upload(*device, p);
         auto lightBuffer = Upload(*device, scales);
-        auto engine      = LightingGroup(frame, *state, p, lighting);
+        auto engine      = LightingGroup(frame, *state, p, lighting, false, false, true);
         if (HasSpotBeams(frame))
         {
             state->BeamMediumSignature.clear();
@@ -767,6 +781,13 @@ namespace Kans
             {raw, GraphAccess::StorageWrite},
             {graph.ImportBuffer("Fog light scales", lightBuffer), GraphAccess::UniformRead}};
         ReadFogLightingInputs(graph, frame, lightingUses);
+        if (frame.View.VolumeList)
+        {
+            lightingUses.push_back({graph.ImportBuffer("Irradiance volumes", frame.View.VolumeList), GraphAccess::StorageRead});
+            for (const auto& image : frame.View.VolumeTextures)
+                if (image)
+                    lightingUses.push_back({graph.ImportTexture("Irradiance volume", image), GraphAccess::SampledRead});
+        }
         add(1, "Fog lighting", std::move(lightingUses), {{1, media}, {2, raw}});
         std::vector<GraphUse> temporalUses {
             {raw, GraphAccess::SampledRead},

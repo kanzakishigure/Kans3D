@@ -19,6 +19,9 @@ namespace Kans
                     "Kans3D/ClusterLights.glsl",
 #include "KansClusterLightsInclude.h"
                 },
+                {"Kans3D/IrradianceVolumes.glsl",
+#include "KansIrradianceVolumesInclude.h"
+                },
                 {"Kans3D/ReflectionProbes.glsl",
 #include "KansReflectionProbesInclude.h"
                 },
@@ -497,7 +500,7 @@ vec3 KansShadeVolumePbr(vec3 albedo, float metallic, float roughness, float ao, 
     vec3 F = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - NdotV, 5.0);
     vec3 kD = (1.0 - F) * (1.0 - metallic);
     vec2 brdf = texture(u_BrdfLUT, vec2(NdotV, roughness)).rg;
-    vec3 ambient = (kD * KansEnvironmentDiffuse(N) + KansDirectionalAmbient()) * albedo;
+    vec3 ambient = (kD * KansEnvironmentDiffuse(worldPos,N,V) + KansDirectionalAmbient()) * albedo;
     ambient += KansEnvironmentSpecular(worldPos, reflect(-V, N), roughness) * (F * brdf.x + brdf.y);
     vec3 uv = KansParticleVolumeUV(worldPos);
     vec4 diffuse = textureLod(kans_VolumeDiffuse, uv, 0);
@@ -542,7 +545,7 @@ void KansEvaluateParticleLighting(vec3     worldPos,
                                   out vec3 axes[6])
 {
     mat3 frame = KansParticleFrame(normal, tangent);
-    ambient    = KansEnvironmentDiffuse(frame[2]) + KansDirectionalAmbient();
+    ambient    = KansEnvironmentDiffuse(worldPos,frame[2],normalize(u_Frame.CameraPosition.xyz-worldPos)) + KansDirectionalAmbient();
     diffuse    = ambient;
     for (int i = 0; i < 6; ++i)
         axes[i] = vec3(0);
@@ -628,7 +631,7 @@ vec3 KansSixWayLighting(vec4 positiveAxes,
     vec3 diffuse, ambient, axes[6];
 #ifdef KANS_PARTICLE_VOLUME
     mat3 frame = KansParticleFrame(normal, tangent);
-    ambient = KansEnvironmentDiffuse(frame[2]) + KansDirectionalAmbient();
+    ambient = KansEnvironmentDiffuse(worldPos,frame[2],normalize(u_Frame.CameraPosition.xyz-worldPos)) + KansDirectionalAmbient();
     diffuse = vec3(0);
     vec3 uv = KansParticleVolumeUV(worldPos);
     vec4 incident = textureLod(kans_VolumeDiffuse, uv, 0);
@@ -781,6 +784,17 @@ vec3 KansEnvironmentDiffuse(vec3 normal)
     return u_Frame.EnvironmentInfo.x == 1.0 ? value : value * u_Frame.EnvironmentInfo.x;
 }
 
+#ifdef KANS_FRAGMENT_STAGE
+#include <Kans3D/IrradianceVolumes.glsl>
+#endif
+vec3 KansEnvironmentDiffuse(vec3 position,vec3 normal,vec3 viewDir)
+{
+#ifdef KANS_IRRADIANCE_VOLUMES
+    return KansVolumeIrradiance(position,normal,viewDir);
+#else
+    return KansEnvironmentDiffuse(normal);
+#endif
+}
 // The atlas has four independent tiles, including the half-texel bilinear footprint.
 vec2 KansShadowUV(int cascade, vec2 localUV)
 {
@@ -1200,6 +1214,8 @@ vec3 KansAreaLightToLight(int i, vec3 worldPos)
 // Diffuse environment lighting in linear RGB before exposure, including the
 // environment's rotation and diffuse intensity. Lit adds legacy directional
 // ambient (KansDirectionalAmbient) and applies material and screen AO separately.
+vec3 KansAmbientIrradiance(vec3 position,vec3 normal,vec3 viewDir)
+{ return KansEnvironmentDiffuse(position,normal,viewDir); }
 vec3 KansAmbientIrradiance(vec3 normal) { return KansEnvironmentDiffuse(normal); }
 #endif
 )"},
@@ -1316,7 +1332,7 @@ vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N
     }
     vec3 F = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
     vec3 kD = (1.0 - F) * (1.0 - metallic);
-    vec3 diffuse = KansAmbientIrradiance(N) * albedo;
+    vec3 diffuse = KansAmbientIrradiance(worldPos,N,V) * albedo;
     vec3 prefiltered = KansEnvironmentSpecular(worldPos, R, roughness);
     vec2 brdf = texture(u_BrdfLUT, vec2(NdotV, roughness)).rg;
     float screenAO = 1.0;
@@ -1485,6 +1501,20 @@ vec4 KansToneMap(vec3 color)
             if (binding.Binding >= EngineBindingCount || (binding.Binding >= 11 && binding.Binding <= 14))
                 return Contract("set 0 binding " + std::to_string(binding.Binding) +
                                 " is not engine data; declare engine data with #include <Kans3D/Engine.glsl>");
+            if (binding.Binding == uint32_t(EngineBinding::IrradianceVolumes))
+            {
+                if (binding.Kind == ShaderBindingKind::ReadOnlyStorageBuffer && binding.Count == 1 &&
+                    binding.Name == "KansIrradianceVolumes" && binding.BlockBytes == 16)
+                    return std::nullopt;
+                return Contract("Invalid irradiance volume list");
+            }
+            if (binding.Binding >= uint32_t(EngineBinding::VolumeTextures))
+            {
+                if (binding.Kind == ShaderBindingKind::CombinedImageSampler && binding.Count == 1 &&
+                    binding.Dimension == ShaderImageDimension::Texture3D)
+                    return std::nullopt;
+                return Contract("Invalid irradiance volume texture");
+            }
             if (binding.Binding == uint32_t(EngineBinding::ReflectionProbes))
             {
                 if (binding.Kind == ShaderBindingKind::ReadOnlyStorageBuffer && binding.Count == 1 &&

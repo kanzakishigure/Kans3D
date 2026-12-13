@@ -170,10 +170,10 @@ void main() {
     float depth=mix(depths.x,depths.y,j.z);
     vec3 p=worldAt(uv,depth),cameraDelta=f.inverseView[3].xyz-p;
     vec3 toCamera=cameraDelta*inversesqrt(max(dot(cameraDelta,cameraDelta),1e-12));
-    // A six-axis mean is the l=0 environment term. Irradiance is pi times radiance.
-    vec3 ambient=(KansEnvironmentDiffuse(vec3(1,0,0))+KansEnvironmentDiffuse(vec3(-1,0,0))+
-                  KansEnvironmentDiffuse(vec3(0,1,0))+KansEnvironmentDiffuse(vec3(0,-1,0))+
-                  KansEnvironmentDiffuse(vec3(0,0,1))+KansEnvironmentDiffuse(vec3(0,0,-1)))/(6*3.14159265359);
+    // The six-axis mean of E/pi estimates average incident radiance for both sky and volumes.
+    vec3 ambient=(KansVolumeIrradiance(p,vec3(1,0,0),toCamera)+KansVolumeIrradiance(p,vec3(-1,0,0),toCamera)+
+                  KansVolumeIrradiance(p,vec3(0,1,0),toCamera)+KansVolumeIrradiance(p,vec3(0,-1,0),toCamera)+
+                  KansVolumeIrradiance(p,vec3(0,0,1),toCamera)+KansVolumeIrradiance(p,vec3(0,0,-1),toCamera))/6.;
     vec3 light=ambient;
     if(u_Frame.DirectionalDirection.w>0&&directionalScale.x>0)
         light+=u_Frame.DirectionalRadiance.rgb*directionalScale.x*phase(dot(u_Frame.DirectionalDirection.xyz,toCamera))*directionalShadow(p);

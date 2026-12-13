@@ -16,6 +16,31 @@
 
 namespace Kans
 {
+    struct IrradianceGrid
+    {
+        glm::mat4 Basis {1};
+        glm::vec3 Extents {};
+        glm::ivec3 Size {};
+        float Spacing = 1;
+        uint32_t Count() const { return Size.x * Size.y * Size.z; }
+        glm::vec3 Position(uint32_t index) const;
+        IrradianceGrid(const IrradianceVolumeComponent&, glm::mat4, uint32_t limit);
+    };
+    struct RadianceProbe
+    {
+        glm::vec3 SH[9] {};
+        float BackFaces = 0;
+    };
+    struct IrradianceBake
+    {
+        UUID Id;
+        IrradianceVolumeComponent Settings;
+        IrradianceGrid Grid;
+        uint64_t Signature;
+        std::vector<RadianceProbe> Samples;
+        Ref<const TextureAsset> Previous;
+        TextureData Finish() const;
+    };
     class ViewTarget;
     class SpriteBatch;
     class TextRenderer;
@@ -52,6 +77,9 @@ namespace Kans
         static void Shutdown();
         static Ref<Texture2D> GetWhiteTexture();
         ~Renderer();
+        IrradianceBake BeginIrradianceBake(RenderWorld&, UUID);
+        bool AdvanceIrradianceBake(RenderWorld&, IrradianceBake&, const RenderView* parent = nullptr);
+        RadianceProbe ProjectIrradiance(const RenderHardware::Handle<RenderHardware::Texture>&);
         TextureData BakeReflectionProbe(RenderWorld&, UUID);
         void FilterReflectionProbe(const RenderHardware::Handle<RenderHardware::Texture>& source,
                                    const RenderHardware::Handle<RenderHardware::Texture>& atlas,
@@ -100,7 +128,10 @@ namespace Kans
 
     private:
         void CaptureProbeFace(RenderWorld&, UUID, glm::vec3, float, RenderHardware::Handle<RenderHardware::Texture>,
-                              uint32_t, const RenderView*);
+                              uint32_t, const RenderView*, bool irradiance = false, Ref<const TextureAsset> previous = {});
+        void PrepareIrradianceVolumes(RenderWorld&, RenderView&, FrameStatistics::VolumeStats&);
+        RenderHardware::Handle<RenderHardware::ComputePipeline> m_ProjectSH;
+        uint32_t m_CapturedIrradiance = 0;
         void PrepareReflectionProbes(RenderWorld&, RenderView&, FrameStatistics::ProbeStats&);
         RenderHardware::Handle<RenderHardware::ComputePipeline> m_ProbeFilter;
         RenderHardware::Handle<RenderHardware::ComputePipeline> m_ProbeCopy;

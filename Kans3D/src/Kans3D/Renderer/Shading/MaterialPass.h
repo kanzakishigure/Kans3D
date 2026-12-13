@@ -15,6 +15,8 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Buffer>                 ClusterLights;
         RenderHardware::Handle<RenderHardware::Buffer> ProbeList;
         RenderHardware::Handle<RenderHardware::Texture> ProbeAtlas;
+        RenderHardware::Handle<RenderHardware::Buffer> VolumeList;
+        std::array<RenderHardware::Handle<RenderHardware::Texture>, 8> VolumeTextures;
         RenderHardware::Handle<RenderHardware::Buffer>                 Palette;
         RenderHardware::Handle<RenderHardware::Buffer>                 DeformedPositions;
         uint32_t                                                       DeformedPositionStride = 0;
@@ -58,7 +60,7 @@ namespace Kans
         bool                                                           DepthPrepass = false, PrepassCovered = false;
         bool                                                           ReflectionSurface        = false;
         bool                                                           InvalidatePrepassNormals = false;
-        bool DeferFog = false, AccumulateParticleCoverage = false;
+        bool DeferFog = false, WriteCoverage = false;
         bool                                                           WriteTemporalMasks       = false;
         uint8_t                                                        CustomStencil = 0;
         RenderHardware::Handle<RenderHardware::BindGroup>              MaterialGroup;

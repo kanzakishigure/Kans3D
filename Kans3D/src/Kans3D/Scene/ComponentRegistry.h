@@ -35,6 +35,7 @@ namespace Kans
     public:
         virtual ~ComponentUI() = default;
         virtual bool BakeProbe(UUID, bool) { return false; }
+        virtual bool BakeVolume(UUID id, bool start) { return BakeProbe(id, start); }
 
         virtual Scene*        GetScene()            = 0;
         virtual AssetManager* GetAssets()           = 0;

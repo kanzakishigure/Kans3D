@@ -514,6 +514,7 @@ namespace Kans
             world.Synchronize(input.UpdatePrefabs);
         }
         PrepareReflectionProbes(world, view, statistics.ReflectionProbes);
+        PrepareIrradianceVolumes(world, view, statistics.IrradianceVolumes);
         AssetRequestScope loadRequests(view.Assets ? &view.Assets->GetAssetManager() : nullptr, result.MissingAssets);
         const auto hidden    = world.ResolveHiddenEntities(view.HiddenEntities);
         view.HiddenHierarchy = hidden;

@@ -274,7 +274,7 @@ namespace Kans
         int           m_ReflectionDebug       = 0;
         SceneViewMode m_ViewMode  = SceneViewMode::Lit;
         GridSettings  m_Grid;
-        bool          m_ShowProbes = true, m_ShowIcons = true, m_ShowStats = false;
+        bool          m_ShowVolumes = true, m_ShowVolumeSamples = false, m_ShowProbes = true, m_ShowIcons = true, m_ShowStats = false;
         // Scene render switches applied before a scene was bound (ApplyViewOptions).
         std::optional<ViewportOptions> m_PendingSceneOptions;
         // Clickable overlay icons of this frame, and the view cube's area.

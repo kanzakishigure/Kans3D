@@ -407,6 +407,12 @@ namespace Kans
             target.push_back({graph.ImportTexture("SceneColor" + std::to_string(i), renderer.Output.GetColors()[i]),
                               GraphAccess::ColorReadWrite});
         const auto depth = graph.ImportTexture("SceneDepthStencil", renderer.Output.GetDepth());
+        if (view.VolumeList)
+        {
+            target.push_back({graph.ImportBuffer("Irradiance volumes", view.VolumeList), GraphAccess::StorageRead});
+            for (auto& image : view.VolumeTextures)
+                if (image) target.push_back({graph.ImportTexture("Irradiance volume", image), GraphAccess::SampledRead});
+        }
         if (view.ProbeList)
             target.push_back({graph.ImportBuffer("Reflection probes", view.ProbeList), GraphAccess::StorageRead});
         if (view.ProbeAtlas)

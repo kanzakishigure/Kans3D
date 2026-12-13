@@ -1196,6 +1196,48 @@ namespace Kans
             EncodeUIWorld(c);
             return c;
         }
+        YAML::Node EncodeVolume(const IrradianceVolumeComponent& p)
+        {
+            YAML::Node value;
+            value["Extents"] = Vector(p.Extents, 3);
+            value["ProbeSpacing"] = p.ProbeSpacing;
+            value["BlendDistance"] = p.BlendDistance;
+            value["Importance"] = p.Importance;
+            value["Intensity"] = p.Intensity;
+            value["NormalBias"] = p.NormalBias;
+            value["ViewBias"] = p.ViewBias;
+            value["SHOrder"] = int(p.SHOrder);
+            value["CaptureResolution"] = p.CaptureResolution;
+            value["ValidityThreshold"] = p.ValidityThreshold;
+            value["Baked"] = IdentityText(p.Baked);
+            value["BakeSignature"] = p.BakeSignature;
+            return value;
+        }
+        IrradianceVolumeComponent DecodeVolume(const YAML::Node& value)
+        {
+            Keys(value, {"Extents", "ProbeSpacing", "BlendDistance", "Importance", "Intensity", "NormalBias", "ViewBias", "SHOrder", "CaptureResolution", "ValidityThreshold", "Baked", "BakeSignature"});
+            IrradianceVolumeComponent p;
+            if (value["Extents"]) p.Extents = Vec3(value["Extents"]);
+            if (value["ProbeSpacing"]) p.ProbeSpacing = Number(value["ProbeSpacing"]);
+            if (value["BlendDistance"]) p.BlendDistance = Number(value["BlendDistance"]);
+            if (value["Importance"]) p.Importance = value["Importance"].as<int>();
+            if (value["Intensity"]) p.Intensity = Number(value["Intensity"]);
+            if (value["NormalBias"]) p.NormalBias = Number(value["NormalBias"]);
+            if (value["ViewBias"]) p.ViewBias = Number(value["ViewBias"]);
+            if (value["SHOrder"]) p.SHOrder = IrradianceOrder(value["SHOrder"].as<int>());
+            if (value["CaptureResolution"]) p.CaptureResolution = value["CaptureResolution"].as<uint32_t>();
+            if (value["ValidityThreshold"]) p.ValidityThreshold = Number(value["ValidityThreshold"]);
+            if (value["Baked"]) p.Baked = Identity(value["Baked"]);
+            if (value["BakeSignature"]) p.BakeSignature = value["BakeSignature"].as<uint64_t>();
+            Require(glm::all(glm::greaterThan(p.Extents, glm::vec3(0))) && p.ProbeSpacing > 0 &&
+                    p.BlendDistance >= 0 && p.NormalBias >= 0 && p.ViewBias >= 0 && p.Intensity >= 0 &&
+                    p.ValidityThreshold >= 0 && p.ValidityThreshold <= 1 &&
+                    (p.SHOrder == IrradianceOrder::L1 || p.SHOrder == IrradianceOrder::L2) &&
+                    (p.CaptureResolution == 16 || p.CaptureResolution == 32 || p.CaptureResolution == 64),
+                    "Invalid irradiance volume");
+            return p;
+        }
+
         YAML::Node EncodeProbe(const ReflectionProbeComponent& p)
         {
             YAML::Node value;
@@ -1292,6 +1334,8 @@ namespace Kans
                     item["JointComponent"] = PhysicsYaml::Encode(*change.Joint);
                 if (change.ReflectionProbe)
                     item["ReflectionProbeComponent"] = EncodeProbe(*change.ReflectionProbe);
+                if (change.IrradianceVolume)
+                    item["IrradianceVolumeComponent"] = EncodeVolume(*change.IrradianceVolume);
                 if (change.GlobalWind)
                     item["WindZoneComponent"] = PhysicsYaml::Encode(*change.GlobalWind);
                 if (change.MusicSet)
@@ -1363,6 +1407,7 @@ namespace Kans
                       "CapsuleColliderComponent",
                       "MeshColliderComponent",
                       "ReflectionProbeComponent",
+                      "IrradianceVolumeComponent",
                       "WindZoneComponent",
                       "AudioSourceComponent",
                       "MusicSetPlayerComponent",
@@ -1427,6 +1472,8 @@ namespace Kans
                 }
                 if (item["ReflectionProbeComponent"])
                     change.ReflectionProbe = DecodeProbe(item["ReflectionProbeComponent"]);
+                if (item["IrradianceVolumeComponent"])
+                    change.IrradianceVolume = DecodeVolume(item["IrradianceVolumeComponent"]);
                 if (item["WindZoneComponent"])
                 {
                     WindZoneComponent c;
@@ -2117,6 +2164,8 @@ namespace Kans
             }
             if (entity.HasComponent<ReflectionProbeComponent>())
                 node["ReflectionProbeComponent"] = EncodeProbe(entity.GetComponent<ReflectionProbeComponent>());
+            if (entity.HasComponent<IrradianceVolumeComponent>())
+                node["IrradianceVolumeComponent"] = EncodeVolume(entity.GetComponent<IrradianceVolumeComponent>());
             if (entity.HasComponent<SpotLightComponent>())
             {
                 const auto& light = entity.GetComponent<SpotLightComponent>();
@@ -2516,6 +2565,7 @@ namespace Kans
                       "CapsuleColliderComponent",
                       "MeshColliderComponent",
                       "ReflectionProbeComponent",
+                      "IrradianceVolumeComponent",
                       "WindZoneComponent",
                       "ForceFieldComponent",
                       "RagdollComponent",
@@ -3017,6 +3067,8 @@ namespace Kans
                 }
                 if (node["ReflectionProbeComponent"])
                     entity.AddComponent<ReflectionProbeComponent>(DecodeProbe(node["ReflectionProbeComponent"]));
+                if (node["IrradianceVolumeComponent"])
+                    entity.AddComponent<IrradianceVolumeComponent>(DecodeVolume(node["IrradianceVolumeComponent"]));
                 if (node["SpotLightComponent"])
                 {
                     value.reset(node["SpotLightComponent"]);

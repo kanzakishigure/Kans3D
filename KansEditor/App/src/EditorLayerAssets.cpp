@@ -945,28 +945,36 @@ namespace Kans
             m_PendingSlotInstances.end());
     }
 
-    bool EditorLayer::BakeProbes(UUID only, bool start)
+    bool EditorLayer::BakeProbes(UUID only, bool start, bool volume)
     {
         if (!m_Viewport || !m_ActiveScene || !m_AssetImports || m_Play.IsActive() || m_ProbeBake.Progress ||
-            m_ScenePath.empty() || !m_Viewport->GetRenderer()->GetDevice()->SupportsCubeArrays() ||
-            !m_ActiveScene->GetRenderWorld().Settings.ReflectionProbes.Enabled)
+            m_ScenePath.empty())
+            return false;
+        auto& world = m_ActiveScene->GetRenderWorld();
+        bool  reflections =
+            world.Settings.ReflectionProbes.Enabled && m_Viewport->GetRenderer()->GetDevice()->SupportsCubeArrays();
+        bool volumes = world.Settings.IrradianceVolumes.Enabled;
+        if (only ? !(volume ? volumes : reflections) : !(volumes || reflections))
             return false;
         if (!start)
             return true;
         auto& job  = m_ProbeBake;
         job.Owner  = m_ActiveScene;
         job.Folder = ProbeBake::Folder(m_ScenePath);
-        for (auto& probe : m_ActiveScene->GetRenderWorld().CollectProbes())
-            if (probe.Settings.Mode == ReflectionProbeMode::Baked && (!only || probe.Id == only))
-                job.Queue.push_back(probe.Id);
-        job.Total    = job.Queue.size();
-        job.Progress = m_Progress.Begin(EditorProgressCategory::Import, "Bake Reflection Probes");
+        ProbeBake::QueueLighting(
+            world, reflections && !volume, volumes && (!only || volume), only, job.Queue, job.Volumes);
+        job.Total = job.Queue.size() + job.Volumes.size();
+        job.Progress =
+            m_Progress.Begin(EditorProgressCategory::Import, "Bake Lighting", [this] { m_ProbeBake.Cancelled = true; });
         try
         {
             std::filesystem::create_directories(job.Folder);
             if (!only)
             {
                 ProbeBake::RemoveOrphans(*m_ActiveScene, job.Folder);
+                auto folder = ProbeBake::VolumeFolder(m_ScenePath);
+                if (std::filesystem::exists(folder))
+                    ProbeBake::RemoveOrphans(*m_ActiveScene, folder, true);
                 Record(m_AssetImports->RefreshSources());
             }
         }
@@ -984,9 +992,22 @@ namespace Kans
         auto& job = m_ProbeBake;
         if (!job.Progress)
             return;
-        if (!m_AssetImports || job.Owner.lock() != m_ActiveScene || m_Play.IsActive())
+        if (job.Cancelled || !m_AssetImports || job.Owner.lock() != m_ActiveScene || m_Play.IsActive())
         {
-            m_Progress.Finish(job.Progress, EditorProgressState::Cancelled);
+            try
+            {
+                if (job.Rollback)
+                {
+                    job.Rollback();
+                    if (m_AssetImports && job.Owner.lock() == m_ActiveScene)
+                        Record(m_AssetImports->RefreshSources());
+                }
+                m_Progress.Finish(job.Progress, EditorProgressState::Cancelled);
+            }
+            catch (const std::exception& error)
+            {
+                m_Progress.Finish(job.Progress, EditorProgressState::Failed, error.what());
+            }
             job = {};
             return;
         }
@@ -1000,30 +1021,70 @@ namespace Kans
             {
                 auto asset = FindPublished(job.Pending, AssetType::Texture);
                 if (state->State != EditorAssetImportState::Succeeded || !asset.IsValid())
-                    throw std::runtime_error("Could not publish the reflection probe texture");
-                ProbeBake::Assign(*m_ActiveScene, job.Queue.front(), asset, job.Signature);
-                m_History.Record(*m_ActiveScene);
+                    throw std::runtime_error("Could not publish baked lighting");
+                if (job.VolumePhase)
+                    ProbeBake::AssignVolume(*m_ActiveScene, job.Queue.front(), asset, job.Signature);
+                else
+                    ProbeBake::Assign(*m_ActiveScene, job.Queue.front(), asset, job.Signature);
                 job.Pending.clear();
                 job.Queue.pop_front();
             }
+            if (ProbeBake::BeginVolumes(job.Queue, job.Volumes))
+            {
+                job.VolumePhase = true;
+                job.Folder      = ProbeBake::VolumeFolder(m_ScenePath);
+            }
             if (job.Queue.empty())
             {
+                if (job.Rollback) m_History.Record(*m_ActiveScene);
                 m_Progress.Finish(job.Progress, EditorProgressState::Succeeded);
                 job = {};
                 return;
             }
             UUID id     = job.Queue.front();
             auto entity = m_ActiveScene->GetEntityByUUID(id);
-            if (!entity || !entity.HasComponent<ReflectionProbeComponent>())
+            if (!entity || !(job.VolumePhase ? entity.HasComponent<IrradianceVolumeComponent>() :
+                                               entity.HasComponent<ReflectionProbeComponent>()))
             {
+                job.Bake.reset();
                 job.Queue.pop_front();
                 return;
             }
-            job.Signature =
-                entity.GetComponent<ReflectionProbeComponent>().Signature(m_ActiveScene->GetWorldTransform(entity));
-            job.Pending = ProbeBake::Product(job.Folder, id);
-            m_Progress.Update(job.Progress, job.Pending.filename().string(), job.Total - job.Queue.size(), job.Total);
-            auto texture = m_Viewport->GetRenderer()->BakeReflectionProbe(m_ActiveScene->GetRenderWorld(), id);
+            auto        renderer = m_Viewport->GetRenderer();
+            auto&       world    = m_ActiveScene->GetRenderWorld();
+            auto        path     = ProbeBake::Product(job.Folder, id);
+            auto        done     = job.Total - job.Queue.size() - job.Volumes.size();
+            TextureData texture;
+            if (job.VolumePhase)
+            {
+                if (!job.Bake)
+                    job.Bake = std::make_shared<IrradianceBake>(renderer->BeginIrradianceBake(world, id));
+                auto& bake     = *job.Bake;
+                bool  complete = renderer->AdvanceIrradianceBake(world, bake);
+                m_Progress.Update(job.Progress,
+                                  "Irradiance volume " + std::to_string(bake.Samples.size()) + "/" +
+                                      std::to_string(bake.Grid.Count()),
+                                  done,
+                                  job.Total,
+                                  double(bake.Samples.size()) / bake.Grid.Count());
+                if (!complete)
+                    return;
+                job.Signature = bake.Signature;
+                texture       = bake.Finish();
+                job.Bake.reset();
+            }
+            else
+            {
+                job.Signature =
+                    entity.GetComponent<ReflectionProbeComponent>().Signature(m_ActiveScene->GetWorldTransform(entity));
+                m_Progress.Update(job.Progress, path.filename().string(), done, job.Total);
+                texture = renderer->BakeReflectionProbe(world, id);
+            }
+            job.Pending  = path;
+            if (job.VolumePhase)
+                ProbeBake::Remember<IrradianceVolumeComponent>(job.Rollback, job.Owner, entity, path);
+            else
+                ProbeBake::Remember<ReflectionProbeComponent>(job.Rollback, job.Owner, entity, path);
             ProbeBake::Save(job.Pending, texture);
             auto refresh = m_AssetImports->RefreshSources();
             if (auto error = std::get_if<AssetError>(&refresh))
@@ -1032,6 +1093,20 @@ namespace Kans
         }
         catch (const std::exception& e)
         {
+            if (job.Rollback)
+            {
+                try
+                {
+                    job.Rollback();
+                    Record(m_AssetImports->RefreshSources());
+                }
+                catch (const std::exception& rollback)
+                {
+                    m_Progress.Finish(job.Progress, EditorProgressState::Failed, rollback.what());
+                    job = {};
+                    return;
+                }
+            }
             m_Progress.Finish(job.Progress, EditorProgressState::Failed, e.what());
             job = {};
         }

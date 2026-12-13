@@ -120,6 +120,12 @@ namespace Kans
             double CpuMilliseconds = 0;
             bool Available = false;
         } ReflectionProbes;
+        struct VolumeStats
+        {
+            uint32_t Visible = 0, Invalid = 0, Captured = 0;
+            uint64_t TextureBytes = 0;
+            double CpuMilliseconds = 0;
+        } IrradianceVolumes;
         RayTracingStatistics RayTracing;
         uint64_t Frame                        = 0;
         glm::uvec2   RenderSize {}, DisplaySize {};

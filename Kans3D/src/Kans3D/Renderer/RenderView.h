@@ -105,7 +105,7 @@ namespace Kans
         Wireframe,
         ShadowCascades,
         RayTracedInstances,
-        ReflectionProbeWeights
+        ReflectionProbeWeights, IndirectDiffuse
     };
     struct PrefabPreview
     {
@@ -268,10 +268,14 @@ namespace Kans
     };
     struct RenderView
     {
+        bool CapturingIrradiance = false;
+        Ref<const TextureAsset> PreviousIrradiance;
         UUID CapturingProbe = 0;
         bool ForceNoCubeArrays = false;
         RenderHardware::Handle<RenderHardware::Buffer> ProbeList;
         RenderHardware::Handle<RenderHardware::Texture> ProbeAtlas;
+        RenderHardware::Handle<RenderHardware::Buffer> VolumeList;
+        std::array<RenderHardware::Handle<RenderHardware::Texture>, 8> VolumeTextures;
         PostProcessSettings GetPostProcessSettings() const
         {
             auto settings = Scene.sceneCamera.camera.ResolvePostProcess(Scene.PostProcess);
