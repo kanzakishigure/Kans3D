@@ -57,8 +57,8 @@ namespace Kans
         void Save();
         // Restores the scene; called before play mode, saving, undo and closing the project.
         void StopPreview();
-        // Preview also ends when the window was not drawn (closed or hidden) last frame.
-        void StopPreviewIfHidden();
+        // Closing the panel ends preview. Switching major tabs just silences it until the playhead resumes.
+        void StopPreviewIfHidden(bool sceneActive = true);
         // Whether the scene is in Play or Simulate, asked once a frame.
         void SetPlayModeQuery(std::function<bool()> playing) { m_PlayMode = std::move(playing); }
         // What the window follows during Play (updated by Draw).

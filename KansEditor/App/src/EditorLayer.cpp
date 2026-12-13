@@ -444,9 +444,7 @@ namespace Kans
             m_MusicSetPanel.StopPreview();
         m_TimelinePanel.SetAudioEngine(AudioSystem::Get()); // Its preview's audio tracks.
 
-        // The scene only runs in play mode; IK and saved shape keys of models without an
-        // Animator still show while editing.
-        m_TimelinePanel.StopPreviewIfHidden();
+        m_TimelinePanel.StopPreviewIfHidden(m_MajorTabs.SceneActive());
         if (m_Play.IsActive())
         {
             // The game's UI sees the pointer over the viewport image and the keys typed into it.
@@ -467,10 +465,10 @@ namespace Kans
         }
         else
             m_UIInput = {};
-        const uint64_t loads   = m_Play.GetSceneLoadCount();
+        const uint64_t loads      = m_Play.GetSceneLoadCount();
         const bool     wasPlaying = m_Play.IsActive();
         const UUID     selected   = m_HierarchyPanel.GetSelected() ? m_HierarchyPanel.GetSelected().GetUUID() : UUID(0);
-        const bool     updated    = m_Play.Update(*m_ActiveScene, ts);
+        m_SceneUpdate.Update(m_Play, *m_ActiveScene, ts);
         if (wasPlaying && !m_Play.IsActive() && !m_Play.GetLastUpdateError().empty())
         {
             m_HierarchyPanel.SetSelected(selected ? m_ActiveScene->GetEntityByUUID(selected) : Entity {});
@@ -484,20 +482,8 @@ namespace Kans
             m_HierarchyPanel.SetSelected({});
             QueueMissingSceneAssets();
         }
-        // The Video Player card's preview: it ends on deselection and in Play, and requests its frame while editing.
+        // End the video preview on deselection or Play even when its tab is hidden.
         m_VideoPreview.Sync(m_ActiveScene.get(), m_HierarchyPanel.GetSelected(), m_Play.IsActive());
-        if (!m_Play.IsActive())
-            m_VideoPreview.Update(double(ts));
-        if (!updated && !m_Play.IsActive())
-        {
-            m_ActiveScene->BeginTransformConstraintFrame();
-            m_ActiveScene->UpdateModelPoses();
-            // Springs and cloth on the edit pose; nothing is written to the scene.
-            SecondaryMotionEditing::StepPreview(*m_ActiveScene, double(ts));
-            m_ActiveScene->UpdateTransformConstraints(double(ts));
-            m_ActiveScene->UpdateVfxPreview(float(ts), m_ViewportPanel.GetCamera().GetPosition());
-        }
-        // The viewport panel renders the scene during the UI frame.
     }
 
     void EditorLayer::OnEvent(Event& e)

@@ -500,9 +500,11 @@ namespace Kans
         return m_Follow.GetMode() == TimelineFollow::Mode::Following ? m_Follow.Time() : m_Time;
     }
 
-    void TimelinePanel::StopPreviewIfHidden()
+    void TimelinePanel::StopPreviewIfHidden(bool sceneActive)
     {
-        if (m_Previewing && m_LastDrawnFrame < ImGui::GetFrameCount() - 1)
+        if (!sceneActive && m_LastDrawnFrame < ImGui::GetFrameCount())
+            StopPreviewAudio();
+        else if (m_Previewing && m_LastDrawnFrame < ImGui::GetFrameCount() - 1)
             StopPreview();
     }
 

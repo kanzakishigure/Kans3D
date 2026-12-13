@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ShaderData.h"
+#include "ShaderInspectionCache.h"
 #include <algorithm>
 #include <array>
 #include <map>
@@ -117,6 +118,8 @@ namespace Kans
     } // namespace
     std::variant<std::vector<ShaderStageReflection>, AssetError> InspectShaderProgram(const ShaderProgramCode& code)
     {
+        if (const auto* cached = ShaderInspections.Find(code))
+            return *cached;
         if (code.Modules.empty() || code.Modules.size() > 3)
             return AssetError {AssetErrorCode::InvalidData, "Invalid Shader module count"};
         std::set<ShaderProductStage>       stages;
@@ -360,6 +363,7 @@ namespace Kans
                         found->Components != input.Components || found->Columns != input.Columns)
                         return AssetError {AssetErrorCode::InvalidData, "Shader stage interfaces disagree"};
                 }
+            ShaderInspections.Store(code, result);
             return result;
         }
         catch (const std::exception& error)

@@ -244,6 +244,7 @@ namespace Kans
         m_MajorTabs.SetScene({m_ScenePath.empty() ? std::string("Untitled scene") : m_ScenePath.stem().u8string(),
                               m_History.IsModified(), m_ScenePath.empty() ? std::string("Not saved yet") : m_ScenePath.u8string()});
         m_MajorTabs.Update(m_Play.IsActive());
+        m_SceneUpdate.Preview(m_MajorTabs, *m_ActiveScene, m_VideoPreview, m_ViewportPanel.GetCamera().GetPosition());
         HandleShortcuts();
 
         // Full-window host for the menu bar, the main toolbar and the dock space.

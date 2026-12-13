@@ -13,6 +13,7 @@
 #include "KansEditorCore/ScriptBuildProgress.h"
 #include "KansEditorCore/Video/VideoEditing.h"
 #include "UI/ProgressPopup.h"
+#include "EditorSceneUpdate.h"
 
 #include "Kans3D/Renderer/MaterialPreviewRenderer.h"
 #include "Kans3D/Scene/ScenePlaySession.h"
@@ -403,6 +404,7 @@ namespace Kans
 
         SceneHistory     m_History;
         ScenePlaySession m_Play;
+        EditorSceneUpdate m_SceneUpdate;
         bool             m_PlayErrorNotification = false;
         // The script build runs on a worker thread; loading happens on the main thread.
         EditorProgress                   m_Progress;
