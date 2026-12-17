@@ -60,6 +60,7 @@ namespace Kans
         RenderFeatureSet& GetFeatures() { return m_Features; }
         void              SetReflectionDebug(int mode) { m_ReflectionDebug = mode; }
         void              SetAmbientOcclusionDebug(bool enabled) { m_AmbientOcclusionDebug = enabled; }
+        uint32_t ShadowMaskSlice = 0;
         void              SetViewMode(SceneViewMode mode) { m_ViewMode = mode; }
         // The editor view's grid look; its plane follows the camera (see RenderEditor).
         void              SetGrid(const GridSettings& grid) { m_Grid = grid; }

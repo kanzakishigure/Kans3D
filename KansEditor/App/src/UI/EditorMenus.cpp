@@ -107,6 +107,7 @@ namespace Kans::EditorMenus
                 {Item::ModeNormals, "Normals", ICON_FA_ARROW_UP},
                 {Item::ModeWireframe, "Wireframe", ICON_FA_DRAW_POLYGON},
                 {Item::ModeRayTracedInstances, "Ray traced instances", ICON_FA_CUBE},
+                {Item::ModeRayTracedShadowMask, "Ray traced shadow mask", ICON_FA_CUBE},
                 {Item::ModeProbeWeights, "Reflection probe weights", ICON_FA_CUBE},
                 {Item::ModeIndirectDiffuse, "Indirect diffuse", ICON_FA_CUBE},
                 {Item::ModeShadowCascades, "Shadow cascades", ICON_FA_LAYER_GROUP},

@@ -121,6 +121,7 @@ namespace Kans
             view.Scene.sceneCamera.viewMatrix = camera.GetViewMatrix();
             view.Scene.sceneCamera.camera     = camera;
             view.DebugMode                    = m_ViewMode;
+            view.ShadowMaskSlice = ShadowMaskSlice;
             view.Grid                         = m_Grid;
             view.AntiAliasing                 = camera.GetAntiAliasing();
             view.Debug                        = m_Debug;

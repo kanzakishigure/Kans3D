@@ -271,7 +271,7 @@ namespace Kans
             if (volumes)
             {
                 engine.Entries.push_back({uint32_t(EngineBinding::IrradianceVolumes), BindingType::ReadOnlyStorageBuffer});
-                for (uint32_t slot = uint32_t(EngineBinding::VolumeTextures); slot < EngineBindingCount; ++slot)
+                for (uint32_t slot = uint32_t(EngineBinding::VolumeTextures); slot < uint32_t(EngineBinding::ShadowMask); ++slot)
                     engine.Entries.push_back({slot, BindingType::CombinedTextureSampler});
             }
             return device.CreateBindGroupLayout(engine);

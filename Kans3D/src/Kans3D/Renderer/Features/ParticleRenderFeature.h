@@ -4,6 +4,7 @@
 #include "Kans3D/Renderer/RenderFeature.h"
 namespace Kans
 {
+    struct Bounds;
     class RenderAssetCache;
     class VfxSystemAsset;
 
@@ -16,6 +17,7 @@ namespace Kans
                                      bool                      fog,
                                      const std::set<uint32_t>& samples,
                                      std::set<AssetID>&        shaders);
+        static std::vector<Bounds> ShadowReceivers(RenderFrame&);
         static void Simulate(RenderGraph&, RenderFrame&);
         static void RecordMeshShadows(RenderGraph&,
                                       RenderFrame&,

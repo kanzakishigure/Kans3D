@@ -375,10 +375,12 @@ namespace Kans
             renderer.DeferToneMapping = true;
         if (renderer.Samples > 1)
         {
+            if (renderer.TraceShadows)
+                renderer.Output.EnsureSampledDepth();
             BuildMSAA(graph, renderer);
             return;
         }
-        if (ssr || contact || HasSpotBeams(renderer) || view.HalfResolutionEffects || view.DepthPrepass ||
+        if (renderer.TraceShadows || ssr || contact || HasSpotBeams(renderer) || view.HalfResolutionEffects || view.DepthPrepass ||
             view.Environment.AmbientOcclusion.Enabled || renderer.VelocityActive ||
             view.DebugBuffer == RenderView::DebugBuffer::NormalRoughness)
             renderer.Output.EnsureSampledDepth();
@@ -574,7 +576,7 @@ namespace Kans
         featureContext.Immediate = nullptr;
         // Immediates retain their original cleared-depth behavior. Test camera
         // geometry against their depth before the opaque lighting pass.
-        if (ssr || contact || view.DepthPrepass || view.Environment.AmbientOcclusion.Enabled ||
+        if (renderer.TraceShadows || ssr || contact || view.DepthPrepass || view.Environment.AmbientOcclusion.Enabled ||
             view.DebugBuffer == RenderView::DebugBuffer::NormalRoughness)
             renderer.BuildDepthPrepass(graph);
         else if (renderer.CameraCullSource.Index != uint32_t(-1))
@@ -590,9 +592,12 @@ namespace Kans
                 [source, snapshot](auto& c) { c.Commands.CopyTexture(c.Texture(source), {}, c.Texture(snapshot)); });
         }
         const bool earlyVelocity =
+            (renderer.TraceShadows && renderer.World.Settings.RayTracedShadows.Denoise) ||
             ssr || (view.Environment.AmbientOcclusion.Enabled && view.EffectiveAA != AntiAliasing::TAA);
         if (earlyVelocity)
             renderer.BuildVelocity(graph, RenderFrame::VelocityPass::Prepass);
+        if (renderer.TraceShadows)
+            renderer.BuildRayShadows(graph);
         if (ssr)
             renderer.BuildReflections(graph);
         else
@@ -664,10 +669,15 @@ namespace Kans
                                               renderer.UniformStorage);
         };
         if (view.EffectiveAA == AntiAliasing::TAA || HasSpotBeams(renderer) || renderer.AmbientOcclusion || contact ||
-            ssr || (renderer.Fog && view.HalfResolutionEffects))
+            renderer.TraceShadows || ssr || (renderer.Fog && view.HalfResolutionEffects))
         {
             auto       materialUses = target;
             ReadClusterLights(graph, renderer, materialUses);
+            if (renderer.ShadowMask)
+            {
+                sampled(materialUses, renderer.ShadowMask, "Ray shadow mask");
+                materialUses.emplace_back(graph.ImportBuffer("Shadow slices", renderer.ShadowSlices), GraphAccess::StorageRead);
+            }
             if (renderer.ContactDepth)
                 sampled(materialUses, renderer.ContactDepth, "Contact shadow depth");
             if (renderer.Reflections)
@@ -1249,6 +1259,16 @@ namespace Kans
         }
         BuildFogPasses(graph, frame);
         AddFogBackground(graph, frame);
+        // The single-sample prepass uses the resolve destination until MSAA Main
+        // finishes. Main retains independent per-sample depth and coverage.
+        if (frame.TraceShadows)
+        {
+            frame.BuildDepthPrepass(graph);
+            if (frame.VelocityActive)
+                frame.BuildVelocity(graph, RenderFrame::VelocityPass::Prepass);
+            frame.BuildRayShadows(graph);
+            frame.CommitVelocityHistory();
+        }
         features.Immediate = nullptr;
         Inject(RenderExtensionPoint::BeforeOpaque, features);
         if (!view.MaterialOrder.empty())
@@ -1262,6 +1282,11 @@ namespace Kans
                 if (std::none_of(uses.begin(), uses.end(), [&](auto u) { return !u.IsBuffer && u.Texture == id; }))
                     uses.push_back({id, GraphAccess::SampledRead});
             };
+            if (frame.ShadowMask)
+            {
+                sampled(frame.ShadowMask);
+                uses.emplace_back(graph.ImportBuffer("Shadow slices",frame.ShadowSlices), GraphAccess::StorageRead);
+            }
             if (frame.Fog)
                 sampled(frame.Fog->Integrated);
             for (const auto& image : frame.Services.GetUIRenderer().Textures())

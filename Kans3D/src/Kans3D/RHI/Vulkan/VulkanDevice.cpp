@@ -869,7 +869,8 @@ namespace Kans::RenderHardware
                                 Check(vkCreateImageView(device, &view, nullptr, &Views[Index({mip, face})]));
                             }
                     }
-                    if (Has(desc.Usage, TextureUsage::Sampled))
+                    if (Has(desc.Usage, TextureUsage::Sampled) ||
+                        (desc.Dimension == TextureDimension::Texture2DArray && Has(desc.Usage, TextureUsage::Storage)))
                     {
                         VkImageViewCreateInfo view {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
                         view.image = Native;
@@ -879,7 +880,7 @@ namespace Kans::RenderHardware
                             desc.Dimension == TextureDimension::Cube ?
                                 VK_IMAGE_VIEW_TYPE_CUBE :
                             desc.Dimension == TextureDimension::CubeArray ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY :
-                                (desc.ArrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D);
+                                (desc.ArrayLayers > 1 || desc.Dimension == TextureDimension::Texture2DArray ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D);
                         view.format           = f.Native;
                         view.subresourceRange = {f.Depth() ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT) : f.Aspects,
                                                  0,
@@ -887,6 +888,11 @@ namespace Kans::RenderHardware
                                                  0,
                                                  image.arrayLayers};
                         Check(vkCreateImageView(device, &view, nullptr, &SampledView));
+                        if (desc.Dimension == TextureDimension::Texture2D && desc.Width == 1 && desc.Height == 1 && desc.ArrayLayers == 1)
+                        {
+                            view.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+                            Check(vkCreateImageView(device, &view, nullptr, &ArrayView));
+                        }
                         if (desc.Dimension == TextureDimension::Cube && Memory.Owner->Native.CubeArrays)
                         {
                             view.viewType = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
@@ -2221,9 +2227,9 @@ namespace Kans::RenderHardware
                     if (entry->TextureResource)
                     {
                         auto texture = Cast<VKTexture>(entry->TextureResource, Owner);
-                        Require(entry->Subresource || texture->Desc.Dimension == TextureDimension::CubeArray || texture->Desc.ArrayLayers == 1,
+                        Require(entry->Subresource || texture->Desc.Dimension == TextureDimension::Texture2DArray || texture->Desc.Dimension == TextureDimension::CubeArray || texture->Desc.ArrayLayers == 1,
                                 "Array textures require a single-layer sampled view");
-                        Require((entry->Subresource && texture->Desc.Dimension != TextureDimension::Texture3D ?
+                        Require((entry->As2DArray ? TextureDimension::Texture2DArray : entry->Subresource && texture->Desc.Dimension != TextureDimension::Texture3D ?
                                      TextureDimension::Texture2D :
                                      texture->Desc.Dimension) == binding.Dimension ||
                                 ((entry->AsCubeArray || !Owner->Native.CubeArrays) && binding.Dimension == TextureDimension::CubeArray &&
@@ -2245,13 +2251,19 @@ namespace Kans::RenderHardware
                         if (binding.Type == BindingType::StorageTexture)
                         {
                             ValidateStorageFormat(binding, *texture);
-                            const auto sub   = entry->Subresource.value_or(TextureSubresource {});
-                            auto&      value = Uses->StorageTextures[{texture.get(), texture->Index(sub)}];
-                            value.first      = texture;
-                            value.second = {VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
-                                                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
-                                            VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
-                                            VK_IMAGE_LAYOUT_GENERAL};
+                            const auto sub = entry->Subresource.value_or(TextureSubresource {});
+                            const auto layers = binding.Dimension == TextureDimension::Texture2DArray ?
+                                                    texture->Desc.ArrayLayers : 1u;
+                            for (uint32_t layer = 0; layer < layers; ++layer)
+                            {
+                                auto index = texture->Index({sub.Mip, sub.Face + layer});
+                                auto& value = Uses->StorageTextures[{texture.get(), index}];
+                                value.first = texture;
+                                value.second = {VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                                                    VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                                                VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT,
+                                                VK_IMAGE_LAYOUT_GENERAL};
+                            }
                             StorageWritten = true;
                         }
                         else

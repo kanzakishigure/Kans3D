@@ -184,7 +184,9 @@ namespace Kans::ComponentEditors
             {
                 const char* shapes[] = {"Box", "Sphere"};
                 int         shape    = int(c.Shape);
-                if (PropertyGrid::Combo("Shape", shapes, 2, shape))
+                constexpr int shapeCount = 2;
+                static_assert(shapeCount == std::size(shapes));
+                if (PropertyGrid::Combo("Shape", shapes, shapeCount, shape))
                     c.Shape = FogVolumeShape(shape);
                 PropertyGrid::Float("Density", c.Density, .001f, 0, 100, "%.4f", &defaults.Density);
                 PropertyGrid::Color3("Albedo", c.Albedo, &defaults.Albedo);
@@ -475,6 +477,7 @@ namespace Kans::ComponentEditors
                 PropertyGrid::Text("Facing", "Transform local -Z", true);
                 PropertyGrid::EndGroup();
             }
+            DrawShadowSettings(c.Shadows, false, true);
         });
     }
 

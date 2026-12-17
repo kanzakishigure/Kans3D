@@ -480,9 +480,9 @@ namespace Kans
     };
 
     // Metres in the transform's oriented XY plane; emits along local -Z, like spots.
-    // Area lights intentionally have no shadows in R3b; no ShadowSettings are exposed.
     struct AreaLightComponent : LightEmission
     {
+        ShadowSettings Shadows;
         AreaLightShape Shape = AreaLightShape::Rectangle;
         AreaLightUnit  Unit  = AreaLightUnit::Nits;
         float          Width = 1, Height = 1, Radius = .5f;
@@ -491,7 +491,7 @@ namespace Kans
         AssetID        SourceTexture; // Optional rectangle colour; runtime sampled handles live in AreaLight.
         bool           operator==(const AreaLightComponent& b) const
         {
-            return static_cast<const LightEmission&>(*this) == b && Shape == b.Shape && Unit == b.Unit &&
+            return static_cast<const LightEmission&>(*this) == b && Shadows == b.Shadows && Shape == b.Shape && Unit == b.Unit &&
                    Width == b.Width && Height == b.Height && Radius == b.Radius && Range == b.Range &&
                    TwoSided == b.TwoSided && SourceTexture == b.SourceTexture;
         }

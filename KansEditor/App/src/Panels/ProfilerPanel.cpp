@@ -887,6 +887,17 @@ namespace Kans
                 PropertyGrid::Text("Shadowed", Count(sample.ShadowedLights));
                 PropertyGrid::EndGroup();
             }
+            if (PropertyGrid::BeginGroup("Ray traced shadows"))
+            {
+                const auto& rt = sample.RayTracedShadows;
+                PropertyGrid::Text("Selected lights", Count(rt.Selected));
+                PropertyGrid::Text("Limit fallbacks", Count(rt.Fallbacks));
+                PropertyGrid::Text("Shadow maps skipped", Count(rt.MapsSkipped));
+                PropertyGrid::Text("Rays traced", Count(rt.Rays));
+                PropertyGrid::Text("Mask / history", Bytes(rt.MaskBytes) + " / " + Bytes(rt.HistoryBytes));
+                PropertyGrid::Text("CPU", Ms(rt.CpuMilliseconds));
+                PropertyGrid::EndGroup();
+            }
             if (PropertyGrid::BeginGroup("Shadow cache"))
             {
                 PropertyGrid::Text("Shadow passes", Count(sample.ShadowPasses));

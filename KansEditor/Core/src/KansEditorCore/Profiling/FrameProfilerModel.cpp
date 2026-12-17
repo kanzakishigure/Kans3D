@@ -165,6 +165,7 @@ namespace Kans::FrameProfiling
         sample.PointLights       = s.PointLights;
         sample.ShadowedLights    = s.ShadowedLights;
         sample.ShadowPasses      = uint32_t(s.Shadows.size());
+        sample.RayTracedShadows = s.RayTracedShadows;
         sample.ShadowCacheHits   = s.ShadowCacheHits;
         sample.ShadowCacheMisses = s.ShadowCacheMisses;
 #ifndef KS_DIST

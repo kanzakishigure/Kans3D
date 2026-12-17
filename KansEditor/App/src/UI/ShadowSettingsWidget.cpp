@@ -1,4 +1,6 @@
 #include "ShadowSettingsWidget.h"
+#include "Kans3D/RHI/Backend.h"
+#include <imgui.h>
 #include <iterator>
 #include <string>
 #include <vector>
@@ -47,13 +49,45 @@ namespace Kans
         return changed;
     }
 
-    bool DrawShadowSettings(ShadowSettings& settings, bool directional)
+    bool DrawShadowSettings(ShadowSettings& settings, bool directional, bool area)
     {
         const ShadowSettings defaults = directional ? ShadowSettings {} : ShadowSettings::PointDefaults();
         bool                 toggled  = false;
         if (!PropertyGrid::BeginGroup("Shadows", &settings.Enabled, &toggled))
             return toggled;
         bool        changed       = toggled;
+        if (PropertyGrid::Row("Method"))
+        {
+            const auto device = RenderHardware::FindSharedDevice();
+            const bool available = device && device->GetRayTracingCapabilities().RayQuery;
+            const bool ray = settings.Method == ShadowMethod::RayTraced;
+            if (ImGui::BeginCombo("##ShadowMethod", ray ? "Ray Traced" : "Shadow Map"))
+            {
+                if (ImGui::Selectable("Shadow Map", !ray))
+                {
+                    settings.Method = ShadowMethod::ShadowMap;
+                    changed = true;
+                }
+                ImGui::BeginDisabled(!available);
+                if (ImGui::Selectable("Ray Traced", ray))
+                {
+                    settings.Method = ShadowMethod::RayTraced;
+                    changed = true;
+                }
+                ImGui::EndDisabled();
+                if (!available && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("Ray queries are unsupported or disabled by KANS_RAY_TRACING=0.");
+                ImGui::EndCombo();
+            }
+        }
+        if (area)
+        {
+            PropertyGrid::Text("Softness", "From light shape", true);
+            if (settings.Method == ShadowMethod::ShadowMap)
+                PropertyGrid::Text("Shadow map", "Unavailable for area lights", true);
+            PropertyGrid::EndGroup();
+            return changed;
+        }
         const char* filters[]     = {"PCF 3x3", "PCF 5x5 tent", "PCSS (contact hardening)"};
         int         filter        = int(settings.Filter);
         const int   filterDefault = int(defaults.Filter);
@@ -71,10 +105,9 @@ namespace Kans
             changed |= PropertyGrid::Float("Max distance", settings.MaxDistance, 1.0f, 0.1f, 10000.0f, "%.1f m", &defaults.MaxDistance);
             changed |= PropertyGrid::Float("Split lambda", settings.Lambda, 0.01f, 0.0f, 1.0f, "%.3f", &defaults.Lambda);
             changed |= PropertyGrid::Float("Cascade blend", settings.Blend, 0.01f, 0.0f, 0.5f, "%.3f", &defaults.Blend);
-            if (settings.Filter == ShadowFilter::PCSS)
-                changed |= PropertyGrid::Float("Sun size", settings.AngularRadius, 0.01f, 0.0f, 10.0f, "%.2f°", &defaults.AngularRadius);
+            changed |= PropertyGrid::Float("Sun size", settings.AngularRadius, 0.01f, 0.0f, 10.0f, "%.2f°", &defaults.AngularRadius);
         }
-        else if (settings.Filter == ShadowFilter::PCSS)
+        else
             changed |= PropertyGrid::Float("Source radius", settings.SourceRadius, 0.005f, 0.0f, 10.0f, "%.3f m", &defaults.SourceRadius);
         changed |= PropertyGrid::Float("Constant bias", settings.ConstantBias, 0.05f, 0.0f, 32.0f, "%.3f", &defaults.ConstantBias);
         changed |= PropertyGrid::Float("Slope bias", settings.SlopeBias, 0.05f, 0.0f, 32.0f, "%.3f", &defaults.SlopeBias);

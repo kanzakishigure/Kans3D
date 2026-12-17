@@ -119,7 +119,7 @@ namespace Kans
                                           RenderHardware::BindingType::ReadOnlyStorageBuffer :
                                           RenderHardware::BindingType::CombinedTextureSampler,
                                       0, slot >= uint32_t(EngineBinding::VolumeTextures) &&
-                                         slot < EngineBindingCount && shader.m_Device->GetBindlessTextureLimit() != 0});
+                                         slot < uint32_t(EngineBinding::ShadowMask) && shader.m_Device->GetBindlessTextureLimit() != 0});
         }
         for (const auto& binding : resources)
             material.Entries.push_back({binding.Binding,

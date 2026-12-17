@@ -46,13 +46,14 @@ namespace Kans
     }
     void RenderFrame::PrepareTemporal()
     {
-        TemporalActive = Samples == 1 && (View.EffectiveAA == AntiAliasing::TAA || View.TemporalJitter ||
+        const bool shadows = TraceShadows && World.Settings.RayTracedShadows.Denoise;
+        TemporalActive = shadows || (Samples == 1 && (View.EffectiveAA == AntiAliasing::TAA || View.TemporalJitter ||
                                           View.Velocity || View.Environment.AmbientOcclusion.Enabled ||
                                           View.Environment.ScreenSpaceReflections.Enabled ||
-                                          View.DebugBuffer == RenderView::DebugBuffer::Velocity);
+                                          View.DebugBuffer == RenderView::DebugBuffer::Velocity));
         VelocityActive =
             TemporalActive &&
-            (View.EffectiveAA == AntiAliasing::TAA || View.Velocity || View.Environment.AmbientOcclusion.Enabled ||
+            (shadows || View.EffectiveAA == AntiAliasing::TAA || View.Velocity || View.Environment.AmbientOcclusion.Enabled ||
              View.Environment.ScreenSpaceReflections.Enabled || View.DebugBuffer == RenderView::DebugBuffer::Velocity);
         if (!TemporalActive)
         {

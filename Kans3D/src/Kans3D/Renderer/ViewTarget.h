@@ -17,6 +17,7 @@ namespace Kans
     struct FogState;
     struct ClusterLightStorage;
     struct TemporalState;
+    struct RayShadowState;
     class Fsr3Upscaler;
     class AutoExposurePass;
     class ViewTarget
@@ -55,6 +56,7 @@ namespace Kans
         std::shared_ptr<FogState>&           GetFogStorage() { return m_Fog; }
         std::shared_ptr<ClusterLightStorage>& GetClusterLightStorage() { return m_ClusterLights; }
         TemporalState& GetTemporalState();
+        std::shared_ptr<RayShadowState> RayShadows;
         std::shared_ptr<AutoExposurePass>&   GetAutoExposure() { return m_AutoExposure; }
         void           InvalidateTemporalHistory();
         Fsr3Upscaler&                        EnsureFsr3Upscaler();

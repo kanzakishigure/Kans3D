@@ -67,6 +67,7 @@ namespace Kans::EditorMenus
         ModeRayTracedInstances,
         ModeProbeWeights,
         ModeIndirectDiffuse,
+        ModeRayTracedShadowMask,
         BufferVisualization,
         BufferNone,
         BufferAmbientOcclusion,

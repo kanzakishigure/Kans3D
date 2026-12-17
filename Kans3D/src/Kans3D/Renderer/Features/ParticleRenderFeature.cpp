@@ -67,7 +67,81 @@ namespace Kans
                    slot < mesh.MaterialSlots.size() ? mesh.MaterialSlots[slot].DefaultMaterial :
                                                       mesh.Material;
         }
+
+        Bounds ParticleBounds(const Vfx::SystemInstance& instance, const Vfx::EmitterInstance& e)
+        {
+            const auto& settings = e.Compiled->Settings;
+            Bounds      bounds   = settings.FixedBounds.value_or(e.DynamicBounds);
+            if (settings.SimulationSpace == Vfx::Space::Local)
+                bounds = bounds.Transformed(instance.OwnerTransform());
+            if (!settings.FixedBounds && !instance.FixedBounds && bounds.IsValid())
+            {
+                float radius = e.SpriteRadius;
+                if (settings.SimulationSpace == Vfx::Space::Local)
+                {
+                    auto owner = instance.OwnerTransform();
+                    radius *= std::max({glm::length(glm::vec3(owner[0])),
+                                        glm::length(glm::vec3(owner[1])),
+                                        glm::length(glm::vec3(owner[2]))});
+                }
+                bounds.Min -= glm::vec3(radius);
+                bounds.Max += glm::vec3(radius);
+            }
+            if (instance.FixedBounds)
+                bounds = instance.FixedBounds->Transformed(instance.OwnerTransform());
+            return bounds;
+        }
     } // namespace
+
+    std::vector<Bounds> ParticleRenderFeature::ShadowReceivers(RenderFrame& frame)
+    {
+        std::vector<Bounds> receivers;
+        auto world = frame.World.GetVfxWorld();
+        if (!world)
+            return receivers;
+        Frustum frustum(frame.SceneProjection() * frame.View.Scene.sceneCamera.viewMatrix);
+        for (const auto& [id, instance] : world->Instances())
+            for (const auto& e : instance->Emitters())
+            {
+                if (frame.View.HiddenHierarchy.count(id) || !e.Failure.empty() || e.HiddenByDistance ||
+                    (!e.ParticleCount && e.Pending.empty() && e.Alive.empty()))
+                    continue;
+                const auto bounds = ParticleBounds(*instance, e);
+                if (bounds.IsValid() && !frustum.Intersects(bounds))
+                    continue;
+                const auto& renderers = e.Compiled->Settings.Renderers;
+                if (std::any_of(renderers.begin(), renderers.end(), [&](const auto& renderer) {
+                    if (!renderer.ReceiveShadows)
+                        return false;
+                    auto samples = [&](AssetID material) {
+                        auto bindings = frame.GetBindings(material, false);
+                        if (!bindings || !bindings->Render.ReceiveShadows)
+                            return false;
+                        if (UsesParticleLightingVolume(renderer, *bindings))
+                            return true;
+                        auto shader = frame.GetShader(material, bindings->Shader);
+                        return shader && std::any_of(shader->EngineResources.begin(), shader->EngineResources.end(),
+                            [](const auto& resource) {
+                                auto slot = resource.Binding;
+                                return (slot >= uint32_t(EngineBinding::DirectionalShadow) &&
+                                        slot <= uint32_t(EngineBinding::PointShadow3)) ||
+                                       slot == uint32_t(EngineBinding::SpotShadowAtlas) ||
+                                       slot == uint32_t(EngineBinding::SpotShadowRaw);
+                            });
+                    };
+                    if (renderer.Kind != Vfx::RendererKind::Mesh)
+                        return samples(renderer.Material);
+                    for (uint32_t i = 0; i < renderer.Meshes.size(); ++i)
+                        if (auto mesh = frame.GetMesh(renderer.Meshes[i].Mesh))
+                            for (uint32_t j = 0; j < mesh->Sections.size(); ++j)
+                                if (samples(MeshMaterial(renderer, i, *mesh, j)))
+                                    return true;
+                    return false;
+                }))
+                    receivers.push_back(bounds);
+            }
+        return receivers;
+    }
 
     bool ParticleRenderFeature::PrewarmMaterials(RenderAssetCache&         cache,
                                                  const VfxSystemAsset&     source,
@@ -489,24 +563,7 @@ namespace Kans
                 if (e.HiddenByDistance)
                     continue;
                 const auto& settings = e.Compiled->Settings;
-                Bounds      bounds   = settings.FixedBounds.value_or(e.DynamicBounds);
-                if (settings.SimulationSpace == Vfx::Space::Local)
-                    bounds = bounds.Transformed(instance->OwnerTransform());
-                if (!settings.FixedBounds && !instance->FixedBounds && bounds.IsValid())
-                {
-                    float radius = e.SpriteRadius;
-                    if (settings.SimulationSpace == Vfx::Space::Local)
-                    {
-                        auto owner = instance->OwnerTransform();
-                        radius *= std::max({glm::length(glm::vec3(owner[0])),
-                                            glm::length(glm::vec3(owner[1])),
-                                            glm::length(glm::vec3(owner[2]))});
-                    }
-                    bounds.Min -= glm::vec3(radius);
-                    bounds.Max += glm::vec3(radius);
-                }
-                if (instance->FixedBounds)
-                    bounds = instance->FixedBounds->Transformed(instance->OwnerTransform());
+                const auto bounds = ParticleBounds(*instance, e);
                 if (bounds.IsValid() && !frustum.Intersects(bounds))
                     continue;
                 float distance = glm::distance(

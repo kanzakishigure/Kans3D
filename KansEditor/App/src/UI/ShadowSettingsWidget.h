@@ -7,5 +7,5 @@ namespace Kans
     // settings; otherwise the point light's source radius. Returns true when any
     // setting changed (the caller stores the validated result).
     bool DrawContactShadowSettings(ContactShadowSettings& settings);
-    bool DrawShadowSettings(ShadowSettings& settings, bool directional);
+    bool DrawShadowSettings(ShadowSettings& settings, bool directional, bool area = false);
 } // namespace Kans

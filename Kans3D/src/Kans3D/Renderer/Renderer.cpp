@@ -787,11 +787,10 @@ namespace Kans
                     KANS_PROFILE_SCOPE("Prepare view render features");
                     view.Features->Prepare(rendering->View, *rendering);
                 }
+                if (rendering->View.DebugMode == SceneViewMode::RayTracedShadowMask)
+                    for (auto& draw : rendering->View.Draws)
+                        draw.ViewMode = SceneViewMode::Lit;
                 rendering->PrepareDrawLists();
-                {
-                    KANS_PROFILE_SCOPE("Prepare temporal rendering");
-                    rendering->PrepareTemporal();
-                }
                 {
                     KANS_PROFILE_SCOPE("Prepare render pipeline");
                     pipeline->Prepare(rendering->View);
@@ -801,6 +800,11 @@ namespace Kans
                         view.Viewport = target.GetSize();
                         pipeline->Prepare(view);
                     }
+                }
+                rendering->SelectRayShadows();
+                {
+                    KANS_PROFILE_SCOPE("Prepare temporal rendering");
+                    rendering->PrepareTemporal();
                 }
                 if (view.Debug.CaptureGraph)
                 {
@@ -817,7 +821,10 @@ namespace Kans
             {
                 KANS_PROFILE_SCOPE("Declare frame graph");
                 if (!RayTracingScene::Declare(result.Graph, world, view, target, m_Device, statistics.RayTracing))
+                {
                     pipeline->Build(result.Graph, *rendering);
+                    rendering->DisplayRayShadows(result.Graph);
+                }
             }
             statistics.DrawPreparation = rendering->DrawPreparation;
             // Graphs are per view. Shared material textures render once before this graph's views sample them.
@@ -908,6 +915,12 @@ namespace Kans
             view.Shadows     = sceneView->Shadows;
         }
         statistics.Culling               = view.Culling;
+        statistics.RayTracedShadows = rendering->View.RayTracedShadows;
+        if (rendering->TraceShadows && world.RayTracing)
+        {
+            statistics.RayTracing = world.RayTracing->Statistics();
+            statistics.RayTracing.ScratchBytes = m_Device->GetRayTracingScratchBytes();
+        }
         statistics.Shadows               = view.ShadowStats.PerPass;
         if (auto* culling = rendering->GpuCulling)
         {

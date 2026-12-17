@@ -1107,7 +1107,7 @@ namespace Kans
                     return pass.Tag == tag && bindings->PassEnabled(pass.Name);
                 })))
                 continue;
-            const auto* prepass = tag.empty() && !suppliedView ? PrepassDraws.Get(item.DrawIndex) : nullptr;
+            const auto* prepass = Samples == 1 && tag.empty() && !suppliedView ? PrepassDraws.Get(item.DrawIndex) : nullptr;
             const auto& render = item.Render;
             const float debugView = draw.ViewMode == SceneViewMode::BaseColor      ? 1.0f :
                                     draw.ViewMode == SceneViewMode::Normals        ? 2.0f :
@@ -1203,7 +1203,11 @@ namespace Kans
             if (draw.ViewMode == SceneViewMode::Lit && prepass && !IsTransparentMaterial(item.Render.AlphaMode))
                 pass.Reflections = Reflections;
             if (!suppliedView && tag.empty() && !IsTransparentMaterial(item.Render.AlphaMode))
+            {
                 pass.ContactDepth = ContactDepth;
+                pass.ShadowMask = ShadowMask;
+                pass.ShadowSlices = ShadowSlices;
+            }
             pass.EnvironmentSampler = Services.GetMaterialEnvironmentSampler();
             pass.AreaLighting       = View.AreaLighting;
             pass.Fog                = draw.ViewMode == SceneViewMode::Lit ? Fog : nullptr;
@@ -1214,7 +1218,7 @@ namespace Kans
             // An uncovered custom surface may replace a covered surface's depth.
             // Invalidate that older normal in the same draw, after its original
             // fragment/discard logic, without changing its color or depth state.
-            const bool invalidate = Output.GetNormalRoughness() && tag.empty() && !suppliedView &&
+            const bool invalidate = Samples == 1 && Output.GetNormalRoughness() && tag.empty() && !suppliedView &&
                                     !IsTransparentMaterial(render.AlphaMode) && !prepass;
             beginTarget(nextHDR, invalidate);
             pass.ColorFormats.clear();

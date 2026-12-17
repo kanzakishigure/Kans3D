@@ -154,12 +154,12 @@ namespace Kans
                                   const RenderView&                  view,
                                   ViewTarget&                        target,
                                   const std::shared_ptr<RH::Device>& device,
-                                  RayTracingStatistics&              stats)
+                                  RayTracingStatistics&              stats, bool shadows)
     {
         auto& scene = world.RayTracing;
         if (scene && scene->m_Device != device)
             scene.reset();
-        if (view.DebugMode != SceneViewMode::RayTracedInstances || !Available(*device, world))
+        if ((!shadows && view.DebugMode != SceneViewMode::RayTracedInstances) || !Available(*device, world))
             return false;
         if (!scene)
         {
@@ -182,7 +182,8 @@ namespace Kans
             scene->Prepare(graph, world, view, serial);
         // The instance table represents the TLAS and its matching custom indices as one graph resource.
         auto table = graph.ImportBuffer("Ray tracing TLAS", scene->m_Table);
-        scene->Debug(graph, view, target, table);
+        if (!shadows)
+            scene->Debug(graph, view, target, table);
         stats = scene->m_Stats;
         return true;
     }
@@ -398,7 +399,8 @@ namespace Kans
             RH::RayTracingInstance instance;
             instance.BottomLevel = bottom.Structure;
             instance.CustomIndex = uint32_t(m_Records.size());
-            instance.Mask        = bottom.Mask | (proxy.CastShadows ? 0 : 4);
+            // Vulkan accepts any common bit. Non-casters must not retain the geometry bits.
+            instance.Mask        = proxy.CastShadows ? bottom.Mask : 4;
             for (int row = 0; row < 3; ++row)
                 for (int column = 0; column < 4; ++column)
                     instance.Transform[row][column] = proxy.Transform[column][row];
@@ -594,3 +596,5 @@ void main() {
             true);
     }
 } // namespace Kans
+
+#include "RayShadows.inl"

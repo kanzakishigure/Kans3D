@@ -10,12 +10,13 @@
 
 namespace Kans
 {
-    void RenderFrame::BuildDepthPrepass(RenderGraph& graph, bool occlusionSeed)
+    void RenderFrame::BuildDepthPrepass(RenderGraph& graph, bool occlusionSeed, bool proxies)
     {
         KANS_PROFILE_SCOPE("Record camera depth prepass");
         using namespace RenderHardware;
         auto                            device = GetDevice();
         Handle<RenderHardware::Texture> color, depthImage;
+        bool needProxies = false;
         if (occlusionSeed)
         {
             auto& seedDepth = GpuCulling->SeedDepth;
@@ -39,12 +40,12 @@ namespace Kans
         else
         {
             Output.EnsureNormalRoughness();
-            color      = Output.GetNormalRoughness();
-            depthImage = Output.GetDepth();
+            color      = proxies ? RayNormals : Output.GetNormalRoughness();
+            depthImage = proxies ? RayDepth : Output.GetDepth();
         }
         const auto normal =
             graph.ImportTexture(occlusionSeed ? "Occlusion seed scratch" : "SceneNormalRoughness", color);
-        const bool reflections = !occlusionSeed && View.Environment.ScreenSpaceReflections.Enabled;
+        const bool reflections = Samples == 1 && !proxies && !occlusionSeed && View.Environment.ScreenSpaceReflections.Enabled;
         if (reflections)
         {
             auto& surface = Output.GetTemporalState().ReflectionSurface;
@@ -63,7 +64,7 @@ namespace Kans
             graph.ImportTexture(occlusionSeed ? "Occlusion seed depth" : "SceneDepthStencil", depthImage);
         if (!occlusionSeed)
             graph.ExportTexture(normal);
-        std::vector<GraphUse> uses {{normal, GraphAccess::ColorWrite}, {depth, GraphAccess::DepthReadWrite}};
+        std::vector<GraphUse> uses {{normal, proxies ? GraphAccess::ColorReadWrite : GraphAccess::ColorWrite}, {depth, Samples > 1 ? GraphAccess::DepthWrite : GraphAccess::DepthReadWrite}};
         if (reflections)
             uses.push_back({graph.ImportTexture("SSR receiver surface", ReflectionSurface), GraphAccess::ColorWrite});
         const auto            sampled = [&](const auto& image) {
@@ -80,11 +81,11 @@ namespace Kans
                                                                       GpuMeshCullPass();
         RenderingDesc target;
         target.Colors.push_back(
-            {color, {}, LoadOp::Clear, occlusionSeed ? StoreOp::Discard : StoreOp::Store, {0, 0, 0, 0}});
+            {color, {}, proxies ? LoadOp::Load : LoadOp::Clear, occlusionSeed ? StoreOp::Discard : StoreOp::Store, {0, 0, 0, 0}});
         if (reflections)
             target.Colors.push_back({ReflectionSurface, {}, LoadOp::Clear});
         target.Depth.Target = depthImage;
-        target.Depth.Load   = occlusionSeed ? LoadOp::Clear : LoadOp::Load;
+        target.Depth.Load   = occlusionSeed || Samples > 1 ? LoadOp::Clear : LoadOp::Load;
         commands->BeginRendering(target);
         commands->SetViewport({0, 0, float(View.Viewport.x), float(View.Viewport.y), 0, 1});
         commands->SetScissor({0, 0, View.Viewport.x, View.Viewport.y});
@@ -134,7 +135,7 @@ namespace Kans
                 const auto& batch    = batches.Ordered.Groups[index];
                 const auto& item = View.MaterialOrder[batch.First];
                 const auto& draw = View.Draws[item.DrawIndex];
-                const auto [mesh, bindings, shader] = [&] {
+                auto [mesh, bindings, shader] = [&] {
                     KANS_PROFILE_SCOPE("Resolve depth draw assets");
                     return GetDrawAssets(View, item.DrawIndex, DrawPreparation.DepthAssetHits);
                 }();
@@ -159,7 +160,8 @@ namespace Kans
                         selected = i;
                         break;
                     }
-                const bool standard = selected == SIZE_MAX && IsStandardShader(bindings->Shader);
+                bool proxySurface = false;
+                bool standard = selected == SIZE_MAX && IsStandardShader(bindings->Shader);
                 if (selected == SIZE_MAX && !standard)
                 {
                     // The material ABI has independent shader mains, not a reusable surface
@@ -173,8 +175,25 @@ namespace Kans
                             break;
                         }
                     if (selected == SIZE_MAX)
-                        continue; // Main retains its depth write; flag remains zero.
+                    {
+                        // Opaque plugins without a depth pass can still supply the mesh
+                        // geometry to ray shadows. Never reuse this material for Main.
+                        if (!TraceShadows || occlusionSeed || item.Render.AlphaMode != MaterialAlphaMode::Opaque)
+                            continue;
+                        if (!proxies && Samples == 1)
+                        {
+                            needProxies = true;
+                            continue;
+                        }
+                        bindings = Assets()->GetMaterialBindings({}, true);
+                        shader = Assets()->GetShader(StandardShaderID());
+                        if (!bindings || !shader)
+                            continue;
+                        standard = proxySurface = true;
+                    }
                 }
+                if (proxies && !proxySurface)
+                    continue;
                 MaterialPassData data;
                 data.MaterialParameters = View.MaterialParameters;
                 data.MaterialMipBias = MaterialMipBias;
@@ -319,7 +338,7 @@ namespace Kans
                 if (recorded)
                 {
                     recordedAny = true;
-                    if (!occlusionSeed)
+                    if (!occlusionSeed && !proxySurface)
                     {
                         if (bindless)
                             VisitCameraBatch(batch, [&](size_t index) {
@@ -374,7 +393,27 @@ namespace Kans
         const auto pass = std::move(preparedCommands).AddPass(graph, name, std::move(uses), recordMilliseconds);
         if (pass)
             graph.OrderAfter(pass, pass - 1);
-        if (GpuCulling && CameraCullSource.Index != uint32_t(-1))
+        if (!proxies && GpuCulling && CameraCullSource.Index != uint32_t(-1))
             CameraCullDepth = BuildHiZ(graph, *device, depthImage, GpuCulling->OcclusionHiZ, true);
+
+        // A custom vertex stage can move the Main surface away from its proxy.
+        // Overlay proxies only on private copies, preserving even immediate depth.
+        if (needProxies)
+        {
+            auto copy = [&](auto image, auto source, const char* label) {
+                auto desc = image->GetDesc();
+                desc.Usage = desc.Usage | RenderHardware::TextureUsage::CopyDestination;
+                auto texture = device->CreateTexture(desc);
+                auto destination = graph.ImportTexture(label, texture);
+                graph.AddPass(label, {{source, GraphAccess::TransferRead}, {destination, GraphAccess::TransferWrite}},
+                              [source, destination](auto& c) {
+                                  c.Commands.CopyTexture(c.Texture(source), {}, c.Texture(destination));
+                              });
+                return texture;
+            };
+            RayDepth = copy(depthImage, depth, "Ray proxy depth");
+            RayNormals = copy(color, normal, "Ray proxy normals");
+            BuildDepthPrepass(graph, false, true);
+        }
     }
 } // namespace Kans

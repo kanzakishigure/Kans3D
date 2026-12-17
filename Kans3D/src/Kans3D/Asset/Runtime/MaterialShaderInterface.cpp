@@ -99,7 +99,7 @@ bool KansClosestHit(accelerationStructureEXT scene, uint mask, vec3 origin, floa
     return true;
 }
 bool KansAnyHit(accelerationStructureEXT scene, uint mask, vec3 origin, float tMin,
-                vec3 direction, float tMax) {
+                vec3 direction, float tMax, out float distanceHit) {
     rayQueryEXT query;
     rayQueryInitializeEXT(query, scene, gl_RayFlagsTerminateOnFirstHitEXT, mask, origin, tMin, direction, tMax);
     while (rayQueryProceedEXT(query)) {
@@ -112,7 +112,14 @@ bool KansAnyHit(accelerationStructureEXT scene, uint mask, vec3 origin, float tM
 #endif
         ) rayQueryConfirmIntersectionEXT(query);
     }
-    return rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
+    bool blocked = rayQueryGetIntersectionTypeEXT(query, true) == gl_RayQueryCommittedIntersectionTriangleEXT;
+    distanceHit = blocked ? rayQueryGetIntersectionTEXT(query, true) : tMax;
+    return blocked;
+}
+bool KansAnyHit(accelerationStructureEXT scene, uint mask, vec3 origin, float tMin,
+                vec3 direction, float tMax) {
+    float distanceHit;
+    return KansAnyHit(scene, mask, origin, tMin, direction, tMax, distanceHit);
 }
 #endif
 )"},
@@ -721,7 +728,22 @@ struct KansLightSample
 };
 #if defined(KANS_FRAGMENT_STAGE) && !defined(KANS_PARTICLE_DIFFUSE_ONLY)
 layout(set = 0, binding = 37) uniform sampler2D u_ContactDepth;
+layout(set=0,binding=52) uniform sampler2DArray kans_ShadowMask;
+layout(set=0,binding=53,std430) readonly buffer KansShadowSlices { uint activeSlices; int slices[]; };
 #endif
+int KansMaskSlice(int index) {
+#if defined(KANS_FRAGMENT_STAGE) && !defined(KANS_PARTICLE_DIFFUSE_ONLY)
+    if(activeSlices != 0u) return slices[index];
+#endif
+    return -1;
+}
+float KansMaskVisibility(int slice) {
+#if defined(KANS_FRAGMENT_STAGE) && !defined(KANS_PARTICLE_DIFFUSE_ONLY)
+    if(slice >= 0 && u_Object.MaterialRender.w == 0.0)
+        return texelFetch(kans_ShadowMask,ivec3(ivec2(gl_FragCoord.xy),slice),0).r;
+#endif
+    return 1.0;
+}
 layout(set = 0, binding = 5) uniform sampler2DShadow u_DirectionalShadow;
 layout(set = 0, binding = 6) uniform sampler2D u_DirectionalShadowRaw;
 layout(set = 0, binding = 7) uniform samplerCubeShadow u_PointShadow0;
@@ -874,6 +896,8 @@ float KansSpotLinearDepth(int light, float depth)
 }
 float KansSpotShadow(int light, vec3 worldPos, vec3 normal)
 {
+    int slice = KansMaskSlice(257+light);
+    if(slice >= 0) return KansMaskVisibility(slice);
     if (u_Frame.SpotShadowRect[light].z == 0.0 || u_Object.MaterialRender.w != 0.0) return 1.0;
     vec4 params = u_Frame.SpotShadowParams[light];
     vec3 L = normalize(u_Frame.SpotPositionRange[light].xyz-worldPos);
@@ -996,6 +1020,8 @@ int KansShadowCascade(vec3 worldPos)
 }
 float KansShadow(vec3 worldPos, vec3 normal, bool referenceSample)
 {
+    int slice = KansMaskSlice(0);
+    if(slice >= 0) return KansMaskVisibility(slice);
     if (u_Frame.ShadowInfo.x == 0.0 || u_Object.MaterialRender.w != 0.0) return 1.0;
     int cascade = KansShadowCascade(worldPos);
     if (cascade < 0) return 1.0;
@@ -1021,6 +1047,8 @@ float KansCubeCompare(int shadow, vec3 direction, float depth)
 float KansPointShadow(int light, vec3 worldPos, vec3 normal)
 {
     if (light < 0 || light >= KANS_POINT_LIGHT_LIMIT || u_Object.MaterialRender.w != 0.0) return 1.0;
+    int slice = KansMaskSlice(1+light);
+    if(slice >= 0) return KansMaskVisibility(slice);
     int shadow = KansPointShadowSlot(light);
     if (shadow < 0) return 1.0;
     vec4 positionRange = u_Frame.PointShadowPositionRange[shadow];
@@ -1112,7 +1140,7 @@ KansLightSample KansPointIncident(int i, vec3 worldPos, vec3 normal, bool refere
     vec3 L = normalize(toLight);
     vec3 radiance = KansPointLightRadiance(i) * KansPointAttenuation(i, d2);
     float visibility = KansPointShadow(i, worldPos, referenceSample ? L : normal);
-    if (!referenceSample)
+    if (!referenceSample && KansMaskSlice(1+i)<0)
         visibility = min(visibility,
             KansContactShadow(worldPos, normal, toLight, vec2(KansPointRadianceContact(i).w, KansPointSpecularContact(i).w)));
     return KansLightSample(L, sqrt(d2), radiance, visibility, KansPointDiffuseScale(i));
@@ -1128,7 +1156,7 @@ KansLightSample KansSpotIncident(int i, vec3 worldPos, vec3 normal, bool referen
 
     vec3 radiance = u_Frame.SpotRadianceInner[i].rgb * attenuation * KansSpotCookie(i, worldPos);
     float visibility = KansSpotShadow(i, worldPos, referenceSample ? L : normal);
-    if (!referenceSample)
+    if (!referenceSample && KansMaskSlice(257+i)<0)
         visibility = min(visibility, KansContactShadow(worldPos, normal, toLight, u_Frame.SpotScales[i].zw));
     return KansLightSample(L, sqrt(d2), radiance, visibility, u_Frame.SpotScales[i].x);
 }
@@ -1139,7 +1167,7 @@ KansLightSample KansDirectionalIncident(vec3 worldPos, vec3 normal, bool referen
 
     vec3 L = KansDirectionalToLight();
     float visibility = KansShadow(worldPos, referenceSample ? L : normal, referenceSample);
-    if (!referenceSample)
+    if (!referenceSample && KansMaskSlice(0)<0)
         visibility = min(visibility, KansContactShadow(worldPos, normal, L * 1e6,
             vec2(u_Frame.DirectionalRadiance.w, u_Frame.DirectionalSpecular.w)));
     return KansLightSample(L, 0.0, KansDirectionalRadiance(), visibility, u_Frame.DirectionalScales.x);
@@ -1195,13 +1223,13 @@ KansLightSample KansSampleDirectionalLight(vec3 worldPos, vec3 normal)
 
 // KansAreaLightCount() enumerates the selected area emitters. The diffuse
 // result includes the LTC cosine integral (irradiance / pi), emitter sidedness,
-// range, filtered source RGB and diffuse scale. Forward area lights are unshadowed.
+// range, filtered source RGB and diffuse scale. Opaque receivers share the forward shadow mask.
 vec3 KansAreaLightDiffuseIrradiance(int i, vec3 worldPos, vec3 normal)
 {
     float window = KansAreaRangeWindow(i, worldPos);
     if (window <= 0.0) return vec3(0);
     vec3 V = normalize(u_Frame.CameraPosition.xyz - worldPos);
-    return KansAreaDiffuseForm(i, worldPos, KansAreaFrame(normal, V)) * u_Frame.AreaRadiance[i].rgb * window;
+    return KansMaskVisibility(KansMaskSlice(321+i)) * KansAreaDiffuseForm(i, worldPos, KansAreaFrame(normal, V)) * u_Frame.AreaRadiance[i].rgb * window;
 }
 
 // Unit world-space direction to the area emitter centre, or zero at its centre.
@@ -1327,7 +1355,7 @@ vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N
         if(dot(delta,delta)>1e-8)
             Lo += albedo*KansAreaApproxRadiance(i,worldPos)*max(dot(N,normalize(delta)),0.0);
 #else
-        Lo += KansAreaPbr(i, albedo, metallic, roughness, N, V, worldPos);
+        Lo += KansMaskVisibility(KansMaskSlice(321+i)) * KansAreaPbr(i, albedo, metallic, roughness, N, V, worldPos);
 #endif
     }
     vec3 F = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
@@ -1507,6 +1535,20 @@ vec4 KansToneMap(vec3 color)
                     binding.Name == "KansIrradianceVolumes" && binding.BlockBytes == 16)
                     return std::nullopt;
                 return Contract("Invalid irradiance volume list");
+            }
+            if (binding.Binding == uint32_t(EngineBinding::ShadowMask))
+            {
+                if (binding.Kind == ShaderBindingKind::CombinedImageSampler && binding.Count == 1 &&
+                    binding.Dimension == ShaderImageDimension::Texture2DArray)
+                    return std::nullopt;
+                return Contract("Invalid shadow mask");
+            }
+            if (binding.Binding == uint32_t(EngineBinding::ShadowSlices))
+            {
+                if (binding.Kind == ShaderBindingKind::ReadOnlyStorageBuffer && binding.Name == "KansShadowSlices" &&
+                    binding.Count == 1 && binding.BlockBytes == 4)
+                    return std::nullopt;
+                return Contract("Invalid shadow slices");
             }
             if (binding.Binding >= uint32_t(EngineBinding::VolumeTextures))
             {

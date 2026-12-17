@@ -28,6 +28,7 @@ namespace Kans
         PCF5x5Tent,
         PCSS
     };
+    enum class ShadowMethod { ShadowMap, RayTraced };
     struct ShadowSettings
     {
         bool                  Enabled      = false;
@@ -38,6 +39,7 @@ namespace Kans
         float                 SourceRadius  = 0.05f; // Metres (point and spot).
         uint32_t              Cascades      = 4;
         float                 Lambda = 0.75f, MaxDistance = 80.0f, Blend = 0.1f;
+        ShadowMethod Method = ShadowMethod::RayTraced;
         static ShadowSettings PointDefaults()
         {
             ShadowSettings s;
@@ -47,7 +49,7 @@ namespace Kans
         static ShadowSettings SpotDefaults() { return PointDefaults(); }
         bool operator==(const ShadowSettings& s) const
         {
-            return Enabled == s.Enabled && Resolution == s.Resolution && ConstantBias == s.ConstantBias &&
+            return Method == s.Method && Enabled == s.Enabled && Resolution == s.Resolution && ConstantBias == s.ConstantBias &&
                    SlopeBias == s.SlopeBias && NormalOffset == s.NormalOffset && Filter == s.Filter &&
                    AngularRadius == s.AngularRadius && SourceRadius == s.SourceRadius && Cascades == s.Cascades &&
                    Lambda == s.Lambda && MaxDistance == s.MaxDistance && Blend == s.Blend;

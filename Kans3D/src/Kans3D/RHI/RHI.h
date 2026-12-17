@@ -86,7 +86,8 @@ namespace Kans::RenderHardware
         Texture2D,
         Cube,
         Texture3D,
-        CubeArray
+        CubeArray,
+        Texture2DArray
     };
     enum class Filter
     {
@@ -437,6 +438,7 @@ namespace Kans::RenderHardware
         std::optional<TextureSubresource> Subresource;
         TextureAspect                     Aspect = TextureAspect::Default;
         Handle<AccelerationStructure> Structure;
+        bool As2DArray = false;
         bool AsCubeArray = false; // Expose an existing cube as a single-slice array.
     };
     struct BindGroupDesc

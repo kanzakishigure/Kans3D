@@ -66,6 +66,14 @@ namespace Kans
         uint32_t AtlasResolution = 256, MaxProbes = 64, MaxVisibleProbes = 32, MaxRealtimeFacesPerFrame = 6;
     };
 
+    struct RayTracedShadowSettings
+    {
+        bool Enabled = true;
+        uint32_t MaxLights = 8, SamplesPerPixel = 1;
+        bool Denoise = true;
+        float MaxRayDistance = 0; // Zero selects local range or 200 m for the sun.
+    };
+
     struct RayTracingSettings
     {
         bool Enabled = true;
@@ -80,6 +88,7 @@ namespace Kans
         DirLight     dirLight;
         PipLineState Piplinestate;
         RayTracingSettings RayTracing;
+        RayTracedShadowSettings RayTracedShadows;
         ReflectionProbeSettings ReflectionProbes;
         IrradianceVolumeSettings IrradianceVolumes;
     };

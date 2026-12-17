@@ -1581,8 +1581,8 @@ namespace Kans
                   ViewportMenu::Camera,
                   "##ViewportCamera");
             ImGui::SameLine();
-            const char* modeNames[] = {"Lit", "Base color", "Normals", "Wireframe", "Cascades", "Ray traced instances", "Reflection probe weights", "Indirect diffuse"};
-            const char* mode        = modeNames[std::clamp(int(m_ViewMode), 0, 6)];
+            const char* modeNames[] = {"Lit", "Base color", "Normals", "Wireframe", "Cascades", "Ray traced instances", "Reflection probe weights", "Indirect diffuse", "Ray traced shadow mask"};
+            const char* mode        = modeNames[std::clamp(int(m_ViewMode), 0, 8)];
             opens(tight ? ToolButton("##ViewMode", ICON_FA_SUN, "View Mode") :
                           Widgets::TextButton(ICON_FA_SUN, mode, "View Mode", false, true),
                   ViewportMenu::ViewMode,
@@ -1702,6 +1702,7 @@ namespace Kans
             case Item::ModeNormals:
             case Item::ModeWireframe:
             case Item::ModeRayTracedInstances:
+            case Item::ModeRayTracedShadowMask:
             case Item::ModeProbeWeights:
             case Item::ModeIndirectDiffuse:
             case Item::ModeShadowCascades: {
@@ -1711,7 +1712,8 @@ namespace Kans
                                                    SceneViewMode::Wireframe,
                                                    SceneViewMode::ShadowCascades,
                                                    SceneViewMode::RayTracedInstances,
-                                                   SceneViewMode::ReflectionProbeWeights, SceneViewMode::IndirectDiffuse};
+                                                   SceneViewMode::ReflectionProbeWeights, SceneViewMode::IndirectDiffuse,
+                                                   SceneViewMode::RayTracedShadowMask};
                 const auto          mode        = modes[size_t(entry.Id) - size_t(Item::ModeLit)];
                 const char*         unavailable = nullptr;
                 if (mode == SceneViewMode::IndirectDiffuse && (!m_Scene || !RenderHardware::FindSharedDevice() ||
@@ -1725,17 +1727,35 @@ namespace Kans
                     else if (m_Scene && !m_Scene->GetRenderWorld().Settings.ReflectionProbes.Enabled)
                         unavailable = "Reflection probes are disabled for this scene.";
                 }
-                if (mode == SceneViewMode::RayTracedInstances)
+                if (mode == SceneViewMode::RayTracedInstances || mode == SceneViewMode::RayTracedShadowMask)
                 {
                     auto device = RenderHardware::FindSharedDevice();
                     if (!device || !device->GetRayTracingCapabilities().RayQuery)
                         unavailable = "Ray queries are unsupported or disabled by KANS_RAY_TRACING=0.";
                     else if (m_Scene && !m_Scene->GetRenderWorld().Settings.RayTracing.Enabled)
                         unavailable = "Ray tracing is disabled for this scene.";
+                    else if (mode == SceneViewMode::RayTracedShadowMask && m_Scene &&
+                             !m_Scene->GetRenderWorld().Settings.RayTracedShadows.Enabled)
+                        unavailable = "Ray traced shadows are disabled for this scene.";
                 }
                 ImGui::BeginDisabled(unavailable != nullptr);
                 if (DrawItem(entry, m_ViewMode == mode))
+                {
+                    if (mode == SceneViewMode::RayTracedShadowMask && m_Client)
+                        m_Client->ShadowMaskSlice = m_ViewMode == mode ? m_Client->ShadowMaskSlice + 1 : 0;
                     m_ViewMode = mode;
+                }
+                if (!unavailable && mode == SceneViewMode::RayTracedShadowMask && m_Client && m_Scene &&
+                    ImGui::IsItemHovered())
+                {
+                    const auto& ids = m_Client->GetLastResult().FrameStats.RayTracedShadows.LightIDs;
+                    if (!ids.empty())
+                    {
+                        auto light = m_Scene->GetEntityByUUID(UUID(ids[m_Client->ShadowMaskSlice % ids.size()]));
+                        if (light)
+                            ImGui::SetTooltip("%s (select again for next light)", light.GetComponent<TagComponent>().Tag.c_str());
+                    }
+                }
                 ImGui::EndDisabled();
                 if (unavailable && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                     ImGui::SetTooltip("%s", unavailable);

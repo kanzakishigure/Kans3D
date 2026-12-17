@@ -23,6 +23,8 @@ namespace Kans
         size_t                                                         FrameOffset = 0, ObjectOffset = 0;
         RenderHardware::Handle<RenderHardware::Texture>                AmbientOcclusion;
         RenderHardware::Handle<RenderHardware::Texture>                ContactDepth;
+        RenderHardware::Handle<RenderHardware::Texture> ShadowMask;
+        RenderHardware::Handle<RenderHardware::Buffer> ShadowSlices;
         RenderHardware::Handle<RenderHardware::Texture>                Reflections;
         std::array<RenderHardware::Handle<RenderHardware::Texture>, 3> Environment;
         RenderHardware::Handle<RenderHardware::Sampler>                EnvironmentSampler;

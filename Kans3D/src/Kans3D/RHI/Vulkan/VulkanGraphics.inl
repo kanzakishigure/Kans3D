@@ -203,7 +203,7 @@ struct VKShader final : Shader
                         {
                             auto image = nativeType.image;
                             Require((image.dim == spv::Dim2D || image.dim == spv::DimCube || image.dim == spv::Dim3D) &&
-                                        (!image.arrayed || image.dim == spv::DimCube),
+                                        (!image.arrayed || image.dim != spv::Dim3D),
                                     "Unsupported shader image dimension");
                             binding.Multisampled = image.ms;
                             if (type == BindingType::StorageTexture)
@@ -211,6 +211,7 @@ struct VKShader final : Shader
                             binding.Comparison = image.depth;
                             binding.Unsigned = reflection.get_type(image.type).basetype == spirv_cross::SPIRType::UInt;
                             binding.Dimension  = image.dim == spv::Dim3D   ? TextureDimension::Texture3D :
+                                                 image.arrayed && image.dim == spv::Dim2D ? TextureDimension::Texture2DArray :
                                                  image.arrayed ? TextureDimension::CubeArray :
                                                  image.dim == spv::DimCube ? TextureDimension::Cube :
                                                                              TextureDimension::Texture2D;
@@ -315,7 +316,8 @@ struct VKShader final : Shader
                     if (binding.Kind == Kans::ShaderBindingKind::CombinedImageSampler ||
                         binding.Kind == Kans::ShaderBindingKind::SampledImage ||
                         binding.Kind == Kans::ShaderBindingKind::StorageImage)
-                        Require(found->Dimension == (binding.Dimension == Kans::ShaderImageDimension::CubeArray ? TextureDimension::CubeArray :
+                        Require(found->Dimension == (binding.Dimension == Kans::ShaderImageDimension::Texture2DArray ? TextureDimension::Texture2DArray :
+                                                     binding.Dimension == Kans::ShaderImageDimension::CubeArray ? TextureDimension::CubeArray :
                                                      binding.Dimension == Kans::ShaderImageDimension::Cube ?
                                                          TextureDimension::Cube :
                                                      binding.Dimension == Kans::ShaderImageDimension::Texture3D ?
@@ -530,13 +532,18 @@ struct VKGroup final : BindGroup
                         "Binding texture usage mismatch");
                 Require(!storage || entry.Aspect == TextureAspect::Default, "Storage image requires colour aspect");
                 Require(!storage || entry.Subresource ||
-                            (t->Desc.Dimension == TextureDimension::Texture3D && t->Desc.MipLevels == 1),
-                        "Storage image requires a single mip/layer Subresource (or whole single-mip 3D image)");
+                            ((t->Desc.Dimension == TextureDimension::Texture3D || t->Desc.Dimension == TextureDimension::Texture2DArray) && t->Desc.MipLevels == 1),
+                        "Storage image requires a subresource or a single-mip array or volume");
                 Require(entry.Aspect == TextureAspect::Default || entry.Subresource.has_value(),
                         "Stencil requires a subresource view");
+                Require(!entry.As2DArray || (t->ArrayView && !storage && !entry.Subresource &&
+                                              t->Desc.Dimension == TextureDimension::Texture2D),
+                        "Single-layer 2D array view unavailable");
                 Require(!entry.AsCubeArray || (t->ArrayView && !storage && !entry.Subresource),
                         "Single-slice cube array view unavailable");
-                images[i].imageView = storage ? t->Views[t->Index(entry.Subresource.value_or(TextureSubresource {}))] :
+                images[i].imageView = storage && !entry.Subresource && t->Desc.Dimension == TextureDimension::Texture2DArray ? t->SampledView :
+                                      entry.As2DArray ? t->ArrayView :
+                                      storage ? t->Views[t->Index(entry.Subresource.value_or(TextureSubresource {}))] :
                                       entry.Subresource ? t->SampleViewFor(*entry.Subresource, entry.Aspect) :
                                       entry.AsCubeArray ? t->ArrayView :
                                                           t->SampledView;

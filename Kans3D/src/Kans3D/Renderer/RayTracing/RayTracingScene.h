@@ -15,6 +15,7 @@ namespace Kans
     // geometry and bit 2 non-casters. Mixed instances set both geometry bits.
     class RayTracingScene
     {
+    friend struct RenderFrame;
     public:
         struct Record
         {
@@ -35,7 +36,7 @@ namespace Kans
                                      const RenderView&,
                                      ViewTarget&,
                                      const std::shared_ptr<RenderHardware::Device>&,
-                                     RayTracingStatistics&);
+                                     RayTracingStatistics&, bool shadows = false);
         RayTracingStatistics Statistics() const;
         const auto&          Records() const { return m_Records; }
         const auto&          AlphaImages() const { return m_Images; }

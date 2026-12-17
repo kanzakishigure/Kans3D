@@ -263,12 +263,13 @@ namespace Kans
                     }
                     else if ((type.image.dim != spv::Dim2D && type.image.dim != spv::DimCube &&
                               type.image.dim != spv::Dim3D) ||
-                             (type.image.arrayed && type.image.dim != spv::DimCube) ||
+                             (type.image.arrayed && type.image.dim == spv::Dim3D) ||
                              (compiler.get_type(type.image.type).basetype != spirv_cross::SPIRType::Float &&
                               compiler.get_type(type.image.type).basetype != spirv_cross::SPIRType::UInt))
                         return AssetError {AssetErrorCode::NotImplemented, "Shader sampled image shape is unsupported"};
                     else
                         binding.Dimension = type.image.dim == spv::Dim3D   ? ShaderImageDimension::Texture3D :
+                                            type.image.arrayed && type.image.dim == spv::Dim2D ? ShaderImageDimension::Texture2DArray :
                                             type.image.arrayed ? ShaderImageDimension::CubeArray :
                                             type.image.dim == spv::DimCube ? ShaderImageDimension::Cube :
                                                                              ShaderImageDimension::Texture2D;

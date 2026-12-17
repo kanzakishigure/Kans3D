@@ -42,6 +42,12 @@ namespace Kans
             commands.Retain(UniformStorage);
             return range;
         }
+        void SelectRayShadows();
+        void BuildRayShadows(RenderGraph&);
+        void DisplayRayShadows(RenderGraph&);
+        RenderHardware::Handle<RenderHardware::Texture> ShadowMask;
+        RenderHardware::Handle<RenderHardware::Buffer> ShadowSlices;
+        bool TraceShadows = false;
         void         BuildDisplayDepth(RenderGraph& graph, RenderFrame& display);
 
         std::optional<double>         FinalPostRecordMilliseconds;
@@ -146,7 +152,7 @@ namespace Kans
         }
         GraphTexture                                    CameraCullDepth = GraphTexture(-1);
         void                                            PrepareCameraCulling(RenderGraph&);
-        void      BuildDepthPrepass(RenderGraph& graph, bool occlusionSeed = false);
+        void      BuildDepthPrepass(RenderGraph& graph, bool occlusionSeed = false, bool proxies = false);
         glm::mat4 CameraCullProjection(bool jitter) const;
         RenderHardware::Handle<RenderHardware::Texture> AmbientOcclusion;
         void                                            BuildGtao(RenderGraph& graph);
@@ -154,7 +160,7 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Texture> ReflectionSurface, Reflections;
         void                                            BuildReflections(RenderGraph& graph);
         void                                            CaptureReflectionHistory(RenderGraph& graph);
-        RenderHardware::Handle<RenderHardware::Texture> ContactDepth;
+        RenderHardware::Handle<RenderHardware::Texture> ContactDepth, RayDepth, RayNormals;
         std::shared_ptr<FogState>                       Fog;
         FogFrameResources                               FogGrid;
         bool                                            TemporalActive = false, VelocityActive = false;

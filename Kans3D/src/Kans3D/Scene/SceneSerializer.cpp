@@ -673,6 +673,7 @@ namespace Kans
             n["SlopeBias"]     = s.SlopeBias;
             n["NormalOffset"]  = s.NormalOffset;
             n["Filter"]        = uint32_t(s.Filter);
+            n["Method"] = s.Method == ShadowMethod::RayTraced ? "RayTraced" : "ShadowMap";
             n["AngularRadius"] = s.AngularRadius;
             n["SourceRadius"]  = s.SourceRadius;
             n["Cascades"]      = s.Cascades;
@@ -683,6 +684,7 @@ namespace Kans
         }
         ShadowSettings DecodeShadows(const YAML::Node& n, ShadowSettings s = {})
         {
+            s.Method = ShadowMethod::ShadowMap;
             if (!n)
                 return s;
             Keys(n,
@@ -692,6 +694,7 @@ namespace Kans
                   "SlopeBias",
                   "NormalOffset",
                   "Filter",
+                  "Method",
                   "AngularRadius",
                   "SourceRadius",
                   "Cascades",
@@ -710,6 +713,13 @@ namespace Kans
                 s.NormalOffset = Number(n["NormalOffset"]);
             if (n["Filter"])
                 s.Filter = static_cast<ShadowFilter>(SceneIndex(n["Filter"]));
+            if (n["Method"])
+            {
+                auto method = Text(n["Method"]);
+                Require(method == "RayTraced" || method == "ShadowMap", "Invalid shadow method");
+                if (method == "RayTraced")
+                    s.Method = ShadowMethod::RayTraced;
+            }
             if (n["AngularRadius"])
                 s.AngularRadius = Number(n["AngularRadius"]);
             if (n["SourceRadius"])
@@ -2199,6 +2209,7 @@ namespace Kans
             {
                 const auto& light = entity.GetComponent<AreaLightComponent>();
                 value.reset(node["AreaLightComponent"]);
+                value["Shadows"] = EncodeShadows(light.Shadows);
                 Require(uint32_t(light.Shape) <= uint32_t(AreaLightShape::Disc) &&
                             uint32_t(light.Unit) <= uint32_t(AreaLightUnit::Lumens) && std::isfinite(light.Width) &&
                             std::isfinite(light.Height) && std::isfinite(light.Radius) && std::isfinite(light.Range) &&
@@ -3218,9 +3229,11 @@ namespace Kans
                           "Height",
                           "Radius",
                           "Range",
+                          "Shadows",
                           "TwoSided",
                           "SourceTexture"});
                     auto& light = entity.AddComponent<AreaLightComponent>();
+                    light.Shadows = DecodeShadows(value["Shadows"]);
                     DecodeEmission(value, light);
                     if (value["Shape"])
                     {

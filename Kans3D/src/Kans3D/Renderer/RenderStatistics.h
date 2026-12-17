@@ -101,6 +101,14 @@ namespace Kans
         size_t ShadowCasterKeyHits = 0, ShadowCasterKeyBuilds = 0;
     };
     struct GpuMeshCullFrameStats;
+    struct RayTracedShadowStatistics
+    {
+        uint32_t Selected = 0, Fallbacks = 0, MapsSkipped = 0;
+        uint32_t MapsKeptFog = 0, MapsKeptTransparent = 0, MapsKeptVfx = 0;
+        uint64_t Rays = 0, MaskBytes = 0, HistoryBytes = 0;
+        double CpuMilliseconds = 0;
+        std::vector<uint64_t> LightIDs;
+    };
     struct RayTracingStatistics
     {
         uint64_t BlasCount = 0, BlasBytes = 0, CompactedBytes = 0;
@@ -127,6 +135,7 @@ namespace Kans
             double CpuMilliseconds = 0;
         } IrradianceVolumes;
         RayTracingStatistics RayTracing;
+        RayTracedShadowStatistics RayTracedShadows;
         uint64_t Frame                        = 0;
         glm::uvec2   RenderSize {}, DisplaySize {};
         AntiAliasing EffectiveAA                  = AntiAliasing::None;

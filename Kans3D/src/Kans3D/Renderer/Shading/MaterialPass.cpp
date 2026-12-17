@@ -53,6 +53,8 @@ namespace Kans
                 add(image);
             add(data.AmbientOcclusion);
             add(data.ContactDepth);
+            add(data.ShadowMask);
+            add(data.ShadowSlices);
             add(data.Reflections);
             if (last != shader.EngineResources.rend() && last->Binding >= uint32_t(EngineBinding::DirectionalShadow))
             {
@@ -101,6 +103,14 @@ namespace Kans
                 entry.BufferResource = parameters;
             else if (binding.Binding == uint32_t(EngineBinding::IrradianceVolumes))
                 entry.BufferResource = data.VolumeList ? data.VolumeList : cache.GetEmptyClusterLights();
+            else if (binding.Binding == uint32_t(EngineBinding::ShadowSlices))
+                entry.BufferResource = data.ShadowSlices ? data.ShadowSlices : cache.GetEmptyClusterLights();
+            else if (binding.Binding == uint32_t(EngineBinding::ShadowMask))
+            {
+                entry.TextureResource = data.ShadowMask ? data.ShadowMask : cache.GetWhiteAO();
+                entry.As2DArray = !data.ShadowMask;
+                entry.SamplerResource = data.EnvironmentSampler;
+            }
             else if (binding.Binding >= uint32_t(EngineBinding::VolumeTextures) && binding.Binding < EngineBindingCount)
             {
                 entry.TextureResource = data.VolumeTextures[binding.Binding - uint32_t(EngineBinding::VolumeTextures)];

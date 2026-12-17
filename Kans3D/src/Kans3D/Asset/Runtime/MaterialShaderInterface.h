@@ -35,6 +35,7 @@ namespace Kans
         PointShadow1           = 8,
         PointShadow2           = 9,
         PointShadow3           = 10,
+        ShadowMask = 52, ShadowSlices = 53,
         SpotShadowAtlas        = 15,
         SpotCookieAtlas        = 16,
         SpotShadowRaw          = 17,
@@ -51,7 +52,7 @@ namespace Kans
         VolumeTextures = 44,
         AreaSource0            = 20, // One sampled 2D texture per selected area light (20..35).
     };
-    constexpr uint32_t EngineBindingCount = 52;
+    constexpr uint32_t EngineBindingCount = 54;
 
     // std140 images of the engine uniform blocks.
     struct EngineFrameUniforms

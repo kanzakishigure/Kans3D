@@ -105,7 +105,7 @@ namespace Kans
         Wireframe,
         ShadowCascades,
         RayTracedInstances,
-        ReflectionProbeWeights, IndirectDiffuse
+        ReflectionProbeWeights, IndirectDiffuse, RayTracedShadowMask
     };
     struct PrefabPreview
     {
@@ -343,6 +343,8 @@ namespace Kans
         // Per-view runtime source override by entity UUID; accepts sampled 2D render targets with mips.
         std::unordered_map<UUID, RenderHardware::Handle<RenderHardware::Texture>> AreaLightSources;
         ShadowStatistics                                  ShadowStats;
+        uint32_t ShadowMaskSlice = 0;
+        RayTracedShadowStatistics RayTracedShadows;
         bool                                              ExtractWorld = true;
         // With ExtractWorld: the scene's screen and world UI join the view (off: the view leaves them out).
         bool                                              ExtractWorldUI = true;
