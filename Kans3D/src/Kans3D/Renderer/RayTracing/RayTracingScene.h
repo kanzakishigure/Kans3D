@@ -27,9 +27,12 @@ namespace Kans
             uint32_t IndexBytes, FirstIndex, UvOffset, VertexStride;
             uint32_t AlphaTexture;
             float    AlphaFactor, Cutoff;
-            uint32_t Padding = 0;
+            uint32_t BaseTexture = UINT32_MAX;
+            glm::vec4 Base {1}, Emission {0};
+            uint32_t EmissionTexture = UINT32_MAX, NormalStride = 0;
+            uint64_t Normals = 0;
         };
-        static_assert(sizeof(GeometryRecord) == 48);
+        static_assert(sizeof(GeometryRecord) == 96);
         static bool          Available(const RenderHardware::Device&, const RenderWorld&);
         static bool          Declare(RenderGraph&,
                                      RenderWorld&,

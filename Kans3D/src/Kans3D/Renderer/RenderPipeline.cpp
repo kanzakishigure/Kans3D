@@ -402,6 +402,7 @@ namespace Kans
         renderer.PrepareCameraCulling(graph);
         ParticleRenderFeature::Simulate(graph, renderer);
         BuildShadowPasses(graph, renderer);
+        renderer.BuildDynamicGI(graph);
         PrepareAreaLights(renderer);
         BuildClusterLights(graph, renderer, contact);
         std::vector<GraphUse> target;
@@ -1185,6 +1186,7 @@ namespace Kans
         });
         ParticleRenderFeature::Simulate(graph, frame);
         BuildShadowPasses(graph, frame);
+        frame.BuildDynamicGI(graph);
         PrepareAreaLights(frame);
         BuildClusterLights(graph, frame, false);
         RenderFeatureContext features {graph, view, scene, &frame};

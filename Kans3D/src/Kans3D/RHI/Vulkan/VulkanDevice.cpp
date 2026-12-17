@@ -84,7 +84,7 @@ namespace Kans::RenderHardware
             std::mutex                                            PipelineDiagnostics;
             std::string     FailPipeline;
             uint64_t        WaitIdleCalls = 0;
-            uint64_t        BufferCreations = 0;
+            uint64_t        BufferCreations = 0, TextureCreations = 0;
             std::atomic<uint64_t>                                 CommandBufferAllocations {0};
             VulkanTestProbes::BufferWriteObserver BufferWrites;
             VulkanTestProbes::BuildBarrierObserver BuildBarriers;
@@ -3171,6 +3171,7 @@ namespace Kans::RenderHardware
             {
                 Owner->CheckThread();
                 Require(d.Dimension != TextureDimension::CubeArray || SupportsCubeArrays(), "Cube arrays unavailable");
+                ++Owner->TextureCreations;
                 return std::make_shared<VKTexture>(Owner, d);
             }
             Handle<Sampler> CreateSampler(const SamplerDesc& d) override
@@ -4203,7 +4204,7 @@ namespace Kans::RenderHardware::VulkanTestProbes
                 pools,
                 creationTime,
                 state.WaitIdleCalls,
-                state.BufferCreations,
+                state.BufferCreations, state.TextureCreations,
                 state.PipelineAttempts,
                 creations,
                 state.CommandBufferAllocations,

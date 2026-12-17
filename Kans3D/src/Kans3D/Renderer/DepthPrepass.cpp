@@ -400,10 +400,13 @@ namespace Kans
         // Overlay proxies only on private copies, preserving even immediate depth.
         if (needProxies)
         {
-            auto copy = [&](auto image, auto source, const char* label) {
+            auto& history = Output.GetTemporalState();
+            auto copy = [&](auto& texture, auto image, auto source, const char* label) {
                 auto desc = image->GetDesc();
                 desc.Usage = desc.Usage | RenderHardware::TextureUsage::CopyDestination;
-                auto texture = device->CreateTexture(desc);
+                if (!texture || texture->GetDesc().Width != desc.Width || texture->GetDesc().Height != desc.Height ||
+                    texture->GetDesc().PixelFormat != desc.PixelFormat || texture->GetDesc().Samples != desc.Samples)
+                    texture = device->CreateTexture(desc);
                 auto destination = graph.ImportTexture(label, texture);
                 graph.AddPass(label, {{source, GraphAccess::TransferRead}, {destination, GraphAccess::TransferWrite}},
                               [source, destination](auto& c) {
@@ -411,8 +414,8 @@ namespace Kans
                               });
                 return texture;
             };
-            RayDepth = copy(depthImage, depth, "Ray proxy depth");
-            RayNormals = copy(color, normal, "Ray proxy normals");
+            RayDepth = copy(history.ProxyDepth, depthImage, depth, "Ray proxy depth");
+            RayNormals = copy(history.ProxyNormals, color, normal, "Ray proxy normals");
             BuildDepthPrepass(graph, false, true);
         }
     }

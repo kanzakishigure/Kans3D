@@ -347,16 +347,13 @@ namespace Kans
     std::vector<RenderWorld::DrawProxy> RenderWorld::CollectDraws(UUID                            subtree,
                                                                   const std::unordered_set<UUID>& hidden) const
     {
-        if (!m_Scene)
-        {
-            std::vector<DrawProxy> result;
-            for (const auto& draw : m_ProceduralDraws)
-                if (!hidden.count(draw.EntityID) && !hidden.count(draw.InstanceRoot) &&
-                    (!subtree || MatchesSubtree(draw.EntityID, draw.InstanceRoot, subtree)))
-                    result.push_back(draw);
-            return result;
-        }
         std::vector<DrawProxy> result;
+        for (const auto& draw : m_ProceduralDraws)
+            if (!hidden.count(draw.EntityID) && !hidden.count(draw.InstanceRoot) &&
+                (!subtree || MatchesSubtree(draw.EntityID, draw.InstanceRoot, subtree)))
+                result.push_back(draw);
+        if (!m_Scene)
+            return result;
         for (const auto& [order, handle] : m_Order)
         {
             const auto& record = m_Records.at(handle);

@@ -1210,6 +1210,7 @@ namespace Kans
         {
             YAML::Node value;
             value["Extents"] = Vector(p.Extents, 3);
+            value["Mode"] = int(p.Mode);
             value["ProbeSpacing"] = p.ProbeSpacing;
             value["BlendDistance"] = p.BlendDistance;
             value["Importance"] = p.Importance;
@@ -1225,8 +1226,11 @@ namespace Kans
         }
         IrradianceVolumeComponent DecodeVolume(const YAML::Node& value)
         {
-            Keys(value, {"Extents", "ProbeSpacing", "BlendDistance", "Importance", "Intensity", "NormalBias", "ViewBias", "SHOrder", "CaptureResolution", "ValidityThreshold", "Baked", "BakeSignature"});
+            Keys(value, {"Mode", "Extents", "ProbeSpacing", "BlendDistance", "Importance", "Intensity", "NormalBias", "ViewBias", "SHOrder", "CaptureResolution", "ValidityThreshold", "Baked", "BakeSignature"});
             IrradianceVolumeComponent p;
+            p.Mode = IrradianceVolumeMode(value["Mode"].as<int>(0));
+            Require(p.Mode == IrradianceVolumeMode::Baked || p.Mode == IrradianceVolumeMode::Realtime,
+                    "Invalid irradiance volume mode");
             if (value["Extents"]) p.Extents = Vec3(value["Extents"]);
             if (value["ProbeSpacing"]) p.ProbeSpacing = Number(value["ProbeSpacing"]);
             if (value["BlendDistance"]) p.BlendDistance = Number(value["BlendDistance"]);

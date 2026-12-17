@@ -55,6 +55,13 @@ namespace Kans
         bool EnableGridShader    = true;
     };
 
+    struct DynamicGISettings
+    {
+        bool Enabled = true, CameraVolume = true, Bounces = true, ReuseShadowMaps = false;
+        float CameraVolumeSpacing = 1, Hysteresis = .97f, MaxRayDistance = 0;
+        glm::ivec3 CameraVolumeProbes {32, 16, 32};
+        uint32_t RaysPerProbe = 192, ProbeUpdateBudget = 4096, MaxHitLights = 8;
+    };
     struct IrradianceVolumeSettings
     {
         bool Enabled = true;
@@ -87,6 +94,7 @@ namespace Kans
         PointLight   pointLight;
         DirLight     dirLight;
         PipLineState Piplinestate;
+        DynamicGISettings DynamicGI;
         RayTracingSettings RayTracing;
         RayTracedShadowSettings RayTracedShadows;
         ReflectionProbeSettings ReflectionProbes;

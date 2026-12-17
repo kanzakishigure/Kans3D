@@ -1671,6 +1671,7 @@ namespace Kans
             auto material          = std::make_shared<BindlessMaterial>();
             material->Index        = next->Slot.Index;
             material->BaseColorTexture = row.Textures[0];
+            material->EmissionTexture = row.Textures[4];
             std::memcpy(&material->AlphaFactor, row.Parameters.data() + 3 * sizeof(float), sizeof(float));
             material->ClassicGroup = classic;
             for (size_t i = 0; i < textures.size(); ++i)

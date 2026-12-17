@@ -1,4 +1,8 @@
-﻿#include "kspch.h"
+#include "kspch.h"
+#include "DynamicGI.h"
+#include "Kans3D/Core/Application.h"
+#include "Kans3D/Renderer/RenderFrame.h"
+#include "Kans3D/Renderer/RayTracing/RayTracingScene.h"
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/RHI/ProfileSubmission.h"
 #include "Kans3D/Renderer/RenderWorld.h"
@@ -125,7 +129,7 @@ void main(){
         auto settings = world.Settings.IrradianceVolumes;
         if (settings.Enabled)
             for (auto& v : world.CollectVolumes())
-                if (v.Id == id)
+                if (v.Id == id && v.Settings.Mode == IrradianceVolumeMode::Baked)
                 {
                     IrradianceBake bake {id,
                                          v.Settings,
@@ -241,7 +245,7 @@ void main(){
         std::weak_ptr<RH::Device> Owner;
         std::map<UUID, Slot>      Slots;
     };
-    void Renderer::PrepareIrradianceVolumes(RenderWorld& world, RenderView& view, FrameStatistics::VolumeStats& stats)
+    void Renderer::PrepareIrradianceVolumes(RenderWorld& world, RenderView& view, ViewTarget& target, FrameStatistics::VolumeStats& stats)
     {
         auto start = RenderClockMilliseconds();
         view.VolumeList.reset();
@@ -254,18 +258,33 @@ void main(){
         auto& storage  = world.Irradiance;
         auto  settings = world.Settings.IrradianceVolumes;
         auto  volumes  = settings.Enabled ? world.CollectVolumes() : std::vector<RenderWorld::Volume> {};
-        if (volumes.empty() || !settings.MaxVisibleVolumes || !world.GetAssetManager())
+        auto& gi = world.DynamicGI;
+        const auto& config = world.Settings.DynamicGI;
+        const bool realtime = !view.CapturingProbe && config.Enabled && RayTracingScene::Available(*m_Device, world);
+        if (realtime && config.CameraVolume)
+        {
+            IrradianceVolumeComponent p;
+            p.ProbeSpacing = std::max(.001f, config.CameraVolumeSpacing);
+            p.Extents = glm::vec3(glm::max(config.CameraVolumeProbes, glm::ivec3(1))) * (.5f * p.ProbeSpacing);
+            p.BlendDistance = p.ProbeSpacing;
+            auto centre = glm::floor(view.Scene.sceneCamera.Position / p.ProbeSpacing) * p.ProbeSpacing;
+            glm::mat4 basis(1);
+            basis[3] = glm::vec4(centre, 1);
+            volumes.push_back({UUID(0), p, basis});
+        }
+        if (volumes.empty())
         {
             storage.reset();
+            if (!view.CapturingProbe)
+            {
+                gi.reset();
+                target.GetTemporalState().DynamicGI.reset();
+            }
             return;
         }
-        struct Record
-        {
-            glm::mat4  Basis, Inverse;
-            glm::vec4  ExtentSpacing, Sampling;
-            glm::ivec4 GridOrder, SlotPriority;
-        };
-        static_assert(sizeof(Record) == 192);
+        using Record = VolumeRecord;
+        std::vector<DynamicGIStorage::Grid> grids;
+        uint32_t count = 0;
         struct Candidate
         {
             RenderWorld::Volume*    Source;
@@ -284,9 +303,12 @@ void main(){
                 if (!previous)
                     continue;
             }
-            else if (!v.Settings.Baked.IsValid())
+            else if (!(realtime && v.Settings.Mode == IrradianceVolumeMode::Realtime) &&
+                     (!v.Settings.Baked.IsValid() || !world.GetAssetManager()))
                 continue;
             IrradianceGrid grid(v.Settings, v.Transform, settings.MaxProbesPerVolume);
+            if (!v.Id)
+                grid.Size = glm::clamp(config.CameraVolumeProbes, glm::ivec3(1), glm::ivec3(2048));
             auto           m = glm::transpose(camera.camera.GetProjectionMatrix() * camera.viewMatrix * grid.Basis);
             bool           outside = false;
             for (int axis = 0; axis < 3; ++axis)
@@ -296,10 +318,11 @@ void main(){
                     if (plane.w + glm::dot(glm::abs(glm::vec3(plane)), grid.Extents) < 0)
                         outside = true;
                 }
-            if (!outside)
+            if (!outside || (realtime && v.Settings.Mode == IrradianceVolumeMode::Realtime))
                 visible.push_back({&v, grid, grid.Extents.x * grid.Extents.y * grid.Extents.z, previous});
         }
         std::stable_sort(visible.begin(), visible.end(), [](auto& lhs, auto& rhs) {
+            if (!lhs.Source->Id || !rhs.Source->Id) return bool(lhs.Source->Id);
             auto a = lhs.Source->Settings.Importance, b = rhs.Source->Settings.Importance;
             return a == b ? lhs.Size < rhs.Size : a > b;
         });
@@ -316,10 +339,19 @@ void main(){
         std::vector<Record> records;
         for (auto& v : visible)
         {
-            if (records.size() >= (std::min)(8u, settings.MaxVisibleVolumes))
-                break;
+            if (v.Source->Id && records.size() >= (std::min)(8u, settings.MaxVisibleVolumes))
+                continue;
             auto& p     = v.Source->Settings;
             auto& grid  = v.Grid;
+            if (realtime && p.Mode == IrradianceVolumeMode::Realtime)
+            {
+                grids.push_back({v.Source->Id, grid, int(records.size())});
+                records.push_back({grid.Basis, glm::inverse(grid.Basis), {grid.Extents, grid.Spacing},
+                                   {p.BlendDistance, p.Intensity, p.NormalBias * grid.Spacing, p.ViewBias * grid.Spacing},
+                                   {grid.Size, 0}, {0, p.Importance, int(count), !v.Source->Id}});
+                count += grid.Count();
+                continue;
+            }
             auto  asset = v.Previous;
             if (!asset)
             {
@@ -383,14 +415,77 @@ void main(){
                                {int(records.size()), p.Importance, 0, 0}});
         }
         stats.Visible = uint32_t(records.size());
-        if (!records.empty())
+        if (!count && !view.CapturingProbe)
+        {
+            gi.reset();
+            target.GetTemporalState().DynamicGI.reset();
+        }
+        if (count)
+        {
+            auto shared = gi && gi->Owner.lock() == m_Device ? gi->Shared :
+                          std::make_shared<DynamicGIStorage::Components>();
+            auto& history = target.GetTemporalState().DynamicGI;
+            if (!history || history->Shared != shared)
+            {
+                history = std::make_shared<DynamicGIStorage>();
+                history->Owner = m_Device;
+                history->Shared = shared;
+            }
+            gi = history;
+            auto& s = *gi;
+            const auto* app = Application::TryGet();
+            s.WorldFrame = view.RenderTextureFrame.value_or(app ? app->GetFrameNumber() : target.GetFrameNumber());
+            const auto components = grids.size() - size_t(!grids.back().Id);
+            if (components != shared->Grids.size() ||
+                !std::equal(grids.begin(), grids.begin() + components, shared->Grids.begin(),
+                    [](const auto& a, const auto& b) {
+                        return a.Id == b.Id && a.Lattice.Size == b.Lattice.Size &&
+                               a.Lattice.Basis == b.Lattice.Basis && a.Lattice.Spacing == b.Lattice.Spacing;
+                    }))
+            {
+                *shared = {};
+                shared->Grids.assign(grids.begin(), grids.begin() + components);
+                for (auto& grid : shared->Grids)
+                    shared->Count += grid.Lattice.Count();
+                shared->Inactive.resize(shared->Count);
+            }
+            s.Reset = !s.Atlas || grids.size() != s.Grids.size();
+            s.Scroll = {};
+            for (size_t i = 0; !s.Reset && i < grids.size(); ++i)
+            {
+                auto& a = grids[i].Lattice;
+                auto& b = s.Grids[i].Lattice;
+                s.Reset = grids[i].Id != s.Grids[i].Id || a.Size != b.Size || a.Spacing != b.Spacing ||
+                          (grids[i].Id && a.Basis != b.Basis);
+                if (!grids[i].Id)
+                    s.Scroll = glm::ivec3(glm::round(glm::vec3(a.Basis[3]-b.Basis[3])/a.Spacing));
+            }
+            if (s.Reset)
+            {
+                s.AtlasBytes = uint64_t(count) * (10*10*8 + 18*18*4);
+                s.Atlas = m_Device->CreateBuffer({sizeof(s.Data) + count*sizeof(glm::vec4) + s.AtlasBytes,
+                    RH::BufferUsage::Storage | RH::BufferUsage::CopyDestination | RH::BufferUsage::CopySource,
+                    RH::MemoryUsage::DeviceLocal});
+                s.Inactive.assign(count, 0);
+                s.DebugAtlas.clear();
+                s.Readbacks.clear();
+                s.Cursor = 0;
+            }
+            s.Grids = std::move(grids);
+            s.Data.Counts = {int(records.size()), int(count), 0, 0};
+            std::copy(records.begin(), records.end(), s.Data.Volumes);
+            view.VolumeList = s.Atlas;
+        }
+        else if (!records.empty())
         {
             glm::ivec4 header(int(records.size()), 0, 0, 0);
             view.VolumeList = m_Device->CreateBuffer(
-                {sizeof(header) + records.size() * sizeof(Record), RH::BufferUsage::Storage, RH::MemoryUsage::Upload});
+                {sizeof(DynamicGIStorage::Header), RH::BufferUsage::Storage, RH::MemoryUsage::Upload});
             view.VolumeList->Write(0, &header, sizeof(header));
             view.VolumeList->Write(sizeof(header), records.data(), records.size() * sizeof(Record));
         }
         stats.CpuMilliseconds = RenderClockMilliseconds() - start;
     }
 } // namespace Kans
+
+#include "DynamicGI.inl"

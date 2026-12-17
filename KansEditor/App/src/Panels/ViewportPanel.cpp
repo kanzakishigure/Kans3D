@@ -1,6 +1,7 @@
 #include "ViewportPanel.h"
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Renderer/Lighting/DynamicGI.h"
 #include "Kans3D/RHI/Backend.h"
 #include <imgui_internal.h>
 #include <glm/gtc/constants.hpp>
@@ -734,7 +735,49 @@ namespace Kans
                                         inner ? (tint & 0xffffffu) | IM_COL32(0, 0, 0, 90) : tint);
                     }
                 }
-                if (m_ShowVolumeSamples && entity.GetUUID() == selected && p.Baked.IsValid() && world.GetAssetManager())
+                if (m_ShowVolumeSamples && entity.GetUUID() == selected &&
+                    p.Mode == IrradianceVolumeMode::Realtime && world.DynamicGI)
+                {
+                    auto& gi = *world.DynamicGI;
+                    gi.ShowSamples = true;
+                    for (auto& volume : gi.Grids)
+                    {
+                        if (volume.Id != selected || gi.DebugAtlas.empty()) continue;
+                        auto count = volume.Lattice.Count();
+                        for (uint32_t i = 0; i < count; i += (count + 255) / 256)
+                        {
+                            int id = gi.Data.Volumes[volume.Slot].SlotPriority.z + i;
+                            glm::vec4 state;
+                            std::memcpy(&state, gi.DebugAtlas.data() + 16 * id, 16);
+                            ImVec2 center;
+                            if (!ToScreen(volume.Lattice.Position(i) + glm::vec3(state), center)) continue;
+                            if (state.w <= 0)
+                                draw->AddCircleFilled(center, 4, IM_COL32(128, 128, 128, 255));
+                            else for (int y = -4; y < 4; ++y)
+                                for (int x = -4; x < 4; ++x)
+                                {
+                                    glm::vec2 uv(x + .5f, -y - .5f);
+                                    float r = glm::dot(uv, uv);
+                                    if (r >= 16) continue;
+                                    auto n = glm::transpose(glm::mat3(m_Camera.GetViewMatrix())) *
+                                             glm::vec3(uv, std::sqrt(16.f - r));
+                                    uv = glm::vec2(n) / (std::abs(n.x)+std::abs(n.y)+std::abs(n.z));
+                                    if (n.z < 0) uv = (1.f-glm::abs(glm::vec2(uv.y,uv.x)))*glm::sign(uv);
+                                    glm::ivec2 xy(uv*4.f+5.f);
+                                    uint16_t rgb[3];
+                                    std::memcpy(rgb, gi.DebugAtlas.data()+16*gi.Data.Counts.y+
+                                                8*(id*100+xy.x+10*xy.y), 6);
+                                    auto channel = [&](int k) {
+                                        return std::sqrt(std::clamp(glm::unpackHalf1x16(rgb[k])*p.Intensity,0.f,1.f));
+                                    };
+                                    draw->AddRectFilled({center.x+x,center.y+y},{center.x+x+1,center.y+y+1},
+                                        ImGui::ColorConvertFloat4ToU32({channel(0),channel(1),channel(2),1}));
+                                }
+                            draw->AddCircle(center, 4, tint);
+                        }
+                    }
+                }
+                else if (m_ShowVolumeSamples && entity.GetUUID() == selected && p.Baked.IsValid() && world.GetAssetManager())
                 {
                     auto request = world.GetAssetManager()->Request<TextureAsset>(p.Baked);
                     if (request.IsReady())

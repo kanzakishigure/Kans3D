@@ -1,0 +1,366 @@
+#include <random>
+#include <glm/gtc/matrix_transform.hpp>
+#include "Kans3D/Renderer/RenderFrame.h"
+#include "DynamicGIShaders.h"
+#include "ShadowMaps.h"
+
+namespace Kans
+{
+    void RenderFrame::BuildDynamicGI(RenderGraph& graph)
+    {
+        auto& stats = DynamicGI;
+        if (!World.DynamicGI || View.VolumeList != World.DynamicGI->Atlas)
+            return;
+        using namespace RenderHardware;
+        auto                 start  = RenderClockMilliseconds();
+        auto                 device = GetDevice();
+        auto&                s      = *World.DynamicGI;
+        auto&                cfg    = World.Settings.DynamicGI;
+        RayTracingStatistics tracing;
+        RayTracingScene::Declare(graph, World, View, Output, device, tracing, true);
+        auto           scene = World.RayTracing;
+        auto           atlas = s.Atlas;
+        const uint32_t count = s.Data.Counts.y;
+        stats.Probes         = count;
+        stats.Grids          = uint32_t(s.Grids.size());
+        stats.AtlasBytes     = s.AtlasBytes;
+        auto& shared = *s.Shared;
+        const auto componentCount = shared.Count;
+        const bool updateComponents = shared.Frame != s.WorldFrame;
+        if (s.Ring.empty())
+            s.Ring.resize(device->GetDesc().FramesInFlight + 1);
+        auto& transfer = s.Ring[s.NextTransfer++ % s.Ring.size()];
+        while (!s.Readbacks.empty() && s.Readbacks.front().first->IsReadbackReady())
+        {
+            auto bytes = s.Readbacks.front().first->Read(0, s.Readbacks.front().second);
+            if (bytes.size() > count * 16)
+                s.DebugAtlas = bytes;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                float state;
+                std::memcpy(&state, bytes.data() + 16 * i + 12, 4);
+                s.Inactive[i] = state < 0;
+            }
+            s.Readbacks.pop_front();
+        }
+
+        if (!updateComponents || s.Reset)
+            std::copy(shared.Inactive.begin(), shared.Inactive.end(), s.Inactive.begin());
+        std::vector<glm::ivec4> cells(count);
+        std::vector<glm::vec3>  positions(count);
+        std::vector<uint32_t>   clear;
+        for (auto& g : s.Grids)
+        {
+            auto& grid  = g.Lattice;
+            auto  size  = grid.Size;
+            auto  shift = glm::ivec3(glm::round(glm::vec3(grid.Basis[3]) / grid.Spacing));
+            for (uint32_t i = 0; i < grid.Count(); ++i)
+            {
+                glm::ivec3 p(i % size.x, i / size.x % size.y, i / (size.x * size.y));
+                auto       physical = g.Id ? p : ((p + shift) % size + size) % size;
+                auto       id =
+                    s.Data.Volumes[g.Slot].SlotPriority.z + physical.x + size.x * (physical.y + size.y * physical.z);
+                cells[id]     = {p, g.Slot};
+                positions[id] = grid.Position(i);
+                if (s.Inactive[id] && (!g.Id || updateComponents))
+                    for (const auto& box : s.Changes)
+                        if (!box.IsValid() || glm::distance(positions[id],glm::clamp(positions[id],box.Min,box.Max))
+                                               <= 2.2f*grid.Spacing)
+                        {
+                            s.Inactive[id] = 0;
+                            clear.push_back(id);
+                            break;
+                        }
+                auto old      = p + s.Scroll;
+                if (!g.Id &&
+                    (glm::any(glm::lessThan(old, glm::ivec3(0))) || glm::any(glm::greaterThanEqual(old, size))))
+                {
+                    clear.push_back(id);
+                    s.Inactive[id] = 0;
+                }
+            }
+        }
+        s.Changes.clear();
+        if (!clear.empty())
+            s.Readbacks.clear();
+        auto upload = [&](DynamicGIStorage::Buffer& b, const void* bytes, size_t length, BufferUsage usage) {
+            if (!b || b->GetDesc().Bytes < length)
+                b = device->CreateBuffer({length, usage, MemoryUsage::Upload});
+            b->Write(0, bytes, length);
+            return b;
+        };
+        const auto             headerSize = sizeof(s.Data);
+        std::vector<std::byte> header(headerSize + (s.Reset ? count : 1) * 16);
+        std::memcpy(header.data(), &s.Data, headerSize);
+        auto src   = upload(transfer.HeaderUpload, header.data(), header.size(), BufferUsage::CopySource);
+        auto dest  = graph.ImportBuffer("Irradiance volumes", atlas);
+        bool reset = s.Reset;
+        // Preserve the single shader binding. Copy only the component prefix when changing views.
+        if (componentCount && shared.Atlas && shared.Atlas != atlas)
+        {
+            auto source = shared.Atlas;
+            auto total = shared.Total;
+            graph.AddPass("Share irradiance components", GraphPassKind::Transfer,
+                {{graph.ImportBuffer("Component atlas", source), GraphAccess::TransferRead},
+                 {dest, GraphAccess::TransferWrite}},
+                [=](RenderGraphContext& c) {
+                    size_t offset = 0;
+                    for (size_t stride : {16, 800, 1296})
+                    {
+                        c.Commands.CopyBuffer(source, headerSize + total * offset, atlas,
+                                              headerSize + count * offset, componentCount * stride);
+                        offset += stride;
+                    }
+                }, true);
+            reset = false;
+            if (s.Reset)
+                for (auto id = componentCount; id < count; ++id)
+                    clear.push_back(id);
+        }
+        if (updateComponents && componentCount)
+        {
+            shared.Atlas = atlas;
+            shared.Total = count;
+            shared.Frame = s.WorldFrame;
+            std::copy_n(s.Inactive.begin(), componentCount, shared.Inactive.begin());
+        }
+        graph.AddPass(
+            "Prepare irradiance grids",
+            GraphPassKind::Transfer,
+            {{graph.ImportBuffer("Grid header", src), GraphAccess::TransferRead}, {dest, GraphAccess::TransferWrite}},
+            [=](RenderGraphContext& c) {
+                c.Commands.CopyBuffer(src, 0, atlas, 0, headerSize + (reset ? count * 16 : 0));
+                if (!reset)
+                    for (auto id : clear)
+                        c.Commands.CopyBuffer(src, headerSize, atlas, headerSize + 16 * id, 16);
+            },
+            true);
+        const bool reuse = cfg.ReuseShadowMaps && View.Shadows && View.LightingUniforms;
+        struct Light
+        {
+            glm::vec4 Position, Direction, Energy, Shadow {-1, 0, 0, 0};
+        };
+        std::vector<Light> candidates, selected;
+        for (auto& l : View.Scene.pointLights)
+            candidates.push_back(
+                {{l.Position, l.Range}, {}, {LightRadiance(l, ToCandela(l.Intensity, l.Unit)) * l.DiffuseScale, 0}});
+        for (auto& l : View.Scene.spotLights)
+        {
+            float intensity = ToCandela(l.Intensity, l.Unit, SpotSolidAngle(l.InnerConeAngle, l.OuterConeAngle));
+            candidates.push_back(
+                {{l.Position, l.Range},
+                 {glm::normalize(l.Direction), glm::cos(glm::radians(l.OuterConeAngle))},
+                 {LightRadiance(l, intensity) * l.DiffuseScale, glm::cos(glm::radians(l.InnerConeAngle))}});
+        }
+        for (auto& l : View.Scene.areaLights)
+        {
+            float area = AreaLightArea(l.Shape,l.Width,l.Height,l.Radius);
+            auto radiance = LightRadiance(l,AreaLightRadiance(l.Intensity,l.Unit,area,l.TwoSided));
+            candidates.push_back({{l.Position,l.Range},{glm::cross(l.Right,l.Up),-1},
+                                  {radiance*l.DiffuseScale*area,float(l.TwoSided)}});
+        }
+        DynamicGIStorage::Buffer shadowData;
+        if (reuse)
+        {
+            auto& u = *View.LightingUniforms;
+            struct Maps
+            {
+                glm::mat4 Cascades[4], Spots[64];
+                glm::vec4 Rects[64], CameraDepth, Splits;
+            } maps {};
+            std::copy_n(u.CascadeViewProjection, 4, maps.Cascades);
+            std::copy_n(u.SpotViewProjection, 64, maps.Spots);
+            std::copy_n(u.SpotShadowRect, 64, maps.Rects);
+            maps.CameraDepth = u.ShadowCameraDepth;
+            maps.Splits      = u.CascadeSplits;
+            shadowData       = upload(transfer.Maps, &maps, sizeof(maps), BufferUsage::Storage);
+            for (int slot = 0; slot < 4; ++slot)
+            {
+                auto i = ClusterPointShadowIndices[slot];
+                if (i < View.Scene.pointLights.size() && u.PointShadowPositionRange[slot].w > 0)
+                    candidates[i].Shadow = {slot, u.PointShadowPositionRange[slot].w, u.PointShadowParams[slot].z, 0};
+            }
+            for (size_t i = 0; i < View.Scene.spotLights.size() && i < 64; ++i)
+                if (maps.Rects[i].z > 0)
+                    candidates[View.Scene.pointLights.size() + i].Shadow.x = float(i);
+        }
+        auto  limit = std::min(cfg.MaxHitLights, uint32_t(candidates.size()));
+        auto& jobs  = s.Probes;
+        jobs.clear();
+        stats.Active = count - uint32_t(std::count(s.Inactive.begin(), s.Inactive.end(), 1));
+        // Walk the world schedule once. Other views spend their budget on their own camera only.
+        const auto cameraCount = count - componentCount;
+        const auto available = updateComponents ? count : cameraCount;
+        for (uint32_t i = 0; i < available && jobs.size() < cfg.ProbeUpdateBudget; ++i)
+        {
+            auto id = updateComponents ? shared.Cursor % count : componentCount;
+            if (updateComponents)
+                shared.Cursor = (id + 1) % count;
+            if (id >= componentCount)
+            {
+                id = componentCount + s.Cursor;
+                s.Cursor = (s.Cursor + 1) % cameraCount;
+            }
+            if (s.Inactive[id])
+                continue;
+            jobs.push_back(cells[id]);
+            auto score = [&](const Light& l) {
+                auto d = glm::distance(positions[id], glm::vec3(l.Position));
+                return d < l.Position.w ? glm::length(glm::vec3(l.Energy)) / (.01f + d * d) : 0.f;
+            };
+            if (limit < candidates.size())
+                std::partial_sort(candidates.begin(),
+                                  candidates.begin() + limit,
+                                  candidates.end(),
+                                  [&](auto& a, auto& b) { return score(a) > score(b); });
+            selected.insert(selected.end(), candidates.begin(), candidates.begin() + limit);
+        }
+        stats.Updated = uint32_t(jobs.size());
+        auto n        = std::clamp(cfg.RaysPerProbe, 64u, 512u);
+        stats.Rays    = uint64_t(stats.Updated) * n;
+        if (jobs.empty())
+        {
+            stats.CpuMilliseconds = RenderClockMilliseconds() - start;
+            return;
+        }
+        if (selected.empty())
+            selected.emplace_back();
+        auto lights = upload(transfer.Lights, selected.data(), selected.size() * sizeof(Light), BufferUsage::Storage);
+        auto work   = upload(transfer.Jobs, jobs.data(), jobs.size() * 16, BufferUsage::Storage);
+        if (s.Capacity < stats.Rays)
+        {
+            s.Capacity = stats.Rays;
+            s.Rays     = device->CreateBuffer({s.Capacity * 32, BufferUsage::Storage, MemoryUsage::DeviceLocal});
+        }
+        std::mt19937                          random(++s.Frame);
+        std::uniform_real_distribution<float> unit(0, 1);
+        float z = unit(random) * 2 - 1, a = unit(random) * 6.2831853f, r = std::sqrt(1 - z * z);
+        auto  rotation =
+            glm::rotate(glm::mat4(1), unit(random) * 6.2831853f, glm::vec3(r * std::cos(a), r * std::sin(a), z));
+        auto& sun   = View.Scene.dirLight;
+        float angle = glm::radians(View.Environment.Rotation);
+        struct Constants
+        {
+            glm::mat4  Rotation;
+            glm::vec4  Sun, Power, Settings;
+            glm::ivec4 Limits;
+        } pc {rotation,
+              {glm::length(sun.Dirction)>1e-6f ? glm::normalize(sun.Dirction) : glm::vec3(0), 0},
+              {LightRadiance(sun) * sun.DiffuseScale, View.Environment.DiffuseIntensity},
+              {cfg.MaxRayDistance, std::clamp(cfg.Hysteresis, 0.f, 1.f), std::cos(angle), std::sin(angle)},
+              {n, limit, cfg.Bounces, reuse ? int(View.LightingUniforms->ShadowInfo.x) : 0}};
+        auto sky = View.EnvironmentMaps.RadianceMap;
+        auto run = [&](int index, const char* name, const char* body) {
+            bool                        trace = index < 8;
+            std::vector<BindGroupEntry> entries {{5, work}, {6, s.Rays}, {43, atlas}};
+            if (trace)
+            {
+                entries.insert(entries.end(),
+                               {{0}, {2, scene->m_Table}, {3, scene->m_Sections}, {4, scene->m_Normals}, {7, lights}});
+                entries[3].Structure = scene->m_Top;
+                if (reuse)
+                {
+                    auto& maps = *View.Shadows;
+                    entries.push_back({9, shadowData});
+                    entries.push_back({10, {}, 0, 0, maps.Directional, maps.Compare});
+                    entries.push_back({11, {}, 0, 0, maps.Spots, maps.Compare});
+                    for (uint32_t i = 0; i < 4; ++i)
+                        entries.push_back({12 + i, {}, 0, 0, maps.Points[i], maps.Compare});
+                }
+                if (sky)
+                {
+                    if (!s.Sampler)
+                        s.Sampler = device->CreateSampler({});
+                    entries.push_back({8, {}, 0, 0, sky, s.Sampler});
+                }
+            }
+            BindGroupLayoutDesc   layout;
+            std::vector<GraphUse> uses;
+            for (auto& e : entries)
+            {
+                auto type = BindingType::ReadOnlyStorageBuffer;
+                if (e.Structure)
+                    type = BindingType::AccelerationStructure;
+                else if (e.TextureResource)
+                {
+                    type       = BindingType::CombinedTextureSampler;
+                    auto image = graph.ImportTexture(name, e.TextureResource);
+                    if (std::none_of(
+                            uses.begin(), uses.end(), [&](auto& u) { return !u.IsBuffer && u.Texture == image; }))
+                        uses.emplace_back(image, GraphAccess::SampledRead);
+                }
+                else
+                {
+                    if (e.Slot == 6 || e.Slot == 43)
+                        type = BindingType::StorageBuffer;
+                    uses.emplace_back(graph.ImportBuffer(name, e.BufferResource),
+                                      e.Slot == 6 && trace   ? GraphAccess::StorageWrite :
+                                      e.Slot == 43 && !trace ? GraphAccess::StorageReadWrite :
+                                                               GraphAccess::StorageRead);
+                }
+                layout.Entries.push_back({e.Slot, type});
+            }
+            auto& pipeline = s.Pipelines[index];
+            if (!pipeline)
+            {
+                std::string source = "#version 460\n";
+                if (trace)
+                {
+                    if (reuse)
+                        source += "#define GI_MAPS\n";
+                    if (sky)
+                        source += "#define GI_SKY\n";
+                    if (scene->m_Materials)
+                        source += "#define KANS_RAY_ALPHA\n";
+                    source += "#define KANS_RAY_GEOMETRY\n#include <Kans3D/RayQuery.glsl>\n";
+                }
+                source += GIShaders::Common;
+                source += body;
+                auto& built = GetInternalComputeShaderData(name, source);
+                if (auto error = std::get_if<AssetError>(&built))
+                    throw std::runtime_error(error->Message);
+                std::vector<Handle<BindGroupLayout>> layouts {device->CreateBindGroupLayout(layout)};
+                if (trace && scene->m_Materials)
+                    layouts.push_back(View.Assets->GetBindlessMaterialLayout());
+                pipeline = device->CreateComputePipeline(
+                    {device->CreateShader(std::get<ShaderData>(built)), layouts, sizeof(pc), name});
+            }
+            auto group  = device->CreateBindGroup({pipeline->GetDesc().GroupLayouts.front(), entries});
+            auto groups = stats.Updated;
+            graph.AddPass(
+                name,
+                GraphPassKind::Compute,
+                std::move(uses),
+                [=](RenderGraphContext& c) {
+                    c.Commands.BindComputePipeline(pipeline);
+                    c.Commands.BindGroup(group);
+                    if (trace && scene->m_Materials)
+                    {
+                        c.Commands.BindGroup(scene->m_Materials);
+                        for (auto& image : scene->m_Images)
+                            c.Commands.UseBindlessTexture(image);
+                    }
+                    c.Commands.PushConstants(0, &pc, sizeof(pc));
+                    c.Commands.Dispatch(groups, 1, 1);
+                },
+                true);
+        };
+        run((reuse ? 4 : 0) + (sky ? 2 : 0) + (scene->m_Materials ? 1 : 0), "Dynamic GI trace", GIShaders::Trace);
+        run(8, "Dynamic GI blend", GIShaders::Blend);
+        run(9, "Dynamic GI relocate", GIShaders::Relocate);
+        size_t readSize = (s.ShowSamples ? 816 : 16) * count;
+        s.ShowSamples   = false;
+        auto& slot = transfer.States;
+        if (!slot || slot->GetDesc().Bytes < readSize)
+            slot = device->CreateBuffer({readSize, BufferUsage::CopyDestination, MemoryUsage::Readback});
+        auto read = slot;
+        s.Readbacks.emplace_back(read, readSize);
+        graph.AddPass(
+            "Read probe states",
+            GraphPassKind::Transfer,
+            {{dest, GraphAccess::TransferRead}, {graph.ImportBuffer("Probe states", read), GraphAccess::TransferWrite}},
+            [=](RenderGraphContext& c) { c.Commands.CopyBuffer(atlas, headerSize, read, 0, readSize); },
+            true);
+        stats.CpuMilliseconds = RenderClockMilliseconds() - start;
+    }
+} // namespace Kans

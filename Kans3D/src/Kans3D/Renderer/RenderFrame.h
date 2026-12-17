@@ -43,6 +43,8 @@ namespace Kans
             return range;
         }
         void SelectRayShadows();
+        FrameStatistics::GIStats DynamicGI;
+        void BuildDynamicGI(RenderGraph&);
         void BuildRayShadows(RenderGraph&);
         void DisplayRayShadows(RenderGraph&);
         RenderHardware::Handle<RenderHardware::Texture> ShadowMask;

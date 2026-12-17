@@ -30,7 +30,7 @@ namespace Kans::ProbeBake
                     probes.push_back(probe.Id);
         if (volumes)
             for (auto& v : world.CollectVolumes())
-                if (!only || v.Id == only)
+                if (v.Settings.Mode == IrradianceVolumeMode::Baked && (!only || v.Id == only))
                     grids.push_back(v.Id);
     }
     inline bool BeginVolumes(std::deque<UUID>& probes, std::deque<UUID>& volumes)

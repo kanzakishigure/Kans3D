@@ -514,7 +514,7 @@ namespace Kans
             world.Synchronize(input.UpdatePrefabs);
         }
         PrepareReflectionProbes(world, view, statistics.ReflectionProbes);
-        PrepareIrradianceVolumes(world, view, statistics.IrradianceVolumes);
+        PrepareIrradianceVolumes(world, view, target, statistics.IrradianceVolumes);
         AssetRequestScope loadRequests(view.Assets ? &view.Assets->GetAssetManager() : nullptr, result.MissingAssets);
         const auto hidden    = world.ResolveHiddenEntities(view.HiddenEntities);
         view.HiddenHierarchy = hidden;
@@ -823,6 +823,7 @@ namespace Kans
                 if (!RayTracingScene::Declare(result.Graph, world, view, target, m_Device, statistics.RayTracing))
                 {
                     pipeline->Build(result.Graph, *rendering);
+                    statistics.DynamicGI = rendering->DynamicGI;
                     rendering->DisplayRayShadows(result.Graph);
                 }
             }

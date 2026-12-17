@@ -19,8 +19,9 @@ namespace Kans
     // Per-target history and cached temporal GPU state. Never shared between viewports.
     struct TemporalState
     {
+        std::shared_ptr<struct DynamicGIStorage> DynamicGI;
         HiZState                                                HiZ;
-        RenderHardware::Handle<RenderHardware::Texture>         ReflectionRaw, ReflectionSurface, ReflectionRay,
+        RenderHardware::Handle<RenderHardware::Texture>         ProxyDepth, ProxyNormals, ReflectionRaw, ReflectionSurface, ReflectionRay,
             ReflectionFiltered, ReflectionHistory[2], ReflectionColor, ReflectionDepth, ReflectionNormal;
         RenderHardware::Handle<RenderHardware::BindGroupLayout> ReflectionResolveLayout;
         RenderHardware::Handle<RenderHardware::ComputePipeline> ReflectionResolvePipeline[3];

@@ -40,7 +40,10 @@ struct KansGeometry {
     uint indexBytes, firstIndex, uvOffset, stride;
     uint alphaTexture;
     float factor, cutoff;
-    uint padding;
+    uint baseTexture;
+    vec4 baseColor, emission;
+    uint emissionTexture, normalStride;
+    KansVertices normals;
 };
 layout(set=0,binding=2,std430) readonly buffer KansRecords { uvec4 records[]; };
 layout(set=0,binding=3,std430) readonly buffer KansSections { KansGeometry sections[]; };
@@ -1532,7 +1535,7 @@ vec4 KansToneMap(vec3 color)
             if (binding.Binding == uint32_t(EngineBinding::IrradianceVolumes))
             {
                 if (binding.Kind == ShaderBindingKind::ReadOnlyStorageBuffer && binding.Count == 1 &&
-                    binding.Name == "KansIrradianceVolumes" && binding.BlockBytes == 16)
+                    binding.Name == "KansIrradianceVolumes" && (binding.BlockBytes == 16 || binding.BlockBytes == 16 + 9 * 192))
                     return std::nullopt;
                 return Contract("Invalid irradiance volume list");
             }

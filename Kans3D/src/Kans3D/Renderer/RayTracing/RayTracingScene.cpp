@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "RayTracingScene.h"
+#include "Kans3D/Renderer/Lighting/DynamicGI.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
@@ -42,6 +43,7 @@ namespace Kans
                            size_t                                 count,
                            bool                                   dynamic,
                            bool                                   whole,
+                           bool                                   indirect,
                            RayTracingStatistics&                  stats)
         {
             MeshBuild      build;
@@ -67,6 +69,7 @@ namespace Kans
                 const auto* binding = it != view.MaterialResources.end() ? it->second.Bindings.get() :
                                       assets ? assets->GetMaterialBindings(draw.Material, false) :
                                                nullptr;
+                const auto* layout = binding;
                 if (binding && assets && draw.Parameters)
                     binding = assets->GetInstanceMaterialBindings(*binding, draw.Parameters);
                 auto mode = binding ? binding->Render.AlphaMode : MaterialAlphaMode::Opaque;
@@ -91,6 +94,28 @@ namespace Kans
                                                      UINT32_MAX,
                                                      1,
                                                      0};
+                row.Normals = row.Vertices + offsetof(MeshVertexData, Normal);
+                row.NormalStride = stride;
+                if (indirect && binding && IsStandardShader(binding->Shader) && !binding->Defaults.empty())
+                {
+                    // Instance snapshots contain the resolved bytes. Reflection belongs to the base binding.
+                    for (const auto& slot : layout->ParameterSlots)
+                    {
+                        auto* value = slot.Name == "BaseColor" ? &row.Base.x :
+                                      slot.Name == "EmissiveColor" ? &row.Emission.x :
+                                      slot.Name == "EmissiveIntensity" ? &row.Emission.w : nullptr;
+                        if (!value)
+                            continue;
+                        const auto& bytes = binding->Defaults.at(slot.Block).Bytes;
+                        std::memcpy(value, bytes.data() + slot.Offset, slot.Components * sizeof(float));
+                    }
+                    if (auto surface = assets && shader ? assets->GetBindlessMaterial(*shader, *binding, 0) : nullptr)
+                    {
+                        row.BaseTexture = surface->BaseColorTexture;
+                        row.EmissionTexture = surface->EmissionTexture;
+                        build.Materials.push_back(surface);
+                    }
+                }
                 if (mode == MaterialAlphaMode::Mask || mode == MaterialAlphaMode::Dithered)
                 {
                     if (assets && it == view.MaterialResources.end() && !IsStandardShader(binding->Shader))
@@ -216,6 +241,9 @@ namespace Kans
         const auto&                  settings = world.Settings.RayTracing;
         uint64_t remaining = settings.TriangleBudget, dynamicRemaining = settings.DeformableTriangleBudget;
         auto     draws = world.CollectDraws(0, view.HiddenHierarchy);
+        auto* gi = world.DynamicGI.get();
+        if (gi)
+            gi->Changes.clear();
         std::map<std::pair<uint64_t, uint64_t>, uint32_t> occurrences;
         for (size_t begin = 0, end; begin < draws.size(); begin = end)
         {
@@ -244,7 +272,7 @@ namespace Kans
 
             // Procedural draws may supply a single material for the entire mesh.
             const bool whole = end == begin + 1 && !proxy.Section && !stream && !world.GetAssetManager();
-            auto       build = Describe(view, *mesh, pool, &draws[begin], end - begin, dynamic, whole, m_Stats);
+            auto       build = Describe(view, *mesh, pool, &draws[begin], end - begin, dynamic, whole, bool(world.DynamicGI), m_Stats);
             if (!build.Triangles)
                 continue;
             const uint64_t root     = proxy.InstanceRoot;
@@ -299,6 +327,22 @@ namespace Kans
                 }
                 else
                     budget -= build.Triangles;
+            }
+            // UVs remain in the source stream. Posed normals use the same deformation as the BLAS.
+            if (world.DynamicGI && mesh->Skin && assets && !stale)
+            {
+                build.Attributes = true;
+                auto result = deformation.Get(*mesh, assets->GetSkinningPalette(pose, mesh), pose, true);
+                if (!result.Vertices)
+                    throw std::runtime_error("Unable to deform GI normals");
+                if (reads.insert(result.Resource.Index).second)
+                    inputs.emplace_back(result.Resource, GraphAccess::StorageRead);
+                leases.push_back(result.Vertices);
+                for (auto& row : build.Records)
+                {
+                    row.Normals = result.Vertices->GetDeviceAddress() + 12;
+                    row.NormalStride = result.Stride;
+                }
             }
             if (dirty && !stale)
             {
@@ -383,7 +427,8 @@ namespace Kans
                     ++m_Stats.DeformableBlasCount;
                     m_Stats.DeformableBlasBytes += bytes;
                 }
-                m_Stats.AlphaTestedGeometries += bottom.Materials.size();
+                m_Stats.AlphaTestedGeometries += std::count_if(bottom.Records.begin(), bottom.Records.end(),
+                    [](const auto& row) { return row.AlphaTexture != UINT32_MAX; });
             }
             if (!bottom.Materials.empty())
                 m_Materials = assets->GetBindlessMaterialGroup();
@@ -391,6 +436,7 @@ namespace Kans
             {
                 leases.push_back(material);
                 m_Images.push_back(material->Images[0]);
+                if (world.DynamicGI) m_Images.push_back(material->Images[4]);
             }
             leases.push_back(bottom.Original);
             leases.push_back(bottom.Indices);
@@ -408,6 +454,29 @@ namespace Kans
                 {uint32_t(entity), uint32_t(entity >> 32), uint32_t(m_Geometries.size()), bottom.FirstSlot});
             m_Geometries.insert(m_Geometries.end(), bottom.Records.begin(), bottom.Records.end());
             normals.push_back(glm::transpose(glm::inverse(proxy.Transform)));
+            if (gi)
+            {
+                // Record both swept endpoints, including objects outside the camera frustum.
+                DynamicGIStorage::GeometryState next {proxy.Transform, build.LocalBounds.Transformed(proxy.Transform),
+                    version, streamVersion, mesh->GeometryIdentity().get()};
+                auto index = m_Instances.size();
+                if (index == gi->Geometry.size())
+                {
+                    gi->Geometry.push_back(next);
+                    gi->Changes.push_back(next.Box);
+                }
+                else
+                {
+                    auto& old = gi->Geometry[index];
+                    if (old.Transform != next.Transform || old.Pose != version || old.Stream != streamVersion ||
+                        old.Mesh != next.Mesh || (dynamic && dirty && !stale))
+                    {
+                        gi->Changes.push_back(old.Box);
+                        gi->Changes.push_back(next.Box);
+                    }
+                    old = next;
+                }
+            }
             m_Instances.push_back(instance);
         }
         for (auto it = m_Dynamic.begin(); it != m_Dynamic.end();)
@@ -426,6 +495,12 @@ namespace Kans
                 it = m_Bottoms.erase(it);
             else
                 ++it;
+        if (gi)
+            while (gi->Geometry.size() > m_Instances.size())
+            {
+                gi->Changes.push_back(gi->Geometry.back().Box);
+                gi->Geometry.pop_back();
+            }
         m_Stats.Instances = m_Instances.size();
         if (!m_Top || std::get<RH::TopLevelDesc>(m_Top->GetDesc()).MaxInstances < m_Instances.size())
             m_Top = m_Device->CreateTopLevel({std::max(1u, uint32_t(m_Instances.size())), false, "World TLAS"});
@@ -457,7 +532,7 @@ namespace Kans
                         if (auto found = swaps.find(instance.BottomLevel.get()); found != swaps.end())
                             instance.BottomLevel = found->second;
             });
-        if (!updates.empty())
+        if (!updates.empty() || !inputs.empty())
         {
             inputs.emplace_back(geometry, GraphAccess::StorageReadWrite);
             graph.AddPass("Ray tracing deformable BLAS updates",

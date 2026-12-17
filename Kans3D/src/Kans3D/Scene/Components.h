@@ -204,8 +204,10 @@ namespace Kans
         std::string NodeKey;
     };
     enum class IrradianceOrder { L1 = 1, L2 = 2 };
+    enum class IrradianceVolumeMode { Baked, Realtime };
     struct IrradianceVolumeComponent
     {
+        IrradianceVolumeMode Mode = IrradianceVolumeMode::Realtime;
         glm::vec3 Extents {2.f};
         float ProbeSpacing = 1, BlendDistance = .5f;
         int Importance = 0;
@@ -229,7 +231,7 @@ namespace Kans
         bool operator!=(const IrradianceVolumeComponent& b) const { return !(*this == b); }
         bool operator==(const IrradianceVolumeComponent& b) const
         {
-            return Extents == b.Extents &&
+            return Mode == b.Mode && Extents == b.Extents &&
                    ProbeSpacing == b.ProbeSpacing &&
                    BlendDistance == b.BlendDistance &&
                    Importance == b.Importance &&

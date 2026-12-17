@@ -68,6 +68,7 @@ namespace Kans
             glm::mat4 Transform;
         };
         std::vector<Volume> CollectVolumes() const;
+        std::shared_ptr<struct DynamicGIStorage> DynamicGI;
         std::shared_ptr<struct IrradianceStorage> Irradiance;
         std::unordered_set<UUID> ProbeRefreshRequests;
         void RefreshReflectionProbe(UUID id) { ProbeRefreshRequests.insert(id); }

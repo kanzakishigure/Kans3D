@@ -228,7 +228,9 @@ namespace Kans
         auto&                stats  = View.RayTracedShadows;
         const auto&          cfg    = World.Settings.RayTracedShadows;
         RayTracingStatistics tracing;
-        RayTracingScene::Declare(graph, World, View, Output, device, tracing, true);
+        // GI already declared the shared TLAS, including any pending BLAS compactions.
+        if (!DynamicGI.Grids)
+            RayTracingScene::Declare(graph, World, View, Output, device, tracing, true);
         auto        scene = World.RayTracing;
         const auto  size  = View.Viewport;
         TextureDesc desc;

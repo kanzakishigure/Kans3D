@@ -135,6 +135,12 @@ namespace Kans
             double CpuMilliseconds = 0;
         } IrradianceVolumes;
         RayTracingStatistics RayTracing;
+        struct GIStats
+        {
+            uint32_t Grids = 0, Probes = 0, Active = 0, Updated = 0;
+            uint64_t Rays = 0, AtlasBytes = 0;
+            double CpuMilliseconds = 0;
+        } DynamicGI;
         RayTracedShadowStatistics RayTracedShadows;
         uint64_t Frame                        = 0;
         glm::uvec2   RenderSize {}, DisplaySize {};
