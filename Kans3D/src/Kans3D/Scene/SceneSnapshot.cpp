@@ -59,7 +59,7 @@ namespace Kans
         }
         bool Same(const PrefabInstanceComponent& a, const PrefabInstanceComponent& b)
         {
-            if (a.Prefab != b.Prefab || a.DrawOrder != b.DrawOrder || a.SceneryMobility != b.SceneryMobility ||
+            if (a.Prefab != b.Prefab || a.SubmissionOrder != b.SubmissionOrder || a.SceneryMobility != b.SceneryMobility ||
                 a.LegacyPending.has_value() != b.LegacyPending.has_value() ||
                 (a.LegacyPending && !Same(*a.LegacyPending, *b.LegacyPending)) ||
                 a.Overrides.size() != b.Overrides.size())

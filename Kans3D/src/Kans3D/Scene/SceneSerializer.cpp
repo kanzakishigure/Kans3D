@@ -1299,7 +1299,7 @@ namespace Kans
         {
             YAML::Node value;
             value["Prefab"]    = IdentityText(prefab.Prefab);
-            value["DrawOrder"] = prefab.DrawOrder;
+            value["DrawOrder"] = prefab.SubmissionOrder;
             if (prefab.SceneryMobility == Mobility::Static)
                 value["SceneryMobility"] = "Static";
             value["Overrides"] = YAML::Node(YAML::NodeType::Sequence);
@@ -1387,8 +1387,8 @@ namespace Kans
             PrefabInstanceComponent prefab;
             prefab.Prefab    = Identity(value["Prefab"]);
             prefab.SceneryMobility = DecodeMobility(value["SceneryMobility"]);
-            prefab.DrawOrder = UInt(value["DrawOrder"]);
-            Require(prefab.DrawOrder < UINT64_MAX, "Invalid prefab draw order");
+            prefab.SubmissionOrder = UInt(value["DrawOrder"]);
+            Require(prefab.SubmissionOrder < UINT64_MAX, "Invalid prefab draw order");
             const auto overrides = value["Overrides"];
             Require(overrides.IsSequence() && overrides.size() <= 65536, "Invalid prefab overrides");
             for (const auto& item : overrides)
@@ -2538,6 +2538,16 @@ namespace Kans
                     settings.BackgroundColor = Vec3(environment["BackgroundColor"]);
                 candidate->SetEnvironmentSettings(std::move(settings));
             }
+            // Reserve all persisted serials before issuing any for zeros, duplicates or legacy models.
+            for (const auto& node : entities)
+                if (auto prefab = node["PrefabInstanceComponent"])
+                {
+                    const auto serial = UInt(prefab["DrawOrder"]);
+                    Require(serial < UINT64_MAX, "Invalid prefab draw order");
+                    candidate->m_NextSubmissionOrder = std::max(candidate->m_NextSubmissionOrder, serial + 1);
+                }
+            std::set<uint64_t> submissions;
+            size_t             renumbered = 0;
             std::set<uint64_t>    seen;
             SceneAllocationBudget budget;
             budget.TextBytes = candidate->GetName().size();
@@ -2635,7 +2645,14 @@ namespace Kans
                 if (node["PrefabInstanceComponent"])
                 {
                     Require(!model, "Scene entity has both prefab and legacy model");
-                    entity.AddComponent<PrefabInstanceComponent>(DecodePrefab(node["PrefabInstanceComponent"]));
+                    auto prefab = DecodePrefab(node["PrefabInstanceComponent"]);
+                    if (!prefab.SubmissionOrder || !submissions.insert(prefab.SubmissionOrder).second)
+                    {
+                        Require(candidate->m_NextSubmissionOrder < UINT64_MAX, "Prefab submission order exhausted");
+                        prefab.SubmissionOrder = 0;
+                        ++renumbered;
+                    }
+                    entity.AddComponent<PrefabInstanceComponent>(std::move(prefab));
                 }
                 if (node["RigidBodyComponent"])
                 {
@@ -2949,6 +2966,7 @@ namespace Kans
                 }
                 if (model)
                 {
+                    Require(candidate->m_NextSubmissionOrder < UINT64_MAX, "Prefab submission order exhausted");
                     auto& prefab         = entity.AddComponent<PrefabInstanceComponent>();
                     prefab.Prefab        = model->Model;
                     prefab.LegacyPending = std::move(*model);
@@ -3332,6 +3350,8 @@ namespace Kans
             candidate->m_ReconcilingPrefab = false;
             if (!clipboard)
                 candidate->UpdatePrefabs();
+            if (renumbered)
+                CORE_WARN("Renumbered {0} prefab submission orders in scene {1}", renumbered, candidate->GetName());
             return candidate;
         }
         catch (const std::exception& error)

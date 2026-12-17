@@ -512,7 +512,7 @@ namespace Kans
         };
         std::unordered_map<entt::entity, ChildBounds> m_ChildBounds;
         AssetManager*                                 m_PrefabAssets      = nullptr;
-        uint64_t                                      m_NextDrawOrder     = 1;
+        uint64_t                                      m_NextSubmissionOrder     = 1;
         bool                                          m_ReconcilingPrefab = false;
         bool                                          m_BatchingPrefabNodes = false;
         Entity CreateEntityInHierarchy(UUID uuid, const std::string& name, Entity parent);

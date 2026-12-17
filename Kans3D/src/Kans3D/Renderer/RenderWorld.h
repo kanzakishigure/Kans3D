@@ -9,6 +9,18 @@
 namespace Kans
 {
     class Entity;
+
+    struct MeshSubmissionKey
+    {
+        uint64_t Submission = 0;
+        UUID     Root = 0;
+        size_t   Part = SIZE_MAX;
+        UUID     EntityID = 0;
+
+        static MeshSubmissionKey From(Entity entity, Entity root);
+        bool operator<(const MeshSubmissionKey& other) const;
+    };
+
     namespace Vfx
     {
         class VfxWorld;
@@ -111,7 +123,7 @@ namespace Kans
         uint64_t                      GetChangeCount() const { return m_ChangeCount; }
         const std::vector<DrawProxy>& GetEntityDraws(entt::entity entity) const;
         void                          SetValidationEnabled(bool enabled) { m_Validate = enabled; }
-        // Debug-only full reference extraction. Throws with the stale UUID.
+        // Opt-in full reference extraction, including the mesh order index.
         void                  Validate() const;
         DebugDraw                          Debug;
         RenderResource        Settings;
@@ -120,16 +132,9 @@ namespace Kans
         std::optional<EnvironmentSettings> Environment;     // Mirrored by Scene's setter; absent inherits defaults.
 
     private:
-        struct Order
-        {
-            uint64_t Submission = 0;
-            UUID     Root = 0, EntityID = 0;
-            size_t   Part = SIZE_MAX;
-            bool     operator<(const Order& other) const;
-        };
         struct Record
         {
-            Order                             Sort;
+            MeshSubmissionKey                 Sort;
             std::optional<ViewMeshSubmission> Mesh;
             MeshKey                           Key;
             Ref<const MeshAsset>              MeshSource; // Retain the last ready version while reimport loads.
@@ -159,7 +164,7 @@ namespace Kans
         std::unordered_set<entt::entity>         m_Dirty;
         uint64_t                                 m_ChangeCount = 0;
         std::unordered_map<entt::entity, Record> m_Records;
-        std::map<Order, entt::entity>            m_Order;
+        std::map<MeshSubmissionKey, entt::entity> m_Order;
         std::map<size_t, entt::entity>           m_SpriteOrder;
         std::vector<size_t>                                           m_SpritePositions;
         std::vector<std::pair<size_t, entt::entity>>                  m_SpriteReplacements;

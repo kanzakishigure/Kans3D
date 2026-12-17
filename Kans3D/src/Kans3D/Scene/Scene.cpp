@@ -1008,7 +1008,7 @@ namespace Kans
             auto instance     = source.GetComponent<PrefabInstanceComponent>();
             instance.Expanded = false;
             instance.Nodes.clear();
-            instance.DrawOrder = 0;
+            instance.SubmissionOrder = 0;
             copy.AddComponent<PrefabInstanceComponent>(std::move(instance));
         }
         CopyComponent<DirLightComponent>(source, copy);
@@ -1421,10 +1421,10 @@ namespace Kans
     template<>
     void Scene::OnComponentAdd<PrefabInstanceComponent>(Entity entity, PrefabInstanceComponent& component)
     {
-        if (!component.DrawOrder)
-            component.DrawOrder = m_NextDrawOrder++;
+        if (!component.SubmissionOrder)
+            component.SubmissionOrder = m_NextSubmissionOrder++;
         else
-            m_NextDrawOrder = std::max(m_NextDrawOrder, component.DrawOrder + 1);
+            m_NextSubmissionOrder = std::max(m_NextSubmissionOrder, component.SubmissionOrder + 1);
     }
     template<>
     void Scene::OnComponentAdd<TagComponent>(Entity entity, TagComponent& component)

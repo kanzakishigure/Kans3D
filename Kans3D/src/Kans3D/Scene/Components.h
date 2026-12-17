@@ -368,7 +368,8 @@ namespace Kans
         std::map<std::string, PrefabNodeOverride> AppliedOverrides;
         bool                                      Expanded  = false;
         bool                                      GeneratedInstance = false;
-        uint64_t                                  DrawOrder = 0;
+        // Engine-issued, unique per scene, not a render priority.
+        uint64_t                                  SubmissionOrder = 0;
 
         bool IsGeneratedAnimator(const AnimatorComponent& animator) const
         {

@@ -123,12 +123,6 @@ namespace Kans
         if (m_Scene)
             m_Scene->SetPrefabAssetManager(assets);
     }
-    bool RenderWorld::Order::operator<(const Order& b) const
-    {
-        if (Root != b.Root || !Root)
-            return Submission != b.Submission ? Submission > b.Submission : EntityID < b.EntityID;
-        return Part != b.Part ? Part < b.Part : EntityID < b.EntityID;
-    }
     RenderWorld::Record RenderWorld::ExtractEntity(Entity entity) const
     {
         Record record;
@@ -136,11 +130,7 @@ namespace Kans
             return record;
         const auto id   = entity.GetUUID();
         const auto root = m_Scene->GetPrefabInstanceRoot(entity);
-        record.Sort = {root ? root.GetComponent<PrefabInstanceComponent>().DrawOrder : uint64_t(uint32_t(entity)),
-                       root ? root.GetUUID() : UUID(0),
-                       id,
-                       entity.HasComponent<PrefabOwnedComponent>() ? entity.GetComponent<PrefabOwnedComponent>().Order :
-                                                                     SIZE_MAX};
+        record.Sort     = MeshSubmissionKey::From(entity, root);
         const auto world = m_Scene->GetSpringBoneRenderTransform(entity);
         if (entity.HasComponent<MeshComponent>() || entity.HasComponent<EditableMeshComponent>())
         {
@@ -1021,11 +1011,10 @@ namespace Kans
     {
         if (!m_Scene)
             return;
-#ifndef NDEBUG
         auto stale = [&](UUID id) {
             throw std::logic_error("RenderWorld stale entity " + std::to_string(uint64_t(id)));
         };
-        size_t count = 0;
+        size_t count = 0, meshCount = 0;
         for (auto handle : m_Scene->m_Registry.view<TransformComponent, IDComponent>())
         {
             const auto expected = ExtractEntity({handle, m_Scene});
@@ -1037,6 +1026,13 @@ namespace Kans
             if (found == m_Records.end())
                 stale(expected.Sort.EntityID);
             const auto& actual = found->second;
+            if (expected.Mesh)
+            {
+                ++meshCount;
+                auto entry = m_Order.find(expected.Sort);
+                if (entry == m_Order.end() || entry->second != handle)
+                    stale(expected.Sort.EntityID);
+            }
             if (expected.Mesh.has_value() != actual.Mesh.has_value() ||
                 expected.Sprite.has_value() != actual.Sprite.has_value() ||
                 expected.Point.has_value() != actual.Point.has_value() ||
@@ -1130,6 +1126,7 @@ namespace Kans
                                                 DirLightComponent,
                                                 SpriteRendererComponent>(handle))
                     stale(record.Sort.EntityID);
-#endif
+        if (meshCount != m_Order.size())
+            throw std::logic_error("RenderWorld stale mesh order");
     }
 } // namespace Kans

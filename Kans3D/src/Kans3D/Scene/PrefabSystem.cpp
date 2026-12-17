@@ -835,6 +835,22 @@ namespace Kans
         UpdateBounds();
     }
 
+    MeshSubmissionKey MeshSubmissionKey::From(Entity entity, Entity root)
+    {
+        return {root ? root.GetComponent<PrefabInstanceComponent>().SubmissionOrder : uint64_t(uint32_t(entity)),
+                root ? root.GetUUID() : UUID(0),
+                entity.HasComponent<PrefabOwnedComponent>() ? entity.GetComponent<PrefabOwnedComponent>().Order : SIZE_MAX,
+                entity.GetUUID()};
+    }
+
+    bool MeshSubmissionKey::operator<(const MeshSubmissionKey& other) const
+    {
+        if (Submission != other.Submission)
+            return Submission > other.Submission;
+        if (Root != other.Root)
+            return Root < other.Root;
+        return Part != other.Part ? Part < other.Part : EntityID < other.EntityID;
+    }
     std::vector<Entity> Scene::GetMeshEntities() const { return GetMeshEntities({}); }
     std::vector<Entity> Scene::GetMeshEntities(Entity subtree) const
     {
@@ -848,16 +864,8 @@ namespace Kans
                 result.push_back(entity);
         }
         std::sort(result.begin(), result.end(), [&](Entity a, Entity b) {
-            const Entity   ar = GetPrefabInstanceRoot(a), br = GetPrefabInstanceRoot(b);
-            const uint64_t ao = ar ? ar.GetComponent<PrefabInstanceComponent>().DrawOrder : uint64_t(uint32_t(a));
-            const uint64_t bo = br ? br.GetComponent<PrefabInstanceComponent>().DrawOrder : uint64_t(uint32_t(b));
-            if (ar != br || !ar)
-                return ao != bo ? ao > bo : a.GetUUID() < b.GetUUID();
-            const auto ap =
-                a.HasComponent<PrefabOwnedComponent>() ? a.GetComponent<PrefabOwnedComponent>().Order : SIZE_MAX;
-            const auto bp =
-                b.HasComponent<PrefabOwnedComponent>() ? b.GetComponent<PrefabOwnedComponent>().Order : SIZE_MAX;
-            return ap != bp ? ap < bp : a.GetUUID() < b.GetUUID();
+            return MeshSubmissionKey::From(a, GetPrefabInstanceRoot(a)) <
+                   MeshSubmissionKey::From(b, GetPrefabInstanceRoot(b));
         });
         return result;
     }

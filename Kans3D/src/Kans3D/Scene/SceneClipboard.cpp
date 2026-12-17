@@ -68,9 +68,10 @@ namespace Kans
                 {
                     auto copy = destination.CreateEntityWithID(entity.GetUUID(), "", false);
                     created.push_back(copy);
+                    // Reset the decoded scratch copy before AddComponent issues the destination serial.
+                    if (entity.HasComponent<PrefabInstanceComponent>())
+                        entity.GetComponent<PrefabInstanceComponent>().SubmissionOrder = 0;
                     Clone(entity, copy, AllComponents {});
-                    if (copy.HasComponent<PrefabInstanceComponent>())
-                        copy.GetComponent<PrefabInstanceComponent>().DrawOrder = 0;
                 }
                 for (auto entity : ordered)
                 {
