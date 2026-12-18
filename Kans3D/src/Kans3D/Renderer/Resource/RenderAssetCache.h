@@ -86,10 +86,11 @@ namespace Kans
 
     struct BindlessMaterial
     {
+        bool UsesSurfaceMaps = true;
         uint32_t BaseColorTexture = 0, EmissionTexture = 0;
         float AlphaFactor = 1;
         uint32_t                                                       Index = 0;
-        std::array<RenderHardware::Handle<RenderHardware::Texture>, 8> Images;
+        std::array<RenderHardware::Handle<RenderHardware::Texture>, 11> Images;
         RenderHardware::Handle<RenderHardware::BindGroup>              ClassicGroup;
         std::shared_ptr<void>                                          Slots;
     };
@@ -140,6 +141,7 @@ namespace Kans
         };
         std::vector<MaterialUniformBlock>                  Defaults;
         std::vector<ParameterSlot>                         ParameterSlots;
+        bool UsesSurfaceMaps() const;
         GpuMaterialBindings                                Snapshot() const
         {
             GpuMaterialBindings copy;

@@ -142,6 +142,43 @@ void KansSetMaterialIndex() {}
 #endif
 #endif
 )"},
+                {"Kans3D/SurfaceDetail.glsl", R"(#ifndef KANS3D_SURFACE_DETAIL
+#define KANS3D_SURFACE_DETAIL
+vec2 KansParallaxUV(sampler2D heights, vec2 uv, vec2 dx, vec2 dy, vec3 viewTS, float scale, float steps)
+{
+    // Fade from 32 to 16 pixels per UV repeat. Beyond this point skip even the first fetch.
+    scale *= 1.0 - smoothstep(1.0/32, 1.0/16, max(length(dx), length(dy)));
+    if (scale <= 0) return uv;
+    float cosine = clamp(abs(viewTS.z), .05, 1.0);
+    int count = int(round(mix(clamp(steps,4,64), 4.0, cosine)));
+    vec2 delta = -viewTS.xy * scale / (cosine * count);
+    float previous = 1.0 - textureGrad(heights,uv,dx,dy).r;
+    if (previous <= 0) return uv;
+    for (int i=1; i<=count; ++i) {
+        vec2 sampleUV = uv + delta * i;
+        float gap = 1.0 - textureGrad(heights,sampleUV,dx,dy).r - float(i)/count;
+        if (gap <= 0) return sampleUV + delta * (gap / (previous-gap));
+        previous = gap;
+    }
+    return uv;
+}
+vec3 KansBlendDetailNormal(vec3 base, vec3 detail)
+{
+    vec3 t = normalize(base) + vec3(0,0,1);
+    vec3 u = normalize(detail) * vec3(-1,-1,1);
+    return t * dot(t,u) / max(t.z,1e-6) - u;
+}
+void KansApplyWetness(float wet, float puddle, float metal, vec3 geometric,
+                      inout vec3 albedo, inout float roughness, inout vec3 normal)
+{
+    if (wet <= 0) return;
+    float porosity = smoothstep(.2,.9,roughness) * (1.0-metal);
+    albedo = mix(albedo,albedo*albedo,wet*porosity);
+    roughness = mix(mix(roughness,min(.18,roughness),wet),.02,puddle);
+    if (puddle > 0) normal = normalize(mix(normal,geometric,puddle));
+}
+#endif
+)"},
                 {"Kans3D/StandardMaterial.glsl", R"(#ifndef KANS3D_STANDARD_MATERIAL_GLSL
 #define KANS3D_STANDARD_MATERIAL_GLSL
 #ifdef KANS_BINDLESS_STANDARD
@@ -166,6 +203,13 @@ layout(set = 1, binding = 0, std140) uniform StandardParameters
     float ClearcoatRoughness;
     float SheenRoughness;
     vec3 SheenColor;
+    float HeightScale;
+    vec2 DetailUVTiling;
+    float ParallaxSteps;
+    float DetailNormalStrength;
+    float Wetness;
+    float ReceiveSceneWetness;
+    float PuddleLevel;
 #ifdef KANS_BINDLESS_STANDARD
 };
 // A 256-byte row keeps writes to independent live rows in separate non-coherent atoms.
@@ -173,8 +217,9 @@ struct KansStandardMaterial {
     KansStandardParameters Parameters;
     uvec4 Textures;
     uvec4 EmissiveTexture;
+    uvec4 SurfaceTextures;
     vec4 Coverage;
-    vec4 Padding[6];
+    vec4 Padding[3];
 };
 layout(set = 1, binding = 0, std140) readonly buffer KansMaterials { KansStandardMaterial kans_Materials[]; };
 layout(set = 1, binding = 1) uniform sampler2D kans_MaterialTextures[];
@@ -188,6 +233,9 @@ layout(set = 1, binding = 1) uniform sampler2D kans_MaterialTextures[];
 #define EmissiveMap KANS_STANDARD_TEXTURE(EmissiveTexture.x)
 #define ClearcoatMap KANS_STANDARD_TEXTURE(EmissiveTexture.y)
 #define ClearcoatNormalMap KANS_STANDARD_TEXTURE(EmissiveTexture.z)
+#define HeightMap KANS_STANDARD_TEXTURE(SurfaceTextures.x)
+#define DetailNormalMap KANS_STANDARD_TEXTURE(SurfaceTextures.y)
+#define PuddleMap KANS_STANDARD_TEXTURE(SurfaceTextures.z)
 #define SheenMap KANS_STANDARD_TEXTURE(EmissiveTexture.w)
 #else
 } p;
@@ -201,6 +249,9 @@ layout(set = 1, binding = 5) uniform sampler2D EmissiveMap;
 layout(set = 1, binding = 6) uniform sampler2D ClearcoatMap;
 layout(set = 1, binding = 7) uniform sampler2D ClearcoatNormalMap;
 layout(set = 1, binding = 8) uniform sampler2D SheenMap;
+layout(set = 1, binding = 9) uniform sampler2D HeightMap;
+layout(set = 1, binding = 10) uniform sampler2D DetailNormalMap;
+layout(set = 1, binding = 11) uniform sampler2D PuddleMap;
 #endif
 #endif
 #endif
@@ -231,7 +282,7 @@ layout(set = 0, binding = 0, std140) uniform KansFrame
     vec4 DirectionalDirection;
     vec4 DirectionalRadiance;
     vec4 DirectionalSpecular;
-    vec4 DirectionalAmbient;
+    vec4 DirectionalAmbient; // RGB ambient, W scene surface wetness
     vec4 LightingInfo;
     mat4 CascadeViewProjection[4];
     vec4 CascadeSplits;
@@ -1337,17 +1388,21 @@ float KansGeometrySchlickGGX(float NdotV, float roughness)
 }
 
 vec3 KansDirectPbr(vec3 albedo, float metallic, float roughness, vec3 N, vec3 V,
-                   vec3 L, vec3 radiance, vec3 specularScale, float diffuseScale)
+                   vec3 L, vec3 radiance, vec3 specularScale, float diffuseScale, float puddle)
 {
     if (dot(N, L) <= 0.0) return vec3(0);
     vec3 H = normalize(V + L);
-    vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    vec3 F0 = mix(mix(vec3(0.04), albedo, metallic),vec3(.02),puddle);
     float NdotV = max(dot(N, V), 0.0), NdotL = max(dot(N, L), 0.0);
     float G = KansGeometrySchlickGGX(NdotV, roughness) * KansGeometrySchlickGGX(NdotL, roughness);
     vec3 F = F0 + (1.0 - F0) * pow(clamp(1.0 - max(dot(H, V), 0.0), 0.0, 1.0), 5.0);
     vec3 specular = KansDistributionGGX(N, H, roughness) * G * F / (4.0 * NdotV * NdotL + 0.001);
     vec3 kD = (1.0 - F) * (1.0 - metallic);
     return (kD * albedo / KANS_PI * diffuseScale + specular * specularScale) * radiance * NdotL;
+}
+vec3 KansDirectPbr(vec3 albedo, float metallic, float roughness, vec3 N, vec3 V,
+                   vec3 L, vec3 radiance, vec3 specularScale, float diffuseScale) {
+    return KansDirectPbr(albedo,metallic,roughness,N,V,L,radiance,specularScale,diffuseScale,0.0);
 }
 vec3 KansDirectPbr(vec3 albedo, float metallic, float roughness, vec3 N, vec3 V,
                    vec3 L, vec3 radiance, vec3 specularScale) {
@@ -1361,9 +1416,10 @@ vec3 KansDirectPbr(vec3 albedo, float metallic, float roughness, vec3 N, vec3 V,
     vec3 coatNormal;
     vec3 sheen;
     float sheenRoughness;
+    float puddle;
 };
 KansStandardLayers KansNoLayers(vec3 N) {
-    return KansStandardLayers(0,0,N,vec3(0),0);
+    return KansStandardLayers(0,0,N,vec3(0),0,0);
 }
 
 struct KansEnergy {
@@ -1423,7 +1479,7 @@ struct KansDirectLayers {
 };
 vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float roughness, vec3 N, vec3 V,
                     vec3 L, vec3 radiance, vec3 specularScale, float diffuseScale) {
-    vec3 base = KansDirectPbr(albedo,metallic,roughness,N,V,L,radiance,specularScale*d.compensation,diffuseScale);
+    vec3 base = KansDirectPbr(albedo,metallic,roughness,N,V,L,radiance,specularScale*d.compensation,diffuseScale,d.layers.puddle);
     KansStandardLayers l = d.layers;
     if (any(greaterThan(l.sheen,vec3(0))))
         base = base*d.sheenTransmission + l.sheen*KansCharlie(N,V,L,l.sheenRoughness)*radiance*specularScale;
@@ -1442,6 +1498,7 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
     vec3 V = normalize(u_Frame.CameraPosition.xyz - worldPos);
     vec3 R = reflect(-V, N);
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
+    F0 = mix(F0,vec3(.02),layers.puddle);
     float NdotV = max(dot(N, V), 0.0);
     vec3 F = F0 + (max(vec3(1.0-roughness),F0)-F0)*pow(clamp(1.0-NdotV,0.0,1.0),5.0);
     KansEnergy energy = KansGgxEnergy(F0,F,NdotV,roughness);

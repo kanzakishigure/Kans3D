@@ -70,6 +70,7 @@ namespace Kans
         GlobalIlluminationSettings GlobalIllumination;
         ReflectionSettings Reflections;
         ScreenSpaceReflectionSettings ScreenSpaceReflections;
+        float SurfaceWetness = 0;
 
         // One normalization boundary for scene edits and deserialization.
         void Validate()
@@ -82,6 +83,7 @@ namespace Kans
             auto intensity    = [](float value) { return std::isfinite(value) ? std::max(0.0f, value) : 1.0f; };
             DiffuseIntensity  = intensity(DiffuseIntensity);
             SpecularIntensity = intensity(SpecularIntensity);
+            SurfaceWetness = std::isfinite(SurfaceWetness) ? std::clamp(SurfaceWetness, 0.f, 1.f) : 0.f;
             SkyboxIntensity   = intensity(SkyboxIntensity);
             for (int i = 0; i < 3; ++i)
                 if (!std::isfinite(BackgroundColor[i]) || BackgroundColor[i] < 0)
@@ -102,7 +104,7 @@ namespace Kans
     {
         return a.Map == b.Map && a.DiffuseIntensity == b.DiffuseIntensity &&
                a.SpecularIntensity == b.SpecularIntensity && a.Rotation == b.Rotation &&
-               a.SkyboxIntensity == b.SkyboxIntensity && a.ShowSkybox == b.ShowSkybox &&
+               a.SurfaceWetness == b.SurfaceWetness && a.SkyboxIntensity == b.SkyboxIntensity && a.ShowSkybox == b.ShowSkybox &&
                a.BackgroundColor == b.BackgroundColor && a.GlobalIllumination == b.GlobalIllumination && a.Fog == b.Fog && a.AmbientOcclusion == b.AmbientOcclusion &&
                a.Reflections == b.Reflections && a.ScreenSpaceReflections == b.ScreenSpaceReflections;
     }

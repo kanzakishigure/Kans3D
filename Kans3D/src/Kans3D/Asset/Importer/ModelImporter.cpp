@@ -643,8 +643,16 @@ namespace Kans
                     using S                                     = MaterialTextureSemantic;
                     const auto                         semantic = static_cast<S>(texture.Semantic);
                     std::map<std::string, std::string> hint;
-                    if (semantic == S::Normal || semantic == S::NormalCamera || semantic == S::Height ||
-                        semantic == S::Clearcoat)
+                    if (semantic == S::Height || semantic == S::Displacement)
+                    {
+                        const bool separate = std::any_of(material.Textures.begin(), material.Textures.end(),
+                            [](const auto& slot) {
+                                return slot.UVChannel == 0 && (slot.Semantic == uint32_t(S::Normal) ||
+                                                               slot.Semantic == uint32_t(S::NormalCamera));
+                            });
+                        hint = {{"usage", separate ? "data" : "normal"}};
+                    }
+                    else if (semantic == S::Normal || semantic == S::NormalCamera || semantic == S::Clearcoat)
                         hint = {{"usage", "normal"}};
                     else if (semantic == S::MetallicRoughness || semantic == S::Metalness ||
                              semantic == S::DiffuseRoughness || semantic == S::AmbientOcclusion ||

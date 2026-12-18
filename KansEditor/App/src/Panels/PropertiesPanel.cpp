@@ -282,6 +282,12 @@ namespace Kans
             changed |= PropertyGrid::Color3("Background", settings.BackgroundColor, &defaults.BackgroundColor);
             PropertyGrid::EndGroup();
         }
+        if (PropertyGrid::BeginGroup("Weather"))
+        {
+            changed |= PropertyGrid::Float("Surface wetness", settings.SurfaceWetness, .01f, 0.f, 1.f, "%.2f",
+                                           &defaults.SurfaceWetness);
+            PropertyGrid::EndGroup();
+        }
         if (PropertyGrid::BeginGroup("Lighting"))
         {
             changed |= PropertyGrid::Float("Diffuse", settings.DiffuseIntensity, 0.01f, 0.0f, 16.0f, "%.3f",

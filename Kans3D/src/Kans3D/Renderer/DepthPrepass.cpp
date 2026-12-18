@@ -101,6 +101,7 @@ namespace Kans
             frame.InverseView       = glm::inverse(frame.View);
             frame.InverseProjection = glm::inverse(frame.Projection);
             frame.CameraPosition    = glm::vec4(View.Scene.sceneCamera.Position, 1);
+            frame.DirectionalAmbient.w = View.Environment.SurfaceWetness;
             frame.Time              = View.Time;
             frame.ShadowPass        = glm::vec4(0);
             frame.LightingInfo.y    = View.GetPostProcessSettings().Exposure;
@@ -285,8 +286,11 @@ namespace Kans
                         const auto* material = CameraMaterial(index);
                         if (!bindlessTextures.insert(material).second)
                             return;
+                        size_t slot = 0;
                         for (const auto& image : material->Images)
                         {
+                            if (++slot > 8 && !material->UsesSurfaceMaps && View.Environment.SurfaceWetness == 0)
+                                break;
                             commands->UseBindlessTexture(image);
                             sampled(image);
                         }
@@ -356,8 +360,12 @@ namespace Kans
                     range += !cached.Buffer;
                 }
                 if (!bindless)
-                    for (const auto& image : *images)
-                        sampled(image);
+                {
+                    const bool limited = images->size() == 11 && View.Environment.SurfaceWetness == 0 &&
+                                         !instance->UsesSurfaceMaps();
+                    for (size_t i = 0; i < (limited ? 8 : images->size()); ++i)
+                        sampled((*images)[i]);
+                }
                 for (const auto& image : data.Environment)
                     sampled(image);
                 sampled(data.Shadows->Directional);

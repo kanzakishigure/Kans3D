@@ -174,7 +174,11 @@ namespace Kans
                     }
         };
         pick("BaseColorMap", {S::BaseColor, S::Diffuse});
-        pick("NormalMap", {S::Normal, S::NormalCamera, S::Height});
+        pick("NormalMap", {S::Normal, S::NormalCamera});
+        if (source.Textures.count("NormalMap"))
+            pick("HeightMap", {S::Height, S::Displacement});
+        else
+            pick("NormalMap", {S::Height, S::Displacement});
         pick("MetallicRoughnessMap", {S::MetallicRoughness, S::Unknown, S::DiffuseRoughness});
         pick("OcclusionMap", {S::AmbientOcclusion, S::Lightmap});
         pick("EmissiveMap", {S::EmissionColor, S::Emissive});

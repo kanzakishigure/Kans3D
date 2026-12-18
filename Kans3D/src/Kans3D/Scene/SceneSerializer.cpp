@@ -2342,6 +2342,8 @@ namespace Kans
                 environment["SpecularIntensity"] = settings.SpecularIntensity;
             if (settings.Rotation != 0)
                 environment["Rotation"] = settings.Rotation;
+            if (settings.SurfaceWetness != 0)
+                environment["SurfaceWetness"] = settings.SurfaceWetness;
             if (settings.SkyboxIntensity != 1)
                 environment["SkyboxIntensity"] = settings.SkyboxIntensity;
             if (!settings.ShowSkybox)
@@ -2501,6 +2503,7 @@ namespace Kans
                       "DiffuseIntensity",
                       "SpecularIntensity",
                       "Rotation",
+                      "SurfaceWetness",
                       "SkyboxIntensity",
                       "ShowSkybox",
                       "BackgroundColor",
@@ -2609,6 +2612,8 @@ namespace Kans
                     settings.SpecularIntensity = environment["SpecularIntensity"].as<float>();
                 if (environment["Rotation"])
                     settings.Rotation = environment["Rotation"].as<float>();
+                if (environment["SurfaceWetness"])
+                    settings.SurfaceWetness = environment["SurfaceWetness"].as<float>();
                 if (environment["SkyboxIntensity"])
                     settings.SkyboxIntensity = environment["SkyboxIntensity"].as<float>();
                 if (environment["ShowSkybox"])

@@ -1146,6 +1146,7 @@ namespace Kans
                 }
                 if (uploadedDebugView)
                     ++frameRange;
+                frame.DirectionalAmbient.w = View.Environment.SurfaceWetness;
                 frames->Write(frameUpload.Offset + frameRange * frameStride, &frame, sizeof(frame));
                 uploadedDebugView = frame.DebugView;
             }
@@ -1259,8 +1260,11 @@ namespace Kans
                     const auto* material = CameraMaterial(index);
                     if (!bindlessTextures.insert(material).second)
                         return;
+                    size_t slot = 0;
                     for (const auto& image : material->Images)
                     {
+                        if (++slot > 8 && !material->UsesSurfaceMaps && View.Environment.SurfaceWetness == 0)
+                            break;
                         commands->UseBindlessTexture(image);
                         if (sampled)
                             sampled(image);
@@ -1345,8 +1349,12 @@ namespace Kans
                     }
             }
             if (sampled && !bindless)
-                for (const auto& image : images)
-                    sampled(image);
+            {
+                const bool limited = images.size() == 11 && View.Environment.SurfaceWetness == 0 &&
+                                     (instance || !draw.Parameters) && !(instance ? instance : bindings)->UsesSurfaceMaps();
+                for (size_t i = 0; i < (limited ? 8 : images.size()); ++i)
+                    sampled(images[i]);
+            }
             if (calls && !gpu)
             {
                 Stats.DrawCalls += calls;
