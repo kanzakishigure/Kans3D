@@ -1,6 +1,7 @@
 #pragma once
 #include <map>
 #include <tuple>
+#include <variant>
 #include "Passes/GtaoSettings.h"
 #include "Passes/HiZ.h"
 #include "RenderView.h"
@@ -54,7 +55,14 @@ namespace Kans
             std::vector<glm::mat4>                         Palette;
             RenderHardware::Handle<RenderHardware::Buffer> PreviousPalette, CurrentPalette;
         };
-        using Key = std::tuple<uint64_t, uint64_t, MeshKey, uint32_t>;
+        // Runtime meshes are immutable. Keep their identity without extending the upload lifetime.
+        using GeometryKey = std::variant<MeshKey, uint64_t>;
+        using Key = std::tuple<uint64_t, uint64_t, GeometryKey, uint32_t>;
+        static Key ObjectKey(const ViewShaderDraw& draw)
+        {
+            return {uint64_t(draw.EntityID), uint64_t(draw.InstanceRoot),
+                    draw.Mesh.Runtime ? GeometryKey(draw.Mesh.Runtime->Identity) : GeometryKey(draw.Mesh), draw.Section};
+        }
         struct VelocityObject
         {
             Object                                         Current;

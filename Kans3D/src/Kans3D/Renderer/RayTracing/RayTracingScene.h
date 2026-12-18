@@ -32,7 +32,7 @@ namespace Kans
         {
             uint64_t Indices, Vertices;
             uint32_t IndexBytes, FirstIndex, UvOffset, VertexStride;
-            uint32_t AlphaTexture;
+            uint32_t AlphaMaterial;
             float    AlphaFactor, Cutoff;
             uint32_t BaseTexture = UINT32_MAX;
             glm::vec4 Base {1}, Emission {0};

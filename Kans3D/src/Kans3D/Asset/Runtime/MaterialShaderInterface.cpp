@@ -38,7 +38,7 @@ struct KansGeometry {
     KansIndices indices;
     KansVertices vertices;
     uint indexBytes, firstIndex, uvOffset, stride;
-    uint alphaTexture;
+    uint alphaMaterial;
     float factor, cutoff;
     uint baseTexture;
     vec4 baseColor, emission;
@@ -55,7 +55,8 @@ uint KansVertex(KansGeometry g, uint i) {
 #ifdef KANS_RAY_ALPHA
 #extension GL_EXT_nonuniform_qualifier : require
 #ifndef KANS_PATH
-layout(set=1,binding=1) uniform sampler2D kans_MaterialTextures[];
+#define KANS_BINDLESS_STANDARD
+#include <Kans3D/StandardMaterial.glsl>
 #endif
 vec2 KansUV(KansGeometry g, uint i) {
     uint base = (KansVertex(g, i) * g.stride + g.uvOffset) / 4u;
@@ -63,15 +64,12 @@ vec2 KansUV(KansGeometry g, uint i) {
 }
 bool KansAlphaPass(uint instance, uint geometry, uint primitive, vec2 b) {
     KansGeometry g = sections[records[instance].z + geometry];
-    if (g.alphaTexture == 0xffffffffu) return true;
+    if (g.alphaMaterial == 0xffffffffu) return true;
     uint i = primitive * 3u;
     vec2 uv = KansUV(g,i) * (1.0-b.x-b.y) + KansUV(g,i+1) * b.x + KansUV(g,i+2) * b.y;
-#ifdef KANS_PATH
-    uint row = surfaces[records[instance].z + geometry].data.x;
-    if (row != 0xffffffffu)
-        uv = uv * kans_Materials[row].Parameters.UVTiling + kans_Materials[row].Parameters.UVOffset;
-#endif
-    float alpha = textureLod(kans_MaterialTextures[nonuniformEXT(g.alphaTexture)], uv, 0.0).a;
+    KansStandardMaterial material = kans_Materials[g.alphaMaterial];
+    uv = uv * material.Parameters.UVTiling + material.Parameters.UVOffset;
+    float alpha = textureLod(kans_MaterialTextures[nonuniformEXT(material.Textures.x)], uv, 0.0).a;
 #ifdef KANS_PATH
     if (g.cutoff < 0.) return random01() < alpha * g.factor;
 #endif
@@ -193,7 +191,7 @@ void KansApplyWetness(float wet, float puddle, float metal, vec3 geometric,
 #define KANS3D_STANDARD_MATERIAL_GLSL
 #ifdef KANS_BINDLESS_STANDARD
 #extension GL_EXT_nonuniform_qualifier : require
-#ifndef KANS_PATH
+#ifndef KANS_RAY_ALPHA
 layout(location = 5) flat in uint kans_MaterialIndex;
 #endif
 struct KansStandardParameters

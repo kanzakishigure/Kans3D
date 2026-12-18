@@ -652,20 +652,12 @@ void main() {
             {
                 auto*                         slot    = DrawCache ? &state.DrawObjects[index] : nullptr;
                 TemporalState::ObjectHistory* history = nullptr;
-                if (slot && slot->KeyInHistory)
-                {
-                    const auto& [entity, root, geometry, section] = *slot->KeyInHistory;
-                    if (entity == uint64_t(draw.EntityID) && root == uint64_t(draw.InstanceRoot) &&
-                        geometry == draw.Mesh && section == draw.Section)
-                        history = slot->History;
-                }
+                const auto key = TemporalState::ObjectKey(draw);
+                if (slot && slot->KeyInHistory && *slot->KeyInHistory == key)
+                    history = slot->History;
                 if (!history)
                 {
-                    const auto it =
-                        state.Objects
-                            .try_emplace(TemporalState::Key {
-                                uint64_t(draw.EntityID), uint64_t(draw.InstanceRoot), draw.Mesh, draw.Section})
-                            .first;
+                    const auto it = state.Objects.try_emplace(key).first;
                     history = &it->second;
                     if (slot)
                         *slot = {&it->first, history};

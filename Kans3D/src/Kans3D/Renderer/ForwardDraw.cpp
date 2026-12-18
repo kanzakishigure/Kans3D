@@ -389,8 +389,7 @@ namespace Kans
                                                 render.AlphaCutoff,
                                                 float(render.DoubleSided),
                                                 render.ReceiveShadows && draw.ReceiveShadows ? 0.f : 1.f};
-                const TemporalState::Key identity {
-                    uint64_t(draw.EntityID), uint64_t(draw.InstanceRoot), draw.Mesh, draw.Section};
+                const auto identity = TemporalState::ObjectKey(draw);
                 const auto mesh     = reinterpret_cast<uintptr_t>(draw.InstanceMesh);
                 const auto bindings = reinterpret_cast<uintptr_t>(draw.InstanceBindings);
                 if (record.Valid && record.Identity == identity && record.Material == draw.Material &&

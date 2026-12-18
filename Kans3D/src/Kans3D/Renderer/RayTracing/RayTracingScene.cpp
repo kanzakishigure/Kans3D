@@ -132,7 +132,7 @@ namespace Kans
                         index = surface->Index;
                         if (reference && IsTransparentMaterial(mode))
                         {
-                            row.AlphaTexture = surface->BaseColorTexture;
+                            row.AlphaMaterial = surface->Index;
                             row.AlphaFactor = surface->AlphaFactor;
                             row.Cutoff = -1;
                         }
@@ -153,7 +153,7 @@ namespace Kans
                     auto material = assets && shader ? assets->GetBindlessMaterial(*shader, *binding, 0) : nullptr;
                     if (material)
                     {
-                        row.AlphaTexture = material->BaseColorTexture;
+                        row.AlphaMaterial = material->Index;
                         row.AlphaFactor  = material->AlphaFactor;
                         row.Cutoff       = mode == MaterialAlphaMode::Dithered ? 0.5f : binding->Render.AlphaCutoff;
                         build.Materials.push_back(material);
@@ -161,7 +161,7 @@ namespace Kans
                     else
                         ++stats.AlphaTestFallbacks;
                 }
-                const bool opaque = row.AlphaTexture == UINT32_MAX;
+                const bool opaque = row.AlphaMaterial == UINT32_MAX;
                 build.Mask |= opaque ? 1 : 2;
                 if (build.Records.empty())
                     build.FirstSlot = mesh.Sections[section].MaterialSlot;
@@ -466,7 +466,7 @@ namespace Kans
                     m_Stats.DeformableBlasBytes += bytes;
                 }
                 m_Stats.AlphaTestedGeometries += std::count_if(bottom.Records.begin(), bottom.Records.end(),
-                    [](const auto& row) { return row.AlphaTexture != UINT32_MAX; });
+                    [](const auto& row) { return row.AlphaMaterial != UINT32_MAX; });
             }
             if (!bottom.Materials.empty())
                 m_Materials = assets->GetBindlessMaterialGroup();

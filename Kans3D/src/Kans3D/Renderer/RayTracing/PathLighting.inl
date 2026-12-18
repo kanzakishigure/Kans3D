@@ -47,8 +47,8 @@ vec3 emitted(Light a,vec3 w,bool average){
         else {
             e*=TEX(id,uv).rgb;
             KansGeometry g=sections[k];
-            if(g.alphaTexture!=0xffffffffu){
-                float opacity=TEX(g.alphaTexture,uv).a*g.factor;
+            if(g.alphaMaterial!=0xffffffffu){
+                float opacity=TEX(kans_Materials[g.alphaMaterial].Textures.x,uv).a*g.factor;
                 e*=g.cutoff<0.?opacity:step(g.cutoff,opacity);
             }
         }
