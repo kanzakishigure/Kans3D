@@ -30,7 +30,7 @@ namespace Kans
     class RenderWorld
     {
     public:
-        std::shared_ptr<RayTracingScene> RayTracing;
+        std::shared_ptr<RayTracingScene> RayTracing, ReferenceScene;
         struct DrawProxy
         {
             MeshKey   Mesh;

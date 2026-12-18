@@ -40,6 +40,7 @@ namespace Kans
 
         struct MeshBuild
         {
+            std::vector<glm::uvec4> Surfaces;
             RH::BottomLevelDesc                            Desc;
             std::vector<uint32_t>                          Layout;
             std::vector<RayTracingScene::GeometryRecord>   Records;
@@ -88,7 +89,8 @@ namespace Kans
                 if (binding && assets && draw.Parameters)
                     binding = assets->GetInstanceMaterialBindings(*binding, draw.Parameters);
                 auto mode = binding ? binding->Render.AlphaMode : MaterialAlphaMode::Opaque;
-                if (IsTransparentMaterial(mode))
+                const bool reference = view.DebugMode == SceneViewMode::PathTraced;
+                if (!reference && IsTransparentMaterial(mode))
                 {
                     ++stats.ExcludedTransparentSections;
                     continue;
@@ -111,7 +113,8 @@ namespace Kans
                                                      0};
                 row.Normals = row.Vertices + offsetof(MeshVertexData, Normal);
                 row.NormalStride = stride;
-                if (indirect && binding && IsStandardShader(binding->Shader) && !binding->Defaults.empty())
+                uint32_t index = UINT32_MAX;
+                if (indirect && binding && (reference || IsStandardShader(binding->Shader)) && !binding->Defaults.empty())
                 {
                     // Instance snapshots contain the resolved bytes. Reflection belongs to the base binding.
                     for (const auto& slot : layout->ParameterSlots)
@@ -124,8 +127,15 @@ namespace Kans
                         const auto& bytes = binding->Defaults.at(slot.Block).Bytes;
                         std::memcpy(value, bytes.data() + slot.Offset, slot.Components * sizeof(float));
                     }
-                    if (auto surface = assets && shader ? assets->GetBindlessMaterial(*shader, *binding, 0) : nullptr)
+                    if (auto surface = assets && shader && IsStandardShader(binding->Shader) ? assets->GetBindlessMaterial(*shader, *binding, 0) : nullptr)
                     {
+                        index = surface->Index;
+                        if (reference && IsTransparentMaterial(mode))
+                        {
+                            row.AlphaTexture = surface->BaseColorTexture;
+                            row.AlphaFactor = surface->AlphaFactor;
+                            row.Cutoff = -1;
+                        }
                         row.BaseTexture = surface->BaseColorTexture;
                         row.EmissionTexture = surface->EmissionTexture;
                         build.Materials.push_back(surface);
@@ -156,6 +166,15 @@ namespace Kans
                 if (build.Records.empty())
                     build.FirstSlot = mesh.Sections[section].MaterialSlot;
                 build.Layout.push_back(section * 2 + opaque);
+                if (reference)
+                {
+                    uint32_t digest = 2166136261u;
+                    if (binding)
+                        for (const auto& block : binding->Defaults)
+                            for (auto byte : block.Bytes)
+                                digest = (digest ^ uint32_t(byte)) * 16777619u;
+                    build.Surfaces.push_back({index, range.IndexCount / 3, UINT32_MAX, digest});
+                }
                 build.Records.push_back(row);
                 build.Desc.Geometries.push_back({original,
                                                  offset,
@@ -196,10 +215,11 @@ namespace Kans
                                   const std::shared_ptr<RH::Device>& device,
                                   RayTracingStatistics&              stats, bool shadows)
     {
-        auto& scene = world.RayTracing;
+        const bool reference = view.DebugMode == SceneViewMode::PathTraced;
+        auto& scene = reference ? world.ReferenceScene : world.RayTracing;
         if (scene && scene->m_Device != device)
             scene.reset();
-        if ((!shadows && view.DebugMode != SceneViewMode::RayTracedInstances) || !Available(*device, world))
+        if ((!shadows && view.DebugMode != SceneViewMode::RayTracedInstances) || !(reference ? device->GetRayTracingCapabilities().RayQuery : Available(*device, world)))
             return false;
         if (!scene)
         {
@@ -256,8 +276,10 @@ namespace Kans
         const auto&                  settings = world.Settings.RayTracing;
         uint64_t remaining = settings.TriangleBudget, dynamicRemaining = settings.DeformableTriangleBudget;
         auto     draws = world.CollectDraws(0, view.HiddenHierarchy);
-        auto* gi = world.DynamicGI.get();
-        const bool indirect = gi || view.Environment.Reflections.Method == ReflectionMethod::RayTraced;
+        auto* gi = view.DebugMode == SceneViewMode::PathTraced ? nullptr : world.DynamicGI.get();
+        Surfaces.clear();
+        const bool reference = view.DebugMode == SceneViewMode::PathTraced;
+        const bool indirect = reference || gi || view.Environment.Reflections.Method == ReflectionMethod::RayTraced;
         if (gi)
             gi->Changes.clear();
         std::map<std::pair<uint64_t, uint64_t>, uint32_t> occurrences;
@@ -323,7 +345,7 @@ namespace Kans
             {
                 auto& budget = dynamic ? dynamicRemaining : remaining;
                 auto  limit  = dynamic ? settings.DeformableTriangleBudget : settings.TriangleBudget;
-                if (build.Triangles > budget)
+                if (!reference && build.Triangles > budget)
                 {
                     if (build.Triangles > limit)
                     {
@@ -341,7 +363,7 @@ namespace Kans
                         stale = true;
                     }
                 }
-                else
+                else if (!reference)
                     budget -= build.Triangles;
             }
             // UVs remain in the source stream. Posed normals use the same deformation as the BLAS.
@@ -451,8 +473,16 @@ namespace Kans
             for (auto& material : bottom.Materials)
             {
                 leases.push_back(material);
-                m_Images.push_back(material->Images[0]);
-                if (indirect) m_Images.push_back(material->Images[4]);
+                if (reference)
+                {
+                    for (auto& image : material->Images)
+                        if (image) m_Images.push_back(image);
+                }
+                else
+                {
+                    m_Images.push_back(material->Images[0]);
+                    if (indirect) m_Images.push_back(material->Images[4]);
+                }
             }
             leases.push_back(bottom.Original);
             leases.push_back(bottom.Indices);
@@ -468,6 +498,12 @@ namespace Kans
                     instance.Transform[row][column] = proxy.Transform[column][row];
             m_Records.push_back(
                 {uint32_t(entity), uint32_t(entity >> 32), uint32_t(m_Geometries.size()), bottom.FirstSlot});
+            for (auto data : build.Surfaces)
+                {
+                    // Keep the caster flag alongside the material and deformation digest.
+                    data.w = ((data.w ^ uint32_t(version) ^ uint32_t(streamVersion)) << 1) | uint32_t(proxy.CastShadows);
+                    Surfaces.push_back({proxy.Transform, data});
+                }
             m_Geometries.insert(m_Geometries.end(), bottom.Records.begin(), bottom.Records.end());
             normals.push_back(glm::transpose(glm::inverse(proxy.Transform)));
             if (gi)

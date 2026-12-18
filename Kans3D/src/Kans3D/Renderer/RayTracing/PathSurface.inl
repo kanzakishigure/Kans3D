@@ -1,0 +1,181 @@
+R"(
+#version 460
+#extension GL_EXT_ray_query : require
+#extension GL_EXT_buffer_reference2 : require
+#define KANS_PATH
+#define KANS_RAY_GEOMETRY
+#ifdef MATERIALS
+#define KANS_BINDLESS_STANDARD
+#define KANS_RAY_ALPHA
+#include <Kans3D/StandardMaterial.glsl>
+#include <Kans3D/SurfaceDetail.glsl>
+#endif
+struct Surface { mat4 model; uvec4 data; };
+layout(set=0,binding=4,std430) readonly buffer Instances { Surface surfaces[]; };
+uint rng;
+uint pcg(uint v) {
+    uint s=v*747796405u+2891336453u;
+    uint x=((s>>((s>>28u)+4u))^s)*277803737u;
+    return (x>>22u)^x;
+}
+float random01(){return float(pcg(rng++)>>8u)*(1./16777216.);}
+#include <Kans3D/RayQuery.glsl>
+layout(local_size_x=8,local_size_y=8) in;
+layout(set=0,binding=0) uniform accelerationStructureEXT scene;
+layout(set=0,binding=1,rgba16f) uniform writeonly image2D hdr;
+layout(set=0,binding=5,rgba32f) uniform image2D history;
+layout(set=0,binding=6) uniform samplerCube sky;
+layout(set=0,binding=10) uniform sampler2D brdfLut;
+struct Light {
+    vec4 pos, dir, energy, axisX, axisY, scales;
+    uvec4 info;
+};
+layout(set=0,binding=7,std430) readonly buffer Sources { Light lights[]; };
+layout(set=0,binding=8,std430) buffer Distribution { float cdf[]; };
+layout(set=0,binding=9,std140) uniform Camera {
+    mat4 invVP;
+    vec4 env, background;
+    uvec4 samples, counts;
+    vec4 options;
+};
+layout(push_constant) uniform Mode { uint phase; };
+const float PI=3.14159265359;
+const float EPS=.0001;
+float luminance(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
+float square(float x){return x*x;}
+mat3 frame(vec3 n){
+    vec3 t=normalize(cross(abs(n.z)<.99?vec3(0,0,1):vec3(1,0,0),n));
+    return mat3(t,cross(n,t),n);
+}
+vec2 disk(){
+    float a=2.*PI*random01();
+    return sqrt(random01())*vec2(cos(a),sin(a));
+}
+vec3 cone(vec3 n,float width){
+    float z=1.-width*random01(), a=2.*PI*random01();
+    return frame(n)*vec3(sqrt(max(0.,1.-z*z))*vec2(cos(a),sin(a)),z);
+}
+vec3 read3(KansVertices v,uint i){return vec3(v.values[i],v.values[i+1],v.values[i+2]);}
+vec3 vertex(uint k,uint i){
+    KansGeometry g=sections[k];
+    return (surfaces[k].model*vec4(read3(g.vertices,KansVertex(g,i)*g.stride/4),1)).xyz;
+}
+struct BSDF {vec3 n,coatN,base,emission,sheen; float metal,alpha,coat,coatA,sheenR,puddle,transmission;};
+#ifdef MATERIALS
+#define TEX(id,uv) textureLod(kans_MaterialTextures[nonuniformEXT(id)],uv,0.)
+vec2 coords(uint k,uint i,vec3 w){
+    KansGeometry g=sections[k];
+    vec2 uv=KansUV(g,i)*w.x+KansUV(g,i+1)*w.y+KansUV(g,i+2)*w.z;
+    KansStandardParameters p=kans_Materials[surfaces[k].data.x].Parameters;
+    return uv*p.UVTiling+p.UVOffset;
+}
+#endif
+BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v){
+    KansGeometry g=sections[k];
+    vec3 n=vec3(0);
+    vec4 tangent=vec4(0), color=vec4(0);
+    for(uint j=0;j<3;j++){
+        uint ix=KansVertex(g,first+j);
+        n+=w[j]*read3(g.normals,ix*(g.normalStride/4));
+        if(g.stride>=64){
+            uint t=ix*(g.stride/4)+12;
+            tangent+=w[j]*vec4(read3(g.vertices,t),g.vertices.values[t+3]);
+            color+=w[j]*vec4(read3(g.vertices,t-4),g.vertices.values[t-1]);
+        }
+    }
+    mat3 m=mat3(surfaces[k].model);
+    n=normalize(transpose(inverse(m))*n);
+    if(dot(n,v)<0.) n=-n;
+    BSDF b=BSDF(n,n,g.baseColor.rgb,g.emission.rgb*g.emission.a,vec3(0),-1.,1.,0.,1.,1.,0.,1.);
+#ifdef MATERIALS
+    if(surfaces[k].data.x!=0xffffffffu){
+        KansStandardMaterial r=kans_Materials[surfaces[k].data.x];
+        KansStandardParameters p=r.Parameters;
+        vec2 uv=coords(k,first,w);
+        b.base=p.BaseColor.rgb*TEX(r.Textures.x,uv).rgb*mix(vec3(1),color.rgb,p.VertexColorStrength);
+        b.emission=p.EmissiveColor*p.EmissiveIntensity*TEX(r.EmissiveTexture.x,uv).rgb;
+        vec4 mr=TEX(r.Textures.z,uv);
+        b.metal=p.Metallic*mr.b;
+        float roughness=p.Roughness*mr.g;
+        vec3 t=m*tangent.xyz;
+        t-=n*dot(n,t);
+        t=length(t)>.00001?normalize(t):frame(n)[0];
+        mat3 basis=mat3(t,cross(n,t)*(tangent.w<0.?-1.:1.),n);
+        vec3 norm=TEX(r.Textures.y,uv).xyz*2.-1.;
+        if(norm.z==-1.)norm.z=sqrt(max(0.,1.-dot(norm.xy,norm.xy)));
+        norm.xy*=p.NormalStrength;
+        vec3 detail=TEX(r.SurfaceTextures.y,uv*p.DetailUVTiling).xyz*2.-1.;
+        if(detail.z==-1.)detail.z=sqrt(max(0.,1.-dot(detail.xy,detail.xy)));
+        detail.xy*=p.DetailNormalStrength;
+        if(p.DetailNormalStrength>0.)norm=KansBlendDetailNormal(norm,detail);
+        b.n=normalize(basis*norm);
+        float wet=clamp(p.Wetness+options.w*p.ReceiveSceneWetness,0.,1.);
+        b.puddle=smoothstep(min(p.PuddleLevel,.99999),1.,wet)*smoothstep(.6,.95,n.y)*TEX(r.SurfaceTextures.z,uv).r;
+        KansApplyWetness(wet,b.puddle,b.metal,n,b.base,roughness,b.n);
+        b.alpha=square(clamp(roughness,.045,1.));
+        vec2 coat=TEX(r.EmissiveTexture.y,uv).rg;
+        b.coat=p.ClearcoatStrength*coat.r;
+        b.coatA=square(clamp(p.ClearcoatRoughness*coat.g,.045,1.));
+        b.coatN=normalize(basis*(TEX(r.EmissiveTexture.z,uv).xyz*2.-1.));
+        vec4 sheen=TEX(r.EmissiveTexture.w,uv);
+        b.sheen=p.SheenColor*sheen.rgb;
+        b.sheenR=p.SheenRoughness*sheen.a;
+        float peak=max(max(b.sheen.r,b.sheen.g),b.sheen.b);
+        if(peak>0.)b.transmission=1.-peak*textureLod(brdfLut,vec2(max(dot(b.n,v),0.),b.sheenR),0.).b;
+    }
+#endif
+    return b;
+}
+// Heitz visible GGX: stretch, sample the projected hemisphere, unstretch.
+vec3 visible(vec3 n,vec3 v,float a){
+    mat3 f=frame(n);
+    vec3 h=normalize((v*f)*vec3(a,a,1));
+    vec3 x=h.z<.99999?normalize(cross(vec3(0,0,1),h)):vec3(1,0,0);
+    vec2 d=disk();
+    d.y=mix(sqrt(1.-d.x*d.x),d.y,.5+.5*h.z);
+    vec3 q=x*d.x+cross(h,x)*d.y+h*sqrt(max(0.,1.-dot(d,d)));
+    return reflect(-v,f*normalize(vec3(a*q.xy,max(0.,q.z))));
+}
+float smith(float c,float a){return 2.*c/(c+sqrt(c*c+a*a*(1.-c*c)));}
+float ggx(vec3 n,float a,vec3 v,vec3 l,vec3 h,out float pdf){
+    float nv=dot(n,v),nl=dot(n,l);
+    pdf=0.;
+    if(nv<=0.||nl<=0.)return 0.;
+    float nh=max(0.,dot(n,h));
+    float D=square(a)/(PI*square(1.-nh*nh+square(a*nh)));
+    pdf=D*smith(nv,a)/(4.*nv);
+    return pdf*smith(nl,a);
+}
+vec3 probabilities(BSDF b){
+    float c=b.coat*.25,s=b.metal<0.?0.:mix(.45,.95,b.metal);
+    return vec3((1.-s)*(1.-c),s*(1.-c),c);
+}
+vec3 scatter(BSDF b,vec3 v){
+    vec3 p=probabilities(b);
+    float u=random01();
+    if(u<p.x){
+        vec2 d=disk();
+        return frame(b.n)*vec3(d,sqrt(1.-dot(d,d)));
+    }
+    return u<p.x+p.y?visible(b.n,v,b.alpha):visible(b.coatN,v,b.coatA);
+}
+// Return f times projected cosine. Keep diffuse and specular separate for light scales.
+vec3 evalBSDF(BSDF b,vec3 v,vec3 l,out vec3 spec,out float pdf){
+    float nl=max(0.,dot(b.n,l)),nv=max(0.,dot(b.n,v));
+    pdf=nl/PI;
+    spec=vec3(0);
+    if(b.metal<0.)return b.base*pdf;
+    vec3 h=normalize(v+l);
+    float a,c,f=pow(clamp(1.-dot(v,h),0.,1.),5.);
+    vec3 f0=mix(mix(vec3(.04),b.base,b.metal),vec3(.02),b.puddle);
+    vec3 F=mix(f0,vec3(1),f);
+    float coat=b.coat*mix(.04,1.,f);
+    spec=b.transmission*F*ggx(b.n,b.alpha,v,l,h,a);
+    float inv=1./max(.001,square(b.sheenR));
+    float charlie=(2.+inv)*pow(max(0.,1.-square(dot(b.n,h))),.5*inv)/(2.*PI);
+    spec+=b.sheen*charlie*nl/max(.0001,4.*(nl+nv-nl*nv));
+    spec=spec*(1.-coat)+coat*ggx(b.coatN,b.coatA,v,l,h,c);
+    pdf=dot(probabilities(b),vec3(pdf,a,c));
+    return b.transmission*b.base*(1.-b.metal)*(1.-F)*(1.-coat)*nl/PI;
+}
+)"

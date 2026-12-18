@@ -55,6 +55,9 @@ namespace Kans
         void           SetJitter(glm::vec2 jitter) { m_Jitter = jitter; }
         std::shared_ptr<FogState>&           GetFogStorage() { return m_Fog; }
         std::shared_ptr<ClusterLightStorage>& GetClusterLightStorage() { return m_ClusterLights; }
+        std::shared_ptr<struct PathHistory> Path;
+        uint32_t PathSamples = 0;
+        double PathSeconds = 0;
         TemporalState& GetTemporalState();
         std::shared_ptr<RayShadowState> RayShadows;
         std::shared_ptr<AutoExposurePass>&   GetAutoExposure() { return m_AutoExposure; }

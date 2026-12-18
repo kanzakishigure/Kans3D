@@ -1,0 +1,271 @@
+#include "../RenderWorld.h"
+#include "../Resource/RenderAssetCache.h"
+#include "RayTracingScene.h"
+
+namespace Kans
+{
+    struct PathHistory
+    {
+        RenderHardware::Handle<RenderHardware::Texture>         Sum, Resolved;
+        RenderHardware::Handle<RenderHardware::Buffer>          Distribution;
+        RenderHardware::Handle<RenderHardware::ComputePipeline> Kernel[2];
+        std::chrono::steady_clock::time_point                   Started;
+        uint64_t                                                Hash = 0, SkyHash = 0;
+    };
+
+    static bool TraceReference(RenderGraph& graph, RenderFrame& frame)
+    {
+        using namespace RenderHardware;
+        auto&                target = frame.Output;
+        auto&                view   = frame.View;
+        auto&                cfg    = view.PathTracer;
+        auto                 device = frame.GetDevice();
+        RayTracingStatistics stats {};
+        RayTracingScene::Declare(graph, frame.World, view, target, device, stats, true);
+        auto scene = frame.World.ReferenceScene;
+        if (!target.Path)
+            target.Path = std::make_shared<PathHistory>();
+        auto& state = *target.Path;
+        struct Source
+        {
+            glm::vec4  Position {}, Direction {}, Energy {}, AxisX {}, AxisY {}, Scales {1};
+            glm::uvec4 Info {};
+        };
+        std::vector<Source> lights;
+        auto                add = [&](const auto& l, glm::vec3 rgb, float power, uint32_t type) -> Source& {
+            auto& row  = lights.emplace_back();
+            row.Energy = {rgb, glm::dot(rgb, glm::vec3(.2126f, .7152f, .0722f)) * power};
+            row.Scales = {l.DiffuseScale, l.SpecularScale, 0, 0};
+            row.Info.x = type;
+            return row;
+        };
+        const auto& sun = view.Scene.dirLight;
+        if (view.Scene.HasDirectionalLight && glm::length(sun.Dirction) > 0)
+        {
+            float radius  = glm::radians(sun.Shadows.AngularRadius);
+            float width   = 2 * std::pow(std::sin(radius * .5f), 2.f);
+            auto  energy  = LightRadiance(sun);
+            auto& row     = add(sun, energy, 1, 0);
+            row.Direction = {-glm::normalize(sun.Dirction), width};
+            if (width > 0)
+                row.Energy = {energy / (LightPi * width * (2 - width)), row.Energy.w};
+        }
+        auto sphere = [&](const auto& l, float angle) -> Source& {
+            auto& row       = add(l, LightRadiance(l, ToCandela(l.Intensity, l.Unit, angle)), angle, 1);
+            row.Position    = {l.Position, l.Range};
+            row.Direction.w = -1;
+            row.AxisX.w     = l.Shadows.SourceRadius;
+            return row;
+        };
+        for (auto& l : view.Scene.pointLights)
+            sphere(l, PointSolidAngle());
+        for (auto& l : view.Scene.spotLights)
+        {
+            auto& row     = sphere(l, SpotSolidAngle(l.InnerConeAngle, l.OuterConeAngle));
+            row.Direction = {glm::normalize(l.Direction), glm::cos(glm::radians(l.OuterConeAngle))};
+            row.AxisY.w   = glm::cos(glm::radians(l.InnerConeAngle));
+        }
+        for (auto& l : view.Scene.areaLights)
+        {
+            bool  disc    = l.Shape == AreaLightShape::Disc;
+            float area    = AreaLightArea(l.Shape, l.Width, l.Height, l.Radius);
+            auto& row     = add(l,
+                                LightRadiance(l, AreaLightRadiance(l.Intensity, l.Unit, area, l.TwoSided)),
+                                LightPi * area * (l.TwoSided ? 2 : 1),
+                                disc ? 3 : 2);
+            row.Position  = {l.Position, l.Range};
+            row.Direction = {glm::normalize(glm::cross(l.Right, l.Up)), 0};
+            row.AxisX     = {l.Right * (disc ? l.Radius : l.Width * .5f), area};
+            row.AxisY     = {l.Up * (disc ? l.Radius : l.Height * .5f), 0};
+            row.Info.w    = l.TwoSided;
+        }
+        uint32_t analytic = uint32_t(lights.size());
+        auto     surfaces = scene->Surfaces;
+        uint64_t hash     = 14695981039346656037ull;
+        auto     mix      = [&](const auto& value) {
+            auto bytes = reinterpret_cast<const unsigned char*>(&value);
+            for (size_t i = 0; i < sizeof(value); ++i)
+                hash = (hash ^ bytes[i]) * 1099511628211ull;
+        };
+        for (uint32_t i = 0; i < surfaces.size(); ++i)
+        {
+            auto& g = scene->Geometries()[i];
+            auto& s = surfaces[i];
+            mix(g);
+            mix(s);
+            glm::vec3 emission = glm::vec3(g.Emission) * g.Emission.w;
+            if (glm::length(emission) <= 0)
+                continue;
+            s.Data.z = uint32_t(lights.size());
+            for (uint32_t j = 0; j < s.Data.y; ++j)
+            {
+                auto& row  = lights.emplace_back();
+                row.Energy = {emission, 0};
+                row.Info   = {4, i, j, 1};
+            }
+        }
+        for (auto& instance : scene->Instances())
+            mix(instance.Mask);
+        for (auto& light : lights)
+            mix(light);
+        for (auto& image : scene->AlphaImages())
+            mix(image.get());
+        const auto maps = frame.GetMaterialEnvironment();
+        auto sky = maps[1];
+        auto brdf = maps[2];
+        auto& settings = view.Environment;
+        float angle    = glm::radians(settings.Rotation);
+        bool  mapped   = cfg.Environment && view.EnvironmentMaps.RadianceMap;
+        struct Params
+        {
+            glm::mat4  Inverse;
+            glm::vec4  Environment, Background;
+            glm::uvec4 Samples, Counts;
+            glm::vec4  Options;
+        } params {glm::inverse(frame.SceneProjection() * view.Scene.sceneCamera.viewMatrix),
+                  {mapped ? settings.DiffuseIntensity : 1.f,
+                   mapped ? settings.SpecularIntensity : 1.f,
+                   std::cos(angle),
+                   std::sin(angle)},
+                  {cfg.Environment ? settings.BackgroundColor : glm::vec3(0), mapped ? settings.SkyboxIntensity : 1.f},
+                  {0, 0, cfg.MaxBounces, cfg.Seed},
+                  {lights.size(), analytic, cfg.Strategy % 3, cfg.Environment},
+                  {cfg.FireflyClamp, float(mapped), float(cfg.Strategy == 3), settings.SurfaceWetness}};
+        mix(brdf.get());
+        mix(params);
+        mix(cfg);
+        mix(view.Scene.sceneCamera.Position);
+        mix(sky.get());
+        mix(target.GetSize());
+        bool reset = !state.Sum || state.Hash != hash;
+        if (reset)
+        {
+            state.Hash         = hash;
+            state.Started      = std::chrono::steady_clock::now();
+            target.PathSamples = 0;
+        }
+        uint32_t batch = std::max(1u, cfg.SamplesPerFrame);
+        if (cfg.MaxSamples)
+            batch = std::min(batch, cfg.MaxSamples - target.PathSamples);
+        if (!batch)
+            return false;
+        params.Samples.x = target.PathSamples;
+        params.Samples.y = batch;
+        auto desc        = target.GetHDR()->GetDesc();
+        if (!state.Sum || state.Sum->GetDesc().Width != desc.Width || state.Sum->GetDesc().Height != desc.Height)
+        {
+            desc.PixelFormat = Format::RGBA32Float;
+            desc.Usage       = RenderHardware::TextureUsage::Storage | RenderHardware::TextureUsage::CopySource;
+            state.Sum        = device->CreateTexture(desc);
+            desc.PixelFormat = Format::RGBA16Float;
+            state.Resolved   = device->CreateTexture(desc);
+        }
+        hash = 14695981039346656037ull;
+        mix(sky.get());
+        mix(params.Environment);
+        mix(params.Background);
+        mix(params.Options.z);
+        mix(mapped);
+        size_t bytesNeeded = (8192 + lights.size()) * sizeof(float);
+        bool   allocate    = !state.Distribution || state.Distribution->GetDesc().Bytes < bytesNeeded;
+        if (allocate)
+            state.Distribution = device->CreateBuffer({bytesNeeded, BufferUsage::Storage});
+        uint32_t phase  = allocate || hash != state.SkyHash ? 1u : 2u;
+        state.SkyHash   = hash;
+        auto  materials = scene->MaterialGroup();
+        auto& selected  = state.Kernel[materials ? 1 : 0];
+        if (!selected)
+        {
+            std::string shader =
+#include "PathSurface.inl"
+                ;
+            shader +=
+#include "PathLighting.inl"
+                ;
+            if (materials)
+                shader.insert(shader.find('#', shader.find("460")), "#define MATERIALS\n");
+            auto& data = GetInternalComputeShaderData("Reference path tracing", shader);
+            if (auto error = std::get_if<AssetError>(&data))
+                throw std::runtime_error(error->Message);
+            using B     = BindingType;
+            auto layout = device->CreateBindGroupLayout({0,
+                                                         {{0, B::AccelerationStructure},
+                                                          {1, B::StorageTexture},
+                                                          {2, B::ReadOnlyStorageBuffer},
+                                                          {3, B::ReadOnlyStorageBuffer},
+                                                          {4, B::ReadOnlyStorageBuffer},
+                                                          {5, B::StorageTexture},
+                                                          {6, B::CombinedTextureSampler},
+                                                          {7, B::ReadOnlyStorageBuffer},
+                                                          {8, B::StorageBuffer},
+                                                          {9, B::UniformBuffer},
+                                                          {10, B::CombinedTextureSampler}}});
+            std::vector<Handle<BindGroupLayout>> layouts {layout};
+            if (materials)
+                layouts.push_back(view.Assets->GetBindlessMaterialLayout());
+            selected = device->CreateComputePipeline(
+                {device->CreateShader(std::get<ShaderData>(data)), layouts, 4, "Reference path tracing"});
+        }
+        auto upload = [&](const void* data, size_t bytes, BufferUsage usage = BufferUsage::Storage) {
+            auto buffer = device->CreateBuffer({std::max<size_t>(bytes, 16), usage, MemoryUsage::Upload});
+            if (bytes)
+                buffer->Write(0, data, bytes);
+            return buffer;
+        };
+        auto          kernel = selected;
+        BindGroupDesc group {kernel->GetDesc().GroupLayouts.front()};
+        group.Entries = {{0},
+                         {1},
+                         {2, scene->InstanceBuffer()},
+                         {3, scene->GeometryBuffer()},
+                         {4, upload(surfaces.data(), surfaces.size() * sizeof(RayTracingScene::SectionInfo))},
+                         {5},
+                         {6, {}, 0, 0, sky, frame.Services.GetMaterialEnvironmentSampler()},
+                         {7, upload(lights.data(), lights.size() * sizeof(Source))},
+                         {8, state.Distribution},
+                         {9, upload(&params, sizeof(params), BufferUsage::Uniform)},
+                         {10, {}, 0, 0, brdf, frame.Services.GetMaterialEnvironmentSampler()}};
+        group.Entries[0].Structure       = scene->TopLevel();
+        group.Entries[1].TextureResource = state.Resolved;
+        group.Entries[5].TextureResource = state.Sum;
+        group.Entries[1].Subresource = group.Entries[5].Subresource = TextureSubresource {};
+        auto bindings                                               = device->CreateBindGroup(group);
+        auto cdf      = graph.ImportBuffer("Path sampling distribution", state.Distribution);
+        auto dispatch = [=](RenderGraphContext& c, uint32_t phase) {
+            c.Commands.BindComputePipeline(kernel);
+            c.Commands.BindGroup(bindings);
+            if (materials)
+                c.Commands.BindGroup(materials);
+            for (auto& image : scene->AlphaImages())
+                if (image)
+                    c.Commands.UseBindlessTexture(image);
+            c.Commands.PushConstants(0, &phase, sizeof(phase));
+            c.Commands.Dispatch(phase ? 1 : (desc.Width + 7) / 8, phase ? 1 : (desc.Height + 7) / 8);
+        };
+        auto                  table    = graph.ImportBuffer("Ray tracing TLAS", scene->InstanceBuffer());
+        auto                  geometry = graph.ImportBuffer("Ray tracing geometry", scene->GeometryBuffer());
+        auto                  map      = graph.ImportTexture("Path environment", sky);
+        std::vector<GraphUse> uses {
+            {table, GraphAccess::StorageRead}, {geometry, GraphAccess::StorageRead}, {map, GraphAccess::SampledRead}};
+        if (reset)
+        {
+            auto init = uses;
+            init.push_back({cdf, phase == 1 ? GraphAccess::StorageWrite : GraphAccess::StorageReadWrite});
+            graph.AddPass(
+                "Reference light distribution", GraphPassKind::Compute, init, [=](auto& c) { dispatch(c, phase); });
+        }
+        uses.push_back({graph.ImportTexture("Reference BRDF LUT", brdf), GraphAccess::SampledRead});
+        uses.push_back({cdf, GraphAccess::StorageRead});
+        uses.push_back({graph.ImportTexture("Path accumulation", state.Sum), GraphAccess::StorageReadWrite});
+        auto resolved = graph.ImportTexture("Path radiance", state.Resolved);
+        auto hdr      = graph.ImportTexture("SceneHDR", target.GetHDR());
+        uses.push_back({resolved, GraphAccess::StorageWrite});
+        graph.AddPass("Reference paths", GraphPassKind::Compute, uses, [=](auto& c) { dispatch(c, 0); });
+        graph.AddPass("Reference HDR resolve",
+                      {{resolved, GraphAccess::TransferRead}, {hdr, GraphAccess::TransferWrite}},
+                      [resolved, hdr](auto& c) { c.Commands.CopyTexture(c.Texture(resolved), {}, c.Texture(hdr)); });
+        target.PathSamples += batch;
+        target.PathSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - state.Started).count();
+        return true;
+    }
+} // namespace Kans

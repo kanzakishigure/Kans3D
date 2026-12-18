@@ -54,7 +54,9 @@ uint KansVertex(KansGeometry g, uint i) {
 }
 #ifdef KANS_RAY_ALPHA
 #extension GL_EXT_nonuniform_qualifier : require
+#ifndef KANS_PATH
 layout(set=1,binding=1) uniform sampler2D kans_MaterialTextures[];
+#endif
 vec2 KansUV(KansGeometry g, uint i) {
     uint base = (KansVertex(g, i) * g.stride + g.uvOffset) / 4u;
     return vec2(g.vertices.values[base], g.vertices.values[base+1]);
@@ -64,7 +66,15 @@ bool KansAlphaPass(uint instance, uint geometry, uint primitive, vec2 b) {
     if (g.alphaTexture == 0xffffffffu) return true;
     uint i = primitive * 3u;
     vec2 uv = KansUV(g,i) * (1.0-b.x-b.y) + KansUV(g,i+1) * b.x + KansUV(g,i+2) * b.y;
+#ifdef KANS_PATH
+    uint row = surfaces[records[instance].z + geometry].data.x;
+    if (row != 0xffffffffu)
+        uv = uv * kans_Materials[row].Parameters.UVTiling + kans_Materials[row].Parameters.UVOffset;
+#endif
     float alpha = textureLod(kans_MaterialTextures[nonuniformEXT(g.alphaTexture)], uv, 0.0).a;
+#ifdef KANS_PATH
+    if (g.cutoff < 0.) return random01() < alpha * g.factor;
+#endif
     return alpha * g.factor >= g.cutoff;
 }
 #endif
@@ -183,7 +193,9 @@ void KansApplyWetness(float wet, float puddle, float metal, vec3 geometric,
 #define KANS3D_STANDARD_MATERIAL_GLSL
 #ifdef KANS_BINDLESS_STANDARD
 #extension GL_EXT_nonuniform_qualifier : require
+#ifndef KANS_PATH
 layout(location = 5) flat in uint kans_MaterialIndex;
+#endif
 struct KansStandardParameters
 #else
 layout(set = 1, binding = 0, std140) uniform StandardParameters

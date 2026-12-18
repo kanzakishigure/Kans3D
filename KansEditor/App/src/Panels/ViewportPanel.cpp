@@ -1649,8 +1649,8 @@ namespace Kans
                   ViewportMenu::Camera,
                   "##ViewportCamera");
             ImGui::SameLine();
-            const char* modeNames[] = {"Lit", "Base color", "Normals", "Wireframe", "Cascades", "Ray traced instances", "Reflection probe weights", "Indirect diffuse", "Ray traced shadow mask"};
-            const char* mode        = modeNames[std::clamp(int(m_ViewMode), 0, 8)];
+            const char* modeNames[] = {"Lit", "Base color", "Normals", "Wireframe", "Cascades", "Ray traced instances", "Reflection probe weights", "Indirect diffuse", "Ray traced shadow mask", "Path traced (reference)"};
+            const char* mode        = modeNames[std::clamp(int(m_ViewMode), 0, 9)];
             opens(tight ? ToolButton("##ViewMode", ICON_FA_SUN, "View Mode") :
                           Widgets::TextButton(ICON_FA_SUN, mode, "View Mode", false, true),
                   ViewportMenu::ViewMode,
@@ -1670,6 +1670,52 @@ namespace Kans
                   "##ViewportOptions");
         });
         m_RightToolbarWidths[tight ? 1 : 0] = end - start;
+        if (m_ViewMode == SceneViewMode::PathTraced && m_Client)
+        {
+            OverlayGroup({left, top + Px(40.f)}, [&] {
+                auto& cfg = m_Client->PathTracer;
+                if (ToolButton("##PathOptions", ICON_FA_GEAR, "Path tracer settings"))
+                    ImGui::OpenPopup("Reference settings");
+                ImGui::SetNextWindowPos({ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + Px(8.f)});
+                ImGui::SetNextWindowSize({Px(340.f), 0.f});
+                if (ImGui::BeginPopup("Reference settings"))
+                {
+                    PropertyGrid::Begin("PathTracer", 160.f);
+                    const auto integer = [](const char* label, uint32_t& value, uint32_t lower, uint32_t upper,
+                                            const char* tooltip = nullptr) {
+                        if (!PropertyGrid::Row(label, tooltip))
+                            return;
+                        ImGui::PushID(label);
+                        ImGui::DragScalar("##value", ImGuiDataType_U32, &value, 1.f, &lower, &upper, "%u",
+                                          ImGuiSliderFlags_AlwaysClamp);
+                        ImGui::PopID();
+                    };
+                    integer("Max samples", cfg.MaxSamples, 0, 1000000, "0 = unlimited");
+                    integer("Samples per frame", cfg.SamplesPerFrame, 1, 64);
+                    integer("Max bounces", cfg.MaxBounces, 0, 64);
+                    if (PropertyGrid::Float("Firefly clamp", cfg.FireflyClamp, .1f, 0.f, 10000.f,
+                                            cfg.FireflyClamp > 0 ? "%.1f (biased)" : "Off"))
+                        cfg.FireflyClamp = std::clamp(cfg.FireflyClamp, 0.f, 10000.f);
+                    bool environment = cfg.Environment != 0;
+                    if (PropertyGrid::Checkbox("Environment", environment))
+                        cfg.Environment = environment;
+                    PropertyGrid::End();
+                    ImGui::Separator();
+                    if (Widgets::TextButton(ICON_FA_ROTATE_RIGHT, "Restart", "Restart accumulation"))
+                        ++cfg.Restart;
+                    ImGui::EndPopup();
+                }
+                const double seconds = m_Client->PathSeconds();
+                const auto   count   = m_Client->PathSamples();
+                ImGui::SameLine();
+                ImGui::Text("samples %u / %s   %.1f/s   %.1fs%s",
+                            count,
+                            cfg.MaxSamples ? std::to_string(cfg.MaxSamples).c_str() : "unlimited",
+                            seconds > 0 ? count / seconds : 0.,
+                            seconds,
+                            cfg.FireflyClamp > 0 ? "  biased" : "");
+            });
+        }
     }
 
     void ViewportPanel::DrawMenuPopup(EditorMenus::ViewportMenu menu, const char* id)
@@ -1770,6 +1816,7 @@ namespace Kans
             case Item::ModeNormals:
             case Item::ModeWireframe:
             case Item::ModeRayTracedInstances:
+            case Item::ModePathTraced:
             case Item::ModeRayTracedShadowMask:
             case Item::ModeProbeWeights:
             case Item::ModeIndirectDiffuse:
@@ -1781,7 +1828,7 @@ namespace Kans
                                                    SceneViewMode::ShadowCascades,
                                                    SceneViewMode::RayTracedInstances,
                                                    SceneViewMode::ReflectionProbeWeights, SceneViewMode::IndirectDiffuse,
-                                                   SceneViewMode::RayTracedShadowMask};
+                                                   SceneViewMode::RayTracedShadowMask, SceneViewMode::PathTraced};
                 const auto          mode        = modes[size_t(entry.Id) - size_t(Item::ModeLit)];
                 const char*         unavailable = nullptr;
                 if (mode == SceneViewMode::IndirectDiffuse && (!m_Scene || !RenderHardware::FindSharedDevice() ||
@@ -1794,6 +1841,12 @@ namespace Kans
                         unavailable = "The device does not support cube arrays.";
                     else if (m_Scene && !m_Scene->GetRenderWorld().Settings.ReflectionProbes.Enabled)
                         unavailable = "Reflection probes are disabled for this scene.";
+                }
+                if (mode == SceneViewMode::PathTraced)
+                {
+                    auto device = RenderHardware::FindSharedDevice();
+                    if (!device || !device->GetRayTracingCapabilities().RayQuery)
+                        unavailable = "Reference rendering requires ray queries.";
                 }
                 if (mode == SceneViewMode::RayTracedInstances || mode == SceneViewMode::RayTracedShadowMask)
                 {

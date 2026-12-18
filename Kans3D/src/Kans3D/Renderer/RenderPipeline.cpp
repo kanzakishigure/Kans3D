@@ -17,6 +17,7 @@
 #include "Passes/Fsr3Upscaler.h"
 #include "RenderFrame.h"
 #include "Temporal.h"
+#include "RayTracing/PathTracer.inl"
 
 namespace Kans
 {
@@ -348,6 +349,14 @@ namespace Kans
     {
         KANS_PROFILE_SCOPE("Forward pipeline passes");
         PreparePostMaterials(renderer);
+        if (renderer.View.DebugMode == SceneViewMode::PathTraced)
+        {
+            if (!TraceReference(graph, renderer)) return;
+            Begin(graph, renderer);
+            renderer.DeferToneMapping = renderer.PostProcessHDR = true;
+            Finish(graph, renderer);
+            return;
+        }
         const auto& view = renderer.View;
         if (HasSpotBeams(renderer) || (view.HalfResolutionEffects && view.Environment.Fog.Enabled))
             renderer.Output.EnsureSampledDepth();

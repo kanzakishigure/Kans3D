@@ -17,6 +17,13 @@ namespace Kans
     {
     friend struct RenderFrame;
     public:
+        struct SectionInfo
+        {
+            glm::mat4 Transform;
+            glm::uvec4 Data; // material row, triangle count, first emitter, reserved
+        };
+        std::vector<SectionInfo> Surfaces;
+        const auto& MaterialGroup() const { return m_Materials; }
         struct Record
         {
             uint32_t EntityLow, EntityHigh, Geometry, FirstMaterialSlot;

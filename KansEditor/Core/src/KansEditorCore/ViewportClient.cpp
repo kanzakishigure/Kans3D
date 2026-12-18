@@ -122,6 +122,7 @@ namespace Kans
             view.Scene.sceneCamera.camera     = camera;
             view.DebugMode                    = m_ViewMode;
             view.ShadowMaskSlice = ShadowMaskSlice;
+            view.PathTracer = PathTracer;
             view.Grid                         = m_Grid;
             view.AntiAliasing                 = camera.GetAntiAliasing();
             view.Debug                        = m_Debug;

@@ -105,7 +105,7 @@ namespace Kans
         Wireframe,
         ShadowCascades,
         RayTracedInstances,
-        ReflectionProbeWeights, IndirectDiffuse, RayTracedShadowMask
+        ReflectionProbeWeights, IndirectDiffuse, RayTracedShadowMask, PathTraced
     };
     struct PrefabPreview
     {
@@ -266,6 +266,12 @@ namespace Kans
         std::shared_ptr<const GpuShader>           Shader;
         std::shared_ptr<const GpuMaterialBindings> Bindings;
     };
+    struct PathTracerSettings
+    {
+        uint32_t MaxSamples = 1024, SamplesPerFrame = 1, MaxBounces = 8, Seed = 1, Restart = 0;
+        float FireflyClamp = 0;
+        uint32_t Environment = 1, Strategy = 0; // 0 MIS, 1 light only, 2 BSDF only
+    };
     struct RenderView
     {
         bool CapturingIrradiance = false;
@@ -355,6 +361,7 @@ namespace Kans
         bool                                 UseWorldEnvironment = true;
         bool                                 UseVolumes = true;
         glm::uvec2                         Viewport {0};
+        PathTracerSettings PathTracer;
         SceneViewMode                      DebugMode = SceneViewMode::Lit;
         std::unordered_set<AssetID>          UnresolvedMeshes;
         std::vector<ViewMeshSubmission>    Meshes;

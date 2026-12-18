@@ -699,7 +699,11 @@ namespace Kans
         RenderFrame*                 rendering = &frame;
         {
             KANS_PROFILE_SCOPE("Prepare render view targets");
-            const auto requestedAA = view.AntiAliasing.value_or(view.Scene.sceneCamera.camera.GetAntiAliasing());
+            const bool reference = view.DebugMode == SceneViewMode::PathTraced;
+            if (reference && !m_Device->GetRayTracingCapabilities().RayQuery)
+                throw std::runtime_error("Reference rendering requires ray queries");
+            if (!reference) { target.Path.reset(); target.PathSamples = 0; }
+            const auto requestedAA = reference ? AntiAliasing::None : view.AntiAliasing.value_or(view.Scene.sceneCamera.camera.GetAntiAliasing());
             uint32_t   supportedAA = 15;
             for (const auto& color : target.GetColors())
                 supportedAA &= m_Device->GetSupportedSampleCounts(color->GetDesc());
@@ -742,7 +746,7 @@ namespace Kans
             }
             statistics.RenderSize  = renderSize;
             statistics.DisplaySize = view.Viewport;
-            if (view.EffectiveAA != AntiAliasing::TAA && target.GetFsr3Upscaler())
+            if (!reference && view.EffectiveAA != AntiAliasing::TAA && target.GetFsr3Upscaler())
             {
                 target.ReleaseFsr3Upscaler();
                 // The general pool intentionally retains allocations on empty graphs. An AA-mode
@@ -828,7 +832,8 @@ namespace Kans
                     KANS_PROFILE_SCOPE("Prepare render pipeline");
                     pipeline->Prepare(rendering->View);
                     // Resolve the effective environment and visible material receivers before allocating GI.
-                    PrepareIrradianceVolumes(*rendering, target, statistics.IrradianceVolumes);
+                    if (view.DebugMode != SceneViewMode::PathTraced)
+                        PrepareIrradianceVolumes(*rendering, target, statistics.IrradianceVolumes);
                     if (sceneView)
                     {
                         view          = *sceneView;
@@ -836,9 +841,10 @@ namespace Kans
                         pipeline->Prepare(view);
                     }
                 }
-                rendering->SelectRayShadows();
+                const bool realtime = view.DebugMode != SceneViewMode::PathTraced;
+                if (realtime) rendering->SelectRayShadows();
 
-                rendering->TraceReflections = rendering->Samples == 1 && rendering->View.Assets &&
+                rendering->TraceReflections = realtime && rendering->Samples == 1 && rendering->View.Assets &&
                     rendering->View.Environment.Reflections.Method == ReflectionMethod::RayTraced &&
                     RayTracingScene::Available(*m_Device, world);
                 // Only Standard opaque/masked draws can populate the receiver surface. In
@@ -856,7 +862,7 @@ namespace Kans
                         return bindings && IsStandardShader(bindings->Shader);
                     });
                 }
-                if (!rendering->TraceReflections)
+                if (realtime && !rendering->TraceReflections)
                 {
                     auto& state = rendering->Output.GetTemporalState();
                     if (state.RayReflections) state.ReflectionValid = false;
@@ -865,7 +871,7 @@ namespace Kans
                 }
                 {
                     KANS_PROFILE_SCOPE("Prepare temporal rendering");
-                    rendering->PrepareTemporal();
+                    if (realtime) rendering->PrepareTemporal();
                 }
                 if (view.Debug.CaptureGraph)
                 {

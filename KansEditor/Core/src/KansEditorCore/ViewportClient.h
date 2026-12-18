@@ -61,6 +61,9 @@ namespace Kans
         void              SetReflectionDebug(int mode) { m_ReflectionDebug = mode; }
         void              SetAmbientOcclusionDebug(bool enabled) { m_AmbientOcclusionDebug = enabled; }
         void              SetBentNormalsDebug(bool enabled) { m_BentNormalsDebug = enabled; }
+        PathTracerSettings PathTracer;
+        uint32_t PathSamples() const { return m_Target->PathSamples; }
+        double PathSeconds() const { return m_Target->PathSeconds; }
         uint32_t ShadowMaskSlice = 0;
         void              SetViewMode(SceneViewMode mode) { m_ViewMode = mode; }
         // The editor view's grid look; its plane follows the camera (see RenderEditor).
