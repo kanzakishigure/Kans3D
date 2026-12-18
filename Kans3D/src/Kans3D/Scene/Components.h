@@ -204,6 +204,25 @@ namespace Kans
         std::string NodeKey;
     };
     enum class IrradianceOrder { L1 = 1, L2 = 2 };
+    enum class VolumeShape { Global, Box, Sphere };
+    struct VolumeComponent
+    {
+        AssetID Profile;
+        VolumeShape Shape = VolumeShape::Global;
+        glm::vec3 HalfExtents {1};
+        float Radius = 1, BlendDistance = 0, Priority = 0, Weight = 1;
+        bool Enabled = true;
+
+        float EffectiveWeight(const glm::mat4& transform, glm::vec3 position) const;
+        bool operator==(const VolumeComponent& b) const
+        {
+            return Profile == b.Profile && Shape == b.Shape && HalfExtents == b.HalfExtents &&
+                   Radius == b.Radius && BlendDistance == b.BlendDistance && Priority == b.Priority &&
+                   Weight == b.Weight && Enabled == b.Enabled;
+        }
+        bool operator!=(const VolumeComponent& b) const { return !(*this == b); }
+    };
+
     enum class IrradianceVolumeMode { Baked, Realtime };
     struct IrradianceVolumeComponent
     {
@@ -321,6 +340,7 @@ namespace Kans
         std::optional<ParticleSystemComponent>      Particles;
         std::optional<VehicleComponent>             Vehicle;
         std::optional<ReflectionProbeComponent>     ReflectionProbe;
+        std::optional<VolumeComponent>     Volume;
         std::optional<IrradianceVolumeComponent>     IrradianceVolume;
         std::optional<WindZoneComponent>            GlobalWind;
         std::optional<AudioSourceComponent>         AudioSource;
@@ -345,7 +365,7 @@ namespace Kans
             return !LocalTransform && Materials.empty() && !Removed && !RenderCustomDepth && !CustomStencil &&
                    !CullScreenSize && !UIScreen && !UIWorld && !RigidBody && !BoxCollider && !SphereCollider &&
                    !CapsuleCollider && !MeshCollider && !ForceField && !Ragdoll && !Particles && !Vehicle &&
-                   !ReflectionProbe && !IrradianceVolume && !GlobalWind && !AudioSource && !MusicSet && !AudioReverbZone && !CharacterController &&
+                   !ReflectionProbe && !Volume && !IrradianceVolume && !GlobalWind && !AudioSource && !MusicSet && !AudioReverbZone && !CharacterController &&
                    !AimConstraint && !Joint && !Cloth && !SpringBone && !MotionCollider;
         }
     };
@@ -561,6 +581,7 @@ namespace Kans
                                          DirLightComponent,
                                          PointLightComponent,
                                          ReflectionProbeComponent,
+                                         VolumeComponent,
                                          IrradianceVolumeComponent,
                                          SpotLightComponent,
                                          AreaLightComponent,

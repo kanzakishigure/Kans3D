@@ -109,6 +109,8 @@ namespace Kans
         void                          Extract(RenderView& output, const RenderResource& settings) const;
         // Reuses a flattened snapshot from this frame's resource preparation.
         void Extract(RenderView& output, const RenderResource& settings, const std::unordered_set<UUID>& hidden) const;
+        void ResolveVolumes(RenderView& view) const;
+        mutable std::unordered_set<AssetID> MissingProfiles;
         void CollectLights(SceneInfo& output, const std::unordered_set<UUID>& hidden = {}) const;
         void                             CacheVfxLight(const SceneInfo& info) const;
         std::vector<DrawProxy> CollectDraws(UUID subtree = 0, const std::unordered_set<UUID>& hidden = {}) const;

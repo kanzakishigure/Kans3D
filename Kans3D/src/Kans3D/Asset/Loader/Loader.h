@@ -28,6 +28,7 @@ namespace Kans
         std::variant<Ref<VideoClipAsset>, AssetError> Load(const AssetLoadContext&) const;
     };
 
+    class VolumeProfileAsset;
     class AudioAttenuationAsset;
     class AudioHRTFAsset;
 
@@ -38,6 +39,12 @@ namespace Kans
         std::variant<Ref<AudioHRTFAsset>, AssetError> Load(const AssetLoadContext&) const;
     };
 
+    template<>
+    class Loader<VolumeProfileAsset>
+    {
+    public:
+        std::variant<Ref<VolumeProfileAsset>, AssetError> Load(const AssetLoadContext&) const;
+    };
     template<>
     class Loader<AudioAttenuationAsset>
     {

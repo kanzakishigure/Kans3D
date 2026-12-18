@@ -464,7 +464,7 @@ void main(){
             // Skybox visibility and background exposure do not affect traced rays.
             const DynamicGIStorage::SkyLighting sky {
                 view.EnvironmentMaps.RadianceMap, view.Environment.DiffuseIntensity, view.Environment.Rotation};
-            if ((components && shared->Sky != sky) || components != shared->Grids.size() ||
+            if ((components && shared->Sky.RequiresReset(sky)) || components != shared->Grids.size() ||
                 !std::equal(grids.begin(), grids.begin() + components, shared->Grids.begin(),
                     [](const auto& a, const auto& b) {
                         return a.Id == b.Id && a.Lattice.Size == b.Lattice.Size &&
@@ -472,14 +472,15 @@ void main(){
                     }))
             {
                 *shared = {};
-                shared->Sky = sky;
                 shared->Grids.assign(grids.begin(), grids.begin() + components);
                 for (auto& grid : shared->Grids)
                     shared->Count += grid.Lattice.Count();
                 shared->Inactive.resize(shared->Count);
             }
             s.Reset = !s.Atlas || grids.size() != s.Grids.size();
-            const bool skyChanged = s.Sky != sky;
+            shared->Sky = sky;
+            const bool skyChanged = s.Sky.RequiresReset(sky);
+            s.AdaptingSky = !skyChanged && s.Sky != sky;
             if (skyChanged)
                 s.Frame = 0;
             s.Sky = sky;

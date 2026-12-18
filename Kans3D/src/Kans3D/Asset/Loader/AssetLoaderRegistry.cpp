@@ -6,6 +6,7 @@
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Asset/Runtime/ShaderData.h"
 #include "Kans3D/Asset/Runtime/TextureData.h"
+#include "Kans3D/Scene/VolumeProfile.h"
 #include "Kans3D/Audio/AudioAttenuation.h"
 #include "Kans3D/Audio/AudioBusLayout.h"
 #include "Kans3D/Audio/AudioEvent.h"
@@ -82,6 +83,7 @@ namespace Kans
     AssetLoaderRegistry AssetLoaderRegistry::CreateDefault()
     {
         AssetLoaderRegistry registry;
+        registry.m_Decoders.emplace(VolumeProfileAsset::GetStaticType(), Decode<VolumeProfileAsset>);
         registry.m_Decoders.emplace(AudioAttenuationAsset::GetStaticType(), Decode<AudioAttenuationAsset>);
         registry.m_Decoders.emplace(AudioEventAsset::GetStaticType(), Decode<AudioEventAsset>);
         registry.m_Decoders.emplace(MusicSetAsset::GetStaticType(), Decode<MusicSetAsset>);

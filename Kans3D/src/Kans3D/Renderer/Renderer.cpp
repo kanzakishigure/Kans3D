@@ -645,6 +645,7 @@ namespace Kans
             const bool sceneEnvironment = view.UseWorldEnvironment && world.Environment.has_value();
             if (view.UseWorldEnvironment)
                 view.Environment = world.Environment.value_or(EnvironmentSettings {});
+            world.ResolveVolumes(view);
             const auto path = view.EnvironmentPath.value_or(
                 sceneEnvironment ? (world.Environment->Map.empty() ? std::filesystem::path {} :
                                                                      world.EnvironmentRoot / world.Environment->Map) :

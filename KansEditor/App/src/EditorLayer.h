@@ -31,6 +31,7 @@
 #include "UI/ProjectBrowserWindow.h"
 #include "Panels/ActionMarkersPanel.h"
 #include "Panels/AnimatorGraphPanel.h"
+#include "Kans3D/Scene/VolumeProfile.h"
 #include "Panels/AudioAttenuationEditorPanel.h"
 #include "Panels/AudioEventEditorWindow.h"
 #include "Panels/AudioMixerPanel.h"
@@ -83,6 +84,7 @@ namespace Kans
         inline constexpr const char* RenderTexture   = "RenderTexture";
         inline constexpr const char* PhysicsMaterial = "PhysicsMaterial";
         inline constexpr const char* AudioMixer                   = "AudioMixer";
+        inline constexpr const char* VolumeProfile = "VolumeProfile";
         inline constexpr const char* AudioAttenuation             = "AudioAttenuation";
         inline constexpr const char* MusicSet                     = "MusicSet";
         inline constexpr const char* ActionMarkers                = "ActionMarkers";
@@ -165,6 +167,12 @@ namespace Kans
         // Content Browser: a new AudioEvent playing the selected audio files, opened in its editor.
         void CreateAudioEventFromClips(const std::vector<std::filesystem::path>& files);
         // Content Browser: a new .audioattenuation (the built-in Inverse model) in `directory`, opened in its editor.
+        AssetID CreateVolumeProfile(const std::filesystem::path& directory, bool inlineEdit = false);
+        void OpenVolumeProfile(const std::filesystem::path& file, bool inlineEdit = false);
+        void DrawVolumeProfile(bool inlineEdit = false);
+        std::filesystem::path m_VolumePath;
+        VolumeProfileData m_VolumeProfile;
+        std::string m_VolumeStatus;
         void CreateAudioAttenuation(const std::filesystem::path& directory);
         // Content Browser: a new .musicset (empty, or one segment with the selected audio files as stems),
         // opened in the Music Set editor.

@@ -160,6 +160,7 @@ namespace Kans
                     return p.TypeShader;
                 case Browser::AssetKind::Scene:
                     return p.TypeScene;
+                case Browser::AssetKind::VolumeProfile:
                 case Browser::AssetKind::AudioAttenuation:
                 case Browser::AssetKind::AudioEvent:
                 case Browser::AssetKind::AudioHRTF:
@@ -741,6 +742,11 @@ namespace Kans
                 m_CreateAudioEvent(m_Current);
             if (ImGui::MenuItem(Label(ICON_FA_PERSON_RUNNING, "Animation Controller").c_str(), nullptr, false, bool(m_CreateController)))
                 m_CreateController(m_Current);
+            if (ImGui::MenuItem(Label(ICON_FA_CUBE, "Volume Profile").c_str(),
+                                nullptr,
+                                false,
+                                bool(m_CreateVolumeProfile)))
+                m_CreateVolumeProfile(m_Current), Refresh();
             if (ImGui::MenuItem(Label(ICON_FA_CHART_LINE, "Audio Attenuation").c_str(),
                                 nullptr,
                                 false,
@@ -1977,6 +1983,8 @@ namespace Kans
                     m_CreateAudioEvent(folder);
                 if (ImGui::MenuItem(Label(ICON_FA_PERSON_RUNNING, "Animation Controller").c_str()) && m_CreateController)
                     m_CreateController(folder);
+                if (ImGui::MenuItem(Label(ICON_FA_CUBE, "Volume Profile").c_str()) && m_CreateVolumeProfile)
+                    m_CreateVolumeProfile(folder), Refresh();
                 if (ImGui::MenuItem(Label(ICON_FA_CHART_LINE, "Audio Attenuation").c_str()) && m_CreateAudioAttenuation)
                     m_CreateAudioAttenuation(folder), Refresh();
                 if (ImGui::MenuItem(Label(ICON_FA_MUSIC, "Music Set").c_str()) && m_CreateMusicSet)

@@ -42,12 +42,20 @@ namespace Kans
         {
             RenderHardware::Handle<RenderHardware::Texture> Radiance;
             float DiffuseIntensity = 0, Rotation = 0;
+            bool RequiresReset(const SkyLighting& other) const
+            {
+                const float scale = std::max(DiffuseIntensity, other.DiffuseIntensity);
+                return Radiance != other.Radiance || (DiffuseIntensity == 0) != (other.DiffuseIntensity == 0) ||
+                       std::abs(DiffuseIntensity - other.DiffuseIntensity) > .1f * std::max(1.f, scale) ||
+                       std::abs(std::remainder(Rotation - other.Rotation, 360.f)) > 5.f;
+            }
             bool operator!=(const SkyLighting& other) const
             {
                 return Radiance != other.Radiance || DiffuseIntensity != other.DiffuseIntensity ||
                        Rotation != other.Rotation;
             }
         };
+        bool AdaptingSky = false;
         SkyLighting Sky;
         // Component probes occupy the prefix of each of the three atlas planes.
         struct Components

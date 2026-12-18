@@ -309,6 +309,7 @@ void main() {
         view.Assets                     = m_Assets;
         view.Viewport                   = options.Size;
         view.Features                   = &m_Features;
+        view.UseVolumes                 = false;
         view.DrawEnvironment            = false;
         view.Exposure                   = options.Exposure;
         view.Scene.sceneCamera.Position = {0, 0, 3.5f};

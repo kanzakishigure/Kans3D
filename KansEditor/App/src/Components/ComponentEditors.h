@@ -9,6 +9,7 @@
 
 namespace Kans
 {
+    struct VolumeProfileData;
     struct SkeletonData;
     namespace SecondaryMotionEditing
     {
@@ -33,6 +34,11 @@ namespace Kans::ComponentEditors
     void DrawTextComponent(Entity entity, ComponentUI& ui);
     void DrawDirectionalLight(Entity entity, ComponentUI& ui);
     void DrawPointLight(Entity entity, ComponentUI& ui);
+    void DrawVolume(Entity entity, ComponentUI& ui);
+    std::filesystem::path NewVolumeProfileFile(const std::filesystem::path& directory);
+    bool DrawVolumeProfilePicker(AssetID& id, const std::function<void()>& picker,
+                                 const std::function<AssetID()>& create);
+    void DrawVolumeProfile(VolumeProfileData& data, ComponentUI& ui);
     void DrawIrradianceVolume(Entity entity, ComponentUI& ui);
     void DrawReflectionProbe(Entity entity, ComponentUI& ui);
     void DrawSpotLight(Entity entity, ComponentUI& ui);

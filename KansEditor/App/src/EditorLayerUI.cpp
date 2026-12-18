@@ -160,6 +160,9 @@ namespace Kans
         m_Panels.Register(
             spec(PanelID::AudioMixer, "Audio Mixer", ICON_FA_SLIDERS, PanelCategory::Assets, PanelDock::Bottom, false),
             [this] { m_AudioMixerPanel.Draw(); });
+        m_Panels.Register(spec(PanelID::VolumeProfile, "Volume Profile", ICON_FA_CUBE,
+                               PanelCategory::Assets, PanelDock::Right, false),
+                          [this] { DrawVolumeProfile(); });
         m_Panels.Register(spec(PanelID::AudioAttenuation,
                                "Audio Attenuation",
                                ICON_FA_CHART_LINE,

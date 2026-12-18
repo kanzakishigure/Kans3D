@@ -33,6 +33,7 @@ namespace Kans::Browser
         Ragdoll,
         Video,
         AudioEvent,
+        VolumeProfile,
         AudioAttenuation,
         AudioHRTF,
         MusicSet,
@@ -101,10 +102,10 @@ namespace Kans::Browser
 
     struct Filter
     {
-        static_assert(AssetKindCount == 21, "Every kind starts shown: extend Kinds below.");
+        static_assert(AssetKindCount == 22, "Every kind starts shown: extend Kinds below.");
         std::string Text; // Case-insensitive substring of the name.
         bool        Kinds[AssetKindCount] = {true, true, true, true, true, true, true, true, true, true, true,
-                                             true, true, true, true, true, true, true, true, true, true};
+                                             true, true, true, true, true, true, true, true, true, true, true};
 
         // False: no type filter, every type is shown and nothing is checked. True: only the
         // checked types are shown (Select all checks every type, so unchecking one excludes it).

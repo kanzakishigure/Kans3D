@@ -644,6 +644,12 @@ namespace Kans
     {
         if (!PropertyGrid::Row(label))
             return false;
+        return AssetCombo(label, type, id, accept);
+    }
+
+    bool PropertiesPanel::AssetCombo(const char* label, AssetType type, AssetID& id,
+                                     const std::function<bool(const std::filesystem::path&)>& accept)
+    {
         ImGui::PushID(label);
         bool        changed = false;
         std::string preview = id.IsValid() ? "(missing) " + id.ToString() : "(none)";

@@ -273,6 +273,7 @@ namespace Kans
         m_Controllers.ResetImports();
         m_Controllers.Choices.clear();
         m_AudioEvents.Bind(nullptr, nullptr, nullptr);
+        m_VolumePath.clear();
         m_AudioAttenuationPanel.Bind(nullptr);
         m_MusicSetPanel.Bind(nullptr, nullptr, nullptr);
         m_MusicSetPanel.SetAssetChoices({});

@@ -95,6 +95,7 @@ namespace Kans
         // Animator's skeleton) and assign it once imported.
         virtual void OpenRagdollEditor(AssetID /*ragdoll*/) {}
         // Particle systems: open a .vfxsystem in the VFX system editor.
+        virtual void VolumeProfileEditor(AssetID&) {}
         virtual void OpenVfxSystem(AssetID /*system*/) {}
         // The scene viewport's VFX handles (which emitter and module, and whether they edit the asset).
         virtual VfxGizmos::SceneHandles* GetVfxHandles() { return nullptr; }

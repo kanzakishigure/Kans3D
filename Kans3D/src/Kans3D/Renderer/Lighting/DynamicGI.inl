@@ -251,7 +251,7 @@ namespace Kans
         } pc {rotation,
               {glm::length(sun.Dirction)>1e-6f ? glm::normalize(sun.Dirction) : glm::vec3(0), 0},
               {LightRadiance(sun) * sun.DiffuseScale, View.Environment.DiffuseIntensity},
-              {World.Settings.DynamicGI.MaxRayDistance, std::clamp(cfg.Hysteresis, 0.f, 1.f), std::cos(angle), std::sin(angle)},
+              {World.Settings.DynamicGI.MaxRayDistance, std::clamp(cfg.Hysteresis, 0.f, s.AdaptingSky ? .6f : 1.f), std::cos(angle), std::sin(angle)},
               {n, limit, cfg.Bounces, reuse ? int(View.LightingUniforms->ShadowInfo.x) : 0}};
         auto sky = View.EnvironmentMaps.RadianceMap;
         auto run = [&](int index, const char* name, const char* body) {

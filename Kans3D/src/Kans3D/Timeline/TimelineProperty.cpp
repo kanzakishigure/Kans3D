@@ -8,6 +8,8 @@ namespace Kans
 {
     bool TimelineHasComponent(Entity e, const std::string& name)
     {
+        if (name == "VolumeComponent")
+            return e.HasComponent<VolumeComponent>();
         if (name == "TransformComponent")
             return e.HasComponent<TransformComponent>();
         if (name == "AnimatorComponent")
@@ -264,6 +266,17 @@ namespace Kans
             return component(TextComponent {}, &TextComponent::LetterSpacing);
         if (field == "Sprite.Color")
             return component(SpriteRendererComponent {}, &SpriteRendererComponent::Color);
+        if (field == "Volume.Weight")
+        {
+            if (!e.HasComponent<VolumeComponent>())
+                return false;
+            float weight = e.GetComponent<VolumeComponent>().Weight;
+            if (!access(weight))
+                return false;
+            if (write)
+                e.PatchComponent<VolumeComponent>([&](auto& v) { v.Weight = std::clamp(weight, 0.f, 1.f); });
+            return true;
+        }
         if (field == "Sprite.TilingFactor")
             return component(SpriteRendererComponent {}, &SpriteRendererComponent::TilingFactor);
         if (field == "Sprite.UVRect")

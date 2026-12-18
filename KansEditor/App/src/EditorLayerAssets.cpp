@@ -1,3 +1,6 @@
+#include "Components/ComponentEditors.h"
+#include "UI/PropertyGrid.h"
+#include <fstream>
 #include <imgui.h>
 #include <algorithm>
 #include <cstdlib>
@@ -184,6 +187,8 @@ namespace Kans
                 else
                     Record(AssetError {AssetErrorCode::InvalidData, m_MusicSetPanel.GetStatus()});
             }
+            else if (path.extension() == ".volume")
+                OpenVolumeProfile(path);
             else if (path.extension() == ".audioattenuation")
             {
                 if (m_AudioAttenuationPanel.Open(path))
@@ -243,6 +248,31 @@ namespace Kans
         m_ContentBrowserPanel.SetCreateAudioEventCallback([this](const std::filesystem::path& directory) {
             m_AudioEvents.OpenNew(directory); // A "New Audio Event" tab; its first Save writes the file.
         });
+        m_ContentBrowserPanel.SetCreateVolumeProfileCallback(
+            [this](const auto& directory) { CreateVolumeProfile(directory); });
+        m_PropertiesPanel.EditVolumeProfile = [this](AssetID& id) {
+            bool created = ComponentEditors::DrawVolumeProfilePicker(id,
+                [&] { m_PropertiesPanel.AssetCombo("Profile", AssetType::VolumeProfile, id); },
+                [&] { return CreateVolumeProfile(m_ContentBrowserPanel.GetCurrentFolder(), true); });
+            if (!id.IsValid() || !PropertyGrid::Row(""))
+                return;
+            const auto path = created ? m_VolumePath : m_PropertiesPanel.AssetSource(id);
+            ImGui::BeginDisabled(path.empty());
+            if (ImGui::SmallButton("Edit"))
+                OpenVolumeProfile(path);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            if (created)
+                ImGui::SetNextItemOpen(true);
+            if (!path.empty() && ImGui::TreeNode("Edit inline"))
+            {
+                if (path != m_VolumePath)
+                    OpenVolumeProfile(path, true);
+                if (path == m_VolumePath)
+                    DrawVolumeProfile(true);
+                ImGui::TreePop();
+            }
+        };
         m_ContentBrowserPanel.SetCreateAudioAttenuationCallback(
             [this](const std::filesystem::path& directory) { CreateAudioAttenuation(directory); });
         m_ContentBrowserPanel.SetCreateMusicSetCallback(
@@ -556,6 +586,62 @@ namespace Kans
         if (!m_AudioEvents.LastError().empty())
             Record(AssetError {AssetErrorCode::InvalidData, m_AudioEvents.LastError()});
         m_ContentBrowserPanel.Reveal(file);
+    }
+
+    void EditorLayer::OpenVolumeProfile(const std::filesystem::path& file, bool inlineEdit)
+    {
+        std::ifstream input(file);
+        auto result = ParseVolumeProfile(std::string(std::istreambuf_iterator<char>(input), {}));
+        if (auto* error = std::get_if<AssetError>(&result))
+            return Record(*error);
+        m_VolumeProfile = std::get<VolumeProfileData>(std::move(result));
+        m_VolumePath = file;
+        m_VolumeStatus.clear();
+        if (!inlineEdit)
+            m_Panels.Open(PanelID::VolumeProfile);
+    }
+
+    AssetID EditorLayer::CreateVolumeProfile(const std::filesystem::path& directory, bool inlineEdit)
+    {
+        if (!m_AssetImports)
+            return {};
+        auto file = ComponentEditors::NewVolumeProfileFile(directory);
+        if (file.empty())
+            return {};
+        OpenVolumeProfile(file, inlineEdit);
+        m_VolumeStatus = BuildSavedSource(m_AssetImports.get(), file);
+        m_ContentBrowserPanel.Reveal(file);
+        auto sources = m_AssetImports->GetSources();
+        if (auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
+            for (const auto& source : *list)
+                if (source.Exists && std::filesystem::weakly_canonical(m_AssetImports->ResolveSourcePath(source.Path)) ==
+                                         std::filesystem::weakly_canonical(file))
+                    return AssetID(source.sourceAssetID, 1);
+        return {};
+    }
+
+    void EditorLayer::DrawVolumeProfile(bool inlineEdit)
+    {
+        if (m_VolumePath.empty())
+        {
+            ImGui::TextDisabled("Open a volume profile");
+            return;
+        }
+        ImGui::TextUnformatted(m_VolumePath.filename().string().c_str());
+        if (ImGui::Button("Save"))
+        {
+            m_VolumeProfile.Validate();
+            std::ofstream stream(m_VolumePath);
+            stream << SerializeVolumeProfile(m_VolumeProfile);
+            stream.close();
+            m_VolumeStatus = stream ? BuildSavedSource(m_AssetImports.get(), m_VolumePath) : "Save failed";
+        }
+        ImGui::SameLine();
+        ImGui::TextUnformatted(m_VolumeStatus.c_str());
+        if (inlineEdit || PropertyGrid::BeginCard("VolumeProfile", ICON_FA_CUBE, "Volume Profile"))
+            ComponentEditors::DrawVolumeProfile(m_VolumeProfile, m_PropertiesPanel);
+        if (!inlineEdit)
+            PropertyGrid::EndCard();
     }
 
     void EditorLayer::CreateAudioAttenuation(const std::filesystem::path& directory)

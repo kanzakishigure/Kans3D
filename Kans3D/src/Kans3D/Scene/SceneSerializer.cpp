@@ -1206,6 +1206,40 @@ namespace Kans
             EncodeUIWorld(c);
             return c;
         }
+        YAML::Node EncodeRegion(const VolumeComponent& p)
+        {
+            YAML::Node n;
+            if (p.Profile.IsValid())
+                n["Profile"] = p.Profile.ToString();
+            n["Shape"] = int(p.Shape);
+            for (int i = 0; i < 3; ++i)
+                n["HalfExtents"].push_back(p.HalfExtents[i]);
+            n["Radius"] = p.Radius;
+            n["BlendDistance"] = p.BlendDistance;
+            n["Priority"] = p.Priority;
+            n["Weight"] = p.Weight;
+            n["Enabled"] = p.Enabled;
+            return n;
+        }
+
+        VolumeComponent DecodeRegion(const YAML::Node& n)
+        {
+            Keys(n, {"Profile", "Shape", "HalfExtents", "Radius", "BlendDistance", "Priority", "Weight", "Enabled"});
+            VolumeComponent p;
+            if (n["Profile"])
+                p.Profile = Identity(n["Profile"]);
+            p.Shape = VolumeShape(n["Shape"].as<int>());
+            Require(p.Shape >= VolumeShape::Global && p.Shape <= VolumeShape::Sphere, "Invalid volume shape");
+            for (int i = 0; i < 3; ++i)
+                p.HalfExtents[i] = Number(n["HalfExtents"][i]);
+            p.Radius = Number(n["Radius"]);
+            p.BlendDistance = Number(n["BlendDistance"]);
+            p.Priority = Number(n["Priority"]);
+            p.Weight = std::clamp(Number(n["Weight"]), 0.f, 1.f);
+            p.Enabled = n["Enabled"].as<bool>();
+            return p;
+        }
+
         YAML::Node EncodeVolume(const IrradianceVolumeComponent& p)
         {
             YAML::Node value;
@@ -1348,6 +1382,8 @@ namespace Kans
                     item["JointComponent"] = PhysicsYaml::Encode(*change.Joint);
                 if (change.ReflectionProbe)
                     item["ReflectionProbeComponent"] = EncodeProbe(*change.ReflectionProbe);
+                if (change.Volume)
+                    item["VolumeComponent"] = EncodeRegion(*change.Volume);
                 if (change.IrradianceVolume)
                     item["IrradianceVolumeComponent"] = EncodeVolume(*change.IrradianceVolume);
                 if (change.GlobalWind)
@@ -1421,6 +1457,7 @@ namespace Kans
                       "CapsuleColliderComponent",
                       "MeshColliderComponent",
                       "ReflectionProbeComponent",
+                      "VolumeComponent",
                       "IrradianceVolumeComponent",
                       "WindZoneComponent",
                       "AudioSourceComponent",
@@ -1486,6 +1523,8 @@ namespace Kans
                 }
                 if (item["ReflectionProbeComponent"])
                     change.ReflectionProbe = DecodeProbe(item["ReflectionProbeComponent"]);
+                if (item["VolumeComponent"])
+                    change.Volume = DecodeRegion(item["VolumeComponent"]);
                 if (item["IrradianceVolumeComponent"])
                     change.IrradianceVolume = DecodeVolume(item["IrradianceVolumeComponent"]);
                 if (item["WindZoneComponent"])
@@ -2261,6 +2300,8 @@ namespace Kans
             }
             if (entity.HasComponent<ReflectionProbeComponent>())
                 node["ReflectionProbeComponent"] = EncodeProbe(entity.GetComponent<ReflectionProbeComponent>());
+            if (entity.HasComponent<VolumeComponent>())
+                node["VolumeComponent"] = EncodeRegion(entity.GetComponent<VolumeComponent>());
             if (entity.HasComponent<IrradianceVolumeComponent>())
                 node["IrradianceVolumeComponent"] = EncodeVolume(entity.GetComponent<IrradianceVolumeComponent>());
             if (entity.HasComponent<SpotLightComponent>())
@@ -2742,6 +2783,7 @@ namespace Kans
                       "CapsuleColliderComponent",
                       "MeshColliderComponent",
                       "ReflectionProbeComponent",
+                      "VolumeComponent",
                       "IrradianceVolumeComponent",
                       "WindZoneComponent",
                       "ForceFieldComponent",
@@ -3252,6 +3294,8 @@ namespace Kans
                 }
                 if (node["ReflectionProbeComponent"])
                     entity.AddComponent<ReflectionProbeComponent>(DecodeProbe(node["ReflectionProbeComponent"]));
+                if (node["VolumeComponent"])
+                    entity.AddComponent<VolumeComponent>(DecodeRegion(node["VolumeComponent"]));
                 if (node["IrradianceVolumeComponent"])
                     entity.AddComponent<IrradianceVolumeComponent>(DecodeVolume(node["IrradianceVolumeComponent"]));
                 if (node["SpotLightComponent"])

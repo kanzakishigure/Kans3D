@@ -44,5 +44,6 @@ namespace Kans
         AudioAttenuation            = 30,
         AudioHRTF                   = 31,
         MusicSet                    = 32,
+        VolumeProfile               = 33,
     };
 } // namespace Kans

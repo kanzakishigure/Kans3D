@@ -1,6 +1,8 @@
+#include "Kans3D/Scene/VolumeProfile.h"
 #include "Kans3D/Renderer/Lighting/DynamicGI.h"
 #include "Kans3D/RHI/Backend.h"
 #include <algorithm>
+#include <fstream>
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/RHI/Backend.h"
@@ -246,6 +248,199 @@ namespace Kans::ComponentEditors
             if (DrawContactShadowSettings(contact))
                 c.ContactShadows = contact.Validated();
         });
+    }
+
+    std::filesystem::path NewVolumeProfileFile(const std::filesystem::path& directory)
+    {
+        auto file = directory / "NewVolume.volume";
+        for (int i = 1; std::filesystem::exists(file); ++i)
+            file = directory / ("NewVolume" + std::to_string(i) + ".volume");
+        if (!(std::ofstream(file) << "{}\n"))
+            return {};
+        return file;
+    }
+
+    bool DrawVolumeProfilePicker(AssetID& id, const std::function<void()>& picker,
+                                 const std::function<AssetID()>& create)
+    {
+        if (!PropertyGrid::Row("Profile"))
+            return false;
+        const auto& style = ImGui::GetStyle();
+        const float width = ImGui::CalcTextSize("New").x + 2 * style.FramePadding.x;
+        ImGui::SetNextItemWidth(-width - style.ItemSpacing.x);
+        picker();
+        ImGui::SameLine();
+        if (!ImGui::SmallButton("New"))
+            return false;
+        auto created = create();
+        if (!created.IsValid())
+            return false;
+        id = created;
+        return true;
+    }
+
+    void DrawVolume(Entity entity, ComponentUI& ui)
+    {
+        entity.PatchComponent<VolumeComponent>([&](auto& p) {
+            if (PropertyGrid::BeginGroup("Settings", &p.Enabled))
+            {
+                ui.VolumeProfileEditor(p.Profile);
+                const char* names[] = {"Global", "Box", "Sphere"};
+                int shape = int(p.Shape);
+                if (PropertyGrid::Combo("Shape", names, 3, shape))
+                    p.Shape = VolumeShape(shape);
+                if (p.Shape == VolumeShape::Box)
+                {
+                    PropertyGrid::Vec3("Half extents", p.HalfExtents, 1.f);
+                    p.HalfExtents = glm::max(p.HalfExtents, glm::vec3(0));
+                }
+                if (p.Shape == VolumeShape::Sphere)
+                    PropertyGrid::Float("Radius", p.Radius, .01f, 0, 100000);
+                if (p.Shape != VolumeShape::Global)
+                    PropertyGrid::Float("Blend distance", p.BlendDistance, .01f, 0, 100000);
+                PropertyGrid::Float("Priority", p.Priority, .1f, -100000, 100000);
+                PropertyGrid::Float("Weight", p.Weight, .01f, 0, 1);
+                PropertyGrid::EndGroup();
+            }
+        });
+    }
+
+    void DrawVolumeProfile(VolumeProfileData& data, ComponentUI& ui)
+    {
+        auto* scene = ui.GetScene();
+        const auto& params = VolumeParameters();
+        auto inherited = [&](size_t i) {
+            return scene ? params[i].Read(scene->GetPostProcessSettings(), scene->GetEnvironmentSettings()) :
+                           params[i].Read({}, {});
+        };
+        if (scene && ImGui::Button("Copy from scene"))
+            for (size_t i = 0; i < params.size(); ++i)
+                data.Overrides[i] = inherited(i);
+        // Keep override keys in registry order while presenting the editor cards' group order.
+        static const auto groups = [] {
+            std::vector<std::pair<std::string_view, std::vector<size_t>>> result;
+            const auto& registry = VolumeParameters();
+            for (std::string_view name : {"Post Processing", "Exposure", "Physical Camera", "Auto Exposure",
+                                          "Depth of Field", "Color Grading", "Bloom", "Vignette",
+                                          "Chromatic Aberration", "Film Grain", "Halation", "Sky", "Weather",
+                                          "Lighting", "Ambient Occlusion", "Global illumination", "Reflections",
+                                          "Screen-space trace", "Volumetric fog"})
+                result.emplace_back(name, std::vector<size_t>{});
+            for (size_t i = 0; i < registry.size(); ++i)
+            {
+                auto it = std::find_if(result.begin(), result.end(), [&](const auto& entry) {
+                    return entry.first == registry[i].Group;
+                });
+                if (it == result.end())
+                    result.push_back({registry[i].Group, {i}});
+                else
+                    it->second.push_back(i);
+            }
+            return result;
+        }();
+        for (const auto& [name, indices] : groups)
+        {
+            const char* group = name.data();
+            if (indices.empty() || !PropertyGrid::BeginGroup(group))
+                continue;
+            ImGui::PushID(group);
+            if (PropertyGrid::Row("Overrides"))
+            {
+                if (ImGui::SmallButton("All"))
+                    for (size_t i : indices)
+                        data.Overrides.try_emplace(i, inherited(i));
+                ImGui::SameLine();
+                if (ImGui::SmallButton("None"))
+                    for (size_t i : indices)
+                        data.Overrides.erase(i);
+            }
+            for (size_t i : indices)
+            {
+                const auto& p = params[i];
+                bool on = data.Overrides.count(i) != 0;
+                if (!PropertyGrid::Row(p.Label, p.ID, on))
+                    continue;
+                ImGui::PushID(p.ID);
+                if (ImGui::Checkbox("##override", &on))
+                {
+                    if (on)
+                        data.Overrides.emplace(i, inherited(i));
+                    else
+                        data.Overrides.erase(i);
+                }
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!on);
+                auto fallback = inherited(i);
+                auto& value = on ? data.Overrides.at(i) : fallback;
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                std::visit([&](auto& v) {
+                    using T = std::decay_t<decltype(v)>;
+                    const char* id = "##value";
+                    if constexpr (std::is_same_v<T, bool>)
+                        ImGui::Checkbox(id, &v);
+                    else if constexpr (std::is_same_v<T, float>)
+                    {
+                        float upper = p.Upper;
+                        if (!strcmp(p.ID, "PostProcess.Bloom.Intensity"))
+                        {
+                            auto mode = std::find_if(params.begin(), params.end(), [](const auto& entry) {
+                                return !strcmp(entry.ID, "PostProcess.Bloom.Mode");
+                            });
+                            size_t index = size_t(mode - params.begin());
+                            if (std::get<int>(data.Overrides.count(index) ? data.Overrides.at(index) : inherited(index))
+                                == BloomSettings::EnergyConserving)
+                                upper = 1;
+                        }
+                        ImGui::DragFloat(id, &v, p.Step, p.Lower, upper, p.Format, ImGuiSliderFlags_AlwaysClamp);
+                    }
+                    else if constexpr (std::is_same_v<T, glm::vec2>)
+                        ImGui::DragFloat2(id, &v.x, p.Step, p.Lower, p.Upper, p.Format, ImGuiSliderFlags_AlwaysClamp);
+                    else if constexpr (std::is_same_v<T, glm::vec3>)
+                    {
+                        if (strcmp(p.ID, "Environment.Fog.NoiseScroll"))
+                            ImGui::ColorEdit3(id, &v.x, ImGuiColorEditFlags_Float | ImGuiColorEditFlags_HDR);
+                        else
+                            ImGui::DragFloat3(id, &v.x, .01f);
+                    }
+                    else if constexpr (std::is_same_v<T, glm::ivec3>)
+                        ImGui::DragInt3(id, &v.x, p.Step, int(p.Lower), int(p.Upper), "%d", ImGuiSliderFlags_AlwaysClamp);
+                    else if constexpr (std::is_same_v<T, int>)
+                    {
+                        if (p.Choices)
+                            ImGui::Combo(id, &v, p.Choices);
+                        else
+                            ImGui::DragInt(id, &v, p.Step, int(p.Lower), int(p.Upper), "%d", ImGuiSliderFlags_AlwaysClamp);
+                    }
+                    else if constexpr (std::is_same_v<T, AssetID>)
+                    {
+                        ImGui::NewLine();
+                        ui.AssetPicker("", AssetType::Texture, v);
+                    }
+                    else
+                    {
+                        if (!strcmp(p.ID, "PostProcess.DepthOfField.Samples"))
+                        {
+                            int selected = v == 64 ? 1 : 0;
+                            if (ImGui::Combo(id, &selected, "32\0" "64\0"))
+                                v = selected ? 64 : 32;
+                        }
+                        else if (p.Upper > p.Lower)
+                        {
+                            int number = int(v);
+                            if (ImGui::DragInt(id, &number, p.Step, int(p.Lower), int(p.Upper), "%d",
+                                               ImGuiSliderFlags_AlwaysClamp))
+                                v = T(number);
+                        }
+                        else
+                            ImGui::InputScalar(id, sizeof(T) == 8 ? ImGuiDataType_U64 : ImGuiDataType_U32, &v);
+                    }
+                }, value);
+                ImGui::EndDisabled();
+                ImGui::PopID();
+            }
+            ImGui::PopID();
+            PropertyGrid::EndGroup();
+        }
     }
 
     void DrawIrradianceVolume(Entity entity, ComponentUI& ui)

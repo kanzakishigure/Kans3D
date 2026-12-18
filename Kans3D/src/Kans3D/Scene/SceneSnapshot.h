@@ -42,6 +42,7 @@ namespace Kans
         std::optional<DirLightComponent>                 DirLight;
         std::optional<PointLightComponent>               PointLight;
         std::optional<ReflectionProbeComponent>                ReflectionProbe;
+        std::optional<VolumeComponent>                Volume;
         std::optional<IrradianceVolumeComponent>                IrradianceVolume;
         std::optional<SpotLightComponent>                SpotLight;
         std::optional<AreaLightComponent>                AreaLight;

@@ -230,6 +230,7 @@ namespace Kans
 
         auto& probe = registry.Register<ReflectionProbeComponent>("Reflection Probe", ICON_FA_CUBE, "Lighting");
         probe.Draw = DrawReflectionProbe;
+        registry.Register<VolumeComponent>("Volume", ICON_FA_CUBE, "Lighting").Draw = DrawVolume;
         registry.Register<IrradianceVolumeComponent>("Irradiance Volume", ICON_FA_CUBE, "Lighting").Draw = DrawIrradianceVolume;
 
         auto& spot       = registry.Register<SpotLightComponent>("Spot Light", ICON_FA_LIGHTBULB, "Lighting");

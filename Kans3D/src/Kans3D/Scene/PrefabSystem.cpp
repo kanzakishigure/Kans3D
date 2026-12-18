@@ -56,7 +56,9 @@ namespace Kans
                     x->second.BoxCollider != y->second.BoxCollider ||
                     x->second.SphereCollider != y->second.SphereCollider ||
                     x->second.CapsuleCollider != y->second.CapsuleCollider ||
-                    x->second.MeshCollider != y->second.MeshCollider || x->second.IrradianceVolume != y->second.IrradianceVolume ||
+                    x->second.MeshCollider != y->second.MeshCollider ||
+                    x->second.Volume != y->second.Volume ||
+                    x->second.IrradianceVolume != y->second.IrradianceVolume ||
                     x->second.ReflectionProbe != y->second.ReflectionProbe ||
                     x->second.GlobalWind != y->second.GlobalWind ||
                     !(x->second.AudioSource == y->second.AudioSource) || x->second.MusicSet != y->second.MusicSet ||
@@ -211,6 +213,8 @@ namespace Kans
                                     std::nullopt;
             change.ReflectionProbe = part.HasComponent<ReflectionProbeComponent>() ?
                 std::optional(part.GetComponent<ReflectionProbeComponent>()) : std::nullopt;
+            change.Volume = part.HasComponent<VolumeComponent>() ?
+                std::optional(part.GetComponent<VolumeComponent>()) : std::nullopt;
             change.IrradianceVolume = part.HasComponent<IrradianceVolumeComponent>() ?
                 std::optional(part.GetComponent<IrradianceVolumeComponent>()) : std::nullopt;
             change.GlobalWind = part.HasComponent<WindZoneComponent>() ?
@@ -571,6 +575,15 @@ namespace Kans
             }
             else if (entity.HasComponent<ReflectionProbeComponent>())
                 entity.RemoveComponent<ReflectionProbeComponent>();
+            if (change != instance.Overrides.end() && change->second.Volume)
+            {
+                if (!entity.HasComponent<VolumeComponent>())
+                    entity.AddComponent<VolumeComponent>(*change->second.Volume);
+                else if (entity.GetComponent<VolumeComponent>() != *change->second.Volume)
+                    entity.SetComponent<VolumeComponent>(*change->second.Volume);
+            }
+            else if (entity.HasComponent<VolumeComponent>())
+                entity.RemoveComponent<VolumeComponent>();
             if (change != instance.Overrides.end() && change->second.IrradianceVolume)
             {
                 if (!entity.HasComponent<IrradianceVolumeComponent>())

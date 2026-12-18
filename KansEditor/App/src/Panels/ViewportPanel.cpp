@@ -1,4 +1,5 @@
 #include "ViewportPanel.h"
+#include "VolumeShell.h"
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/Lighting/DynamicGI.h"
@@ -769,6 +770,11 @@ namespace Kans
                 return;
             for (Entity child : m_Scene->GetChildren(entity))
                 visit(child);
+            if (entity.GetUUID() == selected && entity.HasComponent<VolumeComponent>())
+                DrawVolumeShell(entity.GetComponent<VolumeComponent>(), m_Scene->GetWorldTransform(entity),
+                                [&](glm::vec3 a, glm::vec3 b, bool outer) {
+                                    segment(a, b, outer ? line : accent);
+                                });
             if (m_ShowVolumes && entity.HasComponent<IrradianceVolumeComponent>())
             {
                 auto&          p     = entity.GetComponent<IrradianceVolumeComponent>();

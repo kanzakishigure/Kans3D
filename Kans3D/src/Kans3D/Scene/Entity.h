@@ -52,6 +52,7 @@ namespace Kans
                                std::is_same_v<T, TextComponent> || std::is_same_v<T, EditableMeshComponent> ||
                                std::is_same_v<T, SpriteRendererComponent> || std::is_same_v<T, DirLightComponent> ||
                                std::is_same_v<T, ReflectionProbeComponent> ||
+                               std::is_same_v<T, VolumeComponent> ||
                                std::is_same_v<T, IrradianceVolumeComponent> ||
                                std::is_same_v<T, PointLightComponent> || std::is_same_v<T, SpotLightComponent> ||
                                std::is_same_v<T, AreaLightComponent> || std::is_same_v<T, FogVolumeComponent>)
@@ -137,6 +138,7 @@ namespace Kans
         static bool SameRenderValue(const PointLightComponent& a, const PointLightComponent& b) { return a == b; }
         static bool SameRenderValue(const DirLightComponent& a, const DirLightComponent& b) { return a == b; }
         static bool SameRenderValue(const ReflectionProbeComponent& a, const ReflectionProbeComponent& b) { return a == b; }
+        static bool SameRenderValue(const VolumeComponent& a, const VolumeComponent& b) { return a == b; }
         static bool SameRenderValue(const IrradianceVolumeComponent& a, const IrradianceVolumeComponent& b) { return a == b; }
         static bool SameRenderValue(const SpotLightComponent& a, const SpotLightComponent& b) { return a == b; }
         static bool SameRenderValue(const FogVolumeComponent& a, const FogVolumeComponent& b) { return a == b; }

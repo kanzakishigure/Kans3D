@@ -191,6 +191,7 @@ namespace Kans
         connect(static_cast<DirLightComponent*>(nullptr));
         connect(static_cast<PointLightComponent*>(nullptr));
         connect(static_cast<ReflectionProbeComponent*>(nullptr));
+        connect(static_cast<VolumeComponent*>(nullptr));
         connect(static_cast<IrradianceVolumeComponent*>(nullptr));
         connect(static_cast<SpotLightComponent*>(nullptr));
         connect(static_cast<AreaLightComponent*>(nullptr));
@@ -1014,6 +1015,7 @@ namespace Kans
         CopyComponent<DirLightComponent>(source, copy);
         CopyComponent<PointLightComponent>(source, copy);
         CopyComponent<ReflectionProbeComponent>(source, copy);
+        CopyComponent<VolumeComponent>(source, copy);
         CopyComponent<IrradianceVolumeComponent>(source, copy);
         CopyComponent<SpotLightComponent>(source, copy);
         CopyComponent<AreaLightComponent>(source, copy);
@@ -1443,6 +1445,9 @@ namespace Kans
     {}
     template<>
     void Scene::OnComponentAdd<ReflectionProbeComponent>(Entity entity, ReflectionProbeComponent& component)
+    {}
+    template<>
+    void Scene::OnComponentAdd<VolumeComponent>(Entity entity, VolumeComponent& component)
     {}
     template<>
     void Scene::OnComponentAdd<IrradianceVolumeComponent>(Entity entity, IrradianceVolumeComponent& component)

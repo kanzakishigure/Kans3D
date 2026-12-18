@@ -353,6 +353,7 @@ namespace Kans
         std::optional<std::filesystem::path> EnvironmentPath; // nullopt inherits world; empty disables IBL.
         bool                                 DrawEnvironment     = true;
         bool                                 UseWorldEnvironment = true;
+        bool                                 UseVolumes = true;
         glm::uvec2                         Viewport {0};
         SceneViewMode                      DebugMode = SceneViewMode::Lit;
         std::unordered_set<AssetID>          UnresolvedMeshes;

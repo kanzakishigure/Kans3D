@@ -27,7 +27,7 @@ namespace Kans
             changed |= PropertyGrid::Float("Threshold", settings.Threshold, 0.01f, 0.0f, 65472.0f, "%.3f", &defaults.Threshold);
             changed |= PropertyGrid::Color3("Tint", settings.Tint, &defaults.Tint);
             changed |= PropertyGrid::Float(
-                "Anamorphic Ratio", settings.AnamorphicRatio, .01f, -1, 1, "%.3f", &defaults.AnamorphicRatio);
+                "Anamorphic ratio", settings.AnamorphicRatio, .01f, -1, 1, "%.3f", &defaults.AnamorphicRatio);
             if (dirtPicker)
             {
                 changed |= dirtPicker(settings.DirtTexture);
