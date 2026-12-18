@@ -39,6 +39,7 @@ namespace Kans
         uint32_t    Semantic  = 0;
         uint32_t    UVChannel = 0;
         std::string Source;
+        uint32_t    Slot = 0;
     };
 
     struct ImportedMaterialData
@@ -52,7 +53,13 @@ namespace Kans
         std::vector<ImportedTextureReference> Textures;
         std::array<float, 3>                  EmissiveColor {0, 0, 0};
         MaterialRenderState                   Render;
+        float ClearcoatStrength = 0, ClearcoatRoughness = .03f, SheenRoughness = .3f;
+        std::array<float, 3> SheenColor {};
     };
+
+    std::variant<MaterialData, AssetError> ResolveImportedStandard(const MaterialData& legacy,
+                                                                  const ImportedMaterialData& input,
+                                                                  AssetID coatNormal);
 
     struct ImportedNodeData
     {

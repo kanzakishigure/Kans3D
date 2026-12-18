@@ -245,6 +245,37 @@ namespace Kans
                     continue;
                 }
                 TextureDesc desc;
+                if (i == 2)
+                {
+                    // Direct lighting uses directional albedo even in a scene with no sky.
+                    constexpr uint32_t size = 128;
+                    desc.Width = desc.Height = size;
+                    desc.PixelFormat = Format::RGBA16Float;
+                    desc.Usage = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::RenderTarget;
+                    auto lut = m_Device->CreateTexture(desc);
+                    PipelineDesc pass;
+                    pass.Program = GetInternalProgram("brdf", SceneShaders::BrdfVertex, SceneShaders::BrdfFragment);
+                    pass.GroupLayouts = {m_Device->CreateBindGroupLayout({0, {{0, BindingType::UniformBuffer}}})};
+                    pass.ColorFormats = {Format::RGBA16Float};
+                    pass.Blends.resize(1);
+                    pass.Rasterizer.Cull = CullMode::None;
+                    pass.Primitive = Topology::TriangleStrip;
+                    auto pipeline = CachedPipeline(pass);
+                    CaptureData data;
+                    data.Projection = DeviceTextureProjection(glm::mat4(1), m_Device->GetCoordinateConventions());
+                    auto commands = m_Device->CreateCommandList();
+                    RenderingDesc render;
+                    render.Colors.push_back({lut});
+                    commands->BeginRendering(render);
+                    commands->SetViewport({0, 0, float(size), float(size)});
+                    commands->BindPipeline(pipeline);
+                    commands->BindGroup(DrawGroup(*m_Device, pass.GroupLayouts[0], data));
+                    commands->Draw(4);
+                    commands->EndRendering();
+                    m_Device->Submit(commands);
+                    environment[i] = m_BlackEnvironment[i] = lut;
+                    continue;
+                }
                 desc.Dimension   = dimension;
                 desc.PixelFormat = Format::RGBA32Float;
                 desc.Usage     = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::CopyDestination;
@@ -515,7 +546,6 @@ namespace Kans
             world.Synchronize(input.UpdatePrefabs);
         }
         PrepareReflectionProbes(world, view, statistics.ReflectionProbes);
-        PrepareIrradianceVolumes(world, view, target, statistics.IrradianceVolumes);
         AssetRequestScope loadRequests(view.Assets ? &view.Assets->GetAssetManager() : nullptr, result.MissingAssets);
         const auto hidden    = world.ResolveHiddenEntities(view.HiddenEntities);
         view.HiddenHierarchy = hidden;
@@ -796,6 +826,8 @@ namespace Kans
                 {
                     KANS_PROFILE_SCOPE("Prepare render pipeline");
                     pipeline->Prepare(rendering->View);
+                    // Resolve the effective environment and visible material receivers before allocating GI.
+                    PrepareIrradianceVolumes(*rendering, target, statistics.IrradianceVolumes);
                     if (sceneView)
                     {
                         view          = *sceneView;
@@ -817,7 +849,9 @@ namespace Kans
                         if (item.Text || item.UI || IsTransparentMaterial(item.Render.AlphaMode))
                             return false;
                         const auto& draw = rendering->View.Draws[item.DrawIndex];
-                        auto* bindings = rendering->GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
+                        if (draw.ViewMode != SceneViewMode::Lit)
+                            return false; // Debug draws never bind filtered reflections in ForwardDraw.
+                        auto* bindings = rendering->GetBindings(draw.Material, false);
                         return bindings && IsStandardShader(bindings->Shader);
                     });
                 }

@@ -129,7 +129,7 @@ namespace Kans
     private:
         void CaptureProbeFace(RenderWorld&, UUID, glm::vec3, float, RenderHardware::Handle<RenderHardware::Texture>,
                               uint32_t, const RenderView*, bool irradiance = false, Ref<const TextureAsset> previous = {});
-        void PrepareIrradianceVolumes(RenderWorld&, RenderView&, ViewTarget&, FrameStatistics::VolumeStats&);
+        void PrepareIrradianceVolumes(struct RenderFrame&, ViewTarget&, FrameStatistics::VolumeStats&);
         RenderHardware::Handle<RenderHardware::ComputePipeline> m_ProjectSH;
         uint32_t m_CapturedIrradiance = 0;
         void PrepareReflectionProbes(RenderWorld&, RenderView&, FrameStatistics::ProbeStats&);

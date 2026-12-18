@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "MaterialBindings.h"
 #include "MaterialShaderInterface.h"
+#include "StandardShader.h"
 #include <map>
 #include <set>
 #include <tuple>
@@ -104,6 +105,22 @@ namespace Kans
                     for (const auto& resource : stage.Bindings)
                         if (resource.Set == assignment.Set && resource.Binding == assignment.Binding)
                             block = &resource;
+                // Old Standard products omit the layer fields. Supply nonzero roughness defaults
+                // before an instance can enable either layer with only a strength or colour override.
+                if (data.Shader == StandardShaderID())
+                    for (uint32_t index = 0; index < block->Members.size(); ++index)
+                    {
+                        const auto& name = block->Members[index].Name;
+                        if (name != "ClearcoatRoughness" && name != "SheenRoughness")
+                            continue;
+                        if (std::none_of(values.begin(), values.end(), [index](const auto& write) {
+                                return write.Path.front().Member == index;
+                            }))
+                        {
+                            const auto& defaults = GetStandardShader().ParameterDefaults.at(name);
+                            values.push_back({{{index, 0}}, std::vector<float>(defaults.begin(), defaults.end())});
+                        }
+                    }
                 auto packed = PackShaderUniformBlock(*block, values, size);
                 if (const auto* error = std::get_if<AssetError>(&packed))
                     return *error;

@@ -812,6 +812,15 @@ namespace Kans
                 if (material->Get(AI_MATKEY_SHININESS, shininess) == AI_SUCCESS && shininess > 0)
                     data.Roughness = std::clamp(std::sqrt(2.0f / (shininess + 2.0f)), 0.04f, 1.0f);
             }
+            if (gltfSource)
+            {
+                material->Get(AI_MATKEY_CLEARCOAT_FACTOR, data.ClearcoatStrength);
+                material->Get(AI_MATKEY_CLEARCOAT_ROUGHNESS_FACTOR, data.ClearcoatRoughness);
+                material->Get(AI_MATKEY_SHEEN_ROUGHNESS_FACTOR, data.SheenRoughness);
+                aiColor3D sheen(0, 0, 0);
+                material->Get(AI_MATKEY_SHEEN_COLOR_FACTOR, sheen);
+                data.SheenColor = {sheen.r, sheen.g, sheen.b};
+            }
             float opacity = 1.0f;
             material->Get(AI_MATKEY_OPACITY, opacity);
             aiString   alphaMode; // glTF: OPAQUE, MASK or BLEND
@@ -855,13 +864,23 @@ namespace Kans
                 if (!engineSemantic)
                     continue;
                 const auto semantic = static_cast<aiTextureType>(type);
-                for (uint32_t slot = 0; slot < material->GetTextureCount(semantic); ++slot)
+                const bool layer = semantic == aiTextureType_SHEEN || semantic == aiTextureType_CLEARCOAT;
+                if (layer && !gltfSource)
+                    continue;
+                // Assimp indexes by role. A normal-only coat has slot 2 even when 0 and 1 are absent.
+                const uint32_t count = layer ? (semantic == aiTextureType_SHEEN ? 2u : 3u) :
+                                               material->GetTextureCount(semantic);
+                for (uint32_t slot = 0; slot < count; ++slot)
                 {
                     aiString     source;
                     unsigned int uv = 0;
                     if (material->GetTexture(semantic, slot, &source, nullptr, &uv) != AI_SUCCESS)
+                    {
+                        if (layer)
+                            continue;
                         return AssetError {AssetErrorCode::InvalidData, "Cannot read model texture reference"};
-                    data.Textures.push_back({engineSemantic, uv, source.C_Str()});
+                    }
+                    data.Textures.push_back({engineSemantic, uv, source.C_Str(), slot});
                 }
             }
             result.Materials.push_back(std::move(data));

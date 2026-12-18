@@ -9,6 +9,8 @@
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "ImportedModelData.h"
+#include "TextureSource.h"
+#include "Kans3D/Asset/Product/TextureProduct.h"
 
 #include <algorithm>
 #include <cmath>
@@ -26,6 +28,53 @@ namespace Kans
         {
             // Length prefix prevents delimiter characters in names from aliasing.
             return std::string(type) + ":" + std::to_string(name.size()) + ":" + name;
+        }
+
+        using LayerRole = MaterialTextureSemantic;
+        bool PackedLayer(const ImportedTextureReference& texture)
+        {
+            return texture.Slot < 2 && (texture.Semantic == uint32_t(LayerRole::Clearcoat) ||
+                                        texture.Semantic == uint32_t(LayerRole::Sheen));
+        }
+
+        // glTF allows separate images and either factor can have no image at all.
+        std::variant<TextureData, AssetError> PackLayer(const std::array<std::filesystem::path, 2>& paths, bool sheen)
+        {
+            TextureData images[2], packed;
+            packed.Usage      = sheen ? TextureUsage::Color : TextureUsage::Data;
+            packed.ColorSpace = sheen ? TextureColorSpace::SRGB : TextureColorSpace::Linear;
+            for (size_t j = 0; j < paths.size(); ++j)
+            {
+                if (paths[j].empty())
+                    continue;
+                TextureImportSettings settings;
+                settings.Usage        = TextureUsage::Data;
+                settings.GenerateMips = false;
+                auto decoded          = ParseTextureSource(paths[j], settings);
+                if (auto* error = std::get_if<AssetError>(&decoded))
+                    return *error;
+                images[j] = std::get<TextureData>(std::move(decoded));
+                if (images[j].Format != TexturePixelFormat::RGBA8)
+                    return AssetError {AssetErrorCode::InvalidData, "Expected RGBA8 glTF layer image"};
+                packed.Width  = std::max(packed.Width, images[j].Width);
+                packed.Height = std::max(packed.Height, images[j].Height);
+            }
+            auto& pixels = packed.Mips.emplace_back().Pixels;
+            pixels.resize(size_t(packed.Width) * packed.Height * 4, std::byte {255});
+            for (uint32_t y = 0; y < packed.Height; ++y)
+                for (uint32_t x = 0; x < packed.Width; ++x)
+                    for (unsigned c = 0; c <= (sheen ? 3u : 1u); ++c)
+                    {
+                        const auto& image = images[c == (sheen ? 3u : 1u)];
+                        if (image.Mips.empty())
+                            continue;
+                        size_t u = size_t(x) * image.Width / packed.Width, v = size_t(y) * image.Height / packed.Height;
+                        pixels[(size_t(y) * packed.Width + x) * 4 + c] =
+                            image.Mips.front().Pixels[(v * image.Width + u) * 4 + c];
+                    }
+            // Alpha is independent roughness data. Filter it without weighting the colour channels.
+            packed.AlphaMode = TextureAlphaMode::Opaque;
+            return GenerateTextureMips(packed);
         }
 
         struct StagedProduct
@@ -581,13 +630,21 @@ namespace Kans
                         continue;
                     }
                     auto path = std::get<std::filesystem::path>(std::move(resolved));
+                    if (PackedLayer(texture))
+                    {
+                        if (std::find(inputs.SourceFiles.begin(), inputs.SourceFiles.end(), path) ==
+                            inputs.SourceFiles.end())
+                            inputs.SourceFiles.push_back(path);
+                        continue;
+                    }
                     // Suggested import settings: non-color textures must not be decoded as
                     // sRGB, and an opaque material's color texture uses its alpha as data,
                     // not coverage. A texture referenced with different needs gets none.
                     using S                                     = MaterialTextureSemantic;
                     const auto                         semantic = static_cast<S>(texture.Semantic);
                     std::map<std::string, std::string> hint;
-                    if (semantic == S::Normal || semantic == S::NormalCamera || semantic == S::Height)
+                    if (semantic == S::Normal || semantic == S::NormalCamera || semantic == S::Height ||
+                        semantic == S::Clearcoat)
                         hint = {{"usage", "normal"}};
                     else if (semantic == S::MetallicRoughness || semantic == S::Metalness ||
                              semantic == S::DiffuseRoughness || semantic == S::AmbientOcclusion ||
@@ -697,6 +754,13 @@ namespace Kans
         MakeUnique(groupKeys, groupPaths);
         std::vector<std::string> keys {"model:root"};
         keys.insert(keys.end(), materialKeys.begin(), materialKeys.end());
+        for (size_t i = 0; i < source.Materials.size(); ++i)
+        {
+            std::set<uint32_t> roles;
+            for (const auto& texture : source.Materials[i].Textures)
+                if (PackedLayer(texture) && roles.insert(texture.Semantic).second)
+                    keys.push_back("layer:" + std::to_string(texture.Semantic) + ":" + materialKeys[i]);
+        }
         keys.insert(keys.end(), meshKeys.begin(), meshKeys.end());
         keys.insert(keys.end(), groupKeys.begin(), groupKeys.end());
         std::vector<std::string> clipKeys;
@@ -724,22 +788,48 @@ namespace Kans
             data.Render = input.Render;
             ProductDescriptor descriptor {result.LocalIDs.at(materialKeys[i]), AssetType::Material, {}, {}};
             descriptor.StagedFile = std::to_string(descriptor.LocalID) + ".kmaterial";
+            AssetID coatNormal;
+            std::map<uint32_t, std::array<std::filesystem::path, 2>> layers;
             for (const auto& texture : input.Textures)
             {
                 auto resolved = ResolveModelTexture(context.SourceFile, texture.Source);
                 if (std::holds_alternative<AssetError>(resolved))
                     continue; // Reported as a warning by DiscoverInputs.
-                const auto& path  = std::get<std::filesystem::path>(resolved);
-                const auto  found = context.ProductsBySource.find(path);
+                const auto& path = std::get<std::filesystem::path>(resolved);
+                if (PackedLayer(texture))
+                {
+                    if (texture.UVChannel == 0)
+                        layers[texture.Semantic][texture.Slot] = path;
+                    continue;
+                }
+                const auto found = context.ProductsBySource.find(path);
                 if (found == context.ProductsBySource.end())
                     return AssetError {AssetErrorCode::NotFound,
                                        "Unresolved model texture Product: " + path.u8string()};
                 if (!found->second.IsValid())
                     continue; // Optional texture build failure; the coordinator warned.
-                data.Textures.push_back({texture.Semantic, texture.UVChannel, found->second});
+                if (texture.Semantic == uint32_t(LayerRole::Clearcoat))
+                    coatNormal = found->second;
+                else
+                    data.Textures.push_back({texture.Semantic, texture.UVChannel, found->second});
                 AddUnique(descriptor.Dependencies, found->second);
             }
-            auto standard = ResolveStandardMaterial(data, input.EmissiveColor);
+            for (const auto& [role, paths] : layers)
+            {
+                auto packed = PackLayer(paths, role == uint32_t(LayerRole::Sheen));
+                if (auto* error = std::get_if<AssetError>(&packed))
+                    return *error;
+                auto bytes = EncodeTextureProduct(std::get<TextureData>(packed));
+                if (auto* error = std::get_if<AssetError>(&bytes))
+                    return *error;
+                auto              key = "layer:" + std::to_string(role) + ":" + materialKeys[i];
+                ProductDescriptor layer {result.LocalIDs.at(key), AssetType::Texture, {}, {}};
+                layer.StagedFile = std::to_string(layer.LocalID) + ".ktexture";
+                staged.push_back({std::move(layer), std::get<std::vector<std::byte>>(std::move(bytes))});
+                data.Textures.push_back({role, 0, idFor(key)});
+                AddUnique(descriptor.Dependencies, idFor(key));
+            }
+            auto standard = ResolveImportedStandard(data, input, coatNormal);
             if (auto* error = std::get_if<AssetError>(&standard))
                 return *error;
             data         = std::get<MaterialData>(std::move(standard));

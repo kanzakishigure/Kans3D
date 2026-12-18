@@ -162,6 +162,10 @@ layout(set = 1, binding = 0, std140) uniform StandardParameters
     vec2 UVTiling;
     vec2 UVOffset;
     float VertexColorStrength;
+    float ClearcoatStrength;
+    float ClearcoatRoughness;
+    float SheenRoughness;
+    vec3 SheenColor;
 #ifdef KANS_BINDLESS_STANDARD
 };
 // A 256-byte row keeps writes to independent live rows in separate non-coherent atoms.
@@ -170,7 +174,7 @@ struct KansStandardMaterial {
     uvec4 Textures;
     uvec4 EmissiveTexture;
     vec4 Coverage;
-    vec4 Padding[8];
+    vec4 Padding[6];
 };
 layout(set = 1, binding = 0, std140) readonly buffer KansMaterials { KansStandardMaterial kans_Materials[]; };
 layout(set = 1, binding = 1) uniform sampler2D kans_MaterialTextures[];
@@ -182,6 +186,9 @@ layout(set = 1, binding = 1) uniform sampler2D kans_MaterialTextures[];
 #define MetallicRoughnessMap KANS_STANDARD_TEXTURE(Textures.z)
 #define OcclusionMap KANS_STANDARD_TEXTURE(Textures.w)
 #define EmissiveMap KANS_STANDARD_TEXTURE(EmissiveTexture.x)
+#define ClearcoatMap KANS_STANDARD_TEXTURE(EmissiveTexture.y)
+#define ClearcoatNormalMap KANS_STANDARD_TEXTURE(EmissiveTexture.z)
+#define SheenMap KANS_STANDARD_TEXTURE(EmissiveTexture.w)
 #else
 } p;
 #define KANS_STANDARD_PARAMETERS p
@@ -191,6 +198,9 @@ layout(set = 1, binding = 2) uniform sampler2D NormalMap;
 layout(set = 1, binding = 3) uniform sampler2D MetallicRoughnessMap;
 layout(set = 1, binding = 4) uniform sampler2D OcclusionMap;
 layout(set = 1, binding = 5) uniform sampler2D EmissiveMap;
+layout(set = 1, binding = 6) uniform sampler2D ClearcoatMap;
+layout(set = 1, binding = 7) uniform sampler2D ClearcoatNormalMap;
+layout(set = 1, binding = 8) uniform sampler2D SheenMap;
 #endif
 #endif
 #endif
@@ -500,7 +510,7 @@ vec4 KansParticleVolumeLobe(vec3 uv)
     return vec4(magnitude > 1e-6 ? moment.xyz / magnitude : vec3(0, 0, 1),
                 clamp(magnitude / max(moment.w, 1e-6), 0.0, 1.0));
 }
-vec3 KansShadeVolumePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N, vec3 worldPos)
+vec3 KansShadeVolumePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N, vec3 worldPos, KansStandardLayers layers)
 {
     roughness = clamp(roughness, 0.04, 1.0);
     metallic = clamp(metallic, 0.0, 1.0);
@@ -509,21 +519,27 @@ vec3 KansShadeVolumePbr(vec3 albedo, float metallic, float roughness, float ao, 
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
     vec3 F = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(1.0 - NdotV, 5.0);
     vec3 kD = (1.0 - F) * (1.0 - metallic);
-    vec2 brdf = texture(u_BrdfLUT, vec2(NdotV, roughness)).rg;
-    vec3 ambient = (kD * KansEnvironmentDiffuse(worldPos,N,V) + KansDirectionalAmbient()) * albedo;
-    ambient += KansEnvironmentSpecular(worldPos, reflect(-V, N), roughness) * (F * brdf.x + brdf.y);
+    KansEnergy energy = KansGgxEnergy(F0,F,NdotV,roughness);
+    vec3 irradiance = KansEnvironmentDiffuse(worldPos,N,V);
+    vec3 kdIBL = (1-energy.singleScatter-energy.multiScatter)*(1-metallic);
+    vec3 ambient = (kdIBL*irradiance+KansDirectionalAmbient())*albedo*ao;
+    ambient += KansIndirectSpecular(energy,worldPos,N,V,roughness,ao,irradiance,vec4(0));
     vec3 uv = KansParticleVolumeUV(worldPos);
     vec4 diffuse = textureLod(kans_VolumeDiffuse, uv, 0);
     vec3 specular = textureLod(kans_VolumeSpecular, uv, 0).rgb;
     vec4 lobe = KansParticleVolumeLobe(uv);
     vec3 direction = KansDirectPbr(albedo, metallic, roughness, N, V, lobe.xyz, diffuse.rgb, vec3(0), 1.0) +
-                     KansDirectPbr(albedo, metallic, roughness, N, V, lobe.xyz, specular, vec3(1), 0.0);
+                     KansDirectPbr(albedo, metallic, roughness, N, V, lobe.xyz, specular, energy.direct, 0.0);
     vec3 direct = mix(kD * albedo * diffuse.rgb * (.25 / KANS_PI), direction, lobe.w);
     if (u_Frame.DirectionalDirection.w != 0.0)
         direct += KansDirectPbr(albedo, metallic, roughness, N, V, KansDirectionalToLight(), KansDirectionalRadiance(),
-                                u_Frame.DirectionalSpecular.rgb, u_Frame.DirectionalScales.x) *
+                                u_Frame.DirectionalSpecular.rgb*energy.direct, u_Frame.DirectionalScales.x) *
                   (diffuse.a * KANS_DIRECTIONAL_TRANSMITTANCE);
-    return ambient * ao + direct;
+    return ambient + direct;
+}
+vec3 KansShadeVolumePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N, vec3 worldPos)
+{
+    return KansShadeVolumePbr(albedo,metallic,roughness,ao,N,worldPos,KansNoLayers(N));
 }
 #endif
 mat3 KansParticleFrame(vec3 normal, vec3 tangent)
@@ -806,7 +822,7 @@ vec3 KansEnvironmentDirection(vec3 direction)
 #ifdef KANS_FRAGMENT_STAGE
 layout(set = 0, binding = 36) uniform sampler2D u_AmbientOcclusion;
 #endif
-vec3 KansDiffuseNormal(vec3 normal)
+bool KansBentNormal(vec3 normal, out vec3 direction)
 {
 #ifdef KANS_FRAGMENT_STAGE
     if(u_Frame.FramePadding.x>0 && textureSize(u_AmbientOcclusion,0).x>1) {
@@ -818,11 +834,16 @@ vec3 KansDiffuseNormal(vec3 normal)
             vec3 n=vec3(ao.ba,1-dot(abs(ao.ba),vec2(1)));
             n.xy-=sign(n.xy)*max(-n.z,0);
             vec3 bent=mat3(u_Frame.InverseView)*n;
-            if(dot(bent,normal)>0) return normalize(bent);
+            if(dot(bent,normal)>0) { direction=normalize(bent); return true; }
         }
     }
 #endif
-    return normal;
+    return false;
+}
+vec3 KansDiffuseNormal(vec3 normal)
+{
+    vec3 bent;
+    return KansBentNormal(normal,bent) ? bent : normal;
 }
 vec3 KansEnvironmentDiffuse(vec3 normal)
 {
@@ -1332,7 +1353,89 @@ vec3 KansDirectPbr(vec3 albedo, float metallic, float roughness, vec3 N, vec3 V,
                    vec3 L, vec3 radiance, vec3 specularScale) {
     return KansDirectPbr(albedo,metallic,roughness,N,V,L,radiance,specularScale,1.0);
 }
-vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N, vec3 worldPos)
+
+)"
+                R"(struct KansStandardLayers {
+    float coat;
+    float coatRoughness;
+    vec3 coatNormal;
+    vec3 sheen;
+    float sheenRoughness;
+};
+KansStandardLayers KansNoLayers(vec3 N) {
+    return KansStandardLayers(0,0,N,vec3(0),0);
+}
+
+struct KansEnergy {
+    vec3 direct;
+    vec3 singleScatter;
+    vec3 multiScatter;
+};
+KansEnergy KansGgxEnergy(vec3 f0, vec3 F, float nv, float roughness) {
+    vec2 ab = textureLod(u_BrdfLUT,vec2(nv,roughness),0).rg;
+    vec3 singleScatter = F*ab.x + ab.y;
+    float ess = ab.x+ab.y;
+    // A missing environment binds a black fallback, with no directional albedo data.
+    if (ess <= 0.0) return KansEnergy(vec3(1),singleScatter,vec3(0));
+    float ems = 1.0-ess;
+    vec3 avg = f0+(1.0-f0)/21.0;
+    vec3 fms = ess*avg/(1.0-ems*avg);
+    return KansEnergy(1.0+f0*(1.0/ess-1.0),singleScatter,fms*ems);
+}
+
+float KansSpecularAO(vec3 N, vec3 V, float roughness, float visibility) {
+    if (visibility>=1) return 1;
+    float nv = max(dot(N,V),0.0);
+    float lagarde = clamp(pow(nv+visibility,exp2(-16.0*roughness-1.0))-1.0+visibility,0.0,1.0);
+    vec3 bent;
+    if (!KansBentNormal(N,bent)) return lagarde;
+    // Jimenez spherical cap intersection, normalized by the specular cap area.
+    float cv = sqrt(1.0-visibility);
+    float cs = exp2(-3.321928*roughness*roughness);
+    float av = acos(cv), aspec = acos(cs);
+    float separation = acos(clamp(dot(bent,reflect(-V,N)),-1.0,1.0));
+    float overlap = 1.0-smoothstep(abs(av-aspec),max(abs(av-aspec)+1e-5,av+aspec),separation);
+    return lagarde*overlap*(1.0-max(cv,cs))/max(1.0-cs,1e-6);
+}
+
+vec3 KansIndirectSpecular(KansEnergy energy, vec3 P, vec3 N, vec3 V, float roughness,
+                          float visibility, vec3 irradiance, vec4 hit) {
+    vec3 sky = KansEnvironmentSpecular(P,reflect(-V,N),roughness);
+    vec3 probes = sky*energy.singleScatter + irradiance*energy.multiScatter;
+    float occlusion = KansSpecularAO(N,V,roughness,visibility);
+    return mix(probes * occlusion, hit.rgb * energy.singleScatter, hit.a);
+}
+
+float KansCharlie(vec3 N, vec3 V, vec3 L, float roughness) {
+    float nl = dot(N,L), nv = max(dot(N,V),0.0);
+    if (nl<=0) return 0;
+    float nh = max(dot(N,normalize(V+L)),0.0);
+    float invAlpha = 1.0/max(roughness*roughness,.001);
+    float D = (2+invAlpha)*pow(max(0.0,1.0-nh*nh),.5*invAlpha)/(2*KANS_PI);
+    return nl*D/(4*(nl+nv-nl*nv));
+}
+
+struct KansDirectLayers {
+    KansStandardLayers layers;
+    vec3 compensation;
+    vec3 coatCompensation;
+    float sheenTransmission;
+};
+vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float roughness, vec3 N, vec3 V,
+                    vec3 L, vec3 radiance, vec3 specularScale, float diffuseScale) {
+    vec3 base = KansDirectPbr(albedo,metallic,roughness,N,V,L,radiance,specularScale*d.compensation,diffuseScale);
+    KansStandardLayers l = d.layers;
+    if (any(greaterThan(l.sheen,vec3(0))))
+        base = base*d.sheenTransmission + l.sheen*KansCharlie(N,V,L,l.sheenRoughness)*radiance*specularScale;
+    if (l.coat>0) {
+        float fc = .04+.96*pow(clamp(1-dot(V,normalize(V+L)),0.0,1.0),5.0);
+        vec3 coat = KansDirectPbr(vec3(0),0,l.coatRoughness,l.coatNormal,V,L,radiance,specularScale*d.coatCompensation,0);
+        base = base*(1.0-fc*l.coat) + l.coat*coat;
+    }
+    return base;
+}
+)"
+                R"(vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N, vec3 worldPos, KansStandardLayers layers)
 {
     roughness = clamp(roughness, 0.04, 1.0);
     metallic = clamp(metallic, 0.0, 1.0);
@@ -1340,6 +1443,28 @@ vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N
     vec3 R = reflect(-V, N);
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
     float NdotV = max(dot(N, V), 0.0);
+    vec3 F = F0 + (max(vec3(1.0-roughness),F0)-F0)*pow(clamp(1.0-NdotV,0.0,1.0),5.0);
+    KansEnergy energy = KansGgxEnergy(F0,F,NdotV,roughness);
+#ifdef KANS_TEST_SINGLE_SCATTER
+    energy.direct = vec3(1);
+#endif
+    KansDirectLayers d = KansDirectLayers(layers,energy.direct,vec3(1),1);
+    float fc = 0, sheenE = 0;
+    KansEnergy coatEnergy;
+    if (layers.coat>0) {
+        layers.coatRoughness = clamp(layers.coatRoughness,.04,1.0);
+        d.layers = layers;
+        float nv = clamp(dot(layers.coatNormal,V),0.0,1.0);
+        fc = .04+.96*pow(1.0-nv,5.0);
+        coatEnergy = KansGgxEnergy(vec3(.04),vec3(fc),nv,layers.coatRoughness);
+        d.coatCompensation = coatEnergy.direct;
+    }
+    float sheenPeak = max(max(layers.sheen.r,layers.sheen.g),layers.sheen.b);
+    bool sheenEnabled = sheenPeak>0;
+    if (sheenEnabled) {
+        sheenE = textureLod(u_BrdfLUT,vec2(NdotV,layers.sheenRoughness),0).b;
+        d.sheenTransmission = 1-sheenPeak*sheenE;
+    }
     vec3 Lo = vec3(0.0);
     int cell = KansClusterCell(worldPos);
     KansLightList points = KansClusterList(cell, 0, KansPointLightCount());
@@ -1348,13 +1473,13 @@ vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N
         int i = KansLightIndex(points, entry);
         if (all(lessThanEqual(KansPointLightRadiance(i), vec3(0)))) continue;
         KansLightSample light = KansPointIncident(i, worldPos, N);
-        Lo += KansDirectPbr(albedo, metallic, roughness, N, V, light.ToLight,
+        Lo += KansLayerLight(d, albedo, metallic, roughness, N, V, light.ToLight,
                             light.Radiance, KansPointLightSpecular(i), light.DiffuseScale) * light.Visibility;
     }
     if (u_Frame.DirectionalDirection.w != 0.0)
     {
         KansLightSample light = KansDirectionalIncident(worldPos, N);
-        Lo += KansDirectPbr(albedo, metallic, roughness, N, V, light.ToLight,
+        Lo += KansLayerLight(d, albedo, metallic, roughness, N, V, light.ToLight,
                             light.Radiance, u_Frame.DirectionalSpecular.rgb, light.DiffuseScale) * light.Visibility
 #ifdef KANS_DIRECTIONAL_TRANSMITTANCE
             * KANS_DIRECTIONAL_TRANSMITTANCE
@@ -1367,7 +1492,7 @@ vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N
         int i = KansLightIndex(spots, entry);
         KansLightSample light = KansSpotIncident(i, worldPos, N);
         if (any(notEqual(light.Radiance, vec3(0))))
-            Lo += KansDirectPbr(albedo, metallic, roughness, N, V, light.ToLight,
+            Lo += KansLayerLight(d, albedo, metallic, roughness, N, V, light.ToLight,
                                 light.Radiance, vec3(u_Frame.SpotScales[i].y), light.DiffuseScale) * light.Visibility;
     }
     KansLightList areas = KansClusterList(cell, 2, KansAreaLightCount());
@@ -1379,14 +1504,20 @@ vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N
         if(dot(delta,delta)>1e-8)
             Lo += albedo*KansAreaApproxRadiance(i,worldPos)*max(dot(N,normalize(delta)),0.0);
 #else
-        Lo += KansMaskVisibility(KansMaskSlice(321+i)) * KansAreaPbr(i, albedo, metallic, roughness, N, V, worldPos);
+        vec3 area = KansAreaPbr(i,albedo,metallic,roughness,N,V,worldPos,d.compensation);
+        if (sheenEnabled) {
+            vec3 L = KansAreaLightToLight(i,worldPos);
+            area = area*d.sheenTransmission + layers.sheen*KansCharlie(N,V,L,layers.sheenRoughness)*
+                   KansAreaApproxRadiance(i,worldPos)*u_Frame.AreaScales[i].y;
+        }
+        if (layers.coat>0) {
+            vec3 coat = KansAreaPbr(i,vec3(0),0,layers.coatRoughness,layers.coatNormal,V,worldPos,d.coatCompensation);
+            area = area*(1-fc*layers.coat) + coat*layers.coat;
+        }
+        Lo += KansMaskVisibility(KansMaskSlice(321+i))*area;
 #endif
     }
-    vec3 F = F0 + (max(vec3(1.0 - roughness), F0) - F0) * pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
-    vec3 kD = (1.0 - F) * (1.0 - metallic);
-    vec3 diffuse = KansAmbientIrradiance(worldPos,N,V) * albedo;
-    vec3 prefiltered = KansEnvironmentSpecular(worldPos, R, roughness);
-    vec2 brdf = texture(u_BrdfLUT, vec2(NdotV, roughness)).rg;
+    vec4 hit = vec4(0);
     float screenAO = 1.0;
 #if defined(KANS_FRAGMENT_STAGE) && !defined(KANS_PARTICLE_DIFFUSE_ONLY)
     if (u_Object.MaterialRender.x != 2.0 && u_Object.MaterialRender.x < 6.0) {
@@ -1398,16 +1529,39 @@ vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N
     if (u_Object.MaterialRender.x != 2.0 && u_Object.MaterialRender.x < 6.0 &&
         textureSize(u_ScreenSpaceReflections,0).x > 1) {
         vec4 clip = u_Frame.ViewProjection * vec4(worldPos,1);
-        vec4 reflection = textureLod(u_ScreenSpaceReflections, clip.xy / clip.w * .5 + .5, 0);
-        prefiltered = mix(prefiltered, reflection.rgb, clamp(reflection.a,0.0,1.0));
+        hit = textureLod(u_ScreenSpaceReflections, clip.xy / clip.w * .5 + .5, 0);
+        hit.a = clamp(hit.a,0.0,1.0);
     }
 #endif
-    // Lagarde: roughness-dependent specular occlusion, applied once after the IBL/SSR mixture.
-    float specularAO = clamp(pow(NdotV + screenAO, exp2(-16.0 * roughness - 1.0)) - 1.0 + screenAO, 0.0, 1.0);
-    return ((kD * diffuse + KansDirectionalAmbient() * albedo) * screenAO
-            + prefiltered * (F * brdf.x + brdf.y) * specularAO) * ao + Lo;
-}
 
+    float visibility = min(ao,screenAO);
+    vec3 irradiance = KansAmbientIrradiance(worldPos,N,V);
+#ifdef KANS_TEST_SINGLE_SCATTER
+    vec3 legacyDiffuse = irradiance*albedo;
+    vec3 legacySky = mix(KansEnvironmentSpecular(worldPos,R,roughness),hit.rgb,hit.a);
+    float legacyAO = clamp(pow(NdotV+screenAO,exp2(-16.0*roughness-1.0))-1.0+screenAO,0.0,1.0);
+    return (((1.0-F)*(1.0-metallic)*legacyDiffuse+KansDirectionalAmbient()*albedo)*screenAO+
+            legacySky*energy.singleScatter*legacyAO)*ao+Lo;
+#endif
+    vec3 kD = (1-energy.singleScatter-energy.multiScatter)*(1-metallic);
+    vec3 ambient = (kD*irradiance+KansDirectionalAmbient())*albedo*screenAO*ao;
+    ambient += KansIndirectSpecular(energy,worldPos,N,V,roughness,visibility,irradiance,
+                                    layers.coat>=.5 ? vec4(0) : hit);
+    if (sheenEnabled)
+        ambient = ambient*d.sheenTransmission + layers.sheen*sheenE*
+                  KansEnvironmentSpecular(worldPos,R,layers.sheenRoughness)*
+                  KansSpecularAO(N,V,layers.sheenRoughness,visibility);
+    if (layers.coat>0) {
+        vec3 coat = KansIndirectSpecular(coatEnergy,worldPos,layers.coatNormal,V,layers.coatRoughness,
+                        visibility,KansAmbientIrradiance(worldPos,layers.coatNormal,V),layers.coat>=.5 ? hit : vec4(0));
+        ambient = ambient*(1-fc*layers.coat) + coat*layers.coat;
+    }
+    return ambient + Lo;
+}
+vec3 KansShadePbr(vec3 albedo, float metallic, float roughness, float ao, vec3 N, vec3 worldPos)
+{
+    return KansShadePbr(albedo,metallic,roughness,ao,N,worldPos,KansNoLayers(N));
+}
 // Legacy display-referred helper. Retained for published/custom sources; HDR shaders return linear colour.
 vec4 KansToneMap(vec3 color)
 {

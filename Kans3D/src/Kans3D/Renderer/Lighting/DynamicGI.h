@@ -38,9 +38,21 @@ namespace Kans
         size_t NextTransfer = 0;
         std::deque<std::pair<Buffer, size_t>> Readbacks;
 
+        struct SkyLighting
+        {
+            RenderHardware::Handle<RenderHardware::Texture> Radiance;
+            float DiffuseIntensity = 0, Rotation = 0;
+            bool operator!=(const SkyLighting& other) const
+            {
+                return Radiance != other.Radiance || DiffuseIntensity != other.DiffuseIntensity ||
+                       Rotation != other.Rotation;
+            }
+        };
+        SkyLighting Sky;
         // Component probes occupy the prefix of each of the three atlas planes.
         struct Components
         {
+            SkyLighting Sky;
             Buffer Atlas;
             uint32_t Total = 0, Count = 0, Cursor = 0;
             std::optional<uint64_t> Frame;

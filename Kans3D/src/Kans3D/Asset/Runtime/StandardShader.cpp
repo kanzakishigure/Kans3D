@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "StandardShader.h"
+#include "../Importer/ImportedModelData.h"
 #include <stdexcept>
 #include "Kans3D/Asset/Importer/MaterialSource.h"
 #include "Kans3D/Asset/Importer/ShaderImporter.h"
@@ -149,8 +150,10 @@ namespace Kans
         return asset;
     }
 
-    std::variant<MaterialData, AssetError> ResolveStandardMaterial(const MaterialData&                 legacy,
-                                                                   std::optional<std::array<float, 3>> emissive)
+    static std::variant<MaterialData, AssetError> ResolveStandard(const MaterialData&                 legacy,
+                                                                  std::optional<std::array<float, 3>> emissive,
+                                                                  const ImportedMaterialData*         input,
+                                                                  AssetID                             coatNormal)
     {
         if (legacy.Bindings && IsStandardShader(legacy.Shader))
             return legacy;
@@ -175,11 +178,34 @@ namespace Kans
         pick("MetallicRoughnessMap", {S::MetallicRoughness, S::Unknown, S::DiffuseRoughness});
         pick("OcclusionMap", {S::AmbientOcclusion, S::Lightmap});
         pick("EmissiveMap", {S::EmissionColor, S::Emissive});
+        if (input && (input->ClearcoatStrength > 0 || input->SheenColor != std::array<float, 3> {}))
+        {
+            source.Parameters["ClearcoatStrength"]  = {input->ClearcoatStrength};
+            source.Parameters["ClearcoatRoughness"] = {input->ClearcoatRoughness};
+            source.Parameters["SheenColor"]         = {input->SheenColor.begin(), input->SheenColor.end()};
+            source.Parameters["SheenRoughness"]     = {input->SheenRoughness};
+            pick("ClearcoatMap", {S::Clearcoat});
+            pick("SheenMap", {S::Sheen});
+            if (coatNormal.IsValid())
+                source.Textures["ClearcoatNormalMap"] = coatNormal;
+        }
         // Legacy materials emitted the texture directly, with no factor.
         if (source.Textures.count("EmissiveMap"))
             source.Parameters["EmissiveColor"] = {1, 1, 1};
         if (emissive && (!source.Textures.count("EmissiveMap") || *emissive != std::array<float, 3> {0, 0, 0}))
             source.Parameters["EmissiveColor"] = {emissive->begin(), emissive->end()};
         return ResolveMaterialSource(source, nullptr);
+    }
+
+    std::variant<MaterialData, AssetError>
+    ResolveImportedStandard(const MaterialData& legacy, const ImportedMaterialData& input, AssetID coatNormal)
+    {
+        return ResolveStandard(legacy, input.EmissiveColor, &input, coatNormal);
+    }
+
+    std::variant<MaterialData, AssetError> ResolveStandardMaterial(const MaterialData&                 legacy,
+                                                                   std::optional<std::array<float, 3>> emissive)
+    {
+        return ResolveStandard(legacy, emissive, nullptr, {});
     }
 } // namespace Kans

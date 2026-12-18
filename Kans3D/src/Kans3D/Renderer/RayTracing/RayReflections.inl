@@ -85,6 +85,12 @@ vec4 sun=p.sunDir, power=p.sunPower;
         append("vec3 unproject(", "// Velocity");
         append("float distribution(", "void main()");
         source += R"(
+// Use the nearer depth neighbour on each axis to avoid crossing silhouettes.
+vec3 receiverTangent(vec2 uv,vec2 delta,vec3 origin) {
+    vec3 a=unproject(uv+delta,textureLod(HiZ,uv+delta,0).r)-origin;
+    vec3 b=origin-unproject(uv-delta,textureLod(HiZ,uv-delta,0).r);
+    return abs(a.z)<abs(b.z)?a:b;
+}
 void main() {
     ivec2 id=ivec2(gl_GlobalInvocationID.xy), size=imageSize(Result);
     if(any(greaterThanEqual(id,size))) return;
@@ -94,6 +100,10 @@ void main() {
         imageStore(Ray,id,vec4(0));
     }
     vec2 uv=(vec2(id)+.5)/vec2(size);
+    // A half-resolution texel can lie on a full-resolution pixel boundary.
+    // Reconstruct at the centre of the same texel as the nearest depth sample.
+    vec2 extent=vec2(textureSize(Normal,0));
+    uv=(floor(uv*extent)+.5)/extent;
     vec4 packed=textureLod(Normal,uv,0);
     float depth=textureLod(HiZ,uv,0).r, roughness=packed.b;
     if(packed.a!=1 || depth>=1 || roughness>p.shape.y || textureLod(Surface,uv,0).a<.5) return;
@@ -108,7 +118,13 @@ void main() {
     }
     vec3 tangent=normalize(cross(abs(n.z)<.999?vec3(0,0,1):vec3(0,1,0),n));
     mat3 basis=mat3(tangent,cross(n,tangent),n);
-    vec3 start=origin+n*.002, world=(p.inverseView*vec4(start,1)).xyz;
+    vec2 stepUV=1./extent;
+    vec3 dx=receiverTangent(uv,vec2(stepUV.x,0),origin);
+    vec3 dy=receiverTangent(uv,vec2(0,stepUV.y),origin);
+    vec3 plane=cross(dx,dy);
+    vec3 geometric=dot(plane,plane)>0 ? normalize(plane) : n;
+    if(dot(geometric,v)<0) geometric=-geometric;
+    vec3 start=origin+geometric*.002, world=(p.inverseView*vec4(start,1)).xyz;
     vec3 sum=vec3(0);
     int hits=0;
     vec4 endpoint=vec4(0);
@@ -121,7 +137,8 @@ void main() {
         if(dot(n,direction)<=0) direction=reflect(-v,n);
         vec3 d=mat3(p.inverseView)*direction;
         KansRayHit hit;
-        bool found=KansClosestHit(scene,0x07u,world,.001,d,p.shape.z,0u,hit);
+        // A perturbed shading normal can send even a valid VNDF sample through the receiver.
+        bool found=dot(geometric,direction)>0 && KansClosestHit(scene,0x07u,world,.001,d,p.shape.z,0u,hit);
         if(i==0 || (found && hits==0)) {
             float pdf=roughness==0?1:distribution(max(dot(n,h),0),roughness)*smith(dot(n,v),roughness)/(4*dot(n,v));
             endpoint=vec4(start+direction*(found?hit.t:p.shape.z),pdf);

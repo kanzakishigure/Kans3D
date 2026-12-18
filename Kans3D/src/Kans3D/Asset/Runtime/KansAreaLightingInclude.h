@@ -162,7 +162,7 @@ vec3 KansAreaDiffuseForm(int i, vec3 P, mat3 frame)
 {
     return u_Frame.AreaScales[i].x * KansAreaIntegral(i, P, frame) * KansAreaFilteredSource(i, P, frame);
 }
-vec3 KansAreaPbr(int i, vec3 albedo, float metallic, float roughness, vec3 N, vec3 V, vec3 P)
+vec3 KansAreaPbr(int i, vec3 albedo, float metallic, float roughness, vec3 N, vec3 V, vec3 P, vec3 compensation)
 {
     float window = KansAreaRangeWindow(i, P);
     if (window <= 0.0) return vec3(0);
@@ -177,7 +177,7 @@ vec3 KansAreaPbr(int i, vec3 albedo, float metallic, float roughness, vec3 N, ve
     vec3 specular = (F0*amplitude.x+(1.0-F0)*amplitude.y) * u_Frame.AreaScales[i].y *
         KansAreaIntegral(i,P,specFrame) * KansAreaFilteredSource(i,P,specFrame);
     // Area emitters are unshadowed in R3b.
-    return (diffuse+specular)*u_Frame.AreaRadiance[i].rgb*window;
+    return (diffuse+specular*compensation)*u_Frame.AreaRadiance[i].rgb*window;
 }
 #endif
 )"

@@ -1559,19 +1559,18 @@ namespace Kans
         };
         struct StandardMaterialRow
         {
-            std::array<std::byte, 80>  Parameters {};
-            std::array<uint32_t, 5>    Textures {};
-            std::array<std::byte, 12>  TexturePadding {};
+            std::array<std::byte, 112> Parameters {};
+            std::array<uint32_t, 8>    Textures {};
             float                      AlphaCutoff = 0;
-            std::array<std::byte, 140> Padding {};
+            std::array<std::byte, 108> Padding {};
         };
-        static_assert(sizeof(StandardMaterialRow) == 256 && offsetof(StandardMaterialRow, Textures) == 80 &&
-                      offsetof(StandardMaterialRow, AlphaCutoff) == 112);
+        static_assert(sizeof(StandardMaterialRow) == 256 && offsetof(StandardMaterialRow, Textures) == 112 &&
+                      offsetof(StandardMaterialRow, AlphaCutoff) == 144);
 
         struct MaterialRowSlot
         {
             MaterialSlot                                        Slot;
-            std::array<std::shared_ptr<MaterialTextureSlot>, 5> Textures;
+            std::array<std::shared_ptr<MaterialTextureSlot>, 8> Textures;
             StandardMaterialRow                                 Row;
         };
     } // namespace
@@ -1637,7 +1636,7 @@ namespace Kans
         const auto&         bytes = bindings.Defaults.front().Bytes;
         StandardMaterialRow row;
         row.AlphaCutoff = bindings.Render.AlphaCutoff;
-        if (resolved.Entries.size() != 6 || bytes.size() > row.Parameters.size())
+        if (resolved.Entries.size() != 9 || bytes.size() > row.Parameters.size())
             return {};
         std::memcpy(row.Parameters.data(), bytes.data(), bytes.size());
         try
@@ -1648,7 +1647,7 @@ namespace Kans
             auto&      cached  = bindings.Bindless[mipBias];
             auto       old     = cached ? std::static_pointer_cast<MaterialRowSlot>(cached->Slots) : nullptr;
             const bool current = old && old->Slot.Pool == table.Rows;
-            std::array<std::shared_ptr<MaterialTextureSlot>, 5> textures;
+            std::array<std::shared_ptr<MaterialTextureSlot>, 8> textures;
             for (const auto& entry : resolved.Entries)
                 if (entry.TextureResource)
                 {
@@ -1674,6 +1673,7 @@ namespace Kans
             material->EmissionTexture = row.Textures[4];
             std::memcpy(&material->AlphaFactor, row.Parameters.data() + 3 * sizeof(float), sizeof(float));
             material->ClassicGroup = classic;
+            static_assert(std::tuple_size_v<decltype(material->Images)> == std::tuple_size_v<decltype(textures)>);
             for (size_t i = 0; i < textures.size(); ++i)
                 material->Images[i] = textures[i]->Image;
             table.Parameters->Write(size_t(material->Index) * sizeof(row), &row, sizeof(row));

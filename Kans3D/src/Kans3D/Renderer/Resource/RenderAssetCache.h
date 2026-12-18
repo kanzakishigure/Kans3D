@@ -89,7 +89,7 @@ namespace Kans
         uint32_t BaseColorTexture = 0, EmissionTexture = 0;
         float AlphaFactor = 1;
         uint32_t                                                       Index = 0;
-        std::array<RenderHardware::Handle<RenderHardware::Texture>, 5> Images;
+        std::array<RenderHardware::Handle<RenderHardware::Texture>, 8> Images;
         RenderHardware::Handle<RenderHardware::BindGroup>              ClassicGroup;
         std::shared_ptr<void>                                          Slots;
     };

@@ -170,7 +170,7 @@ void main()
 )glsl";
 
     inline constexpr const char* BrdfFragment = R"glsl(#version 450
-layout(location = 0) out vec2 FragColor;
+layout(location = 0) out vec4 FragColor;
 layout(location = 0) in vec2 TexCoords;
 const float PI = 3.14159265359;
 float RadicalInverse_VdC(uint bits)
@@ -218,7 +218,7 @@ float GeometrySmith(vec3 N, vec3 V, vec3 L, float roughness)
     float ggx1 = GeometrySchlickGGX(NdotL, roughness);
     return ggx1 * ggx2;
 }
-vec2 IntegrateBRDF(float NdotV, float roughness)
+vec3 IntegrateBRDF(float NdotV, float roughness)
 {
     vec3 V;
     V.x = sqrt(1.0 - NdotV*NdotV);
@@ -226,12 +226,19 @@ vec2 IntegrateBRDF(float NdotV, float roughness)
     V.z = NdotV;
     float A = 0.0;
     float B = 0.0;
+    float sheen = 0.0;
+    float invAlpha = 1.0 / max(roughness*roughness, .001);
     vec3 N = vec3(0.0, 0.0, 1.0);
     const uint SAMPLE_COUNT = 1024u;
     for(uint i = 0u; i < SAMPLE_COUNT; ++i)
     {
         vec2 Xi = Hammersley(i, SAMPLE_COUNT);
         vec3 H = ImportanceSampleGGX(Xi, N, roughness);
+        // Uniform hemisphere quadrature of Charlie D * Neubelt V * N.L.
+        float z = Xi.x;
+        float vl = V.x * sqrt(1-z*z) * cos(2*PI*Xi.y) + NdotV*z;
+        float sin2 = max(0.0,1.0-(NdotV+z)*(NdotV+z)/max(2+2*vl,1e-7));
+        sheen += (2+invAlpha)*pow(sin2,.5*invAlpha)*z/(4*(z+NdotV-z*NdotV));
         vec3 L = normalize(2.0 * dot(V, H) * H - V);
         float NdotL = max(L.z, 0.0);
         float NdotH = max(H.z, 0.0);
@@ -247,12 +254,12 @@ vec2 IntegrateBRDF(float NdotV, float roughness)
     }
     A /= float(SAMPLE_COUNT);
     B /= float(SAMPLE_COUNT);
-    return vec2(A, B);
+    return vec3(A, B, sheen/float(SAMPLE_COUNT));
 }
 void main()
 {
-    vec2 integratedBRDF = IntegrateBRDF(TexCoords.x, TexCoords.y);
-    FragColor = integratedBRDF;
+    vec3 integratedBRDF = IntegrateBRDF(TexCoords.x, TexCoords.y);
+    FragColor = vec4(integratedBRDF,1);
 }
 )glsl";
 

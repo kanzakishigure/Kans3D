@@ -25,10 +25,23 @@ texture NormalMap = normal
 texture MetallicRoughnessMap = white
 texture OcclusionMap = white
 texture EmissiveMap = white
+default ClearcoatStrength = 0
+default ClearcoatRoughness = 0.03
+default SheenColor = 0 0 0
+default SheenRoughness = 0.3
+hint ClearcoatStrength = range 0 1
+hint ClearcoatRoughness = range 0 1
+hint SheenColor = color
+hint SheenRoughness = range 0 1
+texture ClearcoatMap = white
+texture ClearcoatNormalMap = normal
+texture SheenMap = white
 group Surface = BaseColor BaseColorMap Metallic Roughness MetallicRoughnessMap
 group Normal = NormalMap NormalStrength
 group Occlusion = OcclusionMap OcclusionStrength
 group Emission = EmissiveColor EmissiveIntensity EmissiveMap
+group Clear Coat = ClearcoatStrength ClearcoatRoughness ClearcoatMap ClearcoatNormalMap
+group Sheen = SheenColor SheenRoughness SheenMap
 group UV = UVTiling UVOffset
 group Advanced = VertexColorStrength
 )")
@@ -65,7 +78,7 @@ layout(location = 2) in vec3 v_Normal;
 layout(location = 3) in vec4 v_Color;
 layout(location = 4) in vec4 v_Tangent;
 layout(location = 0) out vec4 o_Color;
-vec3 StandardNormal(vec2 uv)
+vec3 StandardMappedNormal(vec2 uv, vec3 mapped, float strength)
 {
     vec3 N = normalize(v_Normal);
     vec3 T = v_Tangent.xyz - N * dot(N, v_Tangent.xyz);
@@ -90,12 +103,23 @@ vec3 StandardNormal(vec2 uv)
         vec3 derivativeB = (q2 * st1.x - q1 * st2.x) * sign(determinantUV);
         B = cross(N, T) * sign(dot(cross(N, T), derivativeB));
     }
-    vec3 mapped = texture(NormalMap, uv).xyz * 2.0 - 1.0;
+
     // BC5 supplies zero for the missing blue channel.
     if (mapped.z == -1.0)
         mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
-    mapped.xy *= KANS_STANDARD_PARAMETERS.NormalStrength;
+    mapped.xy *= strength;
     return normalize(mat3(T, B, N) * mapped);
+}
+vec3 StandardNormal(vec2 uv)
+{
+    return StandardMappedNormal(uv, texture(NormalMap,uv).xyz*2-1, KANS_STANDARD_PARAMETERS.NormalStrength);
+}
+vec3 StandardCoatNormal(vec2 uv)
+{
+    vec3 mapped = texture(ClearcoatNormalMap,uv).xyz*2-1;
+    if (dot(mapped.xy,mapped.xy)<.00004) mapped.xy = vec2(0);
+    vec3 n = StandardMappedNormal(uv,mapped,1);
+    return u_Object.MaterialRender.z != 0.0 && !gl_FrontFacing ? -n : n;
 }
 void main()
 {
@@ -148,7 +172,21 @@ void main()
     }
     vec4 mr = texture(MetallicRoughnessMap, uv);
     float ao = mix(1.0, texture(OcclusionMap, uv).r, KANS_STANDARD_PARAMETERS.OcclusionStrength);
-    vec3 color = KansShadePbr(albedo, KANS_STANDARD_PARAMETERS.Metallic * mr.b, KANS_STANDARD_PARAMETERS.Roughness * mr.g, ao, N, v_WorldPosition);
+    KansStandardLayers layers = KansNoLayers(N);
+#ifndef KANS_PARTICLE_DIFFUSE_ONLY
+    if (KANS_STANDARD_PARAMETERS.ClearcoatStrength > 0) {
+        vec2 coat = texture(ClearcoatMap,uv).rg;
+        layers.coat = KANS_STANDARD_PARAMETERS.ClearcoatStrength * coat.r;
+        layers.coatRoughness = KANS_STANDARD_PARAMETERS.ClearcoatRoughness * coat.g;
+        layers.coatNormal = StandardCoatNormal(uv);
+    }
+    if (any(greaterThan(KANS_STANDARD_PARAMETERS.SheenColor,vec3(0)))) {
+        vec4 sheen = texture(SheenMap,uv);
+        layers.sheen = KANS_STANDARD_PARAMETERS.SheenColor * sheen.rgb;
+        layers.sheenRoughness = KANS_STANDARD_PARAMETERS.SheenRoughness * sheen.a;
+    }
+#endif
+    vec3 color = KansShadePbr(albedo, KANS_STANDARD_PARAMETERS.Metallic * mr.b, KANS_STANDARD_PARAMETERS.Roughness * mr.g, ao, N, v_WorldPosition, layers);
     color += KANS_STANDARD_PARAMETERS.EmissiveColor * KANS_STANDARD_PARAMETERS.EmissiveIntensity * texture(EmissiveMap, uv).rgb;
     o_Color = u_Frame.DebugView == 3 ? KansToneMap(color) : vec4(color, alpha);
     o_Color.a = alpha;
@@ -374,6 +412,13 @@ void main()
 #ifdef KANS_SSR_SURFACE
     float metallic = clamp(KANS_STANDARD_PARAMETERS.Metallic * texture(MetallicRoughnessMap,uv).b,0,1);
     vec3 f0 = mix(vec3(.04),baseColor.rgb,metallic);
+    if (KANS_STANDARD_PARAMETERS.ClearcoatStrength >= .5) {
+        vec2 coat = texture(ClearcoatMap,uv).rg;
+        if (KANS_STANDARD_PARAMETERS.ClearcoatStrength * coat.r >= .5) {
+            o_Color = KansNormalRoughness(StandardCoatNormal(uv), KANS_STANDARD_PARAMETERS.ClearcoatRoughness * coat.g);
+            f0 = vec3(.04);
+        }
+    }
     o_ReflectionSurface = vec4(f0, max(max(f0.r,f0.g),f0.b) >= .02 ? 1 : 0);
 #endif
 }

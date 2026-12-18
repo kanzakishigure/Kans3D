@@ -714,11 +714,8 @@ namespace Kans
                 auto       uses     = materialUses;
                 const auto start    = RenderClockMilliseconds();
                 PreparedGraphicsCommands commands;
-                // Preserve the HDR transitions these batches used when recorded after Finish.
-                const bool deferToneMapping = renderer.DeferToneMapping;
-                const bool postProcessHDR   = renderer.PostProcessHDR;
-                renderer.DeferToneMapping   = bool(view.CapturingProbe);
-                renderer.PostProcessHDR     = true;
+                // Carry the actual HDR state across opaque and blend. Resolving here clips
+                // emissive radiance before bloom and forces a lossy display-to-HDR prefill.
                 auto cull                   = prepareCull(transparent);
                 renderer.DrawShaderMaterials(
                     commands,
@@ -728,8 +725,6 @@ namespace Kans
                     nullptr,
                     transparent,
                     !transparent && renderer.CameraCullSource.Index != uint32_t(-1) ? &cull : nullptr);
-                renderer.DeferToneMapping = deferToneMapping;
-                renderer.PostProcessHDR   = postProcessHDR;
                 const double recordMilliseconds = RenderClockMilliseconds() - start;
                 scheduleCull(std::move(cull), uses);
                 auto pass = std::move(commands).AddPass(graph, name, std::move(uses), recordMilliseconds);

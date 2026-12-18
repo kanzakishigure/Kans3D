@@ -162,6 +162,8 @@ void main() {
         m_Renderer(std::move(renderer)), m_Target(std::make_unique<ViewTarget>(m_Device, 1, false))
     {
         m_World.Settings.Piplinestate.EnableGridShader = false;
+        // A thumbnail must be reproducible regardless of how many times the preview was drawn.
+        m_World.Settings.RayTracing.Enabled = false;
         m_Features.Register("PreviewBackground", std::make_unique<PreviewBackgroundFeature>());
     }
     MaterialPreviewRenderer::~MaterialPreviewRenderer() = default;

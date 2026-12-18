@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/VFX/VfxWorld.h"
 #include "DynamicGI.h"
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/Renderer/RenderFrame.h"
@@ -245,8 +246,10 @@ void main(){
         std::weak_ptr<RH::Device> Owner;
         std::map<UUID, Slot>      Slots;
     };
-    void Renderer::PrepareIrradianceVolumes(RenderWorld& world, RenderView& view, ViewTarget& target, FrameStatistics::VolumeStats& stats)
+    void Renderer::PrepareIrradianceVolumes(RenderFrame& frame, ViewTarget& target, FrameStatistics::VolumeStats& stats)
     {
+        auto& world = frame.World;
+        auto& view  = frame.View;
         auto start = RenderClockMilliseconds();
         view.VolumeList.reset();
         view.VolumeTextures = {};
@@ -262,7 +265,27 @@ void main(){
         const auto config = view.Environment.GlobalIllumination.Validated();
         const bool realtime = !view.CapturingProbe && world.Settings.DynamicGI.Enabled &&
                               config.Method == GlobalIlluminationMethod::RayTraced && RayTracingScene::Available(*m_Device, world);
-        if (realtime && config.CameraVolume)
+        // Explicit volume components can be updated independently of the camera.
+        // A sprite-only or empty view has no use for the automatic camera grid.
+        auto needsGrid = [&] {
+            const auto* effects = world.GetVfxWorld();
+            if (view.Environment.Fog.Enabled || (effects && !effects->Instances().empty()))
+                return true;
+            size_t hits = 0;
+            for (const auto& item : view.MaterialOrder)
+            {
+                if (item.Text || item.UI)
+                    continue;
+                const auto* shader = frame.GetDrawAssets(view, item.DrawIndex, hits).Shader;
+                if (shader && std::any_of(shader->EngineResources.begin(), shader->EngineResources.end(),
+                                          [](const auto& resource) {
+                                              return resource.Binding == uint32_t(EngineBinding::IrradianceVolumes);
+                                          }))
+                    return true;
+            }
+            return false;
+        };
+        if (realtime && config.CameraVolume && needsGrid())
         {
             IrradianceVolumeComponent p;
             p.ProbeSpacing = std::max(.001f, config.CameraVolumeSpacing);
@@ -437,7 +460,11 @@ void main(){
             const auto* app = Application::TryGet();
             s.WorldFrame = view.RenderTextureFrame.value_or(app ? app->GetFrameNumber() : target.GetFrameNumber());
             const auto components = grids.size() - size_t(!grids.back().Id);
-            if (components != shared->Grids.size() ||
+            // A sky edit invalidates accumulated radiance, including probes outside this frame's budget.
+            // Skybox visibility and background exposure do not affect traced rays.
+            const DynamicGIStorage::SkyLighting sky {
+                view.EnvironmentMaps.RadianceMap, view.Environment.DiffuseIntensity, view.Environment.Rotation};
+            if ((components && shared->Sky != sky) || components != shared->Grids.size() ||
                 !std::equal(grids.begin(), grids.begin() + components, shared->Grids.begin(),
                     [](const auto& a, const auto& b) {
                         return a.Id == b.Id && a.Lattice.Size == b.Lattice.Size &&
@@ -445,12 +472,17 @@ void main(){
                     }))
             {
                 *shared = {};
+                shared->Sky = sky;
                 shared->Grids.assign(grids.begin(), grids.begin() + components);
                 for (auto& grid : shared->Grids)
                     shared->Count += grid.Lattice.Count();
                 shared->Inactive.resize(shared->Count);
             }
             s.Reset = !s.Atlas || grids.size() != s.Grids.size();
+            const bool skyChanged = s.Sky != sky;
+            if (skyChanged)
+                s.Frame = 0;
+            s.Sky = sky;
             s.Scroll = {};
             for (size_t i = 0; !s.Reset && i < grids.size(); ++i)
             {
@@ -467,6 +499,11 @@ void main(){
                 s.Atlas = m_Device->CreateBuffer({sizeof(s.Data) + count*sizeof(glm::vec4) + s.AtlasBytes,
                     RH::BufferUsage::Storage | RH::BufferUsage::CopyDestination | RH::BufferUsage::CopySource,
                     RH::MemoryUsage::DeviceLocal});
+            }
+            // Lighting changes clear probe validity in place without reallocating the atlas.
+            s.Reset = s.Reset || skyChanged;
+            if (s.Reset)
+            {
                 s.Inactive.assign(count, 0);
                 s.DebugAtlas.clear();
                 s.Readbacks.clear();

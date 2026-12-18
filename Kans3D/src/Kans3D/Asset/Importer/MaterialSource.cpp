@@ -632,7 +632,10 @@ namespace Kans
                             {"NormalMap", MaterialTextureSemantic::Normal},
                             {"MetallicRoughnessMap", MaterialTextureSemantic::MetallicRoughness},
                             {"OcclusionMap", MaterialTextureSemantic::AmbientOcclusion},
-                            {"EmissiveMap", MaterialTextureSemantic::EmissionColor}};
+                            {"EmissiveMap", MaterialTextureSemantic::EmissionColor},
+                            {"ClearcoatMap", MaterialTextureSemantic::Clearcoat},
+                            {"ClearcoatNormalMap", MaterialTextureSemantic::Normal},
+                            {"SheenMap", MaterialTextureSemantic::Sheen}};
                         semantic = uint32_t(roles.at(resource.Name));
                     }
                     data.Textures.push_back({semantic, 0, found->second});
@@ -648,6 +651,11 @@ namespace Kans
                 for (uint32_t index = 0; index < resource.Members.size(); ++index)
                 {
                     const auto& member = resource.Members[index];
+                    // Leave the optional extension out of legacy recipes, preserving FBX/OBJ products.
+                    if (standard && !source.Parameters.count(member.Name) &&
+                        (member.Name == "ClearcoatStrength" || member.Name == "ClearcoatRoughness" ||
+                         member.Name == "SheenColor" || member.Name == "SheenRoughness"))
+                        continue;
                     const auto  found  = parameters.find(member.Name);
                     if (member.Type == ShaderUniformType::Struct || found == parameters.end())
                         continue;
