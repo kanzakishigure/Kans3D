@@ -71,6 +71,7 @@ namespace Kans::EditorMenus
         BufferVisualization,
         BufferNone,
         BufferAmbientOcclusion,
+        BufferBentNormals,
         BufferReflections,
         BufferReflectionHitMask,
         // Viewport: Show.
@@ -78,6 +79,7 @@ namespace Kans::EditorMenus
         ShowProbes,
         ShowVolumes,
         ShowVolumeSamples,
+        ShowCameraProbes,
         ShowOutline,
         ShowStencil,
         ShowSprites,

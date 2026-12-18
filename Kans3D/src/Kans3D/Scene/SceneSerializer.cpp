@@ -2294,8 +2294,21 @@ namespace Kans
             const auto& settings    = scene.GetEnvironmentSettings();
             auto        environment = root["Environment"];
             environment["Fog"]      = EncodeFog(settings.Fog);
+            auto giNode = environment["GlobalIllumination"];
+            const auto gi = settings.GlobalIllumination.Validated();
+            giNode["Method"] = gi.Method == GlobalIlluminationMethod::None ? "None" : "RayTraced";
+            for (int i = 0; i < 3; ++i)
+                giNode["CameraVolumeProbes"].push_back(gi.CameraVolumeProbes[i]);
+            giNode["CameraVolume"] = gi.CameraVolume;
+            giNode["CameraVolumeSpacing"] = gi.CameraVolumeSpacing;
+            giNode["RaysPerProbe"] = gi.RaysPerProbe;
+            giNode["ProbeUpdateBudget"] = gi.ProbeUpdateBudget;
+            giNode["Hysteresis"] = gi.Hysteresis;
+            giNode["Bounces"] = gi.Bounces;
+            giNode["MaxHitLights"] = gi.MaxHitLights;
             const auto& ao          = settings.AmbientOcclusion;
             auto        node        = environment["AmbientOcclusion"];
+            node["BentNormals"] = ao.BentNormals;
             node["Enabled"]         = ao.Enabled;
             node["FullResolution"]  = ao.FullResolution;
             node["Slices"]          = ao.Slices;
@@ -2483,13 +2496,39 @@ namespace Kans
                       "ShowSkybox",
                       "BackgroundColor",
                       "Fog",
+                      "GlobalIllumination",
                       "AmbientOcclusion",
                       "ScreenSpaceReflections"});
                 EnvironmentSettings settings;
+                if (auto node = environment["GlobalIllumination"])
+                {
+                    Keys(node, {"Method", "CameraVolume", "CameraVolumeSpacing", "CameraVolumeProbes", "RaysPerProbe", "ProbeUpdateBudget", "Hysteresis", "Bounces", "MaxHitLights"});
+                    auto& gi = settings.GlobalIllumination;
+                    if (node["Method"] && node["Method"].as<std::string>() == "None")
+                        gi.Method = GlobalIlluminationMethod::None;
+                    if (auto probes = node["CameraVolumeProbes"])
+                        for (int i = 0; i < 3; ++i)
+                            gi.CameraVolumeProbes[i] = probes[i].as<int>();
+                    if (node["CameraVolume"])
+                        gi.CameraVolume = node["CameraVolume"].as<decltype(gi.CameraVolume)>();
+                    if (node["CameraVolumeSpacing"])
+                        gi.CameraVolumeSpacing = node["CameraVolumeSpacing"].as<decltype(gi.CameraVolumeSpacing)>();
+                    if (node["RaysPerProbe"])
+                        gi.RaysPerProbe = uint32_t(std::max(0, node["RaysPerProbe"].as<int>()));
+                    if (node["ProbeUpdateBudget"])
+                        gi.ProbeUpdateBudget = uint32_t(std::max(0, node["ProbeUpdateBudget"].as<int>()));
+                    if (node["Hysteresis"])
+                        gi.Hysteresis = node["Hysteresis"].as<decltype(gi.Hysteresis)>();
+                    if (node["Bounces"])
+                        gi.Bounces = node["Bounces"].as<decltype(gi.Bounces)>();
+                    if (node["MaxHitLights"])
+                        gi.MaxHitLights = uint32_t(std::max(0, node["MaxHitLights"].as<int>()));
+                }
                 if (auto node = environment["AmbientOcclusion"])
                 {
                     Keys(node,
                          {"Enabled",
+                          "BentNormals",
                           "FullResolution",
                           "Slices",
                           "Steps",
@@ -2499,6 +2538,8 @@ namespace Kans
                           "Falloff",
                           "Thickness"});
                     auto& ao = settings.AmbientOcclusion;
+                    if (node["BentNormals"])
+                        ao.BentNormals = node["BentNormals"].as<bool>();
                     if (node["Enabled"])
                         ao.Enabled = node["Enabled"].as<bool>();
                     if (node["FullResolution"])

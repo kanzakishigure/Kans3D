@@ -165,6 +165,14 @@ namespace Kans::FrameProfiling
         sample.PointLights       = s.PointLights;
         sample.ShadowedLights    = s.ShadowedLights;
         sample.ShadowPasses      = uint32_t(s.Shadows.size());
+        // History displays aggregate counters only. Keep recording allocation-free.
+        sample.DynamicGI.Grids = s.DynamicGI.Grids;
+        sample.DynamicGI.Probes = s.DynamicGI.Probes;
+        sample.DynamicGI.Active = s.DynamicGI.Active;
+        sample.DynamicGI.Updated = s.DynamicGI.Updated;
+        sample.DynamicGI.Rays = s.DynamicGI.Rays;
+        sample.DynamicGI.AtlasBytes = s.DynamicGI.AtlasBytes;
+        sample.DynamicGI.CpuMilliseconds = s.DynamicGI.CpuMilliseconds;
         sample.RayTracedShadows = s.RayTracedShadows;
         sample.ShadowCacheHits   = s.ShadowCacheHits;
         sample.ShadowCacheMisses = s.ShadowCacheMisses;

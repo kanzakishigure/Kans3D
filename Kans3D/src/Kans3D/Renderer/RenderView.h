@@ -318,6 +318,7 @@ namespace Kans
             Velocity,
             NormalRoughness,
             AmbientOcclusion,
+            BentNormals,
             Reflections,
             ReflectionHitMask
         } DebugBuffer                                                            = DebugBuffer::None;

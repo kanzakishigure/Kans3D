@@ -1078,7 +1078,8 @@ void main() {
         if (Samples > 1 || View.DebugBuffer == RenderView::DebugBuffer::None)
             return;
         const bool velocity = View.DebugBuffer == RenderView::DebugBuffer::Velocity;
-        const bool ao       = View.DebugBuffer == RenderView::DebugBuffer::AmbientOcclusion;
+        const bool bent = View.DebugBuffer == RenderView::DebugBuffer::BentNormals;
+        const bool ao       = bent || View.DebugBuffer == RenderView::DebugBuffer::AmbientOcclusion;
         const bool ssr      = View.DebugBuffer == RenderView::DebugBuffer::Reflections ||
                               View.DebugBuffer == RenderView::DebugBuffer::ReflectionHitMask;
         auto       input    = ssr      ? Reflections :
@@ -1121,7 +1122,12 @@ void main() {
 layout(set=0,binding=0,std140) uniform Settings { vec4 size; } u;
 layout(set=0,binding=1) uniform sampler2D image;
 layout(location=0) out vec4 color;
-void main() { color=vec4(vec3(texture(image,gl_FragCoord.xy/u.size.xy).r),1); }
+void main() {
+    vec4 ao=texture(image,gl_FragCoord.xy/u.size.xy);
+    vec3 n=vec3(ao.ba,1-dot(abs(ao.ba),vec2(1)));
+    n.xy-=sign(n.xy)*max(-n.z,0);
+    color=vec4(u.size.w>0 ? (ao.g>0 ? normalize(n)*.5+.5 : vec3(0)) : vec3(ao.r),1);
+}
 )";
         const char* reflections = R"(#version 450
 layout(set=0,binding=0,std140) uniform Settings { vec4 size; } u;
@@ -1129,6 +1135,7 @@ layout(set=0,binding=1) uniform sampler2D image;
 layout(location=0) out vec4 color;
 void main() { vec4 v=texture(image,gl_FragCoord.xy/u.size.xy); color=vec4(u.size.z>0?vec3(v.a):v.rgb,1); }
 )";
+        size.w = bent && View.Environment.AmbientOcclusion.BentNormals ? 1 : 0;
         size.z                  = View.DebugBuffer == RenderView::DebugBuffer::ReflectionHitMask ? 1 : 0;
         Fullscreen(*this,
                    graph,

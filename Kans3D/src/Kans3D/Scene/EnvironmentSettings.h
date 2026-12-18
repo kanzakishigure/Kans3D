@@ -10,6 +10,51 @@
 
 namespace Kans
 {
+    enum class GlobalIlluminationMethod { None, RayTraced };
+    struct GlobalIlluminationSettings
+    {
+        GlobalIlluminationMethod Method = GlobalIlluminationMethod::RayTraced;
+        bool CameraVolume = true, Bounces = true;
+        float CameraVolumeSpacing = 1, Hysteresis = .97f;
+        glm::ivec3 CameraVolumeProbes {32, 16, 32};
+        uint32_t RaysPerProbe = 192, ProbeUpdateBudget = 4096, MaxHitLights = 8;
+
+        GlobalIlluminationSettings Validated() const
+        {
+            auto s = *this;
+            if (s.Method != GlobalIlluminationMethod::None)
+                s.Method = GlobalIlluminationMethod::RayTraced;
+            s.CameraVolumeSpacing = std::isfinite(CameraVolumeSpacing) ? std::clamp(CameraVolumeSpacing, .001f, 1000.f) : 1.f;
+            s.CameraVolumeProbes = glm::clamp(CameraVolumeProbes, glm::ivec3(1), glm::ivec3(2048));
+            // Bound the atlas as well as each axis. Keep thin, elongated grids possible.
+            auto& axes = s.CameraVolumeProbes;
+            while (int64_t(axes.x) * axes.y * axes.z > 32768)
+            {
+                int axis = axes.x >= axes.y ? 0 : 1;
+                if (axes.z > axes[axis])
+                    axis = 2;
+                axes[axis] /= 2;
+            }
+            s.Hysteresis = std::isfinite(Hysteresis) ? std::clamp(Hysteresis, 0.f, 1.f) : .97f;
+            s.RaysPerProbe = std::clamp(RaysPerProbe, 64u, 512u);
+            s.ProbeUpdateBudget = std::min(ProbeUpdateBudget, 32768u);
+            s.MaxHitLights = std::min(MaxHitLights, 64u);
+            return s;
+        }
+        bool operator==(const GlobalIlluminationSettings& b) const
+        {
+            return Method == b.Method &&
+                   CameraVolume == b.CameraVolume &&
+                   CameraVolumeSpacing == b.CameraVolumeSpacing &&
+                   CameraVolumeProbes == b.CameraVolumeProbes &&
+                   RaysPerProbe == b.RaysPerProbe &&
+                   ProbeUpdateBudget == b.ProbeUpdateBudget &&
+                   Hysteresis == b.Hysteresis &&
+                   Bounces == b.Bounces &&
+                   MaxHitLights == b.MaxHitLights;
+        }
+    };
+
     struct EnvironmentSettings
     {
         std::filesystem::path Map; // Relative to RenderWorld::EnvironmentRoot (the project directory).
@@ -22,12 +67,14 @@ namespace Kans
 
         FogSettings Fog;
         GtaoSettings AmbientOcclusion;
+        GlobalIlluminationSettings GlobalIllumination;
         ScreenSpaceReflectionSettings ScreenSpaceReflections;
 
         // One normalization boundary for scene edits and deserialization.
         void Validate()
         {
             Fog               = Fog.Validated();
+            GlobalIllumination = GlobalIllumination.Validated();
             AmbientOcclusion  = AmbientOcclusion.Validated();
             ScreenSpaceReflections = ScreenSpaceReflections.Validated();
             auto intensity    = [](float value) { return std::isfinite(value) ? std::max(0.0f, value) : 1.0f; };
@@ -54,7 +101,7 @@ namespace Kans
         return a.Map == b.Map && a.DiffuseIntensity == b.DiffuseIntensity &&
                a.SpecularIntensity == b.SpecularIntensity && a.Rotation == b.Rotation &&
                a.SkyboxIntensity == b.SkyboxIntensity && a.ShowSkybox == b.ShowSkybox &&
-               a.BackgroundColor == b.BackgroundColor && a.Fog == b.Fog && a.AmbientOcclusion == b.AmbientOcclusion &&
+               a.BackgroundColor == b.BackgroundColor && a.GlobalIllumination == b.GlobalIllumination && a.Fog == b.Fog && a.AmbientOcclusion == b.AmbientOcclusion &&
                a.ScreenSpaceReflections == b.ScreenSpaceReflections;
     }
     inline bool operator!=(const EnvironmentSettings& a, const EnvironmentSettings& b) { return !(a == b); }

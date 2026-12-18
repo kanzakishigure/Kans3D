@@ -898,6 +898,18 @@ namespace Kans
                 PropertyGrid::Text("CPU", Ms(rt.CpuMilliseconds));
                 PropertyGrid::EndGroup();
             }
+            if (PropertyGrid::BeginGroup("Dynamic GI"))
+            {
+                const auto& gi = sample.DynamicGI;
+                PropertyGrid::Text("Grids", Count(gi.Grids));
+                PropertyGrid::Text("Probes", Count(gi.Probes));
+                PropertyGrid::Text("Active", Count(gi.Active));
+                PropertyGrid::Text("Updated", Count(gi.Updated));
+                PropertyGrid::Text("Rays", Count(gi.Rays));
+                PropertyGrid::Text("Atlas", Bytes(gi.AtlasBytes));
+                PropertyGrid::Text("CPU", Ms(gi.CpuMilliseconds));
+                PropertyGrid::EndGroup();
+            }
             if (PropertyGrid::BeginGroup("Shadow cache"))
             {
                 PropertyGrid::Text("Shadow passes", Count(sample.ShadowPasses));

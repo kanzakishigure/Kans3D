@@ -850,6 +850,12 @@ namespace Kans
                 ef.InverseProjection   = uniforms.InverseProjection;
                 ef.CameraPosition      = glm::vec4(camera.Position, 1);
                 ef.Time                = context.View.Time;
+                if (frame->AmbientOcclusion && context.View.Environment.AmbientOcclusion.BentNormals)
+                {
+                    const auto extent = half ? halfExtent : context.View.Viewport;
+                    ef.Padding[0] = 1.f / extent.x;
+                    ef.Padding[1] = 1.f / extent.y;
+                }
                 ef.LightingInfo.y      = context.View.GetPostProcessSettings().Exposure;
                 float environmentAngle = glm::radians(context.View.Environment.Rotation);
                 ef.EnvironmentInfo     = {context.View.Environment.DiffuseIntensity,
@@ -983,6 +989,11 @@ namespace Kans
                         use({id, GraphAccess::SampledRead});
                 }
                 use({depth, GraphAccess::SampledRead});
+                if (ef.Padding[0] > 0 && frame->AmbientOcclusion)
+                {
+                    pass.AmbientOcclusion = frame->AmbientOcclusion;
+                    use({graph.ImportTexture("GTAO filtered", pass.AmbientOcclusion), GraphAccess::SampledRead});
+                }
                 pass.MaterialGroup = material;
                 for (auto image : bindings->Images)
                     use({graph.ImportTexture("VFX material texture", image), GraphAccess::SampledRead});

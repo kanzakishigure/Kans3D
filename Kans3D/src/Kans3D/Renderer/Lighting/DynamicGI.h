@@ -26,6 +26,7 @@ namespace Kans
             IrradianceGrid Lattice;
             int            Slot;
         };
+        std::vector<FrameStatistics::GIStats::Grid> VolumeStats;
         std::vector<Grid>                                       Grids;
         std::vector<glm::ivec4>                                 Probes;
         std::vector<uint8_t>                                    Inactive;

@@ -270,11 +270,11 @@ namespace Kans
         std::function<void()>                     m_OpenPreferences;
         std::optional<EditorMenus::ViewportMenu> m_RequestedMenu;
 
-        bool          m_AmbientOcclusionDebug = false;
+        bool          m_AmbientOcclusionDebug = false, m_BentNormalsDebug = false;
         int           m_ReflectionDebug       = 0;
         SceneViewMode m_ViewMode  = SceneViewMode::Lit;
         GridSettings  m_Grid;
-        bool          m_ShowVolumes = true, m_ShowVolumeSamples = false, m_ShowProbes = true, m_ShowIcons = true, m_ShowStats = false;
+        bool          m_ShowVolumes = true, m_ShowVolumeSamples = false, m_ShowCameraProbes = false, m_ShowProbes = true, m_ShowIcons = true, m_ShowStats = false;
         // Scene render switches applied before a scene was bound (ApplyViewOptions).
         std::optional<ViewportOptions> m_PendingSceneOptions;
         // Clickable overlay icons of this frame, and the view cube's area.

@@ -253,6 +253,8 @@ namespace Kans
                                                         RenderView::DebugBuffer::ReflectionHitMask;
         if (editorFeatures && m_AmbientOcclusionDebug)
             view.DebugBuffer = RenderView::DebugBuffer::AmbientOcclusion;
+        if (editorFeatures && m_BentNormalsDebug)
+            view.DebugBuffer = RenderView::DebugBuffer::BentNormals;
         view.Time                = std::chrono::duration<float>(std::chrono::steady_clock::now() - m_StartTime).count();
         view.ExtractWorld        = true;
         view.DrawEnvironment     = true;

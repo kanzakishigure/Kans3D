@@ -8,7 +8,7 @@ namespace Kans
     // Scene lighting, rather than display post-processing. No AO for missing prepass normals.
     struct GtaoSettings
     {
-        bool         Enabled = false, FullResolution = false;
+        bool         Enabled = false, FullResolution = false, BentNormals = true;
         uint32_t     Slices = 3, Steps = 6;
         float        Radius = 1, Intensity = 1, Power = 1, Falloff = .5f, Thickness = .1f;
         GtaoSettings Validated() const
@@ -29,7 +29,7 @@ namespace Kans
     };
     inline bool operator==(const GtaoSettings& a, const GtaoSettings& b)
     {
-        return a.Enabled == b.Enabled && a.FullResolution == b.FullResolution && a.Slices == b.Slices &&
+        return a.BentNormals == b.BentNormals && a.Enabled == b.Enabled && a.FullResolution == b.FullResolution && a.Slices == b.Slices &&
                a.Steps == b.Steps && a.Radius == b.Radius && a.Intensity == b.Intensity && a.Power == b.Power &&
                a.Falloff == b.Falloff && a.Thickness == b.Thickness;
     }

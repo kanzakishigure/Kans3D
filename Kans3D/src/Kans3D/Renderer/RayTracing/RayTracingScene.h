@@ -83,6 +83,7 @@ namespace Kans
         std::vector<Record>                                           m_Records;
         std::vector<RenderHardware::RayTracingInstance>               m_Instances;
         RenderHardware::Handle<RenderHardware::AccelerationStructure> m_Top;
+        std::vector<RenderHardware::Handle<RenderHardware::Buffer>>   m_InstanceUploads, m_SectionUploads, m_NormalUploads;
         RenderHardware::Handle<RenderHardware::Buffer>                m_Table, m_Sections, m_Normals;
         RenderHardware::Handle<RenderHardware::ComputePipeline>       m_Pipeline, m_AlphaPipeline;
     };

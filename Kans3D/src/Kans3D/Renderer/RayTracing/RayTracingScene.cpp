@@ -13,11 +13,26 @@ namespace Kans
     namespace RH = RenderHardware;
     namespace
     {
+        using TableRing = std::vector<RH::Handle<RH::Buffer>>;
         template<class T>
-        RH::Handle<RH::Buffer> Table(RH::Device& device, const std::vector<T>& rows)
+        RH::Handle<RH::Buffer> Table(RH::Device& device, const std::vector<T>& rows,
+                                     TableRing* ring = nullptr, uint64_t serial = 0)
         {
-            auto result = device.CreateBuffer(
-                {sizeof(T) * std::max<size_t>(rows.size(), 1), RH::BufferUsage::Storage, RH::MemoryUsage::Upload});
+            const auto bytes = sizeof(T) * std::max<size_t>(rows.size(), 1);
+            const RH::BufferDesc desc {bytes, RH::BufferUsage::Storage, RH::MemoryUsage::Upload};
+            RH::Handle<RH::Buffer> result;
+            if (ring)
+            {
+                // The scene is prepared once per device frame and shared by all views.
+                if (ring->empty())
+                    ring->resize(device.GetDesc().FramesInFlight + 1);
+                if (!ring->front() || ring->front()->GetDesc().Bytes < bytes)
+                    for (auto& slot : *ring)
+                        slot = device.CreateBuffer(desc);
+                result = (*ring)[serial % ring->size()];
+            }
+            else
+                result = device.CreateBuffer(desc);
             if (!rows.empty())
                 result->Write(0, rows.data(), rows.size() * sizeof(T));
             return result;
@@ -505,9 +520,9 @@ namespace Kans
         if (!m_Top || std::get<RH::TopLevelDesc>(m_Top->GetDesc()).MaxInstances < m_Instances.size())
             m_Top = m_Device->CreateTopLevel({std::max(1u, uint32_t(m_Instances.size())), false, "World TLAS"});
         m_Stats.TlasBytes = m_Top->GetAllocationBytes();
-        m_Table           = Table(*m_Device, m_Records);
-        m_Sections        = Table(*m_Device, m_Geometries);
-        m_Normals         = Table(*m_Device, normals);
+        m_Table           = Table(*m_Device, m_Records, &m_InstanceUploads, serial);
+        m_Sections        = Table(*m_Device, m_Geometries, &m_SectionUploads, serial);
+        m_Normals         = Table(*m_Device, normals, &m_NormalUploads, serial);
         auto geometry     = graph.ImportBuffer("Ray tracing geometry", m_Sections);
         auto table        = graph.ImportBuffer("Ray tracing TLAS", m_Table);
         graph.AddPass(

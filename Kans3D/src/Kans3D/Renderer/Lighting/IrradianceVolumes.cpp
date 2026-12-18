@@ -259,8 +259,9 @@ void main(){
         auto  settings = world.Settings.IrradianceVolumes;
         auto  volumes  = settings.Enabled ? world.CollectVolumes() : std::vector<RenderWorld::Volume> {};
         auto& gi = world.DynamicGI;
-        const auto& config = world.Settings.DynamicGI;
-        const bool realtime = !view.CapturingProbe && config.Enabled && RayTracingScene::Available(*m_Device, world);
+        const auto config = view.Environment.GlobalIllumination.Validated();
+        const bool realtime = !view.CapturingProbe && world.Settings.DynamicGI.Enabled &&
+                              config.Method == GlobalIlluminationMethod::RayTraced && RayTracingScene::Available(*m_Device, world);
         if (realtime && config.CameraVolume)
         {
             IrradianceVolumeComponent p;

@@ -27,10 +27,10 @@ namespace Kans
     struct ViewportOptions
     {
         // View menu.
-        bool          AmbientOcclusionBuffer = false;
+        bool          AmbientOcclusionBuffer = false, BentNormalsBuffer = false;
         int           ReflectionDebug        = 0; // 0 off, 1 radiance, 2 hit mask.
         SceneViewMode ViewMode               = SceneViewMode::Lit;
-        bool          ShowIcons = true, ShowStats = false, ShowProbes = true, ShowVolumes = true, ShowVolumeSamples = false;
+        bool          ShowIcons = true, ShowStats = false, ShowProbes = true, ShowVolumes = true, ShowVolumeSamples = false, ShowCameraProbes = false;
         float         GizmoSize       = 85.0f; // Pixels at scale 1.
         bool          RPicksScaleTool = false;
         bool          Grid            = true;

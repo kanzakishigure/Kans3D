@@ -15,7 +15,7 @@ namespace Kans
         auto                 start  = RenderClockMilliseconds();
         auto                 device = GetDevice();
         auto&                s      = *World.DynamicGI;
-        auto&                cfg    = World.Settings.DynamicGI;
+        const auto cfg = View.Environment.GlobalIllumination.Validated();
         RayTracingStatistics tracing;
         RayTracingScene::Declare(graph, World, View, Output, device, tracing, true);
         auto           scene = World.RayTracing;
@@ -83,18 +83,28 @@ namespace Kans
         s.Changes.clear();
         if (!clear.empty())
             s.Readbacks.clear();
-        auto upload = [&](DynamicGIStorage::Buffer& b, const void* bytes, size_t length, BufferUsage usage) {
+        using Transfers = DynamicGIStorage::Transfers;
+        auto reserve = [&](DynamicGIStorage::Buffer Transfers::*member, size_t length, BufferUsage usage, MemoryUsage memory) {
+            auto& b = transfer.*member;
             if (!b || b->GetDesc().Bytes < length)
-                b = device->CreateBuffer({length, usage, MemoryUsage::Upload});
+                for (auto& slot : s.Ring)
+                    slot.*member = device->CreateBuffer({length, usage, memory});
+            return b;
+        };
+        auto upload = [&](auto member, const void* bytes, size_t length, size_t capacity, BufferUsage usage) {
+            auto b = reserve(member, capacity, usage, MemoryUsage::Upload);
             b->Write(0, bytes, length);
             return b;
         };
+        // A teleport can invalidate the entire camera grid without resizing the atlas.
+        bool reset = s.Reset || (!componentCount &&
+            glm::any(glm::greaterThanEqual(glm::abs(s.Scroll), s.Grids.back().Lattice.Size)));
         const auto             headerSize = sizeof(s.Data);
-        std::vector<std::byte> header(headerSize + (s.Reset ? count : 1) * 16);
+        std::vector<std::byte> header(headerSize + (reset ? count : 1) * 16);
         std::memcpy(header.data(), &s.Data, headerSize);
-        auto src   = upload(transfer.HeaderUpload, header.data(), header.size(), BufferUsage::CopySource);
+        auto src   = upload(&Transfers::HeaderUpload, header.data(), header.size(), headerSize + count * 16,
+                            BufferUsage::CopySource);
         auto dest  = graph.ImportBuffer("Irradiance volumes", atlas);
-        bool reset = s.Reset;
         // Preserve the single shader binding. Copy only the component prefix when changing views.
         if (componentCount && shared.Atlas && shared.Atlas != atlas)
         {
@@ -135,7 +145,7 @@ namespace Kans
                         c.Commands.CopyBuffer(src, headerSize, atlas, headerSize + 16 * id, 16);
             },
             true);
-        const bool reuse = cfg.ReuseShadowMaps && View.Shadows && View.LightingUniforms;
+        const bool reuse = World.Settings.DynamicGI.ReuseShadowMaps && View.Shadows && View.LightingUniforms;
         struct Light
         {
             glm::vec4 Position, Direction, Energy, Shadow {-1, 0, 0, 0};
@@ -173,7 +183,7 @@ namespace Kans
             std::copy_n(u.SpotShadowRect, 64, maps.Rects);
             maps.CameraDepth = u.ShadowCameraDepth;
             maps.Splits      = u.CascadeSplits;
-            shadowData       = upload(transfer.Maps, &maps, sizeof(maps), BufferUsage::Storage);
+            shadowData       = upload(&Transfers::Maps, &maps, sizeof(maps), sizeof(maps), BufferUsage::Storage);
             for (int slot = 0; slot < 4; ++slot)
             {
                 auto i = ClusterPointShadowIndices[slot];
@@ -187,8 +197,17 @@ namespace Kans
         auto  limit = std::min(cfg.MaxHitLights, uint32_t(candidates.size()));
         auto& jobs  = s.Probes;
         jobs.clear();
-        stats.Active = count - uint32_t(std::count(s.Inactive.begin(), s.Inactive.end(), 1));
+        auto cursor = s.Inactive.begin();
+        for (const auto& grid : s.Grids)
+        {
+            uint32_t total = grid.Lattice.Count();
+            uint32_t active = total - uint32_t(std::count(cursor, cursor + total, 1));
+            stats.Volumes.push_back({uint64_t(grid.Id), total, active});
+            stats.Active += active;
+            cursor += total;
+        }
         // Walk the world schedule once. Other views spend their budget on their own camera only.
+        s.VolumeStats = stats.Volumes;
         const auto cameraCount = count - componentCount;
         const auto available = updateComponents ? count : cameraCount;
         for (uint32_t i = 0; i < available && jobs.size() < cfg.ProbeUpdateBudget; ++i)
@@ -225,11 +244,14 @@ namespace Kans
         }
         if (selected.empty())
             selected.emplace_back();
-        auto lights = upload(transfer.Lights, selected.data(), selected.size() * sizeof(Light), BufferUsage::Storage);
-        auto work   = upload(transfer.Jobs, jobs.data(), jobs.size() * 16, BufferUsage::Storage);
-        if (s.Capacity < stats.Rays)
+        const auto budget = std::min(count, cfg.ProbeUpdateBudget);
+        auto lights = upload(&Transfers::Lights, selected.data(), selected.size() * sizeof(Light),
+                             sizeof(Light) * std::max(1u, budget * limit), BufferUsage::Storage);
+        auto work   = upload(&Transfers::Jobs, jobs.data(), jobs.size() * 16, budget * 16, BufferUsage::Storage);
+        const auto rayCapacity = size_t(budget) * n;
+        if (s.Capacity < rayCapacity)
         {
-            s.Capacity = stats.Rays;
+            s.Capacity = rayCapacity;
             s.Rays     = device->CreateBuffer({s.Capacity * 32, BufferUsage::Storage, MemoryUsage::DeviceLocal});
         }
         std::mt19937                          random(++s.Frame);
@@ -247,7 +269,7 @@ namespace Kans
         } pc {rotation,
               {glm::length(sun.Dirction)>1e-6f ? glm::normalize(sun.Dirction) : glm::vec3(0), 0},
               {LightRadiance(sun) * sun.DiffuseScale, View.Environment.DiffuseIntensity},
-              {cfg.MaxRayDistance, std::clamp(cfg.Hysteresis, 0.f, 1.f), std::cos(angle), std::sin(angle)},
+              {World.Settings.DynamicGI.MaxRayDistance, std::clamp(cfg.Hysteresis, 0.f, 1.f), std::cos(angle), std::sin(angle)},
               {n, limit, cfg.Bounces, reuse ? int(View.LightingUniforms->ShadowInfo.x) : 0}};
         auto sky = View.EnvironmentMaps.RadianceMap;
         auto run = [&](int index, const char* name, const char* body) {
@@ -350,10 +372,7 @@ namespace Kans
         run(9, "Dynamic GI relocate", GIShaders::Relocate);
         size_t readSize = (s.ShowSamples ? 816 : 16) * count;
         s.ShowSamples   = false;
-        auto& slot = transfer.States;
-        if (!slot || slot->GetDesc().Bytes < readSize)
-            slot = device->CreateBuffer({readSize, BufferUsage::CopyDestination, MemoryUsage::Readback});
-        auto read = slot;
+        auto read = reserve(&Transfers::States, readSize, BufferUsage::CopyDestination, MemoryUsage::Readback);
         s.Readbacks.emplace_back(read, readSize);
         graph.AddPass(
             "Read probe states",

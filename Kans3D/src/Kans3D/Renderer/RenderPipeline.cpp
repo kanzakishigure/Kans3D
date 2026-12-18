@@ -377,6 +377,7 @@ namespace Kans
         {
             if (renderer.TraceShadows)
                 renderer.Output.EnsureSampledDepth();
+            renderer.BuildGtao(graph); // Release single-sample history when switching to MSAA.
             BuildMSAA(graph, renderer);
             return;
         }
@@ -603,10 +604,7 @@ namespace Kans
             renderer.BuildReflections(graph);
         else
             renderer.Output.GetTemporalState().ReflectionValid = false;
-        if (view.Environment.AmbientOcclusion.Enabled)
-            renderer.BuildGtao(graph);
-        else
-            renderer.Output.GetTemporalState().AOValid = false;
+        renderer.BuildGtao(graph);
         GraphTexture opaqueOnly = uint32_t(-1);
         if (view.EffectiveAA == AntiAliasing::TAA)
         {

@@ -1,3 +1,5 @@
+#include "Kans3D/Renderer/Lighting/DynamicGI.h"
+#include "Kans3D/RHI/Backend.h"
 #include <algorithm>
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/RenderWorld.h"
@@ -252,6 +254,11 @@ namespace Kans::ComponentEditors
             auto transform = ui.GetScene()->GetWorldTransform(entity);
             if (PropertyGrid::BeginGroup("Volume"))
             {
+                const char* modes[] = {"Baked", "Realtime"};
+                const int reset = int(IrradianceVolumeComponent{}.Mode);
+                int mode = int(p.Mode);
+                if (PropertyGrid::Combo("Mode", modes, 2, mode, &reset))
+                    p.Mode = IrradianceVolumeMode(mode);
                 PropertyGrid::Vec3("Extents", p.Extents, 2.f);
                 p.Extents = glm::max(p.Extents, glm::vec3(.001f));
                 PropertyGrid::Float("Spacing (m)", p.ProbeSpacing, .01f, .001f, 100000);
@@ -273,7 +280,30 @@ namespace Kans::ComponentEditors
                 PropertyGrid::Float("View bias (cells)", p.ViewBias, .01f, 0, 10);
                 PropertyGrid::EndGroup();
             }
-            if (PropertyGrid::BeginGroup("Bake"))
+            if (p.Mode == IrradianceVolumeMode::Realtime)
+            {
+                if (PropertyGrid::BeginGroup("Realtime"))
+                {
+                    const auto& storage = ui.GetScene()->GetRenderWorld().DynamicGI;
+                    uint32_t probes = 0, active = 0;
+                    if (storage)
+                        for (const auto& grid : storage->VolumeStats)
+                            if (grid.Id == uint64_t(entity.GetUUID()))
+                            {
+                                probes = grid.Probes;
+                                active = grid.Active;
+                            }
+                    PropertyGrid::Text("Probes", std::to_string(probes));
+                    PropertyGrid::Text("Active", std::to_string(active));
+                    PropertyGrid::Text("Inactive", std::to_string(probes - active));
+                    PropertyGrid::Text("Status", "Updated in real time");
+                    auto device = RenderHardware::FindSharedDevice();
+                    if (!device || !device->GetRayTracingCapabilities().RayQuery)
+                        PropertyGrid::Text("Fallback", "Ray tracing unavailable: uses baked data if present");
+                    PropertyGrid::EndGroup();
+                }
+            }
+            else if (PropertyGrid::BeginGroup("Bake"))
             {
                 const char* orders[] = {"L1", "L2"};
                 int         order    = int(p.SHOrder) - 1;

@@ -51,12 +51,14 @@ namespace Kans
     {
         ViewportOptions o;
         o.AmbientOcclusionBuffer = m_AmbientOcclusionDebug;
+        o.BentNormalsBuffer = m_BentNormalsDebug;
         o.ReflectionDebug        = m_ReflectionDebug;
         o.ViewMode               = m_ViewMode;
         o.ShowIcons              = m_ShowIcons;
         o.ShowProbes             = m_ShowProbes;
         o.ShowVolumes             = m_ShowVolumes;
         o.ShowVolumeSamples             = m_ShowVolumeSamples;
+        o.ShowCameraProbes             = m_ShowCameraProbes;
         o.ShowStats              = m_ShowStats;
         o.GizmoSize              = m_GizmoSize;
         o.RPicksScaleTool        = m_RPicksScaleTool;
@@ -93,12 +95,14 @@ namespace Kans
     void ViewportPanel::ApplyViewOptions(const ViewportOptions& o)
     {
         m_AmbientOcclusionDebug = o.AmbientOcclusionBuffer;
+        m_BentNormalsDebug = o.BentNormalsBuffer;
         m_ReflectionDebug       = std::clamp(o.ReflectionDebug, 0, 2);
         m_ViewMode              = o.ViewMode;
         m_ShowIcons             = o.ShowIcons;
         m_ShowProbes            = o.ShowProbes;
         m_ShowVolumes            = o.ShowVolumes;
         m_ShowVolumeSamples            = o.ShowVolumeSamples;
+        m_ShowCameraProbes            = o.ShowCameraProbes;
         m_ShowStats             = o.ShowStats;
         m_GizmoSize             = o.GizmoSize;
         m_RPicksScaleTool       = o.RPicksScaleTool;
@@ -291,6 +295,7 @@ namespace Kans
         m_Client->SetViewMode(m_ViewMode);
         m_Client->SetReflectionDebug(m_ReflectionDebug);
         m_Client->SetAmbientOcclusionDebug(m_AmbientOcclusionDebug);
+        m_Client->SetBentNormalsDebug(m_BentNormalsDebug);
         // Game View hides the grid (its look is an editor preference).
         GridSettings grid = m_Grid;
         grid.Enabled      = !m_GameView;
@@ -664,7 +669,7 @@ namespace Kans
     {
         m_Icons.clear();
         const auto& hidden = m_Client->HiddenInEditor();
-        if ((!m_ShowIcons && !m_ShowProbes && !m_ShowVolumes) || m_GameView || UsesSceneCamera())
+        if ((!m_ShowIcons && !m_ShowProbes && !m_ShowVolumes && !m_ShowCameraProbes) || m_GameView || UsesSceneCamera())
             return;
         ImDrawList*  draw     = ImGui::GetWindowDrawList();
         const UUID   selected = m_Hierarchy.GetSelected() ? m_Hierarchy.GetSelected().GetUUID() : UUID(0);
@@ -675,6 +680,57 @@ namespace Kans
             if (ToScreen(a, sa) && ToScreen(b, sb))
                 draw->AddLine(sa, sb, color, 1.5f);
         };
+        auto drawRealtime = [&](DynamicGIStorage& gi, UUID gridId, float intensity, ImU32 tint) {
+            gi.ShowSamples = true;
+            for (auto& volume : gi.Grids)
+            {
+                if (volume.Id != gridId || gi.DebugAtlas.empty()) continue;
+                auto count = volume.Lattice.Count();
+                for (uint32_t i = 0; i < count; i += (count + 255) / 256)
+                {
+                    // The scrolling camera grid stores cells in a toroidal atlas.
+                    const auto& grid = volume.Lattice;
+                    const auto size = grid.Size;
+                    glm::ivec3 cell(i % size.x, i / size.x % size.y, i / (size.x * size.y));
+                    if (!volume.Id)
+                    {
+                        auto shift = glm::ivec3(glm::round(glm::vec3(grid.Basis[3]) / grid.Spacing));
+                        cell = ((cell + shift) % size + size) % size;
+                    }
+                    int id = gi.Data.Volumes[volume.Slot].SlotPriority.z +
+                             cell.x + size.x * (cell.y + size.y * cell.z);
+                    glm::vec4 state;
+                    std::memcpy(&state, gi.DebugAtlas.data() + 16 * id, 16);
+                    ImVec2 center;
+                    if (!ToScreen(volume.Lattice.Position(i) + glm::vec3(state), center)) continue;
+                    if (state.w <= 0)
+                        draw->AddCircleFilled(center, 4, IM_COL32(128, 128, 128, 255));
+                    else for (int y = -4; y < 4; ++y)
+                        for (int x = -4; x < 4; ++x)
+                        {
+                            glm::vec2 uv(x + .5f, -y - .5f);
+                            float r = glm::dot(uv, uv);
+                            if (r >= 16) continue;
+                            auto n = glm::transpose(glm::mat3(m_Camera.GetViewMatrix())) *
+                                     glm::vec3(uv, std::sqrt(16.f - r));
+                            uv = glm::vec2(n) / (std::abs(n.x)+std::abs(n.y)+std::abs(n.z));
+                            if (n.z < 0) uv = (1.f-glm::abs(glm::vec2(uv.y,uv.x)))*glm::sign(uv);
+                            glm::ivec2 xy(uv*4.f+5.f);
+                            uint16_t rgb[3];
+                            std::memcpy(rgb, gi.DebugAtlas.data()+16*gi.Data.Counts.y+
+                                        8*(id*100+xy.x+10*xy.y), 6);
+                            auto channel = [&](int k) {
+                                return std::sqrt(std::clamp(glm::unpackHalf1x16(rgb[k])*intensity,0.f,1.f));
+                            };
+                            draw->AddRectFilled({center.x+x,center.y+y},{center.x+x+1,center.y+y+1},
+                                ImGui::ColorConvertFloat4ToU32({channel(0),channel(1),channel(2),1}));
+                        }
+                    draw->AddCircle(center, 4, tint);
+                }
+            }
+        };
+        if (m_ShowCameraProbes && m_Scene->GetRenderWorld().DynamicGI)
+            drawRealtime(*m_Scene->GetRenderWorld().DynamicGI, UUID(0), 1.f, accent);
         // The selected animated model's skeleton: a line from each joint to its parent.
         if (Entity picked = m_Hierarchy.GetSelected(); m_ShowIcons && picked && !hidden.count(picked.GetUUID()))
         {
@@ -738,44 +794,7 @@ namespace Kans
                 if (m_ShowVolumeSamples && entity.GetUUID() == selected &&
                     p.Mode == IrradianceVolumeMode::Realtime && world.DynamicGI)
                 {
-                    auto& gi = *world.DynamicGI;
-                    gi.ShowSamples = true;
-                    for (auto& volume : gi.Grids)
-                    {
-                        if (volume.Id != selected || gi.DebugAtlas.empty()) continue;
-                        auto count = volume.Lattice.Count();
-                        for (uint32_t i = 0; i < count; i += (count + 255) / 256)
-                        {
-                            int id = gi.Data.Volumes[volume.Slot].SlotPriority.z + i;
-                            glm::vec4 state;
-                            std::memcpy(&state, gi.DebugAtlas.data() + 16 * id, 16);
-                            ImVec2 center;
-                            if (!ToScreen(volume.Lattice.Position(i) + glm::vec3(state), center)) continue;
-                            if (state.w <= 0)
-                                draw->AddCircleFilled(center, 4, IM_COL32(128, 128, 128, 255));
-                            else for (int y = -4; y < 4; ++y)
-                                for (int x = -4; x < 4; ++x)
-                                {
-                                    glm::vec2 uv(x + .5f, -y - .5f);
-                                    float r = glm::dot(uv, uv);
-                                    if (r >= 16) continue;
-                                    auto n = glm::transpose(glm::mat3(m_Camera.GetViewMatrix())) *
-                                             glm::vec3(uv, std::sqrt(16.f - r));
-                                    uv = glm::vec2(n) / (std::abs(n.x)+std::abs(n.y)+std::abs(n.z));
-                                    if (n.z < 0) uv = (1.f-glm::abs(glm::vec2(uv.y,uv.x)))*glm::sign(uv);
-                                    glm::ivec2 xy(uv*4.f+5.f);
-                                    uint16_t rgb[3];
-                                    std::memcpy(rgb, gi.DebugAtlas.data()+16*gi.Data.Counts.y+
-                                                8*(id*100+xy.x+10*xy.y), 6);
-                                    auto channel = [&](int k) {
-                                        return std::sqrt(std::clamp(glm::unpackHalf1x16(rgb[k])*p.Intensity,0.f,1.f));
-                                    };
-                                    draw->AddRectFilled({center.x+x,center.y+y},{center.x+x+1,center.y+y+1},
-                                        ImGui::ColorConvertFloat4ToU32({channel(0),channel(1),channel(2),1}));
-                                }
-                            draw->AddCircle(center, 4, tint);
-                        }
-                    }
+                    drawRealtime(*world.DynamicGI, selected, p.Intensity, tint);
                 }
                 else if (m_ShowVolumeSamples && entity.GetUUID() == selected && p.Baked.IsValid() && world.GetAssetManager())
                 {
@@ -1805,24 +1824,31 @@ namespace Kans
                 break;
             }
             case Item::BufferNone:
-                if (DrawItem(entry, !m_AmbientOcclusionDebug && m_ReflectionDebug == 0))
-                    m_AmbientOcclusionDebug = false, m_ReflectionDebug = 0;
+                if (DrawItem(entry, !m_BentNormalsDebug && !m_AmbientOcclusionDebug && m_ReflectionDebug == 0))
+                    m_BentNormalsDebug = false, m_AmbientOcclusionDebug = false, m_ReflectionDebug = 0;
+                break;
+            case Item::BufferBentNormals:
+                if (DrawItem(entry, m_BentNormalsDebug))
+                    m_BentNormalsDebug = true, m_AmbientOcclusionDebug = false, m_ReflectionDebug = 0;
                 break;
             case Item::BufferAmbientOcclusion:
                 if (DrawItem(entry, m_AmbientOcclusionDebug))
-                    m_AmbientOcclusionDebug = true, m_ReflectionDebug = 0;
+                    m_BentNormalsDebug = false, m_AmbientOcclusionDebug = true, m_ReflectionDebug = 0;
                 break;
             case Item::BufferReflections:
             case Item::BufferReflectionHitMask:
             {
                 const int mode = entry.Id == Item::BufferReflections ? 1 : 2;
-                if (DrawItem(entry, !m_AmbientOcclusionDebug && m_ReflectionDebug == mode))
-                    m_AmbientOcclusionDebug = false, m_ReflectionDebug = mode;
+                if (DrawItem(entry, !m_BentNormalsDebug && !m_AmbientOcclusionDebug && m_ReflectionDebug == mode))
+                    m_BentNormalsDebug = false, m_AmbientOcclusionDebug = false, m_ReflectionDebug = mode;
                 break;
             }
             // Show.
             case Item::ShowVolumes:
                 toggle(m_ShowVolumes);
+                break;
+            case Item::ShowCameraProbes:
+                toggle(m_ShowCameraProbes);
                 break;
             case Item::ShowVolumeSamples:
                 toggle(m_ShowVolumeSamples);

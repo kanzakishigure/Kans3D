@@ -7,18 +7,27 @@ namespace Kans
     void RenderFrame::BuildGtao(RenderGraph& graph)
     {
         using namespace RenderHardware;
+        auto& state = Output.GetTemporalState();
         if (Samples != 1 || !View.Environment.AmbientOcclusion.Enabled)
+        {
+            state.AOValid = false;
+            state.AORaw.reset();
+            for (auto& image : state.AOHistory)
+                image.reset();
             return;
-        auto&      state    = Output.GetTemporalState();
+        }
         auto       device   = GetDevice();
         const auto settings = View.Environment.AmbientOcclusion.Validated();
         const auto size     = settings.FullResolution ? View.Viewport : (View.Viewport + glm::uvec2(1)) / 2u;
-        if (!state.AORaw || state.AORaw->GetDesc().Width != size.x || state.AORaw->GetDesc().Height != size.y)
+        const auto format = settings.BentNormals ? Format::RGBA16Float : Format::RG16Float;
+        if (settings.BentNormals != state.AOSettings.BentNormals)
+            state.AOLayout.reset();
+        if (!state.AORaw || state.AORaw->GetDesc().PixelFormat != format || state.AORaw->GetDesc().Width != size.x || state.AORaw->GetDesc().Height != size.y)
         {
             TextureDesc d;
             d.Width       = size.x;
             d.Height      = size.y;
-            d.PixelFormat = Format::RG16Float;
+            d.PixelFormat = format;
             d.Usage       = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::Storage |
                             RenderHardware::TextureUsage::CopySource;
             state.AORaw   = device->CreateTexture(d);
@@ -41,7 +50,8 @@ namespace Kans
             sampler.Min = sampler.Mag = sampler.Mip = Filter::Nearest;
             sampler.MaxLod                          = 0;
             state.AOSampler                         = device->CreateSampler(sampler);
-            const std::string                common = R"(#version 450
+            const std::string                common = std::string("#version 450\n") +
+                (settings.BentNormals ? "#define BENT\n" : "") + R"(
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0,std140) uniform Params {
     mat4 inverseProjection; mat4 view; mat4 inverseView; mat4 previousView;
@@ -52,7 +62,27 @@ layout(set=0,binding=2) uniform sampler2D Normal;
 layout(set=0,binding=3) uniform sampler2D Raw;
 layout(set=0,binding=4) uniform sampler2D History;
 layout(set=0,binding=5) uniform sampler2D Velocity;
-layout(set=0,binding=6,rg16f) uniform writeonly image2D Result;
+#ifdef BENT
+#define AO_FORMAT rgba16f
+#else
+#define AO_FORMAT rg16f
+#endif
+layout(set=0,binding=6,AO_FORMAT) uniform writeonly image2D Result;
+vec2 foldOct(vec2 v) { return (1-abs(v.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(v,vec2(0))); }
+vec2 encodeBent(vec3 v) {
+    v/=max(dot(abs(v),vec3(1)),1e-7);
+    return v.z<0 ? foldOct(v.xy) : v.xy;
+}
+vec3 unpackBent(vec2 v) {
+    vec3 n=vec3(v,1-dot(abs(v),vec2(1)));
+    if(n.z<0) n.xy=foldOct(n.xy);
+    return normalize(n);
+}
+// Integral of (V cos(a) + T sin(a)) |sin(a)| from zero to a.
+vec3 moment(float a,vec3 V,vec3 T) {
+    float s=sin(a);
+    return .5*sign(a)*(V*s*s+T*(a-s*cos(a)));
+}
 vec3 unproject(vec2 uv, float depth) {
     vec4 v=p.inverseProjection*vec4(uv*2-1,depth,1);
     return v.xyz/v.w;
@@ -74,6 +104,7 @@ void main() {
     if(packed.a!=1 || textureLod(Depth,uv,0).r>=1) { imageStore(Result,id,vec4(1,0,0,0)); return; }
     vec3 N=decode(packed.rg), V=normalize(-P);
     float visibility=0;
+    vec3 bent=N*p.search.y;
     vec2 texel=1.0/vec2(textureSize(Depth,0));
     // Radius in view-space metres, projected to UV. Perspective and orthographic projections both work.
     float centerDepth=textureLod(Depth,uv,0).r;
@@ -109,10 +140,15 @@ void main() {
         // GTAO (Jimenez et al. 2016): analytic cosine-weighted visibility integral in the slice plane.
         float h1=n+clamp(acos(clamp(horizon[0],-1,1))-n,-1.57079632679,1.57079632679);
         float h2=n+clamp(-acos(clamp(horizon[1],-1,1))-n,-1.57079632679,1.57079632679);
+#ifdef BENT
+        // Subtract hidden sectors from the exact open hemisphere moment (pi*N).
+        bent-=moment(n+1.57079632679,V,T)-moment(h1,V,T)
+             +moment(h2,V,T)-moment(n-1.57079632679,V,T);
+#endif
         visibility+=nLength*.25*((-cos(2*h1-n)+cos(n)+2*h1*sin(n))+(-cos(2*h2-n)+cos(n)+2*h2*sin(n)));
     }
     float ao=pow(clamp(1-p.shape.x*(1-visibility/p.search.y),0,1),p.shape.y);
-    imageStore(Result,id,vec4(ao,-P.z,0,1));
+    imageStore(Result,id,vec4(ao,-P.z,encodeBent(dot(bent,N)>0 ? bent : N)));
 })",
                                                      R"(
 void main() {
@@ -121,14 +157,21 @@ void main() {
     vec2 uv=(vec2(id)+.5)/vec2(size);
     vec4 center=texelFetch(Raw,id,0);
     if(center.g<=0) { imageStore(Result,id,center); return; }
+    vec3 bent=vec3(0), lower=vec3(1), upper=vec3(-1);
     float sum=0, weights=0, lo=1, hi=0;
     for(int y=-2;y<=2;++y) for(int x=-2;x<=2;++x) {
         ivec2 q=clamp(id+ivec2(x,y),ivec2(0),size-1);
         vec4 sampleAO=texelFetch(Raw,q,0);
         float w=exp(-float(x*x+y*y)*.25)*exp(-abs(sampleAO.g-center.g)/max(.01,center.g*.01))*float(sampleAO.g>0);
+#ifdef BENT
+        vec3 direction=unpackBent(sampleAO.ba);
+        bent+=direction*w;
+        if(w>.1) { lower=min(lower,direction); upper=max(upper,direction); }
+#endif
         sum+=sampleAO.r*w; weights+=w;
         if(w>.1) { lo=min(lo,sampleAO.r); hi=max(hi,sampleAO.r); }
     }
+    bent/=max(weights,1e-6);
     float ao=sum/max(weights,1e-6);
     if(p.temporal.y>0) {
         vec2 oldUV=uv+textureLod(Velocity,uv,0).rg;
@@ -136,10 +179,16 @@ void main() {
             vec4 old=textureLod(History,oldUV,0);
             float expected=-(p.previousView*p.inverseView*vec4(position(uv),1)).z;
             if(old.g>0 && abs(old.g-expected)<max(.02,abs(expected)*.02))
+            {
                 ao=mix(ao,clamp(old.r,lo,hi),.85);
+#ifdef BENT
+                vec3 history=mat3(p.view)*transpose(mat3(p.previousView))*unpackBent(old.ba);
+                bent=mix(bent,clamp(history,lower,upper),.85);
+#endif
+            }
         }
     }
-    imageStore(Result,id,vec4(ao,center.g,0,1));
+    imageStore(Result,id,vec4(ao,center.g,encodeBent(bent)));
 })"};
             for (unsigned i = 0; i < 2; ++i)
             {

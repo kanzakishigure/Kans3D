@@ -137,6 +137,12 @@ namespace Kans
         RayTracingStatistics RayTracing;
         struct GIStats
         {
+            struct Grid
+            {
+                uint64_t Id;
+                uint32_t Probes, Active;
+            };
+            std::vector<Grid> Volumes;
             uint32_t Grids = 0, Probes = 0, Active = 0, Updated = 0;
             uint64_t Rays = 0, AtlasBytes = 0;
             double CpuMilliseconds = 0;

@@ -57,10 +57,8 @@ namespace Kans
 
     struct DynamicGISettings
     {
-        bool Enabled = true, CameraVolume = true, Bounces = true, ReuseShadowMaps = false;
-        float CameraVolumeSpacing = 1, Hysteresis = .97f, MaxRayDistance = 0;
-        glm::ivec3 CameraVolumeProbes {32, 16, 32};
-        uint32_t RaysPerProbe = 192, ProbeUpdateBudget = 4096, MaxHitLights = 8;
+        bool Enabled = true, ReuseShadowMaps = false;
+        float MaxRayDistance = 0;
     };
     struct IrradianceVolumeSettings
     {

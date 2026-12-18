@@ -77,6 +77,7 @@ namespace Kans
             if (!node || !node.IsMap())
                 return o;
             Read(node, "AmbientOcclusionBuffer", o.AmbientOcclusionBuffer);
+            Read(node, "BentNormalsBuffer", o.BentNormalsBuffer);
             int reflection = o.ReflectionDebug;
             Read(node, "ReflectionDebug", reflection);
             if (reflection >= 0 && reflection <= 2)
@@ -86,6 +87,7 @@ namespace Kans
             Read(node, "ShowProbes", o.ShowProbes);
             Read(node, "ShowVolumes", o.ShowVolumes);
             Read(node, "ShowVolumeSamples", o.ShowVolumeSamples);
+            Read(node, "ShowCameraProbes", o.ShowCameraProbes);
             Read(node, "ShowStats", o.ShowStats);
             ReadFloat(node, "GizmoSize", o.GizmoSize, 60.0f, 220.0f);
             Read(node, "RPicksScaleTool", o.RPicksScaleTool);
@@ -117,12 +119,14 @@ namespace Kans
         {
             out << YAML::Key << "Viewport" << YAML::Value << YAML::BeginMap;
             out << YAML::Key << "AmbientOcclusionBuffer" << YAML::Value << o.AmbientOcclusionBuffer;
+            out << YAML::Key << "BentNormalsBuffer" << YAML::Value << o.BentNormalsBuffer;
             out << YAML::Key << "ReflectionDebug" << YAML::Value << o.ReflectionDebug;
             out << YAML::Key << "ViewMode" << YAML::Value << int(o.ViewMode);
             out << YAML::Key << "ShowIcons" << YAML::Value << o.ShowIcons;
             out << YAML::Key << "ShowProbes" << YAML::Value << o.ShowProbes;
             out << YAML::Key << "ShowVolumes" << YAML::Value << o.ShowVolumes;
             out << YAML::Key << "ShowVolumeSamples" << YAML::Value << o.ShowVolumeSamples;
+            out << YAML::Key << "ShowCameraProbes" << YAML::Value << o.ShowCameraProbes;
             out << YAML::Key << "ShowStats" << YAML::Value << o.ShowStats;
             out << YAML::Key << "GizmoSize" << YAML::Value << o.GizmoSize;
             out << YAML::Key << "RPicksScaleTool" << YAML::Value << o.RPicksScaleTool;
@@ -180,7 +184,8 @@ namespace Kans
 
     bool operator==(const ViewportOptions& a, const ViewportOptions& b)
     {
-        return a.AmbientOcclusionBuffer == b.AmbientOcclusionBuffer && a.ReflectionDebug == b.ReflectionDebug &&
+        return a.ShowCameraProbes == b.ShowCameraProbes && a.BentNormalsBuffer == b.BentNormalsBuffer &&
+               a.AmbientOcclusionBuffer == b.AmbientOcclusionBuffer && a.ReflectionDebug == b.ReflectionDebug &&
                a.ViewMode == b.ViewMode && a.ShowIcons == b.ShowIcons && a.ShowProbes == b.ShowProbes && a.ShowVolumes == b.ShowVolumes && a.ShowVolumeSamples == b.ShowVolumeSamples && a.ShowStats == b.ShowStats &&
                a.GizmoSize == b.GizmoSize && a.RPicksScaleTool == b.RPicksScaleTool && a.Grid == b.Grid &&
                a.Outline == b.Outline && a.Stencil == b.Stencil && a.DebugNormals == b.DebugNormals &&

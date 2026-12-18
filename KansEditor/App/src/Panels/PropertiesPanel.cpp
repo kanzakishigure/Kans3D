@@ -295,6 +295,7 @@ namespace Kans
             auto&       a = settings.AmbientOcclusion;
             const auto& d = defaults.AmbientOcclusion;
             changed |= PropertyGrid::Checkbox("Enabled", a.Enabled, &d.Enabled);
+            changed |= PropertyGrid::Checkbox("Bent normals", a.BentNormals, &d.BentNormals);
             changed |= PropertyGrid::Checkbox("Full resolution", a.FullResolution, &d.FullResolution);
             int slices = int(a.Slices), steps = int(a.Steps);
             if (PropertyGrid::Int("Slices", slices, 1, 16))
@@ -312,6 +313,47 @@ namespace Kans
             changed |= PropertyGrid::Float("Power", a.Power, .01f, .01f, 8, "%.2f", &d.Power);
             changed |= PropertyGrid::Float("Falloff", a.Falloff, .01f, .01f, 1, "%.2f", &d.Falloff);
             changed |= PropertyGrid::Float("Thickness", a.Thickness, .01f, 0, 1, "%.2f", &d.Thickness);
+            PropertyGrid::EndGroup();
+        }
+        if (PropertyGrid::BeginGroup("Global illumination"))
+        {
+            auto& g = settings.GlobalIllumination;
+            const auto& d = defaults.GlobalIllumination;
+            const char* methods[] = {"None", "Ray traced"};
+            int method = int(g.Method);
+            const int reset = int(d.Method);
+            if (PropertyGrid::Combo("Method", methods, 2, method, &reset))
+            {
+                g.Method = GlobalIlluminationMethod(method);
+                changed = true;
+            }
+            ImGui::BeginDisabled(g.Method == GlobalIlluminationMethod::None);
+            changed |= PropertyGrid::Checkbox("Camera volume", g.CameraVolume, &d.CameraVolume);
+            changed |= PropertyGrid::Float("Camera volume spacing", g.CameraVolumeSpacing, .01f, .001f, 1000, "%.3f", &d.CameraVolumeSpacing);
+            const bool modified = g.CameraVolumeProbes != d.CameraVolumeProbes;
+            if (PropertyGrid::Row("Camera volume probes", nullptr, modified))
+            {
+                changed |= ImGui::DragInt3("##probes", &g.CameraVolumeProbes.x, 1, 1, 2048);
+                if (PropertyGrid::RowReset(modified))
+                {
+                    g.CameraVolumeProbes = d.CameraVolumeProbes;
+                    changed = true;
+                }
+            }
+            auto integer = [&](const char* label, uint32_t& field, int low, int high, int initial) {
+                int value = int(field);
+                if (PropertyGrid::Int(label, value, low, high, &initial))
+                {
+                    field = uint32_t(value);
+                    changed = true;
+                }
+            };
+            integer("Rays per probe", g.RaysPerProbe, 64, 512, d.RaysPerProbe);
+            integer("Probe update budget", g.ProbeUpdateBudget, 0, 32768, d.ProbeUpdateBudget);
+            changed |= PropertyGrid::Float("Hysteresis", g.Hysteresis, .001f, 0, 1, "%.3f", &d.Hysteresis);
+            changed |= PropertyGrid::Checkbox("Bounces", g.Bounces, &d.Bounces);
+            integer("Max hit lights", g.MaxHitLights, 0, 64, d.MaxHitLights);
+            ImGui::EndDisabled();
             PropertyGrid::EndGroup();
         }
         if (PropertyGrid::BeginGroup("Screen Space Reflections"))

@@ -267,7 +267,7 @@ layout(set = 0, binding = 0, std140) uniform KansFrame
 // KANS_RENDER_TEXTURE is defined by the engine for the render-texture fragment variant.
 // Use #ifdef KANS_RENDER_TEXTURE to select KansRenderTextureUV() instead of mesh-space UVs.
 // UV origin is top-left; pixel centers cover (0,1). Material set-1 layouts must stay identical.
-// u_Frame.Time is the ordinary frame time. FramePadding carries inverse target size in this pass.
+// u_Frame.Time is the ordinary frame time. FramePadding carries inverse target size for render textures and bent normals.
 #ifdef KANS_FRAGMENT_STAGE
 vec2 KansRenderTextureUV() { return gl_FragCoord.xy * u_Frame.FramePadding; }
 #endif
@@ -803,8 +803,30 @@ vec3 KansEnvironmentDirection(vec3 direction)
     return vec3(cs.x * direction.x - cs.y * direction.z, direction.y,
                 cs.y * direction.x + cs.x * direction.z);
 }
+#ifdef KANS_FRAGMENT_STAGE
+layout(set = 0, binding = 36) uniform sampler2D u_AmbientOcclusion;
+#endif
+vec3 KansDiffuseNormal(vec3 normal)
+{
+#ifdef KANS_FRAGMENT_STAGE
+    if(u_Frame.FramePadding.x>0 && textureSize(u_AmbientOcclusion,0).x>1) {
+        vec2 uv=gl_FragCoord.xy*u_Frame.FramePadding;
+        vec4 ao=textureLod(u_AmbientOcclusion,uv,0);
+        vec4 view=u_Frame.InverseProjection*vec4(uv*2-1,gl_FragCoord.z,1);
+        float depth=-view.z/view.w;
+        if(ao.g>0 && abs(ao.g-depth)<=max(.01,depth*.01)) {
+            vec3 n=vec3(ao.ba,1-dot(abs(ao.ba),vec2(1)));
+            n.xy-=sign(n.xy)*max(-n.z,0);
+            vec3 bent=mat3(u_Frame.InverseView)*n;
+            if(dot(bent,normal)>0) return normalize(bent);
+        }
+    }
+#endif
+    return normal;
+}
 vec3 KansEnvironmentDiffuse(vec3 normal)
 {
+    normal=KansDiffuseNormal(normal);
     vec3 value = textureLod(u_IrradianceMap, KansEnvironmentDirection(normal), 0.0).rgb;
     return u_Frame.EnvironmentInfo.x == 1.0 ? value : value * u_Frame.EnvironmentInfo.x;
 }
@@ -815,7 +837,7 @@ vec3 KansEnvironmentDiffuse(vec3 normal)
 vec3 KansEnvironmentDiffuse(vec3 position,vec3 normal,vec3 viewDir)
 {
 #ifdef KANS_IRRADIANCE_VOLUMES
-    return KansVolumeIrradiance(position,normal,viewDir);
+    return KansVolumeIrradiance(position,KansDiffuseNormal(normal),viewDir);
 #else
     return KansEnvironmentDiffuse(normal);
 #endif
@@ -1254,7 +1276,6 @@ vec3 KansAmbientIrradiance(vec3 normal) { return KansEnvironmentDiffuse(normal);
 #define KANS3D_LIGHTING_GLSL
 #include <Kans3D/LightAccess.glsl>
 #if defined(KANS_FRAGMENT_STAGE) && !defined(KANS_PARTICLE_DIFFUSE_ONLY)
-layout(set = 0, binding = 36) uniform sampler2D u_AmbientOcclusion;
 layout(set = 0, binding = 38) uniform sampler2D u_ScreenSpaceReflections;
 #endif
 const float KANS_PI = 3.14159265359;

@@ -947,6 +947,11 @@ namespace Kans
         frame.CameraPosition   = glm::vec4(View.Scene.sceneCamera.Position, 1.0f);
         frame.Time             = View.Time;
         const float rotation   = glm::radians(View.Environment.Rotation);
+        if (AmbientOcclusion && View.Environment.AmbientOcclusion.BentNormals && !suppliedView && tag.empty())
+        {
+            frame.Padding[0] = 1.f / View.Viewport.x;
+            frame.Padding[1] = 1.f / View.Viewport.y;
+        }
         frame.EnvironmentInfo  = {View.Environment.DiffuseIntensity,
                                   View.Environment.SpecularIntensity,
                                   std::cos(rotation),
@@ -1199,6 +1204,8 @@ namespace Kans
                  std::any_of(shader->Passes.begin(), shader->Passes.end(), [&](const auto& p) {
                      return p.Tag == "DepthNormals" && bindings->PassEnabled(p.Name);
                  })))
+                pass.AmbientOcclusion = AmbientOcclusion;
+            else if (primary && View.Environment.AmbientOcclusion.BentNormals && IsTransparentMaterial(item.Render.AlphaMode))
                 pass.AmbientOcclusion = AmbientOcclusion;
             if (draw.ViewMode == SceneViewMode::Lit && prepass && !IsTransparentMaterial(item.Render.AlphaMode))
                 pass.Reflections = Reflections;

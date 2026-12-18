@@ -60,6 +60,7 @@ namespace Kans
         RenderFeatureSet& GetFeatures() { return m_Features; }
         void              SetReflectionDebug(int mode) { m_ReflectionDebug = mode; }
         void              SetAmbientOcclusionDebug(bool enabled) { m_AmbientOcclusionDebug = enabled; }
+        void              SetBentNormalsDebug(bool enabled) { m_BentNormalsDebug = enabled; }
         uint32_t ShadowMaskSlice = 0;
         void              SetViewMode(SceneViewMode mode) { m_ViewMode = mode; }
         // The editor view's grid look; its plane follows the camera (see RenderEditor).
@@ -131,7 +132,7 @@ namespace Kans
         EnvironmentPrecomputeSizes           m_EnvironmentSizes;
         std::filesystem::path                m_EnvironmentSource;
         glm::uvec2                           m_Size {0, 0};
-        bool                                           m_AmbientOcclusionDebug = false;
+        bool                                           m_AmbientOcclusionDebug = false, m_BentNormalsDebug = false;
         int                                            m_ReflectionDebug       = 0;
         SceneViewMode                        m_ViewMode = SceneViewMode::Lit;
         GridSettings                         m_Grid;
