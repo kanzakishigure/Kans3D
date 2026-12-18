@@ -17,7 +17,8 @@ namespace Kans
         };
         Composite Mode = Additive;
         AssetID   DirtTexture;
-        float     DirtIntensity = 0;
+        float     DirtIntensity   = 0;
+        float     AnamorphicRatio = 0;
 
         // Non-finite runtime inputs fall back to defaults; persistence rejects them.
         BloomSettings Validated() const;

@@ -959,7 +959,9 @@ namespace Kans
                     view.Assets && view.GetPostProcessSettings().ColorGrading.LUT.IsValid() ?
                         view.Assets->GetTextureResource(view.GetPostProcessSettings().ColorGrading.LUT) :
                         RenderHardware::Handle<RenderHardware::Texture> {},
-                    view.GPUExposure);
+                    view.GPUExposure,
+                    view.GetPostProcessSettings().Lens,
+                    uint32_t(renderer.Output.GetFrameNumber()));
             });
         }
         // Display-space overlays follow every post effect and the final tone mapping.
@@ -1392,7 +1394,9 @@ namespace Kans
                 frame.View.Assets && frame.View.GetPostProcessSettings().ColorGrading.LUT.IsValid() ?
                     frame.View.Assets->GetTextureResource(frame.View.GetPostProcessSettings().ColorGrading.LUT) :
                     RenderHardware::Handle<RenderHardware::Texture> {},
-                frame.View.GPUExposure);
+                frame.View.GPUExposure,
+                frame.View.GetPostProcessSettings().Lens,
+                uint32_t(frame.Output.GetFrameNumber()));
             frame.DeferToneMapping = frame.PostProcessHDR = false;
         });
         AddPostMaterials(graph, frame, PostProcessStage::AfterToneMap);

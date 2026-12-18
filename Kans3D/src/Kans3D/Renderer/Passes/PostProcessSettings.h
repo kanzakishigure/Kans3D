@@ -117,12 +117,90 @@ namespace Kans
                     finite(ReactiveBinaryValue, .9f, 1)};
         }
     };
+
+    struct LensSettings
+    {
+        struct VignetteSettings
+        {
+            float     Intensity {0};
+            float     Smoothness {0.5f};
+            float     Roundness {1};
+            glm::vec2 Center {0.5f, 0.5f};
+            glm::vec3 Color {0, 0, 0};
+        } Vignette;
+        struct ChromaticAberrationSettings
+        {
+            float Intensity {0};
+            int   Samples {3};
+        } ChromaticAberration;
+        struct FilmGrainSettings
+        {
+            float Intensity {0};
+            float Response {0.5f};
+            float Size {1};
+        } FilmGrain;
+        struct HalationSettings
+        {
+            float     Intensity {0};
+            float     Threshold {1};
+            float     Radius {6};
+            glm::vec3 Tint {1, 0.35f, 0.1f};
+        } Halation;
+
+        bool Active() const
+        {
+            return Vignette.Intensity > 0 || ChromaticAberration.Intensity > 0 || FilmGrain.Intensity > 0 ||
+                   Halation.Intensity > 0;
+        }
+        LensSettings Validated() const
+        {
+            LensSettings defaults;
+            auto         result      = *this;
+            auto         clampFinite = [](float x, float fallback, float low, float high) {
+                return std::isfinite(x) ? std::clamp(x, low, high) : fallback;
+            };
+            result.Vignette.Intensity  = clampFinite(Vignette.Intensity, defaults.Vignette.Intensity, 0, 1);
+            result.Vignette.Smoothness = clampFinite(Vignette.Smoothness, defaults.Vignette.Smoothness, 0, 1);
+            result.Vignette.Roundness  = clampFinite(Vignette.Roundness, defaults.Vignette.Roundness, 0, 1);
+            result.Vignette.Center[0]  = clampFinite(Vignette.Center[0], defaults.Vignette.Center[0], 0, 1);
+            result.Vignette.Center[1]  = clampFinite(Vignette.Center[1], defaults.Vignette.Center[1], 0, 1);
+            result.Vignette.Color[0]   = clampFinite(Vignette.Color[0], defaults.Vignette.Color[0], 0, 1);
+            result.Vignette.Color[1]   = clampFinite(Vignette.Color[1], defaults.Vignette.Color[1], 0, 1);
+            result.Vignette.Color[2]   = clampFinite(Vignette.Color[2], defaults.Vignette.Color[2], 0, 1);
+            result.ChromaticAberration.Intensity =
+                clampFinite(ChromaticAberration.Intensity, defaults.ChromaticAberration.Intensity, 0, 1);
+            result.ChromaticAberration.Samples = std::clamp(ChromaticAberration.Samples, 3, 8);
+            result.FilmGrain.Intensity         = clampFinite(FilmGrain.Intensity, defaults.FilmGrain.Intensity, 0, 1);
+            result.FilmGrain.Response          = clampFinite(FilmGrain.Response, defaults.FilmGrain.Response, 0, 1);
+            result.FilmGrain.Size              = clampFinite(FilmGrain.Size, defaults.FilmGrain.Size, 1, 3);
+            result.Halation.Intensity          = clampFinite(Halation.Intensity, defaults.Halation.Intensity, 0, 1);
+            result.Halation.Threshold          = clampFinite(Halation.Threshold, defaults.Halation.Threshold, 0, 65472);
+            result.Halation.Radius             = clampFinite(Halation.Radius, defaults.Halation.Radius, 1, 32);
+            result.Halation.Tint[0]            = clampFinite(Halation.Tint[0], defaults.Halation.Tint[0], 0, 1);
+            result.Halation.Tint[1]            = clampFinite(Halation.Tint[1], defaults.Halation.Tint[1], 0, 1);
+            result.Halation.Tint[2]            = clampFinite(Halation.Tint[2], defaults.Halation.Tint[2], 0, 1);
+            return result;
+        }
+        bool operator==(const LensSettings& other) const
+        {
+            return Vignette.Intensity == other.Vignette.Intensity && Vignette.Smoothness == other.Vignette.Smoothness &&
+                   Vignette.Roundness == other.Vignette.Roundness && Vignette.Center == other.Vignette.Center &&
+                   Vignette.Color == other.Vignette.Color &&
+                   ChromaticAberration.Intensity == other.ChromaticAberration.Intensity &&
+                   ChromaticAberration.Samples == other.ChromaticAberration.Samples &&
+                   FilmGrain.Intensity == other.FilmGrain.Intensity && FilmGrain.Response == other.FilmGrain.Response &&
+                   FilmGrain.Size == other.FilmGrain.Size && Halation.Intensity == other.Halation.Intensity &&
+                   Halation.Threshold == other.Halation.Threshold && Halation.Radius == other.Halation.Radius &&
+                   Halation.Tint == other.Halation.Tint;
+        }
+    };
     struct PostProcessSettings
     {
         ExposureSettings                 Exposure;
         DepthOfFieldSettings             DepthOfField;
         ColorGradingSettings             ColorGrading;
         BloomSettings       Bloom;
+        LensSettings                     Lens;
         TemporalReconstructionSettings   Temporal;
         std::vector<PostProcessMaterial> Materials;
         ToneMappingMode     ToneMapping = ToneMappingMode::ACES;
@@ -132,7 +210,8 @@ namespace Kans
             auto result     = *this;
             result.Exposure     = Exposure.Validated();
             result.DepthOfField = DepthOfField.Validated();
-            result.Bloom    = Bloom.Validated();
+            result.Lens         = Lens.Validated();
+            result.Bloom        = Bloom.Validated();
             result.ColorGrading = ColorGrading.Validated();
             result.Temporal = Temporal.Validated();
             result.Materials.erase(std::remove_if(result.Materials.begin(),
@@ -147,8 +226,9 @@ namespace Kans
         bool operator==(const PostProcessSettings& other) const
         {
             return DepthOfField == other.DepthOfField && ColorGrading == other.ColorGrading &&
-                   Exposure == other.Exposure && Temporal == other.Temporal && Bloom == other.Bloom &&
-                   ToneMapping == other.ToneMapping && FilterSize == other.FilterSize && Materials == other.Materials;
+                   Exposure == other.Exposure && Temporal == other.Temporal && Lens == other.Lens &&
+                   Bloom == other.Bloom && ToneMapping == other.ToneMapping && FilterSize == other.FilterSize &&
+                   Materials == other.Materials;
         }
         bool operator!=(const PostProcessSettings& other) const { return !(*this == other); }
     };

@@ -17,7 +17,9 @@ namespace Kans
                                  ToneMappingMode                                                     mode,
                                  const ColorGradingSettings&                                         grading,
                                  const RenderHardware::Handle<RenderHardware::Texture>&              userLut,
-                                 const RenderHardware::Handle<RenderHardware::Texture>&              autoExposure)
+                                 const RenderHardware::Handle<RenderHardware::Texture>&              autoExposure,
+                                 const LensSettings&                                                 lens,
+                                 uint32_t                                                            frameIndex)
     {
         RecordExtent(device,
                      commands,
@@ -31,7 +33,9 @@ namespace Kans
                      autoExposure,
                      source->GetDesc().Width,
                      source->GetDesc().Height,
-                     targets.at(0));
+                     targets.at(0),
+                     lens,
+                     frameIndex);
     }
 
     void ToneMappingPass::RecordUniformInverse(RenderHardware::Device&                                device,
@@ -127,7 +131,9 @@ void main() { Color = texelFetch(Value, ivec2(0), 0); })");
                                        const RenderHardware::Handle<RenderHardware::Texture>&              autoExposure,
                                        uint32_t                                                            width,
                                        uint32_t                                                            height,
-                                       const RenderHardware::Handle<RenderHardware::Texture>&              gradingKey)
+                                       const RenderHardware::Handle<RenderHardware::Texture>&              gradingKey,
+                                       const LensSettings&                                                 lens,
+                                       uint32_t                                                            frameIndex)
     {
         using namespace RenderHardware;
         const auto samples = source->GetDesc().Samples;
@@ -147,9 +153,32 @@ void main() {
 })",
                 [&] {
                     std::string fragment = R"(#version 450
-layout(set=0,binding=0,std140) uniform Parameters { vec4 Settings; } p;
+layout(set=0,binding=0,std140) uniform Parameters { vec4 Settings, Geometry, Vignette, FilterColor, Grain; } p;
 layout(set=0,binding=1) uniform sampler2D InputColor;
 layout(location=0) out vec4 Color;
+
+float noise(uvec2 pixel,uint frame) {
+    uint h=pixel.x*0x9e3779b9u ^ pixel.y*0x85ebca6bu ^ frame*0xc2b2ae35u;
+    h=(h^(h>>16))*0x7feb352du;
+    h=(h^(h>>15))*0x846ca68bu;
+    return float((h^(h>>16))>>8)/16777215.-.5;
+}
+vec3 spectral(vec2 uv,vec2 delta) {
+    vec3 sum=vec3(0), weights=vec3(0);
+    for(int i=0;i<int(p.FilterColor.a);++i) {
+        float t=2.*float(i)/(p.FilterColor.a-1.)-1.;
+        vec3 w=max(1.-abs(vec3(t+1.,t,t-1.)),0.);
+        vec2 pos=uv+delta*t*.04*p.Vignette.w;
+#ifdef MULTISAMPLE
+        vec3 rgb=texelFetch(InputColor,ivec2(clamp(pos*p.Geometry.xy,vec2(0),p.Geometry.xy-1.)),gl_SampleID).rgb;
+#else
+        vec3 rgb=textureLod(InputColor,clamp(pos,.5/p.Geometry.xy,1.-.5/p.Geometry.xy),0.).rgb;
+#endif
+        sum+=rgb*w;
+        weights+=w;
+    }
+    return sum/weights;
+}
 vec3 encodeSRGB(vec3 c) {
     return mix(12.92*c, 1.055*pow(c, vec3(1.0/2.4))-0.055, greaterThan(c,vec3(0.0031308)));
 }
@@ -219,10 +248,21 @@ void main() {
         vec3 x = 2*c / max(sqrt(b*b-4*a*c)-b, vec3(1e-8));
         Color = vec4(x/p.Settings.x, sampleColor.a);
     } else {
+        vec2 uv=gl_FragCoord.xy/p.Geometry.xy, delta=uv-p.Geometry.zw;
+        if(p.Vignette.w>0.) sampleColor.rgb=spectral(uv,delta);
+        if(p.Vignette.x>0.) {
+            vec2 scale=mix(vec2(1.),p.Geometry.xy/min(p.Geometry.x,p.Geometry.y),p.Vignette.z);
+            float falloff=smoothstep(1.-p.Vignette.y,1.,2.*length(delta*scale));
+            sampleColor.rgb*=mix(vec3(1),p.FilterColor.rgb,p.Vignette.x*falloff);
+        }
         vec3 x = max(sampleColor.rgb,vec3(0))*p.Settings.x;
         // Divide first for large values: no half-float intermediate clamping.
         vec3 mapped = tonemap(x);
         Color = vec4(encodeSRGB(mapped),sampleColor.a);
+        if(p.Grain.x>0.) {
+            float response=1.-p.Grain.y*clamp(dot(Color.rgb,vec3(.2126,.7152,.0722)),0.,1.);
+            Color.rgb+=.2*p.Grain.x*response*noise(uvec2(gl_FragCoord.xy/p.Grain.z),uint(p.Grain.w)+(uint(p.Settings.w)<<24));
+        }
     }
 })";
                     if (graded)
@@ -253,6 +293,7 @@ vec3 grade(vec3 c) {
                     }
                     if (samples > 1)
                     {
+                        fragment.insert(fragment.find('\n') + 1, "#define MULTISAMPLE\n");
                         auto at = fragment.find("uniform sampler2D InputColor;");
                         fragment.replace(
                             at, std::string("uniform sampler2D InputColor;").size(), "uniform sampler2DMS InputColor;");
@@ -297,7 +338,16 @@ vec3 grade(vec3 c) {
                 desc.Blends[i].WriteMask = 0;
             pipeline = device.CreatePipeline(desc);
         }
-        glm::vec4      settings {EffectiveExposure(exposure), inverse ? 1.0f : 0.0f, float(mode), 0};
+
+        const auto                     l = lens.Validated();
+        const auto&                    v = l.Vignette;
+        const auto&                    g = l.FilmGrain;
+        const std::array<glm::vec4, 5> settings {
+            {{EffectiveExposure(exposure), inverse ? 1.f : 0.f, float(mode), g.Intensity > 0 ? float(frameIndex >> 24) : 0.f},
+             {float(width), float(height), v.Center},
+             {v.Intensity, std::max(v.Smoothness, .0001f), v.Roundness, l.ChromaticAberration.Intensity},
+             {v.Color, float(l.ChromaticAberration.Samples)},
+             {g.Intensity, g.Response, g.Size, g.Intensity > 0 ? float(frameIndex & 0xffffffu) : 0.f}}};
         Handle<Buffer> buffer;
         for (const auto& entry : m_Uniforms)
             if (entry.first == settings)

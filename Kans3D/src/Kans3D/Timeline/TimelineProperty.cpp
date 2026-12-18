@@ -407,6 +407,29 @@ namespace Kans
                     value = {static_cast<const Camera&>(c).GetExposure(), 0, 0, 0};
                 return true;
             }
+            if (field.rfind("Camera.Lens.", 0) == 0)
+            {
+                auto   post   = c.ResolvePostProcess(scene.GetPostProcessSettings());
+                float* target = nullptr;
+                if (field == "Camera.Lens.Vignette.Intensity")
+                    target = &post.Lens.Vignette.Intensity;
+                if (field == "Camera.Lens.ChromaticAberration.Intensity")
+                    target = &post.Lens.ChromaticAberration.Intensity;
+                if (field == "Camera.Lens.FilmGrain.Intensity")
+                    target = &post.Lens.FilmGrain.Intensity;
+                if (field == "Camera.Lens.Halation.Intensity")
+                    target = &post.Lens.Halation.Intensity;
+                if (!target)
+                    return false;
+                if (write)
+                {
+                    *target = value.x;
+                    c.SetPostProcessOverride(post.Validated());
+                }
+                else
+                    value = {*target, 0, 0, 0};
+                return true;
+            }
             if (field == "Camera.DepthOfField.FocusDistance" || field == "Camera.Aperture")
             {
                 auto  post = c.ResolvePostProcess(scene.GetPostProcessSettings());

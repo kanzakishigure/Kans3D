@@ -1,6 +1,6 @@
 #pragma once
 #include <array>
-#include "Kans3D/Renderer/Passes/BloomSettings.h"
+#include "Kans3D/Renderer/Passes/PostProcessSettings.h"
 #include "Kans3D/Renderer/RenderFeature.h"
 namespace Kans
 {
@@ -24,12 +24,13 @@ namespace Kans
                                     float                                           exposure,
                                     RenderHardware::Handle<RenderHardware::Texture> dirt         = {},
                                     RenderHardware::Handle<RenderHardware::Texture> autoExposure = {},
-                                    uint32_t                                        mipLimit     = 10);
+                                    uint32_t                                        mipLimit     = 10,
+                                    const LensSettings&                             lens         = {});
 
     private:
         struct Parameters
         {
-            glm::vec4 OutputSize {0}, Curve {0}, Options {0}, Tint {1};
+            glm::vec4 OutputSize {0}, Curve {0}, Options {0}, Tint {1}, Lens {0};
         };
         struct Prepared
         {

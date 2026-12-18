@@ -26,6 +26,8 @@ namespace Kans
             changed |= PropertyGrid::Float("Intensity", settings.Intensity, 0.01f, 0.0f, maxIntensity, "%.3f", &defaults.Intensity);
             changed |= PropertyGrid::Float("Threshold", settings.Threshold, 0.01f, 0.0f, 65472.0f, "%.3f", &defaults.Threshold);
             changed |= PropertyGrid::Color3("Tint", settings.Tint, &defaults.Tint);
+            changed |= PropertyGrid::Float(
+                "Anamorphic Ratio", settings.AnamorphicRatio, .01f, -1, 1, "%.3f", &defaults.AnamorphicRatio);
             if (dirtPicker)
             {
                 changed |= dirtPicker(settings.DirtTexture);
@@ -45,6 +47,68 @@ namespace Kans
             PropertyGrid::EndGroup();
         }
         return changed || toggled;
+    }
+
+    static bool DrawLensSettings(LensSettings& lens)
+    {
+        static const LensSettings defaults;
+        bool                      changed = false;
+        auto                      group   = [&](const char* label, float& intensity, auto rows) {
+            bool enabled = intensity > 0, toggled = false;
+            bool open = PropertyGrid::BeginGroup(label, &enabled, &toggled);
+            if (toggled)
+            {
+                intensity = enabled ? .5f : 0.f;
+                changed   = true;
+            }
+            if (open)
+            {
+                rows();
+                PropertyGrid::EndGroup();
+            }
+        };
+        group("Vignette", lens.Vignette.Intensity, [&] {
+            changed |= PropertyGrid::Float(
+                "Intensity", lens.Vignette.Intensity, .01f, 0, 1, "%.3f", &defaults.Vignette.Intensity);
+            changed |= PropertyGrid::Float(
+                "Smoothness", lens.Vignette.Smoothness, .01f, 0, 1, "%.3f", &defaults.Vignette.Smoothness);
+            changed |= PropertyGrid::Float(
+                "Roundness", lens.Vignette.Roundness, .01f, 0, 1, "%.3f", &defaults.Vignette.Roundness);
+            changed |= PropertyGrid::Float(
+                "Center X", lens.Vignette.Center[0], .01f, 0, 1, "%.3f", &defaults.Vignette.Center[0]);
+            changed |= PropertyGrid::Float(
+                "Center Y", lens.Vignette.Center[1], .01f, 0, 1, "%.3f", &defaults.Vignette.Center[1]);
+            changed |= PropertyGrid::Color3("Color", lens.Vignette.Color, &defaults.Vignette.Color);
+        });
+        group("Chromatic Aberration", lens.ChromaticAberration.Intensity, [&] {
+            changed |= PropertyGrid::Float("Intensity",
+                                           lens.ChromaticAberration.Intensity,
+                                           .01f,
+                                           0,
+                                           1,
+                                           "%.3f",
+                                           &defaults.ChromaticAberration.Intensity);
+            changed |= PropertyGrid::Int(
+                "Samples", lens.ChromaticAberration.Samples, 3, 8, &defaults.ChromaticAberration.Samples);
+        });
+        group("Film Grain", lens.FilmGrain.Intensity, [&] {
+            changed |= PropertyGrid::Float(
+                "Intensity", lens.FilmGrain.Intensity, .01f, 0, 1, "%.3f", &defaults.FilmGrain.Intensity);
+            changed |= PropertyGrid::Float(
+                "Response", lens.FilmGrain.Response, .01f, 0, 1, "%.3f", &defaults.FilmGrain.Response);
+            changed |= PropertyGrid::Float("Size", lens.FilmGrain.Size, .01f, 1, 3, "%.3f", &defaults.FilmGrain.Size);
+        });
+        group("Halation", lens.Halation.Intensity, [&] {
+            changed |= PropertyGrid::Float(
+                "Intensity", lens.Halation.Intensity, .01f, 0, 1, "%.3f", &defaults.Halation.Intensity);
+            changed |= PropertyGrid::Float(
+                "Threshold", lens.Halation.Threshold, .01f, 0, 65472, "%.3f", &defaults.Halation.Threshold);
+            changed |=
+                PropertyGrid::Float("Radius", lens.Halation.Radius, .01f, 1, 32, "%.3f", &defaults.Halation.Radius);
+            changed |= PropertyGrid::Color3("Tint", lens.Halation.Tint, &defaults.Halation.Tint);
+        });
+
+        return changed;
     }
     namespace
     {
@@ -244,6 +308,8 @@ namespace Kans
             PropertyGrid::EndGroup();
         }
         changed |= DrawBloomSettings(settings.Bloom, dirtPicker);
+        ImGui::SeparatorText("Lens");
+        changed |= DrawLensSettings(settings.Lens);
         if (materialPicker && PropertyGrid::BeginGroup("Post materials"))
         {
             changed |= DrawPostMaterials(settings.Materials, materialPicker);

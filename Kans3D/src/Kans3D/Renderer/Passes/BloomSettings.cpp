@@ -17,6 +17,7 @@ namespace Kans
         for (unsigned i = 0; i < 3; ++i)
             result.Tint[i] = finite(Tint[i], 1, 128);
         result.DirtIntensity = finite(DirtIntensity, 0, 128);
+        result.AnamorphicRatio = std::isfinite(AnamorphicRatio) ? std::clamp(AnamorphicRatio, -1.f, 1.f) : 0.f;
         return result;
     }
     bool BloomSettings::operator==(const BloomSettings& b) const
@@ -24,6 +25,6 @@ namespace Kans
         return Enabled == b.Enabled && Threshold == b.Threshold && Knee == b.Knee && Clamp == b.Clamp &&
                Intensity == b.Intensity && Scatter == b.Scatter && Tint == b.Tint &&
                HighQualityFiltering == b.HighQualityFiltering && Mode == b.Mode && DirtTexture == b.DirtTexture &&
-               DirtIntensity == b.DirtIntensity;
+               AnamorphicRatio == b.AnamorphicRatio && DirtIntensity == b.DirtIntensity;
     }
 } // namespace Kans

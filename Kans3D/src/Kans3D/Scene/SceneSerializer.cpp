@@ -1594,7 +1594,9 @@ namespace Kans
             node["HighQualityFiltering"] = b.HighQualityFiltering;
             node["Mode"]                 = b.Mode == BloomSettings::EnergyConserving ? "EnergyConserving" : "Additive";
             node["DirtTexture"]          = IdentityText(b.DirtTexture);
-            node["DirtIntensity"]        = b.DirtIntensity;
+            if (b.AnamorphicRatio != 0)
+                node["AnamorphicRatio"] = b.AnamorphicRatio;
+            node["DirtIntensity"] = b.DirtIntensity;
             return node;
         }
         BloomSettings DecodeBloom(const YAML::Node& node)
@@ -1610,8 +1612,11 @@ namespace Kans
                   "HighQualityFiltering",
                   "Mode",
                   "DirtTexture",
+                  "AnamorphicRatio",
                   "DirtIntensity"});
             BloomSettings b;
+            if (node["AnamorphicRatio"])
+                b.AnamorphicRatio = Number(node["AnamorphicRatio"]);
             if (node["Enabled"])
                 b.Enabled = node["Enabled"].as<bool>();
             if (node["Threshold"])
@@ -1720,6 +1725,35 @@ namespace Kans
                     g["LUT"] = IdentityText(c.LUT);
                 g["Contribution"] = c.Contribution;
             }
+            const LensSettings defaults;
+            if (settings.Lens.Vignette.Intensity != defaults.Vignette.Intensity)
+                node["Lens"]["Vignette"]["Intensity"] = settings.Lens.Vignette.Intensity;
+            if (settings.Lens.Vignette.Smoothness != defaults.Vignette.Smoothness)
+                node["Lens"]["Vignette"]["Smoothness"] = settings.Lens.Vignette.Smoothness;
+            if (settings.Lens.Vignette.Roundness != defaults.Vignette.Roundness)
+                node["Lens"]["Vignette"]["Roundness"] = settings.Lens.Vignette.Roundness;
+            if (settings.Lens.Vignette.Center != defaults.Vignette.Center)
+                node["Lens"]["Vignette"]["Center"] = Vector(settings.Lens.Vignette.Center, 2);
+            if (settings.Lens.Vignette.Color != defaults.Vignette.Color)
+                node["Lens"]["Vignette"]["Color"] = Vector(settings.Lens.Vignette.Color, 3);
+            if (settings.Lens.ChromaticAberration.Intensity != defaults.ChromaticAberration.Intensity)
+                node["Lens"]["ChromaticAberration"]["Intensity"] = settings.Lens.ChromaticAberration.Intensity;
+            if (settings.Lens.ChromaticAberration.Samples != defaults.ChromaticAberration.Samples)
+                node["Lens"]["ChromaticAberration"]["Samples"] = settings.Lens.ChromaticAberration.Samples;
+            if (settings.Lens.FilmGrain.Intensity != defaults.FilmGrain.Intensity)
+                node["Lens"]["FilmGrain"]["Intensity"] = settings.Lens.FilmGrain.Intensity;
+            if (settings.Lens.FilmGrain.Response != defaults.FilmGrain.Response)
+                node["Lens"]["FilmGrain"]["Response"] = settings.Lens.FilmGrain.Response;
+            if (settings.Lens.FilmGrain.Size != defaults.FilmGrain.Size)
+                node["Lens"]["FilmGrain"]["Size"] = settings.Lens.FilmGrain.Size;
+            if (settings.Lens.Halation.Intensity != defaults.Halation.Intensity)
+                node["Lens"]["Halation"]["Intensity"] = settings.Lens.Halation.Intensity;
+            if (settings.Lens.Halation.Threshold != defaults.Halation.Threshold)
+                node["Lens"]["Halation"]["Threshold"] = settings.Lens.Halation.Threshold;
+            if (settings.Lens.Halation.Radius != defaults.Halation.Radius)
+                node["Lens"]["Halation"]["Radius"] = settings.Lens.Halation.Radius;
+            if (settings.Lens.Halation.Tint != defaults.Halation.Tint)
+                node["Lens"]["Halation"]["Tint"] = Vector(settings.Lens.Halation.Tint, 3);
             node["Bloom"]       = EncodeBloom(input.Bloom);
             const char* modes[] = {"ACES", "Standard", "AgX", "PBRNeutral", "AgXPunchy", "AgXGolden"};
             node["Tonemapping"] = modes[uint32_t(settings.ToneMapping)];
@@ -1731,6 +1765,7 @@ namespace Kans
         {
             Keys(node,
                  {"Exposure",
+                  "Lens",
                   "Bloom",
                   "Tonemapping",
                   "FilterSize",
@@ -1739,6 +1774,54 @@ namespace Kans
                   "ColorGrading",
                   "DepthOfField"});
             PostProcessSettings settings;
+            if (auto lens = node["Lens"])
+            {
+                Keys(lens, {"Vignette", "ChromaticAberration", "FilmGrain", "Halation"});
+                if (auto n = lens["Vignette"])
+                {
+                    Keys(n, {"Intensity", "Smoothness", "Roundness", "Center", "Color"});
+                    if (n["Intensity"])
+                        settings.Lens.Vignette.Intensity = Number(n["Intensity"]);
+                    if (n["Smoothness"])
+                        settings.Lens.Vignette.Smoothness = Number(n["Smoothness"]);
+                    if (n["Roundness"])
+                        settings.Lens.Vignette.Roundness = Number(n["Roundness"]);
+                    if (n["Center"])
+                        settings.Lens.Vignette.Center = UIVec2(n["Center"], settings.Lens.Vignette.Center);
+                    if (n["Color"])
+                        settings.Lens.Vignette.Color = Vec3(n["Color"]);
+                }
+                if (auto n = lens["ChromaticAberration"])
+                {
+                    Keys(n, {"Intensity", "Samples"});
+                    if (n["Intensity"])
+                        settings.Lens.ChromaticAberration.Intensity = Number(n["Intensity"]);
+                    if (n["Samples"])
+                        settings.Lens.ChromaticAberration.Samples = n["Samples"].as<int>();
+                }
+                if (auto n = lens["FilmGrain"])
+                {
+                    Keys(n, {"Intensity", "Response", "Size"});
+                    if (n["Intensity"])
+                        settings.Lens.FilmGrain.Intensity = Number(n["Intensity"]);
+                    if (n["Response"])
+                        settings.Lens.FilmGrain.Response = Number(n["Response"]);
+                    if (n["Size"])
+                        settings.Lens.FilmGrain.Size = Number(n["Size"]);
+                }
+                if (auto n = lens["Halation"])
+                {
+                    Keys(n, {"Intensity", "Threshold", "Radius", "Tint"});
+                    if (n["Intensity"])
+                        settings.Lens.Halation.Intensity = Number(n["Intensity"]);
+                    if (n["Threshold"])
+                        settings.Lens.Halation.Threshold = Number(n["Threshold"]);
+                    if (n["Radius"])
+                        settings.Lens.Halation.Radius = Number(n["Radius"]);
+                    if (n["Tint"])
+                        settings.Lens.Halation.Tint = Vec3(n["Tint"]);
+                }
+            }
             if (auto n = node["DepthOfField"])
             {
                 Keys(n,
