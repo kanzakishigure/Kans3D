@@ -3,6 +3,7 @@
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "DynamicGIShaders.h"
 #include "ShadowMaps.h"
+#include "HitLights.h"
 
 namespace Kans
 {
@@ -99,6 +100,8 @@ namespace Kans
         // A teleport can invalidate the entire camera grid without resizing the atlas.
         bool reset = s.Reset || (!componentCount &&
             glm::any(glm::greaterThanEqual(glm::abs(s.Scroll), s.Grids.back().Lattice.Size)));
+        // Only radiance maps contribute sky lighting to the traced probes.
+        s.Data.Counts.z = View.EnvironmentMaps.IrradianceMap && !View.EnvironmentMaps.RadianceMap;
         const auto             headerSize = sizeof(s.Data);
         std::vector<std::byte> header(headerSize + (reset ? count : 1) * 16);
         std::memcpy(header.data(), &s.Data, headerSize);
@@ -146,29 +149,8 @@ namespace Kans
             },
             true);
         const bool reuse = World.Settings.DynamicGI.ReuseShadowMaps && View.Shadows && View.LightingUniforms;
-        struct Light
-        {
-            glm::vec4 Position, Direction, Energy, Shadow {-1, 0, 0, 0};
-        };
-        std::vector<Light> candidates, selected;
-        for (auto& l : View.Scene.pointLights)
-            candidates.push_back(
-                {{l.Position, l.Range}, {}, {LightRadiance(l, ToCandela(l.Intensity, l.Unit)) * l.DiffuseScale, 0}});
-        for (auto& l : View.Scene.spotLights)
-        {
-            float intensity = ToCandela(l.Intensity, l.Unit, SpotSolidAngle(l.InnerConeAngle, l.OuterConeAngle));
-            candidates.push_back(
-                {{l.Position, l.Range},
-                 {glm::normalize(l.Direction), glm::cos(glm::radians(l.OuterConeAngle))},
-                 {LightRadiance(l, intensity) * l.DiffuseScale, glm::cos(glm::radians(l.InnerConeAngle))}});
-        }
-        for (auto& l : View.Scene.areaLights)
-        {
-            float area = AreaLightArea(l.Shape,l.Width,l.Height,l.Radius);
-            auto radiance = LightRadiance(l,AreaLightRadiance(l.Intensity,l.Unit,area,l.TwoSided));
-            candidates.push_back({{l.Position,l.Range},{glm::cross(l.Right,l.Up),-1},
-                                  {radiance*l.DiffuseScale*area,float(l.TwoSided)}});
-        }
+        auto candidates = HitLights(View);
+        std::vector<HitLight> selected;
         DynamicGIStorage::Buffer shadowData;
         if (reuse)
         {
@@ -223,7 +205,7 @@ namespace Kans
             if (s.Inactive[id])
                 continue;
             jobs.push_back(cells[id]);
-            auto score = [&](const Light& l) {
+            auto score = [&](const HitLight& l) {
                 auto d = glm::distance(positions[id], glm::vec3(l.Position));
                 return d < l.Position.w ? glm::length(glm::vec3(l.Energy)) / (.01f + d * d) : 0.f;
             };
@@ -245,8 +227,8 @@ namespace Kans
         if (selected.empty())
             selected.emplace_back();
         const auto budget = std::min(count, cfg.ProbeUpdateBudget);
-        auto lights = upload(&Transfers::Lights, selected.data(), selected.size() * sizeof(Light),
-                             sizeof(Light) * std::max(1u, budget * limit), BufferUsage::Storage);
+        auto lights = upload(&Transfers::Lights, selected.data(), selected.size() * sizeof(HitLight),
+                             sizeof(HitLight) * std::max(1u, budget * limit), BufferUsage::Storage);
         auto work   = upload(&Transfers::Jobs, jobs.data(), jobs.size() * 16, budget * 16, BufferUsage::Storage);
         const auto rayCapacity = size_t(budget) * n;
         if (s.Capacity < rayCapacity)
@@ -337,6 +319,7 @@ namespace Kans
                     source += "#define KANS_RAY_GEOMETRY\n#include <Kans3D/RayQuery.glsl>\n";
                 }
                 source += GIShaders::Common;
+                if (trace) source += GIShaders::HitLighting;
                 source += body;
                 auto& built = GetInternalComputeShaderData(name, source);
                 if (auto error = std::get_if<AssetError>(&built))

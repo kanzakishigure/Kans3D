@@ -19,8 +19,7 @@ KansVolume grid=kansVolumes.records[task.w];
 int id=KansProbeIndex(grid,task.xyz);
 int firstRay=job*limits.x;
 )";
-    constexpr auto Trace    = R"(
-layout(local_size_x=64) in;
+    constexpr auto HitLighting = R"(
 layout(set=0,binding=0) uniform accelerationStructureEXT scene;
 layout(set=0,binding=4,std430) readonly buffer Normals { mat4 normals[]; };
 struct Light { vec4 positionRange, directionCone, energy, shadow; };
@@ -115,12 +114,20 @@ vec3 shade(KansRayHit h,vec3 p,vec3 d) {
         if(visibility<0.) visibility=KansAnyHit(scene,3u,p+n*.002,.001,l,dist-.003)?0.:1.;
         lit+=energy*(visibility*.318309886);
     }
+#ifdef KANS_REFLECTION
+    lit+=KansVolumeIrradiance(p,n,-d);
+    emission+=.04*KansProbeSpecular(p,reflect(d,n),1.);
+#else
     if(limits.z!=0) {
         vec4 prev=KansDynamic(grid,(grid.inverseBasis*vec4(p,1)).xyz,n,n*grid.sampling.z-d*grid.sampling.w);
         if(prev.w>0.) lit+=prev.rgb/prev.w;
     }
+#endif
     return emission+base*lit;
 }
+)";
+    constexpr auto Trace = R"(
+layout(local_size_x=64) in;
 void main() {
     vec3 cell=(vec3(task.xyz)-.5*vec3(grid.gridOrder.xyz-1))*grid.extentSpacing.w;
     vec3 origin=(grid.basis*vec4(cell,1)).xyz+KansState(id).xyz;

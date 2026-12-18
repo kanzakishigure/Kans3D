@@ -49,12 +49,12 @@ namespace Kans
         const bool shadows = TraceShadows && World.Settings.RayTracedShadows.Denoise;
         TemporalActive = shadows || (Samples == 1 && (View.EffectiveAA == AntiAliasing::TAA || View.TemporalJitter ||
                                           View.Velocity || View.Environment.AmbientOcclusion.Enabled ||
-                                          View.Environment.ScreenSpaceReflections.Enabled ||
+                                          HasReflections() ||
                                           View.DebugBuffer == RenderView::DebugBuffer::Velocity));
         VelocityActive =
             TemporalActive &&
             (shadows || View.EffectiveAA == AntiAliasing::TAA || View.Velocity || View.Environment.AmbientOcclusion.Enabled ||
-             View.Environment.ScreenSpaceReflections.Enabled || View.DebugBuffer == RenderView::DebugBuffer::Velocity);
+             HasReflections() || View.DebugBuffer == RenderView::DebugBuffer::Velocity);
         if (!TemporalActive)
         {
             Output.InvalidateTemporalHistory();
@@ -1080,9 +1080,12 @@ void main() {
         const bool velocity = View.DebugBuffer == RenderView::DebugBuffer::Velocity;
         const bool bent = View.DebugBuffer == RenderView::DebugBuffer::BentNormals;
         const bool ao       = bent || View.DebugBuffer == RenderView::DebugBuffer::AmbientOcclusion;
-        const bool ssr      = View.DebugBuffer == RenderView::DebugBuffer::Reflections ||
-                              View.DebugBuffer == RenderView::DebugBuffer::ReflectionHitMask;
-        auto       input    = ssr      ? Reflections :
+        const bool source = View.DebugBuffer == RenderView::DebugBuffer::ReflectionSource;
+        const bool ssr = source || View.DebugBuffer == RenderView::DebugBuffer::Reflections ||
+                         View.DebugBuffer == RenderView::DebugBuffer::ReflectionHitMask;
+        auto input = source && TraceReflections ? Output.GetTemporalState().ReflectionSource :
+                     source && HasReflections() ? Output.GetTemporalState().ReflectionRaw :
+                              ssr      ? Reflections :
                               ao       ? AmbientOcclusion :
                               velocity ? Output.GetVelocity() :
                                          Output.GetNormalRoughness();
@@ -1133,10 +1136,16 @@ void main() {
 layout(set=0,binding=0,std140) uniform Settings { vec4 size; } u;
 layout(set=0,binding=1) uniform sampler2D image;
 layout(location=0) out vec4 color;
-void main() { vec4 v=texture(image,gl_FragCoord.xy/u.size.xy); color=vec4(u.size.z>0?vec3(v.a):v.rgb,1); }
+void main() {
+    vec4 v=texture(image,gl_FragCoord.xy/u.size.xy);
+    vec3 rgb=u.size.z>1 ? (v.a>0 ? vec3(0,1,0) : vec3(0,0,1)) :
+             u.size.z>0 ? vec3(v.a) : v.rgb;
+    color=vec4(rgb,1);
+}
 )";
         size.w = bent && View.Environment.AmbientOcclusion.BentNormals ? 1 : 0;
-        size.z                  = View.DebugBuffer == RenderView::DebugBuffer::ReflectionHitMask ? 1 : 0;
+        size.z = source && !TraceReflections ? 2 :
+                 View.DebugBuffer == RenderView::DebugBuffer::ReflectionHitMask ? 1 : 0;
         Fullscreen(*this,
                    graph,
                    ssr      ? "Debug SSR" :

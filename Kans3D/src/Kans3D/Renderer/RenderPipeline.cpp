@@ -368,7 +368,7 @@ namespace Kans
                                           view.Scene.spotLights.begin() +
                                               std::min(view.Scene.spotLights.size(), size_t(EngineSpotLightLimit)),
                                           contactEnabled));
-        const bool ssr         = renderer.Samples == 1 && view.Environment.ScreenSpaceReflections.Enabled;
+        const bool ssr         = renderer.HasReflections();
         const bool reconstruct = ssr || view.CapturingProbe || renderer.ReconstructsHDR() || renderer.View.Environment.Fog.Enabled ||
                                  view.Environment.AmbientOcclusion.Enabled || contact;
         if (reconstruct)

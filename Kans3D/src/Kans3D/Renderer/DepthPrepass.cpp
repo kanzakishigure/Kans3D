@@ -45,7 +45,7 @@ namespace Kans
         }
         const auto normal =
             graph.ImportTexture(occlusionSeed ? "Occlusion seed scratch" : "SceneNormalRoughness", color);
-        const bool reflections = Samples == 1 && !proxies && !occlusionSeed && View.Environment.ScreenSpaceReflections.Enabled;
+        const bool reflections = Samples == 1 && !proxies && !occlusionSeed && HasReflections();
         if (reflections)
         {
             auto& surface = Output.GetTemporalState().ReflectionSurface;

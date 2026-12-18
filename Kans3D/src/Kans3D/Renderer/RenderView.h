@@ -320,7 +320,7 @@ namespace Kans
             AmbientOcclusion,
             BentNormals,
             Reflections,
-            ReflectionHitMask
+            ReflectionHitMask, ReflectionSource
         } DebugBuffer                                                            = DebugBuffer::None;
         Kans::AntiAliasing                                EffectiveAA            = Kans::AntiAliasing::None;
         // Headless callers share this token across views; application rendering supplies its global frame number.

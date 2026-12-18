@@ -74,6 +74,7 @@ namespace Kans::EditorMenus
         BufferBentNormals,
         BufferReflections,
         BufferReflectionHitMask,
+        BufferReflectionSource,
         // Viewport: Show.
         ShowGrid,
         ShowProbes,

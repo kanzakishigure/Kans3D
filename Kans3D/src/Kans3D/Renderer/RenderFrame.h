@@ -43,6 +43,13 @@ namespace Kans
             return range;
         }
         void SelectRayShadows();
+        FrameStatistics::ReflectionStats ReflectionStats;
+        bool TraceReflections = false;
+        bool HasReflections() const
+        {
+            return Samples == 1 && View.Environment.Reflections.Method != ReflectionMethod::None &&
+                   (TraceReflections || View.Environment.ScreenSpaceReflections.Enabled);
+        }
         FrameStatistics::GIStats DynamicGI;
         void BuildDynamicGI(RenderGraph&);
         void BuildRayShadows(RenderGraph&);
@@ -160,6 +167,7 @@ namespace Kans
         void                                            BuildGtao(RenderGraph& graph);
         GraphTexture                                    HiZ = uint32_t(-1), ReflectionTrace = uint32_t(-1);
         RenderHardware::Handle<RenderHardware::Texture> ReflectionSurface, Reflections;
+        void TraceReflectionRays(RenderGraph&, GraphTexture normal, GraphTexture surface, glm::uvec2 size);
         void                                            BuildReflections(RenderGraph& graph);
         void                                            CaptureReflectionHistory(RenderGraph& graph);
         RenderHardware::Handle<RenderHardware::Texture> ContactDepth, RayDepth, RayNormals;

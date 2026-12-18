@@ -128,7 +128,10 @@ vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir) {
             if(sampleGI.w>0.) {
                 float fade=v.sampling.x>0.?clamp(depth/v.sampling.x,0.,1.):1.;
                 float weight=fade*(1.-accumulated);
-                result+=sampleGI.rgb/sampleGI.w*v.sampling.y*weight;
+                // A standalone diffuse map is absent from the probe rays.
+                vec3 indirect=sampleGI.rgb/sampleGI.w*v.sampling.y;
+                if(kansVolumes.header.z!=0) indirect+=sky;
+                result+=indirect*weight;
                 accumulated+=weight;
             }
             continue;

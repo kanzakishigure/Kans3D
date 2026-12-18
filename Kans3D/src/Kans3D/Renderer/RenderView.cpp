@@ -39,7 +39,7 @@ namespace Kans
         Environment.AmbientOcclusion.FullResolution       = preset.FullScreenSpace;
         Environment.AmbientOcclusion.Slices               = preset.AOSlices;
         Environment.AmbientOcclusion.Steps                = preset.AOSteps;
-        Environment.ScreenSpaceReflections.HalfResolution = !preset.FullScreenSpace;
+        Environment.Reflections.HalfResolution = Environment.ScreenSpaceReflections.HalfResolution = !preset.FullScreenSpace;
         Environment.ScreenSpaceReflections.MaxSteps       = preset.ReflectionSteps;
         BloomMipLimit                                     = preset.BloomLevels;
         HalfResolutionEffects = BeamHalfResolution = preset.HalfEffects;

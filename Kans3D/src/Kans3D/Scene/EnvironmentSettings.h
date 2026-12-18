@@ -68,6 +68,7 @@ namespace Kans
         FogSettings Fog;
         GtaoSettings AmbientOcclusion;
         GlobalIlluminationSettings GlobalIllumination;
+        ReflectionSettings Reflections;
         ScreenSpaceReflectionSettings ScreenSpaceReflections;
 
         // One normalization boundary for scene edits and deserialization.
@@ -76,7 +77,8 @@ namespace Kans
             Fog               = Fog.Validated();
             GlobalIllumination = GlobalIllumination.Validated();
             AmbientOcclusion  = AmbientOcclusion.Validated();
-            ScreenSpaceReflections = ScreenSpaceReflections.Validated();
+            Reflections = Reflections.Validated();
+        ScreenSpaceReflections = ScreenSpaceReflections.Validated();
             auto intensity    = [](float value) { return std::isfinite(value) ? std::max(0.0f, value) : 1.0f; };
             DiffuseIntensity  = intensity(DiffuseIntensity);
             SpecularIntensity = intensity(SpecularIntensity);
@@ -102,7 +104,7 @@ namespace Kans
                a.SpecularIntensity == b.SpecularIntensity && a.Rotation == b.Rotation &&
                a.SkyboxIntensity == b.SkyboxIntensity && a.ShowSkybox == b.ShowSkybox &&
                a.BackgroundColor == b.BackgroundColor && a.GlobalIllumination == b.GlobalIllumination && a.Fog == b.Fog && a.AmbientOcclusion == b.AmbientOcclusion &&
-               a.ScreenSpaceReflections == b.ScreenSpaceReflections;
+               a.Reflections == b.Reflections && a.ScreenSpaceReflections == b.ScreenSpaceReflections;
     }
     inline bool operator!=(const EnvironmentSettings& a, const EnvironmentSettings& b) { return !(a == b); }
 } // namespace Kans

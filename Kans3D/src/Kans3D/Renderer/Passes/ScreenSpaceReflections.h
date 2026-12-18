@@ -5,6 +5,34 @@
 
 namespace Kans
 {
+    enum class ReflectionMethod { ScreenSpace, RayTraced, None };
+    struct ReflectionSettings
+    {
+        ReflectionMethod Method = ReflectionMethod::RayTraced;
+        float MaxRoughness = .6f;
+        bool HalfResolution = true;
+        float MaxRayDistance = 200;
+        int SamplesPerPixel = 1;
+        bool ScreenSpaceFirst = true;
+
+        ReflectionSettings Validated() const
+        {
+            auto s = *this;
+            if (Method < ReflectionMethod::ScreenSpace || Method > ReflectionMethod::None)
+                s.Method = ReflectionMethod::RayTraced;
+            s.MaxRoughness = std::isfinite(MaxRoughness) ? std::clamp(MaxRoughness, 0.f, 1.f) : .6f;
+            s.MaxRayDistance = std::isfinite(MaxRayDistance) ? std::clamp(MaxRayDistance, .01f, 100000.f) : 200.f;
+            s.SamplesPerPixel = std::clamp(SamplesPerPixel, 1, 4);
+            return s;
+        }
+        bool operator==(const ReflectionSettings& b) const
+        {
+            return Method == b.Method && MaxRoughness == b.MaxRoughness && HalfResolution == b.HalfResolution &&
+                   MaxRayDistance == b.MaxRayDistance && SamplesPerPixel == b.SamplesPerPixel &&
+                   ScreenSpaceFirst == b.ScreenSpaceFirst;
+        }
+    };
+
     struct ScreenSpaceReflectionSettings
     {
         bool                          Enabled = false, HalfResolution = true;

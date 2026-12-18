@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/Asset/Importer/TextureSource.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/RHI/PipelineKey.h"
@@ -652,6 +653,7 @@ namespace Kans
         if (view.CapturingProbe)
         {
             view.Environment.ScreenSpaceReflections.Enabled = false;
+            view.Environment.Reflections.Method = ReflectionMethod::None;
             view.Scene.PostProcess = {};
             view.Exposure = 1.f;
         }
@@ -802,6 +804,30 @@ namespace Kans
                     }
                 }
                 rendering->SelectRayShadows();
+
+                rendering->TraceReflections = rendering->Samples == 1 && rendering->View.Assets &&
+                    rendering->View.Environment.Reflections.Method == ReflectionMethod::RayTraced &&
+                    RayTracingScene::Available(*m_Device, world);
+                // Only Standard opaque/masked draws can populate the receiver surface. In
+                // particular, don't force particle-only and custom LDR views through HDR.
+                if (rendering->TraceReflections)
+                {
+                    const auto& order = rendering->View.MaterialOrder;
+                    rendering->TraceReflections = std::any_of(order.begin(), order.end(), [&](const auto& item) {
+                        if (item.Text || item.UI || IsTransparentMaterial(item.Render.AlphaMode))
+                            return false;
+                        const auto& draw = rendering->View.Draws[item.DrawIndex];
+                        auto* bindings = rendering->GetBindings(draw.Material, draw.ViewMode != SceneViewMode::Lit);
+                        return bindings && IsStandardShader(bindings->Shader);
+                    });
+                }
+                if (!rendering->TraceReflections)
+                {
+                    auto& state = rendering->Output.GetTemporalState();
+                    if (state.RayReflections) state.ReflectionValid = false;
+                    state.RayReflections.reset();
+                    state.ReflectionSource.reset();
+                }
                 {
                     KANS_PROFILE_SCOPE("Prepare temporal rendering");
                     rendering->PrepareTemporal();
@@ -824,6 +850,7 @@ namespace Kans
                 {
                     pipeline->Build(result.Graph, *rendering);
                     statistics.DynamicGI = rendering->DynamicGI;
+                    statistics.Reflections = rendering->ReflectionStats;
                     rendering->DisplayRayShadows(result.Graph);
                 }
             }

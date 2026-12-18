@@ -257,6 +257,7 @@ namespace Kans
         uint64_t remaining = settings.TriangleBudget, dynamicRemaining = settings.DeformableTriangleBudget;
         auto     draws = world.CollectDraws(0, view.HiddenHierarchy);
         auto* gi = world.DynamicGI.get();
+        const bool indirect = gi || view.Environment.Reflections.Method == ReflectionMethod::RayTraced;
         if (gi)
             gi->Changes.clear();
         std::map<std::pair<uint64_t, uint64_t>, uint32_t> occurrences;
@@ -287,7 +288,7 @@ namespace Kans
 
             // Procedural draws may supply a single material for the entire mesh.
             const bool whole = end == begin + 1 && !proxy.Section && !stream && !world.GetAssetManager();
-            auto       build = Describe(view, *mesh, pool, &draws[begin], end - begin, dynamic, whole, bool(world.DynamicGI), m_Stats);
+            auto       build = Describe(view, *mesh, pool, &draws[begin], end - begin, dynamic, whole, indirect, m_Stats);
             if (!build.Triangles)
                 continue;
             const uint64_t root     = proxy.InstanceRoot;
@@ -344,7 +345,7 @@ namespace Kans
                     budget -= build.Triangles;
             }
             // UVs remain in the source stream. Posed normals use the same deformation as the BLAS.
-            if (world.DynamicGI && mesh->Skin && assets && !stale)
+            if (indirect && mesh->Skin && assets && !stale)
             {
                 build.Attributes = true;
                 auto result = deformation.Get(*mesh, assets->GetSkinningPalette(pose, mesh), pose, true);
@@ -451,7 +452,7 @@ namespace Kans
             {
                 leases.push_back(material);
                 m_Images.push_back(material->Images[0]);
-                if (world.DynamicGI) m_Images.push_back(material->Images[4]);
+                if (indirect) m_Images.push_back(material->Images[4]);
             }
             leases.push_back(bottom.Original);
             leases.push_back(bottom.Indices);

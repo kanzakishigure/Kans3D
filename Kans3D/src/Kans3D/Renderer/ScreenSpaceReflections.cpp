@@ -3,6 +3,7 @@
 #include "RenderFrame.h"
 #include "Shading/InternalShader.h"
 #include "Temporal.h"
+#include "RayTracing/RayReflections.inl"
 
 namespace Kans
 {
@@ -280,7 +281,17 @@ void main() {
     {
         using namespace RenderHardware;
         auto&      state    = Output.GetTemporalState();
-        const auto settings = View.Environment.ScreenSpaceReflections.Validated();
+        auto settings = View.Environment.ScreenSpaceReflections.Validated();
+        const auto rt = View.Environment.Reflections.Validated();
+        // Preserve authored legacy SSR overrides when the corresponding shared control is untouched.
+        const ReflectionSettings defaults;
+        if (TraceReflections || rt.HalfResolution != defaults.HalfResolution)
+            settings.HalfResolution = rt.HalfResolution;
+        if (TraceReflections || rt.MaxRoughness != defaults.MaxRoughness)
+            settings.MaxRoughness = rt.MaxRoughness;
+        if (TraceReflections)
+            settings.Enabled &= rt.ScreenSpaceFirst;
+        const auto start = RenderClockMilliseconds();
         const auto size     = settings.HalfResolution ? (View.Viewport + glm::uvec2(1)) / 2u : View.Viewport;
         auto       device   = GetDevice();
         const auto ensure   = [&](Handle<RenderHardware::Texture>& image,
@@ -316,7 +327,11 @@ void main() {
                Format::RGBA16Float,
                RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::Storage |
                    RenderHardware::TextureUsage::CopySource);
-        const bool valid         = state.ReflectionValid && !state.Reset && state.ReflectionSettings == settings;
+        const bool valid         = state.ReflectionValid && !state.Reset && state.ReflectionSettings == settings &&
+                                   state.PreviousReflections == rt && bool(state.RayReflections) == TraceReflections;
+        state.PreviousReflections = rt;
+        if (TraceReflections && !state.RayReflections)
+            state.RayReflections = std::make_shared<ReflectionStorage>(device->GetDesc().FramesInFlight + 1);
         HiZ                      = BuildHiZ(graph, *device, Output.GetDepth(), state.HiZ);
         const auto     normal    = graph.ImportTexture("SceneNormalRoughness", Output.GetNormalRoughness());
         const auto     surface   = graph.ImportTexture("SSR receiver surface", ReflectionSurface);
@@ -332,8 +347,11 @@ void main() {
         inputs.PreviousClipFromView      = state.ReflectionPreviousViewProjection * glm::inverse(inputs.View);
         inputs.PreviousInverseProjection = state.ReflectionPreviousInverseProjection;
         inputs.JitterDelta  = (state.ReflectionPreviousJitter - Output.GetJitter()) / glm::vec2(View.Viewport);
-        inputs.HistoryValid = valid;
+        inputs.HistoryValid = valid && settings.Enabled;
         ReflectionTrace     = BuildSsrTrace(graph, *device, state, inputs);
+        if (TraceReflections)
+            TraceReflectionRays(graph, normal, surface, size);
+        ReflectionStats.CpuMilliseconds = RenderClockMilliseconds() - start;
         if (!state.ReflectionResolveLayout)
         {
             BindGroupLayoutDesc desc;
@@ -369,7 +387,7 @@ void main() {
                             {settings.MaxSteps, settings.MaxRoughness, settings.Thickness, settings.Intensity},
                             {0, 100, float(valid), 0},
                             {inputs.JitterDelta, float(valid), 1}};
-        auto             uniform = device->CreateBuffer({sizeof(p), BufferUsage::Uniform, MemoryUsage::Upload});
+        auto             uniform = ReflectionUniform(*device, state, true, sizeof(p));
         uniform->Write(0, &p, sizeof(p));
         auto       desc     = state.ReflectionFiltered->GetDesc();
         const auto resolved = graph.CreateTexture("SSR ratio estimator radiance confidence", desc);
@@ -520,7 +538,10 @@ void main() {
                       {settings.MaxSteps, settings.MaxRoughness, settings.Thickness, settings.Intensity},
                       {state.ReflectionFrame++ % 64, 100, 0, 0},
                       {inputs.JitterDelta, float(inputs.HistoryValid), float(inputs.Velocity != uint32_t(-1))}};
-        auto       uniform = device.CreateBuffer({sizeof(p), BufferUsage::Uniform, MemoryUsage::Upload});
+        // A pure ray dispatch initializes both images itself.
+        if (state.RayReflections && !settings.Enabled)
+            return trace;
+        auto uniform = ReflectionUniform(device, state, false, sizeof(p));
         uniform->Write(0, &p, sizeof(p));
         const auto normal = inputs.Normal, surface = inputs.Surface, color = inputs.Color, HiZ = inputs.HiZ;
         const auto            velocity  = inputs.Velocity == uint32_t(-1) ? surface : inputs.Velocity;

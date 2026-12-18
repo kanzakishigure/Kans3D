@@ -135,6 +135,11 @@ namespace Kans
             double CpuMilliseconds = 0;
         } IrradianceVolumes;
         RayTracingStatistics RayTracing;
+        struct ReflectionStats
+        {
+            uint32_t Receivers = 0, ScreenHits = 0, RayHits = 0, Misses = 0, Rays = 0;
+            double CpuMilliseconds = 0;
+        } Reflections;
         struct GIStats
         {
             struct Grid

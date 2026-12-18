@@ -2318,6 +2318,15 @@ namespace Kans
             node["Power"]           = ao.Power;
             node["Falloff"]         = ao.Falloff;
             node["Thickness"]       = ao.Thickness;
+            const auto& rt = settings.Reflections;
+            auto reflections = environment["Reflections"];
+            reflections["Method"] = rt.Method == ReflectionMethod::None ? "None" :
+                                    rt.Method == ReflectionMethod::ScreenSpace ? "ScreenSpace" : "RayTraced";
+            reflections["MaxRoughness"] = rt.MaxRoughness;
+            reflections["HalfResolution"] = rt.HalfResolution;
+            reflections["MaxRayDistance"] = rt.MaxRayDistance;
+            reflections["SamplesPerPixel"] = rt.SamplesPerPixel;
+            reflections["ScreenSpaceFirst"] = rt.ScreenSpaceFirst;
             const auto& ssr              = settings.ScreenSpaceReflections;
             auto        reflection       = environment["ScreenSpaceReflections"];
             reflection["Enabled"]        = ssr.Enabled;
@@ -2498,7 +2507,7 @@ namespace Kans
                       "Fog",
                       "GlobalIllumination",
                       "AmbientOcclusion",
-                      "ScreenSpaceReflections"});
+                      "Reflections", "ScreenSpaceReflections"});
                 EnvironmentSettings settings;
                 if (auto node = environment["GlobalIllumination"])
                 {
@@ -2558,6 +2567,20 @@ namespace Kans
                         ao.Falloff = node["Falloff"].as<float>();
                     if (node["Thickness"])
                         ao.Thickness = node["Thickness"].as<float>();
+                }
+                if (auto node = environment["Reflections"])
+                {
+                    Keys(node, {"Method", "MaxRoughness", "HalfResolution", "MaxRayDistance", "SamplesPerPixel", "ScreenSpaceFirst"});
+                    auto& rt = settings.Reflections;
+                    auto method = node["Method"].as<std::string>("RayTraced");
+                    if (method == "None") rt.Method = ReflectionMethod::None;
+                    if (method == "ScreenSpace") rt.Method = ReflectionMethod::ScreenSpace;
+                    if (node["MaxRoughness"]) rt.MaxRoughness = node["MaxRoughness"].as<decltype(rt.MaxRoughness)>();
+                    if (node["HalfResolution"]) rt.HalfResolution = node["HalfResolution"].as<decltype(rt.HalfResolution)>();
+                    if (node["MaxRayDistance"]) rt.MaxRayDistance = node["MaxRayDistance"].as<decltype(rt.MaxRayDistance)>();
+                    if (node["SamplesPerPixel"]) rt.SamplesPerPixel = node["SamplesPerPixel"].as<decltype(rt.SamplesPerPixel)>();
+                    if (node["ScreenSpaceFirst"]) rt.ScreenSpaceFirst = node["ScreenSpaceFirst"].as<decltype(rt.ScreenSpaceFirst)>();
+                    rt = rt.Validated();
                 }
                 if (auto node = environment["ScreenSpaceReflections"])
                 {

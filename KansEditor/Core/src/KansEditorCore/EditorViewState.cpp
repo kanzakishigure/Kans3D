@@ -80,7 +80,7 @@ namespace Kans
             Read(node, "BentNormalsBuffer", o.BentNormalsBuffer);
             int reflection = o.ReflectionDebug;
             Read(node, "ReflectionDebug", reflection);
-            if (reflection >= 0 && reflection <= 2)
+            if (reflection >= 0 && reflection <= 3)
                 o.ReflectionDebug = reflection;
             ReadEnum(node, "ViewMode", o.ViewMode, int(SceneViewMode::IndirectDiffuse) + 1);
             Read(node, "ShowIcons", o.ShowIcons);

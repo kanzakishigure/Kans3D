@@ -250,7 +250,8 @@ namespace Kans
         view.DynamicResolution   = m_DynamicResolution;
         if (editorFeatures && m_ReflectionDebug)
             view.DebugBuffer = m_ReflectionDebug == 1 ? RenderView::DebugBuffer::Reflections :
-                                                        RenderView::DebugBuffer::ReflectionHitMask;
+                                                        m_ReflectionDebug == 2 ? RenderView::DebugBuffer::ReflectionHitMask :
+                                                                                RenderView::DebugBuffer::ReflectionSource;
         if (editorFeatures && m_AmbientOcclusionDebug)
             view.DebugBuffer = RenderView::DebugBuffer::AmbientOcclusion;
         if (editorFeatures && m_BentNormalsDebug)

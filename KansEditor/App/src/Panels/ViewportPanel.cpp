@@ -96,7 +96,7 @@ namespace Kans
     {
         m_AmbientOcclusionDebug = o.AmbientOcclusionBuffer;
         m_BentNormalsDebug = o.BentNormalsBuffer;
-        m_ReflectionDebug       = std::clamp(o.ReflectionDebug, 0, 2);
+        m_ReflectionDebug       = std::clamp(o.ReflectionDebug, 0, 3);
         m_ViewMode              = o.ViewMode;
         m_ShowIcons             = o.ShowIcons;
         m_ShowProbes            = o.ShowProbes;
@@ -1837,8 +1837,9 @@ namespace Kans
                 break;
             case Item::BufferReflections:
             case Item::BufferReflectionHitMask:
+            case Item::BufferReflectionSource:
             {
-                const int mode = entry.Id == Item::BufferReflections ? 1 : 2;
+                const int mode = entry.Id == Item::BufferReflections ? 1 : entry.Id == Item::BufferReflectionHitMask ? 2 : 3;
                 if (DrawItem(entry, !m_BentNormalsDebug && !m_AmbientOcclusionDebug && m_ReflectionDebug == mode))
                     m_BentNormalsDebug = false, m_AmbientOcclusionDebug = false, m_ReflectionDebug = mode;
                 break;

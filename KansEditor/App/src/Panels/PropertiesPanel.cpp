@@ -356,19 +356,37 @@ namespace Kans
             ImGui::EndDisabled();
             PropertyGrid::EndGroup();
         }
-        if (PropertyGrid::BeginGroup("Screen Space Reflections"))
+        if (PropertyGrid::BeginGroup("Reflections"))
+        {
+            auto& s = settings.Reflections;
+            const auto& d = defaults.Reflections;
+            const char* methods[] = {"Screen space", "Ray traced", "None"};
+            int method = int(s.Method);
+            const int reset = int(d.Method);
+            if (PropertyGrid::Combo("Method", methods, 3, method, &reset))
+            {
+                s.Method = ReflectionMethod(method);
+                changed = true;
+            }
+            changed |= PropertyGrid::Float("Max roughness", s.MaxRoughness, .01f, 0, 1, "%.2f", &d.MaxRoughness);
+            changed |= PropertyGrid::Checkbox("Half resolution", s.HalfResolution, &d.HalfResolution);
+            changed |= PropertyGrid::Float("Max ray distance (m)", s.MaxRayDistance, .1f, .01f, 100000, "%.2f", &d.MaxRayDistance);
+            changed |= PropertyGrid::Int("Samples per pixel", s.SamplesPerPixel, 1, 4, &d.SamplesPerPixel);
+            changed |= PropertyGrid::Checkbox("Screen space first", s.ScreenSpaceFirst, &d.ScreenSpaceFirst);
+            PropertyGrid::EndGroup();
+        }
+        if (PropertyGrid::BeginGroup("Screen-space trace"))
         {
             auto&       s = settings.ScreenSpaceReflections;
             const auto& d = defaults.ScreenSpaceReflections;
             changed |= PropertyGrid::Checkbox("Enabled", s.Enabled, &d.Enabled);
-            changed |= PropertyGrid::Checkbox("Half resolution", s.HalfResolution, &d.HalfResolution);
             int steps = int(s.MaxSteps);
-            if (PropertyGrid::Int("Max steps", steps, 8, 512))
+            const int reset = int(d.MaxSteps);
+            if (PropertyGrid::Int("Max steps", steps, 8, 512, &reset))
             {
                 s.MaxSteps = uint32_t(steps);
                 changed    = true;
             }
-            changed |= PropertyGrid::Float("Max roughness", s.MaxRoughness, .01f, 0, 1, "%.2f", &d.MaxRoughness);
             changed |= PropertyGrid::Float("Thickness (m)", s.Thickness, .01f, .001f, 10, "%.3f", &d.Thickness);
             changed |= PropertyGrid::Float("Intensity", s.Intensity, .01f, 0, 4, "%.2f", &d.Intensity);
             PropertyGrid::EndGroup();
