@@ -12,6 +12,7 @@
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Audio/AudioComponents.h"
+#include "Kans3D/Physics/GeometryCacheComponent.h"
 #include "Kans3D/Physics/ClothComponent.h"
 #include "Kans3D/Physics/PhysicsComponents.h"
 #include "Kans3D/Physics/PhysicsEquality.h"
@@ -350,6 +351,7 @@ namespace Kans
         std::optional<MusicSetPlayerComponent>      MusicSet;
         std::optional<AudioReverbZoneComponent>     AudioReverbZone;
         std::optional<CharacterControllerComponent> CharacterController;
+        std::optional<GeometryCacheComponent>               GeometryCache;
         std::optional<ClothComponent>               Cloth;
         std::optional<SpringBoneComponent>          SpringBone;
         std::optional<IKComponent>                  IK;
@@ -373,7 +375,7 @@ namespace Kans
                    !CapsuleCollider && !MeshCollider && !ForceField && !Ragdoll && !Particles && !Vehicle &&
                    !ReflectionProbe && !Volume && !IrradianceVolume && !GlobalWind && !AudioSource && !MusicSet &&
                    !AudioReverbZone && !CharacterController && !PoseDrivers && !IK && !MultiParentConstraint &&
-                   !AimConstraint && !Joint && !Cloth && !SpringBone && !MotionCollider;
+                   !AimConstraint && !Joint && !GeometryCache && !Cloth && !SpringBone && !MotionCollider;
         }
     };
     struct PrefabNodeState
@@ -544,6 +546,7 @@ namespace Kans
         static constexpr bool Contains = (std::is_same_v<T, Component> || ...);
     };
     using AllComponents = ComponentGroup<ParticleSystemComponent,
+                                         GeometryCacheComponent,
                                          ClothComponent,
                                          SpringBoneComponent,
                                          MotionColliderComponent,

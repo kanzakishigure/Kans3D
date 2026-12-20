@@ -113,6 +113,11 @@ namespace Kans
             m_TimelinePanel.Open(owner);
             m_Panels.Open(PanelID::Timeline);
         });
+        m_PropertiesPanel.DrawSimulationActions = [this](Entity e) { m_TimelinePanel.DrawSimulationActions(e); };
+        m_ProductImportPanel.PickAsset          = [this](const char* label, AssetType type, AssetID& id) {
+            return m_PropertiesPanel.AssetPicker(label, type, id);
+        };
+        m_TimelinePanel.SetProgress(&m_Progress);
         m_TimelinePanel.SetViewThroughCamera([this](bool show) { m_ViewportPanel.SetPreviewSceneCamera(show); });
         m_TimelinePanel.SetPlayModeQuery([this] { return m_Play.IsActive(); }); // Follows the running player.
         m_AudioEvents.SetPlayModeQuery([this] { return m_Play.IsActive(); }); // No audition in Play.

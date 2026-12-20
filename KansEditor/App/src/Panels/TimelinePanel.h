@@ -17,6 +17,7 @@
 
 namespace Kans
 {
+    class EditorProgress;
     class AssetManager;
     class AudioClipAsset;
     class EditorAssetImportService;
@@ -38,6 +39,9 @@ namespace Kans
         explicit TimelinePanel(HierarchyPanel& hierarchy);
         ~TimelinePanel();
         void Draw();
+        void DrawSimulationActions(Entity);
+        void BeginBake(const std::string& binding);
+        void SetProgress(EditorProgress* value) { m_Progress = value; }
         // Edits the timeline of `owner`, an entity with a Timeline Player.
         void Open(Entity owner);
         bool AddSubsequence(AssetID id);
@@ -265,6 +269,11 @@ namespace Kans
         std::filesystem::path m_File, m_PendingFile; // Pending: a new file waiting for its first build.
         TimelineData          m_Data;
         bool                  m_Loaded = false, m_Dirty = false;
+        std::string m_BakingBinding;
+        double m_BakedThrough=0;
+        EditorProgress*       m_Progress = nullptr;
+        std::function<bool()> m_Bake;
+        uint64_t              m_BakeTask = 0;
         std::string           m_Status;
 
         double    m_Time = 0, m_Scroll = 0;

@@ -5,6 +5,7 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/Math/Math.h"
 #include "Kans3D/Physics/ClothSolver.h"
+#include "Kans3D/Physics/GeometryCache.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
 #include "Entity.h"
@@ -68,7 +69,8 @@ namespace Kans
                     x->second.MultiParentConstraint != y->second.MultiParentConstraint ||
                     x->second.AimConstraint != y->second.AimConstraint || x->second.Joint != y->second.Joint ||
                     !(x->second.IK == y->second.IK) || !(x->second.PoseDrivers == y->second.PoseDrivers) ||
-                    x->second.SpringBone != y->second.SpringBone || x->second.Cloth != y->second.Cloth ||
+                    x->second.SpringBone != y->second.SpringBone ||
+                    x->second.GeometryCache != y->second.GeometryCache || x->second.Cloth != y->second.Cloth ||
                     x->second.MotionCollider != y->second.MotionCollider ||
 
                     x->second.RenderCustomDepth != y->second.RenderCustomDepth ||
@@ -263,6 +265,10 @@ namespace Kans
             change.SpringBone = part.HasComponent<SpringBoneComponent>() ?
                                     std::optional<SpringBoneComponent>(part.GetComponent<SpringBoneComponent>()) :
                                     std::nullopt;
+            change.GeometryCache =
+                part.HasComponent<GeometryCacheComponent>() ?
+                    std::optional<GeometryCacheComponent>(part.GetComponent<GeometryCacheComponent>()) :
+                    std::nullopt;
             change.Cloth      = part.HasComponent<ClothComponent>() ?
                                     std::optional<ClothComponent>(part.GetComponent<ClothComponent>()) :
                                     std::nullopt;
@@ -720,6 +726,15 @@ namespace Kans
             }
             else if (entity.HasComponent<SpringBoneComponent>())
                 entity.RemoveComponent<SpringBoneComponent>();
+            if (change != instance.Overrides.end() && change->second.GeometryCache)
+            {
+                if (!entity.HasComponent<GeometryCacheComponent>())
+                    entity.AddComponent<GeometryCacheComponent>(*change->second.GeometryCache);
+                else if (entity.GetComponent<GeometryCacheComponent>() != *change->second.GeometryCache)
+                    entity.SetComponent<GeometryCacheComponent>(*change->second.GeometryCache);
+            }
+            else if (entity.HasComponent<GeometryCacheComponent>())
+                entity.RemoveComponent<GeometryCacheComponent>();
             if (change != instance.Overrides.end() && change->second.Cloth)
             {
                 if (!entity.HasComponent<ClothComponent>())
@@ -1130,6 +1145,15 @@ namespace Kans
                 for (size_t i = 0; i < sections.size(); ++i)
                     if (!selected || *selected == i)
                     {
+                        if (entity.HasComponent<GeometryCacheComponent>())
+                        {
+                            auto& playback = entity.GetComponent<GeometryCacheComponent>().Runtime;
+                            if (playback && playback->Stream && playback->Mesh == mesh)
+                            {
+                                bounds.Expand(playback->Stream->Data.LocalBounds.Transformed(world));
+                                continue;
+                            }
+                        }
                         const auto runtime = entity.HasComponent<ClothComponent>() ?
                                                  entity.GetComponent<ClothComponent>().Runtime :
                                                  Ref<ClothRuntime>();

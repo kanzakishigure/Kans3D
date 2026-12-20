@@ -51,6 +51,7 @@ namespace Kans
             glm::mat4                                      Transform {1};
             bool                                           Deformed = false;
             uint64_t                                       LastSeen = 0, Identity = 0;
+            RenderHardware::Handle<RenderHardware::Buffer> StreamVertices;
             std::weak_ptr<const void>                      Geometry;
             std::vector<glm::mat4>                         Palette;
             RenderHardware::Handle<RenderHardware::Buffer> PreviousPalette, CurrentPalette;

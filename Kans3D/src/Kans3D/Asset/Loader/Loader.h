@@ -111,7 +111,14 @@ namespace Kans
     public:
         std::variant<Ref<RagdollAsset>, AssetError> Load(const AssetLoadContext&) const;
     };
+    struct GeometryCache;
     class ClothAsset;
+    template<>
+    class Loader<GeometryCache>
+    {
+    public:
+        std::variant<Ref<GeometryCache>, AssetError> Load(const AssetLoadContext&) const;
+    };
     template<>
     class Loader<ClothAsset>
     {

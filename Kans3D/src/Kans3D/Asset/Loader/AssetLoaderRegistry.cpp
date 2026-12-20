@@ -13,6 +13,7 @@
 #include "Kans3D/Audio/AudioHRTF.h"
 #include "Kans3D/Audio/MusicSet.h"
 #include "Kans3D/Physics/ClothAsset.h"
+#include "Kans3D/Physics/GeometryCache.h"
 #include "Kans3D/Physics/PhysicsMaterial.h"
 #include "Kans3D/Physics/RagdollAsset.h"
 #include "Kans3D/Scene/VolumeProfile.h"
@@ -113,6 +114,7 @@ namespace Kans
         registry.m_Decoders.emplace(VideoClipAsset::GetStaticType(), Decode<VideoClipAsset>);
         registry.m_Decoders.emplace(UIAsset::GetStaticType(), Decode<UIAsset>);
         registry.m_Decoders.emplace(RagdollAsset::GetStaticType(), Decode<RagdollAsset>);
+        registry.m_Decoders.emplace(GeometryCache::GetStaticType(), Decode<GeometryCache>);
         registry.m_Decoders.emplace(ClothAsset::GetStaticType(), Decode<ClothAsset>);
         registry.m_Decoders.emplace(PhysicsMaterialAsset::GetStaticType(), Decode<PhysicsMaterialAsset>);
         return registry;

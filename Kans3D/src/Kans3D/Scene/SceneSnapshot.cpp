@@ -84,7 +84,8 @@ namespace Kans
                     x->second.MultiParentConstraint != y->second.MultiParentConstraint ||
                     x->second.AimConstraint != y->second.AimConstraint || x->second.Joint != y->second.Joint ||
                     !(x->second.IK == y->second.IK) || !(x->second.PoseDrivers == y->second.PoseDrivers) ||
-                    x->second.SpringBone != y->second.SpringBone || x->second.Cloth != y->second.Cloth ||
+                    x->second.SpringBone != y->second.SpringBone ||
+                    x->second.GeometryCache != y->second.GeometryCache || x->second.Cloth != y->second.Cloth ||
                     x->second.MotionCollider != y->second.MotionCollider ||
 
                     x->second.RenderCustomDepth != y->second.RenderCustomDepth ||
@@ -137,6 +138,7 @@ namespace Kans
         bool Same(const WindZoneComponent& a, const WindZoneComponent& b) { return a == b; }
         bool Same(const CharacterControllerComponent& a, const CharacterControllerComponent& b) { return a == b; }
         bool Same(const JointComponent& a, const JointComponent& b) { return a == b; }
+        bool Same(const GeometryCacheComponent& a, const GeometryCacheComponent& b) { return a == b; }
         bool Same(const ClothComponent& a, const ClothComponent& b) { return a == b; }
         bool Same(const SpringBoneComponent& a, const SpringBoneComponent& b) { return a == b; }
         bool Same(const MotionColliderComponent& a, const MotionColliderComponent& b) { return a == b; }
@@ -192,7 +194,8 @@ namespace Kans
                Same(a.Vehicle, b.Vehicle) && Same(a.Ragdoll, b.Ragdoll) && Same(a.Particles, b.Particles) &&
                Same(a.ForceField, b.ForceField) && Same(a.GlobalWind, b.GlobalWind) &&
                Same(a.CharacterController, b.CharacterController) && Same(a.Joint, b.Joint) &&
-               Same(a.SpringBone, b.SpringBone) && Same(a.Cloth, b.Cloth) && Same(a.MotionCollider, b.MotionCollider);
+               Same(a.SpringBone, b.SpringBone) && Same(a.GeometryCache, b.GeometryCache) && Same(a.Cloth, b.Cloth) &&
+               Same(a.MotionCollider, b.MotionCollider);
     }
 
     bool operator==(const SceneSnapshot& a, const SceneSnapshot& b)
@@ -296,6 +299,7 @@ namespace Kans
             Kans::Capture(entity, item.CharacterController);
             Kans::Capture(entity, item.Joint);
             Kans::Capture(entity, item.SpringBone);
+            Kans::Capture(entity, item.GeometryCache);
             Kans::Capture(entity, item.Cloth);
             Kans::Capture(entity, item.MotionCollider);
 
@@ -398,6 +402,7 @@ namespace Kans
             Kans::Restore(entity, item.CharacterController);
             Kans::Restore(entity, item.Joint);
             Kans::Restore(entity, item.SpringBone);
+            Kans::Restore(entity, item.GeometryCache);
             Kans::Restore(entity, item.Cloth);
             Kans::Restore(entity, item.MotionCollider);
             for (const auto& entry : ComponentRegistry::Runtime().Entries())

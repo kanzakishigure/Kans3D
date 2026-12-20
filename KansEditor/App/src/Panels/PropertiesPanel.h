@@ -54,6 +54,8 @@ namespace Kans
             m_OpenController = std::move(open);
             m_CreateController = std::move(create);
         }
+        std::function<void(Entity)> DrawSimulationActions;
+        void SimulationActions(Entity e) override { if(DrawSimulationActions)DrawSimulationActions(e); }
         void SetOpenTimeline(std::function<void(Entity)> open) { m_OpenTimeline = std::move(open); }
         // Cloth: create a .cloth asset for a section, enter painting, and whether an entity is painted.
         struct ClothActions

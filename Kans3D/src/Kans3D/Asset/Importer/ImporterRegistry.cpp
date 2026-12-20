@@ -141,6 +141,8 @@ namespace Kans
                 {"VfxImporter",
                  {{".vfxsystem", ".vfxemitter", ".vfxmodule", ".vfxfield"}, std::make_shared<VfxImporter>()}},
                 {"RagdollImporter", {{".ragdoll"}, std::make_shared<RagdollImporter>()}},
+                {"PointCacheImporter", {{".pc2"}, std::make_shared<PointCacheImporter>()}},
+                {"GeometryCacheImporter", {{".kcache"}, std::make_shared<GeometryCacheImporter>()}},
                 {"ClothImporter", {{".cloth"}, std::make_shared<ClothImporter>()}},
                 {"PhysicsMaterialImporter", {{".physmat"}, std::make_shared<PhysicsMaterialImporter>()}},
                 {"TimelineImporter", {{".timeline"}, std::make_shared<TimelineImporter>()}},

@@ -346,6 +346,10 @@ namespace Kans
         spring.IconRank = 9;
         spring.Draw     = DrawSpringBone;
 
+        auto& geometry  = registry.Register<GeometryCacheComponent>("Geometry Cache", ICON_FA_FILM, "Rendering");
+        geometry.CanAdd = [](Entity e) { return e.HasComponent<MeshComponent>(); };
+        geometry.Draw   = DrawGeometryCache;
+
         auto& cloth    = registry.Register<ClothComponent>("Cloth", ICON_FA_SHIRT, "Physics");
         cloth.IconRank = 9;
         cloth.Draw     = DrawCloth;

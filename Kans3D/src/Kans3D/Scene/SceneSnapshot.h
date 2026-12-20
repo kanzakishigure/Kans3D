@@ -61,6 +61,7 @@ namespace Kans
         std::optional<VehicleComponent>                  Vehicle;
         std::optional<WindZoneComponent>                 GlobalWind;
         std::optional<CharacterControllerComponent>      CharacterController;
+        std::optional<GeometryCacheComponent>                   GeometryCache;
         std::optional<ClothComponent>                    Cloth;
         std::optional<SpringBoneComponent>               SpringBone;
         std::optional<MotionColliderComponent>           MotionCollider;

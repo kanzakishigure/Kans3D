@@ -163,6 +163,8 @@ invariant gl_Position;
             if (bindless)
                 source += "layout(location=5) in uint materialIndex;\n"
                           "layout(location=5) flat out uint kans_MaterialIndex;\n";
+            if (!skinned && !instanced)
+                source += "layout(location=8) in vec3 priorPosition;\n";
             if (skinned)
             {
                 source += R"(
@@ -200,8 +202,9 @@ vec3 currentPosition() { vec3 p=a_Position;
 )";
             source += std::string("    previousClip=u_Frame.PreviousViewProjectionNoJitter*") +
                       (instanced ? "kans_PreviousTransform" : "previousObject.transform") + "*vec4(" +
-                      std::string(skinned ? "(previousObject.deformed.y!=0 ? previousPosition() : restPosition)" :
-                                            "a_Position") +
+                      std::string(skinned   ? "(previousObject.deformed.y!=0 ? previousPosition() : restPosition)" :
+                                  instanced ? "a_Position" :
+                                              "priorPosition") +
                       ",1);\n";
             if (bindless)
                 source += "kans_MaterialIndex=materialIndex;\n";
@@ -567,6 +570,11 @@ void main() {
             {
                 pipeline.VertexBindings.resize(1);
                 pipeline.Attributes.resize(5);
+                if (!instanced)
+                {
+                    pipeline.VertexBindings.push_back({1, pipeline.VertexBindings.front().Stride, false});
+                    pipeline.Attributes.push_back({8, 1, 0, VertexFormat::Float3});
+                }
             }
             if (instanced)
                 AddInstanceMatrixInput(pipeline);
@@ -701,7 +709,14 @@ void main() {
                 current.LastSeen     = state.Frame;
                 current.Identity     = draw.HistoryIdentity ? draw.HistoryIdentity :
                                                               World.TemporalIdentity(draw.EntityID, draw.InstanceRoot);
-                current.Geometry     = mesh->GeometryIdentity();
+                // Retaining the completed buffer also keeps the dynamic upload pool from overwriting it.
+                if (draw.Mesh.Stream)
+                {
+                    current.Geometry       = draw.Mesh.Stream;
+                    current.StreamVertices = mesh->Vertices;
+                }
+                else
+                    current.Geometry = mesh->GeometryIdentity();
                 if (mesh->Skin)
                 {
                     object->SkinPalette = Assets()->GetSkinningPalette(draw.SkinPose, mesh);
@@ -713,9 +728,10 @@ void main() {
                     object->Reset           = state.Reset || history->LastSeen + 1 != state.Frame ||
                                               history->Identity != current.Identity ||
                                               history->Geometry.lock() != current.Geometry.lock();
-                    object->Moving          = !object->Reset && (history->Transform != current.Transform ||
-                                                                 !SamePalette(history->Palette, current.Palette) ||
-                                                                 history->Deformed != current.Deformed);
+                    object->Moving =
+                        !object->Reset &&
+                        (history->StreamVertices != current.StreamVertices || history->Transform != current.Transform ||
+                         !SamePalette(history->Palette, current.Palette) || history->Deformed != current.Deformed);
                     current.PreviousPalette = history->PreviousPalette;
                     current.CurrentPalette  = history->CurrentPalette;
                 }
@@ -915,6 +931,13 @@ void main() {
                     use({graph.ImportBuffer("Velocity vertices", mesh->Vertices), GraphAccess::VertexRead});
                     use({graph.ImportBuffer("Velocity skin vertices", mesh->Skin), GraphAccess::VertexRead});
                     commands->BindVertexBuffers({{0, mesh->Vertices, 0}, {1, mesh->Skin, 0}, {2, bindVertices, 0}});
+                }
+                else if (!instanced)
+                {
+                    auto prior = previous.StreamVertices ? previous.StreamVertices : bindVertices;
+                    if (prior != bindVertices)
+                        use({graph.ImportBuffer("Previous stream vertices", prior), GraphAccess::VertexRead});
+                    commands->BindVertexBuffers({{0, bindVertices, 0}, {1, prior, 0}});
                 }
                 else
                     commands->BindVertexBuffers({{0, bindVertices, 0}});

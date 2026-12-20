@@ -52,6 +52,7 @@ namespace Kans
         std::string   Binding;
         bool          Relative = true;
         TimelineCurve Position, Rotation, Scale; // Rotation: Euler radians.
+        bool SimulationBake = false;
     };
     struct TimelinePropertyTrack
     {
@@ -162,6 +163,12 @@ namespace Kans
         std::optional<double> Local(double time, double length) const;
     };
     double TimelineMap(const TimelineCurve&, double, double* rate=nullptr);
+    struct TimelineGeometrySection
+    {
+        std::string Binding;
+        double Start=0, End=1, Offset=0, Rate=1;
+        bool Loop=false;
+    };
     struct TimelineData
     {
         double                               Length = 0, FrameRate = 30;
@@ -177,6 +184,8 @@ namespace Kans
         std::vector<TimelineAudioTrack>      Audio;
         TimelineCurve Warp;
         std::vector<TimelineSubsequence> Subsequences;
+        std::vector<TimelineGeometrySection> Geometry;
+        uint32_t SnapshotInterval = 15, ReplayBudget = 120;
     };
     struct TimelineActiveSections
     {

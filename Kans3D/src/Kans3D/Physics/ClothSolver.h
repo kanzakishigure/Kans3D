@@ -30,6 +30,7 @@ namespace Kans
         glm::mat4                  Center {1}, OldCenter {1}, Root {1}, OldRoot {1}, SolvedRoot {1};
         glm::vec3                  Gravity {0, -9.81f, 0};
         uint64_t                   ResetEpoch = 0, LastImpulseSequence = 0;
+        bool                       TimelineDriven = false;
         bool                       Active = false, ResetPending = true, BindingValid = false, Warned = false;
         bool                       SourceOverride = false; // Source stays bound instead of the stored asset.
         uint32_t                   BindingErrors  = 0;

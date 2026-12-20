@@ -11,6 +11,7 @@
 #include "Kans3D/Animation/DeformationProduct.h"
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/Physics/GeometryCache.h"
 #include "Kans3D/Physics/PhysicsSerialization.h"
 #include "Kans3D/UI/UIAsset.h"
 #include "ComponentRegistry.h"
@@ -19,6 +20,44 @@ namespace Kans
 {
     namespace
     {
+        YAML::Node EncodeGeometry(const GeometryCacheComponent& c)
+        {
+            YAML::Node n;
+            n["Start"]    = c.Start;
+            n["End"]      = c.End;
+            n["Offset"]   = c.Offset;
+            n["Rate"]     = c.Rate;
+            n["Timeline"] = c.Timeline;
+            n["Loop"]     = c.Loop;
+            n["Nearest"]  = c.Nearest;
+            if (c.Asset.IsValid())
+                n["Asset"] = c.Asset.ToString();
+            else if (c.Product)
+            {
+                auto bytes   = c.Product->Encode();
+                n["Payload"] = YAML::Binary(reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size());
+            }
+            return n;
+        }
+        void DecodeGeometry(const YAML::Node& n, GeometryCacheComponent& c)
+        {
+            c.Start    = n["Start"].as<double>();
+            c.End      = n["End"].as<double>();
+            c.Offset   = n["Offset"].as<double>();
+            c.Rate     = n["Rate"].as<double>();
+            c.Timeline = n["Timeline"].as<bool>();
+            c.Loop     = n["Loop"].as<bool>();
+            c.Nearest  = n["Nearest"].as<bool>();
+            if (!std::isfinite(c.Start) || !std::isfinite(c.End) || !std::isfinite(c.Offset) || !std::isfinite(c.Rate))
+                throw std::runtime_error("Invalid geometry section");
+            if (n["Asset"])
+                c.Asset = AssetID::FromString(n["Asset"].as<std::string>());
+            else if (n["Payload"])
+            {
+                auto bytes = n["Payload"].as<YAML::Binary>();
+                c.Product  = GeometryCache::Read(bytes.data(), bytes.size());
+            }
+        }
         constexpr uint64_t SceneBytes    = 64ull * 1024 * 1024;
         constexpr uint64_t EditableBytes = 32ull * 1024 * 1024;
         void               Require(bool valid, const char* message)
@@ -1420,6 +1459,8 @@ namespace Kans
                     item["PoseDriverComponent"] = EncodePose(*change.PoseDrivers);
                 if (change.SpringBone)
                     item["SpringBoneComponent"] = PhysicsYaml::Encode(*change.SpringBone);
+                if (change.GeometryCache)
+                    item["GeometryCacheComponent"] = EncodeGeometry(*change.GeometryCache);
                 if (change.Cloth)
                     item["ClothComponent"] = PhysicsYaml::Encode(*change.Cloth);
                 if (change.UIScreen)
@@ -1480,6 +1521,7 @@ namespace Kans
                       "ParticleSystemComponent",
                       "VehicleComponent",
                       "MotionColliderComponent",
+                      "GeometryCacheComponent",
                       "ClothComponent",
                       "AimConstraintComponent",
                       "MultiParentConstraintComponent",
@@ -1593,6 +1635,12 @@ namespace Kans
                     SpringBoneComponent c;
                     PhysicsYaml::Decode(item["SpringBoneComponent"], c);
                     change.SpringBone = c;
+                }
+                if (item["GeometryCacheComponent"])
+                {
+                    GeometryCacheComponent c;
+                    DecodeGeometry(item["GeometryCacheComponent"], c);
+                    change.GeometryCache = c;
                 }
                 if (item["ClothComponent"])
                 {
@@ -2144,6 +2192,8 @@ namespace Kans
                 node["MotionColliderComponent"] = PhysicsYaml::Encode(entity.GetComponent<MotionColliderComponent>());
             if (entity.HasComponent<SpringBoneComponent>())
                 node["SpringBoneComponent"] = PhysicsYaml::Encode(entity.GetComponent<SpringBoneComponent>());
+            if (entity.HasComponent<GeometryCacheComponent>())
+                node["GeometryCacheComponent"] = EncodeGeometry(entity.GetComponent<GeometryCacheComponent>());
             if (entity.HasComponent<ClothComponent>())
                 node["ClothComponent"] = PhysicsYaml::Encode(entity.GetComponent<ClothComponent>());
             if (entity.HasComponent<MusicSetPlayerComponent>())
@@ -2823,6 +2873,7 @@ namespace Kans
                       "ParticleSystemComponent",
                       "VehicleComponent",
                       "MotionColliderComponent",
+                      "GeometryCacheComponent",
                       "ClothComponent",
                       "AimConstraintComponent",
                       "MultiParentConstraintComponent",
@@ -2975,6 +3026,12 @@ namespace Kans
                     SpringBoneComponent c;
                     PhysicsYaml::Decode(node["SpringBoneComponent"], c);
                     entity.AddComponent<SpringBoneComponent>(c);
+                }
+                if (node["GeometryCacheComponent"])
+                {
+                    GeometryCacheComponent c;
+                    DecodeGeometry(node["GeometryCacheComponent"], c);
+                    entity.AddComponent<GeometryCacheComponent>(c);
                 }
                 if (node["ClothComponent"])
                 {

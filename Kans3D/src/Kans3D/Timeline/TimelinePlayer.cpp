@@ -6,6 +6,8 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Audio/MusicSetPlayer.h"
+#include "Kans3D/Physics/ClothPlayback.h"
+#include "Kans3D/Scene/SceneSnapshot.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Script/ScriptEngine.h"
@@ -98,6 +100,123 @@ namespace Kans
             return {};
         }
     } // namespace
+    namespace
+    {
+        // Evaluate is silent. The isolated scene never enters Play, advances an audio
+        // clock or dispatches an event. Nested timelines also skip simulation here.
+        thread_local Scene* inputScene = nullptr;
+        struct InputScope
+        {
+            Scene* Previous = inputScene;
+            explicit InputScope(Scene& scene) { inputScene = &scene; }
+            ~InputScope() { inputScene = Previous; }
+        };
+        struct ReplayScene
+        {
+            Scene               World;
+            Ref<TimelinePlayer> Player;
+            std::vector<std::pair<UUID, Animator>> Animators;
+        };
+    } // namespace
+    void ClothPlayback::BindInputs(Scene&                         source,
+                                   UUID                           id,
+                                   const TimelineData&            timeline,
+                                   const TimelinePlayerComponent& director,
+                                   const TimelinePlayer*          live)
+    {
+        auto  copy  = CreateRef<ReplayScene>();
+        auto& world = copy->World;
+        world.SetPrefabAssetManager(source.GetAssetManager());
+        world.Restore(source.Capture());
+        world.UpdatePrefabs();
+        // Generated prefab animators are recreated by UpdatePrefabs, not serialized.
+        auto collect = [&](auto&& self, Entity entity) -> void {
+            if (entity.HasComponent<AnimatorComponent>() && entity.GetComponent<AnimatorComponent>().Enabled &&
+                world.PrepareAnimator(entity))
+                copy->Animators.emplace_back(entity.GetUUID(), *entity.GetComponent<AnimatorComponent>().Player);
+            for (auto child : world.GetChildren(entity))
+                self(self, child);
+        };
+        for (auto root : world.GetRootEntities())
+            collect(collect, root);
+        auto data = timeline;
+        // The outer player already mapped its cursor through the CA6 warp.
+        data.Warp.Keys.clear();
+        data.Audio.clear();
+        data.Events.clear();
+        data.Particles.clear();
+        data.Geometry.clear();
+        auto  owner           = world.CreateEntity("Cloth input sampler");
+        auto& component       = owner.AddComponent<TimelinePlayerComponent>(director);
+        component.ClockSource = TimelineClockSource::Timeline;
+        component.Source      = CreateRef<TimelineAsset>(std::move(data));
+        auto& player          = copy->Player;
+        player                = CreateRef<TimelinePlayer>(world, owner.GetUUID(), component.Source);
+        if (live)
+        {
+            player->Clips     = live->Clips;
+            player->Skeletons = live->Skeletons;
+            player->Timelines = live->Timelines;
+        }
+        Current.Gravity = source.GetPhysicsSettings().Gravity;
+        SampleInputs    = [copy, id](ClothPlayback& sim, double time) {
+            auto&      scene = copy->World;
+            InputScope scope(scene);
+            for (const auto& [key, base] : copy->Animators)
+            {
+                auto animator = scene.GetEntityByUUID(key);
+                if (!animator || !animator.HasComponent<AnimatorComponent>())
+                    continue;
+                // Match timeline absolute sampling. Advance a fresh controller with no
+                // event or root-motion sink, then layer timeline clips over this pose.
+                auto sample = base;
+                sample.Advance(time);
+                scene.ApplyAnimatorPose(animator, sample.GetPose());
+            }
+            if (!copy->Player->Evaluate(time))
+                throw std::runtime_error(copy->Player->Error()->Message);
+            auto target = scene.GetEntityByUUID(id);
+            if (!target)
+                throw std::runtime_error("Missing replay cloth binding");
+            auto& state  = sim.Current;
+            auto  center = scene.GetEntityByUUID(sim.Settings.Center);
+            auto  root   = scene.GetDeformationRoot(target);
+            state.SetFrame(
+                scene.GetSkinningPose(target).get(),
+                scene.GetSpringBoneRenderTransform(!state.Mesh->GetData().Skin.empty() && root ? root : target),
+                center ? scene.GetWorldTransform(center) : glm::mat4(1));
+            scene.GatherForceFields(sim.Fields);
+            std::set<UUID> seen;
+            size_t         count  = 0;
+            auto           gather = [&](auto&& self, Entity e) -> void {
+                if (!e || !scene.IsEntityActive(e) || !seen.insert(e.GetUUID()).second)
+                    return;
+                if (e.HasComponent<MotionColliderComponent>())
+                {
+                    const auto& motion = e.GetComponent<MotionColliderComponent>();
+                    if (count == state.Colliders.size())
+                        state.Colliders.emplace_back();
+                    auto& col    = state.Colliders[count++];
+                    auto  matrix = scene.GetWorldTransform(e);
+                    // The solver interpolates these endpoints, including after a snapshot restore.
+                    col.Previous = col.ID == e.GetUUID() ? col.Current : matrix;
+                    col.Current  = matrix;
+                    col.ID       = e.GetUUID();
+                    col.Shape    = motion.Shape;
+                    col.Inside   = motion.Inside;
+                }
+                for (auto child : scene.GetChildren(e))
+                    self(self, child);
+            };
+            for (auto group : sim.Settings.ColliderGroups)
+                gather(gather, scene.GetEntityByUUID(group));
+            state.Colliders.resize(count);
+        };
+        SampleInputs(*this, 0);
+        Current.Advance(Settings, Fields, 0, true);
+        Save();
+    }
+
     struct TimelineBoundState
     {
         struct ParticleState
@@ -126,6 +245,8 @@ namespace Kans
             TransformComponent                                                            Transform;
             std::optional<ActiveComponent>                                                Active;
             std::optional<CameraComponent>                                                Camera;
+            std::optional<WindZoneComponent>                                              Wind;
+            std::optional<ForceFieldComponent>                                            Force;
             std::optional<PointLightComponent>                                            Point;
             std::optional<DirLightComponent>                                              Directional;
             std::optional<SpotLightComponent>                                             Spot;
@@ -149,6 +270,8 @@ namespace Kans
             std::map<uint32_t, InstanceMaterialParameters>                                SlotValueCopies;
             std::optional<SkinningPose>                                                   Skin;
         };
+        std::map<UUID, RigidBodyType>                     OriginalBodies;
+        std::map<UUID, Ref<ClothPlayback>>                Simulations;
         std::map<UUID, Entry>                             Entities;
         std::map<UUID, bool>                              Cameras;
         std::map<UUID, Animator>                          Bases;
@@ -234,6 +357,8 @@ namespace Kans
         s.Transform = e.GetComponent<TransformComponent>();
         Save(e, s.Active);
         Save(e, s.Camera);
+        Save(e, s.Wind);
+        Save(e, s.Force);
         Save(e, s.Point);
         Save(e, s.Directional);
         Save(e, s.Spot);
@@ -424,6 +549,23 @@ namespace Kans
         for (const auto& [id, s] : m_State->Entities)
             if (auto e = m_Scene.GetEntityByUUID(id))
             {
+                if (e.HasComponent<GeometryCacheComponent>() && e.GetComponent<GeometryCacheComponent>().Timeline)
+                {
+                    e.GetComponent<GeometryCacheComponent>().Runtime.reset();
+                    m_Scene.DirtySubtree(e);
+                }
+                if (m_State->OriginalBodies.count(id) && e.HasComponent<RigidBodyComponent>())
+                    e.PatchComponent<RigidBodyComponent>(
+                        [&](auto& body) { body.Type = m_State->OriginalBodies.at(id); });
+                if (m_State->Simulations.count(id) && e.HasComponent<ClothComponent>())
+                {
+                    auto& runtime = e.GetComponent<ClothComponent>().Runtime;
+                    if (runtime)
+                    {
+                        runtime->TimelineDriven = false;
+                        runtime->ResetPending   = true;
+                    }
+                }
                 e.SetComponent<TransformComponent>(s.Transform);
                 if (s.Active)
                     m_Scene.SetEntityActive(e, s.Active->Active);
@@ -434,6 +576,8 @@ namespace Kans
                         e.RemoveComponent<ActiveComponent>();
                 }
                 Restore(e, s.Camera);
+                Restore(e, s.Wind);
+                Restore(e, s.Force);
                 Restore(e, s.Point);
                 Restore(e, s.Directional);
                 Restore(e, s.Spot);
@@ -1098,6 +1242,12 @@ namespace Kans
         for (const auto& tr : data.Transforms)
             if (auto e = entity(tr.Binding))
             {
+                if (tr.SimulationBake && e.HasComponent<RigidBodyComponent>() &&
+                    !m_State->OriginalBodies.count(e.GetUUID()))
+                {
+                    m_State->OriginalBodies.emplace(e.GetUUID(), e.GetComponent<RigidBodyComponent>().Type);
+                    e.PatchComponent<RigidBodyComponent>([](auto& body) { body.Type = RigidBodyType::Kinematic; });
+                }
                 const auto&        base   = m_State->Entities.at(e.GetUUID()).Transform;
                 TransformComponent result = base;
                 if (tr.Relative)
@@ -1333,6 +1483,79 @@ namespace Kans
                     return Fail(child.Error() ? child.Error()->Message : "subsequence evaluation failed");
             }
         }
+        if (inputScene != &m_Scene)
+            for (const auto& binding : data.Bindings)
+            {
+                auto target = entity(binding.ID);
+                if (!target || !target.HasComponent<ClothComponent>())
+                    continue;
+                if (target.HasComponent<GeometryCacheComponent>())
+                {
+                    const auto& geometry = target.GetComponent<GeometryCacheComponent>();
+                    if (geometry.Product || geometry.Asset.IsValid())
+                        continue;
+                }
+                auto& cloth = target.GetComponent<ClothComponent>();
+                if (cloth.Enabled && (!cloth.Runtime || !cloth.Runtime->BindingValid) && cloth.Asset.IsValid())
+                    if (auto source = Load<ClothAsset>(m_Scene, cloth.Asset))
+                        m_Scene.BindCloth(target, source);
+                auto r = cloth.Runtime;
+                if (!cloth.Enabled || !r || !r->BindingValid || !r->Stream)
+                    continue;
+                auto& sim = m_State->Simulations[target.GetUUID()];
+                if (!sim)
+                {
+                    sim           = CreateRef<ClothPlayback>(*r, cloth, data.FrameRate);
+                    sim->Interval = data.SnapshotInterval;
+                    sim->Budget   = data.ReplayBudget;
+                    try
+                    {
+                        sim->BindInputs(m_Scene, target.GetUUID(), data, *component, this);
+                    }
+                    catch (const std::exception& ex)
+                    {
+                        sim.reset();
+                        return Fail(ex.what());
+                    }
+                }
+                const double frame = std::floor(t * data.FrameRate + 1e-7);
+                try
+                {
+                    if (frame > UINT32_MAX || !sim->Seek(uint32_t(frame)))
+                        return Fail("Cloth replay budget exceeded. Bake simulation or seek closer.");
+                }
+                catch (const std::exception& ex)
+                {
+                    return Fail(ex.what());
+                }
+                *r                = sim->Current;
+                r->TimelineDriven = true;
+                r->Active         = true;
+                m_Scene.DirtySubtree(target);
+            }
+        for (const auto& binding : data.Bindings)
+            if (auto target = entity(binding.ID); target && target.HasComponent<GeometryCacheComponent>())
+            {
+                auto& c = target.GetComponent<GeometryCacheComponent>();
+                if (!c.Timeline)
+                    continue;
+                if (!c.Runtime)
+                    c.Runtime = CreateRef<GeometryPlayback>();
+                GeometrySettings settings = c;
+                if (c.Asset.IsValid())
+                    settings.Product = Load<GeometryCache>(m_Scene, c.Asset);
+                for (const auto& section : data.Geometry)
+                    if (section.Binding == binding.ID)
+                    {
+                        settings.Start  = section.Start;
+                        settings.End    = section.End;
+                        settings.Offset = section.Offset;
+                        settings.Rate   = section.Rate;
+                        settings.Loop   = section.Loop;
+                    }
+                c.Runtime->Update(settings, m_Scene.ResolveMesh(target), t);
+                m_Scene.DirtySubtree(target);
+            }
         if (!m_Scene.m_DeferIK && (!m_State->LiveAdvance || !data.Spaces.empty()))
             m_Scene.UpdateTransformConstraints(0);
         m_Scene.UpdateBounds();

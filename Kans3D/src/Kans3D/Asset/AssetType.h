@@ -46,5 +46,6 @@ namespace Kans
         MusicSet                    = 32,
         VolumeProfile               = 33,
         RetargetProfile             = 34,
+        GeometryCache               = 35,
     };
 } // namespace Kans

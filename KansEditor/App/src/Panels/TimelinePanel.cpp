@@ -12,15 +12,18 @@
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "Kans3D/Physics/ClothPlayback.h"
+#include "Kans3D/Physics/RigidBake.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/Timeline/TimelineAudioPlayer.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
 #include "Kans3D/Timeline/TimelineProperty.h"
+#include "Components/ComponentEditors.h"
 #include "KansEditorCore/Audio/AudioMixerEditing.h"
 #include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/EditorProgress.h"
 #include "KansEditorCore/UI/SourceBuild.h"
-#include "Components/ComponentEditors.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
 
@@ -932,6 +935,25 @@ namespace Kans
 
     void TimelinePanel::Draw()
     {
+        if (m_Bake)
+        {
+            try
+            {
+                if (m_Bake())
+                {
+                    if (m_Progress)
+                        m_Progress->Finish(m_BakeTask, EditorProgressState::Succeeded);
+                    m_Bake = {};
+                }
+            }
+            catch (const std::exception& ex)
+            {
+                m_Status = ex.what();
+                if (m_Progress)
+                    m_Progress->Finish(m_BakeTask, EditorProgressState::Failed, m_Status);
+                m_Bake = {};
+            }
+        }
         m_LastDrawnFrame = ImGui::GetFrameCount();
         m_Focused        = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
         Scene* scene     = GetScene();
@@ -1691,9 +1713,9 @@ namespace Kans
                                                         [&](const auto& t) { return t.Binding == id; }),
                                          tracks.end());
                         };
-                        erase(m_Data.Transforms), erase(m_Data.Animations), erase(m_Data.Spaces),
-                            erase(m_Data.Activations), erase(m_Data.Properties), erase(m_Data.Particles),
-                            erase(m_Data.Audio);
+                        erase(m_Data.Geometry), erase(m_Data.Transforms), erase(m_Data.Animations),
+                            erase(m_Data.Spaces), erase(m_Data.Activations), erase(m_Data.Properties),
+                            erase(m_Data.Particles), erase(m_Data.Audio);
                         m_Data.Bindings.erase(m_Data.Bindings.begin() + long(row.Track));
                         m_Selected = {};
                         Changed();
@@ -1779,8 +1801,171 @@ namespace Kans
         ImGui::PopClipRect();
     }
 
+    void TimelinePanel::DrawSimulationActions(Entity e)
+    {
+        if (!PropertyGrid::BeginGroup("Simulation cache"))
+            return;
+        auto found = std::find_if(
+            m_Data.Bindings.begin(), m_Data.Bindings.end(), [&](const auto& b) { return BoundEntity(b.ID) == e; });
+        bool bound  = found != m_Data.Bindings.end();
+        bool cached = e.HasComponent<GeometryCacheComponent>();
+        if (PropertyGrid::Row(""))
+        {
+            ImGui::BeginDisabled(!bound || IsReadOnly() || bool(m_Bake) || cached);
+            if (ImGui::SmallButton("Bake simulation"))
+                BeginBake(found->ID);
+            ImGui::EndDisabled();
+            ImGui::SameLine();
+            ImGui::BeginDisabled(!bound || IsReadOnly() || bool(m_Bake) || !cached);
+            if (ImGui::SmallButton("Clear cache"))
+            {
+                e.RemoveComponent<GeometryCacheComponent>();
+                Changed();
+            }
+            ImGui::EndDisabled();
+        }
+        if (!bound)
+            PropertyGrid::Text("Binding", "Open the bound timeline");
+        PropertyGrid::EndGroup();
+    }
+
+    void TimelinePanel::BeginBake(const std::string& binding)
+    {
+        auto               e     = BoundEntity(binding);
+        auto               scene = GetScene();
+        if (!scene || !e || IsReadOnly() || m_Bake)
+            return;
+        if (!std::isfinite(m_Data.Length * m_Data.FrameRate) || m_Data.Length < 0 || m_Data.FrameRate <= 0 ||
+            m_Data.Length * m_Data.FrameRate >= UINT32_MAX - 4)
+        {
+            m_Status = "Invalid simulation length or frame rate";
+            return;
+        }
+        Ref<ClothPlayback> cloth;
+        Ref<RigidBake>     rigid;
+        try
+        {
+            if (e.HasComponent<ClothComponent>())
+            {
+                auto r = scene->GetClothState(e);
+                if (!r || !r->BindingValid || !r->Stream)
+                    throw std::runtime_error("Preview cloth to load its mesh first");
+                cloth           = CreateRef<ClothPlayback>(*r, e.GetComponent<ClothComponent>(), m_Data.FrameRate);
+                cloth->Interval = m_Data.SnapshotInterval;
+                cloth->Budget   = m_Data.ReplayBudget;
+                if (!Component())
+                    throw std::runtime_error("Missing timeline player");
+                cloth->BindInputs(*scene, e.GetUUID(), m_Data, *Component(), m_Player.get());
+            }
+            else
+                rigid = CreateRef<RigidBake>(*scene, e.GetUUID(), binding, m_Data.FrameRate);
+        }
+        catch (const std::exception& ex)
+        {
+            m_Status = ex.what();
+            return;
+        }
+        if (m_Progress)
+            m_BakeTask = m_Progress->Begin(EditorProgressCategory::Import, "Bake simulation");
+        m_BakingBinding = binding;
+        m_BakedThrough  = 0;
+        auto owner  = m_Owner;
+        auto id     = e.GetUUID();
+        auto frames = uint32_t(std::floor(m_Data.Length * m_Data.FrameRate)) + 1;
+        m_Bake      = [=, frame = 0u, cache = Ref<GeometryCache>()]() mutable {
+            if (IsReadOnly() || GetScene() != scene || owner != m_Owner || !BoundEntity(binding) ||
+                BoundEntity(binding).GetUUID() != id)
+                throw std::runtime_error("Simulation binding changed");
+            auto end = std::min(frames, frame + 4);
+            if (cloth)
+                cache = cloth->Bake(end, cache);
+            else
+                while (frame < end)
+                {
+                    rigid->Next();
+                    ++frame;
+                }
+            frame = end;
+            m_BakedThrough = std::min(m_Data.Length, frame / m_Data.FrameRate);
+            if (m_Progress)
+                m_Progress->Update(m_BakeTask, binding, frame, frames);
+            if (frame < frames)
+                return false;
+            auto target = BoundEntity(binding);
+            if (cloth)
+            {
+                if (target.HasComponent<GeometryCacheComponent>())
+                    throw std::runtime_error("Clear existing cache first");
+                GeometryCacheComponent c;
+                c.Product = cache;
+                target.AddComponent<GeometryCacheComponent>(c);
+            }
+            else
+                m_Data.Transforms.push_back(std::move(rigid->Track));
+            Changed();
+            return true;
+        };
+    }
+
     void TimelinePanel::DrawAddTrackMenu(const std::string& binding)
     {
+        if (auto e = BoundEntity(binding))
+        {
+            auto& tracks = m_Data.Transforms;
+            auto  track  = std::find_if(tracks.begin(), tracks.end(), [&](auto& t) { return t.Binding == binding; });
+            bool  cloth  = e.HasComponent<ClothComponent>();
+            if (cloth || e.HasComponent<RigidBodyComponent>())
+            {
+                if (cloth && ImGui::BeginMenu("Simulation settings"))
+                {
+                    int interval = int(m_Data.SnapshotInterval), budget = int(m_Data.ReplayBudget);
+                    if (ImGui::InputInt("Snapshot interval", &interval))
+                        m_Data.SnapshotInterval = uint32_t(std::max(1, interval)), Changed();
+                    if (ImGui::InputInt("Replay budget", &budget))
+                        m_Data.ReplayBudget = uint32_t(std::max(1, budget)), Changed();
+                    ImGui::EndMenu();
+                }
+                bool cached =
+                    cloth ? e.HasComponent<GeometryCacheComponent>() : track != tracks.end() && track->SimulationBake;
+                if (ImGui::MenuItem(
+                        "Bake simulation", nullptr, false, !m_Bake && !cached && (cloth || track == tracks.end())))
+                    BeginBake(binding);
+                if (ImGui::MenuItem("Clear cache", nullptr, false, !m_Bake && cached))
+                {
+                    if (cloth)
+                        e.RemoveComponent<GeometryCacheComponent>();
+                    else
+                        tracks.erase(track);
+                    Changed();
+                }
+            }
+            if (e.HasComponent<GeometryCacheComponent>())
+            {
+                auto& sections = m_Data.Geometry;
+                auto  g = std::find_if(sections.begin(), sections.end(), [&](auto& v) { return v.Binding == binding; });
+                if (g == sections.end())
+                {
+                    if (ImGui::MenuItem(ICON_FA_FILM "  Geometry cache section"))
+                    {
+                        sections.push_back({binding, 0, m_Data.Length});
+                        Changed();
+                    }
+                }
+                else if (ImGui::BeginMenu(ICON_FA_FILM "  Geometry cache section"))
+                {
+                    if (ImGui::InputDouble("Start", &g->Start) | ImGui::InputDouble("End", &g->End) |
+                        ImGui::InputDouble("Offset", &g->Offset) | ImGui::InputDouble("Rate", &g->Rate) |
+                        ImGui::Checkbox("Loop", &g->Loop))
+                        Changed();
+                    if (ImGui::MenuItem("Remove section"))
+                    {
+                        sections.erase(g);
+                        Changed();
+                    }
+                    ImGui::EndMenu();
+                }
+            }
+        }
         if (ImGui::MenuItem(ICON_FA_ARROWS_MOVE "  Transform track"))
             m_Data.Transforms.push_back({binding, false}), Changed();
         if (ImGui::MenuItem(ICON_FA_PERSON_RUNNING "  Animation track"))
@@ -2503,6 +2688,27 @@ namespace Kans
                 break;
             }
             case RowKind::Binding:
+                if (auto e = BoundEntity(row.Binding); e && e.HasComponent<GeometryCacheComponent>())
+                {
+                    auto& c       = e.GetComponent<GeometryCacheComponent>();
+                    auto  product = c.Product ? c.Product : c.Runtime ? c.Runtime->Source : nullptr;
+                    if (product || c.Asset.IsValid())
+                    {
+                        double start = 0, end = product ? product->Frames() / product->FPS : m_Data.Length;
+                        for (auto& g : m_Data.Geometry)
+                            if (g.Binding == row.Binding)
+                            {
+                                start = g.Start;
+                                end   = g.End;
+                            }
+                        bar(start, end, p.Success, false, "Geometry cache");
+                    }
+                }
+                if (m_Bake && row.Binding == m_BakingBinding && m_BakedThrough > 0)
+                    bar(0, m_BakedThrough, p.Success, false, "Baking");
+                for (auto& track : m_Data.Transforms)
+                    if (track.SimulationBake && track.Binding == row.Binding && !track.Position.Keys.empty())
+                        bar(0, track.Position.Keys.back().Time, p.Success, false, "Baked simulation");
                 if (const auto& b = m_Data.Bindings[row.Track]; b.Kind == TimelineBindingKind::Spawnable)
                 {
                     const auto range = TimelineBindingRange(m_Data, b);

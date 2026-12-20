@@ -83,6 +83,7 @@ namespace Kans
         virtual void CreateAnimationController(Entity) {}
         // Shows the Timeline window for this Timeline Player.
         virtual void OpenTimeline(Entity) {}
+        virtual void SimulationActions(Entity) {}
         // Cloth: writes a .cloth asset for `section` of the entity's mesh (beside the mesh's source, or
         // in the Content Browser's open folder) and assigns it once imported; enters or reports the
         // viewport's painting mode.

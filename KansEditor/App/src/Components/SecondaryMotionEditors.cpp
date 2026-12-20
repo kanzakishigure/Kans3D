@@ -1,12 +1,14 @@
 #include <imgui.h>
 #include <cfloat>
 #include <cstring>
+#include <sstream>
 #include <functional>
 #include <string>
 #include <glm/gtc/quaternion.hpp>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Physics/ClothAsset.h"
+#include "Kans3D/Physics/GeometryCache.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
@@ -631,8 +633,67 @@ namespace Kans::ComponentEditors
         });
     }
 
+    void DrawGeometryCache(Entity e, ComponentUI& ui)
+    {
+        auto c       = e.GetComponent<GeometryCacheComponent>();
+        bool changed = false;
+        if (PropertyGrid::BeginGroup("Playback"))
+        {
+            if (ui.AssetPicker("Cache asset", AssetType::GeometryCache, c.Asset))
+            {
+                c.Product.reset();
+                changed = true;
+            }
+            changed |= PropertyGrid::Checkbox("Timeline", c.Timeline);
+            changed |= PropertyGrid::Checkbox("Loop", c.Loop);
+            changed |= PropertyGrid::Checkbox("Nearest frame", c.Nearest);
+            auto field = [&](const char* name, double& value) {
+                float v = float(value);
+                if (PropertyGrid::Float(name, v, .01f))
+                {
+                    value   = v;
+                    changed = true;
+                }
+            };
+            field("Offset (s)", c.Offset);
+            field("Rate", c.Rate);
+            PropertyGrid::EndGroup();
+        }
+        if (PropertyGrid::BeginGroup("Cache information"))
+        {
+            auto product = c.Product;
+            if (c.Asset.IsValid() && ui.GetAssets())
+                product = ui.GetAssets()->Request<GeometryCache>(c.Asset).Asset;
+            auto mesh       = ui.GetScene() ? ui.GetScene()->ResolveMesh(e) : nullptr;
+            bool compatible = product && mesh && product->Matches(mesh->GetData());
+            PropertyGrid::Text("Vertices", product ? std::to_string(product->Count) : "-");
+            PropertyGrid::Text("Frames", product ? std::to_string(product->Frames()) : "-");
+            std::ostringstream duration, fps;
+            if (product)
+            {
+                duration << product->Frames() / product->FPS << " s";
+                fps << product->FPS;
+            }
+            PropertyGrid::Text("Duration", product ? duration.str() : "-");
+            PropertyGrid::Text("FPS", product ? fps.str() : "-");
+            if (!compatible)
+                ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().Warning);
+            PropertyGrid::Text("Compatibility",
+                               !product   ? "No cache loaded" :
+                               !mesh      ? "No mesh loaded" :
+                               compatible ? "Compatible" :
+                                            "Mesh topology mismatch");
+            if (!compatible)
+                ImGui::PopStyleColor();
+            PropertyGrid::EndGroup();
+        }
+        if (changed)
+            e.SetComponent<GeometryCacheComponent>(c);
+    }
+
     void DrawCloth(Entity entity, ComponentUI& ui)
     {
+        ui.SimulationActions(entity);
         static const ClothComponent defaults;
         Scene*                      scene = ui.GetScene();
         EditComponent<ClothComponent>(entity, [&](ClothComponent& c) {

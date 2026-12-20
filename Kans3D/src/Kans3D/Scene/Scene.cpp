@@ -2,6 +2,7 @@
 #include <thread>
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
 #include "Kans3D/Physics/ClothSolver.h"
+#include "Kans3D/Physics/GeometryCache.h"
 
 #include <set>
 #include <glm/glm.hpp>
@@ -137,8 +138,13 @@ namespace Kans
         m_Registry.on_construct<SpringBoneComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
         m_Registry.on_destroy<SpringBoneComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
         m_Registry.on_destroy<ClothComponent>().connect<&Scene::OnClothRemoved>(this);
+        m_Registry.on_update<GeometryCacheComponent>().connect<&Scene::OnTransformChanged>(this);
+        m_Registry.on_destroy<GeometryCacheComponent>().connect<&Scene::OnTransformChanged>(this);
+        m_Registry.on_update<GeometryCacheComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
         m_Registry.on_update<ClothComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
+        m_Registry.on_construct<GeometryCacheComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
         m_Registry.on_construct<ClothComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
+        m_Registry.on_destroy<GeometryCacheComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
         m_Registry.on_destroy<ClothComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
         m_Registry.on_update<MotionColliderComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
         m_Registry.on_construct<MotionColliderComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
@@ -586,6 +592,23 @@ namespace Kans
         m_DeferIK = false;
         ApplyDeferredIK(animationDelta);
         UpdateCloth(double(ts));
+        for (auto h : m_Registry.view<GeometryCacheComponent>())
+        {
+            auto& c = m_Registry.get<GeometryCacheComponent>(h);
+            if (c.Timeline)
+                continue;
+            GeometrySettings settings = c;
+            if (c.Asset.IsValid() && GetAssetManager())
+                settings.Product = GetAssetManager()->Request<GeometryCache>(c.Asset).Asset;
+            if (!settings.Product)
+                continue;
+            Entity e {h, this};
+            if (!c.Runtime)
+                c.Runtime = CreateRef<GeometryPlayback>();
+            c.Runtime->Clock += double(ts);
+            c.Runtime->Update(settings, ResolveMesh(e), c.Runtime->Clock);
+            DirtySubtree(e);
+        }
         // Animator events can target other actors. Resolve them after both animation clocks and final IK.
         for (auto handle : m_Registry.view<AnimatorComponent>())
             for (const auto& occurrence : m_Registry.get<AnimatorComponent>(handle).Events)
@@ -1024,6 +1047,7 @@ namespace Kans
         CopyComponent<CharacterControllerComponent>(source, copy);
         CopyComponent<JointComponent>(source, copy);
         CopyComponent<SpringBoneComponent>(source, copy);
+        CopyComponent<GeometryCacheComponent>(source, copy);
         CopyComponent<ClothComponent>(source, copy);
         CopyComponent<MotionColliderComponent>(source, copy);
         CopyComponent<WindZoneComponent>(source, copy);
@@ -1354,6 +1378,9 @@ namespace Kans
     {}
     template<>
     void Scene::OnComponentAdd<SpringBoneComponent>(Entity, SpringBoneComponent&)
+    {}
+    template<>
+    void Scene::OnComponentAdd<GeometryCacheComponent>(Entity, GeometryCacheComponent&)
     {}
     template<>
     void Scene::OnComponentAdd<ClothComponent>(Entity, ClothComponent&)

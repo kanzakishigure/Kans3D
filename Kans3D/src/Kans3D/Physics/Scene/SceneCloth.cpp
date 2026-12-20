@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "Kans3D/Core/ParallelFor.h"
 #include "Kans3D/Physics/ClothSolver.h"
+#include "Kans3D/Physics/GeometryCache.h"
 #include "Kans3D/Physics/PhysicsSettings.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
@@ -107,6 +108,8 @@ namespace Kans
         for (auto h : m_Registry.view<ClothComponent>())
             if (auto r = m_Registry.get<ClothComponent>(h).Runtime)
             {
+                if (r->TimelineDriven)
+                    continue;
                 r->Active       = false;
                 r->ResetPending = true;
             }
@@ -120,6 +123,12 @@ namespace Kans
             if (found == m_RenderWorld->m_Records.end())
                 continue;
             Entity      e {h, this};
+            if (e.HasComponent<GeometryCacheComponent>())
+            {
+                auto& runtime = e.GetComponent<GeometryCacheComponent>().Runtime;
+                if (runtime && runtime->Stream)
+                    continue;
+            }
             auto&       record = found->second;
             const auto& c      = e.GetComponent<ClothComponent>();
             const auto  r      = c.Runtime;
@@ -217,6 +226,8 @@ namespace Kans
         {
             Entity e {h, this};
             auto&  c = e.GetComponent<ClothComponent>();
+            if (c.Runtime && c.Runtime->TimelineDriven)
+                continue;
             if (!c.Runtime)
                 c.Runtime = CreateRef<ClothRuntime>();
             auto&                 r     = *c.Runtime;

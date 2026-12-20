@@ -2,6 +2,7 @@
 #include "RenderWorld.h"
 #include <stdexcept>
 #include "Kans3D/Physics/ClothSolver.h"
+#include "Kans3D/Physics/GeometryCache.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/VFX/VfxWorld.h"
@@ -30,6 +31,7 @@ namespace Kans
         using ShadowMotionComponents = ShadowMotion<AnimatorComponent,
                                                     ModelPoseComponent,
                                                     SpringBoneComponent,
+                                                    GeometryCacheComponent,
                                                     ClothComponent,
                                                     AimConstraintComponent,
                                                     MultiParentConstraintComponent,
@@ -234,6 +236,19 @@ namespace Kans
                         draw.SkinPose.reset();
                         draw.Transform   = r->Root;
                         draw.LocalBounds = r->Stream->Data.LocalBounds;
+                        draw.WorldBounds = draw.LocalBounds.Transformed(draw.Transform);
+                    }
+        }
+        if (entity.HasComponent<GeometryCacheComponent>())
+        {
+            const auto& runtime = entity.GetComponent<GeometryCacheComponent>().Runtime;
+            if (runtime && runtime->Stream && runtime->Mesh == record.MeshSource)
+                for (auto& draw : record.Draws)
+                    if (draw.Section == 0)
+                    {
+                        draw.Mesh = MeshKey(Ref<const DynamicVertexStream>(runtime->Stream));
+                        draw.SkinPose.reset();
+                        draw.LocalBounds = runtime->Stream->Data.LocalBounds;
                         draw.WorldBounds = draw.LocalBounds.Transformed(draw.Transform);
                     }
         }

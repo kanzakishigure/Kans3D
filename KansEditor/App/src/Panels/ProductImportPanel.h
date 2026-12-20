@@ -25,6 +25,7 @@ namespace Kans
         using PathCallback = std::function<void(const std::filesystem::path&)>;
 
         // Non-owning; editor disconnects before destroying the controller.
+        std::function<bool(const char*,AssetType,AssetID&)> PickAsset;
         void Bind(EditorAssetImportService* service);
         // Selects the source of `path`; the editor opens the window.
         void OpenWithFile(const std::filesystem::path& path);
@@ -33,6 +34,7 @@ namespace Kans
         void SetOpenMaterialCallback(PathCallback callback) { m_OpenMaterial = std::move(callback); }
         // Contents of the window the editor's panel manager opened.
         void Draw();
+        void DrawConfigure(bool busy);
 
         Stage                      GetStage() const { return m_Stage; }
         const ImportSettingsDraft& GetDraft() const { return m_Draft; }
@@ -58,7 +60,6 @@ namespace Kans
         void DrawInspect(bool busy);
         void DrawModelContents(const SourceInventory& inventory);
         void DrawTextureContents(const InspectedTexture& texture);
-        void DrawConfigure(bool busy);
         void DrawSetting(const ImportSettingDesc& setting);
         void DrawImport(const EditorAssetImportSnapshot& status);
         void DrawResult(const EditorAssetImportSnapshot& status);

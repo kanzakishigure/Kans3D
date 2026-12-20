@@ -89,12 +89,14 @@ namespace Kans
             return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) && std::isfinite(v.w);
         };
         auto text = [](const std::string& s) { return s.size() <= 4096 && s.find('\0') == std::string::npos; };
+        if (!d.SnapshotInterval || !d.ReplayBudget)
+            return error("invalid simulation snapshot interval or replay budget");
         if (!std::isfinite(d.Length) || d.Length < 0 || !std::isfinite(d.FrameRate) || d.FrameRate <= 0)
             return error("invalid length or frame rate");
-        if (d.Bindings.size() > 4096 || d.Spaces.size() + d.Transforms.size() + d.Properties.size() +
-                                                d.Activations.size() + d.Animations.size() + d.Particles.size() +
-                                                d.Events.size() + d.CameraCuts.size() + d.Audio.size() +
-                                                d.Subsequences.size() >
+        if (d.Bindings.size() > 4096 || d.Geometry.size() + d.Spaces.size() + d.Transforms.size() +
+                                                d.Properties.size() + d.Activations.size() + d.Animations.size() +
+                                                d.Particles.size() + d.Events.size() + d.CameraCuts.size() +
+                                                d.Audio.size() + d.Subsequences.size() >
                                             65536)
             return error("too many bindings or tracks");
         std::set<std::string> ids, names;
@@ -186,6 +188,11 @@ namespace Kans
                     if (entry.Joint.empty() || !(entry.Weight >= 0 && entry.Weight <= 1))
                         return error("invalid joint mask");
             }
+        std::set<std::string> geometry;
+        for (const auto& g : d.Geometry)
+            if (!known(g) || !geometry.insert(g.Binding).second || !std::isfinite(g.Start) || !std::isfinite(g.End) ||
+                !std::isfinite(g.Offset) || !std::isfinite(g.Rate) || g.Start < 0 || g.End <= g.Start)
+                return error("invalid geometry cache section or duplicate binding");
         std::set<std::string> transforms, activations, slots, properties;
         for (const auto& t : d.Transforms)
             if (!known(t) || !transforms.insert(t.Binding).second || !curve(t.Position) || !curve(t.Rotation) ||
@@ -427,8 +434,23 @@ namespace Kans
                 v["Entities"][key] = uint64_t(id);
             n["Subsequences"].push_back(v);
         }
+        for (const auto& g : d.Geometry)
+        {
+            YAML::Node v;
+            v["Binding"] = g.Binding;
+            v["Start"]   = g.Start;
+            v["End"]     = g.End;
+            v["Offset"]  = g.Offset;
+            v["Rate"]    = g.Rate;
+            v["Loop"]    = g.Loop;
+            n["Geometry"].push_back(v);
+        }
         n["Length"]    = d.Length;
         n["FrameRate"] = d.FrameRate;
+        if (d.SnapshotInterval != 15)
+            n["SnapshotInterval"] = d.SnapshotInterval;
+        if (d.ReplayBudget != 120)
+            n["ReplayBudget"] = d.ReplayBudget;
         for (auto key : {"Bindings",
                          "Transforms",
                          "Properties",
@@ -470,6 +492,8 @@ namespace Kans
             YAML::Node v;
             v["Binding"]  = t.Binding;
             v["Relative"] = t.Relative;
+            if (t.SimulationBake)
+                v["SimulationBake"] = true;
             v["Position"] = Curve(t.Position);
             v["Rotation"] = Curve(t.Rotation);
             v["Scale"]    = Curve(t.Scale);
@@ -658,8 +682,21 @@ namespace Kans
                 s.Entities[pair.first.as<std::string>()] = pair.second.as<uint64_t>();
             d.Subsequences.push_back(std::move(s));
         }
+        if (n["Geometry"])
+        {
+            Sequence(n["Geometry"]);
+            for (auto v : n["Geometry"])
+                d.Geometry.push_back({v["Binding"].as<std::string>(),
+                                      v["Start"].as<double>(),
+                                      v["End"].as<double>(),
+                                      Get(v, "Offset", 0.),
+                                      Get(v, "Rate", 1.),
+                                      Get(v, "Loop", false)});
+        }
         d.Length    = n["Length"].as<double>();
         d.FrameRate = Get(n, "FrameRate", 30.0);
+        d.SnapshotInterval = Get(n, "SnapshotInterval", 15u);
+        d.ReplayBudget     = Get(n, "ReplayBudget", 120u);
         for (auto key : {"Bindings",
                          "Transforms",
                          "Properties",
@@ -703,7 +740,8 @@ namespace Kans
                                         Get(v, "Relative", true),
                                         Curve(v["Position"]),
                                         Curve(v["Rotation"]),
-                                        Curve(v["Scale"])});
+                                        Curve(v["Scale"]),
+                                        Get(v, "SimulationBake", false)});
         if (n["Properties"])
             for (const auto& v : n["Properties"])
             {
@@ -878,7 +916,7 @@ namespace Kans
         {
             YAML::Node n;
             n["magic"]   = "KTLN";
-            n["version"] = 4;
+            n["version"] = 5;
             n["data"]    = EncodeTimelineNode(d);
             YAML::Emitter out;
             out.SetDoublePrecision(17);
@@ -908,7 +946,7 @@ namespace Kans
             if (!n.IsMap() || n.size() != 3 || n["magic"].as<std::string>() != "KTLN")
                 throw std::runtime_error("Invalid Timeline product header");
             const auto version = n["version"].as<int>();
-            if (version < 1 || version > 4)
+            if (version < 1 || version > 5)
                 throw std::runtime_error("Unsupported Timeline product version");
             return DecodeTimelineNode(n["data"]);
         }

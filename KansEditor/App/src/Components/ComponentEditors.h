@@ -191,6 +191,7 @@ namespace Kans::ComponentEditors
     // Secondary motion (SecondaryMotionEditors.cpp).
     void DrawSpringBone(Entity entity, ComponentUI& ui);
     void DrawMotionCollider(Entity entity, ComponentUI& ui);
+    void DrawGeometryCache(Entity entity, ComponentUI& ui);
     void DrawCloth(Entity entity, ComponentUI& ui);
     // Where the preset menus look: the editor's built-in presets and the project's own (empty: none).
     void SetMotionPresetDirectories(std::filesystem::path builtIn, std::filesystem::path project);

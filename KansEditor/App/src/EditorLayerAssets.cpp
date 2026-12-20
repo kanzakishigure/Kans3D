@@ -1258,6 +1258,12 @@ namespace Kans
             if (source.Exists &&
                 std::filesystem::weakly_canonical(m_AssetImports->ResolveSourcePath(source.Path), error) == target)
             {
+                if (source.Import.Importer == "PointCacheImporter" &&
+                    (!source.Import.Settings.count("pc2.mesh") || source.Import.Settings.at("pc2.mesh").empty()))
+                {
+                    OpenImporter(file);
+                    return;
+                }
                 AssetBuildOptions options;
                 options.Target = EditorAssetTarget;
                 Record(m_AssetImports->Start(source.sourceAssetID, options));

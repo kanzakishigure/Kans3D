@@ -144,6 +144,24 @@ namespace Kans
                 field.remove_suffix(2);
             }
         }
+        if (field == "Wind.Strength" && e.HasComponent<WindZoneComponent>())
+        {
+            auto& strength = e.GetComponent<WindZoneComponent>().Strength;
+            if (write)
+                strength = value.x;
+            else
+                value = glm::vec4(strength, 0, 0, 0);
+            return true;
+        }
+        if (field == "ForceField.Strength" && e.HasComponent<ForceFieldComponent>())
+        {
+            auto& strength = e.GetComponent<ForceFieldComponent>().Strength;
+            if (write)
+                strength = value.x;
+            else
+                value = glm::vec4(strength, 0, 0, 0);
+            return true;
+        }
         if (field.rfind("Material.", 0) == 0)
         {
             auto dot = field.find('.', 9);

@@ -189,8 +189,8 @@ namespace Kans
         m_ExtractReport.clear();
         // Extracted materials go next to the model by default.
         m_ExtractDirectory = (source.Path.GetPath().parent_path() / "Materials").generic_u8string();
-        // A new file starts by showing what it contains; a reimport starts at its settings.
-        m_Stage = IsImported() ? Stage::Configure : Stage::Inspect;
+        // A point cache needs its companion mesh before the first import.
+        m_Stage = IsImported() || m_Draft.Schema().Find("pc2.mesh") ? Stage::Configure : Stage::Inspect;
     }
 
     const SourceAssetMetadata* ProductImportPanel::Selected() const
@@ -837,6 +837,13 @@ namespace Kans
         const bool  modified = !m_Draft.IsDefault(key);
         const auto& label    = setting.Label.empty() ? key : setting.Label;
         const char* tooltip  = setting.Description.empty() ? nullptr : setting.Description.c_str();
+        if (setting.Kind == ImportSettingDesc::Type::Asset && PickAsset)
+        {
+            auto id = AssetID::FromString(value);
+            if (PickAsset(label.c_str(), setting.AssetKind, id))
+                m_Draft.Set(key, id.IsValid() ? id.ToString() : "");
+            return;
+        }
         if (!PropertyGrid::Row(label.c_str(), tooltip, modified))
             return;
         ImGui::PushID(key.c_str());
@@ -925,6 +932,8 @@ namespace Kans
             if (model && group == "Contents")
                 continue;
             const auto shown = [&](const ImportSettingDesc& s) {
+                if ((s.Key == "pc2.first" || s.Key == "pc2.last") && m_Draft.Get("pc2.all") == "true")
+                    return false;
                 return !s.KeyPattern && !s.Advanced && s.Group == group;
             };
             if (std::none_of(schema.Settings.begin(), schema.Settings.end(), shown))
