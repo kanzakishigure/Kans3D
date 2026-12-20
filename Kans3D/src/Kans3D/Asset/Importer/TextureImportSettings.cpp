@@ -41,7 +41,7 @@ namespace Kans
             }
             else if (key == "compression")
             {
-                constexpr std::string_view choices[] = {"auto", "none", "bc1", "bc4", "bc5", "bc7"};
+                constexpr std::string_view choices[] = {"auto", "none", "bc1", "bc4", "bc5", "bc3", "bc7"};
                 const auto                 choice    = std::find(std::begin(choices), std::end(choices), value);
                 if (choice == std::end(choices))
                     return AssetError {AssetErrorCode::InvalidArgument, "Invalid Texture compression: " + value};

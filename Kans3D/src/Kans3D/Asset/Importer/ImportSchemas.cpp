@@ -38,6 +38,45 @@ namespace Kans
         s.push_back(Setting("scale", T::Float, "1", "Scale", "Mesh", "Positive uniform model scale."));
         s.back().Min  = 0;
         s.back().Step = .1;
+        s.push_back(Setting(
+            "import_lights", T::Bool, "false", "Import lights", "Scene", "FBX point, spot and directional lights."));
+        s.push_back(Setting("import_cameras",
+                            T::Bool,
+                            "false",
+                            "Import cameras",
+                            "Scene",
+                            "FBX cameras. Enable animations to retain camera motion."));
+        s.push_back(Setting("packed_texture",
+                            T::Enum,
+                            "none",
+                            "Packed texture",
+                            "Materials",
+                            "Interpret the specular slot as linear material channels.",
+                            {{"none", "None", ""},
+                             {"orm", "Occlusion-Roughness-Metal", "R occlusion, G roughness, B metalness."},
+                             {"rm", "Roughness-Metal", "Ignore red, G roughness, B metalness."}}));
+        s.push_back(Setting("normal_convention",
+                            T::Enum,
+                            "opengl",
+                            "Normal convention",
+                            "Materials",
+                            "Default for new normal textures.",
+                            {{"opengl", "OpenGL (Y+)", ""}, {"directx", "DirectX (Y-)", ""}}));
+        s.push_back(Setting(
+            "alpha_mode",
+            T::Enum,
+            "from_material",
+            "Opacity",
+            "Materials",
+            "Use source material opacity, detect FBX base color coverage, or force an alpha mode.",
+            {{"from_material", "From material", ""},
+             {"detect", "Detect from texture", ""},
+             {"opaque", "Opaque", ""},
+             {"masked", "Masked", ""},
+             {"blend", "Blend", ""}}));
+        s.push_back(Setting(
+            "emission_intensity", T::Float, "1", "Emission intensity", "Materials", "Multiply linear emission."));
+        s.back().Min = 0;
         s.push_back(Setting("mesh.deduplicate",
                             T::Bool,
                             "true",
@@ -261,6 +300,7 @@ namespace Kans
                             "Block compression applied to the imported mip chain.",
                             {{"auto", "Auto", "BC7 color, BC5 normals, BC4 single-channel masks."},
                              {"none", "None", "Keep the decoded pixels."},
+                             {"bc3", "BC3", "RGBA with interpolated alpha."},
                              {"bc1", "BC1", "Opaque RGB."},
                              {"bc4", "BC4", "Linear red channel."},
                              {"bc5", "BC5", "Linear red and green channels."},
@@ -272,11 +312,12 @@ namespace Kans
         s.back().Step = 1;
         s.push_back(Setting("flip_y", T::Bool, "false", "Flip image Y", "Texture", "Flip source rows."));
         s.push_back(Setting("normal_flip_y",
-                            T::Bool,
+                            T::Enum,
                             "false",
-                            "Flip normal Y",
+                            "Normal convention",
                             "Texture",
-                            "Invert green channel; requires normal usage."));
+                            "Source tangent-space Y direction.",
+                            {{"false", "OpenGL (Y+)", ""}, {"true", "DirectX (Y-)", ""}}));
         s.push_back(Setting("max_size",
                             T::Int,
                             "0",

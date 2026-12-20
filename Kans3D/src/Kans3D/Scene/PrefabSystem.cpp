@@ -739,6 +739,47 @@ namespace Kans
             }
             else if (entity.HasComponent<MeshComponent>())
                 entity.RemoveComponent<MeshComponent>();
+            if (node.Component)
+            {
+                const auto& c     = *node.Component;
+                auto        apply = [&](auto value) {
+                    using T = decltype(value);
+                    if (!entity.HasComponent<T>())
+                        entity.AddComponent<T>();
+                    entity.SetComponent<T>(value);
+                };
+                auto light = [&](auto value) {
+                    value.Intensity = (std::max)({0.f, c.Radiance[0], c.Radiance[1], c.Radiance[2]});
+                    if (value.Intensity > 0)
+                        value.Color = glm::vec3(c.Radiance[0], c.Radiance[1], c.Radiance[2]) / value.Intensity;
+                    apply(value);
+                };
+                switch (c.Type)
+                {
+                    case ModelComponent::Kind::Point:
+                        light(PointLightComponent {});
+                        break;
+                    case ModelComponent::Kind::Directional:
+                        light(DirLightComponent {});
+                        break;
+                    case ModelComponent::Kind::Spot: {
+                        SpotLightComponent spot;
+                        spot.InnerConeAngle = c.InnerDegrees;
+                        spot.OuterConeAngle = c.OuterDegrees;
+                        light(spot);
+                        break;
+                    }
+                    case ModelComponent::Kind::Camera: {
+                        CameraComponent camera;
+                        camera.Primary = false;
+                        camera.SceneCamera.SetPerspectiveVerticalFOV(c.VerticalDegrees);
+                        camera.SceneCamera.SetPerspectiveNearClip(c.NearClip);
+                        camera.SceneCamera.SetPerspectiveFarClip(c.FarClip);
+                        apply(camera);
+                        break;
+                    }
+                }
+            }
             state.AppliedTransform = transform;
             state.AppliedMesh      = mesh;
         }

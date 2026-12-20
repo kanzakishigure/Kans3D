@@ -27,11 +27,12 @@ namespace Kans
         BC4         = 5,
         BC5         = 6,
         BC7         = 7,
-        RGBA16Float = 8
+        RGBA16Float = 8,
+        BC3 = 9
     };
     constexpr bool IsBlockCompressed(TexturePixelFormat format)
     {
-        return format >= TexturePixelFormat::BC1 && format <= TexturePixelFormat::BC7;
+        return format == TexturePixelFormat::BC3 || (format >= TexturePixelFormat::BC1 && format <= TexturePixelFormat::BC7);
     }
     uint32_t TexturePixelBlockBytes(TexturePixelFormat format);
     enum class TextureColorSpace : uint16_t
@@ -91,6 +92,7 @@ namespace Kans
         TextureFilter               Filter = TextureFilter::Linear;
         TextureWrap                 Wrap   = TextureWrap::Repeat;
         std::optional<RenderTextureSpecification> RenderTexture;
+        bool TopDownBlocks = false; // Native DDS order, unlike GPU-ready encoded blocks.
     };
 
     [[nodiscard]] std::variant<uint64_t, AssetError> TextureMipByteSize(const TextureData& texture, uint32_t level);

@@ -6,11 +6,12 @@
 #include "Kans3D/Animation/AnimationProduct.h"
 #include "Kans3D/Asset/Product/MeshProduct.h"
 #include "Kans3D/Asset/Product/ModelProduct.h"
+#include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "ImportedModelData.h"
 #include "TextureSource.h"
-#include "Kans3D/Asset/Product/TextureProduct.h"
 
 #include <algorithm>
 #include <cmath>
@@ -31,6 +32,33 @@ namespace Kans
         }
 
         using LayerRole = MaterialTextureSemantic;
+        MaterialAlphaMode ClassifyCoverage(const std::vector<std::byte>& product)
+        {
+            auto  pixels = DecodeTextureProduct(product.data(), product.size());
+            auto* image  = std::get_if<TextureData>(&pixels);
+            if (image && IsBlockCompressed(image->Format))
+            {
+                pixels = DecodeTextureBlocks(*image, 1);
+                image  = std::get_if<TextureData>(&pixels);
+            }
+            if (!image || image->Format != TexturePixelFormat::RGBA8 || image->Mips.empty())
+                return MaterialAlphaMode::Opaque;
+
+            // Tolerate block quantization near either endpoint and up to
+            // ten percent intermediate coverage along antialiased edges.
+            const auto& bytes       = image->Mips.front().Pixels;
+            size_t      transparent = 0, intermediate = 0;
+            for (size_t j = 3; j < bytes.size(); j += 4)
+            {
+                auto alpha = unsigned(bytes[j]);
+                transparent += alpha < 16;
+                intermediate += alpha >= 16 && alpha < 240;
+            }
+            if (!transparent && !intermediate)
+                return MaterialAlphaMode::Opaque;
+            return intermediate * 10 <= bytes.size() / 4 ? MaterialAlphaMode::Mask : MaterialAlphaMode::Blend;
+        }
+
         bool PackedLayer(const ImportedTextureReference& texture)
         {
             return texture.Slot < 2 && (texture.Semantic == uint32_t(LayerRole::Clearcoat) ||
@@ -50,6 +78,7 @@ namespace Kans
                 TextureImportSettings settings;
                 settings.Usage        = TextureUsage::Data;
                 settings.GenerateMips = false;
+                settings.Compression  = TextureCompression::None;
                 auto decoded          = ParseTextureSource(paths[j], settings);
                 if (auto* error = std::get_if<AssetError>(&decoded))
                     return *error;
@@ -283,6 +312,11 @@ namespace Kans
             std::map<std::string, AssetID> Materials;
             bool Meshes = true, Animations = true, ImportMaterials = true, ImportSkeleton = true, MorphTargets = true;
             bool DeduplicateMeshes = true;
+            bool  Lights = false, Cameras = false;
+            bool  PackedOrm = false, PackedOcclusion = true, DirectXNormals = false;
+            float Emission = 1;
+            std::optional<MaterialAlphaMode>      Alpha;
+            bool                                  DetectAlpha = false;
             std::map<std::string, MeshLodOptions> MeshLods;
             std::map<std::string, bool> MeshIncludes, ClipIncludes;
             bool                        IncludeMesh(const std::string& name) const
@@ -331,6 +365,46 @@ namespace Kans
                     }
                     else
                         return AssetError {AssetErrorCode::InvalidArgument, "Invalid mesh LOD setting: " + key};
+                    continue;
+                }
+                if (key == "import_lights" || key == "import_cameras")
+                {
+                    if (value != "true" && value != "false")
+                        return AssetError {AssetErrorCode::InvalidArgument, "Invalid boolean: " + key};
+                    (key == "import_lights" ? parsed.Lights : parsed.Cameras) = value == "true";
+                    continue;
+                }
+                if (key == "packed_texture" && (value == "none" || value == "orm" || value == "rm"))
+                {
+                    parsed.PackedOrm       = value != "none";
+                    parsed.PackedOcclusion = value == "orm";
+                    continue;
+                }
+                if (key == "normal_convention" && (value == "opengl" || value == "directx"))
+                {
+                    parsed.DirectXNormals = value == "directx";
+                    continue;
+                }
+                if (key == "emission_intensity")
+                {
+                    char* end       = nullptr;
+                    parsed.Emission = std::strtof(value.c_str(), &end);
+                    if (value.empty() || *end || !std::isfinite(parsed.Emission) || parsed.Emission < 0)
+                        return AssetError {AssetErrorCode::InvalidArgument, "Invalid emission intensity"};
+                    continue;
+                }
+                if (key == "alpha_mode")
+                {
+                    if (value == "opaque")
+                        parsed.Alpha = MaterialAlphaMode::Opaque;
+                    else if (value == "masked")
+                        parsed.Alpha = MaterialAlphaMode::Mask;
+                    else if (value == "blend")
+                        parsed.Alpha = MaterialAlphaMode::Blend;
+                    else if (value == "detect" || value == "auto") // Legacy model metadata used "auto".
+                        parsed.DetectAlpha = true;
+                    else if (value != "from_material")
+                        return AssetError {AssetErrorCode::InvalidArgument, "Invalid alpha mode"};
                     continue;
                 }
                 if (key == "mesh.deduplicate")
@@ -654,12 +728,16 @@ namespace Kans
                     }
                     else if (semantic == S::Normal || semantic == S::NormalCamera || semantic == S::Clearcoat)
                         hint = {{"usage", "normal"}};
-                    else if (semantic == S::MetallicRoughness || semantic == S::Metalness ||
+                    else if ((semantic == S::Specular && std::get<ModelSettings>(settings).PackedOrm) ||
+                             semantic == S::MetallicRoughness || semantic == S::Metalness ||
                              semantic == S::DiffuseRoughness || semantic == S::AmbientOcclusion ||
                              semantic == S::Unknown || semantic == S::Lightmap)
                         hint = {{"usage", "data"}};
                     else if ((semantic == S::BaseColor || semantic == S::Diffuse) && material.Opaque)
                         hint = {{"alpha_mode", "opaque"}};
+                    if (std::get<ModelSettings>(settings).DirectXNormals && hint.count("usage") &&
+                        hint.at("usage") == "normal")
+                        hint["normal_flip_y"] = "true";
                     const bool first = std::find(inputs.ProductSources.begin(), inputs.ProductSources.end(), path) ==
                                        inputs.ProductSources.end();
                     if (first)
@@ -791,7 +869,8 @@ namespace Kans
         {
             if (!std::get<ModelSettings>(scale).ImportMaterials)
                 continue;
-            const auto&       input = source.Materials[i];
+            auto&             input            = source.Materials[i];
+            const auto&       materialSettings = std::get<ModelSettings>(scale);
             MaterialData      data {input.Name, input.BaseColor, input.Metallic, input.Roughness, {}};
             data.Render = input.Render;
             ProductDescriptor descriptor {result.LocalIDs.at(materialKeys[i]), AssetType::Material, {}, {}};
@@ -816,7 +895,15 @@ namespace Kans
                                        "Unresolved model texture Product: " + path.u8string()};
                 if (!found->second.IsValid())
                     continue; // Optional texture build failure; the coordinator warned.
-                if (texture.Semantic == uint32_t(LayerRole::Clearcoat))
+                if (materialSettings.PackedOrm && texture.Semantic == uint32_t(LayerRole::Specular))
+                {
+                    if (materialSettings.PackedOcclusion)
+                        data.Textures.push_back(
+                            {uint32_t(LayerRole::AmbientOcclusion), texture.UVChannel, found->second});
+                    data.Textures.push_back({uint32_t(LayerRole::MetallicRoughness), texture.UVChannel, found->second});
+                    data.Metallic = data.Roughness = 1;
+                }
+                else if (texture.Semantic == uint32_t(LayerRole::Clearcoat))
                     coatNormal = found->second;
                 else
                     data.Textures.push_back({texture.Semantic, texture.UVChannel, found->second});
@@ -837,6 +924,22 @@ namespace Kans
                 data.Textures.push_back({role, 0, idFor(key)});
                 AddUnique(descriptor.Dependencies, idFor(key));
             }
+            if (materialSettings.Alpha)
+                data.Render.AlphaMode = *materialSettings.Alpha;
+            else if (materialSettings.DetectAlpha && input.Opaque &&
+                     (context.SourceFile.extension() == ".fbx" || context.SourceFile.extension() == ".FBX"))
+                for (const auto& binding : data.Textures)
+                {
+                    if (binding.Semantic != uint32_t(LayerRole::Diffuse) &&
+                        binding.Semantic != uint32_t(LayerRole::BaseColor))
+                        continue;
+                    const auto found = context.ProductBytes.find(binding.Texture);
+                    if (found == context.ProductBytes.end())
+                        continue;
+                    data.Render.AlphaMode = ClassifyCoverage(found->second);
+                    break;
+                }
+            input.EmissionIntensity = materialSettings.Emission;
             auto standard = ResolveImportedStandard(data, input, coatNormal);
             if (auto* error = std::get_if<AssetError>(&standard))
                 return *error;
@@ -886,6 +989,18 @@ namespace Kans
                 continue;
             if (!std::get<ModelSettings>(scale).MorphTargets)
                 clip.MorphTracks.clear();
+            // Assimp may split FBX pivots into named translation/rotation nodes.
+            // Keep unrelated animated props in the same take when cameras are off.
+            if (!std::get<ModelSettings>(scale).Cameras && !source.Components.empty())
+            {
+                auto cameraTrack = [&](const JointAnimationTrack& track) {
+                    const auto suffix = track.Joint.find("_$AssimpFbx$_");
+                    const auto found = source.Components.find(track.Joint.substr(0, suffix));
+                    return found != source.Components.end() && found->second.Type == ModelComponent::Kind::Camera;
+                };
+                clip.Tracks.erase(std::remove_if(clip.Tracks.begin(), clip.Tracks.end(), cameraTrack),
+                                  clip.Tracks.end());
+            }
             if (clip.Tracks.empty() && clip.MorphTracks.empty())
                 continue;
             for (auto& track : clip.Tracks)
@@ -931,6 +1046,19 @@ namespace Kans
             ProductDescriptor descriptor {meshID.GetLocalID(), AssetType::StaticMesh, {}, {}};
             descriptor.StagedFile = std::to_string(descriptor.LocalID) + ".kmesh";
             bool skinned          = false;
+            size_t vertexCount = 0, indexCount = 0;
+            for (auto index : groups[groupIndex])
+            {
+                const auto& part = source.Meshes[index];
+                if (!options.IncludeMesh(part.Name))
+                    continue;
+                vertexCount += part.Vertices.size();
+                indexCount += part.Indices.size();
+            }
+            if (vertexCount > UINT32_MAX || indexCount > UINT32_MAX)
+                return AssetError {AssetErrorCode::InvalidData, "Merged model mesh exceeds index limits"};
+            data.Vertices.reserve(vertexCount);
+            data.Indices.reserve(indexCount);
             for (auto index : groups[groupIndex])
                 skinned |= options.ImportSkeleton && options.IncludeMesh(source.Meshes[index].Name) &&
                            !source.Meshes[index].Skin.empty();
@@ -1125,6 +1253,36 @@ namespace Kans
                 AddUnique(descriptor.Dependencies, id);
             }
             model.Nodes.push_back(std::move(node));
+        }
+        if (options.Lights || options.Cameras)
+        {
+            model.Entities   = BuildPrefabEntities(model);
+            const auto count = model.Entities.size();
+            for (size_t index = 0; index < count; ++index)
+            {
+                const auto& parent = model.Entities[index];
+                auto        found  = source.Components.find(parent.Name);
+                if (found == source.Components.end())
+                    continue;
+                auto       component = found->second;
+                const bool camera    = component.Type == ModelComponent::Kind::Camera;
+                if (camera ? !options.Cameras : !options.Lights)
+                    continue;
+                PrefabNodeData child;
+                child.Name   = parent.Name + (camera ? " Camera" : " Light");
+                child.Key    = parent.Key + (camera ? "/camera" : "/light");
+                child.Parent = int64_t(index);
+                component.NearClip *= options.Scale;
+                component.FarClip *= options.Scale;
+                child.Component = component;
+                // FBX cameras face +X and spots face -Y. Engine cameras and spots face -Z.
+                child.LocalTransform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+                if (camera)
+                    child.LocalTransform = {0, 0, -1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1};
+                if (component.Type == ModelComponent::Kind::Spot)
+                    child.LocalTransform = {1, 0, 0, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1};
+                model.Entities.push_back(std::move(child));
+            }
         }
         auto encoded = EncodeModelProduct(model);
         if (const auto* error = std::get_if<AssetError>(&encoded))

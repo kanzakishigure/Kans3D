@@ -25,6 +25,7 @@ namespace Kans
                 return 8;
             case TexturePixelFormat::RGBA32Float:
             case TexturePixelFormat::BC5:
+            case TexturePixelFormat::BC3:
             case TexturePixelFormat::BC7:
                 return 16;
         }
@@ -66,12 +67,12 @@ namespace Kans
             if (t.ColorSpace == TextureColorSpace::SRGB &&
                 (t.Usage != TextureUsage::Color ||
                  (t.Format != TexturePixelFormat::RGBA8 && t.Format != TexturePixelFormat::BC1 &&
-                  t.Format != TexturePixelFormat::BC7)))
+                  t.Format != TexturePixelFormat::BC3 && t.Format != TexturePixelFormat::BC7)))
                 return false;
             if (t.Usage == TextureUsage::Normal &&
                 ((t.Format != TexturePixelFormat::RGBA8 && t.Format != TexturePixelFormat::RGBA32Float &&
-                  t.Format != TexturePixelFormat::BC5 && t.Format != TexturePixelFormat::BC7 &&
-                  t.Format != TexturePixelFormat::BC1) ||
+                  t.Format != TexturePixelFormat::BC5 && t.Format != TexturePixelFormat::BC3 &&
+                  t.Format != TexturePixelFormat::BC7 && t.Format != TexturePixelFormat::BC1) ||
                  t.ColorSpace != TextureColorSpace::Linear))
                 return false;
             if (IsBlockCompressed(t.Format) && t.Kind != TextureKind::Texture2D)

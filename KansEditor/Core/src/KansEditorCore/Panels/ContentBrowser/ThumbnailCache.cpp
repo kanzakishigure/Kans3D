@@ -29,7 +29,7 @@ namespace Kans::Browser
     {
         const auto extension = Lowercase(file.extension().u8string());
         return extension == ".png" || extension == ".jpg" || extension == ".jpeg" || extension == ".bmp" ||
-               extension == ".tga" || extension == ".hdr";
+               extension == ".dds" || extension == ".tga" || extension == ".hdr";
     }
 
     Ref<Texture2D> ThumbnailCache::Get(const fs::path& file, fs::file_time_type modified, uint32_t size)
@@ -127,6 +127,7 @@ namespace Kans::Browser
         result.Modified = request.Modified;
         TextureImportSettings settings;
         settings.GenerateMips = false;
+        settings.Compression = TextureCompression::None;
         auto parsed           = ParseTextureSource(request.File, settings);
         if (!std::holds_alternative<TextureData>(parsed))
             return result;

@@ -127,6 +127,15 @@ namespace Kans
         uint32_t    Section = 0;
     };
 
+    struct ModelComponent
+    {
+        enum class Kind { Point, Spot, Directional, Camera };
+        Kind Type = Kind::Point;
+        std::array<float, 3> Radiance {};
+        float InnerDegrees = 0, OuterDegrees = 0;
+        float VerticalDegrees = 45, NearClip = .1f, FarClip = 1000;
+    };
+
     struct PrefabNodeData
     {
         std::string             Key, Name;
@@ -136,6 +145,7 @@ namespace Kans
         std::optional<uint32_t> Section;   // A source part may select one shared-mesh section.
         std::vector<AssetID>    Materials; // Empty entries use mesh defaults.
         AssetID                 Prefab;    // Optional nested Model product.
+        std::optional<ModelComponent> Component;
     };
 
     struct ModelData

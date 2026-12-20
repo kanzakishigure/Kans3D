@@ -69,6 +69,8 @@ namespace Kans::RenderHardware
         BC1Srgb,
         BC4Unorm,
         BC5Unorm,
+        BC3Unorm,
+        BC3Srgb,
         BC7Unorm,
         BC7Srgb,
         BC6HUfloat

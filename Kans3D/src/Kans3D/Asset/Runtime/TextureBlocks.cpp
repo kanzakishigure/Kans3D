@@ -16,7 +16,7 @@ namespace Kans
 
         uint32_t SourceRow(const TextureData& texture, uint32_t height, uint32_t y)
         {
-            return texture.Origin == TextureOrigin::TopLeft ? height - 1 - y : y;
+            return !texture.TopDownBlocks && texture.Origin == TextureOrigin::TopLeft ? height - 1 - y : y;
         }
 
         struct EncodeLevel
@@ -49,6 +49,9 @@ namespace Kans
                     auto* output = level.Target + (blockY * level.Columns + blockX) * level.BlockBytes;
                     switch (level.Format)
                     {
+                        case TexturePixelFormat::BC3:
+                            rgbcx::encode_bc3(8u, output, rgba.data());
+                            break;
                         case TexturePixelFormat::BC1:
                             rgbcx::encode_bc1(8u, output, rgba.data(), false, false);
                             break;
@@ -73,6 +76,9 @@ namespace Kans
             {
                 case TexturePixelFormat::BC1:
                     rgbcx::unpack_bc1(block, channels);
+                    break;
+                case TexturePixelFormat::BC3:
+                    rgbcx::unpack_bc3(block, channels);
                     break;
                 case TexturePixelFormat::BC4:
                     rgbcx::unpack_bc4(block, channels);

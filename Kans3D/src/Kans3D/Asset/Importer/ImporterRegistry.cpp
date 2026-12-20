@@ -121,7 +121,8 @@ namespace Kans
                 {"ModelImporter",
                  {{".obj", ".fbx", ".gltf", ".glb", ".dae", ".3ds"}, std::make_shared<ModelImporter>()}},
                 {"TextureImporter",
-                 {{".png", ".jpg", ".jpeg", ".bmp", ".tga", ".hdr", ".cube", ".ktex"}, std::make_shared<TextureImporter>()}},
+                 {{".png", ".jpg", ".jpeg", ".bmp", ".tga", ".dds", ".hdr", ".cube", ".ktex"},
+                  std::make_shared<TextureImporter>()}},
                 {"ShaderImporter", {{".vert", ".frag", ".comp", ".shaderprog"}, std::make_shared<ShaderImporter>()}},
                 {"VolumeProfileImporter", {{".volume"}, std::make_shared<VolumeProfileImporter>()}},
                 {"AudioAttenuationImporter", {{".audioattenuation"}, std::make_shared<AudioAttenuationImporter>()}},
@@ -146,7 +147,7 @@ namespace Kans
                 {"FontImporter", {{".ttf", ".otf", ".ttc", ".otc"}, std::make_shared<FontImporter>()}},
                 {"VideoImporter", {{".mp4", ".mov", ".mkv", ".webm"}, std::make_shared<VideoImporter>()}},
                 {"AudioImporter", {{".wav", ".ogg", ".mp3", ".flac"}, std::make_shared<AudioImporter>()}},
-        };
+            };
         for (const auto& [name, entry] : importers)
         {
             auto registered = registry.Register(name, entry.first, entry.second);

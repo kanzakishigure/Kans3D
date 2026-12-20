@@ -28,6 +28,8 @@ namespace Kans
                     return TexturePixelFormat::BC4;
                 case TextureCompression::BC5:
                     return TexturePixelFormat::BC5;
+                case TextureCompression::BC3:
+                    return TexturePixelFormat::BC3;
                 case TextureCompression::BC7:
                     return TexturePixelFormat::BC7;
                 default:
@@ -36,7 +38,7 @@ namespace Kans
         }
     } // namespace
 
-    uint32_t TextureImporter::GetVersion() const { return TextureProductVersion() + 3; }
+    uint32_t TextureImporter::GetVersion() const { return TextureProductVersion() + 4; }
 
     std::string TextureImporter::GetEnvironmentFingerprint() const
     {
@@ -82,7 +84,7 @@ namespace Kans
                 if (const auto* failure = std::get_if<AssetError>(&compressed))
                     return *failure;
             }
-            else if (configuration.Compression != TextureCompression::Auto)
+            else if (!IsBlockCompressed(texture.Format) && configuration.Compression != TextureCompression::Auto)
                 return AssetError {AssetErrorCode::InvalidArgument, "Forced compression requires an 8-bit 2D texture"};
         }
         auto encoded = EncodeTextureProduct(texture);

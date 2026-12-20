@@ -32,6 +32,7 @@ namespace Kans::Browser
             {".jpeg", AssetKind::Texture},
             {".bmp", AssetKind::Texture},
             {".tga", AssetKind::Texture},
+            {".dds", AssetKind::Texture},
             {".hdr", AssetKind::Texture},
             {".material", AssetKind::Material},
             {".matparams", AssetKind::Material},

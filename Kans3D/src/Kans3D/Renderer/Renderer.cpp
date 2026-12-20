@@ -357,7 +357,9 @@ namespace Kans
                                 (uint32_t(bytes[3]) << 24);
             float       value;
             std::memcpy(&value, &word, sizeof(value));
-            half[i] = glm::packHalf1x16(value);
+            // A sun disk in a Radiance image can exceed binary16. Infinite
+            // samples contaminate the whole irradiance convolution and tone map.
+            half[i] = glm::packHalf1x16(std::clamp(value, -65504.f, 65504.f));
         }
         TextureDesc hdrDesc;
         hdrDesc.Width       = width;

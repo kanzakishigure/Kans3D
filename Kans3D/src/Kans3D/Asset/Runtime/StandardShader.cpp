@@ -198,6 +198,9 @@ namespace Kans
             source.Parameters["EmissiveColor"] = {1, 1, 1};
         if (emissive && (!source.Textures.count("EmissiveMap") || *emissive != std::array<float, 3> {0, 0, 0}))
             source.Parameters["EmissiveColor"] = {emissive->begin(), emissive->end()};
+        if (input && source.Parameters.count("EmissiveColor"))
+            for (auto& channel : source.Parameters.at("EmissiveColor"))
+                channel *= input->EmissionIntensity;
         return ResolveMaterialSource(source, nullptr);
     }
 

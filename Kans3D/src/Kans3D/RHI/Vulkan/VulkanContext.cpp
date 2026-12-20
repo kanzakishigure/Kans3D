@@ -523,6 +523,10 @@ namespace Kans::RenderHardware::VulkanDetail
                 return {VK_FORMAT_BC4_UNORM_BLOCK, 8};
             case Format::BC5Unorm:
                 return {VK_FORMAT_BC5_UNORM_BLOCK, 16};
+            case Format::BC3Unorm:
+                return {VK_FORMAT_BC3_UNORM_BLOCK, 16};
+            case Format::BC3Srgb:
+                return {VK_FORMAT_BC3_SRGB_BLOCK, 16};
             case Format::BC7Unorm:
                 return {VK_FORMAT_BC7_UNORM_BLOCK, 16};
             case Format::BC7Srgb:

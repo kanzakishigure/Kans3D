@@ -53,6 +53,9 @@ namespace Kans
             case TexturePixelFormat::BC5:
                 desc.PixelFormat = Format::BC5Unorm;
                 break;
+            case TexturePixelFormat::BC3:
+                desc.PixelFormat = data.ColorSpace == TextureColorSpace::SRGB ? Format::BC3Srgb : Format::BC3Unorm;
+                break;
             case TexturePixelFormat::BC7:
                 desc.PixelFormat = data.ColorSpace == TextureColorSpace::SRGB ? Format::BC7Srgb : Format::BC7Unorm;
                 break;
@@ -60,8 +63,49 @@ namespace Kans
         return desc;
     }
 
+    namespace
+    {
+        // BC1 stores one byte of selectors per row. BC4 stores 12 bits per row.
+        // Both layouts allow a vertical flip without changing endpoints.
+        void ReverseBlockRows(std::byte* block, TexturePixelFormat format, unsigned rows)
+        {
+            using F = TexturePixelFormat;
+            if (format == F::BC1 || format == F::BC3)
+            {
+                auto* selectors = block + (format == F::BC1 ? 4 : 12);
+                std::reverse(selectors, selectors + rows);
+                if (format == F::BC1)
+                    return;
+            }
+            for (unsigned channel = 0; channel < (format == F::BC5 ? 2u : 1u); ++channel)
+            {
+                auto*    selectors = block + channel * 8 + 2;
+                uint64_t bits      = 0;
+                for (unsigned j = 0; j < 6; ++j)
+                    bits |= uint64_t(selectors[j]) << (8 * j);
+                uint64_t result = 0;
+                for (unsigned j = 0; j < rows; ++j)
+                    result = (result << 12) | ((bits >> (12 * j)) & 4095);
+                for (unsigned j = 0; j < 6; ++j)
+                    selectors[j] = std::byte(result >> (8 * j));
+            }
+        }
+    } // namespace
+
     bool Texture2D::ProductNeedsDecoding(const TextureData& data, RenderHardware::Device& device)
     {
+        if (data.TopDownBlocks)
+        {
+            // BC7 partitions and partial last block rows cannot simply be reversed.
+            if (data.Format == TexturePixelFormat::BC7)
+                return true;
+            for (size_t level = 0; level < data.Mips.size(); ++level)
+            {
+                const auto height = data.Height >> level;
+                if (height > 4 && height % 4)
+                    return true;
+            }
+        }
         return IsBlockCompressed(data.Format) && (!device.SupportsBlockCompressedTextures() ||
                                                   !(device.GetSupportedSampleCounts(ProductDescription(data, 0)) & 1u));
     }
@@ -115,7 +159,7 @@ namespace Kans
         y /= block;
         auto         upload       = device.CreateBuffer({bytes, BufferUsage::CopySource, MemoryUsage::Upload});
         // Authored UV v=0 addresses the bottom of imported images. Float Products are little-endian.
-        const bool     flip        = block == 1 && data.Origin == TextureOrigin::TopLeft;
+        const bool     flip        = data.TopDownBlocks || (block == 1 && data.Origin == TextureOrigin::TopLeft);
         const uint32_t endianProbe = 1;
         const bool     swapFloats =
             *reinterpret_cast<const uint8_t*>(&endianProbe) == 0 && data.Format == TexturePixelFormat::RGBA32Float;
@@ -128,6 +172,12 @@ namespace Kans
             {
                 const size_t sourceRow = flip ? sourceHeight - 1 - (y + line) : y + line;
                 std::memcpy(packed.data() + line * row, source.data() + sourceRow * stride + x * blockBytes, row);
+            }
+            if (data.TopDownBlocks)
+            {
+                const unsigned validRows = std::clamp(data.Height >> sourceMip, 1u, 4u);
+                for (size_t offset = 0; offset < bytes; offset += blockBytes)
+                    ReverseBlockRows(packed.data() + offset, data.Format, validRows);
             }
             if (swapFloats)
                 for (size_t offset = 0; offset < bytes; offset += 4)

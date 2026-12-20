@@ -1,6 +1,7 @@
 #include "kspch.h"
-#include "Kans3D/Asset/Product/TextureProduct.h"
 #include "TextureSource.h"
+#include "Kans3D/Asset/Product/TextureProduct.h"
+#include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "CubeLutSource.h"
 
@@ -894,6 +895,211 @@ namespace Kans
         }
     } // namespace
 
+    namespace
+    {
+        bool IsDds(const std::filesystem::path& file)
+        {
+            auto ext = file.extension().u8string();
+            for (auto& c : ext)
+                c = char(std::tolower(static_cast<unsigned char>(c)));
+            return ext == ".dds";
+        }
+
+        std::variant<TextureData, AssetError>
+        ReadDds(const std::vector<std::byte>& bytes, const TextureImportSettings& settings, int* channels)
+        {
+            using F   = TexturePixelFormat;
+            using C   = TextureCompression;
+            auto fail = [](const char* message) { return AssetError {AssetErrorCode::InvalidData, message}; };
+            auto word = [&](size_t offset) {
+                uint32_t value = 0;
+                for (unsigned j = 0; j < 4; ++j)
+                    value |= uint32_t(bytes[offset + j]) << (8 * j);
+                return value;
+            };
+            if (bytes.size() < 128 || word(0) != 0x20534444 || word(4) != 124 || word(76) != 32)
+                return fail("Invalid or truncated DDS header");
+            if ((word(112) & 0x20fe00) || word(24) > 1 || (word(8) & 0x800000))
+                return fail("DDS cubes and volumes are unsupported");
+            TextureData t;
+            t.Width               = word(16);
+            t.Height              = word(12);
+            const unsigned levels = (std::max)(1u, word(28));
+            if (!t.Width || !t.Height || t.Width > 16384 || t.Height > 16384 || levels > 15 ||
+                !((t.Width | t.Height) >> (levels - 1)))
+                return fail("Invalid DDS dimensions or mip count");
+            size_t   offset = 128;
+            unsigned dxgi   = 0;
+            if (word(80) & 4)
+            {
+                switch (word(84))
+                {
+                    case 0x31545844:
+                        dxgi = 71;
+                        break; // DXT1
+                    case 0x35545844:
+                        dxgi = 77;
+                        break; // DXT5
+                    case 0x55344342:
+                    case 0x31495441:
+                        dxgi = 80;
+                        break;
+                    case 0x55354342:
+                    case 0x32495441:
+                        dxgi = 83;
+                        break;
+                    case 0x30315844:
+                        if (bytes.size() < 148)
+                            return fail("Truncated DDS DX10 header");
+                        if (word(132) != 3 || (word(136) & 4) || word(140) != 1)
+                            return fail("DDS requires a single 2D image, no cube, array or volume");
+                        offset = 148;
+                        dxgi   = word(128);
+                        break;
+                }
+            }
+            else if (word(88) == 32 && word(96) == 0xff00 && word(104) == 0xff000000)
+            {
+                if (word(92) == 255 && word(100) == 0xff0000)
+                    dxgi = 28;
+                if (word(100) == 255 && word(92) == 0xff0000)
+                    dxgi = 87;
+            }
+            else if (word(88) == 8 && word(92) == 255)
+                dxgi = 61;
+            C compression = C::None;
+            switch (dxgi)
+            {
+                case 71:
+                case 72:
+                    t.Format    = F::BC1;
+                    compression = C::BC1;
+                    break;
+                case 77:
+                case 78:
+                    t.Format    = F::BC3;
+                    compression = C::BC3;
+                    break;
+                case 80:
+                    t.Format    = F::BC4;
+                    compression = C::BC4;
+                    break;
+                case 83:
+                    t.Format    = F::BC5;
+                    compression = C::BC5;
+                    break;
+                case 98:
+                case 99:
+                    t.Format    = F::BC7;
+                    compression = C::BC7;
+                    break;
+                case 28:
+                case 29:
+                case 87:
+                case 91:
+                case 61:
+                    t.Format = F::RGBA8;
+                    break;
+                default:
+                    return fail("Unsupported DDS pixel format");
+            }
+            const int count = dxgi == 61 || dxgi == 80 ? 1 : dxgi == 83 ? 2 : 4;
+            if (channels)
+                *channels = count;
+            t.Usage      = settings.Usage;
+            t.ColorSpace = settings.ColorSpace.value_or(
+                count == 4 && t.Usage == TextureUsage::Color ? TextureColorSpace::SRGB : TextureColorSpace::Linear);
+            t.AlphaMode =
+                count < 4 ? TextureAlphaMode::Opaque : settings.AlphaMode.value_or(TextureAlphaMode::Straight);
+            t.Filter        = settings.Filter;
+            t.Wrap          = settings.Wrap;
+            t.Origin        = settings.FlipY ? TextureOrigin::BottomLeft : TextureOrigin::TopLeft;
+            t.TopDownBlocks = IsBlockCompressed(t.Format) && !settings.FlipY;
+            // Older writers align luminance rows to DWORD boundaries.
+            const bool pitched = !IsBlockCompressed(t.Format) && (word(8) & 8);
+            const auto rowBytes = t.Width * (dxgi == 61 ? 1u : 4u);
+            const bool aligned = pitched && word(20) != rowBytes;
+            if (aligned && word(20) != ((rowBytes + 3u) & ~3u))
+                return fail("Unsupported DDS row pitch");
+            uint64_t total  = 0;
+            for (unsigned level = 0; level < levels; ++level)
+            {
+                auto size = TextureMipByteSize(t, level);
+                if (auto error = std::get_if<AssetError>(&size))
+                    return *error;
+                const auto length = std::get<uint64_t>(size);
+                const auto width  = (std::max)(1u, t.Width >> level);
+                const auto height = (std::max)(1u, t.Height >> level);
+                const auto stride = aligned ? (width + 3u) & ~3u : width;
+                const auto stored = dxgi == 61 ? uint64_t(stride) * height : length;
+                if (stored > bytes.size() - offset)
+                    return fail("Truncated DDS mip chain");
+                if (level == 0 || settings.GenerateMips)
+                {
+                    total += length;
+                    if (total > 512ull * 1024 * 1024 - 48)
+                        return fail("DDS exceeds pixel budget");
+                    auto& pixels = t.Mips.emplace_back().Pixels;
+                    if (dxgi == 61)
+                    {
+                        pixels.resize(length, std::byte {255});
+                        for (size_t y = 0; y < height; ++y)
+                            for (size_t x = 0; x < width; ++x)
+                                std::fill_n(pixels.data() + 4 * (y * width + x), 3, bytes[offset + y * stride + x]);
+                    }
+                    else
+                        pixels.assign(bytes.data() + offset, bytes.data() + offset + stored);
+                    if (dxgi == 87 || dxgi == 91)
+                        for (size_t j = 0; j < length; j += 4)
+                            std::swap(pixels[j], pixels[j + 2]);
+                }
+                offset += stored;
+            }
+            const bool resize      = settings.MaxSize && (std::max)(t.Width, t.Height) > settings.MaxSize;
+            const bool premultiply = t.AlphaMode == TextureAlphaMode::Premultiplied;
+            if (IsBlockCompressed(t.Format))
+            {
+                if (!settings.NormalFlipY && !resize && !premultiply && TextureCompressionEnabled() &&
+                    (settings.Compression == C::Auto || settings.Compression == compression))
+                    return t;
+                auto decoded = DecodeTextureBlocks(t);
+                if (auto error = std::get_if<AssetError>(&decoded))
+                    return *error;
+                t = std::get<TextureData>(std::move(decoded));
+            }
+            if (settings.NormalFlipY || premultiply)
+                for (auto& mip : t.Mips)
+                    for (size_t j = 0; j < mip.Pixels.size(); j += 4)
+                    {
+                        auto* p = mip.Pixels.data() + j;
+                        if (settings.NormalFlipY)
+                            p[1] ^= std::byte {255};
+                        if (premultiply)
+                            for (unsigned k = 0; k < 3; ++k)
+                            {
+                                const bool srgb  = t.ColorSpace == TextureColorSpace::SRGB;
+                                float      value = unsigned(p[k]) / 255.f;
+                                if (srgb)
+                                    value = ToLinear(value);
+                                value *= unsigned(p[3]) / 255.f;
+                                if (srgb)
+                                    value = ToSRGB(value);
+                                p[k] = std::byte(std::lround(std::clamp(value, 0.f, 1.f) * 255));
+                            }
+                    }
+            if (resize)
+            {
+                auto resized = ResizeTexture(t, settings.MaxSize);
+                if (auto error = std::get_if<AssetError>(&resized))
+                    return *error;
+                if (settings.GenerateMips)
+                    return GenerateTextureMips(std::get<TextureData>(resized));
+                return resized;
+            }
+            return t;
+        }
+    } // namespace
+
     std::variant<SourceInventory, AssetError> InspectTextureSource(const std::filesystem::path& file)
     {
         if (!file.is_absolute())
@@ -902,7 +1108,25 @@ namespace Kans
         if (auto* error = std::get_if<AssetError>(&read))
             return *error;
         const auto& bytes = std::get<std::vector<std::byte>>(read);
-        if (file.extension()==".ktex")
+        if (IsDds(file))
+        {
+            SourceInventory       result;
+            auto&                 info     = result.Texture.emplace();
+            int                   channels = 0;
+            TextureImportSettings settings;
+            settings.GenerateMips = false;
+            auto parsed           = ReadDds(bytes, settings, &channels);
+            if (auto error = std::get_if<AssetError>(&parsed))
+                return *error;
+            auto& t       = std::get<TextureData>(parsed);
+            info.Width    = t.Width;
+            info.Height   = t.Height;
+            info.Channels = channels;
+            info.BitDepth = 8;
+            info.Format   = "DDS";
+            return result;
+        }
+        if (file.extension() == ".ktex")
         {
             auto texture = DecodeTextureProduct(bytes.data(), bytes.size());
             if (auto error = std::get_if<AssetError>(&texture)) return *error;
@@ -980,6 +1204,8 @@ namespace Kans
         if (const auto* failure = std::get_if<AssetError>(&read))
             return *failure;
         const auto& owned = std::get<std::vector<std::byte>>(read);
+        if (IsDds(file))
+            return ReadDds(owned, settings, sourceChannels);
         if (file.extension()==".ktex")
             return DecodeTextureProduct(owned.data(),owned.size());
         if (owned.empty())

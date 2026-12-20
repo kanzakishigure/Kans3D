@@ -848,9 +848,9 @@ namespace Kans
                 data.BaseColor[3] = opacity;
             }
             int doubleSided = 0;
-            material->Get(AI_MATKEY_TWOSIDED, doubleSided);
+            const bool hasSidedness = material->Get(AI_MATKEY_TWOSIDED, doubleSided) == AI_SUCCESS;
             // Legacy character formats have no reliable single-sided flag; preserve their visible inner surfaces.
-            data.Render.DoubleSided = !gltfSource || doubleSided != 0;
+            data.Render.DoubleSided = (!gltfSource && !hasSidedness) || doubleSided != 0;
             data.Opaque             = data.Render.AlphaMode == MaterialAlphaMode::Opaque;
             if (!std::all_of(data.BaseColor.begin(), data.BaseColor.end(), [](float v) { return std::isfinite(v); }) ||
                 !std::isfinite(data.Metallic) || !std::isfinite(data.Roughness) || !std::isfinite(opacity) ||
@@ -972,6 +972,7 @@ namespace Kans
                     return AssetError {AssetErrorCode::InvalidData, "Model vertex contains non-finite data"};
                 data.Vertices.push_back(value);
             }
+            data.Indices.reserve(size_t(mesh->mNumFaces) * 3);
             for (uint32_t face = 0; face < mesh->mNumFaces; ++face)
             {
                 const auto& triangle = mesh->mFaces[face];
@@ -1368,6 +1369,32 @@ namespace Kans
                         }
                     }
                 }
+                // FBX takes can include preroll and keys outside the advertised span.
+                // Preserve relative timing across channels by moving the whole take.
+                if (extensionText == ".fbx")
+                {
+                    auto visit = [&](auto apply) {
+                        for (auto& track : clip.Tracks)
+                        {
+                            for (auto& key : track.Translation.Keys)
+                                apply(key.Time);
+                            for (auto& key : track.Rotation.Keys)
+                                apply(key.Time);
+                            for (auto& key : track.Scale.Keys)
+                                apply(key.Time);
+                        }
+                        for (auto& track : clip.MorphTracks)
+                            for (auto& key : track.Weight.Keys)
+                                apply(key.Time);
+                    };
+                    double start = 0;
+                    visit([&](double time) { start = (std::min)(start, time); });
+                    clip.Duration -= start;
+                    visit([&](auto& time) {
+                        time -= start;
+                        clip.Duration = (std::max)(clip.Duration, double(time));
+                    });
+                }
                 auto valid = ValidateAnimationClip(clip);
                 if (auto* e = std::get_if<AssetError>(&valid))
                     return *e;
@@ -1456,6 +1483,51 @@ namespace Kans
         }
         if (std::isfinite(unit) && unit > 0 && unit != 100 && !result.Nodes.empty())
             ScaleModel(result, static_cast<float>(unit / 100.0));
+        if (extensionText == ".fbx")
+        {
+            // Assimp folds the FBX percentage into color. Treat 100% white as
+            // one candela for punctual sources or one lux for directional.
+            for (unsigned index = 0; index < scene->mNumLights; ++index)
+            {
+                const auto&    light = *scene->mLights[index];
+                ModelComponent item;
+                switch (light.mType)
+                {
+                    case aiLightSource_POINT:
+                        item.Type = ModelComponent::Kind::Point;
+                        break;
+                    case aiLightSource_DIRECTIONAL:
+                        item.Type = ModelComponent::Kind::Directional;
+                        break;
+                    case aiLightSource_SPOT:
+                        item.Type         = ModelComponent::Kind::Spot;
+                        item.OuterDegrees = std::clamp(glm::degrees(light.mAngleOuterCone) * .5f, .1f, 89.f);
+                        item.InnerDegrees =
+                            std::clamp(glm::degrees(light.mAngleInnerCone) * .5f, 0.f, item.OuterDegrees);
+                        break;
+                    default:
+                        continue;
+                }
+                const auto rgb = light.mColorDiffuse;
+                item.Radiance  = {rgb.r, rgb.g, rgb.b};
+                result.Components.emplace(light.mName.C_Str(), item);
+            }
+            const float meters = unit > 0 ? float(unit * .01) : 1.f;
+            for (unsigned index = 0; index < scene->mNumCameras; ++index)
+            {
+                const auto&    camera = *scene->mCameras[index];
+                ModelComponent item;
+                item.Type            = ModelComponent::Kind::Camera;
+                const float aspect   = camera.mAspect > 0 ? camera.mAspect : 1.f;
+                item.VerticalDegrees = glm::degrees(2.f * std::atan(std::tan(camera.mHorizontalFOV) / aspect));
+                if (camera.mClipPlaneNear > 0 && camera.mClipPlaneFar > camera.mClipPlaneNear)
+                {
+                    item.NearClip = camera.mClipPlaneNear * meters;
+                    item.FarClip  = camera.mClipPlaneFar * meters;
+                }
+                result.Components.emplace(camera.mName.C_Str(), item);
+            }
+        }
         if (sourceNormals)
         {
             if (sourceGeometries.empty() || std::any_of(result.Meshes.begin(),

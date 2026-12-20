@@ -13,6 +13,7 @@ namespace Kans
         BC1,
         BC4,
         BC5,
+        BC3,
         BC7
     };
     bool TextureCompressionEnabled();

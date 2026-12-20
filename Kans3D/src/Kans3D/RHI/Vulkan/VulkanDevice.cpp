@@ -2587,6 +2587,8 @@ namespace Kans::RenderHardware
                             return Format::RGBA8Unorm;
                         case Format::BC1Srgb:
                             return Format::BC1Unorm;
+                        case Format::BC3Srgb:
+                            return Format::BC3Unorm;
                         case Format::BC7Srgb:
                             return Format::BC7Unorm;
                         default:

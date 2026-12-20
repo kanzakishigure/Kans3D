@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <map>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -53,6 +54,7 @@ namespace Kans
         std::vector<ImportedTextureReference> Textures;
         std::array<float, 3>                  EmissiveColor {0, 0, 0};
         MaterialRenderState                   Render;
+        float EmissionIntensity = 1;
         float ClearcoatStrength = 0, ClearcoatRoughness = .03f, SheenRoughness = .3f;
         std::array<float, 3> SheenColor {};
     };
@@ -75,6 +77,7 @@ namespace Kans
         std::vector<ImportedMeshData>     Meshes;
         std::vector<ImportedMaterialData> Materials;
         std::vector<ImportedNodeData>     Nodes;
+        std::map<std::string, ModelComponent> Components;
         std::optional<SkeletonData>       Skeleton;
         std::vector<AnimationClipData>    Clips;
         // Successfully read files, including .mtl and external glTF buffers.

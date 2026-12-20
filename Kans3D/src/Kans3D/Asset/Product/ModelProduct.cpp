@@ -275,13 +275,16 @@ namespace Kans
             return AssetError {AssetErrorCode::InvalidData, "Invalid model Product data"};
         YAML::Emitter out;
         out.SetFloatPrecision(9);
+        const bool components = std::any_of(
+            data.Entities.begin(), data.Entities.end(), [](const auto& node) { return node.Component.has_value(); });
         const bool nested = std::any_of(
             data.Entities.begin(), data.Entities.end(), [](const auto& node) { return node.Prefab.IsValid(); });
         const bool animated = data.Skeleton.IsValid() || !data.AnimationClips.empty();
         out << YAML::BeginMap << YAML::Key << "magic" << YAML::Value << "KMOD" << YAML::Key << "version" << YAML::Value
-            << (nested   ? 6 :
-                animated ? 5 :
-                           3)
+            << (components ? 7 :
+                nested     ? 6 :
+                animated   ? 5 :
+                             3)
             << YAML::Key << "nodes" << YAML::Value << YAML::BeginSeq;
         for (const auto& node : data.Nodes)
         {
@@ -319,6 +322,18 @@ namespace Kans
             for (auto material : node.Materials)
                 out << (material.IsValid() ? material.ToString() : "");
             out << YAML::EndSeq;
+            if (node.Component)
+            {
+                const auto& c = *node.Component;
+                out << YAML::Key << "component" << YAML::Value << YAML::BeginMap << YAML::Key << "kind" << YAML::Value
+                    << int(c.Type) << YAML::Key << "radiance" << YAML::Value;
+                EmitFloats(out, c.Radiance);
+                out << YAML::Key << "cone" << YAML::Value;
+                EmitFloats(out, std::array<float, 2> {c.InnerDegrees, c.OuterDegrees});
+                out << YAML::Key << "projection" << YAML::Value;
+                EmitFloats(out, std::array<float, 3> {c.VerticalDegrees, c.NearClip, c.FarClip});
+                out << YAML::EndMap;
+            }
             if (node.Prefab.IsValid())
                 out << YAML::Key << "prefab" << YAML::Value << node.Prefab.ToString();
             out << YAML::EndMap;
@@ -340,14 +355,14 @@ namespace Kans
     {
         try
         {
-            auto loaded = ReadRoot(bytes, size, "KMOD", 6);
+            auto loaded = ReadRoot(bytes, size, "KMOD", 7);
             if (const auto* error = std::get_if<AssetError>(&loaded))
                 return *error;
             const auto& root = std::get<YAML::Node>(loaded);
             const auto  version = root["version"].as<uint32_t>();
-            if (version != 2 && version != 3 && version != 5 && version != 6)
+            if (version != 2 && version != 3 && version != 5 && version != 6 && version != 7)
                 return AssetError {AssetErrorCode::UnsupportedVersion, "Unsupported Model Product version"};
-            const bool animated = version == 5 || (version == 6 && root["skeleton"]);
+            const bool animated = version == 5 || (version >= 6 && root["skeleton"]);
             if (root.size() != (animated     ? 7u :
                                 version >= 3 ? 5u :
                                                4u) ||
@@ -403,7 +418,9 @@ namespace Kans
                 std::set<std::string> keys;
                 for (const auto& input : entities)
                 {
-                    if (!input.IsMap() || input.size() != 7 + size_t(version == 6 && input["prefab"]) ||
+                    if (!input.IsMap() ||
+                        input.size() !=
+                            7 + size_t(version >= 6 && input["prefab"]) + size_t(version == 7 && input["component"]) ||
                         !input["materials"].IsSequence() || input["materials"].size() > kMaximumItems)
                         return AssetError {AssetErrorCode::InvalidData, "Invalid prefab entity fields"};
                     PrefabNodeData node;
@@ -430,11 +447,30 @@ namespace Kans
                             return AssetError {AssetErrorCode::InvalidData, "Invalid prefab material"};
                         node.Materials.push_back(id);
                     }
-                    if (version == 6 && input["prefab"])
+                    if (version >= 6 && input["prefab"])
                     {
                         node.Prefab = AssetID::FromString(input["prefab"].as<std::string>());
                         if (!node.Prefab.IsValid())
                             return AssetError {AssetErrorCode::InvalidData, "Invalid nested prefab reference"};
+                    }
+                    if (version == 7 && input["component"])
+                    {
+                        const auto           value = input["component"];
+                        const int            kind  = value["kind"].as<int>();
+                        auto&                c     = node.Component.emplace();
+                        std::array<float, 2> cone {};
+                        std::array<float, 3> projection {};
+                        if (kind < 0 || kind > 3 || !ReadFloats(value["radiance"], c.Radiance) ||
+                            !ReadFloats(value["cone"], cone) || !ReadFloats(value["projection"], projection) ||
+                            cone[0] < 0 || cone[1] < cone[0] || cone[1] >= 90 || projection[0] <= 0 ||
+                            projection[0] >= 180 || projection[1] <= 0 || projection[2] <= projection[1])
+                            return AssetError {AssetErrorCode::InvalidData, "Invalid prefab camera or light"};
+                        c.Type            = ModelComponent::Kind(kind);
+                        c.InnerDegrees    = cone[0];
+                        c.OuterDegrees    = cone[1];
+                        c.VerticalDegrees = projection[0];
+                        c.NearClip        = projection[1];
+                        c.FarClip         = projection[2];
                     }
                     data.Entities.push_back(std::move(node));
                 }

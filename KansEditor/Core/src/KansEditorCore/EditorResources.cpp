@@ -84,6 +84,7 @@ namespace Kans
             {".jpeg", &TextureFileIcon},
             {".bmp", &TextureFileIcon},
             {".tga", &TextureFileIcon},
+            {".dds", &TextureFileIcon},
             {".hdr", &TextureFileIcon},
             {".exr", &TextureFileIcon},
             {".dds", &TextureFileIcon},
