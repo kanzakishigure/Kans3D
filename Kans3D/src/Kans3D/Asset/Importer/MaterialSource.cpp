@@ -638,6 +638,7 @@ namespace Kans
                             {"HeightMap", MaterialTextureSemantic::Height},
                             {"DetailNormalMap", MaterialTextureSemantic::Normal},
                             {"PuddleMap", MaterialTextureSemantic::Unknown},
+                            {"TransmissionMap", MaterialTextureSemantic::Unknown},
                             {"SheenMap", MaterialTextureSemantic::Sheen}};
                         semantic = uint32_t(roles.at(resource.Name));
                     }
@@ -661,7 +662,8 @@ namespace Kans
                          member.Name == "HeightScale" || member.Name == "ParallaxSteps" ||
                          member.Name == "DetailNormalStrength" || member.Name == "DetailUVTiling" ||
                          member.Name == "Wetness" || member.Name == "ReceiveSceneWetness" ||
-                         member.Name == "PuddleLevel"))
+                         member.Name == "PuddleLevel" || member.Name == "TransmissionEnabled" ||
+                         member.Name == "TransmissionColor" || member.Name == "TransmissionStrength"))
                         continue;
                     const auto  found  = parameters.find(member.Name);
                     if (member.Type == ShaderUniformType::Struct || found == parameters.end())

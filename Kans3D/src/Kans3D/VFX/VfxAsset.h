@@ -341,6 +341,9 @@ namespace Kans::Vfx
         bool               CastsShadows() const { return CastShadows.Value.value_or(Kind != RendererKind::Ribbon); }
         bool               LockedAxisEnable = false;
         glm::vec3          LockedAxis {0, 0, 1};
+        enum class Stretch { None, Velocity };
+        Stretch            StretchMode = Stretch::None;
+        float              SpeedScale = 0, LengthScale = 1, CameraScale = 0, MaxLength = 0;
         Facing             FacingMode = Facing::ViewPlane;
         Sort               Sorting    = Sort::EmitterOrder;
         glm::vec2          Pivot {0.5f};

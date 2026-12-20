@@ -13,6 +13,7 @@ namespace Kans
         glm::vec4  MeshScale {1}, MeshPivot {0}, LockedAxis {0, 0, 1, 0};
         glm::vec4  Lighting {0, 1, 0, 0};     // normal mode, curvature, evaluation, normal attribute offset
         glm::vec4  SmokeShadow {-1, 0, 0, 0}; // optional transmittance attribute offset
+        glm::vec4  Stretch {0}, CameraVelocity {0};
         glm::vec4  Options {0};               // facing mode, depth fade, frame blending, local space
     };
     std::variant<ShaderData, AssetError>

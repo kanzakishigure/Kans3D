@@ -261,6 +261,12 @@ namespace Kans::Vfx
             n["Guid"]             = x.Guid;
             n["Kind"]             = RenderKinds[int(x.Kind)];
             n["Material"]         = ID(x.Material);
+            if (x.StretchMode == Renderer::Stretch::Velocity)
+                n["Stretch"] = "Velocity";
+            if (x.SpeedScale != 0) n["SpeedScale"] = x.SpeedScale;
+            if (x.LengthScale != 1) n["LengthScale"] = x.LengthScale;
+            if (x.CameraScale != 0) n["CameraScale"] = x.CameraScale;
+            if (x.MaxLength != 0) n["MaxLength"] = x.MaxLength;
             n["Facing"]           = FacingModes[int(x.FacingMode)];
             n["Sort"]             = SortModes[int(x.Sorting)];
             n["SortAscending"]    = x.SortAscending;
@@ -385,6 +391,17 @@ namespace Kans::Vfx
                     entry.MaterialOverrides[o["Slot"].as<uint32_t>()] = ReadID(o["Material"]);
                 x.Meshes.push_back(entry);
             }
+            if (n["Stretch"])
+            {
+                constexpr const char* modes[] = {"None", "Velocity"};
+                x.StretchMode = Parse<Renderer::Stretch>(n["Stretch"], modes);
+            }
+            x.SpeedScale = n["SpeedScale"].as<float>(0);
+            x.LengthScale = n["LengthScale"].as<float>(1);
+            x.CameraScale = n["CameraScale"].as<float>(0);
+            x.MaxLength = n["MaxLength"].as<float>(0);
+            for (float value : {x.SpeedScale, x.LengthScale, x.CameraScale, x.MaxLength})
+                Check(std::isfinite(value) && value >= 0, "Invalid VFX sprite stretch");
             if (n["Facing"])
                 x.FacingMode = Parse<Facing>(n["Facing"], FacingModes);
             if (n["Sort"])

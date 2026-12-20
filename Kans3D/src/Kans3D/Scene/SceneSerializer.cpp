@@ -503,6 +503,8 @@ namespace Kans
             n["Albedo"]                = Vector(f.Albedo, 3);
             n["Extinction"]            = f.Extinction;
             n["Anisotropy"]            = f.Anisotropy;
+            if (f.StartDistance != 0)
+                n["StartDistance"] = f.StartDistance;
             n["VolumetricFogDistance"] = f.VolumetricFogDistance;
             n["GridPixelSize"]         = f.GridPixelSize;
             n["DepthSlices"]           = f.DepthSlices;
@@ -524,6 +526,7 @@ namespace Kans
                   "Albedo",
                   "Extinction",
                   "Anisotropy",
+                  "StartDistance",
                   "VolumetricFogDistance",
                   "GridPixelSize",
                   "DepthSlices",
@@ -548,6 +551,8 @@ namespace Kans
                 f.Extinction = Number(n["Extinction"]);
             if (n["Anisotropy"])
                 f.Anisotropy = Number(n["Anisotropy"]);
+            if (n["StartDistance"])
+                f.StartDistance = Number(n["StartDistance"]);
             if (n["VolumetricFogDistance"])
                 f.VolumetricFogDistance = Number(n["VolumetricFogDistance"]);
             if (n["GridPixelSize"])

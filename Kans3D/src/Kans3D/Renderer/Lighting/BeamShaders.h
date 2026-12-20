@@ -62,6 +62,7 @@ void main() {
         if(medium.a<=0&&f.previousDepth.w<=0)continue;
         float slice=log(1+(t*invRayScale)/.1)*invLogDistance;
         if(f.previousDepth.w>0)medium+=textureLod(injectedFog,vec3(fogUV,slice),0);
+        if(f.scroll.w>0.)medium*=smoothstep(0.,1.,t-f.scroll.w);
         if(medium.a<=0)continue;
         float h=dot(-d,axis),fade=1;
         if(b.fadesFlags.x>0)fade*=clamp(h/b.fadesFlags.x,0,1);

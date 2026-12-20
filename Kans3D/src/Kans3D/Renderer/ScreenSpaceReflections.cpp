@@ -55,7 +55,7 @@ bool historyAt(vec2 uv,vec3 position,out vec2 oldUV) {
     vec3 a=vec3(f,1-abs(f.x)-abs(f.y)), b=vec3(g,1-abs(g.x)-abs(g.y));
     a.xy+=mix(vec2(clamp(-a.z,0,1)),vec2(-clamp(-a.z,0,1)),greaterThanEqual(a.xy,vec2(0)));
     b.xy+=mix(vec2(clamp(-b.z,0,1)),vec2(-clamp(-b.z,0,1)),greaterThanEqual(b.xy,vec2(0)));
-    return oldN.a==1 && dot(normalize(a),normalize(b))>.9 && abs(n.b-oldN.b)<.1;
+    return (oldN.a==1 || oldN.a==3) && dot(normalize(a),normalize(b))>.9 && abs(n.b-oldN.b)<.1;
 }
 float distribution(float nh,float roughness) {
     float a=max(roughness*roughness,.0001), a2=a*a;
@@ -89,7 +89,7 @@ void main() {
     vec4 packed=textureLod(Normal,uv,0);
     float depth=textureLod(HiZ,uv,0).r, roughness=packed.b;
     // Receiver weight threshold .02 excludes black metals; unsupported surfaces have zero coverage.
-    if(packed.a!=1 || depth>=1 || roughness>p.search.y || textureLod(Surface,uv,0).a<.5) return;
+    if((packed.a!=1 && packed.a!=3) || depth>=1 || roughness>p.search.y || textureLod(Surface,uv,0).a<.5) return;
     vec3 origin=unproject(uv,depth), n=normalAt(uv);
     vec3 v=p.projection[3][3]==1?vec3(0,0,1):normalize(-origin);
     if(dot(n,v)<=0) return;
@@ -150,7 +150,7 @@ void main() {
         float gap=unproject(hit.xy,z).z-unproject(hit.xy,hit.z).z;
         vec4 hitNormal=textureLod(Normal,hit.xy,0);
         // A ray may enter the depth slab, but must never tunnel behind it or hit a back face.
-        if(gap>=-.001 && gap<=p.search.z && hitNormal.a==1 && dot(normalAt(hit.xy),direction)<-.05) {
+        if(gap>=-.001 && gap<=p.search.z && (hitNormal.a==1 || hitNormal.a==3) && dot(normalAt(hit.xy),direction)<-.05) {
             float border=min(min(hit.x,hit.y),min(1-hit.x,1-hit.y));
             float confidence=smoothstep(0,.08,border)*smoothstep(.02,.2,1-max(0,dot(direction,v)));
             vec3 hitPosition=unproject(hit.xy,z);
@@ -195,7 +195,7 @@ layout(set=0,binding=10) uniform sampler2D Surface;
                    R"(
 float surfaceWeight(vec2 uv,vec2 other,vec3 origin,vec3 n,float roughness) {
     vec4 packed=textureLod(Normal,other,0);
-    if(packed.a!=1 || abs(packed.b-roughness)>.1 || textureLod(Surface,other,0).a<.5) return 0;
+    if((packed.a!=1 && packed.a!=3) || abs(packed.b-roughness)>.1 || textureLod(Surface,other,0).a<.5) return 0;
     vec3 position=unproject(other,textureLod(HiZ,other,0).r);
     // Plane distance preserves slanted receivers without leaking across depth/normal edges.
     float plane=abs(dot(position-origin,n));
@@ -208,7 +208,7 @@ void main() {
     vec2 uv=(vec2(id)+.5)/vec2(size);
     vec4 packed=textureLod(Normal,uv,0);
     float depth=textureLod(HiZ,uv,0).r, roughness=packed.b;
-    if(packed.a!=1 || depth>=1 || roughness>p.search.y || textureLod(Surface,uv,0).a<.5) return;
+    if((packed.a!=1 && packed.a!=3) || depth>=1 || roughness>p.search.y || textureLod(Surface,uv,0).a<.5) return;
     vec3 origin=unproject(uv,depth), n=normalAt(uv);
     vec4 center=texelFetch(Source,id,0);
 #if SSR_STAGE == 0

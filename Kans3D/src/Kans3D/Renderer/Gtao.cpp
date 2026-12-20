@@ -101,7 +101,7 @@ void main() {
     vec2 uv=(vec2(id)+.5)/vec2(size);
     vec4 packed=textureLod(Normal,uv,0);
     vec3 P=position(uv);
-    if(packed.a!=1 || textureLod(Depth,uv,0).r>=1) { imageStore(Result,id,vec4(1,0,0,0)); return; }
+    if((packed.a!=1 && packed.a!=3) || textureLod(Depth,uv,0).r>=1) { imageStore(Result,id,vec4(1,0,0,0)); return; }
     vec3 N=decode(packed.rg), V=normalize(-P);
     float visibility=0;
     vec3 bent=N*p.search.y;

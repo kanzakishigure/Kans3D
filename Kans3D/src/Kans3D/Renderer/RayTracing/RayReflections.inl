@@ -106,7 +106,7 @@ void main() {
     uv=(floor(uv*extent)+.5)/extent;
     vec4 packed=textureLod(Normal,uv,0);
     float depth=textureLod(HiZ,uv,0).r, roughness=packed.b;
-    if(packed.a!=1 || depth>=1 || roughness>p.shape.y || textureLod(Surface,uv,0).a<.5) return;
+    if((packed.a!=1 && packed.a!=3) || depth>=1 || roughness>p.shape.y || textureLod(Surface,uv,0).a<.5) return;
     vec3 origin=unproject(uv,depth), n=normalAt(uv);
     vec3 v=p.projection[3][3]==1?vec3(0,0,1):normalize(-origin);
     if(dot(n,v)<=0) return;
@@ -127,6 +127,9 @@ void main() {
     vec3 start=origin+geometric*.002, world=(p.inverseView*vec4(start,1)).xyz;
     vec3 sum=vec3(0);
     int hits=0;
+    // Retain the existing raster fallback for rough IBL and equal intensities.
+    float sharpness=1.-smoothstep(.045,.2,roughness);
+    bool useSky=sharpness>0. && p.shape.w!=p.EnvironmentInfo.y;
     vec4 endpoint=vec4(0);
     for(int i=0;i<p.counts.x;++i) {
         float frame=mod(p.shape.x+17*i,64.);
@@ -146,12 +149,17 @@ void main() {
         if(found) {
             sum+=shade(hit,world+d*hit.t,d);
             ++hits;
+        } else if(useSky) {
+            vec2 cs=p.EnvironmentInfo.zw;
+            vec3 r=vec3(cs.x*d.x-cs.y*d.z,d.y,cs.y*d.x+cs.x*d.z);
+            sum+=textureLod(u_PrefilterMap,r,roughness*4.).rgb*mix(p.EnvironmentInfo.y,p.shape.w,sharpness);
         }
     }
     atomicAdd(traced,uint(p.counts.x));
     if(hits>0) atomicAdd(rayHits,1); else atomicAdd(misses,1);
     imageStore(Source,id,hits>0?vec4(1,0,0,1):vec4(0,0,1,1));
     // Uncovered samples retain the receiver's ordinary probe/sky lookup via binding 38.
+    if(useSky) hits=p.counts.x;
     imageStore(Result,id,vec4(sum/max(hits,1),float(hits)/p.counts.x));
     imageStore(Ray,id,endpoint);
 })";
@@ -185,7 +193,7 @@ void main() {
             glm::inverse(SceneProjection()),
             view,
             glm::inverse(view),
-            {(state.ReflectionFrame - 1) % 64, cfg.MaxRoughness, cfg.MaxRayDistance, 0},
+            {(state.ReflectionFrame - 1) % 64, cfg.MaxRoughness, cfg.MaxRayDistance, View.Environment.SkyboxIntensity},
             {View.Environment.DiffuseIntensity, View.Environment.SpecularIntensity, std::cos(angle), std::sin(angle)},
             {glm::length(sun.Dirction) > 1e-6f ? glm::normalize(sun.Dirction) : glm::vec3(0), 0},
             {View.Scene.HasDirectionalLight ? LightRadiance(sun) * sun.DiffuseScale : glm::vec3(0), 0},

@@ -2,10 +2,55 @@
 #include "TimelineProperty.h"
 #include <charconv>
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
+#include "Kans3D/Asset/Importer/ShaderProgramSource.h"
+#include "Kans3D/Asset/Runtime/EngineShaderText.h"
+#include "Kans3D/Asset/Runtime/MeshData.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Plugin/PluginModule.h"
 #include "Kans3D/Scene/Entity.h"
 namespace Kans
 {
+    static bool MaterialToggle(Scene& scene, Entity entity, uint32_t slot, const std::string& name)
+    {
+        auto toggle = [&](const ShaderParameterHints& hints) {
+            const auto hint = hints.find(name);
+            return hint != hints.end() && hint->second.Type == ShaderParameterHint::Kind::Toggle;
+        };
+        if (auto* assets = scene.GetAssetManager())
+        {
+            AssetID id;
+            auto overrideAt = [&](const auto& mesh) {
+                if (slot < mesh.Materials.size())
+                    id = mesh.Materials[slot];
+            };
+            if (entity.HasComponent<EditableMeshComponent>())
+                overrideAt(entity.GetComponent<EditableMeshComponent>());
+            else if (entity.HasComponent<MeshComponent>())
+                overrideAt(entity.GetComponent<MeshComponent>());
+            if (!id.IsValid())
+            {
+                auto slots = scene.GetMeshSlots(entity);
+                if (slot < slots.size())
+                    id = slots[slot].DefaultMaterial;
+            }
+            if (id.IsValid())
+            {
+                const auto material = assets->Request<MaterialDataAsset>(id);
+                if (!material.IsReady())
+                    return false;
+                const auto shaderID = material.Asset->GetData().Shader;
+                if (!IsStandardShader(shaderID))
+                {
+                    const auto shader = assets->Request<ShaderDataAsset>(shaderID);
+                    return shader.IsReady() && toggle(shader.Asset->GetData().ParameterHints);
+                }
+            }
+        }
+        // Timeline evaluation can run without a renderer. Read the metadata without compiling Standard.
+        static const auto hints = std::get<ShaderParameterHints>(ParseShaderProgramHints(ShaderText::StandardManifest));
+        return toggle(hints);
+    }
+
     bool TimelineHasComponent(Entity e, const std::string& name)
     {
         if (name == "VolumeComponent")
@@ -135,6 +180,9 @@ namespace Kans
                     output          = effective;
                     output[channel] = value.x;
                 }
+                if (MaterialToggle(scene, e, slot, std::string(name)))
+                    for (int i = 0; i < 4; ++i)
+                        output[i] = output[i] >= .5f ? 1.f : 0.f;
                 auto& overrides = drivers.SlotOverrides[slot];
                 auto  found =
                     std::find_if(overrides.begin(), overrides.end(), [&](const auto& v) { return v.first == name; });

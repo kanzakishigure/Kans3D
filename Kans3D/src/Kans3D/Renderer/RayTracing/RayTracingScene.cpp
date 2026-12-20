@@ -136,7 +136,7 @@ namespace Kans
                             row.AlphaFactor = surface->AlphaFactor;
                             row.Cutoff = -1;
                         }
-                        row.BaseTexture = surface->BaseColorTexture;
+                        row.SurfaceIndex = surface->Index;
                         row.EmissionTexture = surface->EmissionTexture;
                         build.Materials.push_back(surface);
                     }
@@ -475,13 +475,15 @@ namespace Kans
                 leases.push_back(material);
                 if (reference)
                 {
-                    for (auto& image : material->Images)
-                        if (image) m_Images.push_back(image);
+                    for (size_t i = 0; i < material->Images.size(); ++i)
+                        if (material->Images[i] && (i != 11 || material->Transmission))
+                            m_Images.push_back(material->Images[i]);
                 }
                 else
                 {
                     m_Images.push_back(material->Images[0]);
                     if (indirect) m_Images.push_back(material->Images[4]);
+                    if (indirect && material->Transmission) m_Images.push_back(material->Images[11]);
                 }
             }
             leases.push_back(bottom.Original);

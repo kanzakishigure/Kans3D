@@ -278,6 +278,8 @@ namespace Kans
             if (settings.ShowSkybox)
                 changed |= PropertyGrid::Float("Sky brightness", settings.SkyboxIntensity, 0.01f, 0.0f, 16.0f, "%.3f",
                                                &defaults.SkyboxIntensity);
+            if (settings.ShowSkybox && ImGui::IsItemHovered())
+                ImGui::SetTooltip("Visible sky and sharp ray-traced sky reflections.");
             // Scene-linear, like Blender's world colour; shown wherever no sky is drawn.
             changed |= PropertyGrid::Color3("Background", settings.BackgroundColor, &defaults.BackgroundColor);
             PropertyGrid::EndGroup();
@@ -292,8 +294,12 @@ namespace Kans
         {
             changed |= PropertyGrid::Float("Diffuse", settings.DiffuseIntensity, 0.01f, 0.0f, 16.0f, "%.3f",
                                            &defaults.DiffuseIntensity);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Diffuse environment lighting, including dynamic GI and path tracing.");
             changed |= PropertyGrid::Float("Specular", settings.SpecularIntensity, 0.01f, 0.0f, 16.0f, "%.3f",
                                            &defaults.SpecularIntensity);
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Raster specular environment lighting and rough sky reflections.");
             PropertyGrid::EndGroup();
         }
         if (PropertyGrid::BeginGroup("Ambient Occlusion"))
@@ -403,6 +409,7 @@ namespace Kans
             const auto& d = defaults.Fog;
             changed |= PropertyGrid::Checkbox("Enabled", f.Enabled, &d.Enabled);
             changed |= PropertyGrid::Float("Density", f.Density, .001f, 0, 100, "%.4f", &d.Density);
+            changed |= PropertyGrid::Float("Start distance (m)", f.StartDistance, .1f, 0, 10000, "%.2f", &d.StartDistance);
             changed |= PropertyGrid::Float("Height falloff", f.HeightFalloff, .01f, 0, 100, "%.3f", &d.HeightFalloff);
             changed |= PropertyGrid::Float("Base height (m)", f.BaseHeight, .1f, -10000, 10000, "%.2f", &d.BaseHeight);
             changed |= PropertyGrid::Color3("Albedo", f.Albedo, &d.Albedo);

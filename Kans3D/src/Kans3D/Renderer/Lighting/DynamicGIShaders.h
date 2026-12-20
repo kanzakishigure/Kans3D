@@ -81,10 +81,19 @@ vec3 shade(KansRayHit h,vec3 p,vec3 d) {
     vec3 b=vec3(1.-h.barycentrics.x-h.barycentrics.y,h.barycentrics);
     vec3 n=normalize(mat3(normals[h.customIndex])*(normalAt(g,i)*b.x+normalAt(g,i+1)*b.y+normalAt(g,i+2)*b.z));
     if(dot(n,d)>0.) n=-n;
+    vec3 backlight=vec3(0);
     vec3 base=g.baseColor.rgb, emission=g.emission.rgb*g.emission.w;
 #ifdef KANS_RAY_ALPHA
     vec2 uv=KansUV(g,i)*b.x+KansUV(g,i+1)*b.y+KansUV(g,i+2)*b.z;
-    if(g.baseTexture!=0xffffffffu) base*=textureLod(kans_MaterialTextures[nonuniformEXT(g.baseTexture)],uv,0.).rgb;
+    if(g.surfaceIndex!=0xffffffffu) {
+        KansStandardMaterial row=kans_Materials[g.surfaceIndex];
+        base*=textureLod(kans_MaterialTextures[nonuniformEXT(row.Textures.x)],uv,0.).rgb;
+        if(row.Parameters.TransmissionEnabled>=.5) {
+            vec2 st=uv*row.Parameters.UVTiling+row.Parameters.UVOffset;
+            backlight=row.Parameters.TransmissionColor*row.Parameters.TransmissionStrength*
+                      textureLod(kans_MaterialTextures[nonuniformEXT(row.SurfaceTextures.w)],st,0.).rgb;
+        }
+    }
     if(g.emissionTexture!=0xffffffffu) emission*=textureLod(kans_MaterialTextures[nonuniformEXT(g.emissionTexture)],uv,0.).rgb;
 #endif
     vec3 lit=vec3(0);
@@ -105,14 +114,17 @@ vec3 shade(KansRayHit h,vec3 p,vec3 d) {
             if(a.directionCone.w>0.)
                 energy*=smoothstep(a.directionCone.w,a.energy.w,dot(-l,a.directionCone.xyz));
         }
-        energy*=max(0.,dot(n,l));
+        bool through=dot(n,l)<0. && any(greaterThan(backlight,vec3(0)));
+        vec3 offsetNormal=through?-n:n;
+        energy*=max(0.,dot(offsetNormal,l));
         if(!any(greaterThan(energy,vec3(0))) || dist<=.005) continue;
         float visibility=-1.;
 #ifdef GI_MAPS
-        visibility=mapVisibility(k,p+n*.002);
+        visibility=mapVisibility(k,p+offsetNormal*.002);
 #endif
-        if(visibility<0.) visibility=KansAnyHit(scene,3u,p+n*.002,.001,l,dist-.003)?0.:1.;
-        lit+=energy*(visibility*.318309886);
+        if(visibility<0.) visibility=KansAnyHit(scene,3u,p+offsetNormal*.002,.001,l,dist-.003)?0.:1.;
+        if(through) emission+=backlight*energy*(visibility*.318309886);
+        else lit+=energy*(visibility*.318309886);
     }
 #ifdef KANS_REFLECTION
     lit+=KansVolumeIrradiance(p,n,-d);

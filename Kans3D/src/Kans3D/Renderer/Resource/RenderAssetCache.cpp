@@ -608,6 +608,18 @@ namespace Kans
             material, std::get<std::vector<ShaderStageReflection>>(reflection), shader.Domain, std::move(device));
     }
 
+    bool GpuMaterialBindings::UsesTransmission() const
+    {
+        for (const auto& slot : ParameterSlots)
+            if (slot.Name == "TransmissionEnabled")
+            {
+                float value;
+                std::memcpy(&value, Defaults[slot.Block].Bytes.data() + slot.Offset, sizeof(value));
+                return value >= .5f;
+            }
+        return false;
+    }
+
     // Standard appends height, detail and puddle after the original eight
     // samplers. Keep all descriptors valid, but only import possible reads.
     bool GpuMaterialBindings::UsesSurfaceMaps() const
@@ -1410,6 +1422,17 @@ namespace Kans
             group.Entries.push_back({binding, buffer.Resource()});
         for (const auto& [binding, unit] : shader.MaterialSamplerFallbacks())
         {
+            // Keep the descriptor valid without loading an inactive map. Reuse the
+            // base image so velocity, particle and shadow passes add no new dependency.
+            if (binding == 12 && IsStandardShader(bindings.Shader) && !bindings.UsesTransmission() &&
+                images.size() == 11)
+            {
+                auto alias = group.Entries[bindings.Blocks.size()];
+                alias.Slot = binding;
+                images.push_back(alias.TextureResource);
+                group.Entries.push_back(std::move(alias));
+                continue;
+            }
             Ref<Texture2D> texture;
             auto           sampler = m_MaterialSampler;
             for (const auto& [textureBinding, id] : bindings.Textures)
@@ -1579,18 +1602,18 @@ namespace Kans
         };
         struct StandardMaterialRow
         {
-            std::array<std::byte, 144> Parameters {};
+            std::array<std::byte, 160> Parameters {};
             std::array<uint32_t, 12>   Textures {};
             float                      AlphaCutoff = 0;
-            std::array<std::byte, 60> Padding {};
+            std::array<std::byte, 44> Padding {};
         };
-        static_assert(sizeof(StandardMaterialRow) == 256 && offsetof(StandardMaterialRow, Textures) == 144 &&
-                      offsetof(StandardMaterialRow, AlphaCutoff) == 192);
+        static_assert(sizeof(StandardMaterialRow) == 256 && offsetof(StandardMaterialRow, Textures) == 160 &&
+                      offsetof(StandardMaterialRow, AlphaCutoff) == 208);
 
         struct MaterialRowSlot
         {
             MaterialSlot                                        Slot;
-            std::array<std::shared_ptr<MaterialTextureSlot>, 11> Textures;
+            std::array<std::shared_ptr<MaterialTextureSlot>, 12> Textures;
             StandardMaterialRow                                 Row;
         };
     } // namespace
@@ -1656,7 +1679,7 @@ namespace Kans
         const auto&         bytes = bindings.Defaults.front().Bytes;
         StandardMaterialRow row;
         row.AlphaCutoff = bindings.Render.AlphaCutoff;
-        if (resolved.Entries.size() != 12 || bytes.size() > row.Parameters.size())
+        if (resolved.Entries.size() != 13 || bytes.size() > row.Parameters.size())
             return {};
         std::memcpy(row.Parameters.data(), bytes.data(), bytes.size());
         try
@@ -1667,7 +1690,7 @@ namespace Kans
             auto&      cached  = bindings.Bindless[mipBias];
             auto       old     = cached ? std::static_pointer_cast<MaterialRowSlot>(cached->Slots) : nullptr;
             const bool current = old && old->Slot.Pool == table.Rows;
-            std::array<std::shared_ptr<MaterialTextureSlot>, 11> textures;
+            std::array<std::shared_ptr<MaterialTextureSlot>, 12> textures;
             for (const auto& entry : resolved.Entries)
                 if (entry.TextureResource)
                 {
@@ -1690,6 +1713,7 @@ namespace Kans
             auto material          = std::make_shared<BindlessMaterial>();
             material->Index        = next->Slot.Index;
             material->UsesSurfaceMaps = bindings.UsesSurfaceMaps();
+            material->Transmission = bindings.UsesTransmission();
             material->BaseColorTexture = row.Textures[0];
             material->EmissionTexture = row.Textures[4];
             std::memcpy(&material->AlphaFactor, row.Parameters.data() + 3 * sizeof(float), sizeof(float));

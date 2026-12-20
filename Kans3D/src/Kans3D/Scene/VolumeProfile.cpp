@@ -109,6 +109,7 @@ namespace Kans
             ENV(Fog.Albedo, "Volumetric fog", "Albedo", nullptr),
             ENV(Fog.Extinction, "Volumetric fog", "Extinction", nullptr, .01f, 0, 100, "%.3f"),
             ENV(Fog.Anisotropy, "Volumetric fog", "Anisotropy", nullptr, .01f, -.95f, .95f, "%.3f"),
+            ENV(Fog.StartDistance, "Volumetric fog", "Start distance", nullptr, .1f, 0, 10000, "%.2f m"),
             ENV(Fog.VolumetricFogDistance, "Volumetric fog", "Distance", nullptr, 1, .1f, 10000, "%.1f m"),
             ENV(Fog.GridPixelSize, "Volumetric fog", "Grid pixel size", nullptr, 1, 2, 64),
             ENV(Fog.DepthSlices, "Volumetric fog", "Depth slices", nullptr, 1, 8, 128),

@@ -60,7 +60,7 @@ vec3 vertex(uint k,uint i){
     KansGeometry g=sections[k];
     return (surfaces[k].model*vec4(read3(g.vertices,KansVertex(g,i)*g.stride/4),1)).xyz;
 }
-struct BSDF {vec3 n,coatN,base,emission,sheen; float metal,alpha,coat,coatA,sheenR,puddle,transmission;};
+struct BSDF {vec3 n,coatN,base,emission,sheen; float metal,alpha,coat,coatA,sheenR,puddle,transmission; vec3 backlight; float skyScale;};
 #ifdef MATERIALS
 #define TEX(id,uv) textureLod(kans_MaterialTextures[nonuniformEXT(id)],uv,0.)
 vec2 coords(uint k,uint i,vec3 w){
@@ -86,12 +86,14 @@ BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v){
     mat3 m=mat3(surfaces[k].model);
     n=normalize(transpose(inverse(m))*n);
     if(dot(n,v)<0.) n=-n;
-    BSDF b=BSDF(n,n,g.baseColor.rgb,g.emission.rgb*g.emission.a,vec3(0),-1.,1.,0.,1.,1.,0.,1.);
+    BSDF b=BSDF(n,n,g.baseColor.rgb,g.emission.rgb*g.emission.a,vec3(0),-1.,1.,0.,1.,1.,0.,1.,vec3(0),env.y);
 #ifdef MATERIALS
     if(surfaces[k].data.x!=0xffffffffu){
         KansStandardMaterial r=kans_Materials[surfaces[k].data.x];
         KansStandardParameters p=r.Parameters;
         vec2 uv=coords(k,first,w);
+        if(p.TransmissionEnabled>=.5)
+            b.backlight=p.TransmissionColor*p.TransmissionStrength*TEX(r.SurfaceTextures.w,uv).rgb;
         b.base=p.BaseColor.rgb*TEX(r.Textures.x,uv).rgb*mix(vec3(1),color.rgb,p.VertexColorStrength);
         b.emission=p.EmissiveColor*p.EmissiveIntensity*TEX(r.EmissiveTexture.x,uv).rgb;
         vec4 mr=TEX(r.Textures.z,uv);
@@ -112,6 +114,8 @@ BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v){
         float wet=clamp(p.Wetness+options.w*p.ReceiveSceneWetness,0.,1.);
         b.puddle=smoothstep(min(p.PuddleLevel,.99999),1.,wet)*smoothstep(.6,.95,n.y)*TEX(r.SurfaceTextures.z,uv).r;
         KansApplyWetness(wet,b.puddle,b.metal,n,b.base,roughness,b.n);
+        if(env.y!=background.w)
+            b.skyScale=mix(env.y,background.w,1.-smoothstep(.045,.2,roughness));
         b.alpha=square(clamp(roughness,.045,1.));
         vec2 coat=TEX(r.EmissiveTexture.y,uv).rg;
         b.coat=p.ClearcoatStrength*coat.r;
@@ -153,6 +157,13 @@ vec3 probabilities(BSDF b){
 vec3 scatter(BSDF b,vec3 v){
     vec3 p=probabilities(b);
     float u=random01();
+    if(any(greaterThan(b.backlight,vec3(0)))) {
+        if(u<.5) {
+            vec2 diskPoint=disk();
+            return frame(-b.n)*vec3(diskPoint,sqrt(max(0.,1.-dot(diskPoint,diskPoint))));
+        }
+        u=2.*u-1.;
+    }
     if(u<p.x){
         vec2 d=disk();
         return frame(b.n)*vec3(d,sqrt(1.-dot(d,d)));
@@ -165,6 +176,11 @@ vec3 evalBSDF(BSDF b,vec3 v,vec3 l,out vec3 spec,out float pdf){
     pdf=nl/PI;
     spec=vec3(0);
     if(b.metal<0.)return b.base*pdf;
+    bool thin=any(greaterThan(b.backlight,vec3(0)));
+    if(thin && dot(b.n,l)<0.) {
+        pdf=-.5*dot(b.n,l)/PI;
+        return b.backlight*(2.*pdf);
+    }
     vec3 h=normalize(v+l);
     float a,c,f=pow(clamp(1.-dot(v,h),0.,1.),5.);
     vec3 f0=mix(mix(vec3(.04),b.base,b.metal),vec3(.02),b.puddle);
@@ -176,6 +192,7 @@ vec3 evalBSDF(BSDF b,vec3 v,vec3 l,out vec3 spec,out float pdf){
     spec+=b.sheen*charlie*nl/max(.0001,4.*(nl+nv-nl*nv));
     spec=spec*(1.-coat)+coat*ggx(b.coatN,b.coatA,v,l,h,c);
     pdf=dot(probabilities(b),vec3(pdf,a,c));
+    if(thin) pdf*=.5;
     return b.transmission*b.base*(1.-b.metal)*(1.-F)*(1.-coat)*nl/PI;
 }
 )"

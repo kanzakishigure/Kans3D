@@ -282,7 +282,7 @@ namespace Kans
             {
                 for (int i = 0; i < width; ++i)
                 {
-                    bool flag = slice[i] != 0.0;
+                    bool flag = floating ? slice[i] >= 0.5 : slice[i] != 0.0;
                     ImGui::PushID(i);
                     if (ImGui::Checkbox("##flag", &flag))
                     {

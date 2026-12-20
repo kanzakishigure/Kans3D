@@ -138,7 +138,7 @@ namespace Kans
         struct SampleParameters
         {
             glm::mat4 InverseProjection;
-            glm::vec4 RenderSizeJitter, Depth;
+            glm::vec4 RenderSizeJitter, Depth, Start;
         };
         struct Volume
         {
@@ -628,7 +628,7 @@ namespace Kans
         p.Scroll = glm::vec4(settings.Noise ? settings.NoiseScroll * frame.View.Time -
                                                   (settings.FollowWind ? wind * settings.NoiseScale : glm::vec3(0)) :
                                               glm::vec3(0),
-                             0);
+                             settings.StartDistance);
         p.PreviousDepth = {state->Settings.VolumetricFogDistance, 0, 0, 0};
         auto        volumeBuffer = Upload(*device, packed);
         LightScales scales;
@@ -807,7 +807,8 @@ namespace Kans
                                  {settings.VolumetricFogDistance,
                                   float(size.z),
                                   ToneMappingPass::EffectiveExposure(frame.View.GetPostProcessSettings().Exposure),
-                                  float(frame.View.GetPostProcessSettings().ToneMapping)}};
+                                  float(frame.View.GetPostProcessSettings().ToneMapping)},
+                                 {settings.StartDistance, 0, 0, 0}};
         state->SampleUniforms = Upload(*device, sample, bool(frame.View.GPUExposure));
         state->SampleGroup    = device->CreateBindGroup(
             {state->SampleLayout, {{0, state->SampleUniforms}, {1, {}, 0, 0, state->Integrated, state->Linear}}});
@@ -1275,7 +1276,7 @@ void main() {
 #endif
     }
 #ifdef FOG
-    color=total>1e-6 ? sum/total : KansFogAtUV(uv,rawDepth);
+    color=total>1e-6 && kans_Fog.start.x==0. ? sum/total : KansFogAtUV(uv,rawDepth);
 #else
     color=total>1e-6 ? sum/total : vec4(0);
 #endif
@@ -1450,7 +1451,8 @@ void main() {
             {settings.VolumetricFogDistance,
              float(settings.DepthSlices),
              ToneMappingPass::EffectiveExposure(post.Exposure),
-             float(post.ToneMapping)}};
+             float(post.ToneMapping)},
+            {settings.StartDistance, 0, 0, 0}};
         state->SampleUniforms = Upload(*frame.GetDevice(), sample, bool(frame.View.GPUExposure));
         state->SampleGroup    = frame.GetDevice()->CreateBindGroup(
             {state->SampleLayout,

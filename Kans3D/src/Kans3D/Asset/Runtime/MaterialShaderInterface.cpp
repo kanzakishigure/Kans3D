@@ -40,7 +40,7 @@ struct KansGeometry {
     uint indexBytes, firstIndex, uvOffset, stride;
     uint alphaMaterial;
     float factor, cutoff;
-    uint baseTexture;
+    uint surfaceIndex;
     vec4 baseColor, emission;
     uint emissionTexture, normalStride;
     KansVertices normals;
@@ -220,6 +220,9 @@ layout(set = 1, binding = 0, std140) uniform StandardParameters
     float Wetness;
     float ReceiveSceneWetness;
     float PuddleLevel;
+    float TransmissionEnabled;
+    vec3 TransmissionColor;
+    float TransmissionStrength;
 #ifdef KANS_BINDLESS_STANDARD
 };
 // A 256-byte row keeps writes to independent live rows in separate non-coherent atoms.
@@ -229,7 +232,7 @@ struct KansStandardMaterial {
     uvec4 EmissiveTexture;
     uvec4 SurfaceTextures;
     vec4 Coverage;
-    vec4 Padding[3];
+    vec4 Padding[2];
 };
 layout(set = 1, binding = 0, std140) readonly buffer KansMaterials { KansStandardMaterial kans_Materials[]; };
 layout(set = 1, binding = 1) uniform sampler2D kans_MaterialTextures[];
@@ -246,6 +249,7 @@ layout(set = 1, binding = 1) uniform sampler2D kans_MaterialTextures[];
 #define HeightMap KANS_STANDARD_TEXTURE(SurfaceTextures.x)
 #define DetailNormalMap KANS_STANDARD_TEXTURE(SurfaceTextures.y)
 #define PuddleMap KANS_STANDARD_TEXTURE(SurfaceTextures.z)
+#define TransmissionMap KANS_STANDARD_TEXTURE(SurfaceTextures.w)
 #define SheenMap KANS_STANDARD_TEXTURE(EmissiveTexture.w)
 #else
 } p;
@@ -262,6 +266,7 @@ layout(set = 1, binding = 8) uniform sampler2D SheenMap;
 layout(set = 1, binding = 9) uniform sampler2D HeightMap;
 layout(set = 1, binding = 10) uniform sampler2D DetailNormalMap;
 layout(set = 1, binding = 11) uniform sampler2D PuddleMap;
+layout(set = 1, binding = 12) uniform sampler2D TransmissionMap;
 #endif
 #endif
 #endif
@@ -1427,9 +1432,10 @@ vec3 KansDirectPbr(vec3 albedo, float metallic, float roughness, vec3 N, vec3 V,
     vec3 sheen;
     float sheenRoughness;
     float puddle;
+    vec3 backlight;
 };
 KansStandardLayers KansNoLayers(vec3 N) {
-    return KansStandardLayers(0,0,N,vec3(0),0,0);
+    return KansStandardLayers(0,0,N,vec3(0),0,0,vec3(0));
 }
 
 struct KansEnergy {
@@ -1491,6 +1497,8 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
                     vec3 L, vec3 radiance, vec3 specularScale, float diffuseScale) {
     vec3 base = KansDirectPbr(albedo,metallic,roughness,N,V,L,radiance,specularScale*d.compensation,diffuseScale,d.layers.puddle);
     KansStandardLayers l = d.layers;
+    if (dot(N,L)<0. && any(greaterThan(l.backlight,vec3(0))))
+        return l.backlight*radiance*(diffuseScale*max(0.,-dot(N,L))*.318309886);
     if (any(greaterThan(l.sheen,vec3(0))))
         base = base*d.sheenTransmission + l.sheen*KansCharlie(N,V,L,l.sheenRoughness)*radiance*specularScale;
     if (l.coat>0) {
@@ -1515,6 +1523,8 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
 #ifdef KANS_TEST_SINGLE_SCATTER
     energy.direct = vec3(1);
 #endif
+    // Bias shadow lookups toward the incident side of a thin sheet.
+    bool thin=any(greaterThan(layers.backlight,vec3(0)));
     KansDirectLayers d = KansDirectLayers(layers,energy.direct,vec3(1),1);
     float fc = 0, sheenE = 0;
     KansEnergy coatEnergy;
@@ -1539,13 +1549,15 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
     {
         int i = KansLightIndex(points, entry);
         if (all(lessThanEqual(KansPointLightRadiance(i), vec3(0)))) continue;
-        KansLightSample light = KansPointIncident(i, worldPos, N);
+        KansLightSample light = KansPointIncident(i, worldPos,
+            thin && dot(N,KansPointLightPosition(i)-worldPos)<0. ? -N : N);
         Lo += KansLayerLight(d, albedo, metallic, roughness, N, V, light.ToLight,
                             light.Radiance, KansPointLightSpecular(i), light.DiffuseScale) * light.Visibility;
     }
     if (u_Frame.DirectionalDirection.w != 0.0)
     {
-        KansLightSample light = KansDirectionalIncident(worldPos, N);
+        KansLightSample light = KansDirectionalIncident(worldPos,
+            thin && dot(N,KansDirectionalToLight())<0. ? -N : N);
         Lo += KansLayerLight(d, albedo, metallic, roughness, N, V, light.ToLight,
                             light.Radiance, u_Frame.DirectionalSpecular.rgb, light.DiffuseScale) * light.Visibility
 #ifdef KANS_DIRECTIONAL_TRANSMITTANCE
@@ -1557,7 +1569,8 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
     for (int entry = 0; entry < spots.Count; ++entry)
     {
         int i = KansLightIndex(spots, entry);
-        KansLightSample light = KansSpotIncident(i, worldPos, N);
+        KansLightSample light = KansSpotIncident(i, worldPos,
+            thin && dot(N,u_Frame.SpotPositionRange[i].xyz-worldPos)<0. ? -N : N);
         if (any(notEqual(light.Radiance, vec3(0))))
             Lo += KansLayerLight(d, albedo, metallic, roughness, N, V, light.ToLight,
                                 light.Radiance, vec3(u_Frame.SpotScales[i].y), light.DiffuseScale) * light.Visibility;
@@ -1581,6 +1594,8 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
             vec3 coat = KansAreaPbr(i,vec3(0),0,layers.coatRoughness,layers.coatNormal,V,worldPos,d.coatCompensation);
             area = area*(1-fc*layers.coat) + coat*layers.coat;
         }
+        if (any(greaterThan(layers.backlight,vec3(0))))
+            Lo += layers.backlight*KansAreaLightDiffuseIrradiance(i,worldPos,-N);
         Lo += KansMaskVisibility(KansMaskSlice(321+i))*area;
 #endif
     }

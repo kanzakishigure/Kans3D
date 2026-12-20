@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ParticleRenderFeature.h"
+#include "Kans3D/Renderer/Temporal.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
@@ -550,6 +551,18 @@ namespace Kans
         bool              needsCollisionDepth = false;
         const auto        camera              = context.View.Scene.sceneCamera;
         const auto        projection          = frame->SceneProjection();
+        auto& history = frame->Output.GetTemporalState();
+        const float dt = context.View.FrameTimeDelta.GetSeconds();
+        glm::vec3 velocity(0);
+        if (dt > 0 && !context.View.CameraCut && history.SpriteFrame &&
+            history.SpriteFrame + 1 == frame->Output.GetFrameNumber() && history.SpriteWorld == frame->World.GetIdentity())
+            velocity = (camera.Position - history.SpriteCamera) / dt;
+        if (point == RenderExtensionPoint::AfterTransparent)
+        {
+            history.SpriteFrame = frame->Output.GetFrameNumber();
+            history.SpriteWorld = frame->World.GetIdentity();
+            history.SpriteCamera = camera.Position;
+        }
         Frustum frustum(projection * camera.viewMatrix);
         for (const auto& [id, instance] : world->Instances())
             for (auto& e : instance->Emitters())
@@ -564,7 +577,10 @@ namespace Kans
                     continue;
                 const auto& settings = e.Compiled->Settings;
                 const auto bounds = ParticleBounds(*instance, e);
-                if (bounds.IsValid() && !frustum.Intersects(bounds))
+                if (bounds.IsValid() && !frustum.Intersects(bounds) &&
+                    std::none_of(settings.Renderers.begin(), settings.Renderers.end(), [](const auto& r) {
+                        return r.Kind == Vfx::RendererKind::Sprite && r.StretchMode == Vfx::Renderer::Stretch::Velocity;
+                    }))
                     continue;
                 float distance = glm::distance(
                     camera.Position, bounds.IsValid() ? bounds.Center() : glm::vec3(instance->OwnerTransform()[3]));
@@ -831,6 +847,11 @@ namespace Kans
                 {
                     uniforms.SmokeShadow.y = float(halfExtent.x);
                     uniforms.SmokeShadow.z = float(halfExtent.y);
+                }
+                if (r.Kind == Vfx::RendererKind::Sprite && r.StretchMode == Vfx::Renderer::Stretch::Velocity)
+                {
+                    uniforms.Stretch = {r.SpeedScale, r.LengthScale, r.MaxLength, 1};
+                    uniforms.CameraVelocity = glm::vec4(velocity * r.CameraScale, 0);
                 }
                 uniforms.PivotGrid = {r.Pivot.x, r.Pivot.y, float(r.Columns), float(r.Rows)};
                 uniforms.Facing =

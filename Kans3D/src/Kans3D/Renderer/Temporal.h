@@ -94,6 +94,8 @@ namespace Kans
                 else
                     ++it;
         }
+        glm::vec3 SpriteCamera {0};
+        uint64_t SpriteFrame = 0, SpriteWorld = 0;
         uint64_t                                                World = 0;
         glm::mat4                                               Projection {1}, Current {1}, Previous {1};
         glm::vec4                                               Jitter {0};

@@ -1107,7 +1107,7 @@ void main() {
     vec3 n=vec3(f,1-abs(f.x)-abs(f.y));
     float t=clamp(-n.z,0,1);
     n.xy+=mix(vec2(t),vec2(-t),greaterThanEqual(n.xy,vec2(0)));
-    vec3 rgb=packed.a==1 ? normalize(n)*.5+.5 : vec3(0);
+    vec3 rgb=(packed.a==1 || packed.a==3) ? normalize(n)*.5+.5 : vec3(0);
     // Upper-right quarter displays the same pixels' perceptual roughness in grayscale.
     if(gl_FragCoord.x>u.size.x*.75 && gl_FragCoord.y<u.size.y*.25) rgb=vec3(packed.b);
     color=vec4(rgb,1);

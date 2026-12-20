@@ -44,13 +44,14 @@ void tracePixel() {
     vec3 P=position(p.xy,d);
     vec3 delta=l.positionRange.xyz-P;
     float dist=length(delta);
-    if(d>=1 || nr.a!=1 || (kind!=0 && (dist<1e-5 ||
+    if(d>=1 || (nr.a!=1 && nr.a!=3) || (kind!=0 && (dist<1e-5 ||
        (l.positionRange.w>0 && dist>l.positionRange.w) ||
        (kind==2 && dot(-delta/dist,l.directionCone.xyz)<l.directionCone.w)))) {
         imageStore(Mask,p,vec4(1)); imageStore(Width,p,vec4(-1)); return;
     }
     vec3 N=decode(nr.xy);
     float pixel=footprint(p.xy,d,P);
+    if(nr.a==3 && dot(N,kind==0 ? -l.directionCone.xyz : delta)<0.) N=-N;
     vec3 origin=P+N*max(0.00005*max(1.,length(P-eye.xyz)),min(.25*pixel,l.settings.z));
     vec3 axis=kind==0 ? -l.directionCone.xyz : normalize(l.positionRange.xyz-origin);
     vec3 T=normalize(cross(axis,abs(axis.z)<.9?vec3(0,0,1):vec3(0,1,0)));

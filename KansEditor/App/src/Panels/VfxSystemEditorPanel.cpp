@@ -1821,7 +1821,8 @@ namespace Kans
                 if (r.Kind == Vfx::RendererKind::Mesh && PropertyGrid::Row("Meshes"))
                     if (ImGui::SmallButton(ICON_FA_PLUS " Mesh"))
                         r.Meshes.push_back({}), edit(false);
-                if (PropertyGrid::BeginGroup("Alignment and facing", nullptr, nullptr, false))
+                if (PropertyGrid::BeginGroup("Alignment and facing", nullptr, nullptr,
+                                             r.StretchMode == Vfx::Renderer::Stretch::Velocity))
                 {
                     if (r.Kind == Vfx::RendererKind::Ribbon)
                     {
@@ -1841,6 +1842,21 @@ namespace Kans
                         int         f        = int(r.FacingMode);
                         if (EnumCombo("Facing", facing, f))
                             r.FacingMode = Vfx::Facing(f), edit(false);
+                        if (r.Kind == Vfx::RendererKind::Sprite)
+                        {
+                            const char* stretch[] = {"None", "Velocity"};
+                            int mode = int(r.StretchMode);
+                            if (EnumCombo("Stretch", stretch, mode))
+                                r.StretchMode = Vfx::Renderer::Stretch(mode), edit(false);
+                            if (mode)
+                            {
+                                bool changed = PropertyGrid::Float("Speed scale (s)", r.SpeedScale, .001f, 0, 100);
+                                changed |= PropertyGrid::Float("Length scale", r.LengthScale, .01f, 0, 100);
+                                changed |= PropertyGrid::Float("Camera scale", r.CameraScale, .01f, 0, 100);
+                                changed |= PropertyGrid::Float("Max length (m)", r.MaxLength, .01f, 0, 10000);
+                                if (changed) edit(true);
+                            }
+                        }
                         if (PropertyGrid::Checkbox("Lock axis", r.LockedAxisEnable))
                             edit(false);
                         if (r.LockedAxisEnable && PropertyGrid::Vec3("Locked axis", r.LockedAxis, 0.0f, 0.01f))

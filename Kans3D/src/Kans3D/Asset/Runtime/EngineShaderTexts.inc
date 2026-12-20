@@ -52,6 +52,13 @@ hint ReceiveSceneWetness = range 0 1
 texture PuddleMap = black
 default PuddleLevel = 0.5
 hint PuddleLevel = range 0 1
+default TransmissionEnabled = 0
+default TransmissionColor = 1 1 1
+default TransmissionStrength = 1
+hint TransmissionEnabled = toggle
+hint TransmissionColor = color
+hint TransmissionStrength = range 0 1
+texture TransmissionMap = white
 group Surface = BaseColor BaseColorMap Metallic Roughness MetallicRoughnessMap
 group Normal = NormalMap NormalStrength
 group Occlusion = OcclusionMap OcclusionStrength
@@ -61,6 +68,7 @@ group Sheen = SheenColor SheenRoughness SheenMap
 group Parallax = HeightMap HeightScale ParallaxSteps
 group Detail = DetailNormalMap DetailNormalStrength DetailUVTiling
 group Wetness = Wetness ReceiveSceneWetness PuddleMap PuddleLevel
+group Transmission = TransmissionEnabled TransmissionColor TransmissionMap TransmissionStrength
 group UV = UVTiling UVOffset
 group Advanced = VertexColorStrength
 )")
@@ -244,6 +252,9 @@ void main()
     float ao = mix(1.0, STANDARD_SAMPLE(OcclusionMap).r, KANS_STANDARD_PARAMETERS.OcclusionStrength);
     KansStandardLayers layers = KansNoLayers(N);
     layers.puddle = puddle;
+    if (KANS_STANDARD_PARAMETERS.TransmissionEnabled >= .5)
+        layers.backlight = KANS_STANDARD_PARAMETERS.TransmissionColor *
+                           KANS_STANDARD_PARAMETERS.TransmissionStrength * STANDARD_SAMPLE(TransmissionMap).rgb;
 #ifndef KANS_PARTICLE_DIFFUSE_ONLY
     if (KANS_STANDARD_PARAMETERS.ClearcoatStrength > 0) {
         vec2 coat = STANDARD_SAMPLE(ClearcoatMap).rg;
@@ -490,6 +501,8 @@ void main()
     }
     o_ReflectionSurface = vec4(f0, max(max(f0.r,f0.g),f0.b) >= .02 ? 1 : 0);
 #endif
+    // Normal validity tag 2 is reserved for depth-only custom passes.
+    if (KANS_STANDARD_PARAMETERS.TransmissionEnabled >= .5) o_Color.a = 3.;
 }
 )")
 KANS_SHADER_TEXT(Depth_ReflectionDefine, "Depth/ReflectionDefine", "#define KANS_SSR_SURFACE\n")
@@ -507,7 +520,7 @@ KANS_SHADER_TEXT(Depth_nvoid_main_kans_DepthMain2,
 KANS_SHADER_TEXT(Particle_layout_set_binding_std140, "Particle/layout_set_binding_std140_uniform", R"(
 layout(set=2,binding=2,std140) uniform KansSprite {
 mat4 owner;mat4 view;mat4 projection;mat4 inverseView;mat4 inverseProjection;
-uvec4 offsets0;uvec4 offsets1;vec4 pivotGrid;vec4 facing;vec4 alignment;vec4 meshScale;vec4 meshPivot;vec4 lockedAxis;vec4 lighting;vec4 smokeShadow;vec4 options;
+uvec4 offsets0;uvec4 offsets1;vec4 pivotGrid;vec4 facing;vec4 alignment;vec4 meshScale;vec4 meshPivot;vec4 lockedAxis;vec4 lighting;vec4 smokeShadow;vec4 stretch;vec4 cameraVelocity;vec4 options;
 } sprite;
 )")
 KANS_SHADER_TEXT(Particle_kans_SpriteInput, "Particle/kans_SpriteInput", "kans_SpriteInput")
@@ -549,6 +562,21 @@ vec3 projected=velocity-normal*dot(normal,velocity);if(dot(projected,projected)>
 if(mode==3){normal=normalize(sprite.facing.xyz);up=normalize(sprite.alignment.xyz);right=normalize(cross(up,normal));up=normalize(cross(normal,right));}
 vec2 corners[6]=vec2[](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));vec2 uv=corners[gl_VertexIndex%6];
 vec2 corner=(uv-sprite.pivotGrid.xy)*particle(sprite.offsets0.z,slot).xy;float rotation=particle(sprite.offsets0.w,slot).x;
+if(sprite.stretch.w>0.) {
+    vec3 motion=particle(sprite.offsets1.x,slot).xyz;
+    if(sprite.options.w>0.5)motion=mat3(sprite.owner)*motion;
+    motion-=sprite.cameraVelocity.xyz;
+    normal=sprite.inverseView[2].xyz;
+    vec3 projected=motion-normal*dot(normal,motion);
+    if(dot(projected,projected)>1e-12) {
+        up=normalize(projected);
+        right=normalize(cross(up,normal));
+        rotation=0.;
+        float height=particle(sprite.offsets0.z,slot).y*sprite.stretch.y+length(motion)*sprite.stretch.x;
+        if(sprite.stretch.z>0.)height=min(height,sprite.stretch.z);
+        corner.y=(uv.y-sprite.pivotGrid.y)*height;
+    }
+}
 vec3 rotatedRight=right*cos(rotation)+up*sin(rotation);
 up=up*cos(rotation)-right*sin(rotation);right=rotatedRight;
 position+=right*corner.x+up*corner.y;
@@ -1125,7 +1153,7 @@ KANS_SHADER_TEXT(Vfx_flags_slot_u_uint,
                  "){flags[slot]=0u;uint at=atomicAdd(counters[0],1u);freeList[at]=slot;}\n}\n")
 KANS_SHADER_TEXT(FogSampling, "Fog/Sampling", R"(
 layout(set=3,binding=0,std140) uniform KansFogSampleParameters {
-    mat4 inverseProjection; vec4 renderSizeJitter; vec4 depth;
+    mat4 inverseProjection; vec4 renderSizeJitter; vec4 depth; vec4 start;
 } kans_Fog;
 layout(set=3,binding=1) uniform sampler3D kans_FogIntegrated;
 // Legacy display shaders enter the same scene-linear fog path as HDR materials.
@@ -1143,6 +1171,11 @@ vec4 KansFogAtUV(vec2 uv,float deviceDepth) {
     uv-=kans_Fog.renderSizeJitter.zw/kans_Fog.renderSizeJitter.xy;
     vec4 fog=texture(kans_FogIntegrated,vec3(uv,(slice-.5)/kans_Fog.depth.y));
     // Integrated texels are far cell boundaries, with an identity boundary at the camera.
+    // Fade the integrated result, so distant extinction stays unchanged.
+    if(kans_Fog.start.x>0.) {
+        float distanceToEye=length(p.xyz/p.w);
+        fog=mix(vec4(0,0,0,1),fog,smoothstep(0.,1.,distanceToEye-kans_Fog.start.x));
+    }
     return mix(vec4(0,0,0,1),fog,clamp(slice,0,1));
 }
 vec4 KansFogAt(float deviceDepth) {

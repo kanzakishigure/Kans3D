@@ -13,6 +13,7 @@ namespace Kans
         float     Density = .02f, HeightFalloff = .2f, BaseHeight = 0;
         glm::vec3 Albedo {1};
         float     Extinction = 1, Anisotropy = .2f;
+        float     StartDistance = 0;
         float     VolumetricFogDistance = 64;
         // Pixel footprint at render resolution: 1280x720 gives 160x90x64.
         uint32_t    GridPixelSize = 8, DepthSlices = 64;
@@ -30,6 +31,7 @@ namespace Kans
             s.BaseHeight            = finite(s.BaseHeight, 0);
             s.Extinction            = std::clamp(finite(s.Extinction, 1), 0.f, 100.f);
             s.Anisotropy            = std::clamp(finite(s.Anisotropy, .2f), -.95f, .95f);
+            s.StartDistance         = std::clamp(finite(s.StartDistance, 0), 0.f, 10000.f);
             s.VolumetricFogDistance = std::clamp(finite(s.VolumetricFogDistance, 64), .1f, 10000.f);
             s.GridPixelSize         = std::clamp(s.GridPixelSize, 2u, 64u);
             s.DepthSlices           = std::clamp(s.DepthSlices, 8u, 128u);
@@ -45,7 +47,7 @@ namespace Kans
         }
         bool operator==(const FogSettings& b) const
         {
-            return Enabled == b.Enabled && Density == b.Density && HeightFalloff == b.HeightFalloff &&
+            return StartDistance == b.StartDistance && Enabled == b.Enabled && Density == b.Density && HeightFalloff == b.HeightFalloff &&
                    BaseHeight == b.BaseHeight && Albedo == b.Albedo && Extinction == b.Extinction &&
                    Anisotropy == b.Anisotropy && VolumetricFogDistance == b.VolumetricFogDistance &&
                    GridPixelSize == b.GridPixelSize && DepthSlices == b.DepthSlices &&

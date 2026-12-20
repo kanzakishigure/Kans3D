@@ -196,7 +196,7 @@ vec3 trace(vec3 x,vec3 d){
         if(counts.x>0)local+=source(selectIndex(N,counts.x),b,x,v,true,d,0.,vec3(0),vec3(0),0.);
         if(counts.w!=0&&counts.z!=2){
             vec3 l=cellDirection(selectIndex(0,N),vec2(random01(),random01()));
-            local+=direct(b,x,v,l,1e25,environment(l),env.xy,skyPDF(l),false);
+            local+=direct(b,x,v,l,1e25,environment(l),vec2(env.x,b.skyScale),skyPDF(l),false);
         }
         d=scatter(b,v);
         vec3 spec;
@@ -211,7 +211,7 @@ vec3 trace(vec3 x,vec3 d){
                 bool blocked=KansClosestHit(scene,3u,x,EPS,d,1e30,0u,blocker);
                 limit=blocked?blocker.t:1e30;
                 if(!blocked&&counts.w!=0)
-                    local+=(env.x*diffuse+env.y*spec)*environment(d)*(1.-mis(skyPDF(d),previous))/previous;
+                    local+=(env.x*diffuse+b.skyScale*spec)*environment(d)*(1.-mis(skyPDF(d),previous))/previous;
             }
             if(counts.z!=1)
                 for(uint j=0;j<counts.y;j++)
@@ -221,7 +221,7 @@ vec3 trace(vec3 x,vec3 d){
         if(depth>0&&options.x>0.)contribution*=min(1.,options.x/max(1e-9,luminance(contribution)));
         sum+=contribution;
         if(previous<=0.)break;
-        skyWeight=throughput*(env.x*diffuse+env.y*spec)/previous;
+        skyWeight=throughput*(env.x*diffuse+b.skyScale*spec)/previous;
         throughput*=(diffuse+spec)/previous;
         if(depth>=2){
             float survive=clamp(max(throughput.x,max(throughput.y,throughput.z)),.05,.95);
