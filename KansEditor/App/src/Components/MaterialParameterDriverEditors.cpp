@@ -19,7 +19,7 @@ namespace Kans::ComponentEditors
             const uint64_t uuid = uint64_t(entity.GetUUID());
             if (!accept || accept(entity))
             {
-                ImGui::PushID(&uuid);
+                ImGui::PushID(reinterpret_cast<const void*>(uuid));
                 ImGui::Indent(float(depth) * 10.0f);
                 if (ImGui::Selectable(entity.GetComponent<TagComponent>().Tag.c_str(), id == uuid))
                     id = uuid, changed = true;
@@ -51,7 +51,8 @@ namespace Kans::ComponentEditors
                      uint64_t&                          id,
                      Scene*                             scene,
                      const std::function<bool(Entity)>& accept,
-                     const char*                        none)
+                     const char*                        none,
+                     ImGuiTextFilter*                   search)
     {
         if (!PropertyGrid::Row(label))
             return false;
@@ -62,11 +63,26 @@ namespace Kans::ComponentEditors
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::BeginCombo("##entity", current.c_str(), ImGuiComboFlags_HeightLarge))
         {
+            if (search)
+            {
+                if (ImGui::IsWindowAppearing())
+                {
+                    search->Clear();
+                    ImGui::SetKeyboardFocusHere();
+                }
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::InputTextWithHint("##Search", "Search hierarchy", search->InputBuf, sizeof(search->InputBuf)))
+                    search->Build();
+                ImGui::Separator();
+            }
             if (ImGui::Selectable(none, id == 0))
                 id = 0, changed = true;
             if (scene)
                 for (Entity root : scene->GetRootEntities())
-                    ListEntities(*scene, root, 0, id, changed, accept);
+                    ListEntities(*scene, root, 0, id, changed, [&](Entity e) {
+                        return (!accept || accept(e)) &&
+                               (!search || search->PassFilter(e.GetComponent<TagComponent>().Tag.c_str()));
+                    });
             ImGui::EndCombo();
         }
         if (ImGui::BeginDragDropTarget())

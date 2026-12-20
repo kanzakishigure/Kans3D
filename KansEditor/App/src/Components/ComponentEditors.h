@@ -209,7 +209,8 @@ namespace Kans::ComponentEditors
                             uint64_t&                          id,
                             Scene*                             scene,
                             const std::function<bool(Entity)>& accept,
-                            const char*                        none);
+                            const char*                        none,
+                            ImGuiTextFilter*                   search = nullptr);
     const char* ShapeName(ShapeType type);
     // Adds a generated shape resting on the ground plane at the entity's position.
     void CreateShape(Entity entity, ShapeType type);

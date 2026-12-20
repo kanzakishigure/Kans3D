@@ -193,6 +193,8 @@ namespace Kans
         default; // Scene owns destruction order; cleanup is explicit in Stop/runtime stop.
     TimelinePlayerComponent* TimelinePlayer::Component() const
     {
+        if (m_Local)
+            return m_Local.get();
         auto e = m_Scene.GetEntityByUUID(m_Owner);
         return e && e.HasComponent<TimelinePlayerComponent>() ? &e.GetComponent<TimelinePlayerComponent>() : nullptr;
     }
@@ -278,11 +280,36 @@ namespace Kans
             return true;
         if (!m_Source || !Component())
             return Fail("missing asset or player component");
-        auto valid = ValidateTimeline(m_Source->GetData());
+        auto valid = m_Local ? AnimationValidation {} :
+                               ValidateTimelineTree(m_Source->GetData(), Component()->Timeline, [&](AssetID id) {
+                                   auto& source = Timelines[id];
+                                   if (!source)
+                                       source = Load<TimelineAsset>(m_Scene, id);
+                                   return source;
+                               });
         if (auto e = std::get_if<AssetError>(&valid))
         {
             m_Error = *e;
             return false;
+        }
+        if (!m_Local && m_Children.empty())
+        {
+            auto build = [&](auto&& self, TimelinePlayer& parent) -> void {
+                for (auto& s : parent.m_Source->GetData().Subsequences)
+                {
+                    auto child     = std::make_unique<TimelinePlayer>(m_Scene, m_Owner, Timelines.at(s.Child));
+                    child->m_Root  = this;
+                    child->m_Local = std::make_unique<TimelinePlayerComponent>();
+                    child->m_Local->Timeline = s.Child;
+                    child->Clips             = Clips;
+                    child->Skeletons         = Skeletons;
+                    child->AudioClips        = AudioClips;
+                    child->ParticleSystems   = ParticleSystems;
+                    self(self, *child);
+                    parent.m_Children.push_back(std::move(child));
+                }
+            };
+            build(build, *this);
         }
         m_State = std::make_unique<TimelineBoundState>();
         for (const auto& b : m_Source->GetData().Bindings)
@@ -345,8 +372,32 @@ namespace Kans
             }
         m_Spawned.clear();
     }
+    void TimelinePlayer::RestoreChildren()
+    {
+        for (auto it = m_Children.rbegin(); it != m_Children.rend(); ++it)
+        {
+            auto& child = **it;
+            if (!child.m_State)
+                continue;
+            child.RestoreChildren();
+            const double cursor  = child.m_Time;
+            const bool   playing = child.m_Playing;
+            auto         audio   = std::move(child.m_Audio);
+            auto         fired   = std::move(child.m_Fired);
+            child.RestoreBoundState();
+            child.m_Fired   = std::move(fired);
+            child.m_Audio   = std::move(audio);
+            child.m_Time    = cursor;
+            child.m_Playing = playing;
+        }
+    }
     void TimelinePlayer::RestoreBoundState()
     {
+        if (!m_Local)
+        {
+            RestoreChildren();
+            m_Children.clear();
+        }
         m_Audio.reset();
         m_Playing = false;
         m_Scene.ResetTransformConstraints();
@@ -565,7 +616,7 @@ namespace Kans
         auto overlapWeight = [&](const TimelineAnimationSection& section) {
             float weight = 1;
             for (const auto& other : track.Clips)
-                if (&other != &section && other.Start != section.Start &&
+                if (!other.Partial() && &other != &section && other.Start != section.Start &&
                     TimelineRange {other.Start, other.End}.Contains(t))
                 {
                     if (other.Start < section.Start)
@@ -584,7 +635,16 @@ namespace Kans
         float automaticTotal = 0;
         for (const auto& section : track.Clips)
             if (TimelineRange {section.Start, section.End}.Contains(t))
-                automaticTotal += overlapWeight(section);
+                if (!section.Partial())
+                    automaticTotal += overlapWeight(section);
+        struct Overlay
+        {
+            AnimationPose      Sample, Reference;
+            std::vector<float> Joints, Morphs;
+            float              Weight;
+            bool               Additive;
+        };
+        std::vector<Overlay> overlays;
         float total = 0;
         for (const auto& section : track.Clips)
             if (TimelineRange {section.Start, section.End}.Contains(t))
@@ -609,7 +669,8 @@ namespace Kans
                     weight = std::min(weight, float((t - section.Start) / section.BlendIn));
                 if (section.BlendOut > 0)
                     weight = std::min(weight, float((section.End - t) / section.BlendOut));
-                if (automaticTotal > 0)
+                weight *= section.Weight;
+                if (!section.Partial() && automaticTotal > 0)
                     weight *= overlapWeight(section) / automaticTotal;
                 if (weight <= 0)
                     continue;
@@ -624,12 +685,74 @@ namespace Kans
                 if (animator)
                     if (auto settings = FindClipRetarget(animator->Retargets, bound.Clip))
                         ApplyClipRetarget(skeleton->GetData(), bound, *settings, clipTime, sample);
+                if (section.Partial())
+                {
+                    const auto& rig   = skeleton->GetData();
+                    auto&       layer = overlays.emplace_back();
+                    layer.Sample      = std::move(sample);
+                    layer.Weight      = weight;
+                    layer.Additive    = section.Additive;
+                    float fallback    = section.Mask.empty() && section.Properties.empty() ? 1.f : 0.f;
+                    layer.Joints.assign(rig.Joints.size(), fallback);
+                    layer.Morphs.assign(rig.ShapeKeys.size(), fallback);
+                    for (auto& entry : section.Mask)
+                    {
+                        int index = rig.FindJoint(entry.Joint);
+                        if (index < 0)
+                            return Fail("unknown mask joint " + entry.Joint);
+                        for (int j = index; j < int(rig.Joints.size()); ++j)
+                        {
+                            int ancestor = j;
+                            while (entry.IncludeChildren && ancestor > index)
+                                ancestor = rig.Joints[ancestor].Parent;
+                            if (ancestor == index)
+                                layer.Joints[j] = entry.Weight;
+                        }
+                    }
+                    for (auto& name : section.Properties)
+                    {
+                        int index = rig.FindShapeKey(name);
+                        if (index < 0)
+                            return Fail("unknown shape key " + name);
+                        layer.Morphs[index] = 1;
+                    }
+                    if (section.Additive)
+                    {
+                        if (section.ReferenceTime > clip.Duration)
+                            return Fail("reference exceeds clip duration");
+                        SampleAnimation(rig, bound, section.ReferenceTime, false, layer.Reference);
+                        if (animator)
+                            if (auto settings = FindClipRetarget(animator->Retargets, bound.Clip))
+                                ApplyClipRetarget(rig, bound, *settings, section.ReferenceTime, layer.Reference);
+                    }
+                    continue;
+                }
                 if (total == 0)
                     mixed = std::move(sample);
                 else
                     BlendAnimationPoses(mixed, sample, weight / (total + weight), mixed);
                 total += weight;
             }
+        auto apply = [&](AnimationPose& base) {
+            for (auto& layer : overlays)
+            {
+                // Copy back selected channels only. Even normalizing an untouched quaternion can change bits.
+                auto result = base;
+                if (layer.Additive)
+                    AddAnimationPose(result, layer.Sample, layer.Reference, layer.Weight, layer.Joints, layer.Morphs);
+                else
+                    BlendAnimationPoses(base, layer.Sample, layer.Weight, result, layer.Joints, layer.Morphs);
+                for (size_t j = 0; j < layer.Joints.size(); ++j)
+                    if (layer.Joints[j] > 0)
+                        base.Local[j] = result.Local[j];
+                for (size_t k = 0; k < layer.Morphs.size(); ++k)
+                    if (layer.Morphs[k] > 0)
+                    {
+                        base.MorphWeights[k]   = result.MorphWeights[k];
+                        base.MorphInfluence[k] = layer.Additive ? 1.f : result.MorphInfluence[k];
+                    }
+            }
+        };
         if (animator)
         {
             std::string slot = track.Slot;
@@ -655,16 +778,36 @@ namespace Kans
             }
             else
                 animator->ClearTimelinePose(slot);
+            if (!overlays.empty())
+            {
+                apply(animator->MutablePose());
+                BuildModelPose(skeleton->GetData(), animator->MutablePose());
+            }
             m_Scene.ApplyAnimatorPose(e, animator->GetPose());
         }
         else
         {
-            if (total < 1)
+            // A second, masked track can also layer on a plain model without an Animator.
+            bool previous = !m_State->EvaluatedAnimators.insert(id).second;
+            if (total == 0 && std::all_of(track.Clips.begin(), track.Clips.end(), [](auto& c) { return c.Partial(); }))
+            {
+                const auto& captured   = m_State->Entities.at(id).ModelPose;
+                auto*       underlying = previous && e.HasComponent<ModelPoseComponent>() ?
+                                             &e.GetComponent<ModelPoseComponent>() :
+                                         captured ? &*captured :
+                                                    nullptr;
+                if (underlying && underlying->SkeletonSource == skeleton &&
+                    underlying->Pose.Local.size() == mixed.Local.size() &&
+                    underlying->Pose.MorphWeights.size() == mixed.MorphWeights.size())
+                    mixed = underlying->Pose;
+            }
+            else if (total < 1)
             {
                 AnimationPose rest;
                 RestPose(skeleton->GetData(), rest);
                 BlendAnimationPoses(rest, mixed, total, mixed);
             }
+            apply(mixed);
             if (!m_Scene.m_DeferIK)
                 m_Scene.EvaluatePoseIK(e, skeleton->GetData(), mixed);
             else
@@ -792,7 +935,8 @@ namespace Kans
             return false;
         m_Error.reset();
         const auto& data = m_Source->GetData();
-        t                = std::clamp(t, 0.0, data.Length);
+        RestoreChildren();
+        t                = std::clamp(TimelineMap(data.Warp, std::clamp(t, 0.0, data.Length)), 0.0, data.Length);
         auto* component  = Component();
         if (!component)
             return false;
@@ -1111,6 +1255,34 @@ namespace Kans
                         e.GetComponent<CameraComponent>().Primary = false;
                 target.GetComponent<CameraComponent>().Primary = true;
             }
+        // Child layers capture after the parent and unwind in reverse on the next sample.
+        // Thus a child cut wins while active and gaps expose the current parent cut.
+        for (size_t i = 0; i < m_Children.size(); ++i)
+        {
+            auto& child   = *m_Children[i];
+            auto& section = data.Subsequences[i];
+            auto& map     = child.m_Local->Bindings;
+            map           = component->Bindings;
+            for (auto& [key, id] : m_Spawned)
+                map[key] = id;
+            auto local = section.Local(t, child.m_Source->GetData().Length);
+            for (auto& [key, host] : section.Bindings)
+            {
+                if (auto found = m_Spawned.find(host); found != m_Spawned.end())
+                    map[key] = found->second;
+                else if (auto entry = component->Bindings.find(host); entry != component->Bindings.end())
+                    map[key] = entry->second;
+                else if (local)
+                    return Fail("unresolved host binding " + host);
+            }
+            for (auto& [key, id] : section.Entities)
+                map[key] = id;
+            if (local)
+            {
+                if (!child.Evaluate(*local))
+                    return Fail(child.Error() ? child.Error()->Message : "subsequence evaluation failed");
+            }
+        }
         if (!m_Scene.m_DeferIK && (!m_State->LiveAdvance || !data.Spaces.empty()))
             m_Scene.UpdateTransformConstraints(0);
         m_Scene.UpdateBounds();
@@ -1142,6 +1314,8 @@ namespace Kans
     void TimelinePlayer::Pause()
     {
         m_Playing = false;
+        for (auto& child : m_Children)
+            child->Pause();
         if (m_Audio)
             m_Audio->Pause();
     }
@@ -1153,19 +1327,60 @@ namespace Kans
 
     TimelineAudioStats TimelinePlayer::GetAudioStats() const
     {
-        return m_Audio ? m_Audio->GetStats() : TimelineAudioStats {};
+        auto stats = m_Audio ? m_Audio->GetStats() : TimelineAudioStats {};
+        for (auto& child : m_Children)
+        {
+            auto nested = child->GetAudioStats();
+            stats.ActiveVoices += nested.ActiveVoices;
+            if (std::abs(nested.DriftSeconds) > std::abs(stats.DriftSeconds))
+                stats.DriftSeconds = nested.DriftSeconds;
+        }
+        return stats;
     }
 
     void TimelinePlayer::UpdateAudio(bool seek)
     {
         auto* engine    = m_Scene.GetAudioEngine();
         auto* component = Component();
-        if (!engine || !component || m_Source->GetData().Audio.empty() || m_Scene.m_AudioPaused)
+        if (!engine || !component || m_Scene.m_AudioPaused)
+            return;
+        auto&  data = m_Source->GetData();
+        double slope;
+        double time  = std::clamp(TimelineMap(data.Warp, m_Time, &slope), 0., data.Length);
+        double speed = component->Speed * slope;
+        for (size_t i = 0; i < m_Children.size(); ++i)
+        {
+            auto& child   = *m_Children[i];
+            auto& section = data.Subsequences[i];
+            auto  local   = section.Local(time, child.m_Source->GetData().Length);
+            if (!local || time >= section.End ||
+                (section.Loops &&
+                 section.Elapsed(time) >=
+                     section.Loops *
+                         ((section.TrimOut ? section.TrimOut : child.m_Source->GetData().Length) - section.TrimIn)))
+            {
+                child.Pause();
+                continue;
+            }
+            double factor;
+            TimelineMap(section.Warp, time - section.Start, &factor);
+            child.m_Local->Speed = speed * section.Rate * factor;
+            bool restart         = seek || !child.m_Playing || *local < child.m_Time;
+            child.m_Time         = *local;
+            child.m_Playing      = m_Playing;
+            child.UpdateAudio(restart);
+        }
+        if (speed <= 0)
+        {
+            m_Audio.reset();
+            return;
+        }
+        if (data.Audio.empty())
             return;
         if (!m_Playing)
         {
             if (seek && m_Audio)
-                m_Audio->Scrub(m_Time);
+                m_Audio->Scrub(time);
             return;
         }
         if (!m_Audio)
@@ -1205,12 +1420,18 @@ namespace Kans
                                 std::optional<size_t>(component->AudioClockTrack) :
                                 std::nullopt;
         if (seek)
-            m_Audio->Play(m_Time, component->Speed, component->AudioOffset, master);
+            m_Audio->Play(time, speed, component->AudioOffset, master);
         else
-            m_Audio->Update(m_Time, component->Speed, component->AudioOffset, master);
+            m_Audio->Update(time, speed, component->AudioOffset, master);
     }
     void TimelinePlayer::Stop()
     {
+        if (Component() && Component()->WrapMode == TimelineWrapMode::Reset)
+            RestoreChildren();
+        else
+            for (auto& child : m_Children)
+                child->Stop();
+        m_Children.clear();
         m_Audio.reset();
         m_Playing = false;
         auto c    = Component();
@@ -1244,16 +1465,48 @@ namespace Kans
     {
         if (to < from)
             return;
-        const auto& events = m_Source->GetData().Events;
+        // Cross (from,to] in local time, splitting every repeat even on a large seek.
+        // Include the trimmed entry marker once on entering each pass. Evaluate stays silent.
+        auto& data = m_Source->GetData();
+        auto& root = m_Root ? *m_Root : *this;
+        from       = from < 0 ? -1 : TimelineMap(data.Warp, from);
+        to         = std::clamp(TimelineMap(data.Warp, to), 0., data.Length);
+        for (size_t i = 0; i < m_Children.size() && root.m_Playing; ++i)
+        {
+            auto& s = data.Subsequences[i];
+            if (to < s.Start || from >= s.End || (from == to && !includeZero))
+                continue;
+            auto&  child = *m_Children[i];
+            double span  = (s.TrimOut ? s.TrimOut : child.m_Source->GetData().Length) - s.TrimIn;
+            double a = s.Elapsed(from), b = s.Elapsed(to);
+            double pass = std::floor(a / span);
+            for (; root.m_Playing && (!s.Loops || pass < s.Loops); ++pass)
+            {
+                double start = pass * span;
+                bool   entry = from < s.Start || start > a || (includeZero && from == s.Start);
+                if (entry)
+                    child.m_Fired.clear();
+                child.CrossEvents(s.TrimIn + std::max(0.0, a - start), s.TrimIn + std::min(span, b - start), entry);
+                if (!root.m_Playing)
+                    return; // A callback may stop the host and destroy its child players.
+                double next = (pass + 1) * span;
+                if (next > b || (next == b && to >= s.End) || next <= start)
+                    break;
+            }
+        }
+        const auto& events = data.Events;
         for (size_t i = 0; i < events.size(); ++i)
         {
             const auto e = events[i];
-            if ((e.Time > from || (includeZero && e.Time == 0)) && e.Time <= to && m_Fired.insert(i).second)
+            if ((e.Time > from || (includeZero && e.Time == (from < 0 ? 0 : from))) && e.Time <= to &&
+                m_Fired.insert(i).second)
             {
-                auto sinks = m_Events;
+                auto sinks = root.m_Events;
                 for (const auto& [id, sink] : sinks)
-                    if (m_Events.count(id) && sink)
+                    if (root.m_Events.count(id) && sink)
                         sink(e);
+                if (!root.m_Playing)
+                    return;
                 if (ScriptEngine::GetSceneContext() == &m_Scene)
                 {
                     UUID target = 0;
@@ -1267,7 +1520,7 @@ namespace Kans
                         target = found->second;
                     ScriptTimeline::Queue(m_Owner, target, e, false);
                 }
-                if (!m_Playing)
+                if (!root.m_Playing)
                     break;
             }
         }
@@ -1299,6 +1552,8 @@ namespace Kans
         m_Audio.reset();
         m_Playing   = false;
         m_Completed = true;
+        for (auto& child : m_Children)
+            child->Pause();
         if (Component() && Component()->WrapMode == TimelineWrapMode::Reset)
         {
             double end = m_Time;
@@ -1335,7 +1590,7 @@ namespace Kans
         }
         const auto evaluate = [&](double time) {
             if (m_State)
-                m_State->LiveAdvance = true;
+                m_State->LiveAdvance = m_Source->GetData().Warp.Keys.empty() && m_Children.empty();
             const bool evaluated = Evaluate(time);
             if (m_State)
                 m_State->LiveAdvance = false;
@@ -1349,7 +1604,8 @@ namespace Kans
         std::optional<double> clock;
         if (c->Speed > 0)
         {
-            if (m_Audio && !m_Scene.m_AudioPaused && c->ClockSource == TimelineClockSource::Audio)
+            if (m_Source->GetData().Warp.Keys.empty() && m_Audio && !m_Scene.m_AudioPaused &&
+                c->ClockSource == TimelineClockSource::Audio)
                 clock = m_Audio->GetClockTime(c->AudioClockTrack);
             else if (c->ClockSource == TimelineClockSource::MusicSet)
                 if (const auto* music = m_Scene.GetMusicSetPlayer(m_Scene.GetEntityByUUID(m_Owner)))

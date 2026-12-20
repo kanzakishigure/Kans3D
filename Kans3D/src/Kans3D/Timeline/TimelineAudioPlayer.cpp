@@ -256,7 +256,8 @@ namespace Kans
         const auto   rate    = m_Engine.GetSampleRate();
         const double atStart = m_AnchorTime + (double(frame) - m_AnchorFrame) * m_Speed / rate;
         const auto   elapsed = frame == scheduled && start >= m_AnchorTime ? 0.0 : std::max(0.0, atStart - start);
-        const auto   source  = RoundedFrame((clip.ClipIn + elapsed) * info->SampleRate);
+        const auto   source =
+            RoundedFrame((clip.ClipIn + (clip.PitchFollowsRate ? elapsed : elapsed / m_Speed)) * info->SampleRate);
         if (source >= info->LengthFrames)
             return;
 
@@ -267,7 +268,9 @@ namespace Kans
         desc.Bus          = track.Bus;
         desc.LoadMode     = AudioLoadMode::Stream;
         desc.NeverVirtualize = true;
-        desc.Pitch        = float(m_Speed);
+        // Schedule the window in warped time even at normal pitch: clip at its end,
+        // leaving silence if the source runs out first.
+        desc.Pitch        = clip.PitchFollowsRate ? float(m_Speed) : 1.f;
         const auto volume = std::pow(10.f, clip.VolumeDb / 20.f);
         desc.Spatial      = !track.Binding.empty();
         desc.Volume       = desc.Spatial ? 0 : volume;
@@ -327,7 +330,9 @@ namespace Kans
         if (const auto* voice = ActiveVoice(track, index, HeardFrame()))
         {
             const auto& clip = m_Source->GetData().Audio[track].Clips[index];
-            return clip.Start + m_Offset + m_Engine.GetVoicePositionSeconds(voice->Handle) - clip.ClipIn;
+            return clip.Start + m_Offset +
+                   (m_Engine.GetVoicePositionSeconds(voice->Handle) - clip.ClipIn) *
+                       (clip.PitchFollowsRate ? 1 : m_Speed);
         }
         return std::nullopt;
     }
@@ -344,7 +349,8 @@ namespace Kans
                 continue;
             ++m_Stats.ActiveVoices;
             const auto&  clip     = m_Source->GetData().Audio[track].Clips[index];
-            const double expected = m_Time - clip.Start - m_Offset + clip.ClipIn;
+            const double expected =
+                (m_Time - clip.Start - m_Offset) / (clip.PitchFollowsRate ? 1 : m_Speed) + clip.ClipIn;
             const double drift    = m_Engine.GetVoicePositionSeconds(voice->Handle) - expected;
             if (std::abs(drift) > std::abs(m_Stats.DriftSeconds))
                 m_Stats.DriftSeconds = drift;

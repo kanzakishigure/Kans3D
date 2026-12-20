@@ -30,6 +30,8 @@ namespace Kans
             return *e;
         ImportInputs inputs;
         const auto&  d = std::get<TimelineData>(data);
+        for (const auto& s : d.Subsequences)
+            inputs.ProductsWithDependencies.emplace(s.Child, AssetType::Timeline);
         for (const auto& b : d.Bindings)
         {
             if (b.Prefab.IsValid())
@@ -95,6 +97,18 @@ namespace Kans
             ImportResult out;
             out.LocalIDs     = std::get<LocalIDMap>(ids);
             const auto local = out.LocalIDs.at(RootObjectKey);
+            auto       valid = ValidateTimelineTree(
+                std::get<TimelineData>(data), AssetID {c.SourceID, local}, [&](AssetID id) -> Ref<const TimelineAsset> {
+                    auto found = c.ProductBytes.find(id);
+                    if (found == c.ProductBytes.end())
+                        return {};
+                    auto child = DecodeTimelineProduct(found->second.data(), found->second.size());
+                    if (auto value = std::get_if<TimelineData>(&child))
+                        return CreateRef<TimelineAsset>(std::move(*value));
+                    return {};
+                });
+            if (auto error = std::get_if<AssetError>(&valid))
+                return *error;
             auto       bytes = EncodeTimelineProduct(std::get<TimelineData>(data));
             if (auto error = std::get_if<AssetError>(&bytes))
                 return *error;

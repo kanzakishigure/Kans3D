@@ -81,6 +81,12 @@ namespace Kans
     {
         AssetID Clip;
         double  Start = 0, End = 0, ClipIn = 0, ClipOut = 0, Speed = 1, BlendIn = 0, BlendOut = 0;
+        std::vector<AvatarMaskEntry> Mask;
+        std::vector<std::string> Properties;
+        float Weight = 1;
+        bool Additive = false;
+        double ReferenceTime = 0;
+        bool Partial() const { return Additive || !Mask.empty() || !Properties.empty(); }
         // ClipOut=0 uses source duration; timeline End is explicit. Trim is clamped, never loops.
     };
     struct TimelineAnimationTrack
@@ -134,6 +140,7 @@ namespace Kans
         double            Start = 0, End = 0, ClipIn = 0;
         float             VolumeDb = 0;
         TimelineAudioFade FadeIn, FadeOut;
+        bool PitchFollowsRate = true;
     };
     struct TimelineAudioTrack
     {
@@ -141,6 +148,19 @@ namespace Kans
         bool                           Mute = false;
         std::vector<TimelineAudioClip> Clips;
     };
+    struct TimelineSubsequence
+    {
+        AssetID Child;
+        double Start=0, End=0, TrimIn=0, TrimOut=0, Rate=1;
+        unsigned Loops=1; // Zero repeats through End.
+        bool Hold=false;
+        TimelineCurve Warp;
+        std::map<std::string,std::string> Bindings;
+        std::map<std::string,UUID> Entities;
+        double Elapsed(double) const;
+        std::optional<double> Local(double time, double length) const;
+    };
+    double TimelineMap(const TimelineCurve&, double, double* rate=nullptr);
     struct TimelineData
     {
         double                               Length = 0, FrameRate = 30;
@@ -154,6 +174,8 @@ namespace Kans
         std::vector<TimelineEvent>           Events;
         std::vector<TimelineCameraCut>       CameraCuts;
         std::vector<TimelineAudioTrack>      Audio;
+        TimelineCurve Warp;
+        std::vector<TimelineSubsequence> Subsequences;
     };
     struct TimelineActiveSections
     {
@@ -167,6 +189,8 @@ namespace Kans
     // Same clamping as Evaluate; loop=true wraps as Advance does, including exact Length -> 0.
     TimelineActiveSections TimelineSectionsAt(const TimelineData&, double time, bool loop = false);
     using TimelineAsset = AnimationDataAsset<TimelineData, AssetType::Timeline>;
+    using TimelineResolver = std::function<Ref<const TimelineAsset>(AssetID)>;
+    AnimationValidation ValidateTimelineTree(const TimelineData&, AssetID, const TimelineResolver&);
     AnimationValidation ValidateTimeline(const TimelineData&);
     AnimationValidation ValidateTimelineParticleParameters(const TimelineParticleTrack&, const VfxSystemAsset&);
     TimelineRange       TimelineBindingRange(const TimelineData&, const TimelineBinding&);
@@ -239,6 +263,7 @@ namespace Kans
         void     Unsubscribe(uint64_t token);
         // CPU fixtures/editor can supply already loaded immutable assets.
         std::map<AssetID, Ref<const AnimationClipAsset>> Clips;
+        std::map<AssetID, Ref<const TimelineAsset>> Timelines;
         std::map<AssetID, Ref<const SkeletonAsset>>      Skeletons;
         std::map<AssetID, Ref<const VfxSystemAsset>>     ParticleSystems;
 
@@ -248,6 +273,10 @@ namespace Kans
         bool                                      CaptureEntity(UUID);
         bool                                      EvaluateAnimation(const TimelineAnimationTrack&, UUID, double);
         bool                                      EvaluateParticles(const TimelineParticleTrack&, UUID, double);
+        std::vector<std::unique_ptr<TimelinePlayer>> m_Children;
+        std::unique_ptr<TimelinePlayerComponent> m_Local;
+        TimelinePlayer* m_Root=nullptr;
+        void RestoreChildren();
         void                                      RemoveSpawned();
         void                                      RestoreCameras();
         void                                      CrossEvents(double from, double to, bool includeZero = false);

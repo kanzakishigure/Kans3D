@@ -93,7 +93,8 @@ namespace Kans
             return error("invalid length or frame rate");
         if (d.Bindings.size() > 4096 || d.Spaces.size() + d.Transforms.size() + d.Properties.size() +
                                                 d.Activations.size() + d.Animations.size() + d.Particles.size() +
-                                                d.Events.size() + d.CameraCuts.size() + d.Audio.size() >
+                                                d.Events.size() + d.CameraCuts.size() + d.Audio.size() +
+                                                d.Subsequences.size() >
                                             65536)
             return error("too many bindings or tracks");
         std::set<std::string> ids, names;
@@ -137,6 +138,54 @@ namespace Kans
             }
             return true;
         };
+        auto warp = [&](const TimelineCurve& w) {
+            if (!curve(w))
+                return false;
+            for (size_t i = 0; i < w.Keys.size(); ++i)
+            {
+                const auto& k = w.Keys[i];
+                if (k.Value.x < 0 || k.Interpolation == TimelineInterpolation::Constant)
+                    return false;
+                if (!i)
+                    continue;
+                const auto& p  = w.Keys[i - 1];
+                double      dt = k.Time - p.Time;
+                if (k.Value.x < p.Value.x)
+                    return false;
+                // Ordered Bezier control points guarantee a nonnegative derivative throughout.
+                if (p.Interpolation == TimelineInterpolation::Bezier &&
+                    (p.OutTangent.x < 0 || k.InTangent.x < 0 ||
+                     (p.OutTangent.x + k.InTangent.x) * dt > 3.0 * (k.Value.x - p.Value.x)))
+                    return false;
+            }
+            return true;
+        };
+        if (!warp(d.Warp))
+            return error("time warp must be monotonic");
+        for (const auto& s : d.Subsequences)
+        {
+            if (!s.Child.IsValid() || !range(s.Start, s.End) || !(s.Rate > 0) || !std::isfinite(s.Rate) ||
+                !std::isfinite(s.TrimIn) || !std::isfinite(s.TrimOut) || s.TrimIn < 0 ||
+                (s.TrimOut != 0 && s.TrimOut <= s.TrimIn))
+                return error("invalid subsequence range or rate");
+            if (!warp(s.Warp) || !std::isfinite(s.Elapsed(s.End)))
+                return error("section time warp must be monotonic");
+            for (const auto& [child, id] : s.Entities)
+                if (!id || child.empty())
+                    return error("invalid subsequence entity override");
+            for (auto& [child, host] : s.Bindings)
+                if (!ids.count(host) || s.Entities.count(child))
+                    return error("invalid subsequence binding " + host);
+        }
+        for (const auto& track : d.Animations)
+            for (const auto& c : track.Clips)
+            {
+                if (!(c.Weight >= 0 && c.Weight <= 1) || !std::isfinite(c.ReferenceTime) || c.ReferenceTime < 0)
+                    return error("invalid animation weight or reference");
+                for (auto& entry : c.Mask)
+                    if (entry.Joint.empty() || !(entry.Weight >= 0 && entry.Weight <= 1))
+                        return error("invalid joint mask");
+            }
         std::set<std::string> transforms, activations, slots, properties;
         for (const auto& t : d.Transforms)
             if (!known(t) || !transforms.insert(t.Binding).second || !curve(t.Position) || !curve(t.Rotation) ||
@@ -360,6 +409,24 @@ namespace Kans
     {
         Valid(d);
         YAML::Node n;
+        n["Warp"] = Curve(d.Warp);
+        for (auto& s : d.Subsequences)
+        {
+            YAML::Node v;
+            v["Child"]    = s.Child.ToString();
+            v["Start"]    = s.Start;
+            v["End"]      = s.End;
+            v["TrimIn"]   = s.TrimIn;
+            v["TrimOut"]  = s.TrimOut;
+            v["Rate"]     = s.Rate;
+            v["Loops"]    = s.Loops;
+            v["Hold"]     = s.Hold;
+            v["Warp"]     = Curve(s.Warp);
+            v["Bindings"] = s.Bindings;
+            for (auto& [key, id] : s.Entities)
+                v["Entities"][key] = uint64_t(id);
+            n["Subsequences"].push_back(v);
+        }
         n["Length"]    = d.Length;
         n["FrameRate"] = d.FrameRate;
         for (auto key : {"Bindings",
@@ -470,6 +537,18 @@ namespace Kans
                 a["Speed"]    = c.Speed;
                 a["BlendIn"]  = c.BlendIn;
                 a["BlendOut"] = c.BlendOut;
+                a["Weight"]        = c.Weight;
+                a["Additive"]      = c.Additive;
+                a["ReferenceTime"] = c.ReferenceTime;
+                a["Properties"]    = c.Properties;
+                for (auto& entry : c.Mask)
+                {
+                    YAML::Node joint;
+                    joint["Joint"]           = entry.Joint;
+                    joint["Weight"]          = entry.Weight;
+                    joint["IncludeChildren"] = entry.IncludeChildren;
+                    a["Mask"].push_back(joint);
+                }
                 v["Clips"].push_back(a);
             }
             n["Animations"].push_back(v);
@@ -527,6 +606,7 @@ namespace Kans
                 clip["End"]          = c.End;
                 clip["ClipIn"]       = c.ClipIn;
                 clip["VolumeDb"]     = c.VolumeDb;
+                clip["PitchFollowsRate"] = c.PitchFollowsRate;
                 const auto writeFade = [&](const char* key, const TimelineAudioFade& fade) {
                     if (fade.Length == 0 && fade.Curve == AudioFadeCurve::Linear)
                         return;
@@ -556,6 +636,26 @@ namespace Kans
         if (!n.IsMap())
             throw std::runtime_error("Timeline must be a YAML map");
         TimelineData d;
+        d.Warp = Curve(n["Warp"]);
+        Sequence(n["Subsequences"]);
+        for (auto v : n["Subsequences"])
+        {
+            TimelineSubsequence s;
+            s.Child   = ID(v["Child"]);
+            s.Start   = v["Start"].as<double>();
+            s.End     = v["End"].as<double>();
+            s.TrimIn  = Get(v, "TrimIn", 0.0);
+            s.TrimOut = Get(v, "TrimOut", 0.0);
+            s.Rate    = Get(v, "Rate", 1.0);
+            s.Loops   = Get(v, "Loops", 1u);
+            s.Hold    = Get(v, "Hold", false);
+            s.Warp    = Curve(v["Warp"]);
+            if (v["Bindings"])
+                s.Bindings = v["Bindings"].as<decltype(s.Bindings)>();
+            for (auto pair : v["Entities"])
+                s.Entities[pair.first.as<std::string>()] = pair.second.as<uint64_t>();
+            d.Subsequences.push_back(std::move(s));
+        }
         d.Length    = n["Length"].as<double>();
         d.FrameRate = Get(n, "FrameRate", 30.0);
         for (auto key : {"Bindings",
@@ -661,6 +761,7 @@ namespace Kans
                 Sequence(v["Clips"]);
                 if (v["Clips"])
                     for (const auto& c : v["Clips"])
+                    {
                         t.Clips.push_back({ID(c["Clip"]),
                                            c["Start"].as<double>(),
                                            c["End"].as<double>(),
@@ -669,6 +770,17 @@ namespace Kans
                                            Get(c, "Speed", 1.0),
                                            Get(c, "BlendIn", 0.0),
                                            Get(c, "BlendOut", 0.0)});
+                        auto& section         = t.Clips.back();
+                        section.Weight        = Get(c, "Weight", 1.f);
+                        section.Additive      = Get(c, "Additive", false);
+                        section.ReferenceTime = Get(c, "ReferenceTime", 0.0);
+                        if (c["Properties"])
+                            section.Properties = c["Properties"].as<std::vector<std::string>>();
+                        for (auto j : c["Mask"])
+                            section.Mask.push_back({j["Joint"].as<std::string>(),
+                                                    Get(j, "Weight", 1.f),
+                                                    Get(j, "IncludeChildren", false)});
+                    }
                 d.Animations.push_back(t);
             }
         if (n["Particles"])
@@ -744,7 +856,8 @@ namespace Kans
                                                Get(c, "ClipIn", 0.0),
                                                Get(c, "VolumeDb", 0.f),
                                                fade(c["FadeIn"]),
-                                               fade(c["FadeOut"])});
+                                               fade(c["FadeOut"]),
+                                               Get(c, "PitchFollowsRate", true)});
                     }
                 d.Audio.push_back(std::move(track));
             }
@@ -761,7 +874,7 @@ namespace Kans
         {
             YAML::Node n;
             n["magic"]   = "KTLN";
-            n["version"] = 2;
+            n["version"] = 3;
             n["data"]    = EncodeTimelineNode(d);
             YAML::Emitter out;
             out.SetDoublePrecision(17);
@@ -791,7 +904,7 @@ namespace Kans
             if (!n.IsMap() || n.size() != 3 || n["magic"].as<std::string>() != "KTLN")
                 throw std::runtime_error("Invalid Timeline product header");
             const auto version = n["version"].as<int>();
-            if (version != 1 && version != 2)
+            if (version != 1 && version != 2 && version != 3)
                 throw std::runtime_error("Unsupported Timeline product version");
             return DecodeTimelineNode(n["data"]);
         }

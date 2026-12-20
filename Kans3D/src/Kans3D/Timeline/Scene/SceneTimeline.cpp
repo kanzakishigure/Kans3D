@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Scene/Entity.h"
 namespace Kans
 {
@@ -31,15 +32,34 @@ namespace Kans
         auto& c = owner.GetComponent<TimelinePlayerComponent>();
         if (c.Player)
             return true;
+        std::map<AssetID, Ref<const TimelineAsset>> children;
         if (!c.Source && m_PrefabAssets && c.Timeline.IsValid())
         {
             auto loaded = m_PrefabAssets->Load<TimelineAsset>(c.Timeline);
             if (auto source = std::get_if<Ref<const TimelineAsset>>(&loaded))
+            {
+                auto valid = ValidateTimelineTree((*source)->GetData(), c.Timeline, [&](AssetID id) {
+                    auto& asset = children[id];
+                    if (!asset)
+                    {
+                        auto child = m_PrefabAssets->Load<TimelineAsset>(id);
+                        if (auto value = std::get_if<Ref<const TimelineAsset>>(&child))
+                            asset = *value;
+                    }
+                    return asset;
+                });
+                if (auto error = std::get_if<AssetError>(&valid))
+                {
+                    CORE_ERROR("{}", error->Message);
+                    return false;
+                }
                 c.Source = *source;
+            }
         }
         if (!c.Source)
             return false;
         c.Player = CreateRef<TimelinePlayer>(*this, owner.GetUUID(), c.Source);
+        c.Player->Timelines = std::move(children);
         return true;
     }
     TimelineAudioStats Scene::GetTimelineAudioStats() const

@@ -40,6 +40,11 @@ namespace Kans
         void Draw();
         // Edits the timeline of `owner`, an entity with a Timeline Player.
         void Open(Entity owner);
+        bool AddSubsequence(AssetID id);
+        bool EnterSubsequence(size_t index);
+        void LeaveSubsequence();
+        void SelectAnimation(size_t track, size_t item);
+        void SelectWarp(size_t key);
         void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_Choices = std::move(choices); }
         void SetAssetManager(AssetManager* assets) { m_Assets = assets; }
         void Bind(EditorAssetImportService* service) { m_Service = service; }
@@ -143,7 +148,9 @@ namespace Kans
             Property,
             Audio,
             Events,
-            Cuts
+            Cuts,
+            Subsequence,
+            Warp
         };
         struct Row
         {
@@ -226,6 +233,34 @@ namespace Kans
 
         Scene*                m_Scene = nullptr;
         UUID                  m_Owner = 0;
+        struct Parent
+        {
+            AssetID                       ID;
+            size_t                        Section;
+            TimelineData                  Data;
+            double                        Time;
+            bool                          Dirty;
+            std::filesystem::path         File;
+            TimelineAudioEditing::History History;
+        };
+        struct ChildAudio
+        {
+            std::unique_ptr<TimelineAudioPlayer> Player;
+            double                               Cursor = 0;
+        };
+        std::map<std::vector<size_t>, ChildAudio> m_ChildAudio;
+        ImGuiTextFilter                           m_EntitySearch;
+        struct ChildPreview
+        {
+            std::filesystem::path           File;
+            std::filesystem::file_time_type Modified;
+            Ref<const TimelineAsset> Source;
+        };
+        mutable std::map<AssetID, ChildPreview> m_ChildPreviews;
+        std::vector<Parent>                       m_Parents;
+        Ref<const TimelineAsset>                  ChildAsset(AssetID) const;
+        AnimationValidation                       CheckTree() const;
+        std::optional<size_t>                     m_Enter;
         AssetID               m_Asset;
         std::filesystem::path m_File, m_PendingFile; // Pending: a new file waiting for its first build.
         TimelineData          m_Data;
