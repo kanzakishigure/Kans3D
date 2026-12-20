@@ -2,6 +2,9 @@
 #include "RenderFrame.h"
 #include "Shading/InternalShader.h"
 #include "Temporal.h"
+#include "RayTracing/RayTracingScene.h"
+#include "RayTracing/RayAO.h"
+#include "Lighting/DynamicGI.h"
 namespace Kans
 {
     void RenderFrame::BuildGtao(RenderGraph& graph)
@@ -11,18 +14,34 @@ namespace Kans
         if (Samples != 1 || !View.Environment.AmbientOcclusion.Enabled)
         {
             state.AOValid = false;
+            state.AOFiltered.reset();
             state.AORaw.reset();
             for (auto& image : state.AOHistory)
                 image.reset();
             return;
         }
         auto       device   = GetDevice();
-        const auto settings = View.Environment.AmbientOcclusion.Validated();
-        const auto size     = settings.FullResolution ? View.Viewport : (View.Viewport + glm::uvec2(1)) / 2u;
+        auto       settings = View.Environment.AmbientOcclusion.Validated();
+        const bool trace    = settings.Method == AmbientOcclusionMethod::RayTraced && View.Assets &&
+                              RayTracingScene::Available(*device, World);
+        if (!trace)
+        {
+            // Dormant RT controls must not invalidate screen-space history.
+            settings.Method           = AmbientOcclusionMethod::ScreenSpace;
+            settings.RayRadius        = GtaoSettings {}.RayRadius;
+            settings.RayCount         = GtaoSettings {}.RayCount;
+            settings.DenoiserStrength = GtaoSettings {}.DenoiserStrength;
+        }
+        const auto size   = settings.FullResolution ? View.Viewport : (View.Viewport + glm::uvec2(1)) / 2u;
         const auto format = settings.BentNormals ? Format::RGBA16Float : Format::RG16Float;
         if (settings.BentNormals != state.AOSettings.BentNormals)
+        {
             state.AOLayout.reset();
-        if (!state.AORaw || state.AORaw->GetDesc().PixelFormat != format || state.AORaw->GetDesc().Width != size.x || state.AORaw->GetDesc().Height != size.y)
+            for (auto& pipeline : state.RayAO)
+                pipeline.reset();
+        }
+        if (!state.AORaw || state.AORaw->GetDesc().PixelFormat != format || state.AORaw->GetDesc().Width != size.x ||
+            state.AORaw->GetDesc().Height != size.y)
         {
             TextureDesc d;
             d.Width       = size.x;
@@ -30,11 +49,184 @@ namespace Kans
             d.PixelFormat = format;
             d.Usage       = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::Storage |
                             RenderHardware::TextureUsage::CopySource;
-            state.AORaw   = device->CreateTexture(d);
+            state.AOFiltered.reset();
+            state.AORaw = device->CreateTexture(d);
             for (auto& image : state.AOHistory)
                 image = device->CreateTexture(d);
             state.AOValid = false;
         }
+        if (!state.AOSampler)
+        {
+            SamplerDesc sampler;
+            sampler.U = sampler.V = AddressMode::ClampToEdge;
+            sampler.Min = sampler.Mag = sampler.Mip = Filter::Nearest;
+            sampler.MaxLod                          = 0;
+            state.AOSampler                         = device->CreateSampler(sampler);
+        }
+        if (trace != state.AOTracing)
+        {
+            state.AOValid   = false;
+            state.AOTracing = trace;
+        }
+        if (trace)
+        {
+            RayTracingStatistics stats;
+            if (!DynamicGI.Grids && !TraceShadows && !TraceReflections)
+                RayTracingScene::Declare(graph, World, View, Output, device, stats, true);
+            auto       scene = World.RayTracing;
+            const bool alpha = bool(scene->MaterialGroup());
+            if (alpha != state.AOAlpha)
+            {
+                for (auto& pipeline : state.RayAO)
+                    pipeline.reset();
+                state.AOAlpha = alpha;
+                state.AOValid = false;
+            }
+            if (!state.AOFiltered)
+                state.AOFiltered = device->CreateTexture(state.AORaw->GetDesc());
+            const auto jitter = glm::vec2(state.Jitter);
+            // Probe interpolation already contains broad occlusion. Limit the extra
+            // visibility loss to one cell of the finest active grid and give the
+            // probe estimate and its contact-corrected estimate equal weight.
+            float radius = settings.RayRadius;
+            if (DynamicGI.Grids)
+                for (const auto& grid : World.DynamicGI->Grids)
+                    radius = std::min(radius, grid.Lattice.Spacing);
+            const auto view = View.Scene.sceneCamera.viewMatrix;
+            struct Params
+            {
+                glm::mat4 InverseProjection, View, InverseView, PreviousView;
+                glm::vec4 Search, Temporal;
+            } params {glm::inverse(SceneProjection()),
+                      view,
+                      glm::inverse(view),
+                      state.AOPreviousView,
+                      {radius, settings.RayCount, state.AOFrame % 4096, settings.DenoiserStrength},
+                      {(state.AOPreviousJitter - jitter) / glm::vec2(View.Viewport),
+                       state.AOValid && !state.Reset && settings == state.AOSettings ? 1.f : 0.f,
+                       DynamicGI.Grids ? .5f : 1.f}};
+            auto upload = AllocateUniforms(sizeof(params));
+            upload.Buffer->Write(upload.Offset, &params, sizeof(params));
+            auto previous = state.AOHistory[state.AOFrame % 2], current = state.AOHistory[(state.AOFrame + 1) % 2];
+            auto depth = Output.GetDepth();
+            for (unsigned i = 0; i < 3; ++i)
+            {
+                const char* name   = i == 0 ? "RTAO trace" : i == 1 ? "RTAO temporal" : "RTAO bilateral";
+                auto        output = i == 0 ? state.AORaw : i == 1 ? current : state.AOFiltered;
+                std::array<Handle<RenderHardware::Texture>, 5> inputs {depth,
+                                                                       Output.GetNormalRoughness(),
+                                                                       i == 2 ? current :
+                                                                       i      ? state.AORaw :
+                                                                                depth,
+                                                                       i == 1 ? previous : depth,
+                                                                       i == 1 ? Output.GetVelocity() : depth};
+                std::vector<GraphUse>                          uses;
+                uses.reserve(6);
+                if (!i)
+                    for (auto buffer : {scene->InstanceBuffer(), scene->GeometryBuffer()})
+                        uses.emplace_back(graph.ImportBuffer(name, buffer), GraphAccess::StorageRead);
+                for (size_t j = 0; j < inputs.size(); ++j)
+                    if (!j || inputs[j] != depth)
+                        uses.emplace_back(graph.ImportTexture(name, inputs[j]), GraphAccess::SampledRead);
+                auto out = graph.ImportTexture(name, output);
+                uses.emplace_back(out, GraphAccess::StorageWrite);
+                graph.ExportTexture(out);
+
+                auto& pipeline = state.RayAO[i];
+                // Include the TLAS identity too. The generic uniform group key only
+                // tracks buffers, samplers and textures.
+                const void*      key[] = {"RTAO",
+                                          pipeline ? pipeline->GetDesc().GroupLayouts.front().get() : nullptr,
+                                          upload.Buffer.get(),
+                                          reinterpret_cast<const void*>(upload.Offset),
+                                          state.AOSampler.get(),
+                                          output.get(),
+                                          inputs[0].get(),
+                                          inputs[1].get(),
+                                          inputs[2].get(),
+                                          inputs[3].get(),
+                                          inputs[4].get(),
+                                          i ? nullptr : scene->TopLevel().get(),
+                                          i ? nullptr : scene->InstanceBuffer().get(),
+                                          i ? nullptr : scene->GeometryBuffer().get()};
+                std::string_view bytes(reinterpret_cast<const char*>(key), sizeof(key));
+                auto             lease    = UniformStorage;
+                auto             bindings = pipeline ? lease->FindGroup(bytes) : Handle<BindGroup> {};
+                if (!bindings)
+                {
+                    BindGroupDesc       group;
+                    BindGroupLayoutDesc layout;
+                    auto                add = [&](BindGroupEntry entry, BindingType type) {
+                        if (!pipeline)
+                            layout.Entries.push_back({entry.Slot, type});
+                        group.Entries.push_back(entry);
+                    };
+                    if (!i)
+                    {
+                        BindGroupEntry top {0};
+                        top.Structure = scene->TopLevel();
+                        add(top, BindingType::AccelerationStructure);
+                        add({2, scene->InstanceBuffer()}, BindingType::ReadOnlyStorageBuffer);
+                        add({3, scene->GeometryBuffer()}, BindingType::ReadOnlyStorageBuffer);
+                    }
+                    add({4, upload.Buffer, upload.Offset, sizeof(params)}, BindingType::UniformBuffer);
+                    unsigned slot = 5;
+                    for (auto image : inputs)
+                        add({slot++, {}, 0, 0, image, state.AOSampler}, BindingType::CombinedTextureSampler);
+                    add({10, {}, 0, 0, output}, BindingType::StorageTexture);
+                    group.Entries.back().Subresource = TextureSubresource {};
+                    if (!pipeline)
+                    {
+                        std::string                          source = "#version 460\n";
+                        std::vector<Handle<BindGroupLayout>> layouts {device->CreateBindGroupLayout(layout)};
+                        if (!i)
+                        {
+                            if (alpha)
+                            {
+                                source += "#define KANS_RAY_ALPHA\n";
+                                layouts.push_back(View.Assets->GetBindlessMaterialLayout());
+                            }
+                            source += "#include <Kans3D/RayQuery.glsl>\n";
+                        }
+                        if (settings.BentNormals)
+                            source += "#define BENT\n";
+                        source += RayAOShaders::Common;
+                        source += RayAOShaders::Pass[i];
+                        const auto& built = GetInternalComputeShaderData(name, source);
+                        if (auto error = std::get_if<AssetError>(&built))
+                            throw std::runtime_error(error->Message);
+                        pipeline = device->CreateComputePipeline(
+                            {device->CreateShader(std::get<ShaderData>(built)), layouts, 0, name});
+                    }
+                    group.Layout = pipeline->GetDesc().GroupLayouts.front();
+                    key[1]       = group.Layout.get();
+                    bindings     = device->CreateBindGroup(group);
+                    lease->CacheGroup(std::string(bytes), bindings);
+                }
+                auto pass = graph.AddPass(name, GraphPassKind::Compute, std::move(uses), [=](RenderGraphContext& c) {
+                    c.Commands.BindComputePipeline(pipeline);
+                    c.Commands.Retain(lease);
+                    c.Commands.BindGroup(bindings);
+                    if (!i && alpha)
+                    {
+                        c.Commands.BindGroup(scene->MaterialGroup());
+                        for (auto& image : scene->AlphaImages())
+                            c.Commands.UseBindlessTexture(image);
+                    }
+                    c.Commands.Dispatch((size.x + 7) / 8, (size.y + 7) / 8);
+                });
+                if (pass)
+                    graph.OrderAfter(pass, pass - 1);
+            }
+            AmbientOcclusion       = state.AOFiltered;
+            state.AOSettings       = settings;
+            state.AOValid          = true;
+            state.AOPreviousView   = view;
+            state.AOPreviousJitter = jitter;
+            ++state.AOFrame;
+            return;
+        }
+        state.AOFiltered.reset();
         if (!state.AOLayout)
         {
             state.AOLayout = device->CreateBindGroupLayout({0,
@@ -45,11 +237,6 @@ namespace Kans
                                                              {4, BindingType::CombinedTextureSampler},
                                                              {5, BindingType::CombinedTextureSampler},
                                                              {6, BindingType::StorageTexture}}});
-            SamplerDesc sampler;
-            sampler.U = sampler.V = AddressMode::ClampToEdge;
-            sampler.Min = sampler.Mag = sampler.Mip = Filter::Nearest;
-            sampler.MaxLod                          = 0;
-            state.AOSampler                         = device->CreateSampler(sampler);
             const std::string                common = std::string("#version 450\n") +
                 (settings.BentNormals ? "#define BENT\n" : "") + R"(
 layout(local_size_x=8,local_size_y=8) in;

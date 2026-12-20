@@ -42,6 +42,10 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::BindGroupLayout> AOLayout;
         RenderHardware::Handle<RenderHardware::ComputePipeline> AOPipeline[2];
         RenderHardware::Handle<RenderHardware::Sampler>         AOSampler;
+        RenderHardware::Handle<RenderHardware::Texture> AOFiltered;
+        RenderHardware::Handle<RenderHardware::ComputePipeline> RayAO[3];
+        glm::vec2 AOPreviousJitter {0};
+        bool AOTracing = false, AOAlpha = false;
         GtaoSettings                                            AOSettings;
         uint64_t                                                AOFrame = 0;
         glm::mat4                                               AOPreviousView {1};

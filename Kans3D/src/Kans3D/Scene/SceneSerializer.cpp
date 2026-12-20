@@ -2653,6 +2653,11 @@ namespace Kans
             giNode["MaxHitLights"] = gi.MaxHitLights;
             const auto& ao          = settings.AmbientOcclusion;
             auto        node        = environment["AmbientOcclusion"];
+            if (ao.Method == AmbientOcclusionMethod::RayTraced)
+                node["Method"] = "RayTraced";
+            if (ao.RayRadius != 1.5f) node["RayRadius"] = ao.RayRadius;
+            if (ao.RayCount != 1) node["RayCount"] = ao.RayCount;
+            if (ao.DenoiserStrength != 1) node["DenoiserStrength"] = ao.DenoiserStrength;
             node["BentNormals"] = ao.BentNormals;
             node["Enabled"]         = ao.Enabled;
             node["FullResolution"]  = ao.FullResolution;
@@ -2887,7 +2892,7 @@ namespace Kans
                 {
                     Keys(node,
                          {"Enabled",
-                          "BentNormals",
+                          "Method", "RayRadius", "RayCount", "DenoiserStrength", "BentNormals",
                           "FullResolution",
                           "Slices",
                           "Steps",
@@ -2897,6 +2902,12 @@ namespace Kans
                           "Falloff",
                           "Thickness"});
                     auto& ao = settings.AmbientOcclusion;
+                    if (node["Method"])
+                        ao.Method = node["Method"].as<std::string>() == "RayTraced" ?
+                            AmbientOcclusionMethod::RayTraced : AmbientOcclusionMethod::ScreenSpace;
+                    if (node["RayRadius"]) ao.RayRadius = node["RayRadius"].as<float>();
+                    if (node["RayCount"]) ao.RayCount = node["RayCount"].as<uint32_t>();
+                    if (node["DenoiserStrength"]) ao.DenoiserStrength = node["DenoiserStrength"].as<float>();
                     if (node["BentNormals"])
                         ao.BentNormals = node["BentNormals"].as<bool>();
                     if (node["Enabled"])

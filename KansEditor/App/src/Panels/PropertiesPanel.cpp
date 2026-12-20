@@ -309,22 +309,45 @@ namespace Kans
             changed |= PropertyGrid::Checkbox("Enabled", a.Enabled, &d.Enabled);
             changed |= PropertyGrid::Checkbox("Bent normals", a.BentNormals, &d.BentNormals);
             changed |= PropertyGrid::Checkbox("Full resolution", a.FullResolution, &d.FullResolution);
-            int slices = int(a.Slices), steps = int(a.Steps);
-            if (PropertyGrid::Int("Slices", slices, 1, 16))
+            const char* methods[] = {"Screen space", "Ray traced"};
+            int         method    = int(a.Method);
+            const int   reset     = int(d.Method);
+            if (PropertyGrid::Combo("Method", methods, 2, method, &reset))
             {
-                a.Slices = uint32_t(slices);
+                a.Method = AmbientOcclusionMethod(method);
                 changed  = true;
             }
-            if (PropertyGrid::Int("Steps", steps, 1, 32))
+            if (a.Method == AmbientOcclusionMethod::RayTraced)
             {
-                a.Steps = uint32_t(steps);
-                changed = true;
+                int rays = int(a.RayCount);
+                if (PropertyGrid::Int("Rays per pixel", rays, 1, 32))
+                {
+                    a.RayCount = uint32_t(rays);
+                    changed    = true;
+                }
+                changed |= PropertyGrid::Float("Ray radius (m)", a.RayRadius, .01f, .01f, 100, "%.2f", &d.RayRadius);
+                changed |= PropertyGrid::Float(
+                    "Denoiser strength", a.DenoiserStrength, .01f, 0, 1, "%.2f", &d.DenoiserStrength);
             }
-            changed |= PropertyGrid::Float("Radius (m)", a.Radius, .01f, .01f, 100, "%.2f", &d.Radius);
-            changed |= PropertyGrid::Float("Intensity", a.Intensity, .01f, 0, 4, "%.2f", &d.Intensity);
-            changed |= PropertyGrid::Float("Power", a.Power, .01f, .01f, 8, "%.2f", &d.Power);
-            changed |= PropertyGrid::Float("Falloff", a.Falloff, .01f, .01f, 1, "%.2f", &d.Falloff);
-            changed |= PropertyGrid::Float("Thickness", a.Thickness, .01f, 0, 1, "%.2f", &d.Thickness);
+            else
+            {
+                int slices = int(a.Slices), steps = int(a.Steps);
+                if (PropertyGrid::Int("Slices", slices, 1, 16))
+                {
+                    a.Slices = uint32_t(slices);
+                    changed  = true;
+                }
+                if (PropertyGrid::Int("Steps", steps, 1, 32))
+                {
+                    a.Steps = uint32_t(steps);
+                    changed = true;
+                }
+                changed |= PropertyGrid::Float("Radius (m)", a.Radius, .01f, .01f, 100, "%.2f", &d.Radius);
+                changed |= PropertyGrid::Float("Intensity", a.Intensity, .01f, 0, 4, "%.2f", &d.Intensity);
+                changed |= PropertyGrid::Float("Power", a.Power, .01f, .01f, 8, "%.2f", &d.Power);
+                changed |= PropertyGrid::Float("Falloff", a.Falloff, .01f, .01f, 1, "%.2f", &d.Falloff);
+                changed |= PropertyGrid::Float("Thickness", a.Thickness, .01f, 0, 1, "%.2f", &d.Thickness);
+            }
             PropertyGrid::EndGroup();
         }
         if (PropertyGrid::BeginGroup("Global illumination"))

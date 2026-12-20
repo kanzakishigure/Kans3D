@@ -604,7 +604,10 @@ namespace Kans
         }
         const bool earlyVelocity =
             (renderer.TraceShadows && renderer.World.Settings.RayTracedShadows.Denoise) ||
-            ssr || (view.Environment.AmbientOcclusion.Enabled && view.EffectiveAA != AntiAliasing::TAA);
+            ssr || (view.Environment.AmbientOcclusion.Enabled &&
+                    (view.EffectiveAA != AntiAliasing::TAA ||
+                     (view.Environment.AmbientOcclusion.Method == AmbientOcclusionMethod::RayTraced &&
+                      view.Assets && RayTracingScene::Available(*renderer.GetDevice(), renderer.World))));
         if (earlyVelocity)
             renderer.BuildVelocity(graph, RenderFrame::VelocityPass::Prepass);
         if (renderer.TraceShadows)
