@@ -156,6 +156,13 @@ namespace Kans
         aim.CreateName  = "Aim Constraint";
         aim.CreateOrder = 20;
         aim.Create      = aim.Add;
+        auto& parentConstraint = registry.Register<MultiParentConstraintComponent>(
+            "Multi-Parent Constraint", ICON_FA_CROSSHAIRS, "Animation");
+        parentConstraint.Draw        = DrawMultiParentConstraint;
+        parentConstraint.IconRank    = 9;
+        parentConstraint.CreateName  = "Multi-Parent Constraint";
+        parentConstraint.CreateOrder = 21;
+        parentConstraint.Create      = parentConstraint.Add;
 
         auto& shapeKeys    = registry.Register<ShapeKeysComponent>("Shape Keys", ICON_FA_FACE_SMILE, "Animation");
         shapeKeys.IconRank = 8;

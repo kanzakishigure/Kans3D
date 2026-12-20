@@ -177,6 +177,11 @@ namespace Kans
         void BeginTransformConstraintFrame() { m_ConstraintsVisible = false; }
         void ResetTransformConstraints();
         bool ResolveConstraintSource(const struct TransformConstraintSource&, glm::mat4&) const;
+        bool SetParentOffset(Entity, size_t);
+        bool AddParentSource(Entity, struct ParentSource);
+        bool SwitchSpace(Entity, size_t);
+        bool SwitchSpace(Entity, UUID sourceID);
+        bool HandleSpaceEvent(Entity, const struct AnimationEvent&);
         bool GetAimConstraintTarget(Entity, glm::vec3&) const;
         const std::vector<std::string>& GetConstraintWarnings() const { return m_ConstraintWarnings; }
         void                           ApplyModelPose(Entity root,
@@ -472,6 +477,7 @@ namespace Kans
         void                                 OnEditableMeshRemoved(entt::registry&, entt::entity entity);
         glm::mat4                            ConstraintLocalTransform(Entity) const;
         std::map<UUID, glm::quat>            m_ConstraintRotations, m_PreviousConstraintRotations;
+        std::map<UUID, glm::vec3>            m_ConstraintPositions;
         enum class ConstraintVisit
         {
             Visiting,

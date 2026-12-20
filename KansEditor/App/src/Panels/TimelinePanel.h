@@ -75,6 +75,7 @@ namespace Kans
         // Keys the entity's transform (or its offset from where preview started, for a relative
         // track) at the playhead on its binding's transform track, creating them as needed.
         bool KeyTransform(Entity entity);
+        void RecordSpace(size_t track, double time, uint32_t source);
 
         // Audio tracks, as the menus and drops add them: a track (2D when `binding` is empty) and a
         // clip at `start` (seconds), sized to the clip's length; the reason when it is refused.
@@ -136,6 +137,7 @@ namespace Kans
             Binding,
             Transform,
             Animation,
+            Space,
             Activation,
             Particle,
             Property,

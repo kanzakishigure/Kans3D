@@ -530,6 +530,63 @@ namespace Kans
         }
     }
 
+    static std::optional<size_t> SpaceIndex(Entity e, UUID id)
+    {
+        if (e && e.HasComponent<MultiParentConstraintComponent>())
+        {
+            const auto& c = e.GetComponent<MultiParentConstraintComponent>();
+            const auto index = c.FindSource(id);
+            if (index < c.Sources.size())
+                return index;
+        }
+        return std::nullopt;
+    }
+
+    static std::string SpaceLabel(Scene* scene, Entity e, size_t index)
+    {
+        if (e && e.HasComponent<MultiParentConstraintComponent>())
+        {
+            auto& sources = e.GetComponent<MultiParentConstraintComponent>().Sources;
+            if (index < sources.size())
+            {
+                auto& v = sources[index];
+                if (auto target = scene->GetEntityByUUID(v.Entity))
+                    return target.GetComponent<TagComponent>().Tag + (v.Joint.empty() ? "" : " / " + v.Joint);
+            }
+        }
+        return "Source " + std::to_string(index + 1);
+    }
+    void TimelinePanel::RecordSpace(size_t track, double time, uint32_t source)
+    {
+        if (IsReadOnly() || track >= m_Data.Spaces.size() || !(time >= 0 && time <= m_Data.Length))
+            return;
+        auto e = BoundEntity(m_Data.Spaces[track].Binding);
+        if (!e)
+            return;
+        if (m_Player)
+            m_Player->RestoreBoundState();
+        m_Player.reset();
+        m_PlayerDirty = true;
+        auto  sample  = m_Data;
+        auto& keys    = sample.Spaces[track].Keys;
+        keys.erase(std::remove_if(keys.begin(), keys.end(), [&](auto& k) { return k.Time >= time; }), keys.end());
+        TimelinePlayer player(*GetScene(), m_Owner, CreateRef<TimelineAsset>(sample));
+        if (!player.Evaluate(time) || !GetScene()->SetParentOffset(e, source))
+        {
+            player.RestoreBoundState();
+            m_Status = "Cannot resolve space at this time.";
+            return;
+        }
+        auto v = e.GetComponent<MultiParentConstraintComponent>().Sources[source];
+        player.RestoreBoundState();
+        auto& dest = m_Data.Spaces[track].Keys;
+        auto  it   = std::lower_bound(dest.begin(), dest.end(), time, [](auto& k, double t) { return k.Time < t; });
+        if (it == dest.end() || it->Time != time)
+            it = dest.insert(it, SpaceSwitchKey {time});
+        *it        = {time, v.ID, v.Offset, v.Rotation, it->Transition};
+        m_Selected = {RowKind::Space, track, size_t(it - dest.begin()), time};
+        Changed();
+    }
     bool TimelinePanel::KeyTransform(Entity entity)
     {
         auto* c = Component();
@@ -582,6 +639,9 @@ namespace Kans
             for (size_t i = 0; i < m_Data.Animations.size(); ++i)
                 if (m_Data.Animations[i].Binding == id)
                     rows.push_back({RowKind::Animation, i, id});
+            for (size_t i = 0; i < m_Data.Spaces.size(); ++i)
+                if (m_Data.Spaces[i].Binding == id)
+                    rows.push_back({RowKind::Space, i, id});
             for (size_t i = 0; i < m_Data.Activations.size(); ++i)
                 if (m_Data.Activations[i].Binding == id)
                     rows.push_back({RowKind::Activation, i, id});
@@ -1272,6 +1332,9 @@ namespace Kans
                 case RowKind::Animation:
                     label = "    Animation";
                     break;
+                case RowKind::Space:
+                    label = "    Space switches";
+                    break;
                 case RowKind::Activation:
                     label = "    Active";
                     break;
@@ -1375,8 +1438,9 @@ namespace Kans
                                                         [&](const auto& t) { return t.Binding == id; }),
                                          tracks.end());
                         };
-                        erase(m_Data.Transforms), erase(m_Data.Animations), erase(m_Data.Activations),
-                            erase(m_Data.Properties), erase(m_Data.Particles), erase(m_Data.Audio);
+                        erase(m_Data.Transforms), erase(m_Data.Animations), erase(m_Data.Spaces),
+                            erase(m_Data.Activations), erase(m_Data.Properties), erase(m_Data.Particles),
+                            erase(m_Data.Audio);
                         m_Data.Bindings.erase(m_Data.Bindings.begin() + long(row.Track));
                         m_Selected = {};
                         Changed();
@@ -1392,6 +1456,9 @@ namespace Kans
                             break;
                         case RowKind::Animation:
                             m_Data.Animations.erase(m_Data.Animations.begin() + long(row.Track));
+                            break;
+                        case RowKind::Space:
+                            m_Data.Spaces.erase(m_Data.Spaces.begin() + long(row.Track));
                             break;
                         case RowKind::Activation:
                             m_Data.Activations.erase(m_Data.Activations.begin() + long(row.Track));
@@ -1459,6 +1526,9 @@ namespace Kans
             m_Data.Transforms.push_back({binding, false}), Changed();
         if (ImGui::MenuItem(ICON_FA_PERSON_RUNNING "  Animation track"))
             m_Data.Animations.push_back({binding}), Changed();
+        if (std::none_of(m_Data.Spaces.begin(), m_Data.Spaces.end(), [&](auto& t) { return t.Binding == binding; }) &&
+            ImGui::MenuItem("Space switch track"))
+            m_Data.Spaces.push_back({binding}), Changed();
         if (ImGui::MenuItem(ICON_FA_EYE "  Activation track"))
             m_Data.Activations.push_back({binding, {{0, m_Data.Length}}}), Changed();
         if (ImGui::MenuItem(ICON_FA_MUSIC "  Audio track"))
@@ -1749,10 +1819,10 @@ namespace Kans
             m_Drag       = kind;
             m_DragOffset = ToTime(io.MousePos.x) - anchor;
         };
-        const auto diamond = [&](double time, bool selected) {
+        const auto diamond = [&](double time, bool selected, bool missing = false) {
             const float x = ToX(time), r = half * 0.9f;
             draw->AddQuadFilled(
-                {x, mid - r}, {x + r, mid}, {x, mid + r}, {x - r, mid}, Color(selected ? p.Accent : p.Text, 0.9f));
+                {x, mid - r}, {x + r, mid}, {x, mid + r}, {x - r, mid}, Color(missing ? p.Warning : selected ? p.Accent : p.Text, 0.9f));
             return std::abs(io.MousePos.x - x) <= r + 2 && std::abs(io.MousePos.y - mid) <= r + 2;
         };
         const auto bar = [&](double start, double end, const ImVec4& color, bool selected, const char* text,
@@ -1836,6 +1906,24 @@ namespace Kans
                               part == DragKind::End ? clip.End : clip.Start);
                     if (part == DragKind::Start || part == DragKind::End)
                         ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+                }
+                break;
+            }
+            case RowKind::Space: {
+                auto& track = m_Data.Spaces[row.Track];
+                auto bound = BoundEntity(track.Binding);
+                for (size_t i = 0; i < track.Keys.size(); ++i)
+                {
+                    auto& key = track.Keys[i];
+                    auto index = SpaceIndex(bound, key.SourceID);
+                    if (diamond(key.Time,
+                                m_Selected.Kind == RowKind::Space && m_Selected.Track == row.Track &&
+                                    m_Selected.Item == i, !index) &&
+                        hovered && clicked)
+                        press({RowKind::Space, row.Track, i, key.Time}, DragKind::None, key.Time);
+                    draw->AddText({ToX(key.Time) + half + 3, mid - ImGui::GetFontSize() * .5f},
+                                  Color(index ? p.Text : p.Warning),
+                                  index ? SpaceLabel(GetScene(), bound, *index).c_str() : "Missing source");
                 }
                 break;
             }
@@ -2129,6 +2217,23 @@ namespace Kans
                         ImGui::EndMenu();
                     }
                     break;
+                case RowKind::Space: {
+                    auto e = BoundEntity(row.Binding);
+                    if (e && e.HasComponent<MultiParentConstraintComponent>() &&
+                        ImGui::BeginMenu("Switch to source here"))
+                    {
+                        auto count = e.GetComponent<MultiParentConstraintComponent>().Sources.size();
+                        for (uint32_t i = 0; i < count; ++i)
+                        {
+                            ImGui::PushID(int(i));
+                            if (ImGui::MenuItem(SpaceLabel(GetScene(), e, i).c_str()))
+                                RecordSpace(row.Track, m_Time, i);
+                            ImGui::PopID();
+                        }
+                        ImGui::EndMenu();
+                    }
+                    break;
+                }
                 case RowKind::Activation:
                     if (ImGui::MenuItem(ICON_FA_PLUS "  Add active range here"))
                         m_Data.Activations[row.Track].Ranges.push_back({t, std::min(m_Data.Length, t + 1)}), Changed();
@@ -2327,6 +2432,21 @@ namespace Kans
                         PropertyGrid::EndGroup();
                     }
                     break;
+                case RowKind::Space:
+                    if (PropertyGrid::BeginGroup("Space switch"))
+                    {
+                        auto& key = m_Data.Spaces[s.Track].Keys[s.Item];
+                        time("Transition", key.Transition);
+                        PropertyGrid::BeginFree();
+                        auto index = SpaceIndex(BoundEntity(m_Data.Spaces[s.Track].Binding), key.SourceID);
+                        if (!index)
+                            ImGui::TextColored(EditorTheme::Colors().Warning, "Missing source");
+                        else if (ImGui::Button("Recompute compensation"))
+                            RecordSpace(s.Track, key.Time, uint32_t(*index));
+                        PropertyGrid::EndFree();
+                        PropertyGrid::EndGroup();
+                    }
+                    break;
                 case RowKind::Activation:
                     if (PropertyGrid::BeginGroup("Active range"))
                     {
@@ -2437,6 +2557,9 @@ namespace Kans
                 break;
             case RowKind::Animation:
                 m_Data.Animations[s.Track].Clips.erase(m_Data.Animations[s.Track].Clips.begin() + long(s.Item));
+                break;
+            case RowKind::Space:
+                m_Data.Spaces[s.Track].Keys.erase(m_Data.Spaces[s.Track].Keys.begin() + long(s.Item));
                 break;
             case RowKind::Activation:
                 m_Data.Activations[s.Track].Ranges.erase(m_Data.Activations[s.Track].Ranges.begin() + long(s.Item));

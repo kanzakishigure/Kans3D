@@ -53,6 +53,8 @@ namespace Kans::ComponentEditors
     void DrawJointLimits(DebugDraw&, Scene&, Entity);
     void DrawIK(Entity entity, ComponentUI& ui);
     void DrawAimConstraint(Entity entity, ComponentUI& ui);
+    void DrawParentLines(Scene&, Entity, const std::function<void(glm::vec3, glm::vec3, ImU32, float)>&);
+    void DrawMultiParentConstraint(Entity entity, ComponentUI& ui);
     void DrawShapeKeys(Entity entity, ComponentUI& ui);
     void DrawTimelinePlayer(Entity entity, ComponentUI& ui);
     // Audio (AudioComponentEditors.cpp).

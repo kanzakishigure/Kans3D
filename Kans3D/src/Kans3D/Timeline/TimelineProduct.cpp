@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "TimelineProduct.h"
+#include "Kans3D/Scene/TransformConstraints.h"
 #include <cstring>
 #include <set>
 #include "Kans3D/VFX/VfxSystemAsset.h"
@@ -51,6 +52,10 @@ namespace Kans
             for (const auto& t : d.Properties)
                 if (t.Binding == binding.ID)
                     curve(t.Curve);
+            for (auto& t : d.Spaces)
+                if (t.Binding == binding.ID)
+                    for (auto& k : t.Keys)
+                        add(k.Time);
             for (const auto& t : d.Activations)
                 if (t.Binding == binding.ID)
                     for (const auto& r : t.Ranges)
@@ -86,9 +91,9 @@ namespace Kans
         auto text = [](const std::string& s) { return s.size() <= 4096 && s.find('\0') == std::string::npos; };
         if (!std::isfinite(d.Length) || d.Length < 0 || !std::isfinite(d.FrameRate) || d.FrameRate <= 0)
             return error("invalid length or frame rate");
-        if (d.Bindings.size() > 4096 || d.Transforms.size() + d.Properties.size() + d.Activations.size() +
-                                                d.Animations.size() + d.Particles.size() + d.Events.size() +
-                                                d.CameraCuts.size() + d.Audio.size() >
+        if (d.Bindings.size() > 4096 || d.Spaces.size() + d.Transforms.size() + d.Properties.size() +
+                                                d.Activations.size() + d.Animations.size() + d.Particles.size() +
+                                                d.Events.size() + d.CameraCuts.size() + d.Audio.size() >
                                             65536)
             return error("too many bindings or tracks");
         std::set<std::string> ids, names;
@@ -146,6 +151,21 @@ namespace Kans
                 !properties.insert(t.Binding + "\n" + t.Path).second || !curve(t.Curve))
                 return error(
                     "unknown binding, duplicate property, invalid property source or invalid/unsorted property keys");
+        }
+        std::set<std::string> spaces;
+        for (auto& t : d.Spaces)
+        {
+            if (!known(t) || !spaces.insert(t.Binding).second)
+                return error("unknown or duplicate space binding");
+            double last = -1;
+            for (auto& k : t.Keys)
+            {
+                if (!(k.Time > last && k.Time <= d.Length && k.Time >= 0) || !std::isfinite(k.Transition) ||
+                    k.Transition < 0 || !uint64_t(k.SourceID) || !finite(glm::vec4(k.Offset, 0)) ||
+                    !(std::abs(glm::length(k.Rotation) - 1) < .001f))
+                    return error("invalid space key");
+                last = k.Time;
+            }
         }
         for (const auto& t : d.Activations)
         {
@@ -345,6 +365,7 @@ namespace Kans
         for (auto key : {"Bindings",
                          "Transforms",
                          "Properties",
+                         "Spaces",
                          "Activations",
                          "Animations",
                          "Particles",
@@ -398,6 +419,25 @@ namespace Kans
             else
                 v["Keys"] = Curve(t.Curve);
             n["Properties"].push_back(v);
+        }
+        for (auto& t : d.Spaces)
+        {
+            YAML::Node v;
+            v["Binding"] = t.Binding;
+            v["Keys"]    = YAML::Node(YAML::NodeType::Sequence);
+            for (auto& k : t.Keys)
+            {
+                YAML::Node a;
+                a["Time"]       = k.Time;
+                a["SourceID"] = uint64_t(k.SourceID);
+                a["Transition"] = k.Transition;
+                for (int i = 0; i < 3; i++)
+                    a["Offset"].push_back(k.Offset[i]);
+                for (int i = 0; i < 4; i++)
+                    a["Rotation"].push_back(k.Rotation[i]);
+                v["Keys"].push_back(a);
+            }
+            n["Spaces"].push_back(v);
         }
         for (const auto& t : d.Activations)
         {
@@ -521,6 +561,7 @@ namespace Kans
         for (auto key : {"Bindings",
                          "Transforms",
                          "Properties",
+                         "Spaces",
                          "Activations",
                          "Animations",
                          "Particles",
@@ -571,6 +612,34 @@ namespace Kans
                                         v["Path"].as<std::string>(),
                                         Curve(v["Keys"]),
                                         source == "TimelineTime"});
+            }
+        if (n["Spaces"])
+            for (const auto& v : n["Spaces"])
+            {
+                SpaceSwitchTrack t;
+                t.Binding = v["Binding"].as<std::string>();
+                Sequence(v["Keys"]);
+                for (const auto& a : v["Keys"])
+                {
+                    SpaceSwitchKey k;
+                    k.Time       = a["Time"].as<double>();
+                    if (a["SourceID"])
+                        k.SourceID = UUID(a["SourceID"].as<uint64_t>());
+                    else
+                    {
+                        const auto slot = a["Source"].as<uint32_t>();
+                        if (slot >= 256)
+                            throw std::runtime_error("Timeline: invalid legacy space index");
+                        k.SourceID = LegacyParentSourceID(slot);
+                    }
+                    k.Transition = a["Transition"].as<double>(0);
+                    for (int i = 0; i < 3; i++)
+                        k.Offset[i] = a["Offset"][i].as<float>();
+                    for (int i = 0; i < 4; i++)
+                        k.Rotation[i] = a["Rotation"][i].as<float>();
+                    t.Keys.push_back(k);
+                }
+                d.Spaces.push_back(t);
             }
         if (n["Activations"])
             for (const auto& v : n["Activations"])

@@ -36,6 +36,24 @@ namespace Kans
             for (const auto& [binding, id] : spawned)
                 scene.ResetSecondaryMotion(scene.GetEntityByUUID(id));
         }
+        // Editing a source list during preview must not resurrect removed slots on seek or stop.
+        // Use live membership and order, but recover authored weights and offsets by local ID.
+        MultiParentConstraintComponent SpaceBase(Entity e, const MultiParentConstraintComponent& captured)
+        {
+            auto result = captured;
+            if (!e.HasComponent<MultiParentConstraintComponent>())
+                return result;
+            const auto& live = e.GetComponent<MultiParentConstraintComponent>().Sources;
+            result.Sources.resize(live.size());
+            for (size_t i = 0; i < live.size(); ++i)
+            {
+                if (i < captured.Sources.size() && captured.Sources[i].ID == live[i].ID)
+                    continue;
+                const auto index = captured.FindSource(live[i].ID);
+                result.Sources[i] = index < captured.Sources.size() ? captured.Sources[index] : live[i];
+            }
+            return result;
+        }
         AnimatorComponent RuntimeCopy(const AnimatorComponent& a)
         {
             AnimatorComponent b(a);
@@ -118,6 +136,7 @@ namespace Kans
             std::optional<Animator>                                                       AnimatorValue;
             std::optional<ModelPoseComponent>                                             ModelPose;
             std::optional<AimConstraintComponent>                                         AimConstraint;
+            std::optional<MultiParentConstraintComponent>                                 MultiParentConstraint;
             std::optional<IKComponent>                                                    IK;
             Ref<IKRuntime>                                                                IKState;
             std::optional<MaterialParameterDriversComponent>                              Drivers;
@@ -220,6 +239,7 @@ namespace Kans
         Save(e, s.ModelPose);
         Save(e, s.Drivers);
         Save(e, s.AimConstraint);
+        Save(e, s.MultiParentConstraint);
         Save(e, s.IK);
         if (s.IK)
             s.IKState = e.GetComponent<IKComponent>().Runtime;
@@ -385,6 +405,10 @@ namespace Kans
                     e.PatchComponent<AnimatorComponent>([](auto&) {});
                 Restore(e, s.ModelPose);
                 Restore(e, s.AimConstraint);
+                if (s.MultiParentConstraint && e.HasComponent<MultiParentConstraintComponent>())
+                    e.SetComponent<MultiParentConstraintComponent>(SpaceBase(e, *s.MultiParentConstraint));
+                else
+                    Restore(e, s.MultiParentConstraint);
                 Restore(e, s.IK);
                 if (s.IK)
                     e.GetComponent<IKComponent>().Runtime = s.IKState;
@@ -915,6 +939,52 @@ namespace Kans
                 }
                 e.SetComponent<TransformComponent>(result);
             }
+        // Reconstruct from the captured binding, never from the previous sample.
+        for (const auto& track : data.Spaces)
+            if (auto e = entity(track.Binding))
+            {
+                auto& base = m_State->Entities.at(e.GetUUID()).MultiParentConstraint;
+                if (!base)
+                    continue;
+                auto c = SpaceBase(e, *base);
+                for (size_t i = 0; i < track.Keys.size(); ++i)
+                {
+                    const auto& key = track.Keys[i];
+                    if (key.Time > t)
+                        break;
+                    const auto index = c.FindSource(key.SourceID);
+                    if (index == c.Sources.size())
+                        continue;
+                    // An unresolved key must not interrupt the preceding transition.
+                    double sample = t;
+                    if (t > key.Time && key.Transition > 0)
+                        for (size_t j = i + 1; j < track.Keys.size() && track.Keys[j].Time < t; ++j)
+                            if (c.FindSource(track.Keys[j].SourceID) < c.Sources.size())
+                            {
+                                sample = track.Keys[j].Time;
+                                break;
+                            }
+                    float fraction = key.Transition > 0 && sample < key.Time + key.Transition ?
+                                         float((sample - key.Time) / key.Transition) :
+                                         1.f;
+                    float total    = 0;
+                    for (auto& source : c.Sources)
+                        total += source.Weight;
+                    for (auto& source : c.Sources)
+                        source.Weight = total > 0 ? (source.Weight / total) * (1 - fraction) : 0;
+                    auto& target = c.Sources[index];
+                    target.Weight += fraction;
+                    // The target may already be in the old blend with a different offset.
+                    const float share = target.Weight > 0 ? fraction / target.Weight : 0;
+                    target.Offset = share == 1 ? key.Offset : glm::mix(target.Offset, key.Offset, share);
+                    target.Rotation = share == 1 ? key.Rotation : glm::slerp(target.Rotation, key.Rotation, share);
+                    if (total == 0)
+                        c.Weight *= fraction;
+                    else
+                        c.Weight = glm::mix(c.Weight, base->Weight, fraction);
+                }
+                e.SetComponent<MultiParentConstraintComponent>(c);
+            }
         for (const auto& tr : data.Activations)
             if (auto e = entity(tr.Binding))
             {
@@ -1041,7 +1111,7 @@ namespace Kans
                         e.GetComponent<CameraComponent>().Primary = false;
                 target.GetComponent<CameraComponent>().Primary = true;
             }
-        if (!m_Scene.m_DeferIK && !m_State->LiveAdvance)
+        if (!m_Scene.m_DeferIK && (!m_State->LiveAdvance || !data.Spaces.empty()))
             m_Scene.UpdateTransformConstraints(0);
         m_Scene.UpdateBounds();
         return true;

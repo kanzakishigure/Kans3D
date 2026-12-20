@@ -72,20 +72,19 @@ namespace Kans
                     x->second.BoxCollider != y->second.BoxCollider ||
                     x->second.SphereCollider != y->second.SphereCollider ||
                     x->second.CapsuleCollider != y->second.CapsuleCollider ||
-                    x->second.MeshCollider != y->second.MeshCollider ||
-                    x->second.Volume != y->second.Volume ||
+                    x->second.MeshCollider != y->second.MeshCollider || x->second.Volume != y->second.Volume ||
                     x->second.IrradianceVolume != y->second.IrradianceVolume ||
                     x->second.ReflectionProbe != y->second.ReflectionProbe ||
-                    x->second.GlobalWind != y->second.GlobalWind ||
-                    !(x->second.AudioSource == y->second.AudioSource) || x->second.MusicSet != y->second.MusicSet ||
+                    x->second.GlobalWind != y->second.GlobalWind || !(x->second.AudioSource == y->second.AudioSource) ||
+                    x->second.MusicSet != y->second.MusicSet ||
                     x->second.AudioReverbZone != y->second.AudioReverbZone ||
                     x->second.ForceField != y->second.ForceField || x->second.Ragdoll != y->second.Ragdoll ||
                     x->second.Particles != y->second.Particles || x->second.Vehicle != y->second.Vehicle ||
                     x->second.CharacterController != y->second.CharacterController ||
+                    x->second.MultiParentConstraint != y->second.MultiParentConstraint ||
                     x->second.AimConstraint != y->second.AimConstraint || x->second.Joint != y->second.Joint ||
-                    !(x->second.IK == y->second.IK) ||
-                    x->second.SpringBone != y->second.SpringBone || x->second.Cloth != y->second.Cloth ||
-                    x->second.MotionCollider != y->second.MotionCollider ||
+                    !(x->second.IK == y->second.IK) || x->second.SpringBone != y->second.SpringBone ||
+                    x->second.Cloth != y->second.Cloth || x->second.MotionCollider != y->second.MotionCollider ||
 
                     x->second.RenderCustomDepth != y->second.RenderCustomDepth ||
                     x->second.CustomStencil != y->second.CustomStencil ||
@@ -121,6 +120,7 @@ namespace Kans
         bool Same(const VideoPlayerComponent& a, const VideoPlayerComponent& b) { return a == b; }
         bool Same(const ActiveComponent& a, const ActiveComponent& b) { return a == b; }
         bool Same(const AimConstraintComponent& a, const AimConstraintComponent& b) { return a == b; }
+        bool Same(const MultiParentConstraintComponent& a, const MultiParentConstraintComponent& b) { return a == b; }
         bool Same(const IKComponent& a, const IKComponent& b) { return a == b; }
         bool Same(const ShapeKeysComponent& a, const ShapeKeysComponent& b) { return a == b; }
         bool Same(const RigidBodyComponent& a, const RigidBodyComponent& b) { return a == b; }
@@ -175,14 +175,14 @@ namespace Kans
                Same(a.Sprite, b.Sprite) && Same(a.Text, b.Text) && Same(a.UIScreen, b.UIScreen) &&
                Same(a.UIWorld, b.UIWorld) && Same(a.Model, b.Model) && Same(a.Editable, b.Editable) &&
                Same(a.Prefab, b.Prefab) && Same(a.PrefabParent, b.PrefabParent) && Same(a.Animator, b.Animator) &&
-               Same(a.IK, b.IK) && Same(a.AimConstraint, b.AimConstraint) && Same(a.Timeline, b.Timeline) &&
-               Same(a.Video, b.Video) && Same(a.Active, b.Active) && Same(a.ShapeKeys, b.ShapeKeys) &&
+               Same(a.IK, b.IK) && Same(a.MultiParentConstraint, b.MultiParentConstraint) &&
+               Same(a.AimConstraint, b.AimConstraint) && Same(a.Timeline, b.Timeline) && Same(a.Video, b.Video) &&
+               Same(a.Active, b.Active) && Same(a.ShapeKeys, b.ShapeKeys) &&
                Same(a.MaterialDrivers, b.MaterialDrivers) && Same(a.DirLight, b.DirLight) &&
-               Same(a.ReflectionProbe, b.ReflectionProbe) &&
-               Same(a.Volume, b.Volume) &&
-               Same(a.IrradianceVolume, b.IrradianceVolume) &&
-               Same(a.AreaLight, b.AreaLight) && Same(a.FogVolume, b.FogVolume) && Same(a.SpotLight, b.SpotLight) &&
-               Same(a.PointLight, b.PointLight) && Same(a.Script, b.Script) && Same(a.AudioSource, b.AudioSource) &&
+               Same(a.ReflectionProbe, b.ReflectionProbe) && Same(a.Volume, b.Volume) &&
+               Same(a.IrradianceVolume, b.IrradianceVolume) && Same(a.AreaLight, b.AreaLight) &&
+               Same(a.FogVolume, b.FogVolume) && Same(a.SpotLight, b.SpotLight) && Same(a.PointLight, b.PointLight) &&
+               Same(a.Script, b.Script) && Same(a.AudioSource, b.AudioSource) &&
                Same(a.AudioListener, b.AudioListener) && Same(a.MusicSet, b.MusicSet) &&
                Same(a.AudioReverbZone, b.AudioReverbZone) && Same(a.RigidBody, b.RigidBody) &&
                Same(a.BoxCollider, b.BoxCollider) && Same(a.SphereCollider, b.SphereCollider) &&
@@ -235,6 +235,7 @@ namespace Kans
             Kans::Capture(entity, item.Active);
             Kans::Capture(entity, item.IK);
             Kans::Capture(entity, item.AimConstraint);
+            Kans::Capture(entity, item.MultiParentConstraint);
             Kans::Capture(entity, item.ShapeKeys);
             Kans::Capture(entity, item.MaterialDrivers);
             Kans::Capture(entity, item.AudioSource);
@@ -358,6 +359,7 @@ namespace Kans
             Kans::Restore(entity, item.Prefab);
             Kans::Restore(entity, item.IK);
             Kans::Restore(entity, item.AimConstraint);
+            Kans::Restore(entity, item.MultiParentConstraint);
             Kans::Restore(entity, item.ShapeKeys);
             if (item.Animator)
                 entity.AddComponent<AnimatorComponent>(*item.Animator).InstanceID = item.Animator->InstanceID;

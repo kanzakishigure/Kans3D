@@ -44,6 +44,8 @@ namespace Kans
             return e.HasComponent<ActiveComponent>();
         if (name == "AimConstraintComponent")
             return e.HasComponent<AimConstraintComponent>();
+        if (name == "MultiParentConstraintComponent")
+            return e.HasComponent<MultiParentConstraintComponent>();
         if (name == "IKComponent")
             return e.HasComponent<IKComponent>();
         if (name == "ShapeKeysComponent")
@@ -265,6 +267,16 @@ namespace Kans
         }
         if (field == "AimConstraint.Active")
             return component(AimConstraintComponent {}, &AimConstraintComponent::Active);
+        if (field == "MultiParentConstraint.Weight")
+        {
+            if (write && !std::isfinite(value.x))
+                return false;
+            if (write)
+                value.x = std::clamp(value.x, 0.f, 1.f);
+            return component(MultiParentConstraintComponent {}, &MultiParentConstraintComponent::Weight);
+        }
+        if (field == "MultiParentConstraint.Active")
+            return component(MultiParentConstraintComponent {}, &MultiParentConstraintComponent::Active);
         if (field == "Transform.Position")
             return component(TransformComponent {}, &TransformComponent::Position);
         if (field == "Transform.Rotation")

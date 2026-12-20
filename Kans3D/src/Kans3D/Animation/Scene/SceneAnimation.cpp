@@ -481,6 +481,7 @@ namespace Kans
     {
         auto loadRequests = TrackLoadRequests();
         KANS_PROFILE_SCOPE("Scene animation and animator evaluation");
+        std::vector<std::pair<UUID, AnimationEvent>> switches;
         bool updatedPose = false;
         for (auto handle : m_Registry.view<AnimatorComponent>())
         {
@@ -560,6 +561,9 @@ namespace Kans
                                 (occurrence.Action.IsValid() ? occurrence.Action : occurrence.Clip).ToString() +
                                 " (invalid animation Audio payload)");
                     }
+            for (const auto& occurrence : a.Events)
+                if (!m_DeferIK && occurrence.Event && occurrence.Event->Name == "SwitchSpace")
+                    switches.emplace_back(root.GetUUID(), *occurrence.Event);
             updatedPose = true;
         }
         if (externalClock != true)
@@ -569,6 +573,8 @@ namespace Kans
         }
         else if (updatedPose)
             UpdateBounds();
+        for (auto& [id, event] : switches)
+            HandleSpaceEvent(GetEntityByUUID(id), event);
     }
     bool Scene::PreviewAnimation(Entity root, size_t layer, uint32_t state, double time)
     {

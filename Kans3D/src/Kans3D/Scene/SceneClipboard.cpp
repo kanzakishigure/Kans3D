@@ -351,6 +351,7 @@ namespace Kans::SceneClipboard
                     for (auto change : prefab["Overrides"])
                     {
                         aimReferences(change["AimConstraintComponent"]);
+                        aimReferences(change["MultiParentConstraintComponent"]);
                         springReferences(change["SpringBoneComponent"]);
                         springReferences(change["ClothComponent"]);
                         vehicleReferences(change["VehicleComponent"]);
@@ -362,6 +363,7 @@ namespace Kans::SceneClipboard
                 if (auto drivers = node["MaterialParameterDriversComponent"])
                     for (auto binding : drivers["Bindings"])
                         reference(binding["SourceEntity"]);
+                aimReferences(node["MultiParentConstraintComponent"]);
                 if (auto aim = node["AimConstraintComponent"])
                 {
                     reference(aim["UpObject"]);

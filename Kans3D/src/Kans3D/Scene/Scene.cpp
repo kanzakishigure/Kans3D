@@ -172,6 +172,9 @@ namespace Kans
         m_Registry.on_construct<AimConstraintComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_update<AimConstraintComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_destroy<AimConstraintComponent>().connect<&Scene::OnTransformChanged>(this);
+        m_Registry.on_construct<MultiParentConstraintComponent>().connect<&Scene::OnTransformChanged>(this);
+        m_Registry.on_update<MultiParentConstraintComponent>().connect<&Scene::OnTransformChanged>(this);
+        m_Registry.on_destroy<MultiParentConstraintComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_construct<IKComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_update<IKComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_destroy<IKComponent>().connect<&Scene::OnTransformChanged>(this);
@@ -580,6 +583,11 @@ namespace Kans
         m_DeferIK = false;
         ApplyDeferredIK(animationDelta);
         UpdateCloth(double(ts));
+        // Animator events can target other actors. Resolve them after both animation clocks and final IK.
+        for (auto handle : m_Registry.view<AnimatorComponent>())
+            for (const auto& occurrence : m_Registry.get<AnimatorComponent>(handle).Events)
+                if (occurrence.Event && occurrence.Event->Name == "SwitchSpace")
+                    HandleSpaceEvent(Entity {handle, this}, *occurrence.Event);
 
         {
             KANS_PROFILE_SCOPE("Native scripts on-update");
@@ -979,6 +987,7 @@ namespace Kans
         CopyComponent<AnimatorComponent>(source, copy);
         CopyComponent<IKComponent>(source, copy);
         CopyComponent<AimConstraintComponent>(source, copy);
+        CopyComponent<MultiParentConstraintComponent>(source, copy);
         CopyComponent<ShapeKeysComponent>(source, copy);
         CopyComponent<MaterialParameterDriversComponent>(source, copy);
         CopyComponent<TimelinePlayerComponent>(source, copy);
@@ -1141,6 +1150,8 @@ namespace Kans
             auto e = GetEntityByUUID(target);
             if (e.HasComponent<AimConstraintComponent>())
                 e.PatchComponent<AimConstraintComponent>([&](auto& c) { c.RemapEntities(springRemap); });
+            if (e.HasComponent<MultiParentConstraintComponent>())
+                e.PatchComponent<MultiParentConstraintComponent>([&](auto& c) { c.RemapEntities(springRemap); });
             if (e.HasComponent<VehicleComponent>())
                 e.PatchComponent<VehicleComponent>([&](auto& c) { c.RemapEntities(springRemap); });
             if (e.HasComponent<ClothComponent>())
@@ -1154,6 +1165,8 @@ namespace Kans
                         change.IK->RemapEntities(springRemap);
                     if (change.AimConstraint)
                         change.AimConstraint->RemapEntities(springRemap);
+                    if (change.MultiParentConstraint)
+                        change.MultiParentConstraint->RemapEntities(springRemap);
                     if (change.Vehicle)
                         change.Vehicle->RemapEntities(springRemap);
                     if (change.Cloth)
@@ -1364,6 +1377,9 @@ namespace Kans
 
     template<>
     void Scene::OnComponentAdd<AimConstraintComponent>(Entity, AimConstraintComponent&)
+    {}
+    template<>
+    void Scene::OnComponentAdd<MultiParentConstraintComponent>(Entity, MultiParentConstraintComponent&)
     {}
     template<>
     void Scene::OnComponentAdd<IKComponent>(Entity, IKComponent&)

@@ -1,5 +1,7 @@
 #include <imgui.h>
 #include <algorithm>
+#include "Kans3D/Animation/AnimatorComponent.h"
+#include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Scene/Components.h"
 #include "ComponentEditors.h"
 #include "UI/EditorIcons.h"
@@ -7,6 +9,111 @@
 
 namespace Kans::ComponentEditors
 {
+    bool JointCombo(const char* label, std::string& joint, const SkeletonData* skeleton)
+    {
+        if (!PropertyGrid::Row(label))
+            return false;
+        ImGui::PushID(label);
+        bool changed = false;
+        if (ImGui::BeginCombo("##joint", joint.empty() ? "(none)" : joint.c_str(), ImGuiComboFlags_HeightLarge))
+        {
+            if (ImGui::Selectable("(none)", joint.empty()))
+                joint.clear(), changed = true;
+            if (skeleton)
+                for (const auto& j : skeleton->Joints)
+                    if (ImGui::Selectable(j.Name.c_str(), j.Name == joint))
+                        joint = j.Name, changed = true;
+            ImGui::EndCombo();
+        }
+        ImGui::PopID();
+        return changed;
+    }
+
+    void DrawMultiParentConstraint(Entity entity, ComponentUI& ui)
+    {
+        auto scene = ui.GetScene();
+        if (!scene)
+            return;
+        entity.PatchComponent<MultiParentConstraintComponent>([&](auto& c) {
+            if (PropertyGrid::Begin("##parent"))
+            {
+                PropertyGrid::Checkbox("Active", c.Active);
+                PropertyGrid::Checkbox("Maintain offset", c.MaintainOffset);
+                PropertyGrid::Float("Weight", c.Weight, .01f, 0, 1);
+                auto axes = [](const char* label, glm::bvec3& flags) {
+                    if (PropertyGrid::Row(label))
+                    {
+                        ImGui::PushID(label);
+                        ImGui::Checkbox("X", &flags.x);
+                        ImGui::SameLine();
+                        ImGui::Checkbox("Y", &flags.y);
+                        ImGui::SameLine();
+                        ImGui::Checkbox("Z", &flags.z);
+                        ImGui::PopID();
+                    }
+                };
+                axes("Position", c.PositionAxes);
+                axes("Rotation", c.RotationAxes);
+                PropertyGrid::End();
+            }
+            if (PropertyGrid::BeginGroup("Sources"))
+            {
+                auto strongest = std::max_element(
+                    c.Sources.begin(), c.Sources.end(), [](auto& a, auto& b) { return a.Weight < b.Weight; });
+                size_t selected = strongest - c.Sources.begin();
+                for (size_t i = 0; i < c.Sources.size(); ++i)
+                {
+                    auto& v      = c.Sources[i];
+                    auto  target = scene->GetEntityByUUID(v.Entity);
+                    ImGui::PushID(int(i));
+                    PropertyGrid::BeginFree();
+                    ImGui::Separator();
+                    ImGui::TextColored(i == selected && v.Weight > 0 ? EditorTheme::Colors().Accent :
+                                                                       EditorTheme::Colors().Text,
+                                       "%s",
+                                       target ? target.GetComponent<TagComponent>().Tag.c_str() : "Unassigned");
+                    ImGui::SameLine();
+                    bool remove = ImGui::SmallButton(ICON_FA_TRASH " Remove");
+                    PropertyGrid::EndFree();
+                    uint64_t id      = v.Entity;
+                    bool     changed = EntityField("Target", id, scene);
+                    if (changed)
+                    {
+                        v.Entity = UUID(id);
+                        v.Joint.clear();
+                    }
+                    PropertyGrid::Float("Source weight", v.Weight, .01f, 0, 1000);
+                    auto root = target ? scene->GetDeformationRoot(target) : Entity {};
+                    if (!root)
+                        root = target;
+                    Ref<const SkeletonAsset> skeleton;
+                    if (root && root.HasComponent<AnimatorComponent>())
+                        skeleton = root.GetComponent<AnimatorComponent>().SkeletonSource;
+                    else if (root && root.HasComponent<ModelPoseComponent>())
+                        skeleton = root.GetComponent<ModelPoseComponent>().SkeletonSource;
+                    changed |= JointCombo("Joint", v.Joint, skeleton ? &skeleton->GetData() : nullptr);
+                    PropertyGrid::Vec3("Position offset", v.Offset);
+                    auto angles = glm::degrees(glm::eulerAngles(v.Rotation));
+                    if (PropertyGrid::Vec3("Rotation degrees", angles))
+                        v.Rotation = glm::quat(glm::radians(angles));
+                    PropertyGrid::BeginFree();
+                    if (ImGui::SmallButton("Set offset") || (changed && c.MaintainOffset))
+                        scene->SetParentOffset(entity, i);
+                    PropertyGrid::EndFree();
+                    ImGui::PopID();
+                    if (remove)
+                        c.Sources.erase(c.Sources.begin() + i--);
+                }
+                PropertyGrid::BeginFree();
+                if (c.Sources.size() < 256 && ImGui::SmallButton(ICON_FA_PLUS " Source"))
+                    c.Sources.emplace_back();
+                for (auto& warning : scene->GetConstraintWarnings())
+                    ImGui::TextWrapped("%s", warning.c_str());
+                PropertyGrid::EndFree();
+                PropertyGrid::EndGroup();
+            }
+        });
+    }
     void DrawAimConstraint(Entity entity, ComponentUI& ui)
     {
         const AimConstraintComponent defaults;

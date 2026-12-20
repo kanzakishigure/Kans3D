@@ -56,20 +56,19 @@ namespace Kans
                     x->second.BoxCollider != y->second.BoxCollider ||
                     x->second.SphereCollider != y->second.SphereCollider ||
                     x->second.CapsuleCollider != y->second.CapsuleCollider ||
-                    x->second.MeshCollider != y->second.MeshCollider ||
-                    x->second.Volume != y->second.Volume ||
+                    x->second.MeshCollider != y->second.MeshCollider || x->second.Volume != y->second.Volume ||
                     x->second.IrradianceVolume != y->second.IrradianceVolume ||
                     x->second.ReflectionProbe != y->second.ReflectionProbe ||
-                    x->second.GlobalWind != y->second.GlobalWind ||
-                    !(x->second.AudioSource == y->second.AudioSource) || x->second.MusicSet != y->second.MusicSet ||
+                    x->second.GlobalWind != y->second.GlobalWind || !(x->second.AudioSource == y->second.AudioSource) ||
+                    x->second.MusicSet != y->second.MusicSet ||
                     x->second.AudioReverbZone != y->second.AudioReverbZone ||
                     x->second.ForceField != y->second.ForceField || x->second.Ragdoll != y->second.Ragdoll ||
                     x->second.Particles != y->second.Particles || x->second.Vehicle != y->second.Vehicle ||
                     x->second.CharacterController != y->second.CharacterController ||
+                    x->second.MultiParentConstraint != y->second.MultiParentConstraint ||
                     x->second.AimConstraint != y->second.AimConstraint || x->second.Joint != y->second.Joint ||
-                    !(x->second.IK == y->second.IK) ||
-                    x->second.SpringBone != y->second.SpringBone || x->second.Cloth != y->second.Cloth ||
-                    x->second.MotionCollider != y->second.MotionCollider ||
+                    !(x->second.IK == y->second.IK) || x->second.SpringBone != y->second.SpringBone ||
+                    x->second.Cloth != y->second.Cloth || x->second.MotionCollider != y->second.MotionCollider ||
 
                     x->second.RenderCustomDepth != y->second.RenderCustomDepth ||
                     x->second.CustomStencil != y->second.CustomStencil ||
@@ -250,6 +249,10 @@ namespace Kans
             change.AimConstraint =
                 part.HasComponent<AimConstraintComponent>() ?
                     std::optional<AimConstraintComponent>(part.GetComponent<AimConstraintComponent>()) :
+                    std::nullopt;
+            change.MultiParentConstraint =
+                part.HasComponent<MultiParentConstraintComponent>() ?
+                    std::optional<MultiParentConstraintComponent>(part.GetComponent<MultiParentConstraintComponent>()) :
                     std::nullopt;
             change.IK = part.HasComponent<IKComponent>() ? std::optional<IKComponent>(part.GetComponent<IKComponent>()) :
                                                          std::nullopt;
@@ -677,6 +680,15 @@ namespace Kans
             }
             else if (entity.HasComponent<AimConstraintComponent>())
                 entity.RemoveComponent<AimConstraintComponent>();
+            if (change != instance.Overrides.end() && change->second.MultiParentConstraint)
+            {
+                if (!entity.HasComponent<MultiParentConstraintComponent>())
+                    entity.AddComponent<MultiParentConstraintComponent>(*change->second.MultiParentConstraint);
+                else if (entity.GetComponent<MultiParentConstraintComponent>() != *change->second.MultiParentConstraint)
+                    entity.SetComponent<MultiParentConstraintComponent>(*change->second.MultiParentConstraint);
+            }
+            else if (entity.HasComponent<MultiParentConstraintComponent>())
+                entity.RemoveComponent<MultiParentConstraintComponent>();
             if (change != instance.Overrides.end() && change->second.IK)
             {
                 if (!entity.HasComponent<IKComponent>())

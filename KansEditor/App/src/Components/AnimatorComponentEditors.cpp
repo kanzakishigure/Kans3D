@@ -36,26 +36,6 @@ namespace Kans::ComponentEditors
 
     } // namespace
 
-    bool JointCombo(const char* label, std::string& joint, const SkeletonData* skeleton)
-    {
-        if (!PropertyGrid::Row(label))
-            return false;
-        ImGui::PushID(label);
-        bool changed = false;
-        if (ImGui::BeginCombo("##joint", joint.empty() ? "(none)" : joint.c_str(), ImGuiComboFlags_HeightLarge))
-        {
-            if (ImGui::Selectable("(none)", joint.empty()))
-                joint.clear(), changed = true;
-            if (skeleton)
-                for (const auto& j : skeleton->Joints)
-                    if (ImGui::Selectable(j.Name.c_str(), j.Name == joint))
-                        joint = j.Name, changed = true;
-            ImGui::EndCombo();
-        }
-        ImGui::PopID();
-        return changed;
-    }
-
     namespace
     {
 

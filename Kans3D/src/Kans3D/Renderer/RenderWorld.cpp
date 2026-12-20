@@ -32,6 +32,7 @@ namespace Kans
                                                     SpringBoneComponent,
                                                     ClothComponent,
                                                     AimConstraintComponent,
+                                                    MultiParentConstraintComponent,
                                                     IKComponent,
                                                     ShapeKeysComponent,
                                                     CharacterControllerComponent,

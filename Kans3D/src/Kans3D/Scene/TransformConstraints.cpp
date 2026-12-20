@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "TransformConstraints.h"
+#include <charconv>
+#include <set>
 #include <glm/gtx/euler_angles.hpp>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Animation/AnimatorComponent.h"
@@ -132,15 +134,207 @@ namespace Kans
         Validate(c);
         return c;
     }
+    bool MultiParentConstraintComponent::operator==(const MultiParentConstraintComponent& b) const
+    {
+        return Active == b.Active && MaintainOffset == b.MaintainOffset && Weight == b.Weight &&
+               PositionAxes == b.PositionAxes && RotationAxes == b.RotationAxes && Sources == b.Sources;
+    }
+    void MultiParentConstraintComponent::RemapEntities(const std::function<uint64_t(uint64_t)>& remap)
+    {
+        for (auto& source : Sources)
+            if (uint64_t(source.Entity))
+                source.Entity = UUID(remap(source.Entity));
+    }
+    static void Validate(const MultiParentConstraintComponent& c)
+    {
+        if (c.Sources.size() > 256 || !(c.Weight >= 0 && c.Weight <= 1))
+            throw std::runtime_error("Invalid parent constraint");
+        std::set<UUID> ids;
+        for (auto& v : c.Sources)
+            if (!uint64_t(v.ID) || !ids.insert(v.ID).second || !Finite(v.Offset) || !std::isfinite(v.Weight) || v.Weight < 0 || v.Joint.size() > 1024 ||
+                !(std::abs(glm::length(v.Rotation) - 1) < .001f))
+                throw std::runtime_error("Invalid parent source");
+    }
+    YAML::Node EncodeMultiParentConstraint(const MultiParentConstraintComponent& c)
+    {
+        Validate(c);
+        YAML::Node n(YAML::NodeType::Map);
+        if (!c.Active)
+            n["Active"] = false;
+        if (!c.MaintainOffset)
+            n["MaintainOffset"] = false;
+        if (c.Weight != 1)
+            n["Weight"] = c.Weight;
+        if (!glm::all(c.PositionAxes))
+            n["PositionAxes"] = Vector(glm::vec3(c.PositionAxes));
+        if (!glm::all(c.RotationAxes))
+            n["RotationAxes"] = Vector(glm::vec3(c.RotationAxes));
+        for (auto& v : c.Sources)
+        {
+            YAML::Node a;
+            a["ID"] = uint64_t(v.ID);
+            a["Entity"] = uint64_t(v.Entity);
+            if (v.Weight != 1)
+                a["Weight"] = v.Weight;
+            if (!v.Joint.empty())
+                a["Joint"] = v.Joint;
+            if (v.Offset != glm::vec3(0))
+                a["Offset"] = Vector(v.Offset);
+            if (v.Rotation != glm::quat(1, 0, 0, 0))
+                for (int i = 0; i < 4; i++)
+                    a["Rotation"].push_back(v.Rotation[i]);
+            n["Sources"].push_back(a);
+        }
+        return n;
+    }
+    MultiParentConstraintComponent DecodeMultiParentConstraint(const YAML::Node& n)
+    {
+        MultiParentConstraintComponent c;
+        if (!n.IsMap() || (n["Sources"] && (!n["Sources"].IsSequence() || n["Sources"].size() > 256)))
+            throw std::runtime_error("Invalid parent constraint");
+        c.Active         = n["Active"].as<bool>(true);
+        c.MaintainOffset = n["MaintainOffset"].as<bool>(true);
+        c.Weight         = n["Weight"].as<float>(1);
+        c.PositionAxes   = glm::bvec3(Vector(n["PositionAxes"], glm::vec3(1)));
+        c.RotationAxes   = glm::bvec3(Vector(n["RotationAxes"], glm::vec3(1)));
+        for (const auto& a : n["Sources"])
+        {
+            ParentSource v;
+            v.ID = a["ID"] ? UUID(a["ID"].as<uint64_t>()) : LegacyParentSourceID(c.Sources.size());
+            v.Entity = UUID(a["Entity"].as<uint64_t>());
+            v.Weight = a["Weight"].as<float>(1);
+            v.Joint  = a["Joint"].as<std::string>("");
+            v.Offset = Vector(a["Offset"], glm::vec3(0));
+            if (auto q = a["Rotation"])
+                for (int i = 0; i < 4; i++)
+                    v.Rotation[i] = q[i].as<float>();
+            c.Sources.push_back(v);
+        }
+        Validate(c);
+        return c;
+    }
     glm::mat4 Scene::ConstraintLocalTransform(Entity e) const
     {
         const auto& t     = e.GetComponent<TransformComponent>();
         auto        found = m_ConstraintRotations.find(e.GetUUID());
-        if (!m_ConstraintsVisible || found == m_ConstraintRotations.end() ||
-            !e.HasComponent<AimConstraintComponent>() || !e.GetComponent<AimConstraintComponent>().Active)
+        if (!m_ConstraintsVisible || found == m_ConstraintRotations.end())
             return t.GetTransform();
-        return glm::translate(glm::mat4(1), t.Position) * glm::mat4_cast(found->second) *
+        auto pos    = m_ConstraintPositions.find(e.GetUUID());
+        bool parent = pos != m_ConstraintPositions.end() && e.HasComponent<MultiParentConstraintComponent>() &&
+                      e.GetComponent<MultiParentConstraintComponent>().Active;
+        if (!parent && (!e.HasComponent<AimConstraintComponent>() || !e.GetComponent<AimConstraintComponent>().Active))
+            return t.GetTransform();
+        return glm::translate(glm::mat4(1), parent ? pos->second : t.Position) * glm::mat4_cast(found->second) *
                glm::scale(glm::mat4(1), t.Scale);
+    }
+    static glm::quat Orientation(const glm::mat4& m) { return glm::normalize(JointTransform::FromMatrix(m).Rotation); }
+    bool             Scene::SetParentOffset(Entity e, size_t index)
+    {
+        if (!e || !e.HasComponent<MultiParentConstraintComponent>())
+            return false;
+        auto& sources = e.GetComponent<MultiParentConstraintComponent>().Sources;
+        if (index >= sources.size())
+            return false;
+        auto& v    = sources[index];
+        auto  raw  = v;
+        raw.Offset = glm::vec3(0);
+        glm::mat4 source;
+        if (!ResolveConstraintSource(raw, source) || std::abs(glm::determinant(source)) < 1e-10f)
+            return false;
+        auto world = GetSpringBoneRenderTransform(e);
+        // Recover the input to the overall blend so applying its weight again keeps the live pose.
+        const auto& c = e.GetComponent<MultiParentConstraintComponent>();
+        if (c.Weight > 0 && c.Weight < 1 && m_ConstraintPositions.count(e.GetUUID()))
+        {
+            const auto parent = GetParent(e);
+            const auto basis = parent ? GetSpringBoneRenderTransform(parent) : glm::mat4(1);
+            const auto& t = e.GetComponent<TransformComponent>();
+            auto local = glm::inverse(basis) * world;
+            auto position = t.Position + (glm::vec3(local[3]) - t.Position) / c.Weight;
+            auto rotation = glm::slerp(glm::quat(t.Rotation), Orientation(local), 1.f / c.Weight);
+            world = basis * glm::translate(glm::mat4(1), position) * glm::mat4_cast(rotation);
+        }
+        const auto offset = glm::vec3(glm::inverse(source) * world[3]);
+        const auto rotation = glm::normalize(glm::inverse(Orientation(source)) * Orientation(world));
+        if (!Finite(offset) || !std::isfinite(glm::length(rotation)))
+            return false;
+        e.PatchComponent<MultiParentConstraintComponent>([&](auto& component) {
+            component.Sources[index].Offset = offset;
+            component.Sources[index].Rotation = rotation;
+        });
+        return true;
+    }
+    bool Scene::AddParentSource(Entity e, ParentSource v)
+    {
+        if (!e || !e.HasComponent<MultiParentConstraintComponent>())
+            return false;
+        auto& c = e.GetComponent<MultiParentConstraintComponent>();
+        if (c.Sources.size() >= 256)
+            return false;
+        while (!uint64_t(v.ID) || c.FindSource(v.ID) != c.Sources.size())
+            v.ID = UUID {};
+        UpdateTransformConstraints();
+        e.PatchComponent<MultiParentConstraintComponent>([&](auto& component) { component.Sources.push_back(v); });
+        if (c.MaintainOffset && !SetParentOffset(e, c.Sources.size() - 1))
+        {
+            c.Sources.pop_back();
+            return false;
+        }
+        UpdateTransformConstraints();
+        return true;
+    }
+    bool Scene::SwitchSpace(Entity e, size_t index)
+    {
+        UpdateTransformConstraints();
+        if (!SetParentOffset(e, index))
+            return false;
+        e.PatchComponent<MultiParentConstraintComponent>([&](auto& c) {
+            for (size_t i = 0; i < c.Sources.size(); ++i)
+                c.Sources[i].Weight = i == index ? 1.f : 0.f;
+        });
+        UpdateTransformConstraints();
+        return true;
+    }
+    bool Scene::SwitchSpace(Entity e, UUID sourceID)
+    {
+        if (!e || !e.HasComponent<MultiParentConstraintComponent>())
+            return false;
+        const auto& c = e.GetComponent<MultiParentConstraintComponent>();
+        const auto index = c.FindSource(sourceID);
+        return index < c.Sources.size() && SwitchSpace(e, index);
+    }
+    bool Scene::HandleSpaceEvent(Entity owner, const AnimationEvent& event)
+    {
+        if (event.Name != "SwitchSpace")
+            return false;
+        auto p     = event.Payload.data();
+        auto end   = p + event.Payload.size();
+        auto split = std::find(p, end, ':');
+        auto parse = [](auto first, auto last, auto& value) {
+            auto result = std::from_chars(first, last, value);
+            return result.ec == std::errc {} && result.ptr == last;
+        };
+        if (split != end)
+        {
+            uint64_t id;
+            if (!parse(p, split, id))
+                return false;
+            owner = GetEntityByUUID(UUID(id));
+            p     = split + 1;
+        }
+        // [entityUUID:]id=UUID is strict. Bare decimal values resolve by ID first,
+        // then as a zero-based index for hand-written clips. index=N forces the latter.
+        const std::string_view token(p, size_t(end - p));
+        const bool byID = token.substr(0, 3) == "id=";
+        const bool byIndex = token.substr(0, 6) == "index=";
+        uint64_t value;
+        if (!parse(p + (byID ? 3 : byIndex ? 6 : 0), end, value) ||
+            !owner || !owner.HasComponent<MultiParentConstraintComponent>())
+            return false;
+        const auto& c = owner.GetComponent<MultiParentConstraintComponent>();
+        if (byID || (!byIndex && c.FindSource(UUID(value)) < c.Sources.size()))
+            return SwitchSpace(owner, UUID(value));
+        return value < c.Sources.size() && SwitchSpace(owner, size_t(value));
     }
     bool Scene::ResolveConstraintSource(const TransformConstraintSource& source, glm::mat4& world) const
     {
@@ -217,6 +411,7 @@ namespace Kans
             if (auto e = GetEntityByUUID(id))
                 DirtySubtree(e);
         m_ConstraintRotations.clear();
+        m_ConstraintPositions.clear();
         m_ResetConstraintSmoothing = true;
     }
     void Scene::UpdateTransformConstraints(double seconds)
@@ -226,6 +421,9 @@ namespace Kans
         std::vector<UUID>    owners;
         for (auto h : m_Registry.view<AimConstraintComponent, IDComponent>())
             owners.push_back(m_Registry.get<IDComponent>(h).ID);
+        for (auto h : m_Registry.view<MultiParentConstraintComponent, IDComponent>())
+            owners.push_back(m_Registry.get<IDComponent>(h).ID);
+        m_ConstraintPositions.clear();
         // Do not allocate a dependency traversal for scenes that do not use constraints.
         if (owners.empty() && m_ConstraintRotations.empty())
         {
@@ -254,38 +452,84 @@ namespace Kans
                 return false;
             }
             bool ok = visit(GetParent(e));
+            auto dependencies = [&](const auto& c) {
+                for (const auto& source : c.Sources)
+                    if (source.Weight > 0)
+                    {
+                        ok = visit(GetEntityByUUID(source.Entity)) && ok;
+                        // A named joint may itself have an entity constraint, independently of its model root.
+                        if (!source.Joint.empty())
+                        {
+                            auto                     root = GetDeformationRoot(GetEntityByUUID(source.Entity));
+                            Ref<const SkeletonAsset> skeleton;
+                            const std::vector<UUID>* joints = nullptr;
+                            if (root && root.HasComponent<AnimatorComponent>())
+                            {
+                                const auto& a = root.GetComponent<AnimatorComponent>();
+                                skeleton      = a.SkeletonSource;
+                                joints        = &a.JointEntities;
+                            }
+                            else if (root && root.HasComponent<ModelPoseComponent>())
+                            {
+                                const auto& a = root.GetComponent<ModelPoseComponent>();
+                                skeleton      = a.SkeletonSource;
+                                joints        = &a.JointEntities;
+                            }
+                            const auto index = skeleton ? JointIndex(skeleton->GetData(), source.Joint) : -1;
+                            if (index >= 0 && joints && size_t(index) < joints->size())
+                                ok = visit(GetEntityByUUID((*joints)[size_t(index)])) && ok;
+                        }
+                    }
+            };
+            if (e.HasComponent<MultiParentConstraintComponent>())
+            {
+                const auto& c = e.GetComponent<MultiParentConstraintComponent>();
+                if (c.Active && IsEntityActive(e) && c.Weight > 0)
+                {
+                    dependencies(c);
+                    glm::vec3 position(0);
+                    glm::quat sum(0, 0, 0, 0), reference(1, 0, 0, 0);
+                    float     total = 0;
+                    for (auto& source : c.Sources)
+                    {
+                        glm::mat4 world;
+                        if (!ok || !(source.Weight > 0) || !ResolveConstraintSource(source, world))
+                            continue;
+                        auto q = Orientation(world) * source.Rotation;
+                        if (total == 0)
+                            reference = q;
+                        if (glm::dot(reference, q) < 0)
+                            q = -q;
+                        sum += q * source.Weight;
+                        position += glm::vec3(world[3]) * source.Weight;
+                        total += source.Weight;
+                    }
+                    if (total > 0 && glm::length(sum) > 0)
+                    {
+                        auto  parent   = GetParent(e);
+                        auto  basis    = parent ? GetSpringBoneRenderTransform(parent) : glm::mat4(1);
+                        auto& t        = e.GetComponent<TransformComponent>();
+                        auto  local    = glm::vec3(glm::inverse(basis) * glm::vec4(position / total, 1));
+                        auto  rotation = glm::normalize(glm::inverse(Orientation(basis)) * sum);
+                        if (!glm::all(c.RotationAxes))
+                            rotation = glm::quat(glm::mix(t.Rotation, glm::eulerAngles(rotation), c.RotationAxes));
+                        if (Finite(local))
+                        {
+                            m_ConstraintPositions[id] =
+                                glm::mix(t.Position, glm::mix(t.Position, local, c.PositionAxes), c.Weight);
+                            m_ConstraintRotations[id] =
+                                c.Weight == 1 ? rotation :
+                                                glm::normalize(glm::slerp(glm::quat(t.Rotation), rotation, c.Weight));
+                        }
+                    }
+                }
+            }
             if (e.HasComponent<AimConstraintComponent>())
             {
                 const auto& c = e.GetComponent<AimConstraintComponent>();
                 if (c.Active && IsEntityActive(e) && c.Weight > 0)
                 {
-                    for (const auto& source : c.Sources)
-                        if (source.Weight > 0)
-                        {
-                            ok = visit(GetEntityByUUID(source.Entity)) && ok;
-                            // A named joint may itself have an entity constraint, independently of its model root.
-                            if (!source.Joint.empty())
-                            {
-                                auto                     root = GetDeformationRoot(GetEntityByUUID(source.Entity));
-                                Ref<const SkeletonAsset> skeleton;
-                                const std::vector<UUID>* joints = nullptr;
-                                if (root && root.HasComponent<AnimatorComponent>())
-                                {
-                                    const auto& a = root.GetComponent<AnimatorComponent>();
-                                    skeleton      = a.SkeletonSource;
-                                    joints        = &a.JointEntities;
-                                }
-                                else if (root && root.HasComponent<ModelPoseComponent>())
-                                {
-                                    const auto& a = root.GetComponent<ModelPoseComponent>();
-                                    skeleton      = a.SkeletonSource;
-                                    joints        = &a.JointEntities;
-                                }
-                                const auto index = skeleton ? JointIndex(skeleton->GetData(), source.Joint) : -1;
-                                if (index >= 0 && joints && size_t(index) < joints->size())
-                                    ok = visit(GetEntityByUUID((*joints)[size_t(index)])) && ok;
-                            }
-                        }
+                    dependencies(c);
                     if (uint64_t(c.UpObject))
                         ok = visit(GetEntityByUUID(c.UpObject)) && ok;
                     if (ok)
@@ -298,7 +542,9 @@ namespace Kans
                         auto        forward = ConstraintAxisVector(c.AimAxis), localUp = ConstraintAxisVector(c.UpAxis);
                         if (GetAimConstraintTarget(e, target) && glm::length(glm::cross(forward, localUp)) > 1e-6f)
                         {
-                            auto direction = glm::vec3(inverse * glm::vec4(target, 1)) - t.Position;
+                            auto direction =
+                                glm::vec3(inverse * glm::vec4(target, 1)) -
+                                (m_ConstraintPositions.count(id) ? m_ConstraintPositions.at(id) : t.Position);
                             auto up        = c.WorldUp;
                             if (auto object = GetEntityByUUID(c.UpObject))
                                 up = glm::mat3(GetSpringBoneRenderTransform(object)) * up;
@@ -315,7 +561,9 @@ namespace Kans
                                 up = glm::normalize(up);
                                 const glm::mat3 localBasis(forward, localUp, glm::cross(forward, localUp));
                                 const glm::mat3 targetBasis(direction, up, glm::cross(direction, up));
-                                const auto      authored = glm::normalize(glm::quat(t.Rotation));
+                                const auto      authored = m_ConstraintRotations.count(id) ?
+                                                               m_ConstraintRotations.at(id) :
+                                                               glm::normalize(glm::quat(t.Rotation));
                                 auto desired = glm::normalize(glm::quat_cast(targetBasis * glm::transpose(localBasis)));
                                 if (c.LimitsEnabled)
                                 {
@@ -344,6 +592,11 @@ namespace Kans
                         }
                     }
                 }
+            }
+            if (!ok)
+            {
+                m_ConstraintPositions.erase(id);
+                m_ConstraintRotations.erase(id);
             }
             state->second = ok ? ConstraintVisit::Valid : ConstraintVisit::Invalid;
             return ok;

@@ -87,6 +87,29 @@ namespace Kans
         return false;
     }
 
+    void ComponentEditors::DrawParentLines(Scene&                                                         scene,
+                                           Entity                                                         selected,
+                                           const std::function<void(glm::vec3, glm::vec3, ImU32, float)>& draw)
+    {
+        if (selected.HasComponent<MultiParentConstraintComponent>())
+        {
+            auto& c      = selected.GetComponent<MultiParentConstraintComponent>();
+            auto  active = std::max_element(
+                c.Sources.begin(), c.Sources.end(), [](auto& a, auto& b) { return a.Weight < b.Weight; });
+            for (auto source = c.Sources.begin(); source != c.Sources.end(); ++source)
+            {
+                auto raw   = *source;
+                raw.Offset = glm::vec3(0);
+                glm::mat4 target;
+                if (source->Weight > 0 && scene.ResolveConstraintSource(raw, target))
+                    draw(glm::vec3(scene.GetWorldTransform(selected)[3]),
+                         glm::vec3(target[3]),
+                         ImGui::ColorConvertFloat4ToU32(source == active ? EditorTheme::Colors().Accent :
+                                                                           EditorTheme::Colors().TextDim),
+                         EditorTheme::Px(1.5f));
+            }
+        }
+    }
     void ViewportPanel::DrawPhysicsOverlay()
     {
         if (!m_Scene)
@@ -140,6 +163,9 @@ namespace Kans
             PhysicsEditing::DrawColliders(lines, scene, selected, SelectedCollider);
             PhysicsEditing::DrawController(lines, scene, selected, Controller);
             PhysicsEditing::DrawJoint(lines, scene, selected);
+            ComponentEditors::DrawParentLines(scene, selected, [&](glm::vec3 a, glm::vec3 b, ImU32 color, float width) {
+                OverlaySegment(ImGui::GetWindowDrawList(), a, b, color, width);
+            });
             glm::vec3 aimTarget;
             if (scene.GetAimConstraintTarget(selected, aimTarget))
             {

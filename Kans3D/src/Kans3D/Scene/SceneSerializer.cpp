@@ -1406,6 +1406,8 @@ namespace Kans
                     item["MotionColliderComponent"] = PhysicsYaml::Encode(*change.MotionCollider);
                 if (change.AimConstraint)
                     item["AimConstraintComponent"] = EncodeAimConstraint(*change.AimConstraint);
+                if (change.MultiParentConstraint)
+                    item["MultiParentConstraintComponent"] = EncodeMultiParentConstraint(*change.MultiParentConstraint);
                 if (change.IK)
                     item["IKComponent"] = EncodeIKComponent(*change.IK);
                 if (change.SpringBone)
@@ -1472,6 +1474,7 @@ namespace Kans
                       "MotionColliderComponent",
                       "ClothComponent",
                       "AimConstraintComponent",
+                      "MultiParentConstraintComponent",
                       "SpringBoneComponent",
                       "IKComponent",
                       "CharacterControllerComponent",
@@ -1570,6 +1573,8 @@ namespace Kans
                 }
                 if (item["AimConstraintComponent"])
                     change.AimConstraint = DecodeAimConstraint(item["AimConstraintComponent"]);
+                if (item["MultiParentConstraintComponent"])
+                    change.MultiParentConstraint = DecodeMultiParentConstraint(item["MultiParentConstraintComponent"]);
                 if (item["IKComponent"])
                     change.IK = DecodeIKComponent(item["IKComponent"]);
                 if (item["SpringBoneComponent"])
@@ -2156,6 +2161,9 @@ namespace Kans
             }
             if (entity.HasComponent<AimConstraintComponent>())
                 node["AimConstraintComponent"] = EncodeAimConstraint(entity.GetComponent<AimConstraintComponent>());
+            if (entity.HasComponent<MultiParentConstraintComponent>())
+                node["MultiParentConstraintComponent"] =
+                    EncodeMultiParentConstraint(entity.GetComponent<MultiParentConstraintComponent>());
             if (entity.HasComponent<IKComponent>())
                 node["IKComponent"] = EncodeIKComponent(entity.GetComponent<IKComponent>());
             if (entity.HasComponent<ShapeKeysComponent>())
@@ -2798,6 +2806,7 @@ namespace Kans
                       "MotionColliderComponent",
                       "ClothComponent",
                       "AimConstraintComponent",
+                      "MultiParentConstraintComponent",
                       "SpringBoneComponent",
                       "CharacterControllerComponent",
                       "JointComponent",
@@ -2998,6 +3007,9 @@ namespace Kans
                 }
                 if (node["AimConstraintComponent"])
                     entity.AddComponent<AimConstraintComponent>(DecodeAimConstraint(node["AimConstraintComponent"]));
+                if (node["MultiParentConstraintComponent"])
+                    entity.AddComponent<MultiParentConstraintComponent>(
+                        DecodeMultiParentConstraint(node["MultiParentConstraintComponent"]));
                 if (node["IKComponent"])
                     entity.AddComponent<IKComponent>(DecodeIKComponent(node["IKComponent"]));
                 if (node["ShapeKeysComponent"])

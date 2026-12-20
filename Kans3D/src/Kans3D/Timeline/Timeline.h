@@ -59,6 +59,19 @@ namespace Kans
         TimelineCurve Curve;
         bool          UseTimelineTime = false;
     };
+    struct SpaceSwitchKey
+    {
+        double    Time   = 0;
+        UUID      SourceID = 0;
+        glm::vec3 Offset {0};
+        glm::quat Rotation {1, 0, 0, 0};
+        double    Transition = 0;
+    };
+    struct SpaceSwitchTrack
+    {
+        std::string                 Binding;
+        std::vector<SpaceSwitchKey> Keys;
+    };
     struct TimelineActivationTrack
     {
         std::string                Binding;
@@ -132,6 +145,7 @@ namespace Kans
     {
         double                               Length = 0, FrameRate = 30;
         std::vector<TimelineBinding>         Bindings;
+        std::vector<SpaceSwitchTrack>        Spaces;
         std::vector<TimelineTransformTrack>  Transforms;
         std::vector<TimelinePropertyTrack>   Properties;
         std::vector<TimelineActivationTrack> Activations;
