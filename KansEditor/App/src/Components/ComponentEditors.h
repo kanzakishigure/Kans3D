@@ -9,6 +9,7 @@
 
 namespace Kans
 {
+    class DebugDraw;
     struct VolumeProfileData;
     struct SkeletonData;
     namespace SecondaryMotionEditing
@@ -49,6 +50,7 @@ namespace Kans::ComponentEditors
     void DrawMesh(Entity entity, ComponentUI& ui);
     void DrawEditableMesh(Entity entity, ComponentUI& ui);
     void DrawAnimator(Entity entity, ComponentUI& ui);
+    void DrawJointLimits(DebugDraw&, Scene&, Entity);
     void DrawIK(Entity entity, ComponentUI& ui);
     void DrawAimConstraint(Entity entity, ComponentUI& ui);
     void DrawShapeKeys(Entity entity, ComponentUI& ui);

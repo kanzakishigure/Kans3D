@@ -1406,6 +1406,8 @@ namespace Kans
                     item["MotionColliderComponent"] = PhysicsYaml::Encode(*change.MotionCollider);
                 if (change.AimConstraint)
                     item["AimConstraintComponent"] = EncodeAimConstraint(*change.AimConstraint);
+                if (change.IK)
+                    item["IKComponent"] = EncodeIKComponent(*change.IK);
                 if (change.SpringBone)
                     item["SpringBoneComponent"] = PhysicsYaml::Encode(*change.SpringBone);
                 if (change.Cloth)
@@ -1471,6 +1473,7 @@ namespace Kans
                       "ClothComponent",
                       "AimConstraintComponent",
                       "SpringBoneComponent",
+                      "IKComponent",
                       "CharacterControllerComponent",
                       "JointComponent",
                       "UIScreen",
@@ -1567,6 +1570,8 @@ namespace Kans
                 }
                 if (item["AimConstraintComponent"])
                     change.AimConstraint = DecodeAimConstraint(item["AimConstraintComponent"]);
+                if (item["IKComponent"])
+                    change.IK = DecodeIKComponent(item["IKComponent"]);
                 if (item["SpringBoneComponent"])
                 {
                     SpringBoneComponent c;

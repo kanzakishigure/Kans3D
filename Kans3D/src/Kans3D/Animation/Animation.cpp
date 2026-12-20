@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Animation.h"
+#include "JointLimits.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -1075,6 +1076,117 @@ namespace Kans
             auto right = IKUnit(glm::cross(up, forward), IKPerpendicular(forward));
             return glm::normalize(glm::quat_cast(glm::mat3(right, glm::cross(forward, right), forward)));
         }
+        struct Hinge
+        {
+            glm::vec3 Axis;
+            float     Lower, Upper;
+        };
+
+        std::optional<Hinge> GetHinge(const IKLimitBinding& binding)
+        {
+            const auto* limit = binding.Limit;
+            if (!limit)
+                return {};
+            if (limit->Mode == IKLimitMode::SwingTwist)
+            {
+                if (limit->Swing != glm::vec2(0))
+                    return {};
+                return Hinge {limit->ReferenceRotation * limit->TwistAxis.value_or(binding.Child),
+                              limit->TwistMinimum,
+                              limit->TwistMaximum};
+            }
+            std::optional<Hinge> result;
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto& range = limit->Axes[i];
+                if (range.Mode == IKAxisMode::Locked)
+                    continue;
+                if (result)
+                    return {};
+                bool freeAxis = range.Mode == IKAxisMode::Free;
+                result        = Hinge {limit->ReferenceRotation * glm::mat3(1)[i],
+                                       freeAxis ? -glm::pi<float>() : range.Minimum,
+                                       freeAxis ? glm::pi<float>() : range.Maximum};
+            }
+            return result;
+        }
+
+        void SolveHinge(const Hinge&          hinge,
+                        const IKLimitBinding& binding,
+                        glm::quat             base,
+                        glm::quat             rootRest,
+                        glm::quat             rest,
+                        glm::vec3             upper,
+                        glm::vec3             lower,
+                        glm::vec3             target,
+                        glm::vec3             direction,
+                        glm::vec3             bend,
+                        glm::quat&            rootQ,
+                        glm::quat&            midQ)
+        {
+            const auto  axis = hinge.Axis;
+            const float lo = hinge.Lower, hi = hinge.Upper;
+            const float a = glm::length(upper), c = glm::length(lower);
+            const float reach = glm::clamp(glm::length(target), std::abs(a - c), a + c);
+            // Work in the root frame. Squared reach is a sinusoid in the hinge
+            // angle, including oblique axes and non-straight rest poses.
+            const auto arm       = glm::inverse(rest) * upper;
+            float      offset    = glm::dot(arm, axis) * glm::dot(lower, axis);
+            float      cosine    = glm::dot(arm, lower) - offset;
+            float      sine      = glm::dot(arm, glm::cross(axis, lower));
+            float      phase     = std::atan2(sine, cosine);
+            float      amplitude = std::hypot(cosine, sine);
+            float      arc =
+                amplitude > 1e-9f ?
+                    std::acos(std::clamp(((reach * reach - a * a - c * c) * .5f - offset) / amplitude, -1.f, 1.f)) :
+                    0;
+            float best = 1e30f, bestAngle = 0, bestRoll = 0;
+            auto  candidate = [&](float angle, float roll) {
+                angle    = std::clamp(angle, lo, hi);
+                auto mid = rest * glm::angleAxis(angle, axis);
+                auto tip = upper + mid * lower;
+                // At extension use the limiting bend plane instead of normalizing zero.
+                auto normal = glm::cross(upper, mid * lower);
+                if (glm::length2(normal) < 1e-12f)
+                    normal = (hi > 0 ? 1.f : -1.f) * (rest * axis);
+                auto forward = IKUnit(tip, IKUnit(glm::cross(normal, upper), {0, 1, 0}));
+                auto up      = IKUnit(glm::cross(forward, normal), IKPerpendicular(forward));
+                auto desired =
+                    glm::angleAxis(roll, direction) * IKFrame(direction, bend) * glm::inverse(IKFrame(forward, up));
+                if (binding.Limit)
+                    desired =
+                        base * LimitRotation(*binding.Limit, rootRest, glm::inverse(base) * desired, binding.Child);
+                float error =
+                    glm::length2(desired * tip - target) + 1e-6f * (a * a + c * c) * glm::length2(desired * up - bend);
+                if (error < best - 1e-12f * (a * a + c * c))
+                {
+                    best      = error;
+                    rootQ     = desired;
+                    midQ      = mid;
+                    bestAngle = angle;
+                    bestRoll  = roll;
+                }
+            };
+            for (float turn : {0.f, -glm::two_pi<float>(), glm::two_pi<float>()})
+            {
+                candidate(phase + arc + turn, 0);
+                candidate(phase - arc + turn, 0);
+            }
+            if (binding.Limit && best > 1e-10f)
+            {
+                // Search redundant roll around the target, then refine the
+                // bend and roll together if the root clips the solution.
+                for (int i = -8; i <= 8; ++i)
+                    candidate(bestAngle, i * glm::pi<float>() / 8);
+                for (float step = .4f; step > 1e-5f; step *= .5f)
+                {
+                    candidate(bestAngle + step, bestRoll);
+                    candidate(bestAngle - step, bestRoll);
+                    candidate(bestAngle, bestRoll + step);
+                    candidate(bestAngle, bestRoll - step);
+                }
+            }
+        }
     } // namespace
     void Animator::PrepareIK()
     {
@@ -1253,6 +1365,8 @@ namespace Kans
         const auto parent = m_Skeleton->Joints[joint].Parent;
         pose.Local[joint].Rotation =
             glm::normalize(parent < 0 ? modelRotation : glm::inverse(m_IKRotations[parent]) * modelRotation);
+        if (m_IKLimits)
+            m_IKLimits[joint].Apply(*m_Skeleton, pose, joint);
         m_IKDirty[joint] = 1;
         RefreshIK(pose, joint);
     }
@@ -1309,17 +1423,45 @@ namespace Kans
                 const float x     = reach > 1e-7f ? (a * a - c * c + reach * reach) / (2 * reach) : 0;
                 const float h     = std::sqrt(std::max(0.f, a * a - x * x));
                 auto        bend  = IKUnit(pole - direction * glm::dot(pole, direction), IKPerpendicular(direction));
-                const auto  desiredMiddle = root + x * direction + h * bend;
-                const auto  desiredEnd    = root + reach * direction;
-                RotateIK(pose, b.Root, IKBetween(middle - root, desiredMiddle - root) * m_IKRotations[b.Root]);
-                RefreshIK(pose, b.End);
-                middle = glm::vec3(m_IKModel[b.Middle][3]);
-                end    = glm::vec3(m_IKModel[b.End][3]);
-                RotateIK(pose, b.Middle, IKBetween(end - middle, desiredEnd - middle) * m_IKRotations[b.Middle]);
+                auto        hinge = m_IKLimits ? GetHinge(m_IKLimits[b.Middle]) : std::nullopt;
+                if (hinge)
+                {
+                    int       parent = m_Skeleton->Joints[b.Root].Parent;
+                    glm::quat rootQ = m_IKRotations[b.Root], midQ = oldMiddle;
+                    SolveHinge(*hinge,
+                               m_IKLimits[b.Root],
+                               parent < 0 ? glm::quat(1, 0, 0, 0) : m_IKRotations[parent],
+                               m_Skeleton->Joints[b.Root].RestLocal.Rotation,
+                               m_Skeleton->Joints[b.Middle].RestLocal.Rotation,
+                               glm::inverse(rootQ) * (middle - root),
+                               glm::inverse(m_IKRotations[b.Middle]) * (glm::vec3(m_IKModel[b.End][3]) - middle),
+                               target - root,
+                               direction,
+                               bend,
+                               rootQ,
+                               midQ);
+                    RotateIK(pose, b.Root, rootQ);
+                    RotateIK(pose, b.Middle, m_IKRotations[b.Root] * midQ);
+                }
+                else
+                {
+                    const auto desiredMiddle = root + x * direction + h * bend;
+                    const auto desiredEnd    = root + reach * direction;
+                    RotateIK(pose, b.Root, IKBetween(middle - root, desiredMiddle - root) * m_IKRotations[b.Root]);
+                    RefreshIK(pose, b.End);
+                    middle = glm::vec3(m_IKModel[b.Middle][3]);
+                    end    = glm::vec3(m_IKModel[b.End][3]);
+                    RotateIK(pose, b.Middle, IKBetween(end - middle, desiredEnd - middle) * m_IKRotations[b.Middle]);
+                }
                 pose.Local[b.Root].Rotation =
                     BlendAnimationRotations(oldRoot, pose.Local[b.Root].Rotation, ik.Weight, true);
                 pose.Local[b.Middle].Rotation =
                     BlendAnimationRotations(oldMiddle, pose.Local[b.Middle].Rotation, ik.Weight, true);
+                if (m_IKLimits)
+                {
+                    m_IKLimits[b.Root].Apply(*m_Skeleton, pose, b.Root);
+                    m_IKLimits[b.Middle].Apply(*m_Skeleton, pose, b.Middle);
+                }
                 pose.Local[b.Middle].Translation = glm::mix(oldMiddleT, pose.Local[b.Middle].Translation, ik.Weight);
                 pose.Local[b.End].Translation    = glm::mix(oldEndT, pose.Local[b.End].Translation, ik.Weight);
                 m_IKDirty[b.Root] = m_IKDirty[b.Middle] = m_IKDirty[b.End] = 1;

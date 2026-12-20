@@ -67,6 +67,7 @@ namespace Kans
                     x->second.Particles != y->second.Particles || x->second.Vehicle != y->second.Vehicle ||
                     x->second.CharacterController != y->second.CharacterController ||
                     x->second.AimConstraint != y->second.AimConstraint || x->second.Joint != y->second.Joint ||
+                    !(x->second.IK == y->second.IK) ||
                     x->second.SpringBone != y->second.SpringBone || x->second.Cloth != y->second.Cloth ||
                     x->second.MotionCollider != y->second.MotionCollider ||
 
@@ -250,6 +251,8 @@ namespace Kans
                 part.HasComponent<AimConstraintComponent>() ?
                     std::optional<AimConstraintComponent>(part.GetComponent<AimConstraintComponent>()) :
                     std::nullopt;
+            change.IK = part.HasComponent<IKComponent>() ? std::optional<IKComponent>(part.GetComponent<IKComponent>()) :
+                                                         std::nullopt;
             change.SpringBone = part.HasComponent<SpringBoneComponent>() ?
                                     std::optional<SpringBoneComponent>(part.GetComponent<SpringBoneComponent>()) :
                                     std::nullopt;
@@ -674,6 +677,15 @@ namespace Kans
             }
             else if (entity.HasComponent<AimConstraintComponent>())
                 entity.RemoveComponent<AimConstraintComponent>();
+            if (change != instance.Overrides.end() && change->second.IK)
+            {
+                if (!entity.HasComponent<IKComponent>())
+                    entity.AddComponent<IKComponent>(*change->second.IK);
+                else if (!(entity.GetComponent<IKComponent>() == *change->second.IK))
+                    entity.SetComponent<IKComponent>(*change->second.IK);
+            }
+            else if (entity.HasComponent<IKComponent>())
+                entity.RemoveComponent<IKComponent>();
             if (change != instance.Overrides.end() && change->second.SpringBone)
             {
                 if (!entity.HasComponent<SpringBoneComponent>())

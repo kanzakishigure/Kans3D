@@ -1150,6 +1150,8 @@ namespace Kans
             if (e.HasComponent<PrefabInstanceComponent>())
                 for (auto& [key, change] : e.GetComponent<PrefabInstanceComponent>().Overrides)
                 {
+                    if (change.IK)
+                        change.IK->RemapEntities(springRemap);
                     if (change.AimConstraint)
                         change.AimConstraint->RemapEntities(springRemap);
                     if (change.Vehicle)

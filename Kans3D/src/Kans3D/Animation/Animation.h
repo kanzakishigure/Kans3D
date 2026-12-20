@@ -91,6 +91,7 @@ namespace Kans
     // CPU evaluator. Prepare allocates/binds once. Advance, EvaluateState and RebuildPose reuse storage.
     // Data passed to Prepare must outlive this object. Copying the evaluator is safe while data stays alive.
     struct IKComponent;
+    struct IKLimitBinding;
     class Animator
     {
     public:
@@ -187,6 +188,7 @@ namespace Kans
         void        PrepareIK();
         void        EvaluateIK(AnimationPose&);
         void        RefreshIK(const AnimationPose&, int32_t joint);
+        IKLimitBinding* m_IKLimits = nullptr;
         void        RotateIK(AnimationPose&, int32_t joint, glm::quat modelRotation);
         bool        ResolveIK(const IKTarget&, const AnimationPose&, glm::vec3&, glm::quat&);
         struct BoundTwoBone

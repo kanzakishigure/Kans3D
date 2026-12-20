@@ -349,6 +349,7 @@ namespace Kans
         std::optional<CharacterControllerComponent> CharacterController;
         std::optional<ClothComponent>               Cloth;
         std::optional<SpringBoneComponent>          SpringBone;
+        std::optional<IKComponent>                  IK;
         std::optional<AimConstraintComponent>       AimConstraint;
         std::optional<MotionColliderComponent>      MotionCollider;
         std::optional<JointComponent>               Joint;
@@ -366,7 +367,7 @@ namespace Kans
                    !CullScreenSize && !UIScreen && !UIWorld && !RigidBody && !BoxCollider && !SphereCollider &&
                    !CapsuleCollider && !MeshCollider && !ForceField && !Ragdoll && !Particles && !Vehicle &&
                    !ReflectionProbe && !Volume && !IrradianceVolume && !GlobalWind && !AudioSource && !MusicSet && !AudioReverbZone && !CharacterController &&
-                   !AimConstraint && !Joint && !Cloth && !SpringBone && !MotionCollider;
+                   !IK && !AimConstraint && !Joint && !Cloth && !SpringBone && !MotionCollider;
         }
     };
     struct PrefabNodeState

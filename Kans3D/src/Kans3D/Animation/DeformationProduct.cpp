@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "DeformationProduct.h"
+#include "Kans3D/Core/Log/Log.h"
 #include <stdexcept>
 #include "AnimationProduct.h"
 namespace Kans
@@ -219,6 +220,31 @@ namespace Kans
         YAML::Node n;
         n["Skeleton"]    = component.Skeleton.ToString();
         n["Constraints"] = YAML::Node(YAML::NodeType::Sequence);
+        for (const auto& l : component.JointLimits)
+        {
+            YAML::Node v;
+            v["Joint"]   = l.Joint;
+            v["Enabled"] = l.Enabled;
+            v["Mode"]    = int(l.Mode);
+            for (int i = 0; i < 4; ++i)
+                v["ReferenceRotation"].push_back(l.ReferenceRotation[i]);
+            if (l.TwistAxis)
+                for (int i = 0; i < 3; ++i)
+                    v["TwistAxis"].push_back((*l.TwistAxis)[i]);
+            v["Swing"].push_back(l.Swing.x);
+            v["Swing"].push_back(l.Swing.y);
+            v["TwistMinimum"] = l.TwistMinimum;
+            v["TwistMaximum"] = l.TwistMaximum;
+            for (const auto& axis : l.Axes)
+            {
+                YAML::Node a;
+                a["Mode"]    = int(axis.Mode);
+                a["Minimum"] = axis.Minimum;
+                a["Maximum"] = axis.Maximum;
+                v["Axes"].push_back(a);
+            }
+            n["JointLimits"].push_back(v);
+        }
         for (const auto& constraint : component.Constraints)
         {
             if (constraint.Name.empty() || !std::isfinite(constraint.Weight) || constraint.Weight < 0 ||
@@ -260,6 +286,55 @@ namespace Kans
         if (!n.IsMap() || !n["Constraints"].IsSequence() || n["Constraints"].size() > 512)
             throw std::runtime_error("Invalid IKComponent");
         IKComponent result;
+        if (n["JointLimits"])
+        {
+            bool invalid = !n["JointLimits"].IsSequence();
+            if (!invalid)
+                for (const auto& v : n["JointLimits"])
+                {
+                    try
+                    {
+                        IKJointLimit l;
+                        l.Joint = v["Joint"].as<std::string>();
+                        if (v["Enabled"])
+                            l.Enabled = v["Enabled"].as<bool>();
+                        if (v["Mode"])
+                            l.Mode = IKLimitMode(v["Mode"].as<int>());
+                        if (v["ReferenceRotation"])
+                            for (int i = 0; i < 4; ++i)
+                                l.ReferenceRotation[i] = v["ReferenceRotation"][i].as<float>();
+                        if (v["TwistAxis"])
+                        {
+                            l.TwistAxis.emplace();
+                            for (int i = 0; i < 3; ++i)
+                                (*l.TwistAxis)[i] = v["TwistAxis"][i].as<float>();
+                        }
+                        if (v["Swing"])
+                            for (int i = 0; i < 2; ++i)
+                                l.Swing[i] = v["Swing"][i].as<float>();
+                        if (v["TwistMinimum"])
+                            l.TwistMinimum = v["TwistMinimum"].as<float>();
+                        if (v["TwistMaximum"])
+                            l.TwistMaximum = v["TwistMaximum"].as<float>();
+                        if (v["Axes"])
+                            for (int i = 0; i < 3; ++i)
+                            {
+                                const auto a = v["Axes"][i];
+                                l.Axes[i]    = {IKAxisMode(a["Mode"].as<int>()),
+                                                a["Minimum"].as<float>(),
+                                                a["Maximum"].as<float>()};
+                            }
+                        invalid |= ValidateJointLimit(l);
+                        result.JointLimits.push_back(std::move(l));
+                    }
+                    catch (const YAML::Exception&)
+                    {
+                        invalid = true;
+                    }
+                }
+            if (invalid && Log::GetCoreLogger())
+                CORE_WARN("Invalid IK joint limits were corrected or skipped");
+        }
         if (n["Skeleton"])
             result.Skeleton = AssetID::FromString(n["Skeleton"].as<std::string>());
         for (const auto& v : n["Constraints"])

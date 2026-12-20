@@ -368,7 +368,9 @@ namespace Kans::SceneClipboard
                     for (auto source : aim["Sources"])
                         reference(source["Entity"]);
                 }
-                if (auto ik = node["IKComponent"])
+                auto ikReferences = [&](YAML::Node ik) {
+                    if (!ik)
+                        return;
                     for (auto constraint : ik["Constraints"])
                     {
                         const auto type = constraint["Type"].as<std::string>();
@@ -380,6 +382,11 @@ namespace Kans::SceneClipboard
                         if (constraint["Type"].as<std::string>() == "TwoBone")
                             reference(constraint["Data"]["pole_entity"]);
                     }
+                };
+                ikReferences(node["IKComponent"]);
+                if (auto prefab = node["PrefabInstanceComponent"])
+                    for (auto change : prefab["Overrides"])
+                        ikReferences(change["IKComponent"]);
                 if (auto timeline = node["TimelinePlayerComponent"])
                     for (auto binding : timeline["Bindings"])
                         reference(binding.second);

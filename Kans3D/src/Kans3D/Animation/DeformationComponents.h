@@ -1,6 +1,7 @@
 #pragma once
 #include "Kans3D/Core/UUID.h"
 #include "Animation.h"
+#include "JointLimits.h"
 namespace Kans
 {
     struct SkinningPose;
@@ -24,6 +25,7 @@ namespace Kans
     struct IKComponent
     {
         std::vector<IKConstraint> Constraints;
+        std::vector<IKJointLimit> JointLimits;
         // Optional for standalone models. Otherwise resolved from Animator/the model prefab.
         AssetID                  Skeleton;
         Ref<const SkeletonAsset> SkeletonSource;

@@ -4,6 +4,171 @@
 #include "FootPlacement.h"
 namespace Kans
 {
+    bool IKJointLimit::operator==(const IKJointLimit& b) const
+    {
+        return Joint == b.Joint && Enabled == b.Enabled && ReferenceRotation == b.ReferenceRotation && Mode == b.Mode &&
+               TwistAxis == b.TwistAxis && Swing == b.Swing && TwistMinimum == b.TwistMinimum &&
+               TwistMaximum == b.TwistMaximum && Axes == b.Axes;
+    }
+
+    bool ValidateJointLimit(IKJointLimit& l)
+    {
+        const auto      before = l;
+        constexpr float pi     = glm::pi<float>();
+        auto            angle  = [](float value, float lower) {
+            return std::isfinite(value) ? std::clamp(value, lower, glm::pi<float>()) : 0.f;
+        };
+        auto range = [&](float& lower, float& upper) {
+            lower = angle(lower, -pi);
+            upper = angle(upper, -pi);
+            if (lower > upper)
+                std::swap(lower, upper);
+        };
+        range(l.TwistMinimum, l.TwistMaximum);
+        for (auto& axis : l.Axes)
+        {
+            range(axis.Minimum, axis.Maximum);
+            if (unsigned(axis.Mode) > 2)
+                axis.Mode = IKAxisMode::Free;
+        }
+        if (unsigned(l.Mode) > 1)
+            l.Mode = IKLimitMode::SwingTwist;
+        for (int i = 0; i < 2; ++i)
+            l.Swing[i] = angle(l.Swing[i], 0);
+        auto unit = [](auto& value, auto fallback) {
+            float length = glm::length(value);
+            if (!std::isfinite(length) || length < 1e-7f)
+                value = fallback;
+            else if (std::abs(length - 1) > 1e-6f)
+                value /= length;
+        };
+        if (l.TwistAxis)
+            unit(*l.TwistAxis, glm::vec3(0, 1, 0));
+        unit(l.ReferenceRotation, glm::quat(1, 0, 0, 0));
+        return !(before == l);
+    }
+
+    glm::vec3 RestChildDirection(const SkeletonData& skeleton, int joint)
+    {
+        for (const auto& j : skeleton.Joints)
+            if (joint >= 0 && j.Parent == joint)
+            {
+                const auto v = j.RestLocal.Translation;
+                if (glm::length(v) > 1e-7f)
+                    return glm::normalize(v);
+                break;
+            }
+        return {0, 1, 0};
+    }
+
+    glm::vec3 SwingBasis(glm::vec3 axis)
+    {
+        glm::vec3 seed = std::abs(axis.x) < .9f ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0);
+        return glm::normalize(seed - axis * glm::dot(axis, seed));
+    }
+
+    namespace
+    {
+        // Wrap about the interval midpoint. The opposite point is equidistant from both ends.
+        float LimitAngle(float value, float lower, float upper)
+        {
+            if (value >= lower && value <= upper)
+                return value;
+            float center = (lower + upper) * .5f;
+            return std::clamp(center + std::remainder(value - center, glm::two_pi<float>()), lower, upper);
+        }
+
+        // Nearest point in the swing rotation-vector plane. The Lagrange multiplier
+        // decreases the squared ellipse norm monotonically, including very thin cones.
+        glm::vec2 ProjectSwing(glm::vec2 p, glm::vec2 radius)
+        {
+            if (radius.x == 0 || radius.y == 0)
+                return glm::clamp(p, -radius, radius);
+            if (glm::dot(p / radius, p / radius) <= 1)
+                return p;
+            if (radius.x == radius.y)
+                return glm::normalize(p) * radius.x;
+            glm::vec2 square = radius * radius;
+            float     low = 0, high = glm::length(p * radius);
+            for (int i = 0; i < 40; ++i)
+            {
+                float t = (low + high) * .5f;
+                auto  v = p * radius / (square + t);
+                if (glm::dot(v, v) > 1)
+                    low = t;
+                else
+                    high = t;
+            }
+            return p * square / (square + high);
+        }
+    } // namespace
+
+    glm::quat LimitRotation(const IKJointLimit& l, glm::quat rest, glm::quat input, glm::vec3 child)
+    {
+        if (!l.Enabled)
+            return input;
+        const auto frame = rest * l.ReferenceRotation;
+        auto       q     = glm::normalize(glm::inverse(frame) * input * l.ReferenceRotation);
+        if (q.w < 0)
+            q = -q;
+        if (l.Mode == IKLimitMode::PerAxis)
+        {
+            // GLM XYZ (Rz Ry Rx), principal Y in [-pi/2,pi/2]. X and Z
+            // become coupled at gimbal lock, where Euler branches are singular.
+            auto angles = glm::eulerAngles(q);
+            // A pure Y hinge uses the equivalent (0, y, 0) branch through
+            // +/-90 degrees, so it retains its full authored travel.
+            if (l.Axes[0].Mode == IKAxisMode::Locked && l.Axes[2].Mode == IKAxisMode::Locked &&
+                std::abs(q.x) + std::abs(q.z) < 1e-6f)
+                angles = {0, 2 * std::atan2(q.y, q.w), 0};
+            auto result = angles;
+            for (int i = 0; i < 3; ++i)
+            {
+                const auto& a = l.Axes[i];
+                if (a.Mode == IKAxisMode::Locked)
+                    result[i] = 0;
+                else if (a.Mode == IKAxisMode::Limited)
+                    result[i] = LimitAngle(angles[i], a.Minimum, a.Maximum);
+            }
+            if (glm::all(glm::lessThanEqual(glm::abs(result - angles), glm::vec3(1e-7f))))
+                return input;
+            q = glm::quat(result);
+        }
+        else
+        {
+            const auto axis = l.TwistAxis.value_or(child);
+            const auto u = SwingBasis(axis), v = glm::cross(axis, u);
+            // At a 180-degree swing the twist is undefined. Choose zero.
+            float     d     = glm::dot(glm::vec3(q.x, q.y, q.z), axis);
+            float     angle = std::abs(d) + q.w < 1e-7f ? 0.f : 2 * std::atan2(d, q.w);
+            auto      swing = q * glm::angleAxis(-angle, axis);
+            glm::vec2 p(glm::dot(glm::vec3(swing.x, swing.y, swing.z), u),
+                        glm::dot(glm::vec3(swing.x, swing.y, swing.z), v));
+            float     length = glm::length(p);
+            if (length > 0)
+                p *= 2 * std::atan2(length, std::abs(swing.w)) / length;
+            auto  point = ProjectSwing(p, l.Swing);
+            float twist = LimitAngle(angle, l.TwistMinimum, l.TwistMaximum);
+            if (point == p && twist == angle)
+                return input;
+            length = glm::length(point);
+            swing  = length > 0 ? glm::angleAxis(length, (u * point.x + v * point.y) / length) : glm::quat(1, 0, 0, 0);
+            q      = swing * glm::angleAxis(twist, axis);
+        }
+        auto output = glm::normalize(frame * q * glm::inverse(l.ReferenceRotation));
+        return glm::dot(output, input) < 0 ? -output : output;
+    }
+
+    void IKLimitBinding::Apply(const SkeletonData& skeleton, AnimationPose& pose, int joint)
+    {
+        Written = true;
+        if (Limit)
+        {
+            auto& rotation = pose.Local[joint].Rotation;
+            rotation       = LimitRotation(*Limit, skeleton.Joints[joint].RestLocal.Rotation, rotation, Child);
+        }
+    }
+
     namespace
     {
         bool Same(const IKTarget& a, const IKTarget& b)
@@ -88,10 +253,12 @@ namespace Kans
         AnimationPose                      Animated, SceneInput;
         std::vector<FootPlacementState>    Feet;
         std::vector<std::vector<Animator>> LegSolvers;
+        std::vector<IKJointLimit>              Limits;
+        std::vector<IKLimitBinding>            Bindings;
         std::map<std::string, TargetOverrides> Targets;
     };
     IKComponent::IKComponent(const IKComponent& c) :
-        Constraints(c.Constraints), Skeleton(c.Skeleton), SkeletonSource(c.SkeletonSource)
+        Constraints(c.Constraints), JointLimits(c.JointLimits), Skeleton(c.Skeleton), SkeletonSource(c.SkeletonSource)
     {}
     IKComponent& IKComponent::operator=(const IKComponent& c)
     {
@@ -104,7 +271,7 @@ namespace Kans
     }
     bool operator==(const IKComponent& a, const IKComponent& b)
     {
-        return a.Skeleton == b.Skeleton && Same(a.Constraints, b.Constraints);
+        return a.Skeleton == b.Skeleton && a.JointLimits == b.JointLimits && Same(a.Constraints, b.Constraints);
     }
     bool operator==(const ShapeKeysComponent& a, const ShapeKeysComponent& b)
     {
@@ -178,6 +345,18 @@ namespace Kans
         if (!component.Runtime)
             component.Runtime = CreateRef<IKRuntime>();
         auto& runtime = *component.Runtime;
+        if (runtime.Skeleton != &skeleton || runtime.Limits != component.JointLimits)
+        {
+            runtime.Limits = component.JointLimits;
+            runtime.Bindings.assign(runtime.Limits.empty() ? 0 : skeleton.Joints.size(), {});
+            for (const auto& limit : runtime.Limits)
+            {
+                int j = skeleton.FindJoint(limit.Joint);
+                if (j >= 0 && limit.Enabled)
+                    runtime.Bindings[j] = {&limit, RestChildDirection(skeleton, j)};
+            }
+        }
+        auto* limits  = runtime.Bindings.empty() ? nullptr : runtime.Bindings.data();
         auto  prepare = [&](Animator& solver, const auto& ik) {
             solver.m_Skeleton = &skeleton;
             AnimationControllerData data;
@@ -262,10 +441,23 @@ namespace Kans
             solver.SetIKEntityResolver(resolver);
             if (weight < 1)
                 runtime.Before = pose.Local;
+            solver.m_IKLimits = limits;
+            if (limits && weight < 1)
+                for (auto& binding : runtime.Bindings)
+                    binding.Written = false;
             solver.EvaluateIK(pose);
             if (weight < 1)
                 for (size_t j = 0; j < pose.Local.size(); ++j)
-                    pose.Local[j] = BlendJoint(runtime.Before[j], pose.Local[j], weight);
+                {
+                    if (!limits || limits[j].Written)
+                    {
+                        pose.Local[j] = BlendJoint(runtime.Before[j], pose.Local[j], weight);
+                        if (limits)
+                            limits[j].Apply(skeleton, pose, int(j));
+                    }
+                    else
+                        pose.Local[j].Rotation = runtime.Before[j].Rotation;
+                }
             BuildModelPose(skeleton, pose);
         };
         const bool tracksRig = UsesContactTracks(component);
@@ -282,8 +474,14 @@ namespace Kans
                                                         pose.Model[source]);
             }
             const float w = weight * std::clamp(copy->Weight, 0.f, 1.f);
+            if (limits && w <= 0)
+                return;
             if (copy->CopyRotation)
+            {
                 pose.Local[dest].Rotation = BlendAnimationRotations(pose.Local[dest].Rotation, value.Rotation, w, true);
+                if (limits)
+                    limits[dest].Apply(skeleton, pose, dest);
+            }
             if (copy->CopyLocation)
                 pose.Local[dest].Translation = glm::mix(pose.Local[dest].Translation, value.Translation, w);
             BuildModelPose(skeleton, pose);

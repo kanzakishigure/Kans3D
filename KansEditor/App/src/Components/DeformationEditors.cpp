@@ -10,6 +10,8 @@
 #include "ComponentEditors.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
+#include "Kans3D/ImGui/EditorTheme.h"
+#include "Kans3D/Renderer/DebugDraw.h"
 
 namespace Kans::ComponentEditors
 {
@@ -200,6 +202,179 @@ namespace Kans::ComponentEditors
         }
     } // namespace
 
+    namespace
+    {
+        uint64_t highlightedEntity = 0;
+        int      highlightedRow = -1, highlightedFrame = -2;
+
+        bool EditLimit(IKJointLimit& l, const SkeletonData* skeleton)
+        {
+            bool changed = JointCombo("Joint", l.Joint, skeleton);
+            changed |= PropertyGrid::Checkbox("Enabled", l.Enabled);
+            int mode = int(l.Mode);
+            if (PropertyGrid::Row("Mode") && ImGui::Combo("##mode", &mode, "Swing / twist\0Per axis\0"))
+            {
+                l.Mode  = IKLimitMode(mode);
+                changed = true;
+            }
+            auto degrees = glm::degrees(glm::eulerAngles(l.ReferenceRotation));
+            if (PropertyGrid::Vec3("Reference (deg)", degrees, glm::vec3(0), .5f))
+            {
+                l.ReferenceRotation = glm::quat(glm::radians(degrees));
+                changed             = true;
+            }
+            auto angle = [&](const char* label, float& value, float lower = -180.f) {
+                float number = glm::degrees(value);
+                if (PropertyGrid::Float(label, number, .5f, lower, 180.f, "%.1f deg"))
+                {
+                    value   = glm::radians(number);
+                    changed = true;
+                }
+            };
+            if (l.Mode == IKLimitMode::SwingTwist)
+            {
+                auto automatic =
+                    skeleton ? RestChildDirection(*skeleton, skeleton->FindJoint(l.Joint)) : glm::vec3(0, 1, 0);
+                bool useChild = !l.TwistAxis;
+                if (PropertyGrid::Checkbox("Use child axis", useChild))
+                {
+                    if (useChild)
+                        l.TwistAxis.reset();
+                    else
+                        l.TwistAxis = automatic;
+                    changed = true;
+                }
+                auto axis = l.TwistAxis.value_or(automatic);
+                ImGui::BeginDisabled(useChild);
+                if (PropertyGrid::Vec3("Twist axis", axis, automatic, .01f))
+                {
+                    l.TwistAxis = axis;
+                    changed     = true;
+                }
+                ImGui::EndDisabled();
+                angle("Swing U", l.Swing.x, 0);
+                angle("Swing V", l.Swing.y, 0);
+                angle("Twist minimum", l.TwistMinimum);
+                angle("Twist maximum", l.TwistMaximum);
+            }
+            else
+            {
+                const char* names[] = {"X", "Y", "Z"};
+                for (int i = 0; i < 3; ++i)
+                {
+                    ImGui::PushID(i);
+                    auto& a    = l.Axes[i];
+                    int   kind = int(a.Mode);
+                    if (PropertyGrid::Row(names[i]) && ImGui::Combo("##type", &kind, "Free\0Limited\0Locked\0"))
+                    {
+                        a.Mode  = IKAxisMode(kind);
+                        changed = true;
+                    }
+                    if (a.Mode == IKAxisMode::Limited)
+                    {
+                        angle("Minimum", a.Minimum);
+                        angle("Maximum", a.Maximum);
+                    }
+                    ImGui::PopID();
+                }
+            }
+            if (changed)
+                ValidateJointLimit(l);
+            return changed;
+        }
+    } // namespace
+
+    void DrawJointLimits(DebugDraw& lines, Scene& scene, Entity root)
+    {
+        const auto& limits   = root.GetComponent<IKComponent>().JointLimits;
+        auto        skeleton = ModelSkeleton(root);
+        if (!skeleton || limits.empty())
+            return;
+        auto          pose  = scene.GetSkinningPose(root);
+        const auto    world = scene.GetWorldTransform(root);
+        AnimationPose fallback;
+        if (!pose || pose->Palette.size() < skeleton->Joints.size())
+        {
+            RestPose(*skeleton, fallback);
+            BuildModelPose(*skeleton, fallback);
+        }
+        auto model = [&](int j) {
+            return fallback.Model.empty() ? pose->Palette[j] * glm::inverse(skeleton->Joints[j].InverseBind) :
+                                            fallback.Model[j];
+        };
+        const auto& colors = EditorTheme::Colors();
+        for (int i = 0; i < int(limits.size()); ++i)
+        {
+            const auto& l = limits[i];
+            int         j = skeleton->FindJoint(l.Joint);
+            if (!l.Enabled || j < 0)
+                continue;
+            bool        lit  = highlightedEntity == uint64_t(root.GetUUID()) && highlightedRow == i &&
+                               ImGui::GetFrameCount() - highlightedFrame <= 1;
+            auto        tint = lit ? colors.Accent : colors.TextDim;
+            glm::vec4   color(tint.x, tint.y, tint.z, tint.w);
+            const auto& joint   = skeleton->Joints[j];
+            auto        current = model(j);
+            auto        frame =
+                (joint.Parent < 0 ? glm::quat(1, 0, 0, 0) : JointTransform::FromMatrix(model(joint.Parent)).Rotation) *
+                joint.RestLocal.Rotation * l.ReferenceRotation;
+            float size = glm::length(joint.RestLocal.Translation);
+            for (const auto& child : skeleton->Joints)
+                if (child.Parent == j)
+                {
+                    size = glm::length(child.RestLocal.Translation);
+                    break;
+                }
+            size         = size > 1e-5f ? size * .55f : .1f;
+            auto origin  = glm::vec3(world * current[3]);
+            auto point   = [&](glm::vec3 v) { return origin + glm::mat3(world) * (frame * v * size); };
+            auto segment = [&](glm::vec3 a, glm::vec3 b) { lines.Line(a, b, color, DebugDepth::Overlay); };
+            auto curve   = [&](auto sample, bool cone) {
+                auto previous = point(sample(0.f));
+                for (int k = 0; k <= 48; ++k)
+                {
+                    auto next = point(sample(k / 48.f));
+                    if (k)
+                        segment(previous, next);
+                    if (k == 0 || k == 48 || (cone && k % 6 == 0))
+                        segment(origin, next);
+                    previous = next;
+                }
+            };
+            auto arc = [&](glm::vec3 axis, float lower, float upper) {
+                curve(
+                    [&](float t) { return glm::angleAxis(glm::mix(lower, upper, t), axis) * SwingBasis(axis) * .65f; },
+                    false);
+            };
+            auto child = RestChildDirection(*skeleton, j);
+            if (l.Mode == IKLimitMode::SwingTwist)
+            {
+                auto axis = l.TwistAxis.value_or(child);
+                auto u = SwingBasis(axis), v = glm::cross(axis, u);
+                curve(
+                    [&](float t) {
+                        float a      = t * glm::two_pi<float>();
+                        auto  vector = u * (l.Swing.x * std::cos(a)) + v * (l.Swing.y * std::sin(a));
+                        float length = glm::length(vector);
+                        return length > 0 ? glm::angleAxis(length, vector / length) * axis : axis;
+                    },
+                    true);
+                arc(axis, l.TwistMinimum, l.TwistMaximum);
+            }
+            else
+                for (int k = 0; k < 3; ++k)
+                {
+                    const auto& a = l.Axes[k];
+                    if (a.Mode != IKAxisMode::Free)
+                        arc(glm::mat3(1)[k],
+                            a.Mode == IKAxisMode::Locked ? 0 : a.Minimum,
+                            a.Mode == IKAxisMode::Locked ? 0 : a.Maximum);
+                }
+            segment(origin,
+                    origin + glm::mat3(world) * (JointTransform::FromMatrix(current).Rotation * child * size * 1.4f));
+        }
+    }
+
     void DrawIK(Entity entity, ComponentUI& ui)
     {
         Scene*                                scene    = ui.GetScene();
@@ -242,6 +417,52 @@ namespace Kans::ComponentEditors
             else
                 std::swap(edited.Constraints[i], edited.Constraints[i + direction]);
             changed = true;
+        }
+        if (PropertyGrid::BeginGroup("Joint Limits"))
+        {
+            ImGui::PushID("limits");
+            int remove = -1;
+            for (int i = 0; i < int(edited.JointLimits.size()); ++i)
+            {
+                ImGui::PushID(i);
+                const auto start    = ImGui::GetCursorScreenPos();
+                float      width    = ImGui::GetContentRegionAvail().x;
+                auto&      limit    = edited.JointLimits[i];
+                auto       previous = limit.Joint;
+                ImGui::BeginGroup();
+                bool modified = EditLimit(limit, skeleton);
+                if (modified && !limit.Joint.empty())
+                    for (const auto& other : edited.JointLimits)
+                        if (&other != &limit &&
+                            (other.Joint == limit.Joint ||
+                             (skeleton && skeleton->FindJoint(limit.Joint) >= 0 &&
+                              skeleton->FindJoint(other.Joint) == skeleton->FindJoint(limit.Joint))))
+                            limit.Joint = previous;
+                changed |= modified;
+                if (PropertyGrid::Row("") && ImGui::SmallButton(ICON_FA_TRASH " Remove limit"))
+                    remove = i;
+                ImGui::EndGroup();
+                if (modified || ImGui::IsItemActive() ||
+                    ImGui::IsMouseHoveringRect(start, {start.x + width, ImGui::GetCursorScreenPos().y}))
+                {
+                    highlightedEntity = entity.GetUUID();
+                    highlightedRow    = i;
+                    highlightedFrame  = ImGui::GetFrameCount();
+                }
+                ImGui::PopID();
+            }
+            if (remove >= 0)
+            {
+                edited.JointLimits.erase(edited.JointLimits.begin() + remove);
+                changed = true;
+            }
+            if (PropertyGrid::Row("") && ImGui::SmallButton(ICON_FA_PLUS " Add limit"))
+            {
+                edited.JointLimits.emplace_back();
+                changed = true;
+            }
+            ImGui::PopID();
+            PropertyGrid::EndGroup();
         }
         const float half = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
         if (ImGui::Button(ICON_FA_PLUS "  Two-bone IK", {half, 0}))

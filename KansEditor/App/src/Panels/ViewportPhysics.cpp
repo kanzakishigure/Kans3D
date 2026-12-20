@@ -12,6 +12,7 @@
 #include "KansEditorCore/Physics/VehicleFieldEditing.h"
 #include "UI/EditorIcons.h"
 #include "ViewportPanel.h"
+#include "Components/ComponentEditors.h"
 
 namespace Kans
 {
@@ -153,6 +154,7 @@ namespace Kans
             {
                 const auto& colors = EditorTheme::Colors();
                 auto        color  = [](const ImVec4& v) { return glm::vec4(v.x, v.y, v.z, v.w); };
+                ComponentEditors::DrawJointLimits(lines, scene, root);
                 DrawFootPlacementDebug(root.GetComponent<IKComponent>(),
                                        lines,
                                        color(colors.TextDim),

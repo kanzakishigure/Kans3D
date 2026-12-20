@@ -83,6 +83,7 @@ namespace Kans
                     x->second.Particles != y->second.Particles || x->second.Vehicle != y->second.Vehicle ||
                     x->second.CharacterController != y->second.CharacterController ||
                     x->second.AimConstraint != y->second.AimConstraint || x->second.Joint != y->second.Joint ||
+                    !(x->second.IK == y->second.IK) ||
                     x->second.SpringBone != y->second.SpringBone || x->second.Cloth != y->second.Cloth ||
                     x->second.MotionCollider != y->second.MotionCollider ||
 
