@@ -130,6 +130,7 @@ namespace Kans
             ENV(AmbientOcclusion.Falloff, "Ambient Occlusion", "Falloff", nullptr, .01f, .01f, 1, "%.2f"),
             ENV(AmbientOcclusion.Thickness, "Ambient Occlusion", "Thickness", nullptr, .01f, 0, 1, "%.2f"),
             ENV(GlobalIllumination.Method, "Global illumination", "Method", "None\0Ray traced\0"),
+            ENV(GlobalIllumination.CameraCascades, "Global illumination", "Camera cascades", nullptr, 1, 1, 4),
             ENV(GlobalIllumination.CameraVolume, "Global illumination", "Camera volume", nullptr),
             ENV(GlobalIllumination.Bounces, "Global illumination", "Bounces", nullptr),
             ENV(GlobalIllumination.CameraVolumeSpacing, "Global illumination", "Camera volume spacing", nullptr, .01f, .001f, 1000, "%.3f"),

@@ -287,14 +287,17 @@ void main(){
         };
         if (realtime && config.CameraVolume && needsGrid())
         {
-            IrradianceVolumeComponent p;
-            p.ProbeSpacing = std::max(.001f, config.CameraVolumeSpacing);
-            p.Extents = glm::vec3(glm::max(config.CameraVolumeProbes, glm::ivec3(1))) * (.5f * p.ProbeSpacing);
-            p.BlendDistance = p.ProbeSpacing;
-            auto centre = glm::floor(view.Scene.sceneCamera.Position / p.ProbeSpacing) * p.ProbeSpacing;
-            glm::mat4 basis(1);
-            basis[3] = glm::vec4(centre, 1);
-            volumes.push_back({UUID(0), p, basis});
+            for (uint32_t level = 0; level < config.CameraCascades; ++level)
+            {
+                IrradianceVolumeComponent p;
+                p.ProbeSpacing = std::max(.001f, config.CameraVolumeSpacing) * float(1u << level);
+                p.Extents = glm::vec3(glm::max(config.CameraVolumeProbes, glm::ivec3(1))) * (.5f * p.ProbeSpacing);
+                p.BlendDistance = p.ProbeSpacing;
+                auto centre = glm::floor(view.Scene.sceneCamera.Position / p.ProbeSpacing) * p.ProbeSpacing;
+                glm::mat4 basis(1);
+                basis[3] = glm::vec4(centre, 1);
+                volumes.push_back({UUID(0), p, basis});
+            }
         }
         if (volumes.empty())
         {
@@ -459,7 +462,7 @@ void main(){
             auto& s = *gi;
             const auto* app = Application::TryGet();
             s.WorldFrame = view.RenderTextureFrame.value_or(app ? app->GetFrameNumber() : target.GetFrameNumber());
-            const auto components = grids.size() - size_t(!grids.back().Id);
+            const auto components = size_t(std::count_if(grids.begin(), grids.end(), [](const auto& g) { return bool(g.Id); }));
             // A sky edit invalidates accumulated radiance, including probes outside this frame's budget.
             // Skybox visibility and background exposure do not affect traced rays.
             const DynamicGIStorage::SkyLighting sky {
@@ -492,7 +495,7 @@ void main(){
                 s.Reset = grids[i].Id != s.Grids[i].Id || a.Size != b.Size || a.Spacing != b.Spacing ||
                           (grids[i].Id && a.Basis != b.Basis);
                 if (!grids[i].Id)
-                    s.Scroll = glm::ivec3(glm::round(glm::vec3(a.Basis[3]-b.Basis[3])/a.Spacing));
+                    s.Scroll = grids[i].Scroll = glm::ivec3(glm::round(glm::vec3(a.Basis[3]-b.Basis[3])/a.Spacing));
             }
             if (s.Reset)
             {
@@ -509,9 +512,11 @@ void main(){
                 s.DebugAtlas.clear();
                 s.Readbacks.clear();
                 s.Cursor = 0;
+                std::fill_n(s.CascadeCursor, 4, 0u);
             }
             s.Grids = std::move(grids);
-            s.Data.Counts = {int(records.size()), int(count), 0, 0};
+            s.Data.Counts = {int(records.size()), int(count), 0,
+                             view.EnvironmentMaps.RadianceMap ? glm::floatBitsToInt(view.Environment.Reflections.Validated().MaxRoughness) : -1};
             std::copy(records.begin(), records.end(), s.Data.Volumes);
             view.VolumeList = s.Atlas;
         }

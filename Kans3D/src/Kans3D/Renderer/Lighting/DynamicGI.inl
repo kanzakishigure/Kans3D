@@ -72,7 +72,7 @@ namespace Kans
                             clear.push_back(id);
                             break;
                         }
-                auto old      = p + s.Scroll;
+                auto old      = p + g.Scroll;
                 if (!g.Id &&
                     (glm::any(glm::lessThan(old, glm::ivec3(0))) || glm::any(glm::greaterThanEqual(old, size))))
                 {
@@ -191,6 +191,10 @@ namespace Kans
         // Walk the world schedule once. Other views spend their budget on their own camera only.
         s.VolumeStats = stats.Volumes;
         const auto cameraCount = count - componentCount;
+        // Weighted round robin: trailing zeroes give 8:4:2:1 service over 15 jobs.
+        const uint32_t levels = uint32_t(s.Grids.size() - shared.Grids.size());
+        const uint32_t perLevel = levels ? cameraCount / levels : 0;
+        uint32_t visited[4] {};
         const auto available = updateComponents ? count : cameraCount;
         for (uint32_t i = 0; i < available && jobs.size() < cfg.ProbeUpdateBudget; ++i)
         {
@@ -199,8 +203,16 @@ namespace Kans
                 shared.Cursor = (id + 1) % count;
             if (id >= componentCount)
             {
-                id = componentCount + s.Cursor;
-                s.Cursor = (s.Cursor + 1) % cameraCount;
+                uint32_t level = 0;
+                for (auto step = 1 + s.Cursor; !(step & 1u); step >>= 1)
+                    ++level;
+                s.Cursor = (s.Cursor + 1) % ((1u << levels) - 1);
+                while (visited[level] == perLevel)
+                    level = (level + 1) % levels;
+                ++visited[level];
+                auto& next = s.CascadeCursor[level];
+                id = componentCount + level * perLevel + next;
+                next = (next + 1) % perLevel;
             }
             if (s.Inactive[id])
                 continue;

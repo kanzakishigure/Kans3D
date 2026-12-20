@@ -19,7 +19,7 @@ namespace Kans
     {
         glm::vec3 Dirction {0};
         UUID      EntityID = 0;
-        DirLight() { Color = glm::vec3(0); }
+        DirLight() { Color = glm::vec3(0); Shadows.Enabled = false; }
     };
     struct PointLight : PointLightComponent
     {

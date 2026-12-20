@@ -361,6 +361,7 @@ namespace Kans
                 }
             };
             integer("Rays per probe", g.RaysPerProbe, 64, 512, d.RaysPerProbe);
+            integer("Camera cascades", g.CameraCascades, 1, 4, d.CameraCascades);
             integer("Probe update budget", g.ProbeUpdateBudget, 0, 32768, d.ProbeUpdateBudget);
             changed |= PropertyGrid::Float("Hysteresis", g.Hysteresis, .001f, 0, 1, "%.3f", &d.Hysteresis);
             changed |= PropertyGrid::Checkbox("Bounces", g.Bounces, &d.Bounces);

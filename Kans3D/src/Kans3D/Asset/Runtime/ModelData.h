@@ -134,6 +134,7 @@ namespace Kans
         std::array<float, 3> Radiance {};
         float InnerDegrees = 0, OuterDegrees = 0;
         float VerticalDegrees = 45, NearClip = .1f, FarClip = 1000;
+        bool DirectionalShadows = true;
     };
 
     struct PrefabNodeData

@@ -771,9 +771,12 @@ namespace Kans
                     case ModelComponent::Kind::Point:
                         light(PointLightComponent {});
                         break;
-                    case ModelComponent::Kind::Directional:
-                        light(DirLightComponent {});
+                    case ModelComponent::Kind::Directional: {
+                        DirLightComponent sun;
+                        sun.Shadows.Enabled = c.DirectionalShadows;
+                        light(sun);
                         break;
+                    }
                     case ModelComponent::Kind::Spot: {
                         SpotLightComponent spot;
                         spot.InnerConeAngle = c.InnerDegrees;

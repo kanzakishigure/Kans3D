@@ -24,7 +24,7 @@ namespace Kans
         std::vector<Choice>                Selected;
         glm::mat4                          Previous {1};
         glm::vec2 PreviousJitter {0};
-        RH::Handle<RH::Texture>            Raw, Width, Scratch, Filtered, History[2], Surface[2];
+        RH::Handle<RH::Texture>            Raw, Width, History[2], Surface[2];
         RH::Handle<RH::Sampler>            Sampler;
         RH::Handle<RH::ComputePipeline>    Pipelines[5];
         std::deque<RH::Handle<RH::Buffer>> Counters;
@@ -172,6 +172,7 @@ namespace Kans
         for (const auto& c : state->Selected)
         {
             stats.LightIDs.push_back(c.Entity);
+            RayShadowSlots.push_back(c.Slot);
             if (c.Slot >= 321)
                 continue;
             // Area lights currently have no raster shadow map. For punctual lights,
@@ -241,25 +242,23 @@ namespace Kans
         desc.PixelFormat = Format::R16Float;
         desc.Usage       = RH::TextureUsage::Sampled | RH::TextureUsage::Storage | RH::TextureUsage::CopySource;
         const bool reset = !s.Raw || s.Raw->GetDesc().Width != size.x || s.Raw->GetDesc().Height != size.y ||
-                           s.Raw->GetDesc().ArrayLayers != stats.Selected || cfg.Denoise != bool(s.Filtered);
+                           s.Raw->GetDesc().ArrayLayers != stats.Selected || cfg.Denoise != bool(s.History[0]);
         if (reset)
         {
             s.Raw            = device->CreateTexture(desc);
             s.Width          = device->CreateTexture(desc);
-            s.Scratch        = cfg.Denoise ? device->CreateTexture(desc) : nullptr;
-            s.Filtered       = cfg.Denoise ? device->CreateTexture(desc) : nullptr;
-            desc.PixelFormat = Format::RGBA16Float;
+            desc.PixelFormat = Format::R32Uint;
             for (auto& image : s.History)
                 image = cfg.Denoise ? device->CreateTexture(desc) : nullptr;
-            desc.PixelFormat = Format::RGBA32Float;
+            desc.PixelFormat = Format::RGBA16Float;
             desc.Dimension   = TextureDimension::Texture2D;
             desc.ArrayLayers = 1;
             for (auto& image : s.Surface)
                 image = cfg.Denoise ? device->CreateTexture(desc) : nullptr;
         }
         const uint64_t pixels = uint64_t(size.x) * size.y;
-        stats.MaskBytes       = pixels * stats.Selected * (cfg.Denoise ? 8 : 4);
-        stats.HistoryBytes    = cfg.Denoise ? pixels * (32 + 16 * stats.Selected) : 0;
+        stats.MaskBytes       = pixels * stats.Selected * 4;
+        stats.HistoryBytes    = cfg.Denoise ? pixels * (16 + 8 * stats.Selected) : 0;
         if (!s.Sampler)
         {
             SamplerDesc sd;
@@ -434,18 +433,19 @@ namespace Kans
                  {9, {}, 0, 0, s.Surface[k]},
                  {10, previous}},
                 {8, 9});
+            // Temporal has consumed both trace outputs. Spatial reads history
+            // first, then the intermediate in Width, leaving the final mask in Raw.
             for (int i = 0; i < 2; ++i)
             {
                 pc.Params.z = i;
                 run(3,
                     "Shadow denoise spatial",
                     Spatial,
-                    {{0, {}, 0, 0, i ? s.Scratch : s.History[k]},
+                    {{0, {}, 0, 0, i ? s.Width : s.Raw},
                      {1, {}, 0, 0, s.History[k]},
-                     {2, {}, 0, 0, i ? s.Filtered : s.Scratch}},
+                     {2, {}, 0, 0, i ? s.Raw : s.Width}},
                     {2});
             }
-            ShadowMask = s.Filtered;
         }
         ++s.Frame;
         s.Previous = pc.Inverse;

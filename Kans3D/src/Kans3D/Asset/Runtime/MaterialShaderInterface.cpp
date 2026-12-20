@@ -1473,6 +1473,16 @@ float KansSpecularAO(vec3 N, vec3 V, float roughness, float visibility) {
 vec3 KansIndirectSpecular(KansEnergy energy, vec3 P, vec3 N, vec3 V, float roughness,
                           float visibility, vec3 irradiance, vec4 hit) {
     vec3 sky = KansEnvironmentSpecular(P,reflect(-V,N),roughness);
+#ifdef KANS_IRRADIANCE_VOLUMES
+    if(kansVolumes.header.y>0 && kansVolumes.header.w>=0) {
+        float cutoff=intBitsToFloat(kansVolumes.header.w);
+        hit.a*=KansReflectionWeight(roughness,cutoff);
+        if(hit.a<1. && u_Frame.EnvironmentInfo.x>0.) {
+            float scale=u_Frame.EnvironmentInfo.y/u_Frame.EnvironmentInfo.x;
+            sky=scale>0.?KansRoughGI(P,N,V,reflect(-V,N),sky/scale)*scale:vec3(0);
+        }
+    }
+#endif
     vec3 probes = sky*energy.singleScatter + irradiance*energy.multiScatter;
     float occlusion = KansSpecularAO(N,V,roughness,visibility);
     return mix(probes * occlusion, hit.rgb * energy.singleScatter, hit.a);
@@ -1792,7 +1802,7 @@ vec4 KansToneMap(vec3 color)
             if (binding.Binding == uint32_t(EngineBinding::IrradianceVolumes))
             {
                 if (binding.Kind == ShaderBindingKind::ReadOnlyStorageBuffer && binding.Count == 1 &&
-                    binding.Name == "KansIrradianceVolumes" && (binding.BlockBytes == 16 || binding.BlockBytes == 16 + 9 * 192))
+                    binding.Name == "KansIrradianceVolumes" && (binding.BlockBytes == 16 || binding.BlockBytes == 16 + 12 * 192))
                     return std::nullopt;
                 return Contract("Invalid irradiance volume list");
             }

@@ -18,13 +18,14 @@ namespace Kans
         struct Header
         {
             glm::ivec4   Counts {};
-            VolumeRecord Volumes[9] {};
+            VolumeRecord Volumes[12] {};
         } Data;
         struct Grid
         {
             UUID           Id;
             IrradianceGrid Lattice;
             int            Slot;
+            glm::ivec3 Scroll {};
         };
         std::vector<FrameStatistics::GIStats::Grid> VolumeStats;
         std::vector<Grid>                                       Grids;
@@ -73,7 +74,8 @@ namespace Kans
         std::weak_ptr<RenderHardware::Device>                   Owner;
         RenderHardware::Handle<RenderHardware::ComputePipeline> Pipelines[10];
         RenderHardware::Handle<RenderHardware::Sampler>         Sampler;
-        uint32_t                                                Cursor = 0, Frame = 0;
+        uint32_t Cursor = 0, Frame = 0;
+        uint32_t CascadeCursor[4] {};
         struct GeometryState
         {
             glm::mat4 Transform;

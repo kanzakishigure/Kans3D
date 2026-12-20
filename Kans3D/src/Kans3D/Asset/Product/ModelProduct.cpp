@@ -328,6 +328,8 @@ namespace Kans
                 out << YAML::Key << "component" << YAML::Value << YAML::BeginMap << YAML::Key << "kind" << YAML::Value
                     << int(c.Type) << YAML::Key << "radiance" << YAML::Value;
                 EmitFloats(out, c.Radiance);
+                if (c.Type == ModelComponent::Kind::Directional)
+                    out << YAML::Key << "directionalShadows" << YAML::Value << c.DirectionalShadows;
                 out << YAML::Key << "cone" << YAML::Value;
                 EmitFloats(out, std::array<float, 2> {c.InnerDegrees, c.OuterDegrees});
                 out << YAML::Key << "projection" << YAML::Value;
@@ -466,6 +468,8 @@ namespace Kans
                             projection[0] >= 180 || projection[1] <= 0 || projection[2] <= projection[1])
                             return AssetError {AssetErrorCode::InvalidData, "Invalid prefab camera or light"};
                         c.Type            = ModelComponent::Kind(kind);
+                        if (c.Type == ModelComponent::Kind::Directional)
+                            c.DirectionalShadows = value["directionalShadows"].as<bool>(false);
                         c.InnerDegrees    = cone[0];
                         c.OuterDegrees    = cone[1];
                         c.VerticalDegrees = projection[0];

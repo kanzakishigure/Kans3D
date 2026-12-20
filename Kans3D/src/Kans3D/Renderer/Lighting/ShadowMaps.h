@@ -72,6 +72,7 @@ namespace Kans
         std::map<std::string, StaticShadowCache>                                StaticCaches;
         std::map<const RenderHardware::Texture*, StaticShadowImage>             StaticImages;
         SpotShadowSelection                                                     SpotSelection;
+        std::vector<uint64_t> PointSelection;
         std::map<ShadowLightId, ShadowLightMotion>                              PointMotion, SpotMotion;
         uint64_t                                                                World = 0, Frame = 0;
         std::string                                                             StaticCasterKey;
@@ -109,7 +110,8 @@ namespace Kans
     std::array<float, 4> ShadowSplits(float nearPlane, float farPlane, uint32_t count, float lambda);
     std::array<ShadowCascade, 4>
                           BuildShadowCascades(const RenderCamera& camera, glm::vec3 direction, ShadowSettings settings);
-    std::vector<uint32_t> SelectPointShadows(const SceneInfo& scene, uint32_t cap = 4);
+    std::vector<uint32_t> SelectPointShadows(const SceneInfo& scene, uint32_t cap = 4,
+                                             const std::vector<uint64_t>& previous = {});
     glm::mat4                   SpotViewProjection(const SpotLight& light);
     // Initialized all-lit descriptors; no render pass is needed for the immutable fallback.
     std::shared_ptr<ShadowResources> CreateShadowFallback(RenderHardware::Device& device);

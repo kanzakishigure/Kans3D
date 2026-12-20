@@ -1385,7 +1385,8 @@ namespace Kans
             PropertyGrid::Text("Lights",
                                std::to_string(stats.DirectionalLights) + " directional, " +
                                    std::to_string(stats.PointLights) + " point (" +
-                                   std::to_string(stats.ShadowedLights) + " shadowed)");
+                                   std::to_string(stats.ShadowedLights) + " shadowed, " +
+                                   std::to_string(stats.SkippedShadowLights) + " skipped)");
             const auto& probes = stats.ReflectionProbes;
             PropertyGrid::Text("Reflection probes", count(probes.Visible) + " visible, " +
                 count(probes.Resident) + " resident, " + count(probes.Skipped) + " skipped");

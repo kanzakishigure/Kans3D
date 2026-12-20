@@ -1018,7 +1018,8 @@ namespace Kans
                     }
                 }
         }
-        statistics.ShadowedLights        = view.ShadowStats.ShadowedLights;
+        statistics.SkippedShadowLights   = view.ShadowStats.SkippedShadowLights;
+        statistics.ShadowedLights = view.ShadowStats.ShadowedLights + rendering->AdditionalRayShadows;
         for (const auto& shadow : statistics.Shadows)
         {
             statistics.CachedShadowCasters += shadow.CachedCasters;

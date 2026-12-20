@@ -254,7 +254,7 @@ namespace Kans
         }
         return result;
     }
-    std::vector<uint32_t> SelectPointShadows(const SceneInfo& scene, uint32_t cap)
+    std::vector<uint32_t> SelectPointShadows(const SceneInfo& scene, uint32_t cap, const std::vector<uint64_t>& previous)
     {
         std::vector<uint32_t> result;
         for (uint32_t i = 0; i < std::min(size_t(EnginePointLightLimit), scene.pointLights.size()); ++i)
@@ -269,6 +269,16 @@ namespace Kans
                 ax = std::numeric_limits<float>::max();
             if (!std::isfinite(by))
                 by = std::numeric_limits<float>::max();
+            auto score = [&](const auto& light, float distanceSquared) {
+                const float radius = light.Range > 0 ? light.Range : light.Shadows.Validated().MaxDistance;
+                const auto id = uint64_t(light.EntityID);
+                const bool retained = id && std::find(previous.begin(), previous.end(), id) != previous.end();
+                return ToCandela(light.Intensity, light.Unit) * radius * radius /
+                       std::max(.01f, distanceSquared) * (retained ? 1.2f : 1.f);
+            };
+            const float sx = score(x, ax), sy = score(y, by);
+            if (sx != sy)
+                return sx > sy;
             if (ax != by)
                 return ax < by;
             if (x.EntityID != y.EntityID)
@@ -344,7 +354,8 @@ namespace Kans
             float distance = glm::dot(delta, delta);
             float radius   = (light.Range > 0 ? light.Range : light.Shadows.Validated().MaxDistance) *
                              std::tan(glm::radians(std::clamp(light.OuterConeAngle, .01f, 89.f)));
-            float coverage = radius * radius / std::max(distance, .01f);
+            float coverage = ToCandela(light.Intensity, light.Unit, SpotSolidAngle(light.InnerConeAngle, light.OuterConeAngle)) *
+                             radius * radius / std::max(distance, .01f);
             if (!std::isfinite(distance) || !std::isfinite(coverage))
                 continue;
             const auto            entity   = UniqueShadowEntity(scene.spotLights, i, EngineSpotLightLimit);
@@ -941,10 +952,11 @@ void main() {
         if (view.Scene.pointLights.empty() && view.Scene.pointLight.Shadows.Enabled)
             view.Scene.pointLights.push_back(view.Scene.pointLight);
         const auto directional = view.Scene.dirLight.Shadows.Validated();
-        const auto selected    = SelectPointShadows(view.Scene, view.MaxShadowedPointLights);
         auto&      storage     = frame.Output.GetShadowStorage();
         if (storage && storage->World != frame.World.GetIdentity())
             storage.reset();
+        const auto selected = storage ? SelectPointShadows(view.Scene, view.MaxShadowedPointLights, storage->PointSelection)
+                                      : SelectPointShadows(view.Scene, view.MaxShadowedPointLights);
         const auto spots       = AllocateSpotShadows(view.Scene,
                                                      view.SpotShadowAtlasSize,
                                                      view.MaxShadowedSpotLights,
@@ -955,6 +967,27 @@ void main() {
         const bool dirEnabled  = directional.Enabled && glm::length(view.Scene.dirLight.Dirction) > 1e-6f;
         view.Shadows.reset();
         view.ShadowStats = {};
+        auto requested = [](const auto& lights) {
+            return std::count_if(lights.begin(), lights.end(), [](const auto& l) { return l.Shadows.Enabled; });
+        };
+        // Count the union. Fog and transparent receivers may retain a map for a traced light.
+        uint32_t skipped = uint32_t(requested(view.Scene.pointLights) + requested(view.Scene.spotLights) +
+                                    requested(view.Scene.areaLights) - selected.size() - spots.size());
+        const auto initiallySkipped = skipped;
+        for (uint32_t slot : frame.RayShadowSlots)
+        {
+            if (!slot) continue;
+            if (slot >= 321)
+                --skipped;
+            else if (slot < 257 && view.Scene.pointLights[slot-1].Shadows.Enabled &&
+                     std::find(selected.begin(), selected.end(), slot-1) == selected.end())
+                --skipped;
+            else if (slot >= 257 && view.Scene.spotLights[slot-257].Shadows.Enabled &&
+                     std::none_of(spots.begin(), spots.end(), [&](auto& tile) { return tile.Light == slot-257; }))
+                --skipped;
+        }
+        frame.AdditionalRayShadows = initiallySkipped - skipped + view.RayTracedShadows.MapsSkipped;
+        view.ShadowStats.SkippedShadowLights = skipped;
         if (view.LightingUniforms)
         {
             view.LightingUniforms->ShadowInfo = glm::vec4(0);
@@ -980,6 +1013,9 @@ void main() {
             storage->World         = frame.World.GetIdentity();
             storage->SpotSelection = {ShadowPowerOfTwo(std::clamp(view.SpotShadowAtlasSize, 64u, 4096u)), spots};
         }
+        storage->PointSelection.clear();
+        for (auto index : selected)
+            storage->PointSelection.push_back(uint64_t(view.Scene.pointLights[index].EntityID));
         ++storage->Frame;
         UpdateShadowMotion(
             storage->SpotMotion, view.Scene.spotLights, EngineSpotLightLimit, [](const SpotLight& light) {

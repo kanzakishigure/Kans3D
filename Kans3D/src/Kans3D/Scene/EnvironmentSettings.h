@@ -17,6 +17,7 @@ namespace Kans
         bool CameraVolume = true, Bounces = true;
         float CameraVolumeSpacing = 1, Hysteresis = .97f;
         glm::ivec3 CameraVolumeProbes {32, 16, 32};
+        uint32_t CameraCascades = 1;
         uint32_t RaysPerProbe = 192, ProbeUpdateBudget = 4096, MaxHitLights = 8;
 
         GlobalIlluminationSettings Validated() const
@@ -24,6 +25,7 @@ namespace Kans
             auto s = *this;
             if (s.Method != GlobalIlluminationMethod::None)
                 s.Method = GlobalIlluminationMethod::RayTraced;
+            s.CameraCascades = std::clamp(CameraCascades, 1u, 4u);
             s.CameraVolumeSpacing = std::isfinite(CameraVolumeSpacing) ? std::clamp(CameraVolumeSpacing, .001f, 1000.f) : 1.f;
             s.CameraVolumeProbes = glm::clamp(CameraVolumeProbes, glm::ivec3(1), glm::ivec3(2048));
             // Bound the atlas as well as each axis. Keep thin, elongated grids possible.
@@ -44,7 +46,7 @@ namespace Kans
         bool operator==(const GlobalIlluminationSettings& b) const
         {
             return Method == b.Method &&
-                   CameraVolume == b.CameraVolume &&
+                   CameraCascades == b.CameraCascades && CameraVolume == b.CameraVolume &&
                    CameraVolumeSpacing == b.CameraVolumeSpacing &&
                    CameraVolumeProbes == b.CameraVolumeProbes &&
                    RaysPerProbe == b.RaysPerProbe &&

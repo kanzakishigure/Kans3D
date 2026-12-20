@@ -57,6 +57,8 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Texture> ShadowMask;
         RenderHardware::Handle<RenderHardware::Buffer> ShadowSlices;
         bool TraceShadows = false;
+        std::vector<uint32_t> RayShadowSlots;
+        uint32_t AdditionalRayShadows = 0;
         void         BuildDisplayDepth(RenderGraph& graph, RenderFrame& display);
 
         std::optional<double>         FinalPostRecordMilliseconds;

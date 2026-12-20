@@ -464,7 +464,7 @@ namespace Kans
     {
         glm::vec3      Direction {0, -1, 0};
         ContactShadowSettings ContactShadows;
-        ShadowSettings Shadows;
+        ShadowSettings Shadows {true};
         bool           operator==(const DirLightComponent& b) const
         {
             return static_cast<const LightEmission&>(*this) == b && Direction == b.Direction && Shadows == b.Shadows &&

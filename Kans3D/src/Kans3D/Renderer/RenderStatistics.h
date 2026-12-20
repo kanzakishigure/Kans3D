@@ -167,7 +167,7 @@ namespace Kans
         size_t                                       CameraInstanceSlotsUploaded = 0, ShadowInstanceSlotsUploaded = 0;
         StaticBatchStatistics             StaticBatches;
         DrawPreparationStatistics                    DrawPreparation;
-        uint32_t                          DirectionalLights = 0, PointLights = 0, ShadowedLights = 0;
+        uint32_t                          DirectionalLights = 0, PointLights = 0, ShadowedLights = 0, SkippedShadowLights = 0;
         std::vector<ShadowPassStatistics> Shadows;
         uint64_t CachedShadowCasters = 0, StaticShadowCastersRendered = 0, MovableShadowCastersRendered = 0;
         uint64_t StaticShadowCacheBytes = 0;

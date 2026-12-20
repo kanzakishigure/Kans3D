@@ -17,7 +17,7 @@ readonly
 #endif
 buffer KansIrradianceVolumes {
     ivec4 header;
-    KansVolume records[9];
+    KansVolume records[12];
     uint atlas[];
 } kansVolumes;
 // Tile-major RGBA16F and RG16F. State precedes both atlases so it can be read back separately.
@@ -102,6 +102,80 @@ vec4 KansReadSH(int slot, ivec3 p) {
     if(slot==6) return texelFetch(kansSH6,p,0);
     return texelFetch(kansSH7,p,0);
 }
+// Keep the true receiver position. Clamp only the outer grid's texel indices
+// and limit the visibility test to the probe's local neighbourhood.
+float KansSkyVisibility(vec3 position,vec3 direction) {
+    if(kansVolumes.header.y==0) return 1.;
+    KansVolume v=kansVolumes.records[kansVolumes.header.x-1];
+    if(v.slotPriority.w==0) return 1.;
+    vec3 local=(v.inverseBasis*vec4(position,1)).xyz;
+    // Only extrapolate across the outer blend band and beyond. Interior
+    // probes may be uninitialized during warmup or deliberately inactive.
+    vec3 edge=v.extentSpacing.xyz-abs(local);
+    float depth=min(edge.x,min(edge.y,edge.z));
+    if(depth>=v.sampling.x) return 1.;
+    vec3 last=vec3(v.gridOrder.xyz-1);
+    vec3 grid=local/v.extentSpacing.w+.5*last;
+    vec3 q=clamp(grid,vec3(0),last);
+    // Broaden the filter along extrapolated axes. A single edge probe
+    // behind a wall cannot represent a distant receiver.
+    vec3 spread=smoothstep(vec3(.5),vec3(2.5),abs(grid-q));
+    // Pair the outside layer with the central layer on those axes only.
+    ivec3 stride=ivec3(mix(vec3(1),sign(q-grid)*ceil(.5*last),greaterThan(spread,vec3(0))));
+    vec3 fraction=mix(fract(q),vec3(.5),spread);
+    vec2 uv=KansOct(direction)*8.+.5;
+    vec2 f=fract(uv);
+    float total=0.,sky=0.;
+    for(int j=0;j<8;++j) {
+        ivec3 bit=ivec3(j,j>>1,j>>2)&1;
+        vec3 tri=mix(1.-fraction,fraction,vec3(bit));
+        float w=tri.x*tri.y*tri.z;
+        if(w<=0.) continue;
+        ivec3 cellIndex=ivec3(q)+stride*bit;
+        int id=KansProbeIndex(v,cellIndex);
+        // Empty space (-1) still has a valid sky distribution. Reject untraced,
+        // relocated (0) and interior (-2) probes.
+        vec4 state=KansState(id);
+        float status=state.w;
+        if(status==0. || status< -1.) continue;
+        vec3 cell=(vec3(cellIndex)-.5*last)*v.extentSpacing.w;
+        vec3 receiver=mat3(v.basis)*(local-cell)-state.xyz;
+        float distanceToSurface=min(length(receiver),2.*v.extentSpacing.w);
+        vec2 moments=KansAtlas(id,receiver,true).xy;
+        float variance=max(1e-5,moments.y-moments.x*moments.x);
+        float excess=max(0.,distanceToSurface-moments.x);
+        float confidence=variance/(variance+excess*excess);
+        w*=max(1e-6,confidence*confidence*confidence);
+        int b=KansTile(id,false)+2*(int(uv.x)+10*int(uv.y))+1;
+        sky+=w*mix(mix(unpackHalf2x16(kansVolumes.atlas[b]).y,unpackHalf2x16(kansVolumes.atlas[b+2]).y,f.x),
+                   mix(unpackHalf2x16(kansVolumes.atlas[b+20]).y,unpackHalf2x16(kansVolumes.atlas[b+22]).y,f.x),f.y);
+        total+=w;
+    }
+    float fade=clamp(depth/max(v.sampling.x,1e-6),0.,1.);
+    return total>0.?mix(sky/total,1.,fade):1.;
+}
+float KansReflectionWeight(float roughness,float cutoff) {
+    return 1.-smoothstep(cutoff-.1,cutoff,roughness);
+}
+vec3 KansRoughGI(vec3 position,vec3 normal,vec3 viewDir,vec3 direction,vec3 sky) {
+    vec3 result=vec3(0);
+    float remaining=1.;
+    for(int i=0;i<kansVolumes.header.x && remaining>0.;++i) {
+        KansVolume v=kansVolumes.records[i];
+        if(v.gridOrder.w!=0) continue;
+        vec3 local=(v.inverseBasis*vec4(position,1)).xyz;
+        vec3 edge=v.extentSpacing.xyz-abs(local);
+        float depth=min(edge.x,min(edge.y,edge.z));
+        if(depth<=0.) continue;
+        vec4 gi=KansDynamic(v,local,direction,normal*v.sampling.z+viewDir*v.sampling.w);
+        if(gi.w<=0.) continue;
+        float weight=remaining*clamp(depth/max(v.sampling.x,1e-6),0.,1.);
+        result+=weight*gi.rgb/gi.w*v.sampling.y;
+        remaining-=weight;
+    }
+    if(remaining>0.) result+=sky*remaining*KansSkyVisibility(position,direction);
+    return result;
+}
 // Return diffuse irradiance E/pi, matching the sky cube before blending.
 vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir) {
     vec2 cs=u_Frame.EnvironmentInfo.zw;
@@ -163,6 +237,7 @@ vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir) {
         result+=max(light/total,vec3(0))*v.sampling.y*weight;
         accumulated+=weight;
     }
+    if(accumulated<1. && kansVolumes.header.y>0) sky*=KansSkyVisibility(position,normal);
     return result+sky*(1.-accumulated);
 }
 #endif

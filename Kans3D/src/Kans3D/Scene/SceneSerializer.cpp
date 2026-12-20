@@ -2443,6 +2443,7 @@ namespace Kans
             giNode["Method"] = gi.Method == GlobalIlluminationMethod::None ? "None" : "RayTraced";
             for (int i = 0; i < 3; ++i)
                 giNode["CameraVolumeProbes"].push_back(gi.CameraVolumeProbes[i]);
+            giNode["CameraCascades"] = gi.CameraCascades;
             giNode["CameraVolume"] = gi.CameraVolume;
             giNode["CameraVolumeSpacing"] = gi.CameraVolumeSpacing;
             giNode["RaysPerProbe"] = gi.RaysPerProbe;
@@ -2658,13 +2659,15 @@ namespace Kans
                 EnvironmentSettings settings;
                 if (auto node = environment["GlobalIllumination"])
                 {
-                    Keys(node, {"Method", "CameraVolume", "CameraVolumeSpacing", "CameraVolumeProbes", "RaysPerProbe", "ProbeUpdateBudget", "Hysteresis", "Bounces", "MaxHitLights"});
+                    Keys(node, {"Method", "CameraVolume", "CameraCascades", "CameraVolumeSpacing", "CameraVolumeProbes", "RaysPerProbe", "ProbeUpdateBudget", "Hysteresis", "Bounces", "MaxHitLights"});
                     auto& gi = settings.GlobalIllumination;
                     if (node["Method"] && node["Method"].as<std::string>() == "None")
                         gi.Method = GlobalIlluminationMethod::None;
                     if (auto probes = node["CameraVolumeProbes"])
                         for (int i = 0; i < 3; ++i)
                             gi.CameraVolumeProbes[i] = probes[i].as<int>();
+                    if (node["CameraCascades"])
+                        gi.CameraCascades = node["CameraCascades"].as<uint32_t>();
                     if (node["CameraVolume"])
                         gi.CameraVolume = node["CameraVolume"].as<decltype(gi.CameraVolume)>();
                     if (node["CameraVolumeSpacing"])

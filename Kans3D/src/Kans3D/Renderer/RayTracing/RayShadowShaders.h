@@ -12,6 +12,17 @@ layout(set=0,binding=4,std430) readonly buffer Lights { Light lights[]; };
 layout(set=0,binding=5) uniform sampler2D Depth;
 layout(set=0,binding=6) uniform sampler2D Normal;
 layout(push_constant) uniform Camera { mat4 inverseVP; vec4 eye; ivec4 params; };
+// Low 16 bits retain the exact half visibility, next 5 encode age 1..32.
+// Width code 0 is invalid. Preserve 1/64 pixel steps up to 16 pixels
+// (the spatial kernel saturates by then), then 1/16 through 64 pixels.
+uint encodeHistory(float value,float age,float width) {
+    uint code=width<0.?0u:1u+uint(round(min(width,16.)*64.+max(width-16.,0.)*16.));
+    return packHalf2x16(vec2(value,0)) | (uint(age-1.)<<16) | (code<<21);
+}
+float historyWidth(uint data) {
+    int q=int(data>>21)-1;
+    return q<0?-1.:float(min(q,1024))/64.+float(max(q-1024,0))/16.;
+}
 vec3 decode(vec2 v) {
     vec2 f=v*2-1; vec3 n=vec3(f,1-abs(f.x)-abs(f.y));
     float t=clamp(-n.z,0,1); n.xy+=mix(vec2(t),vec2(-t),greaterThanEqual(n.xy,vec2(0)));
@@ -104,10 +115,10 @@ layout(set=0,binding=10,std140) uniform PreviousCamera { mat4 oldInverseVP; vec4
 layout(set=0,binding=0) uniform sampler2DArray Raw;
 layout(set=0,binding=1) uniform sampler2DArray Width;
 layout(set=0,binding=2) uniform sampler2D Velocity;
-layout(set=0,binding=3) uniform sampler2DArray Previous;
+layout(set=0,binding=3) uniform usampler2DArray Previous;
 layout(set=0,binding=7) uniform sampler2D OldSurface;
-layout(set=0,binding=8,rgba16f) uniform writeonly image2DArray History;
-layout(set=0,binding=9,rgba32f) uniform writeonly image2D Surface;
+layout(set=0,binding=8,r32ui) uniform writeonly uimage2DArray History;
+layout(set=0,binding=9,rgba16f) uniform writeonly image2D Surface;
 void main() {
     ivec3 p=ivec3(gl_GlobalInvocationID);
     ivec2 extent=textureSize(Depth,0);
@@ -115,7 +126,11 @@ void main() {
     float d=texelFetch(Depth,p.xy,0).r;
     vec3 P=position(p.xy,d);
     vec2 n=texelFetch(Normal,p.xy,0).rg;
-    if(p.z==0) imageStore(Surface,p.xy,vec4(n,d,0)); // Shared across all slices.
+    // Split depth so distant surfaces retain full reprojection precision.
+    if(p.z==0) {
+        float high=unpackHalf2x16(packHalf2x16(vec2(d,0))).x;
+        imageStore(Surface,p.xy,vec4(n,high,(d-high)*2048.));
+    }
     float value=texelFetch(Raw,p,0).r;
     float width=texelFetch(Width,p,0).r;
     float age=1.;
@@ -124,8 +139,10 @@ void main() {
         vec2 uv=(vec2(p.xy)+.5)/extent+texelFetch(Velocity,p.xy,0).rg+jitter.xy;
         ivec2 prev=ivec2(floor(uv*extent));
         if(all(greaterThanEqual(prev,ivec2(0))) && all(lessThan(prev,extent))) {
-            vec3 old=texelFetch(OldSurface,prev,0).xyz;
-            vec4 h=texelFetch(Previous,ivec3(prev,slice),0);
+            vec4 old=texelFetch(OldSurface,prev,0);
+            old.z+=old.w/2048.;
+            uint data=texelFetch(Previous,ivec3(prev,slice),0).r;
+            vec3 h=vec3(unpackHalf2x16(data).x,1u+((data>>16)&31u),historyWidth(data));
             vec4 prevP=oldInverseVP*vec4((vec2(prev)+.5)/extent*2.-1.,old.z,1);
             if(old.z<1 && h.z>=0 && dot(decode(n),decode(old.xy))>.92 &&
                length(prevP.xyz/prevP.w-P)<1.75*footprint(p.xy,d,P)) {
@@ -140,23 +157,23 @@ void main() {
             }
         }
     }
-    imageStore(History,p,vec4(value,age,width,0));
+    imageStore(History,p,uvec4(encodeHistory(value,age,width)));
 }
 )";
     constexpr char Spatial[] = R"(
 layout(set=0,binding=0) uniform sampler2DArray InputMask;
-layout(set=0,binding=1) uniform sampler2DArray History;
+layout(set=0,binding=1) uniform usampler2DArray History;
 layout(set=0,binding=2,r16f) uniform writeonly image2DArray Result;
 void main() {
     ivec3 p=ivec3(gl_GlobalInvocationID);
     ivec2 extent=textureSize(Depth,0);
     if(any(greaterThanEqual(p.xy,extent))) return;
-    vec4 h=texelFetch(History,p,0);
-    float v=texelFetch(InputMask,p,0).r;
-    if(h.z<0.) { imageStore(Result,p,vec4(1)); return; }
-    float radius=h.z;
+    uint data=texelFetch(History,p,0).r;
+    float radius=historyWidth(data);
+    if(radius<0.) { imageStore(Result,p,vec4(1)); return; }
+    float v=params.z==0?unpackHalf2x16(data).x:texelFetch(InputMask,p,0).r;
     for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
-        radius=max(radius,texelFetch(History,ivec3(clamp(p.xy+ivec2(x,y),ivec2(0),extent-1),p.z),0).z);
+        radius=max(radius,historyWidth(texelFetch(History,ivec3(clamp(p.xy+ivec2(x,y),ivec2(0),extent-1),p.z),0).r));
     if(radius<.6) { imageStore(Result,p,vec4(v)); return; }
     float stepSize=clamp(radius*(params.z==0?.16:.32),1.,params.z==0?2.:5.);
     vec3 N=decode(texelFetch(Normal,p.xy,0).xy);
@@ -170,7 +187,7 @@ void main() {
         vec3 normal=decode(texelFetch(Normal,q.xy,0).xy);
         vec3 Q=position(q.xy,texelFetch(Depth,q.xy,0).x);
         float w=exp(-.5*float(x*x+y*y)-abs(dot(Q-P,N))/scale*4.)*pow(max(dot(normal,N),0.),32.);
-        v+=texelFetch(InputMask,q,0).r*w;
+        v+=(params.z==0?unpackHalf2x16(texelFetch(History,q,0).r).x:texelFetch(InputMask,q,0).r)*w;
         total+=w;
     }
     imageStore(Result,p,vec4(v/total));

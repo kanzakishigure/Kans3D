@@ -191,7 +191,7 @@ void main() {
         if(d.z<0.) d.xy=KansFold(d.xy);
         d=normalize(d);
         vec3 sum=vec3(0);
-        float total=0.;
+        float total=0., misses=0.;
         for(int i=0;i<limits.x;++i) {
             Ray r=cache[i];
             float w=max(0.,dot(d,r.direction.xyz));
@@ -199,7 +199,7 @@ void main() {
                 w=pow(w,32.);
                 float t=min(abs(r.direction.w),255.);
                 sum.xy+=w*vec2(t,t*t);
-            } else sum+=w*r.light.rgb;
+            } else { sum+=w*r.light.rgb; misses+=w*(1.-r.light.w); }
             total+=w;
         }
         vec3 value=clamp(sum/max(total,1e-10),vec3(0),vec3(65504));
@@ -208,6 +208,9 @@ void main() {
         ivec2 p=xy+1;
         int b=start+stride*(p.x+p.y*(side+2));
         if(history>0.) value=mix(value,KansTexel(b,moments),history);
+        float skyFraction=misses/max(total,1e-10);
+        if(!moments && history>0.)
+            skyFraction=mix(skyFraction,unpackHalf2x16(kansVolumes.atlas[b+1]).y,history);
         // Reflect along each seam. Corners map to the opposite corner.
         for(int j=0;j<4;++j) {
             ivec2 dst=p;
@@ -222,7 +225,7 @@ void main() {
             if(j==3) dst=ivec2(p.x==1?side+1:0,p.y==1?side+1:0);
             int outIndex=start+stride*(dst.x+dst.y*(side+2));
             kansVolumes.atlas[outIndex]=packHalf2x16(value.xy);
-            if(!moments) kansVolumes.atlas[outIndex+1]=packHalf2x16(vec2(value.z,0));
+            if(!moments) kansVolumes.atlas[outIndex+1]=packHalf2x16(vec2(value.z,skyFraction));
         }
     }
 }
@@ -248,7 +251,7 @@ void main() {
         if(length(moved)<=.45*spacing) {
             offset=moved;
             state=0.;
-        } else state=-1.;
+        } else state=-2.; // Inside geometry, even the sky estimate is invalid.
     }
     uvec4 bits=floatBitsToUint(vec4(offset,state));
     for(int i=0;i<4;++i) kansVolumes.atlas[4*id+i]=bits[i];

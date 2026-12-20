@@ -55,7 +55,7 @@ namespace Kans
     struct ShadowStatistics
     {
         uint32_t Passes = 0, DrawCalls = 0, CastersCulled = 0;
-        uint32_t                          ShadowedLights = 0;
+        uint32_t                          ShadowedLights = 0, SkippedShadowLights = 0;
         uint64_t CachedCasters = 0, StaticCastersRendered = 0, MovableCastersRendered = 0, CacheBytes = 0;
         uint32_t CacheHits = 0, CacheMisses = 0;
         uint32_t                          SkinningDispatches = 0;
