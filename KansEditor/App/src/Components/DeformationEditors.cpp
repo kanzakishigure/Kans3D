@@ -5,13 +5,14 @@
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/Animation/DeformationComponents.h"
+#include "Kans3D/ImGui/EditorTheme.h"
+#include "Kans3D/Renderer/DebugDraw.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
+#include "Panels/RetargetEditor.inl"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
-#include "Kans3D/ImGui/EditorTheme.h"
-#include "Kans3D/Renderer/DebugDraw.h"
 
 namespace Kans::ComponentEditors
 {
@@ -30,10 +31,22 @@ namespace Kans::ComponentEditors
             return nullptr;
         }
 
-        bool EntryHeader(const std::string& joint)
+        bool EntryHeader(const std::string& joint, int index, int& remove)
         {
-            return PropertyGrid::Row(joint.empty() ? "Choose joint" : joint.c_str()) &&
-                   ImGui::SmallButton(ICON_FA_TRASH " Remove");
+            float side = ImGui::GetFrameHeight();
+            PropertyGrid::SetNextGroupTrailer(side);
+            bool open =
+                PropertyGrid::BeginGroup(((joint.empty() ? std::string("Choose joint") : joint) + "##entry").c_str());
+            ImVec2 left, right;
+            if (PropertyGrid::LastGroupHeading(left, right))
+            {
+                auto cursor = ImGui::GetCursorScreenPos();
+                ImGui::SetCursorScreenPos({right.x - side, left.y});
+                if (ImGui::Button(ICON_FA_TRASH, {side, side}))
+                    remove = index;
+                ImGui::SetCursorScreenPos(cursor);
+            }
+            return open;
         }
         bool
         EditBody(FullBodyIK& b, const SkeletonData* skeleton, Scene* scene, const std::vector<IKResidual>& residuals)
@@ -59,10 +72,14 @@ namespace Kans::ComponentEditors
                 for (int i = 0; i < int(list.size()); ++i)
                 {
                     ImGui::PushID(i);
-                    if (EntryHeader(list[i].Joint))
-                        remove = i;
+                    if (!EntryHeader(list[i].Joint, i, remove))
+                    {
+                        ImGui::PopID();
+                        continue;
+                    }
                     changed |= JointCombo("Joint", list[i].Joint, skeleton);
                     edit(list[i], i);
+                    PropertyGrid::EndGroup();
                     ImGui::PopID();
                 }
                 if (remove >= 0)
@@ -132,10 +149,44 @@ namespace Kans::ComponentEditors
             std::visit(
                 [&](auto& ik) {
                     using T = std::decay_t<decltype(ik)>;
-                    if constexpr (!std::is_same_v<T, FullBodyIK>)
+                    if constexpr (!std::is_same_v<T, FullBodyIK> && !std::is_same_v<T, TwistDistribution>)
                         ik.Name = constraint.Name;
                     if constexpr (std::is_same_v<T, FullBodyIK>)
                         changed |= EditBody(ik, skeleton, scene, residuals);
+                    else if constexpr (std::is_same_v<T, TwistDistribution>)
+                    {
+                        changed |= JointCombo("Source", ik.Source, skeleton);
+                        changed |= JointCombo("Driver (optional)", ik.Driver, skeleton);
+                        changed |= PropertyGrid::Vec3("Axis (0 = auto)", ik.Axis, 0.f, .01f);
+                        changed |= PropertyGrid::Checkbox("Remove from driver", ik.Remove);
+                        if (PropertyGrid::BeginGroup("Twist targets"))
+                        {
+                            int remove = -1;
+                            for (int i = 0; i < int(ik.Targets.size()); ++i)
+                            {
+                                ImGui::PushID(i);
+                                auto& t = ik.Targets[i];
+                                if (EntryHeader(t.Joint, i, remove))
+                                {
+                                    changed |= JointCombo("Joint", t.Joint, skeleton);
+                                    changed |= PropertyGrid::Float("Weight", t.Weight, .01f, 0, 1);
+                                    PropertyGrid::EndGroup();
+                                }
+                                ImGui::PopID();
+                            }
+                            if (remove >= 0)
+                            {
+                                ik.Targets.erase(ik.Targets.begin() + remove);
+                                changed = true;
+                            }
+                            if (PropertyGrid::Row("") && ImGui::SmallButton(ICON_FA_PLUS " Add target"))
+                            {
+                                ik.Targets.emplace_back();
+                                changed = true;
+                            }
+                            PropertyGrid::EndGroup();
+                        }
+                    }
                     else if constexpr (std::is_same_v<T, CopyTransformIK>)
                     {
                         changed |= JointCombo("Source joint", ik.Source, skeleton);
@@ -524,9 +575,12 @@ namespace Kans::ComponentEditors
                 auto&      limit    = edited.JointLimits[i];
                 auto       previous = limit.Joint;
                 ImGui::BeginGroup();
-                if (EntryHeader(limit.Joint))
-                    remove = i;
-                bool modified = EditLimit(limit, skeleton);
+                bool modified = false;
+                if (EntryHeader(limit.Joint, i, remove))
+                {
+                    modified = EditLimit(limit, skeleton);
+                    PropertyGrid::EndGroup();
+                }
                 if (modified && !limit.Joint.empty())
                     for (const auto& other : edited.JointLimits)
                         if (&other != &limit &&
@@ -567,6 +621,12 @@ namespace Kans::ComponentEditors
             edited.Constraints.push_back(
                 {"LookAt" + std::to_string(edited.Constraints.size()), true, 1, LookAtIK {"", {{}}}}),
                 changed = true;
+        if (ImGui::Button(ICON_FA_PLUS "  Twist Distribution", {-FLT_MIN, 0}))
+        {
+            edited.Constraints.push_back(
+                {"Twist Distribution " + std::to_string(edited.Constraints.size()), true, 1, TwistDistribution {}});
+            changed = true;
+        }
         if (ImGui::Button(ICON_FA_PLUS "  Copy transform", {half, 0}))
         {
             edited.Constraints.push_back(

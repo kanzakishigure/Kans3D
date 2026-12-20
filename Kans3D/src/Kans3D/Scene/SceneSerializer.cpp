@@ -2234,6 +2234,8 @@ namespace Kans
                 v["Controller"]      = a.Controller.ToString();
                 v["Enabled"]         = a.Enabled;
                 v["ApplyRootMotion"] = a.ApplyRootMotion;
+                if (a.RetargetProfile.IsValid())
+                    v["RetargetProfile"] = a.RetargetProfile.ToString();
                 v["Retargets"]       = EncodeClipRetargets(a.Retargets);
                 v["Speed"]           = a.Speed;
                 v["Parameters"]      = a.Parameters;
@@ -3120,6 +3122,7 @@ namespace Kans
                           "Controller",
                           "Enabled",
                           "ApplyRootMotion",
+                          "RetargetProfile",
                           "Retargets",
                           "Speed",
                           "Parameters",
@@ -3132,6 +3135,8 @@ namespace Kans
                     a.Controller      = AssetID::FromString(v["Controller"].as<std::string>());
                     a.Enabled         = v["Enabled"].as<bool>();
                     a.ApplyRootMotion = v["ApplyRootMotion"].as<bool>();
+                    if (v["RetargetProfile"])
+                        a.RetargetProfile = AssetID::FromString(v["RetargetProfile"].as<std::string>());
                     a.Retargets       = DecodeClipRetargets(v["Retargets"]);
                     a.Speed           = v["Speed"].as<double>();
                     Require(std::isfinite(a.Speed), "Non-finite animator speed");

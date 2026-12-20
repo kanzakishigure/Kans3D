@@ -6,6 +6,8 @@ namespace Kans
     const ClipRetargetSettings* FindClipRetarget(const std::vector<ClipRetargetSettings>& settings,
                                                  const AnimationClipData*                 clip)
     {
+        if (clip && clip->Contacts)
+            return clip->Contacts.get();
         if (clip)
             for (const auto& entry : settings)
                 if (entry.Clip == clip->Name)

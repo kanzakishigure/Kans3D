@@ -32,6 +32,7 @@
 #include "Panels/ActionMarkersPanel.h"
 #include "Panels/AnimatorGraphPanel.h"
 #include "Kans3D/Scene/VolumeProfile.h"
+#include "Panels/RetargetEditor.h"
 #include "Panels/AudioAttenuationEditorPanel.h"
 #include "Panels/AudioEventEditorWindow.h"
 #include "Panels/AudioMixerPanel.h"
@@ -84,6 +85,7 @@ namespace Kans
         inline constexpr const char* RenderTexture   = "RenderTexture";
         inline constexpr const char* PhysicsMaterial = "PhysicsMaterial";
         inline constexpr const char* AudioMixer                   = "AudioMixer";
+        inline constexpr const char* Retarget = "Retarget";
         inline constexpr const char* VolumeProfile = "VolumeProfile";
         inline constexpr const char* AudioAttenuation             = "AudioAttenuation";
         inline constexpr const char* MusicSet                     = "MusicSet";
@@ -167,6 +169,9 @@ namespace Kans
         // Content Browser: a new AudioEvent playing the selected audio files, opened in its editor.
         void CreateAudioEventFromClips(const std::vector<std::filesystem::path>& files);
         // Content Browser: a new .audioattenuation (the built-in Inverse model) in `directory`, opened in its editor.
+        RetargetEditor m_Retarget;
+        void OpenRetarget(const std::filesystem::path&);
+        void DrawRetarget();
         AssetID CreateVolumeProfile(const std::filesystem::path& directory, bool inlineEdit = false);
         void OpenVolumeProfile(const std::filesystem::path& file, bool inlineEdit = false);
         void DrawVolumeProfile(bool inlineEdit = false);

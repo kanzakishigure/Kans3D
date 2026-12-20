@@ -176,6 +176,8 @@ namespace Kans
                     return p.TypeTimeline;
                 case Browser::AssetKind::Action:
                     return p.TypeAction;
+                case Browser::AssetKind::RetargetProfile:
+                case Browser::AssetKind::AnimationClip:
                 case Browser::AssetKind::Expression:
                     return p.TypeExpression;
                 case Browser::AssetKind::PhysicsMaterial:
@@ -742,6 +744,8 @@ namespace Kans
                 m_CreateAudioEvent(m_Current);
             if (ImGui::MenuItem(Label(ICON_FA_PERSON_RUNNING, "Animation Controller").c_str(), nullptr, false, bool(m_CreateController)))
                 m_CreateController(m_Current);
+            if (ImGui::MenuItem("New retarget profile") && m_CreateRetarget)
+                m_CreateRetarget(m_Current), Refresh();
             if (ImGui::MenuItem(Label(ICON_FA_CUBE, "Volume Profile").c_str(),
                                 nullptr,
                                 false,
@@ -1983,6 +1987,8 @@ namespace Kans
                     m_CreateAudioEvent(folder);
                 if (ImGui::MenuItem(Label(ICON_FA_PERSON_RUNNING, "Animation Controller").c_str()) && m_CreateController)
                     m_CreateController(folder);
+                if (ImGui::MenuItem("New retarget profile") && m_CreateRetarget)
+                    m_CreateRetarget(folder), Refresh();
                 if (ImGui::MenuItem(Label(ICON_FA_CUBE, "Volume Profile").c_str()) && m_CreateVolumeProfile)
                     m_CreateVolumeProfile(folder), Refresh();
                 if (ImGui::MenuItem(Label(ICON_FA_CHART_LINE, "Audio Attenuation").c_str()) && m_CreateAudioAttenuation)

@@ -1,12 +1,12 @@
 #include "kspch.h"
 #include "AssetLoaderRegistry.h"
+#include "Kans3D/Animation/Retarget.h"
 #include "Kans3D/Asset/Runtime/AudioClipData.h"
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Asset/Runtime/ShaderData.h"
 #include "Kans3D/Asset/Runtime/TextureData.h"
-#include "Kans3D/Scene/VolumeProfile.h"
 #include "Kans3D/Audio/AudioAttenuation.h"
 #include "Kans3D/Audio/AudioBusLayout.h"
 #include "Kans3D/Audio/AudioEvent.h"
@@ -15,6 +15,7 @@
 #include "Kans3D/Physics/ClothAsset.h"
 #include "Kans3D/Physics/PhysicsMaterial.h"
 #include "Kans3D/Physics/RagdollAsset.h"
+#include "Kans3D/Scene/VolumeProfile.h"
 #include "Kans3D/Text/FontAsset.h"
 #include "Kans3D/UI/UIAsset.h"
 #include "Kans3D/VFX/VfxSystemAsset.h"
@@ -84,6 +85,7 @@ namespace Kans
     {
         AssetLoaderRegistry registry;
         registry.m_Decoders.emplace(VolumeProfileAsset::GetStaticType(), Decode<VolumeProfileAsset>);
+        registry.m_Decoders.emplace(RetargetProfileAsset::GetStaticType(), Decode<RetargetProfileAsset>);
         registry.m_Decoders.emplace(AudioAttenuationAsset::GetStaticType(), Decode<AudioAttenuationAsset>);
         registry.m_Decoders.emplace(AudioEventAsset::GetStaticType(), Decode<AudioEventAsset>);
         registry.m_Decoders.emplace(MusicSetAsset::GetStaticType(), Decode<MusicSetAsset>);

@@ -4,10 +4,11 @@
 namespace Kans
 {
     AnimatorComponent::AnimatorComponent(const AnimatorComponent& c) :
-        InstanceID(c.InstanceID), Skeleton(c.Skeleton), Controller(c.Controller), InlineController(c.InlineController), Enabled(c.Enabled),
-        ApplyRootMotion(c.ApplyRootMotion), Speed(c.Speed), ClockSource(c.ClockSource), ClockEntity(c.ClockEntity),
-        Retargets(c.Retargets), Parameters(c.Parameters), SkeletonSource(c.SkeletonSource),
-        ControllerSource(c.ControllerSource), ClipSources(c.ClipSources), ActionSources(c.ActionSources)
+        InstanceID(c.InstanceID), Skeleton(c.Skeleton), Controller(c.Controller), InlineController(c.InlineController),
+        Enabled(c.Enabled), ApplyRootMotion(c.ApplyRootMotion), Speed(c.Speed), ClockSource(c.ClockSource),
+        ClockEntity(c.ClockEntity), RetargetProfile(c.RetargetProfile), Retargets(c.Retargets),
+        Parameters(c.Parameters), SkeletonSource(c.SkeletonSource), ControllerSource(c.ControllerSource),
+        ClipSources(c.ClipSources), ActionSources(c.ActionSources)
     {}
     AnimatorComponent& AnimatorComponent::operator=(const AnimatorComponent& c)
     {
@@ -20,9 +21,9 @@ namespace Kans
     }
     bool operator==(const AnimatorComponent& a, const AnimatorComponent& b)
     {
-        if (a.Skeleton != b.Skeleton || a.Controller != b.Controller || a.Enabled != b.Enabled ||
-            a.ApplyRootMotion != b.ApplyRootMotion || a.Speed != b.Speed || a.ClockSource != b.ClockSource ||
-            a.ClockEntity != b.ClockEntity || a.Parameters != b.Parameters ||
+        if (a.RetargetProfile != b.RetargetProfile || a.Skeleton != b.Skeleton || a.Controller != b.Controller ||
+            a.Enabled != b.Enabled || a.ApplyRootMotion != b.ApplyRootMotion || a.Speed != b.Speed ||
+            a.ClockSource != b.ClockSource || a.ClockEntity != b.ClockEntity || a.Parameters != b.Parameters ||
             a.InlineController.has_value() != b.InlineController.has_value())
             return false;
         // Equality is also used by editor undo while joint pickers contain incomplete or duplicate draft rows.

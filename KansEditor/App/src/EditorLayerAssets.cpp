@@ -187,6 +187,8 @@ namespace Kans
                 else
                     Record(AssetError {AssetErrorCode::InvalidData, m_MusicSetPanel.GetStatus()});
             }
+            else if (path.extension() == ".retarget")
+                OpenRetarget(path);
             else if (path.extension() == ".volume")
                 OpenVolumeProfile(path);
             else if (path.extension() == ".audioattenuation")
@@ -247,6 +249,20 @@ namespace Kans
         });
         m_ContentBrowserPanel.SetCreateAudioEventCallback([this](const std::filesystem::path& directory) {
             m_AudioEvents.OpenNew(directory); // A "New Audio Event" tab; its first Save writes the file.
+        });
+        m_ContentBrowserPanel.SetCreateRetargetCallback([this](const auto& directory) {
+            auto path = directory / "New retarget profile.retarget";
+            for (int i = 2; std::filesystem::exists(path); ++i)
+                path = directory / ("New retarget profile " + std::to_string(i) + ".retarget");
+            std::ofstream file(path);
+            file << SerializeRetargetProfile({});
+            file.close();
+            if (file)
+            {
+                OpenRetarget(path);
+                m_Retarget.Status = BuildSavedSource(m_AssetImports.get(), path);
+                m_ContentBrowserPanel.Reveal(path);
+            }
         });
         m_ContentBrowserPanel.SetCreateVolumeProfileCallback(
             [this](const auto& directory) { CreateVolumeProfile(directory); });
@@ -588,6 +604,33 @@ namespace Kans
         m_ContentBrowserPanel.Reveal(file);
     }
 
+    void EditorLayer::OpenRetarget(const std::filesystem::path& path)
+    {
+        std::ifstream file(path);
+        auto          data = ParseRetargetProfile(std::string(std::istreambuf_iterator<char>(file), {}));
+        if (auto* error = std::get_if<AssetError>(&data))
+            return Record(*error);
+        m_Retarget         = {};
+        m_Retarget.Path    = path;
+        m_Retarget.Profile = std::get<RetargetProfileData>(std::move(data));
+        m_Panels.Open(PanelID::Retarget);
+    }
+    void EditorLayer::DrawRetarget()
+    {
+        if (m_Retarget.Path.empty())
+            return;
+        auto entity   = m_HierarchyPanel.GetSelected();
+        auto contacts = entity && entity.HasComponent<AnimatorComponent>() ?
+                            &entity.GetComponent<AnimatorComponent>().Retargets :
+                            nullptr;
+        m_Retarget.Draw(
+            m_PropertiesPanel,
+            [this](const auto& path) {
+                m_Retarget.Status = BuildSavedSource(m_AssetImports.get(), path);
+                m_ContentBrowserPanel.Reveal(path);
+            },
+            contacts);
+    }
     void EditorLayer::OpenVolumeProfile(const std::filesystem::path& file, bool inlineEdit)
     {
         std::ifstream input(file);

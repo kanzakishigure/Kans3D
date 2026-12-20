@@ -6,6 +6,7 @@
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
+#include "ContactTracks.h"
 namespace Kans
 {
     namespace
@@ -176,6 +177,8 @@ namespace Kans
             n["source"]     = c.SourceName;
             n["duration"]   = c.Duration;
             n["frame_rate"] = c.FrameRate;
+            if (c.Contacts)
+                n["contacts"] = EncodeClipRetargets({*c.Contacts});
             n["tracks"]     = YAML::Node(YAML::NodeType::Sequence);
             n["events"]     = YAML::Node(YAML::NodeType::Sequence);
             for (const auto& t : c.Tracks)
@@ -217,6 +220,8 @@ namespace Kans
             c.SourceName = n["source"].as<std::string>();
             c.Duration   = n["duration"].as<double>();
             c.FrameRate  = n["frame_rate"].as<double>();
+            if (n["contacts"])
+                c.Contacts = CreateRef<ClipRetargetSettings>(DecodeClipRetargets(n["contacts"]).at(0));
             Sequence(n["tracks"], 65536);
             Sequence(n["events"]);
             for (const auto& v : n["tracks"])
@@ -754,7 +759,7 @@ namespace Kans
                 keys += t.Translation.KeyCount() + t.Rotation.KeyCount() + t.Scale.KeyCount();
             for (const auto& t : clip.MorphTracks)
                 keys += t.Weight.KeyCount();
-            if (keys > 100000)
+            if (keys > 100000 && !clip.Contacts)
                 return PackedClip(clip, true);
             auto encoded = Bytes("KCLP", Clip(clip));
             if (auto* error = std::get_if<AssetError>(&encoded))

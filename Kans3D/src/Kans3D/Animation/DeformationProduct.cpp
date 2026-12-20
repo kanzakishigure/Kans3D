@@ -8,6 +8,45 @@ namespace Kans
     namespace
     {
         // Keep defaults, especially empty entry lists, out of scene and prefab data.
+        YAML::Node Write(const TwistDistribution& t)
+        {
+            YAML::Node n;
+            n["Source"] = t.Source;
+            if (!t.Driver.empty())
+                n["Driver"] = t.Driver;
+            if (!t.Remove)
+                n["Remove"] = false;
+            if (!std::isfinite(glm::length(t.Axis)) || t.Targets.size() > 512)
+                throw std::runtime_error("Invalid twist");
+            if (t.Axis != glm::vec3(0))
+                for (int i = 0; i < 3; i++)
+                    n["Axis"].push_back(t.Axis[i]);
+            for (auto& e : t.Targets)
+            {
+                if (!(e.Weight >= 0 && e.Weight <= 1))
+                    throw std::runtime_error("Invalid twist weight");
+                YAML::Node v;
+                v["Joint"] = e.Joint;
+                if (e.Weight != 1)
+                    v["Weight"] = e.Weight;
+                n["Targets"].push_back(v);
+            }
+            return n;
+        }
+        TwistDistribution ReadTwist(const YAML::Node& n)
+        {
+            TwistDistribution t;
+            t.Source = n["Source"].as<std::string>();
+            t.Driver = n["Driver"].as<std::string>("");
+            t.Remove = n["Remove"].as<bool>(true);
+            if (n["Axis"])
+                for (int i = 0; i < 3; i++)
+                    t.Axis[i] = n["Axis"][i].as<float>();
+            for (auto v : n["Targets"])
+                t.Targets.push_back({v["Joint"].as<std::string>(), v["Weight"].as<float>(1)});
+            return t;
+        }
+
         YAML::Node Write(const FullBodyIK& b)
         {
             YAML::Node n;
@@ -379,7 +418,8 @@ namespace Kans
             v["Weight"]  = constraint.Weight;
             std::visit(
                 [&](auto ik) {
-                    if constexpr (!std::is_same_v<decltype(ik), FullBodyIK>)
+                    if constexpr (!std::is_same_v<decltype(ik), FullBodyIK> &&
+                                  !std::is_same_v<decltype(ik), TwistDistribution>)
                         ik.Name = constraint.Name;
                     if constexpr (std::is_same_v<decltype(ik), TwoBoneIK>)
                     {
@@ -395,9 +435,10 @@ namespace Kans
                     }
                     else
                     {
-                        v["Type"] = std::is_same_v<decltype(ik), CopyTransformIK> ? "CopyTransform" :
-                                    std::is_same_v<decltype(ik), FullBodyIK>      ? "FullBody" :
-                                                                                    "FootPlacement";
+                        v["Type"] = std::is_same_v<decltype(ik), CopyTransformIK>   ? "CopyTransform" :
+                                    std::is_same_v<decltype(ik), FullBodyIK>        ? "FullBody" :
+                                    std::is_same_v<decltype(ik), TwistDistribution> ? "Twist" :
+                                                                                      "FootPlacement";
                         v["Data"] = Write(ik);
                     }
                 },
@@ -466,7 +507,8 @@ namespace Kans
         {
             auto       c    = EncodeAnimationControllerNode(EmptyController());
             const auto type = v["Type"].as<std::string>();
-            if (type != "TwoBone" && type != "LookAt" && type != "CopyTransform" && type != "FootPlacement" && type != "FullBody")
+            if (type != "TwoBone" && type != "LookAt" && type != "CopyTransform" && type != "FootPlacement" &&
+                type != "FullBody" && type != "Twist")
                 throw std::runtime_error("Unknown IK constraint type");
             if (type == "TwoBone" || type == "LookAt")
                 c[type == "TwoBone" ? "two_bone_ik" : "look_at_ik"].push_back(v["Data"]);
@@ -479,6 +521,8 @@ namespace Kans
                 constraint.Data = decoded.TwoBoneConstraints[0];
             else if (type == "LookAt")
                 constraint.Data = decoded.LookAtConstraints[0];
+            else if (type == "Twist")
+                constraint.Data = ReadTwist(v["Data"]);
             else if (type == "FullBody")
                 constraint.Data = ReadBody(v["Data"]);
             else if (type == "CopyTransform")

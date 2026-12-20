@@ -354,6 +354,7 @@ namespace Kans::ComponentEditors
                 if (ui.AssetPicker("Controller", AssetType::AnimationController, asset))
                     a.Controller = asset, changed = true;
             }
+            changed |= ui.AssetPicker("Retarget profile", AssetType::RetargetProfile, a.RetargetProfile);
             PropertyGrid::Text("Skeleton",
                                skeleton             ? std::to_string(skeleton->Joints.size()) + " joints" :
                                a.Skeleton.IsValid() ? std::string("Loading...") :

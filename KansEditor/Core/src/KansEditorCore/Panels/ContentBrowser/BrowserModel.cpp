@@ -45,6 +45,8 @@ namespace Kans::Browser
             {".kans", AssetKind::Scene},
             {".wav", AssetKind::Audio},
             {".audioevent", AssetKind::AudioEvent},
+            {".retarget", AssetKind::RetargetProfile},
+            {".animclip", AssetKind::AnimationClip},
             {".volume", AssetKind::VolumeProfile},
             {".audioattenuation", AssetKind::AudioAttenuation},
             {".sofa", AssetKind::AudioHRTF},
@@ -91,6 +93,10 @@ namespace Kans::Browser
                 return "Scene";
             case AssetKind::Audio:
                 return "Audio";
+            case AssetKind::RetargetProfile:
+                return "Retarget Profile";
+            case AssetKind::AnimationClip:
+                return "Animation Clip";
             case AssetKind::VolumeProfile:
                 return "Volume Profile";
             case AssetKind::AudioAttenuation:

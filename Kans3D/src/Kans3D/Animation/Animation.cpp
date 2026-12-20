@@ -1,12 +1,13 @@
 #include "kspch.h"
 #include "Animation.h"
-#include "JointLimits.h"
-#include "DeformationComponents.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <glm/gtx/quaternion.hpp>
 #include "ContactTracks.h"
+#include "DeformationComponents.h"
+#include "JointLimits.h"
+#include "Retarget.h"
 
 namespace Kans
 {
@@ -307,6 +308,7 @@ namespace Kans
         m_Parameters.clear();
         for (const auto& p : controller.Parameters)
             m_Parameters.push_back(p.Default);
+        ConvertedClips.clear();
         m_Clips.clear();
         m_Clips.resize(controller.Motions.size());
         m_MotionPoses.resize(controller.Motions.size());
@@ -328,7 +330,20 @@ namespace Kans
                 valid = ValidateAnimationClip(*clip);
                 if (std::holds_alternative<AssetError>(valid))
                     return valid;
-                m_Clips[i] = BindAnimationClip(skeleton, *clip, motion.Mapping);
+                if (Profile && SourceRig && &SourceRig->GetData() != &skeleton &&
+                    (!motion.Clip.IsValid() ||
+                     motion.Clip.GetSourceID() != Profile->GetData().Target.Skeleton.GetSourceID()))
+                {
+                    // Compile once to target-local tracks. Root motion, masks and blends
+                    // then consume exactly the same data as the exported product.
+                    auto settings = FindClipRetarget(Retargets, clip);
+                    auto baked    = BakeRetarget(
+                        Profile->GetData(), SourceRig->GetData(), skeleton, *clip, motion.Mapping, settings);
+                    clip = &ConvertedClips.emplace_back(CreateRef<AnimationClipAsset>(std::move(baked)))->GetData();
+                    m_Clips[i] = BindAnimationClip(skeleton, *clip);
+                }
+                else
+                    m_Clips[i] = BindAnimationClip(skeleton, *clip, motion.Mapping);
             }
         }
         catch (const std::exception& e)

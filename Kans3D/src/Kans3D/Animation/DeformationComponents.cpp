@@ -218,6 +218,67 @@ namespace Kans
                               x.PoleDirection == y.PoleDirection && x.LockWeight == y.LockWeight;
                    });
         }
+        bool Same(const TwistDistribution& a, const TwistDistribution& b)
+        {
+            return a.Source == b.Source && a.Driver == b.Driver && a.Axis == b.Axis && a.Remove == b.Remove &&
+                   std::equal(
+                       a.Targets.begin(), a.Targets.end(), b.Targets.begin(), b.Targets.end(), [](auto& x, auto& y) {
+                           return x.Joint == y.Joint && x.Weight == y.Weight;
+                       });
+        }
+
+        void Distribute(const SkeletonData&      s,
+                        AnimationPose&           pose,
+                        const TwistDistribution& t,
+                        float                    weight,
+                        IKLimitBinding*          limits)
+        {
+            int source = s.FindJoint(t.Source), driver = t.Driver.empty() ? source : s.FindJoint(t.Driver);
+            if (source < 0 || driver < 0)
+                return;
+            auto axis = glm::length(t.Axis) > 1e-6f ? glm::normalize(t.Axis) : RestChildDirection(s, source);
+            // Express the source axis in the driver's rest frame.
+            auto frame = [&](int j) {
+                glm::quat q(1, 0, 0, 0);
+                for (; j >= 0; j = s.Joints[j].Parent)
+                    q = s.Joints[j].RestLocal.Rotation * q;
+                return q;
+            };
+            if (driver != source)
+                axis = glm::inverse(frame(driver)) * frame(source) * axis;
+            auto angle = [](glm::quat q, glm::vec3 a) {
+                float p = glm::dot(glm::vec3(q.x, q.y, q.z), a);
+                return p * p + q.w * q.w < 1e-12f ? 0.f :
+                                                    std::remainder(2.f * std::atan2(p, q.w), glm::two_pi<float>());
+            };
+            auto& rotation = pose.Local[driver].Rotation;
+            float twist    = angle(glm::inverse(s.Joints[driver].RestLocal.Rotation) * rotation, axis);
+            float sum = 0, applied = 0;
+            for (auto& e : t.Targets)
+            {
+                int j = s.FindJoint(e.Joint);
+                if (j >= 0 && j != driver && e.Weight > 0)
+                    sum += std::min(1.f, e.Weight);
+            }
+            for (auto& e : t.Targets)
+            {
+                int j = s.FindJoint(e.Joint);
+                if (j < 0 || j == driver || !(e.Weight > 0))
+                    continue;
+                auto  a      = RestChildDirection(s, j);
+                auto& q      = pose.Local[j].Rotation;
+                auto  before = q;
+                float share  = twist * weight * std::min(1.f, e.Weight) / std::max(1.f, sum);
+                q            = q * glm::angleAxis(share, a);
+                if (limits)
+                    limits[j].Apply(s, pose, j);
+                // Return any angle rejected by the target limit to the driver.
+                applied += angle(glm::inverse(before) * q, a);
+            }
+            if (t.Remove && applied != 0)
+                rotation = rotation * glm::angleAxis(-applied, axis);
+        }
+
         bool Same(const FullBodyIK& a, const FullBodyIK& b)
         {
             const auto& x = a.Settings;
@@ -537,6 +598,11 @@ namespace Kans
             {
                 if (!tracksRig)
                     applyCopy(c, copy);
+            }
+            else if (auto* twist = std::get_if<TwistDistribution>(&c.Data))
+            {
+                Distribute(skeleton, pose, *twist, weight, limits);
+                BuildModelPose(skeleton, pose);
             }
             else if (auto* body = std::get_if<FullBodyIK>(&c.Data))
                 runtime.Bodies[i].Solve(skeleton, pose, *body, weight, world, resolver, limits);

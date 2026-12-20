@@ -95,6 +95,9 @@ namespace Kans
     class Animator
     {
     public:
+        Ref<const class RetargetProfileAsset> Profile;
+        Ref<const SkeletonAsset> SourceRig;
+        std::vector<Ref<AnimationClipAsset>> ConvertedClips;
         std::vector<ClipRetargetSettings> Retargets;
         using ClipResolver   = std::function<const AnimationClipData*(AssetID)>;
         using ActionResolver = std::function<const ActionData*(AssetID)>;

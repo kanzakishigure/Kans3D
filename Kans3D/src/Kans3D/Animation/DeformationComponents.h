@@ -48,12 +48,24 @@ namespace Kans
     };
     const std::vector<IKResidual>& FullBodyResiduals(const IKComponent&, size_t constraint);
     void DrawFullBodyDebug(const IKComponent&, class DebugDraw&, glm::vec4 dim, glm::vec4 warning);
+    struct TwistTarget
+    {
+        std::string Joint;
+        float Weight = 1;
+    };
+    struct TwistDistribution
+    {
+        std::string Source, Driver; // Empty driver selects Source.
+        glm::vec3 Axis {0}; // Zero selects the first rest child.
+        bool Remove = true;
+        std::vector<TwistTarget> Targets;
+    };
     struct IKConstraint
     {
         std::string                       Name;
         bool                              Enabled = true;
         float                             Weight  = 1;
-        std::variant<TwoBoneIK, LookAtIK, CopyTransformIK, FootPlacementIK, FullBodyIK> Data    = TwoBoneIK {};
+        std::variant<TwoBoneIK, LookAtIK, CopyTransformIK, FootPlacementIK, FullBodyIK, TwistDistribution> Data    = TwoBoneIK {};
     };
     class PhysicsWorld;
     class DebugDraw;

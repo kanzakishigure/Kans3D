@@ -30,6 +30,7 @@ namespace Kans
 
     class VolumeProfileAsset;
     class AudioAttenuationAsset;
+    class RetargetProfileAsset;
     class AudioHRTFAsset;
 
     template<>
@@ -44,6 +45,12 @@ namespace Kans
     {
     public:
         std::variant<Ref<VolumeProfileAsset>, AssetError> Load(const AssetLoadContext&) const;
+    };
+    template<>
+    class Loader<RetargetProfileAsset>
+    {
+    public:
+        std::variant<Ref<RetargetProfileAsset>, AssetError> Load(const AssetLoadContext&) const;
     };
     template<>
     class Loader<AudioAttenuationAsset>

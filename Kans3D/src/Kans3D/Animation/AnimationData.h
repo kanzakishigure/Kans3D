@@ -229,6 +229,8 @@ namespace Kans
         std::vector<JointAnimationTrack> Tracks;
         std::vector<MorphAnimationTrack> MorphTracks;
         std::vector<AnimationEvent>      Events; // Sorted by time; duplicates are distinct events.
+        // Baked clips carry target-space contact windows. Legacy clips use animator settings.
+        std::shared_ptr<const struct ClipRetargetSettings> Contacts;
         AnimationCompressionStatistics   Compression;
         std::vector<std::shared_ptr<const std::vector<double>>> TimeTables;
         const AnimationCompressionStatistics&                   GetCompressionStatistics() const { return Compression; }

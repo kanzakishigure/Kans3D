@@ -22,6 +22,7 @@ namespace Kans
         double                                           Speed = 1;
         AnimatorClockSource                              ClockSource = AnimatorClockSource::Game;
         UUID                                             ClockEntity = 0; // Zero selects this entity.
+        AssetID RetargetProfile;
         std::vector<ClipRetargetSettings>                Retargets;
         std::map<std::string, double>                    Parameters;
         Ref<const SkeletonAsset>                         SkeletonSource;

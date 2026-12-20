@@ -56,6 +56,7 @@ namespace Kans
         void SetCreateAudioEventCallback(PathCallback callback) { m_CreateAudioEvent = std::move(callback); }
         void SetCreateControllerCallback(PathCallback callback) { m_CreateController = std::move(callback); }
         // "Create > Audio Attenuation" in a folder.
+        void SetCreateRetargetCallback(PathCallback callback){m_CreateRetarget=std::move(callback);}
         void SetCreateVolumeProfileCallback(PathCallback callback)
         {
             m_CreateVolumeProfile = std::move(callback);
@@ -246,7 +247,7 @@ namespace Kans
         PathCallback m_OpenFile, m_CreateMaterial, m_Import, m_ImportSettings, m_ExtractMaterials;
         PathCallback m_CreateUI, m_CreateTimeline, m_CreatePhysicsMaterial, m_CreateRagdoll, m_CreateRenderTexture;
         PathCallback m_CreateMaterialParameterCollection;
-        PathCallback m_CreateAudioEvent, m_CreateVolumeProfile, m_CreateAudioAttenuation, m_CreateMusicSet;
+        PathCallback m_CreateRetarget, m_CreateAudioEvent, m_CreateVolumeProfile, m_CreateAudioAttenuation, m_CreateMusicSet;
         PathCallback m_CreateController;
         std::function<void(const std::vector<std::filesystem::path>&)> m_CreateAudioEventFromClips,
             m_CreateMusicSetFromClips;

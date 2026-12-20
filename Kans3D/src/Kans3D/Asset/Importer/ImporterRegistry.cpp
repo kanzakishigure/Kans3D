@@ -12,7 +12,6 @@
 #include "Kans3D/Timeline/Import/TimelineImporter.h"
 #include "Kans3D/UI/Import/UIImporter.h"
 #include "Kans3D/VFX/Import/VfxImporter.h"
-#include "VolumeProfileImporter.h"
 #include "AudioAttenuationImporter.h"
 #include "AudioBusLayoutImporter.h"
 #include "AudioEventImporter.h"
@@ -22,9 +21,11 @@
 #include "ModelImporter.h"
 #include "MusicSetImporter.h"
 #include "RenderTextureImporter.h"
+#include "RetargetImporter.h"
 #include "ShaderImporter.h"
 #include "TextureImporter.h"
 #include "VideoImporter.h"
+#include "VolumeProfileImporter.h"
 
 namespace Kans
 {
@@ -125,6 +126,7 @@ namespace Kans
                   std::make_shared<TextureImporter>()}},
                 {"ShaderImporter", {{".vert", ".frag", ".comp", ".shaderprog"}, std::make_shared<ShaderImporter>()}},
                 {"VolumeProfileImporter", {{".volume"}, std::make_shared<VolumeProfileImporter>()}},
+                {"RetargetImporter", {{".retarget", ".animclip"}, std::make_shared<RetargetImporter>()}},
                 {"AudioAttenuationImporter", {{".audioattenuation"}, std::make_shared<AudioAttenuationImporter>()}},
                 {"AudioEventImporter", {{".audioevent"}, std::make_shared<AudioEventImporter>()}},
                 {"MusicSetImporter", {{".musicset"}, std::make_shared<MusicSetImporter>()}},

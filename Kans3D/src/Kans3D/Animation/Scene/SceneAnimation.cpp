@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include <glm/gtx/quaternion.hpp>
 #include "Kans3D/Animation/FootPlacement.h"
+#include "Kans3D/Animation/Retarget.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
@@ -131,6 +132,21 @@ namespace Kans
             a.InlineController->LookAtConstraints.clear();
         }
         auto player                  = CreateRef<Animator>();
+        if (a.RetargetProfile.IsValid() && m_PrefabAssets)
+        {
+            auto profile = m_PrefabAssets->Request<RetargetProfileAsset>(a.RetargetProfile);
+            if (!profile.IsReady())
+                return profile.Error ? fail(*profile.Error) : false;
+            auto& data = profile.Asset->GetData();
+            if (data.Target.Skeleton == skeleton && data.Source.Skeleton != skeleton && data.Source.Skeleton.IsValid())
+            {
+                auto source = m_PrefabAssets->Request<SkeletonAsset>(data.Source.Skeleton);
+                if (!source.IsReady())
+                    return source.Error ? fail(*source.Error) : false;
+                player->Profile   = profile.Asset;
+                player->SourceRig = source.Asset;
+            }
+        }
         player->EvaluateControllerIK = false;
         player->SceneIK = [this, id = root.GetUUID()]() -> IKComponent* {
             auto entity = GetEntityByUUID(id);

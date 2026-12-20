@@ -45,5 +45,6 @@ namespace Kans
         AudioHRTF                   = 31,
         MusicSet                    = 32,
         VolumeProfile               = 33,
+        RetargetProfile             = 34,
     };
 } // namespace Kans
