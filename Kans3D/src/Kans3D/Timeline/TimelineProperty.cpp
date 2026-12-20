@@ -214,6 +214,25 @@ namespace Kans
                     continue;
                 const auto member = field.substr(prefix.size());
                 float*     target = member == "Weight" ? &c.Weight : nullptr;
+                if (auto* body = std::get_if<FullBodyIK>(&c.Data); body && member.rfind("Effectors.", 0) == 0)
+                {
+                    auto   dot   = member.find('.', 10);
+                    size_t index = 0;
+                    if (dot != std::string::npos)
+                    {
+                        auto parsed = std::from_chars(member.data() + 10, member.data() + dot, index);
+                        if (parsed.ec == std::errc() && parsed.ptr == member.data() + dot &&
+                            index < body->Effectors.size())
+                        {
+                            auto& eff      = body->Effectors[index];
+                            auto  property = member.substr(dot + 1);
+                            if (property == "PositionWeight")
+                                target = &eff.PositionWeight;
+                            if (property == "RotationWeight")
+                                target = &eff.RotationWeight;
+                        }
+                    }
+                }
                 if (auto* feet = std::get_if<FootPlacementIK>(&c.Data); feet && member.rfind("Legs.", 0) == 0)
                 {
                     auto   dot   = member.find('.', 5);

@@ -7,6 +7,128 @@ namespace Kans
 {
     namespace
     {
+        // Keep defaults, especially empty entry lists, out of scene and prefab data.
+        YAML::Node Write(const FullBodyIK& b)
+        {
+            YAML::Node n;
+            n["Root"]             = b.Root;
+            auto             unit = [](float v) { return v >= 0 && v <= 1; };
+            auto&            s    = b.Settings;
+            FullBodySettings defaults;
+            if (s.Iterations < 1 || s.Iterations > 256 || !(s.Tolerance >= 0) || !std::isfinite(s.Tolerance) ||
+                !unit(s.RootStiffness) || (s.RootMode != IKRootMode::Pinned && s.RootMode != IKRootMode::Free) ||
+                b.Effectors.size() > 128)
+                throw std::runtime_error("Invalid full body settings");
+            if (s.Iterations != defaults.Iterations)
+                n["Iterations"] = s.Iterations;
+            if (s.Tolerance != defaults.Tolerance)
+                n["Tolerance"] = s.Tolerance;
+            if (s.RootMode == IKRootMode::Free)
+                n["FreeRoot"] = true;
+            if (s.RootStiffness)
+                n["RootStiffness"] = s.RootStiffness;
+            for (auto& e : b.Effectors)
+            {
+                auto& t = e.Target;
+                if (!unit(e.PositionWeight) || !unit(e.RotationWeight) || !unit(e.PullChain) ||
+                    !std::isfinite(glm::dot(t.Position, t.Position)) ||
+                    !std::isfinite(glm::dot(t.Rotation, t.Rotation)) || glm::dot(t.Rotation, t.Rotation) < 1e-12f)
+                    throw std::runtime_error("Invalid full body effector");
+                YAML::Node v;
+                v["Joint"] = e.Joint;
+                if (t.Entity)
+                    v["Entity"] = t.Entity;
+                if (!t.Joint.empty())
+                    v["TargetJoint"] = t.Joint;
+                if (t.Position != glm::vec3(0))
+                    for (int i = 0; i < 3; ++i)
+                        v["Position"].push_back(t.Position[i]);
+                if (t.Rotation != glm::quat(1, 0, 0, 0))
+                    for (int i = 0; i < 4; ++i)
+                        v["Rotation"].push_back(t.Rotation[i]);
+                if (e.PositionWeight != 1)
+                    v["PositionWeight"] = e.PositionWeight;
+                if (e.RotationWeight)
+                    v["RotationWeight"] = e.RotationWeight;
+                if (e.Priority)
+                    v["Priority"] = e.Priority;
+                if (e.PullChain != 1)
+                    v["PullChain"] = e.PullChain;
+                n["Effectors"].push_back(v);
+            }
+            for (auto& j : s.Stiffness)
+            {
+                if (!unit(j.Rotation))
+                    throw std::runtime_error("Invalid stiffness");
+                YAML::Node v;
+                v["Joint"]    = j.Joint;
+                v["Rotation"] = j.Rotation;
+                n["Stiffness"].push_back(v);
+            }
+            for (auto& h : s.Hints)
+            {
+                if (!std::isfinite(h.Angle) || !std::isfinite(glm::dot(h.Axis, h.Axis)))
+                    throw std::runtime_error("Invalid bend");
+                YAML::Node v;
+                v["Joint"] = h.Joint;
+                v["Angle"] = h.Angle;
+                for (int i = 0; i < 3; ++i)
+                    v["Axis"].push_back(h.Axis[i]);
+                n["Hints"].push_back(v);
+            }
+            return n;
+        }
+        FullBodyIK ReadBody(const YAML::Node& n)
+        {
+            FullBodyIK b;
+            b.Root  = n["Root"].as<std::string>();
+            auto& s = b.Settings;
+            if (n["Iterations"])
+                s.Iterations = n["Iterations"].as<int>();
+            if (n["Tolerance"])
+                s.Tolerance = n["Tolerance"].as<float>();
+            if (n["FreeRoot"] && n["FreeRoot"].as<bool>())
+                s.RootMode = IKRootMode::Free;
+            if (n["RootStiffness"])
+                s.RootStiffness = n["RootStiffness"].as<float>();
+            for (auto key : {"Effectors", "Stiffness", "Hints"})
+                if (n[key] && !n[key].IsSequence())
+                    throw std::runtime_error("Expected full body list");
+            for (auto v : n["Effectors"])
+            {
+                auto& e = b.Effectors.emplace_back();
+                e.Joint = v["Joint"].as<std::string>();
+                if (v["Entity"])
+                    e.Target.Entity = v["Entity"].as<uint64_t>();
+                if (v["TargetJoint"])
+                    e.Target.Joint = v["TargetJoint"].as<std::string>();
+                if (v["Position"])
+                    for (int i = 0; i < 3; ++i)
+                        e.Target.Position[i] = v["Position"][i].as<float>();
+                if (v["Rotation"])
+                    for (int i = 0; i < 4; ++i)
+                        e.Target.Rotation[i] = v["Rotation"][i].as<float>();
+                if (v["PositionWeight"])
+                    e.PositionWeight = v["PositionWeight"].as<float>();
+                if (v["RotationWeight"])
+                    e.RotationWeight = v["RotationWeight"].as<float>();
+                if (v["Priority"])
+                    e.Priority = v["Priority"].as<int>();
+                if (v["PullChain"])
+                    e.PullChain = v["PullChain"].as<float>();
+            }
+            for (auto v : n["Stiffness"])
+                s.Stiffness.push_back({v["Joint"].as<std::string>(), v["Rotation"].as<float>()});
+            for (auto v : n["Hints"])
+            {
+                auto& h = s.Hints.emplace_back();
+                h.Joint = v["Joint"].as<std::string>();
+                h.Angle = v["Angle"].as<float>();
+                for (int i = 0; i < 3; ++i)
+                    h.Axis[i] = v["Axis"][i].as<float>();
+            }
+            return b;
+        }
         YAML::Node Write(const CopyTransformIK& ik)
         {
             YAML::Node n;
@@ -257,7 +379,8 @@ namespace Kans
             v["Weight"]  = constraint.Weight;
             std::visit(
                 [&](auto ik) {
-                    ik.Name = constraint.Name;
+                    if constexpr (!std::is_same_v<decltype(ik), FullBodyIK>)
+                        ik.Name = constraint.Name;
                     if constexpr (std::is_same_v<decltype(ik), TwoBoneIK>)
                     {
                         c.TwoBoneConstraints.push_back(ik);
@@ -272,7 +395,9 @@ namespace Kans
                     }
                     else
                     {
-                        v["Type"] = std::is_same_v<decltype(ik), CopyTransformIK> ? "CopyTransform" : "FootPlacement";
+                        v["Type"] = std::is_same_v<decltype(ik), CopyTransformIK> ? "CopyTransform" :
+                                    std::is_same_v<decltype(ik), FullBodyIK>      ? "FullBody" :
+                                                                                    "FootPlacement";
                         v["Data"] = Write(ik);
                     }
                 },
@@ -341,7 +466,7 @@ namespace Kans
         {
             auto       c    = EncodeAnimationControllerNode(EmptyController());
             const auto type = v["Type"].as<std::string>();
-            if (type != "TwoBone" && type != "LookAt" && type != "CopyTransform" && type != "FootPlacement")
+            if (type != "TwoBone" && type != "LookAt" && type != "CopyTransform" && type != "FootPlacement" && type != "FullBody")
                 throw std::runtime_error("Unknown IK constraint type");
             if (type == "TwoBone" || type == "LookAt")
                 c[type == "TwoBone" ? "two_bone_ik" : "look_at_ik"].push_back(v["Data"]);
@@ -354,6 +479,8 @@ namespace Kans
                 constraint.Data = decoded.TwoBoneConstraints[0];
             else if (type == "LookAt")
                 constraint.Data = decoded.LookAtConstraints[0];
+            else if (type == "FullBody")
+                constraint.Data = ReadBody(v["Data"]);
             else if (type == "CopyTransform")
                 constraint.Data = ReadCopyTransformIK(v["Data"]);
             else

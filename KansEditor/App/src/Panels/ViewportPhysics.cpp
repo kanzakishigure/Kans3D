@@ -155,6 +155,7 @@ namespace Kans
                 const auto& colors = EditorTheme::Colors();
                 auto        color  = [](const ImVec4& v) { return glm::vec4(v.x, v.y, v.z, v.w); };
                 ComponentEditors::DrawJointLimits(lines, scene, root);
+                DrawFullBodyDebug(root.GetComponent<IKComponent>(), lines, color(colors.TextDim), color(colors.Warning));
                 DrawFootPlacementDebug(root.GetComponent<IKComponent>(),
                                        lines,
                                        color(colors.TextDim),

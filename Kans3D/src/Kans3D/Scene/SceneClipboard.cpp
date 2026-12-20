@@ -376,6 +376,9 @@ namespace Kans::SceneClipboard
                         const auto type = constraint["Type"].as<std::string>();
                         if (type == "TwoBone" || type == "LookAt")
                             reference(constraint["Data"]["target"]["entity"]);
+                        if (type == "FullBody")
+                            for (auto effector : constraint["Data"]["Effectors"])
+                                reference(effector["Entity"]);
                         if (type == "FootPlacement")
                             for (auto leg : constraint["Data"]["Legs"])
                                 reference(leg["PoleEntity"]);

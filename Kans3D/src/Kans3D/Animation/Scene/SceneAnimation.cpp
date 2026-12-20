@@ -132,6 +132,10 @@ namespace Kans
         }
         auto player                  = CreateRef<Animator>();
         player->EvaluateControllerIK = false;
+        player->SceneIK = [this, id = root.GetUUID()]() -> IKComponent* {
+            auto entity = GetEntityByUUID(id);
+            return entity && entity.HasComponent<IKComponent>() ? &entity.GetComponent<IKComponent>() : nullptr;
+        };
         player->Retargets            = a.Retargets;
         if (root.HasComponent<ShapeKeysComponent>())
             player->BaseShapeKeyWeights = root.GetComponent<ShapeKeysComponent>().Weights;

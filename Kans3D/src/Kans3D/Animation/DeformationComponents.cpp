@@ -218,7 +218,34 @@ namespace Kans
                               x.PoleDirection == y.PoleDirection && x.LockWeight == y.LockWeight;
                    });
         }
-        bool Same(const std::vector<IKConstraint>& a, const std::vector<IKConstraint>& b)
+        bool Same(const FullBodyIK& a, const FullBodyIK& b)
+        {
+            const auto& x = a.Settings;
+            const auto& y = b.Settings;
+            return a.Root == b.Root && x.Iterations == y.Iterations && x.Tolerance == y.Tolerance &&
+                   x.RootMode == y.RootMode && x.RootStiffness == y.RootStiffness &&
+                   std::equal(x.Stiffness.begin(),
+                              x.Stiffness.end(),
+                              y.Stiffness.begin(),
+                              y.Stiffness.end(),
+                              [](auto& l, auto& r) { return l.Joint == r.Joint && l.Rotation == r.Rotation; }) &&
+                   std::equal(
+                       x.Hints.begin(),
+                       x.Hints.end(),
+                       y.Hints.begin(),
+                       y.Hints.end(),
+                       [](auto& l, auto& r) { return l.Joint == r.Joint && l.Axis == r.Axis && l.Angle == r.Angle; }) &&
+                   std::equal(a.Effectors.begin(),
+                              a.Effectors.end(),
+                              b.Effectors.begin(),
+                              b.Effectors.end(),
+                              [](auto& l, auto& r) {
+                                  return l.Joint == r.Joint && Same(l.Target, r.Target) &&
+                                         l.PositionWeight == r.PositionWeight && l.RotationWeight == r.RotationWeight &&
+                                         l.Priority == r.Priority && l.PullChain == r.PullChain;
+                              });
+        }
+        bool Same(const std::vector<IKConstraint>& a, const std::vector<IKConstraint>& b, bool preparing = false)
         {
             if (a.size() != b.size())
                 return false;
@@ -226,6 +253,9 @@ namespace Kans
             {
                 const auto& x = a[i];
                 const auto& y = b[i];
+                // Body goals and weights are read live and have no prepared Animator state.
+                if (preparing && std::holds_alternative<FullBodyIK>(x.Data) && x.Data.index() == y.Data.index())
+                    continue;
                 if (x.Name != y.Name || x.Enabled != y.Enabled || x.Weight != y.Weight ||
                     x.Data.index() != y.Data.index())
                     return false;
@@ -237,6 +267,7 @@ namespace Kans
             return true;
         }
     } // namespace
+#include "FullBodyIK.inl"
     struct IKRuntime
     {
         struct TargetOverrides
@@ -247,6 +278,7 @@ namespace Kans
         };
 
         const SkeletonData*         Skeleton = nullptr;
+        std::vector<BodySolver> Bodies;
         std::vector<IKConstraint>   Constraints;
         std::vector<Animator>       Solvers;
         std::vector<JointTransform> Before;
@@ -297,6 +329,10 @@ namespace Kans
                     if constexpr (std::is_same_v<T, TwoBoneIK> || std::is_same_v<T, LookAtIK>)
                         if (ik.Target.Entity)
                             ik.Target.Entity = remap(ik.Target.Entity);
+                    if constexpr (std::is_same_v<T, FullBodyIK>)
+                        for (auto& eff : ik.Effectors)
+                            if (eff.Target.Entity)
+                                eff.Target.Entity = remap(eff.Target.Entity);
                     if constexpr (std::is_same_v<T, FootPlacementIK>)
                         for (auto& leg : ik.Legs)
                             if (leg.PoleEntity)
@@ -369,7 +405,7 @@ namespace Kans
             solver.PrepareIK();
             solver.m_Controller = nullptr;
         };
-        if (runtime.Skeleton != &skeleton || !Same(runtime.Constraints, component.Constraints))
+        if (runtime.Skeleton != &skeleton || !Same(runtime.Constraints, component.Constraints,true))
         {
             if (runtime.Skeleton != &skeleton || runtime.Constraints.size() != component.Constraints.size())
                 runtime.Feet.clear();
@@ -398,6 +434,7 @@ namespace Kans
             runtime.Targets.clear();
             runtime.Solvers.clear();
             runtime.Solvers.resize(component.Constraints.size());
+            runtime.Bodies.resize(component.Constraints.size());
             runtime.Feet.resize(component.Constraints.size());
             runtime.LegSolvers.clear();
             runtime.LegSolvers.resize(component.Constraints.size());
@@ -488,6 +525,7 @@ namespace Kans
         };
         for (size_t i = 0; i < component.Constraints.size(); ++i)
         {
+            runtime.Bodies[i].Residuals.clear();
             const auto& c = component.Constraints[i];
             if (!c.Enabled || !std::isfinite(c.Weight) || c.Weight <= 0)
             {
@@ -500,6 +538,8 @@ namespace Kans
                 if (!tracksRig)
                     applyCopy(c, copy);
             }
+            else if (auto* body = std::get_if<FullBodyIK>(&c.Data))
+                runtime.Bodies[i].Solve(skeleton, pose, *body, weight, world, resolver, limits);
             else if (const auto* feet = std::get_if<FootPlacementIK>(&c.Data))
             {
                 if (!std::isfinite(feet->Weight) || feet->Weight <= 0)
@@ -609,6 +649,38 @@ namespace Kans
                 if (c.Enabled && std::isfinite(c.Weight) && c.Weight > 0)
                     if (const auto* copy = std::get_if<CopyTransformIK>(&c.Data))
                         applyCopy(c, copy);
+        for (auto& body : runtime.Bodies)
+            if (!body.Residuals.empty())
+                body.Measure(pose, world);
+    }
+    const std::vector<IKResidual>& FullBodyResiduals(const IKComponent& c, size_t i)
+    {
+        static const std::vector<IKResidual> empty;
+        return c.Runtime && i < c.Runtime->Bodies.size() ? c.Runtime->Bodies[i].Residuals : empty;
+    }
+    void DrawFullBodyDebug(const IKComponent& c, DebugDraw& draw, glm::vec4 dim, glm::vec4 warning)
+    {
+        for (size_t i = 0; i < c.Constraints.size(); ++i)
+            if (auto* b = std::get_if<FullBodyIK>(&c.Constraints[i].Data))
+            {
+                auto& errors = FullBodyResiduals(c, i);
+                if (errors.empty() || errors.size() != b->Effectors.size())
+                    continue;
+                draw.Cross(c.Runtime->Bodies[i].RootWorld, .065f, dim);
+                for (size_t k = 0; k < errors.size(); ++k)
+                {
+                    auto& r = errors[k];
+                    if (!r.Valid)
+                        continue;
+                    auto& e     = b->Effectors[k];
+                    auto  color = (e.PositionWeight > 0 && r.Position > b->Settings.Tolerance) ||
+                                          (e.RotationWeight > 0 && r.Rotation > b->Settings.Tolerance) ?
+                                      warning :
+                                      dim;
+                    draw.Cross(r.TargetWorld, .04f, color);
+                    draw.Line(r.JointWorld, r.TargetWorld, color);
+                }
+            }
     }
     void DrawFootPlacementDebug(const IKComponent& component,
                                 DebugDraw&         draw,

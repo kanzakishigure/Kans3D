@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "Animation.h"
 #include "JointLimits.h"
+#include "DeformationComponents.h"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -1247,11 +1248,30 @@ namespace Kans
         m_IKParentGeneration.assign(m_Skeleton->Joints.size(), 0);
         m_IKChain.resize(m_Skeleton->Joints.size());
     }
+    static FullBodyEffector* SceneEffector(Animator& player, const std::string& path)
+    {
+        auto slash = path.find('/');
+        if (!player.SceneIK || slash == std::string::npos)
+            return nullptr;
+        if (auto* component = player.SceneIK())
+            for (auto& c : component->Constraints)
+                if (c.Name.size() == slash && path.compare(0, slash, c.Name) == 0)
+                    if (auto* body = std::get_if<FullBodyIK>(&c.Data))
+                        for (auto& e : body->Effectors)
+                            if (path.compare(slash + 1, std::string::npos, e.Joint) == 0)
+                                return &e;
+        return nullptr;
+    }
     bool Animator::SetIKTarget(const std::string& name, const IKTarget& target)
     {
         if (!IKFinite(target.Position) || !IKFinite(target.Rotation) ||
             glm::dot(target.Rotation, target.Rotation) < 1e-12f)
             return false;
+        if (auto* e = SceneEffector(*this, name))
+        {
+            e->Target = target;
+            return true;
+        }
         for (auto& b : m_TwoBone)
             if (b.Data.Name == name)
             {
@@ -1271,6 +1291,11 @@ namespace Kans
         if (!std::isfinite(weight))
             return false;
         weight = std::clamp(weight, 0.f, 1.f);
+        if (auto* e = SceneEffector(*this, name))
+        {
+            e->PositionWeight = weight;
+            return true;
+        }
         for (auto& b : m_TwoBone)
             if (b.Data.Name == name)
             {
@@ -1302,6 +1327,12 @@ namespace Kans
     {
         if (!IKFinite(rotation) || glm::dot(rotation, rotation) < 1e-12f || !std::isfinite(weight))
             return false;
+        if (auto* e = SceneEffector(*this, name))
+        {
+            e->Target.Rotation = glm::normalize(rotation);
+            e->RotationWeight = std::clamp(weight, 0.f, 1.f);
+            return true;
+        }
         for (auto& b : m_TwoBone)
             if (b.Data.Name == name)
             {

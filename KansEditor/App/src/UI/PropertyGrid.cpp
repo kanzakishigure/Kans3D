@@ -702,8 +702,10 @@ namespace Kans::PropertyGrid
             ImGui::PushID(axis);
             ImGui::SetNextItemWidth(field);
             const float before = value[axis];
-            if (ImGui::DragFloat("##axis", &value[axis], speed, 0.0f, 0.0f, "%.3f"))
+            float display = std::abs(before) < .0005f ? 0.f : before;
+            if (ImGui::DragFloat("##axis", &display, speed, 0.0f, 0.0f, "%.3f"))
             {
+                value[axis] = display;
                 changed = true;
                 if (linked && *linked)
                     KeepRatio(value, axis, before);

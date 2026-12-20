@@ -162,6 +162,7 @@ namespace Kans
         }
         // Runtime overrides are instance-local and apply on the next update/rebuild/preview (no damping).
         // Authoring edits belong in the controller + ResetAnimator.
+        std::function<IKComponent*()> SceneIK;
         bool SetIKTarget(const std::string& name, const IKTarget&);
         bool SetIKWeight(const std::string& name, float);
         bool SetIKPole(const std::string& name, glm::vec3 worldDirection, uint64_t entity = 0);

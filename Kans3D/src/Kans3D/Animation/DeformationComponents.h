@@ -5,12 +5,55 @@
 namespace Kans
 {
     struct SkinningPose;
+    enum class IKRootMode { Pinned, Free };
+    struct FullBodyEffector
+    {
+        std::string Joint;
+        IKTarget Target;
+        float PositionWeight = 1, RotationWeight = 0;
+        int Priority = 0;
+        float PullChain = 1;
+    };
+    struct IKStiffness
+    {
+        std::string Joint;
+        float Rotation = 0;
+    };
+    struct IKBendHint
+    {
+        std::string Joint;
+        glm::vec3 Axis {1,0,0};
+        float Angle = 0; // radians
+    };
+    struct FullBodySettings
+    {
+        int Iterations = 8;
+        float Tolerance = .001f;
+        IKRootMode RootMode = IKRootMode::Pinned;
+        float RootStiffness = 0;
+        std::vector<IKStiffness> Stiffness;
+        std::vector<IKBendHint> Hints;
+    };
+    struct FullBodyIK
+    {
+        std::string Root;
+        std::vector<FullBodyEffector> Effectors;
+        FullBodySettings Settings;
+    };
+    struct IKResidual
+    {
+        float Position = 0, Rotation = 0; // metres, radians
+        glm::vec3 JointWorld {0}, TargetWorld {0};
+        bool Valid = false;
+    };
+    const std::vector<IKResidual>& FullBodyResiduals(const IKComponent&, size_t constraint);
+    void DrawFullBodyDebug(const IKComponent&, class DebugDraw&, glm::vec4 dim, glm::vec4 warning);
     struct IKConstraint
     {
         std::string                       Name;
         bool                              Enabled = true;
         float                             Weight  = 1;
-        std::variant<TwoBoneIK, LookAtIK, CopyTransformIK, FootPlacementIK> Data    = TwoBoneIK {};
+        std::variant<TwoBoneIK, LookAtIK, CopyTransformIK, FootPlacementIK, FullBodyIK> Data    = TwoBoneIK {};
     };
     class PhysicsWorld;
     class DebugDraw;

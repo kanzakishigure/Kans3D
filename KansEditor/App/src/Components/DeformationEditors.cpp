@@ -30,7 +30,97 @@ namespace Kans::ComponentEditors
             return nullptr;
         }
 
-        bool DrawConstraint(IKConstraint& constraint, const SkeletonData* skeleton, Scene* scene)
+        bool EntryHeader(const std::string& joint)
+        {
+            return PropertyGrid::Row(joint.empty() ? "Choose joint" : joint.c_str()) &&
+                   ImGui::SmallButton(ICON_FA_TRASH " Remove");
+        }
+        bool
+        EditBody(FullBodyIK& b, const SkeletonData* skeleton, Scene* scene, const std::vector<IKResidual>& residuals)
+        {
+            auto&       s       = b.Settings;
+            bool        changed = JointCombo("Root", b.Root, skeleton);
+            int         mode    = int(s.RootMode);
+            const char* modes[] = {"Pinned", "Free"};
+            if (PropertyGrid::Combo("Root mode", modes, 2, mode))
+            {
+                s.RootMode = IKRootMode(mode);
+                changed    = true;
+            }
+            if (s.RootMode == IKRootMode::Free)
+                changed |= PropertyGrid::Float("Root stiffness", s.RootStiffness, .01f, 0, 1);
+            changed |= PropertyGrid::Int("Iterations", s.Iterations, 1, 256);
+            changed |= PropertyGrid::Float("Tolerance (m)", s.Tolerance, .0001f, 0, 10, "%.4f");
+            auto entries = [&](const char* title, auto& list, auto edit) {
+                if (!PropertyGrid::BeginGroup(title))
+                    return;
+                ImGui::PushID(title);
+                int remove = -1;
+                for (int i = 0; i < int(list.size()); ++i)
+                {
+                    ImGui::PushID(i);
+                    if (EntryHeader(list[i].Joint))
+                        remove = i;
+                    changed |= JointCombo("Joint", list[i].Joint, skeleton);
+                    edit(list[i], i);
+                    ImGui::PopID();
+                }
+                if (remove >= 0)
+                {
+                    list.erase(list.begin() + remove);
+                    changed = true;
+                }
+                if (PropertyGrid::Row("") && ImGui::SmallButton(ICON_FA_PLUS " Add"))
+                {
+                    list.emplace_back();
+                    changed = true;
+                }
+                ImGui::PopID();
+                PropertyGrid::EndGroup();
+            };
+            entries("Effectors", b.Effectors, [&](FullBodyEffector& e, size_t i) {
+                changed |= JointCombo("Target joint", e.Target.Joint, skeleton);
+                changed |= EntityField("Target entity", e.Target.Entity, scene);
+                if (!e.Target.Entity && e.Target.Joint.empty())
+                {
+                    changed |= PropertyGrid::Vec3("Target point", e.Target.Position, 0.f, .01f);
+                    auto angles = glm::degrees(glm::eulerAngles(e.Target.Rotation));
+                    if (PropertyGrid::Vec3("Rotation (deg)", angles, 0.f, .5f))
+                    {
+                        e.Target.Rotation = glm::quat(glm::radians(angles));
+                        changed           = true;
+                    }
+                }
+                changed |= PropertyGrid::Float("Position weight", e.PositionWeight, .01f, 0, 1);
+                changed |= PropertyGrid::Float("Rotation weight", e.RotationWeight, .01f, 0, 1);
+                changed |= PropertyGrid::Int("Priority", e.Priority, -10000, 10000);
+                changed |= PropertyGrid::Float("Pull chain", e.PullChain, .01f, 0, 1);
+                if (PropertyGrid::Row("Residual"))
+                {
+                    if (i < residuals.size() && residuals[i].Valid)
+                        ImGui::Text("%.4f m   %.2f deg", residuals[i].Position, glm::degrees(residuals[i].Rotation));
+                    else
+                        ImGui::TextDisabled("Unavailable");
+                }
+            });
+            entries("Stiffness", s.Stiffness, [&](IKStiffness& j, int) {
+                changed |= PropertyGrid::Float("Rotation stiffness", j.Rotation, .01f, 0, 1);
+            });
+            entries("Preferred bends", s.Hints, [&](IKBendHint& h, int) {
+                changed |= PropertyGrid::Vec3("Local axis", h.Axis, glm::vec3(1, 0, 0), .01f);
+                float angle = glm::degrees(h.Angle);
+                if (PropertyGrid::Float("Angle (deg)", angle, .5f, -180, 180))
+                {
+                    h.Angle = glm::radians(angle);
+                    changed = true;
+                }
+            });
+            return changed;
+        }
+        bool DrawConstraint(IKConstraint&                  constraint,
+                            const SkeletonData*            skeleton,
+                            Scene*                         scene,
+                            const std::vector<IKResidual>& residuals)
         {
             bool changed = false;
             if (PropertyGrid::Row("Name"))
@@ -41,9 +131,12 @@ namespace Kans::ComponentEditors
             changed |= PropertyGrid::Float("Weight", constraint.Weight, .01f, 0.f, 1.f);
             std::visit(
                 [&](auto& ik) {
-                    ik.Name = constraint.Name;
                     using T = std::decay_t<decltype(ik)>;
-                    if constexpr (std::is_same_v<T, CopyTransformIK>)
+                    if constexpr (!std::is_same_v<T, FullBodyIK>)
+                        ik.Name = constraint.Name;
+                    if constexpr (std::is_same_v<T, FullBodyIK>)
+                        changed |= EditBody(ik, skeleton, scene, residuals);
+                    else if constexpr (std::is_same_v<T, CopyTransformIK>)
                     {
                         changed |= JointCombo("Source joint", ik.Source, skeleton);
                         changed |= JointCombo("Destination joint", ik.Joint, skeleton);
@@ -393,7 +486,8 @@ namespace Kans::ComponentEditors
             bool toggled = false;
             if (PropertyGrid::BeginGroup(title.c_str(), &constraint.Enabled, &toggled))
             {
-                changed |= DrawConstraint(constraint, skeleton, scene);
+                changed |= DrawConstraint(
+                    constraint, skeleton, scene, FullBodyResiduals(entity.GetComponent<IKComponent>(), i));
                 PropertyGrid::BeginFree();
                 if (ImGui::SmallButton(ICON_FA_ARROW_UP) && i > 0)
                     move = {i, -1};
@@ -430,6 +524,8 @@ namespace Kans::ComponentEditors
                 auto&      limit    = edited.JointLimits[i];
                 auto       previous = limit.Joint;
                 ImGui::BeginGroup();
+                if (EntryHeader(limit.Joint))
+                    remove = i;
                 bool modified = EditLimit(limit, skeleton);
                 if (modified && !limit.Joint.empty())
                     for (const auto& other : edited.JointLimits)
@@ -439,8 +535,6 @@ namespace Kans::ComponentEditors
                               skeleton->FindJoint(other.Joint) == skeleton->FindJoint(limit.Joint))))
                             limit.Joint = previous;
                 changed |= modified;
-                if (PropertyGrid::Row("") && ImGui::SmallButton(ICON_FA_TRASH " Remove limit"))
-                    remove = i;
                 ImGui::EndGroup();
                 if (modified || ImGui::IsItemActive() ||
                     ImGui::IsMouseHoveringRect(start, {start.x + width, ImGui::GetCursorScreenPos().y}))
@@ -484,6 +578,12 @@ namespace Kans::ComponentEditors
         {
             edited.Constraints.push_back(
                 {"Feet" + std::to_string(edited.Constraints.size()), true, 1, FootPlacementIK {}});
+            changed = true;
+        }
+        if (ImGui::Button(ICON_FA_PLUS "  Full Body IK", {-FLT_MIN, 0}))
+        {
+            edited.Constraints.push_back(
+                {"Full Body IK " + std::to_string(edited.Constraints.size()), true, 1, FullBodyIK {}});
             changed = true;
         }
         if (changed)
