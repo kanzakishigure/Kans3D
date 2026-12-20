@@ -67,6 +67,9 @@ std::string PushLayout(spirv_cross::Compiler& compiler, uint32_t id)
     return key;
 }
 void NameObject(const State&, VkObjectType, uint64_t, const std::string&);
+constexpr VkShaderStageFlags RayStages = VK_SHADER_STAGE_RAYGEN_BIT_KHR | VK_SHADER_STAGE_MISS_BIT_KHR |
+    VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR | VK_SHADER_STAGE_ANY_HIT_BIT_KHR |
+    VK_SHADER_STAGE_INTERSECTION_BIT_KHR | VK_SHADER_STAGE_CALLABLE_BIT_KHR;
 struct VKShader final : Shader
 {
     Allocation                         Memory;
@@ -95,11 +98,15 @@ struct VKShader final : Shader
             DebugName = "Shader-" + std::to_string(hash);
         }
         Compute = data.Code.Modules.size() == 1 && data.Code.Modules[0].Stage == Kans::ShaderProductStage::Compute;
-        Require(Compute || (data.Code.Modules.size() == 2 &&
+        const bool ray = data.Code.Modules.size() == 1 &&
+            data.Code.Modules.front().Stage >= Kans::ShaderProductStage::RayGeneration &&
+            data.Code.Modules.front().Stage <= Kans::ShaderProductStage::Callable;
+        Require(!ray || Memory.Owner->Native.Rays.RayTracingPipeline, "Ray tracing unavailable");
+        Require(ray || Compute || (data.Code.Modules.size() == 2 &&
                             std::none_of(data.Code.Modules.begin(),
                                          data.Code.Modules.end(),
                                          [](const auto& m) { return m.Stage == Kans::ShaderProductStage::Compute; })),
-                "Shader requires vertex+fragment or compute only; compute cannot mix with graphics stages");
+                "Shader requires vertex+fragment, compute or one ray stage");
         const auto                         device = Memory.Owner->Native.Logical;
         std::set<Kans::ShaderProductStage> kinds;
         std::string                        pushLayout;
@@ -107,7 +114,7 @@ struct VKShader final : Shader
         {
             for (const auto& module : data.Code.Modules)
             {
-                Require((module.Stage == Kans::ShaderProductStage::Vertex ||
+                Require((ray || module.Stage == Kans::ShaderProductStage::Vertex ||
                          module.Stage == Kans::ShaderProductStage::Fragment ||
                          module.Stage == Kans::ShaderProductStage::Compute) &&
                             kinds.insert(module.Stage).second,
@@ -130,9 +137,10 @@ struct VKShader final : Shader
                     if ((module.Words[cursor] & 65535) == spv::OpCapability)
                     {
                         const auto capability = module.Words[cursor + 1];
-                        Require((capability != spv::CapabilityRayQueryKHR &&
-                                 capability != spv::CapabilityPhysicalStorageBufferAddresses) ||
-                                 Memory.Owner->Native.Rays.RayQuery, "Ray queries and device addresses unavailable");
+                        Require(capability != spv::CapabilityRayQueryKHR || Memory.Owner->Native.Rays.RayQuery,
+                                "Ray queries unavailable");
+                        Require(capability != spv::CapabilityPhysicalStorageBufferAddresses ||
+                                    Memory.Owner->Native.Rays.AccelerationStructures, "Device addresses unavailable");
                         Require(capability != spv::CapabilityStorageImageExtendedFormats ||
                                     features.shaderStorageImageExtendedFormats,
                                 "Shader requires shaderStorageImageExtendedFormats");
@@ -169,7 +177,7 @@ struct VKShader final : Shader
                         const auto& nativeType = reflection.get_type(resource.type_id);
                         const bool bindless = !nativeType.array.empty();
                         Require(!bindless ||
-                                    ((module.Stage == Kans::ShaderProductStage::Fragment || module.Stage == Kans::ShaderProductStage::Compute) &&
+                                    ((ray || module.Stage == Kans::ShaderProductStage::Fragment || module.Stage == Kans::ShaderProductStage::Compute) &&
                                      Memory.Owner->Native.BindlessTextureLimit &&
                                      type == BindingType::CombinedTextureSampler &&
                                      nativeType.array.size() == 1 && nativeType.array.front() == 0),
@@ -185,7 +193,7 @@ struct VKShader final : Shader
                             binding.Type = BindingType::ReadOnlyStorageBuffer;
                         if ((binding.Type == BindingType::StorageBuffer ||
                              binding.Type == BindingType::StorageTexture) &&
-                            !Compute)
+                            !Compute && !ray)
                         {
                             VkPhysicalDeviceFeatures features {};
                             vkGetPhysicalDeviceFeatures(Memory.Owner->Native.Physical, &features);
@@ -286,7 +294,11 @@ struct VKShader final : Shader
                 NameObject(
                     *Memory.Owner, VK_OBJECT_TYPE_SHADER_MODULE, (uint64_t)native, DebugName + "/" + module.EntryPoint);
                 EntryPoints.push_back(module.EntryPoint);
-                Stages.push_back(module.Stage == Kans::ShaderProductStage::Vertex  ? VK_SHADER_STAGE_VERTEX_BIT :
+                constexpr VkShaderStageFlagBits rayBits[] = {VK_SHADER_STAGE_RAYGEN_BIT_KHR, VK_SHADER_STAGE_INTERSECTION_BIT_KHR,
+                    VK_SHADER_STAGE_ANY_HIT_BIT_KHR, VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR, VK_SHADER_STAGE_MISS_BIT_KHR,
+                    VK_SHADER_STAGE_CALLABLE_BIT_KHR};
+                Stages.push_back(ray ? rayBits[uint32_t(module.Stage) - uint32_t(Kans::ShaderProductStage::RayGeneration)] :
+                                 module.Stage == Kans::ShaderProductStage::Vertex  ? VK_SHADER_STAGE_VERTEX_BIT :
                                  module.Stage == Kans::ShaderProductStage::Compute ? VK_SHADER_STAGE_COMPUTE_BIT :
                                                                                      VK_SHADER_STAGE_FRAGMENT_BIT);
             }
@@ -355,8 +367,8 @@ struct VKLayout final : BindGroupLayout
         std::vector<VkDescriptorBindingFlags> flags;
         for (auto entry : Desc.Entries)
         {
-            Require(entry.Type != BindingType::AccelerationStructure || Memory.Owner->Native.Rays.RayQuery,
-                    "Ray queries unavailable");
+            Require(entry.Type != BindingType::AccelerationStructure || Memory.Owner->Native.Rays.AccelerationStructures,
+                    "Acceleration structures unavailable");
             Require(bindings.empty() || bindings.back().binding != entry.Slot, "Duplicate group slot");
             if (entry.BindlessCount)
             {
@@ -370,7 +382,9 @@ struct VKLayout final : BindGroupLayout
                 {entry.Slot,
                  LayoutDescriptorType(Desc.Group, entry.Type),
                  entry.BindlessCount ? entry.BindlessCount : 1,
-                 VkShaderStageFlags(entry.BindlessCount ? VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT : VK_SHADER_STAGE_ALL),
+                 VkShaderStageFlags(entry.BindlessCount ?
+                     VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT |
+                         (Memory.Owner->Native.Rays.RayTracingPipeline ? RayStages : 0) : VK_SHADER_STAGE_ALL),
                  nullptr});
             Require(!entry.PartiallyBound || (!entry.BindlessCount && Memory.Owner->Native.BindlessTextureLimit &&
                                               entry.Type == BindingType::CombinedTextureSampler),
@@ -657,7 +671,7 @@ void ValidatePipeline(const std::shared_ptr<State>& owner, const PipelineDesc& d
         Require(SupportedSamples(owner->Native, texture) & desc.Samples, "Unsupported pipeline depth samples");
     }
     auto shader = Cast<VKShader>(desc.Program, owner);
-    Require(!shader->Compute, "Graphics pipeline requires a graphics program");
+    Require(shader->Stages.size() == 2, "Graphics pipeline requires a graphics program");
     Require(desc.PushConstantBytes >= shader->PushBytes && desc.PushConstantBytes <= 128 &&
                 desc.PushConstantBytes % 4 == 0,
             "Pipeline push constant range mismatch");

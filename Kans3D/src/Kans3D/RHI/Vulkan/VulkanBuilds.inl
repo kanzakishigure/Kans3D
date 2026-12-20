@@ -7,6 +7,8 @@ static void BuildBarrier(Execution& execution, bool before)
     barrier.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
     barrier.dstStageMask  = before ? VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR :
                                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    if (!before && execution.Owner->Native.Rays.RayTracingPipeline)
+        barrier.dstStageMask |= VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
     barrier.dstAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR;
     // A shader may also fetch the original vertex data by device address.
     barrier.dstAccessMask |= VK_ACCESS_2_SHADER_READ_BIT;
@@ -101,11 +103,13 @@ void BuildTopLevel(const Handle<AccelerationStructure>&   handle,
     for (const auto& instance : instances)
     {
         auto bottom = Cast<VKStructure>(instance.BottomLevel, Owner);
-        Require(!bottom->Top() && bottom->Serial && instance.CustomIndex < (1u << 24) &&
+        Require(!bottom->Top() && bottom->Serial && instance.ShaderBindingTableRecordOffset < (1u << 24) &&
+                    instance.CustomIndex < (1u << 24) &&
                     !(instance.ForceOpaque && instance.ForceNoOpaque),
                 "Invalid ray tracing instance");
         VkAccelerationStructureInstanceKHR item {};
         std::memcpy(item.transform.matrix, instance.Transform, sizeof(instance.Transform));
+        item.instanceShaderBindingTableRecordOffset = instance.ShaderBindingTableRecordOffset;
         item.instanceCustomIndex = instance.CustomIndex;
         item.mask                = instance.Mask;
         if (instance.DisableTriangleCull)

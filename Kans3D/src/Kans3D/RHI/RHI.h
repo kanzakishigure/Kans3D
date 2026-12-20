@@ -332,6 +332,9 @@ namespace Kans::RenderHardware
         bool AccelerationStructures = false, RayQuery = false;
         uint64_t MaxInstances = 0, MaxPrimitives = 0, MaxGeometries = 0;
         uint32_t ScratchAlignment = 0;
+        bool RayTracingPipeline = false, PipelineLibrary = false, TraceRaysIndirect = false;
+        uint32_t ShaderGroupHandleSize = 0, ShaderGroupHandleAlignment = 0, ShaderGroupBaseAlignment = 0;
+        uint32_t MaxRecursionDepth = 0, MaxRayHitAttributeSize = 0, MaxShaderGroupStride = 0, MaxRayDispatchInvocationCount = 0;
     };
     struct RayTracingGeometryDesc
     {
@@ -371,6 +374,10 @@ namespace Kans::RenderHardware
         uint8_t Mask = 0xff;
         bool DisableTriangleCull = false, FlipFacing = false, ForceOpaque = false, ForceNoOpaque = false;
         Handle<AccelerationStructure> BottomLevel;
+        // Vulkan instanceShaderBindingTableRecordOffset (24 bits). Hit record index =
+        // this base + gl_GeometryIndexEXT * traceRayEXT sbtRecordStride + sbtRecordOffset.
+        // All three are in records. The hit region's byte stride converts the result to bytes.
+        uint32_t ShaderBindingTableRecordOffset = 0;
     };
     class Texture : public Resource
     {
@@ -525,6 +532,50 @@ namespace Kans::RenderHardware
     public:
         virtual const ComputePipelineDesc& GetDesc() const = 0;
     };
+    struct RayTracingHitGroup
+    {
+        Handle<Shader> ClosestHit, AnyHit, Intersection; // Intersection selects procedural geometry.
+    };
+    class RayTracingPipeline;
+    struct RayTracingPipelineDesc
+    {
+        // Each shader is one stage. Native group order is raygen, misses, hits, callables,
+        // then each linked hit library in order. Libraries contain only hit groups.
+        Handle<Shader> RayGeneration;
+        std::vector<Handle<Shader>> Miss;
+        std::vector<RayTracingHitGroup> HitGroups;
+        std::vector<Handle<Shader>> Callable;
+        std::vector<Handle<RayTracingPipeline>> Libraries;
+        std::vector<Handle<BindGroupLayout>> GroupLayouts;
+        uint32_t PushConstantBytes = 0, MaxRecursionDepth = 1, PayloadBytes = 0, AttributeBytes = 8;
+        bool Library = false;
+        std::string DebugName;
+    };
+    class RayTracingPipeline : public Resource
+    {
+    public:
+        virtual const RayTracingPipelineDesc& GetDesc() const = 0;
+    };
+    struct ShaderRecord
+    {
+        uint32_t Group = 0; // Absolute pipeline group index
+        std::vector<uint8_t> Data;
+    };
+    struct ShaderBindingTableDesc
+    {
+        ShaderRecord RayGeneration;
+        std::vector<ShaderRecord> Miss, Hit, Callable;
+    };
+    struct ShaderTableRegion
+    {
+        uint64_t Offset = 0, Stride = 0, Size = 0;
+    };
+    class ShaderBindingTable : public Resource
+    {
+    public:
+        // Byte offsets from the backing buffer's device address, in trace command order.
+        virtual const std::array<ShaderTableRegion, 4>& GetRegions() const = 0;
+    };
     struct ComputeLimits
     {
         std::array<uint32_t, 3> MaxGroupCount {}, MaxGroupSize {};
@@ -671,6 +722,12 @@ namespace Kans::RenderHardware
         {
             throw std::runtime_error("Texel readback unavailable");
         }
+        virtual void BindRayTracingPipeline(const Handle<RayTracingPipeline>&)
+        { throw std::runtime_error("Ray tracing pipeline unavailable"); }
+        virtual void TraceRays(const Handle<ShaderBindingTable>&, uint32_t, uint32_t, uint32_t = 1)
+        { throw std::runtime_error("Trace rays unavailable"); }
+        virtual void TraceRaysIndirect(const Handle<ShaderBindingTable>&, const Handle<Buffer>&, size_t = 0)
+        { throw std::runtime_error("Indirect trace unavailable"); }
         virtual void BindComputePipeline(const Handle<ComputePipeline>&)
         {
             throw std::runtime_error("Compute unavailable");
@@ -822,6 +879,11 @@ namespace Kans::RenderHardware
         virtual uint32_t                GetBindlessTextureLimit() const { return 0; }
         virtual bool                    SupportsVertexStorageWrites() const { return false; }
         virtual bool                    SupportsFragmentStorageWrites() const { return false; }
+        virtual Handle<RayTracingPipeline> CreateRayTracingPipeline(const RayTracingPipelineDesc&)
+        { throw std::runtime_error("Ray tracing pipeline unavailable"); }
+        virtual Handle<ShaderBindingTable> CreateShaderBindingTable(const Handle<RayTracingPipeline>&,
+                                                                    const ShaderBindingTableDesc&)
+        { throw std::runtime_error("Shader binding tables unavailable"); }
         virtual Handle<ComputePipeline> CreateComputePipeline(const ComputePipelineDesc&)
         {
             throw std::runtime_error("Compute unavailable");

@@ -12,7 +12,10 @@ namespace Kans
     {
         Vertex   = 0,
         Fragment = 4,
-        Compute  = 5
+        Compute  = 5,
+        // SPIR-V execution models
+        RayGeneration = 5313, Intersection = 5314, AnyHit = 5315,
+        ClosestHit = 5316, Miss = 5317, Callable = 5318
     };
     struct ShaderModuleCode
     {

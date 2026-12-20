@@ -1,0 +1,213 @@
+// Native groups in linked libraries follow the executable's local groups.
+struct VKRayPipeline final : RayTracingPipeline
+{
+    Allocation                    Memory;
+    RayTracingPipelineDesc        Desc;
+    VkPipeline                    Native {};
+    VkPipelineLayout              Layout {};
+    Handle<VKLayout>              EmptyLayout;
+    std::vector<ShaderBinding>    Bindings;
+    std::vector<unsigned>         Regions;
+    const RayTracingPipelineDesc& GetDesc() const override { return Desc; }
+
+    VKRayPipeline(std::shared_ptr<State> owner, const RayTracingPipelineDesc& d) : Memory(owner), Desc(d)
+    {
+        const auto& caps = owner->Native.Rays;
+        Require(caps.RayTracingPipeline && d.MaxRecursionDepth && d.MaxRecursionDepth <= caps.MaxRecursionDepth &&
+                    d.AttributeBytes <= caps.MaxRayHitAttributeSize && d.PushConstantBytes <= 128 &&
+                    !(d.PushConstantBytes % 4),
+                "Invalid ray pipeline limits");
+        Require(d.Library ? caps.PipelineLibrary && !d.RayGeneration && d.Miss.empty() && d.Callable.empty() &&
+                                !d.HitGroups.empty() && d.Libraries.empty() :
+                            d.RayGeneration && (d.Libraries.empty() || caps.PipelineLibrary),
+                "Invalid ray pipeline or library");
+        std::vector<VkDescriptorSetLayout> layouts;
+        for (auto& handle : d.GroupLayouts)
+        {
+            auto l = Cast<VKLayout>(handle, owner);
+            if (layouts.size() <= l->Desc.Group)
+                layouts.resize(l->Desc.Group + 1);
+            Require(!layouts[l->Desc.Group], "Duplicate ray pipeline group");
+            layouts[l->Desc.Group] = l->Native;
+        }
+        for (auto& l : layouts)
+            if (!l)
+            {
+                if (!EmptyLayout)
+                    EmptyLayout = std::make_shared<VKLayout>(owner, BindGroupLayoutDesc {});
+                l = EmptyLayout->Native;
+            }
+        std::vector<VkPipelineShaderStageCreateInfo> stages;
+        auto stage = [&](const Handle<Shader>& handle, VkShaderStageFlagBits kind) {
+            auto shader = Cast<VKShader>(handle, owner);
+            Require(shader->Stages.size() == 1 && shader->Stages.front() == kind &&
+                        shader->PushBytes <= d.PushConstantBytes,
+                    "Ray stage or push range mismatch");
+            for (const auto& b : shader->Bindings)
+            {
+                bool found = false;
+                for (auto& l : d.GroupLayouts)
+                    if (l->GetDesc().Group == b.Group)
+                        for (auto& entry : l->GetDesc().Entries)
+                            found |=
+                                entry.Slot == b.Slot && entry.Type == b.Type && b.Bindless == bool(entry.BindlessCount);
+                Require(found, "Ray pipeline layout disagrees with reflected binding");
+                Bindings.push_back(b);
+            }
+            stages.push_back({VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+                              nullptr,
+                              0,
+                              kind,
+                              shader->Modules.front(),
+                              shader->EntryPoints.front().c_str()});
+            return uint32_t(stages.size() - 1);
+        };
+        std::vector<VkRayTracingShaderGroupCreateInfoKHR> groups;
+        constexpr auto                                    unused = VK_SHADER_UNUSED_KHR;
+        auto general = [&](const Handle<Shader>& handle, VkShaderStageFlagBits kind, unsigned region) {
+            groups.push_back({VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
+                              nullptr,
+                              VK_RAY_TRACING_SHADER_GROUP_TYPE_GENERAL_KHR,
+                              stage(handle, kind),
+                              unused,
+                              unused,
+                              unused});
+            Regions.push_back(region);
+        };
+        if (d.RayGeneration)
+            general(d.RayGeneration, VK_SHADER_STAGE_RAYGEN_BIT_KHR, 0);
+        for (auto& miss : d.Miss)
+            general(miss, VK_SHADER_STAGE_MISS_BIT_KHR, 1);
+        for (auto& hit : d.HitGroups)
+        {
+            groups.push_back(
+                {VK_STRUCTURE_TYPE_RAY_TRACING_SHADER_GROUP_CREATE_INFO_KHR,
+                 nullptr,
+                 hit.Intersection ? VK_RAY_TRACING_SHADER_GROUP_TYPE_PROCEDURAL_HIT_GROUP_KHR :
+                                    VK_RAY_TRACING_SHADER_GROUP_TYPE_TRIANGLES_HIT_GROUP_KHR,
+                 unused,
+                 stage(hit.ClosestHit, VK_SHADER_STAGE_CLOSEST_HIT_BIT_KHR),
+                 hit.AnyHit ? stage(hit.AnyHit, VK_SHADER_STAGE_ANY_HIT_BIT_KHR) : unused,
+                 hit.Intersection ? stage(hit.Intersection, VK_SHADER_STAGE_INTERSECTION_BIT_KHR) : unused});
+            Regions.push_back(2);
+        }
+        for (auto& callable : d.Callable)
+            general(callable, VK_SHADER_STAGE_CALLABLE_BIT_KHR, 3);
+        std::vector<VkPipeline> libraries;
+        for (auto& handle : d.Libraries)
+        {
+            auto  lib = Cast<VKRayPipeline>(handle, owner);
+            auto& l   = lib->Desc;
+            Require(l.Library && l.MaxRecursionDepth == d.MaxRecursionDepth && l.AttributeBytes == d.AttributeBytes &&
+                        l.PayloadBytes == d.PayloadBytes && l.PushConstantBytes == d.PushConstantBytes &&
+                        l.GroupLayouts == d.GroupLayouts,
+                    "Incompatible ray library");
+            libraries.push_back(lib->Native);
+            Regions.insert(Regions.end(), lib->Regions.begin(), lib->Regions.end());
+            Bindings.insert(Bindings.end(), lib->Bindings.begin(), lib->Bindings.end());
+        }
+        auto                       device = owner->Native.Logical;
+        VkPushConstantRange        push {RayStages, 0, d.PushConstantBytes};
+        VkPipelineLayoutCreateInfo layout {VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+        layout.setLayoutCount         = uint32_t(layouts.size());
+        layout.pSetLayouts            = layouts.data();
+        layout.pushConstantRangeCount = d.PushConstantBytes ? 1 : 0;
+        layout.pPushConstantRanges    = &push;
+        VkPipelineLibraryCreateInfoKHR links {
+            VK_STRUCTURE_TYPE_PIPELINE_LIBRARY_CREATE_INFO_KHR, nullptr, uint32_t(libraries.size()), libraries.data()};
+        VkRayTracingPipelineInterfaceCreateInfoKHR sizes {
+            VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_INTERFACE_CREATE_INFO_KHR,
+            nullptr,
+            d.PayloadBytes,
+            d.AttributeBytes};
+        VkRayTracingPipelineCreateInfoKHR info {VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR};
+        info.flags                        = d.Library ? VK_PIPELINE_CREATE_LIBRARY_BIT_KHR : 0;
+        info.stageCount                   = uint32_t(stages.size());
+        info.pStages                      = stages.data();
+        info.groupCount                   = uint32_t(groups.size());
+        info.pGroups                      = groups.data();
+        info.maxPipelineRayRecursionDepth = d.MaxRecursionDepth;
+        info.pLibraryInfo                 = libraries.empty() ? nullptr : &links;
+        info.pLibraryInterface            = d.Library || !libraries.empty() ? &sizes : nullptr;
+        auto create                       = KANS_RT(*owner, vkCreateRayTracingPipelinesKHR);
+        Check(vkCreatePipelineLayout(device, &layout, nullptr, &Layout));
+        info.layout = Layout;
+        try
+        {
+            ++owner->PipelineAttempts;
+            Check(create(device, VK_NULL_HANDLE, owner->PipelineCache, 1, &info, nullptr, &Native));
+            NameObject(*owner, VK_OBJECT_TYPE_PIPELINE, (uint64_t)Native, d.DebugName);
+            Memory.Delete = [device, pipeline = Native, layoutHandle = Layout, state = owner.get()] {
+                vkDestroyPipeline(device, pipeline, nullptr);
+                vkDestroyPipelineLayout(device, layoutHandle, nullptr);
+                --state->LiveRayPipelines;
+            };
+            ++owner->LiveRayPipelines;
+            ++owner->PipelineCreations;
+            if (d.Library)
+                ++owner->RayLibraryCompiles;
+        }
+        catch (...)
+        {
+            vkDestroyPipeline(device, Native, nullptr);
+            vkDestroyPipelineLayout(device, Layout, nullptr);
+            throw;
+        }
+    }
+};
+
+struct VKShaderTable final : ShaderBindingTable
+{
+    Allocation                                     Memory;
+    Handle<VKRayPipeline>                          Pipeline;
+    Handle<VKBuffer>                               Storage;
+    std::array<ShaderTableRegion, 4>               Regions;
+    std::array<VkStridedDeviceAddressRegionKHR, 4> Native {};
+    const std::array<ShaderTableRegion, 4>&        GetRegions() const override { return Regions; }
+
+    VKShaderTable(std::shared_ptr<State> owner, Handle<VKRayPipeline> pipeline, const ShaderBindingTableDesc& d) :
+        Memory(owner), Pipeline(std::move(pipeline))
+    {
+        Require(!Pipeline->Desc.Library, "Cannot get group handles from a library");
+        const auto& caps  = owner->Native.Rays;
+        uint64_t    bytes = 0;
+        for (auto r : ShaderTableLayout(caps, d))
+            if (r.Size)
+                bytes = r.Offset + r.Size;
+        Storage = std::make_shared<VKBuffer>(
+            owner,
+            BufferDesc {bytes + caps.ShaderGroupBaseAlignment - 1, BufferUsage::CopySource, MemoryUsage::Upload},
+            VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
+        auto address                    = Address(*Storage);
+        Regions                         = ShaderTableLayout(caps, d, address);
+        size_t               handleSize = caps.ShaderGroupHandleSize;
+        std::vector<uint8_t> handles(handleSize * Pipeline->Regions.size()), upload(Storage->Desc.Bytes);
+        Check(KANS_RT(*owner, vkGetRayTracingShaderGroupHandlesKHR)(owner->Native.Logical,
+                                                                    Pipeline->Native,
+                                                                    0,
+                                                                    uint32_t(Pipeline->Regions.size()),
+                                                                    handles.size(),
+                                                                    handles.data()));
+        auto fill = [&](unsigned index, const ShaderRecord* records, size_t count) {
+            auto r = Regions[index];
+            if (count)
+                Native[index] = {address + r.Offset, r.Stride, r.Size};
+            for (size_t i = 0; i < count; ++i)
+            {
+                auto& record = records[i];
+                Require(record.Group < Pipeline->Regions.size() && Pipeline->Regions[record.Group] == index,
+                        "Shader record group does not match region");
+                auto dst = upload.data() + r.Offset + r.Stride * i;
+                std::memcpy(dst, handles.data() + record.Group * handleSize, handleSize);
+                std::copy(record.Data.begin(), record.Data.end(), dst + handleSize);
+            }
+        };
+        fill(0, &d.RayGeneration, 1);
+        fill(1, d.Miss.data(), d.Miss.size());
+        fill(2, d.Hit.data(), d.Hit.size());
+        fill(3, d.Callable.data(), d.Callable.size());
+        Storage->Write(0, upload.data(), upload.size());
+        Memory.Delete = [state = owner.get()] { --state->LiveShaderTables; };
+        ++owner->LiveShaderTables;
+    }
+};

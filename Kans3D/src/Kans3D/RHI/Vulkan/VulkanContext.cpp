@@ -329,35 +329,73 @@ namespace Kans::RenderHardware::VulkanDetail
             if (calibration)
                 enabledExtensions.push_back(calibration);
 #endif
-            const char* required[] = {VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME,
-                                      VK_KHR_RAY_QUERY_EXTENSION_NAME, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};
+            auto available = [&](const char* name) {
+                return std::any_of(deviceExtensions.begin(), deviceExtensions.end(),
+                                   [&](const auto& ext) { return !std::strcmp(name, ext.extensionName); });
+            };
             VkPhysicalDeviceAccelerationStructureFeaturesKHR structures {
                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR};
             VkPhysicalDeviceRayQueryFeaturesKHR queries {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
+            VkPhysicalDeviceRayTracingPipelineFeaturesKHR rt {
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
             const char* setting = std::getenv("KANS_RAY_TRACING");
             if ((!setting || std::strcmp(setting, "0")) && f12.bufferDeviceAddress &&
-                std::all_of(std::begin(required), std::end(required), [&](const char* name) {
-                    return std::any_of(deviceExtensions.begin(), deviceExtensions.end(),
-                                       [&](const auto& ext) { return !std::strcmp(name, ext.extensionName); });
-                }))
+                available(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+                available(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME))
             {
                 VkPhysicalDeviceFeatures2 support {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &structures};
-                structures.pNext = &queries;
-                vkGetPhysicalDeviceFeatures2(Physical, &support);
-                if (structures.accelerationStructure && queries.rayQuery)
+                if (available(VK_KHR_RAY_QUERY_EXTENSION_NAME))
+                    structures.pNext = &queries;
+                if (available(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME))
                 {
-                    structures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, &queries};
+                    rt.pNext = structures.pNext;
+                    structures.pNext = &rt;
+                }
+                vkGetPhysicalDeviceFeatures2(Physical, &support);
+                if (structures.accelerationStructure && (queries.rayQuery || rt.rayTracingPipeline))
+                {
+                    structures = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, enabled12.pNext};
                     structures.accelerationStructure = VK_TRUE;
-                    queries.pNext = enabled12.pNext;
                     enabled12.pNext = &structures;
                     enabled12.bufferDeviceAddress = VK_TRUE;
-                    enabledExtensions.insert(enabledExtensions.end(), std::begin(required), std::end(required));
+                    enabledExtensions.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+                    enabledExtensions.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+                    if (queries.rayQuery)
+                    {
+                        queries.pNext = enabled12.pNext;
+                        enabled12.pNext = &queries;
+                        enabledExtensions.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+                    }
                     VkPhysicalDeviceAccelerationStructurePropertiesKHR limits {
                         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};
                     VkPhysicalDeviceProperties2 props {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &limits};
                     vkGetPhysicalDeviceProperties2(Physical, &props);
-                    Rays = {true, true, limits.maxInstanceCount, limits.maxPrimitiveCount, limits.maxGeometryCount,
-                            limits.minAccelerationStructureScratchOffsetAlignment};
+                    Rays = {true, bool(queries.rayQuery), limits.maxInstanceCount, limits.maxPrimitiveCount,
+                            limits.maxGeometryCount, limits.minAccelerationStructureScratchOffsetAlignment};
+                    if (rt.rayTracingPipeline)
+                    {
+                        Rays.RayTracingPipeline = true;
+                        Rays.TraceRaysIndirect = rt.rayTracingPipelineTraceRaysIndirect;
+                        rt = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR, enabled12.pNext};
+                        rt.rayTracingPipeline = VK_TRUE;
+                        rt.rayTracingPipelineTraceRaysIndirect = Rays.TraceRaysIndirect;
+                        enabled12.pNext = &rt;
+                        enabledExtensions.push_back(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+                        Rays.PipelineLibrary = available(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
+                        if (Rays.PipelineLibrary)
+                            enabledExtensions.push_back(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
+                        VkPhysicalDeviceRayTracingPipelinePropertiesKHR p {
+                            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_PROPERTIES_KHR};
+                        props.pNext = &p;
+                        vkGetPhysicalDeviceProperties2(Physical, &props);
+                        Rays.ShaderGroupHandleSize = p.shaderGroupHandleSize;
+                        Rays.ShaderGroupHandleAlignment = p.shaderGroupHandleAlignment;
+                        Rays.ShaderGroupBaseAlignment = p.shaderGroupBaseAlignment;
+                        Rays.MaxRecursionDepth = p.maxRayRecursionDepth;
+                        Rays.MaxRayHitAttributeSize = p.maxRayHitAttributeSize;
+                        Rays.MaxShaderGroupStride = p.maxShaderGroupStride;
+                        Rays.MaxRayDispatchInvocationCount = p.maxRayDispatchInvocationCount;
+                    }
                 }
             }
             device.enabledExtensionCount   = uint32_t(enabledExtensions.size());

@@ -25,12 +25,30 @@
 #include "Kans3D/RHI/DeferredDestruction.h"
 #include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/RHI/ProfileSubmission.h"
+#include "Kans3D/RHI/RayTracing.h"
+#include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "VulkanInternal.h"
 #include "VulkanPresentation.h"
 #include "VulkanTestProbes.h"
 
 namespace Kans::RenderHardware
 {
+    ShaderData CompileRayTracingShader(ShaderProductStage stage, const std::string& source, const std::string& name)
+    {
+        constexpr shaderc_shader_kind kinds[] = {shaderc_raygen_shader, shaderc_intersection_shader,
+            shaderc_anyhit_shader, shaderc_closesthit_shader, shaderc_miss_shader, shaderc_callable_shader};
+        if (stage < ShaderProductStage::RayGeneration || stage > ShaderProductStage::Callable)
+            throw std::invalid_argument("Expected a ray shader stage");
+        auto result = CompileRuntimeShader(source, kinds[uint32_t(stage) - uint32_t(ShaderProductStage::RayGeneration)], name.c_str());
+        if (!result.Error.empty())
+            throw std::invalid_argument(result.Error);
+        ShaderData data;
+        data.DebugName = name;
+        data.DebugSources[stage] = source;
+        data.Code.Modules.push_back({stage, "main", std::move(result.Words)});
+        return data;
+    }
+
     namespace
     {
         using namespace VulkanDetail;
@@ -115,6 +133,7 @@ namespace Kans::RenderHardware
             bool            InFrame = false, Alive = true;
             bool            FrameSlotReady = false;
             uint64_t        FrameSlotWaits = 0;
+            std::atomic<uint64_t> RayLibraryCompiles{0}, RayCacheHits{0}, LiveRayPipelines{0}, LiveShaderTables{0};
             std::thread::id Thread = std::this_thread::get_id();
             struct CommandPool
             {
@@ -500,6 +519,8 @@ namespace Kans::RenderHardware
                     buffer.usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
                 if (Has(desc.Usage, BufferUsage::CopyDestination))
                     buffer.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+                if (Has(desc.Usage, BufferUsage::Indirect) && Memory.Owner->Native.Rays.TraceRaysIndirect)
+                    buffer.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
                 buffer.usage |= extra;
                 if (Has(desc.Usage, BufferUsage::AccelerationStructureInput))
                 {
@@ -1004,6 +1025,7 @@ namespace Kans::RenderHardware
         }
 #include "VulkanRayTracing.inl"
 #include "VulkanGraphics.inl"
+#include "VulkanRayPipeline.inl"
         constexpr Access TransferRead {VK_PIPELINE_STAGE_2_COPY_BIT,
                                        VK_ACCESS_2_TRANSFER_READ_BIT,
                                        VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL};
@@ -1694,6 +1716,7 @@ namespace Kans::RenderHardware
             std::map<uint32_t, std::vector<uint32_t>>    GroupOffsets;
             std::shared_ptr<VKPipeline>                  BoundPipeline;
             std::shared_ptr<VKComputePipeline>           BoundCompute;
+            std::shared_ptr<VKRayPipeline>               BoundRay;
             std::shared_ptr<VKBuffer>                    BoundIndex;
             IndexType                                    IndexFormat = IndexType::Uint32;
             size_t                                       IndexOffset = 0;
@@ -1723,6 +1746,7 @@ namespace Kans::RenderHardware
                 Temporary.clear();
                 BoundPipeline.reset();
                 BoundCompute.reset();
+                BoundRay.reset();
                 BoundIndex.reset();
                 Groups.clear();
                 Vertices.clear();
@@ -1976,6 +2000,7 @@ namespace Kans::RenderHardware
                     return;
                 BoundPipeline = Cast<VKPipeline>(pipeline, Owner);
                 BoundCompute.reset();
+                BoundRay.reset();
                 GraphicsDirty     = true;
                 GraphicsUsesValid = false;
                 RetainedBindings.push_back(pipeline);
@@ -2009,7 +2034,7 @@ namespace Kans::RenderHardware
             void UseBindlessTexture(const Handle<Texture>& image) override
             {
                 Mutable();
-                if (!Rendering && BoundCompute)
+                if (!Rendering && (BoundCompute || BoundRay))
                 {
                     ComputeTextures.push_back(Cast<VKTexture>(image, Owner));
                     return;
@@ -2064,9 +2089,9 @@ namespace Kans::RenderHardware
             void PushConstants(uint32_t offset, const void* data, uint32_t bytes) override
             {
                 Mutable();
-                Require((BoundPipeline || BoundCompute) && data && offset % 4 == 0 && bytes % 4 == 0,
+                Require((BoundPipeline || BoundCompute || BoundRay) && data && offset % 4 == 0 && bytes % 4 == 0,
                         "Invalid push constant write");
-                Range(BoundCompute ? BoundCompute->Desc.PushConstantBytes : BoundPipeline->Desc.PushConstantBytes,
+                Range(BoundRay ? BoundRay->Desc.PushConstantBytes : BoundCompute ? BoundCompute->Desc.PushConstantBytes : BoundPipeline->Desc.PushConstantBytes,
                       offset,
                       bytes);
                 if (std::memcmp(PushData.data() + offset, data, bytes) != 0)
@@ -3117,6 +3142,32 @@ namespace Kans::RenderHardware
                 bucket.emplace_back(std::move(key), pipeline);
                 return pipeline;
             }
+            std::unordered_map<std::string, std::weak_ptr<VKRayPipeline>> RayCache;
+            Handle<RayTracingPipeline> CreateRayTracingPipeline(const RayTracingPipelineDesc& d) override
+            {
+                Owner->CheckThread();
+                auto key = Detail::RayPipelineKey(d);
+                if (auto found = RayCache.find(key); found != RayCache.end())
+                    if (auto cached = found->second.lock())
+                    {
+                        ++Owner->RayCacheHits;
+                        return cached;
+                    }
+                auto pipeline = std::make_shared<VKRayPipeline>(Owner, d);
+                for (auto it = RayCache.begin(); it != RayCache.end();)
+                    if (it->second.expired())
+                        it = RayCache.erase(it);
+                    else
+                        ++it;
+                RayCache.emplace(std::move(key), pipeline);
+                return pipeline;
+            }
+            Handle<ShaderBindingTable> CreateShaderBindingTable(const Handle<RayTracingPipeline>& pipeline,
+                                                                const ShaderBindingTableDesc& desc) override
+            {
+                Owner->CheckThread();
+                return std::make_shared<VKShaderTable>(Owner, Cast<VKRayPipeline>(pipeline, Owner), desc);
+            }
             bool SupportsCubeArrays() const override
             {
                 return Owner->Native.CubeArrays;
@@ -3144,7 +3195,7 @@ namespace Kans::RenderHardware
             {
                 Owner->CheckThread();
                 auto desc = d;
-                if (Owner->Native.Rays.RayQuery && desc.MeshBuffer &&
+                if (Owner->Native.Rays.AccelerationStructures && desc.MeshBuffer &&
                     (Has(desc.Usage, BufferUsage::Vertex) || Has(desc.Usage, BufferUsage::Index)))
                     desc.Usage = desc.Usage | BufferUsage::AccelerationStructureInput;
                 return std::make_shared<VKBuffer>(Owner, desc);
@@ -4210,7 +4261,7 @@ namespace Kans::RenderHardware::VulkanTestProbes
                 state.PipelineAttempts,
                 creations,
                 state.CommandBufferAllocations,
-                state.FrameSlotWaits};
+                state.FrameSlotWaits, state.RayLibraryCompiles, state.RayCacheHits, state.LiveRayPipelines, state.LiveShaderTables};
     }
     PipelineCacheInfo InspectPipelineCache(const Device& device)
     {

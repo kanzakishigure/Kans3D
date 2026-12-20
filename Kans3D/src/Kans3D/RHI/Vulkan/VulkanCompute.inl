@@ -9,6 +9,7 @@ std::vector<std::shared_ptr<VKTexture>> ComputeTextures;
 void BindComputePipeline(const Handle<ComputePipeline>& pipeline) override
 {
     ComputeOutside();
+    BoundRay.reset();
     BoundCompute = Cast<VKComputePipeline>(pipeline, Owner);
     BoundPipeline.reset();
     RetainedBindings.push_back(pipeline);
@@ -21,43 +22,45 @@ std::shared_ptr<VKBuffer> IndirectBuffer(const Handle<Buffer>& handle, size_t of
     Range(buffer->Desc.Bytes, offset, bytes);
     return buffer;
 }
-void PrepareCompute(const std::shared_ptr<VKBuffer>& indirect = {})
+template<class PipelineType>
+void PrepareDispatch(const std::shared_ptr<PipelineType>& pipeline, const std::vector<ShaderBinding>& bindings,
+                     const std::shared_ptr<VKBuffer>& indirect, const std::shared_ptr<VKShaderTable>& table = {})
 {
-    ComputeOutside();
-    Require(bool(BoundCompute), "Dispatch requires compute pipeline");
-    auto shader = Cast<VKShader>(BoundCompute->Desc.Program, Owner);
-    auto uses   = std::make_shared<ScopeUses>();
-    for (const auto& layout : BoundCompute->Desc.GroupLayouts)
+    constexpr bool ray = std::is_same_v<PipelineType, VKRayPipeline>;
+    constexpr auto stage = ray ? VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR : VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    constexpr auto point = ray ? VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR : VK_PIPELINE_BIND_POINT_COMPUTE;
+    auto uses = std::make_shared<ScopeUses>();
+    for (const auto& layout : pipeline->Desc.GroupLayouts)
     {
         const auto& expected = layout->GetDesc();
-        Require(Groups.count(expected.Group), "Missing compute bind group");
+        Require(Groups.count(expected.Group), "Missing dispatch bind group");
         const auto& actual = Groups.at(expected.Group)->Desc.Layout->GetDesc();
-        Require(actual.Entries.size() == expected.Entries.size(), "Compute bind group layout mismatch");
+        Require(actual.Entries.size() == expected.Entries.size(), "Dispatch bind group layout mismatch");
         for (size_t i = 0; i < expected.Entries.size(); ++i)
             Require(actual.Entries[i].Slot == expected.Entries[i].Slot &&
                         actual.Entries[i].Type == expected.Entries[i].Type &&
                         actual.Entries[i].PartiallyBound == expected.Entries[i].PartiallyBound &&
                         actual.Entries[i].BindlessCount == expected.Entries[i].BindlessCount,
-                    "Compute bind group layout mismatch");
+                    "Dispatch bind group layout mismatch");
     }
-    for (const auto& binding : shader->Bindings)
+    for (const auto& binding : bindings)
     {
         if (binding.Bindless)
             continue;
         const auto& entries = Groups.at(binding.Group)->Desc.Entries;
         auto        entry =
             std::find_if(entries.begin(), entries.end(), [&](const auto& v) { return v.Slot == binding.Slot; });
-        Require(entry != entries.end(), "Missing compute binding");
+        Require(entry != entries.end(), "Missing dispatch binding");
         if (entry->BufferResource)
         {
             auto b = Cast<VKBuffer>(entry->BufferResource, Owner);
             Require((entry->Bytes ? entry->Bytes : b->Desc.Bytes - entry->Offset) >= binding.Bytes,
-                    "Compute binding range too small");
+                    "Dispatch binding range too small");
             VkAccessFlags2 mask = binding.Type == BindingType::UniformBuffer ? VK_ACCESS_2_UNIFORM_READ_BIT :
                                                                                VK_ACCESS_2_SHADER_STORAGE_READ_BIT;
             if (binding.Type == BindingType::StorageBuffer)
                 mask |= VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT;
-            uses->Buffer(b, {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, mask});
+            uses->Buffer(b, {stage, mask});
         }
         if (entry->TextureResource)
         {
@@ -92,7 +95,7 @@ void PrepareCompute(const std::shared_ptr<VKBuffer>& indirect = {})
                 {
                     auto&        use = uses->StorageTextures[{t.get(), t->Index({mip, layer})}];
                     const Access access {
-                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT,
+                        stage,
                         storage ? VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT :
                                   VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                         storage ? VK_IMAGE_LAYOUT_GENERAL :
@@ -114,20 +117,22 @@ void PrepareCompute(const std::shared_ptr<VKBuffer>& indirect = {})
             auto& use = uses->StorageTextures[{texture.get(), texture->Index({mip, 0})}];
             Require(!use.first || use.second.Layout == VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                     "Cannot sample a storage image through a bindless descriptor");
-            use = {texture, {VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
+            use = {texture, {stage, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT,
                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
         }
     ComputeTextures.clear();
     if (indirect)
         uses->Buffer(indirect, {VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT, VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT});
-    RecordBarrierCommand([pipeline = BoundCompute, groups = Groups, offsets = GroupOffsets, push = PushData, uses](
+    if (table)
+        uses->Buffer(table->Storage, {stage, VK_ACCESS_2_SHADER_READ_BIT});
+    RecordBarrierCommand([pipeline, point, ray, groups = Groups, offsets = GroupOffsets, push = PushData, uses](
                              Execution& e) {
         if (!e.Planned)
             uses->Prepare(e, {});
         e.FlushBarriers();
         if (!e.Native)
             return;
-        vkCmdBindPipeline(e.Native, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->Native);
+        vkCmdBindPipeline(e.Native, point, pipeline->Native);
         KANS_FRAME_STAT(if (e.Owner->Native.ProfileFrames) {
             ++e.Counters.PipelineBinds;
             e.Counters.DescriptorSetBinds += pipeline->Desc.GroupLayouts.size();
@@ -138,7 +143,7 @@ void PrepareCompute(const std::shared_ptr<VKBuffer>& indirect = {})
             const auto& g    = groups.at(slot);
             const auto& dynamic = offsets.count(slot) ? offsets.at(slot) : g->DynamicOffsets;
             vkCmdBindDescriptorSets(e.Native,
-                                    VK_PIPELINE_BIND_POINT_COMPUTE,
+                                    point,
                                     pipeline->Layout,
                                     slot,
                                     1,
@@ -149,17 +154,22 @@ void PrepareCompute(const std::shared_ptr<VKBuffer>& indirect = {})
         if (pipeline->Desc.PushConstantBytes)
             vkCmdPushConstants(e.Native,
                                pipeline->Layout,
-                               VK_SHADER_STAGE_COMPUTE_BIT,
+                               ray ? RayStages : VkShaderStageFlags(VK_SHADER_STAGE_COMPUTE_BIT),
                                0,
                                pipeline->Desc.PushConstantBytes,
                                push.data());
     });
 }
-void ExportComputeReadbacks()
+void PrepareCompute(const std::shared_ptr<VKBuffer>& indirect = {})
+{
+    Require(bool(BoundCompute), "Dispatch requires compute pipeline");
+    PrepareDispatch(BoundCompute, Cast<VKShader>(BoundCompute->Desc.Program, Owner)->Bindings, indirect);
+}
+void ExportDispatchReadbacks()
 {
     std::vector<std::shared_ptr<VKBuffer>> buffers;
-    auto                                   shader = Cast<VKShader>(BoundCompute->Desc.Program, Owner);
-    for (const auto& binding : shader->Bindings)
+    const auto& bindings = BoundRay ? BoundRay->Bindings : Cast<VKShader>(BoundCompute->Desc.Program, Owner)->Bindings;
+    for (const auto& binding : bindings)
         if (binding.Type == BindingType::StorageBuffer)
         {
             const auto& entries = Groups.at(binding.Group)->Desc.Entries;
@@ -198,7 +208,7 @@ void Dispatch(uint32_t x, uint32_t y, uint32_t z) override
             "Dispatch group count exceeds device limits");
     PrepareCompute();
     Recorded.push_back([=](Execution& e) { vkCmdDispatch(e.Native, x, y, z); });
-    ExportComputeReadbacks();
+    ExportDispatchReadbacks();
 }
 void DispatchIndirect(const Handle<Buffer>& buffer, size_t offset) override
 {
@@ -207,7 +217,52 @@ void DispatchIndirect(const Handle<Buffer>& buffer, size_t offset) override
     PrepareCompute(args);
     // GPU-produced group counts must obey GetComputeLimits(), as Vulkan cannot validate their values on the CPU.
     Recorded.push_back([args, offset](Execution& e) { vkCmdDispatchIndirect(e.Native, args->Native, offset); });
-    ExportComputeReadbacks();
+    ExportDispatchReadbacks();
+}
+void BindRayTracingPipeline(const Handle<RayTracingPipeline>& pipeline) override
+{
+    ComputeOutside();
+    auto ray = Cast<VKRayPipeline>(pipeline, Owner);
+    Require(!ray->Desc.Library, "Cannot bind a ray library");
+    BoundRay = ray;
+    BoundCompute.reset();
+    BoundPipeline.reset();
+    RetainedBindings.push_back(pipeline);
+}
+void RecordTrace(const Handle<ShaderBindingTable>& handle, uint32_t x, uint32_t y, uint32_t z,
+                 const std::shared_ptr<VKBuffer>& args, size_t offset)
+{
+    ComputeOutside();
+    auto table = Cast<VKShaderTable>(handle, Owner);
+    Require(BoundRay == table->Pipeline, "Shader table must match bound ray pipeline");
+    PrepareDispatch(BoundRay, BoundRay->Bindings, args, table);
+    Recorded.push_back([=](Execution& e) {
+        const auto* r = table->Native.data();
+        if (args)
+            KANS_RT(*e.Owner, vkCmdTraceRaysIndirectKHR)(e.Native, r, r+1, r+2, r+3, Address(*args) + offset);
+        else
+            KANS_RT(*e.Owner, vkCmdTraceRaysKHR)(e.Native, r, r+1, r+2, r+3, x, y, z);
+    });
+    ExportDispatchReadbacks();
+}
+void TraceRays(const Handle<ShaderBindingTable>& table, uint32_t x, uint32_t y, uint32_t z) override
+{
+    const auto& limits = Owner->Native.Properties.limits;
+    uint64_t budget = Owner->Native.Rays.MaxRayDispatchInvocationCount;
+    unsigned axis = 0;
+    for (auto n : {x, y, z})
+    {
+        Require(n && n <= budget && n <= uint64_t(limits.maxComputeWorkGroupCount[axis]) * limits.maxComputeWorkGroupSize[axis],
+                "Ray dispatch exceeds device limits");
+        budget /= n;
+        ++axis;
+    }
+    RecordTrace(table, x, y, z, {}, 0);
+}
+void TraceRaysIndirect(const Handle<ShaderBindingTable>& table, const Handle<Buffer>& buffer, size_t offset) override
+{
+    Require(Owner->Native.Rays.TraceRaysIndirect, "Indirect trace unavailable");
+    RecordTrace(table, 0, 0, 0, IndirectBuffer(buffer, offset, sizeof(VkTraceRaysIndirectCommandKHR)), offset);
 }
 void RecordIndirect(const Handle<Buffer>& buffer,
                     size_t                offset,
