@@ -29,6 +29,108 @@ namespace Kans::ComponentEditors
         return changed;
     }
 
+    void DrawSurfaceAnchor(Entity entity, ComponentUI& ui)
+    {
+        auto scene = ui.GetScene();
+        if (!scene)
+            return;
+        auto c = entity.GetComponent<SurfaceAnchorComponent>();
+        if (PropertyGrid::BeginGroup("Surface"))
+        {
+            uint64_t id = c.Mesh;
+            if (EntityField("Mesh", id, scene))
+            {
+                c.Mesh     = id;
+                c.Topology = 0;
+                auto mesh  = scene->GetEntityByUUID(c.Mesh);
+                c.Section  = mesh && mesh.HasComponent<MeshComponent>() ?
+                                 mesh.GetComponent<MeshComponent>().Section.value_or(0) :
+                                 0;
+            }
+            int section = int(c.Section);
+            if (PropertyGrid::Int("Section", section, 0, INT_MAX))
+            {
+                c.Section  = section;
+                c.Topology = 0;
+            }
+            if (PropertyGrid::Row("Status"))
+            {
+                SurfaceFrame frame;
+                bool         valid  = scene->EvaluateAnchor(c, frame);
+                const auto&  colors = EditorTheme::Colors();
+                ImGui::TextColored(valid ? colors.Success : colors.Warning, "%s", valid ? "Bound" : "Invalid binding");
+            }
+            auto source = scene->GetEntityByUUID(c.Mesh);
+            if (source && source.HasComponent<MeshComponent>())
+            {
+                const auto& stack = source.GetComponent<MeshComponent>().Deformation.Stack;
+                if (std::any_of(stack.begin(), stack.end(), [](const auto& d) { return d.Enabled && d.Weight > 0; }) &&
+                    PropertyGrid::Row("Surface"))
+                    ImGui::TextColored(EditorTheme::Colors().Warning, "Before deformers");
+            }
+            if (PropertyGrid::Row("Binding"))
+                ImGui::Text(
+                    "Triangle %u   (%.3f, %.3f, %.3f)", c.Triangle, c.Barycentric.x, c.Barycentric.y, c.Barycentric.z);
+
+            // Picking a closest-point target is editor state, not a live constraint dependency.
+            static UUID     owner   = 0;
+            static uint64_t closest = 0;
+            if (owner != entity.GetUUID())
+            {
+                owner   = entity.GetUUID();
+                closest = uint64_t(owner);
+            }
+            if (EntityActionField("Closest to", closest, scene, "Closest"))
+            {
+                auto target = scene->GetEntityByUUID(UUID(closest));
+                scene->BindAnchor(c, glm::vec3(scene->GetWorldTransform(target)[3]));
+            }
+            PropertyGrid::BeginFree();
+            bool picking = AnchorPickScene == scene && AnchorPickOwner == entity.GetUUID();
+            if (ImGui::Button(picking ? "Cancel pick" : "Pick on surface"))
+            {
+                AnchorPickScene = picking ? nullptr : scene;
+                AnchorPickOwner = entity.GetUUID();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Rebind"))
+                if (auto source = scene->GetEntityByUUID(c.Mesh))
+                    if (auto mesh = scene->ResolveMesh(source))
+                        AnchorSurface {*mesh, nullptr, glm::mat4(1), true}.Closest(c, c.Rest);
+            PropertyGrid::EndFree();
+            PropertyGrid::EndGroup();
+        }
+        if (PropertyGrid::BeginGroup("Follow"))
+        {
+            PropertyGrid::Float("Position weight", c.PositionWeight, .01f, 0, 1);
+            PropertyGrid::Float("Rotation weight", c.RotationWeight, .01f, 0, 1);
+            PropertyGrid::Vec3("Offset", c.Offset);
+            PropertyGrid::Float("Offset weight", c.OffsetWeight, .01f, 0, 1);
+            PropertyGrid::Checkbox("Smooth", c.Smooth);
+            PropertyGrid::EndGroup();
+        }
+        if (entity.GetComponent<SurfaceAnchorComponent>() != c)
+            entity.SetComponent<SurfaceAnchorComponent>(c);
+    }
+
+    bool PreviewAnchor(Scene&                                                         scene,
+                       Entity                                                         owner,
+                       glm::vec3                                                      origin,
+                       glm::vec3                                                      direction,
+                       bool                                                           commit,
+                       const std::function<void(glm::vec3, glm::vec3, ImU32, float)>& draw)
+    {
+        auto         c = owner.GetComponent<SurfaceAnchorComponent>();
+        SurfaceFrame frame;
+        if (!scene.BindAnchor(c, origin, &direction) || !scene.EvaluateAnchor(c, frame))
+            return false;
+        for (int i = 0; i < 3; ++i)
+            draw(frame.Corners[i], frame.Corners[(i + 1) % 3], ImGui::GetColorU32(EditorTheme::Colors().Accent), 3);
+        if (commit)
+            owner.SetComponent<SurfaceAnchorComponent>(c);
+        return true;
+    }
+
     void DrawMultiParentConstraint(Entity entity, ComponentUI& ui)
     {
         auto scene = ui.GetScene();

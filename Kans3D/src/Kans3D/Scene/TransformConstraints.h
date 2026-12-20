@@ -12,6 +12,46 @@ namespace YAML
 }
 namespace Kans
 {
+    class MeshAsset;
+    struct SkinningPose;
+    struct SurfaceAnchorComponent
+    {
+        UUID Mesh = 0;
+        uint32_t Section = 0, Triangle = 0;
+        uint64_t Topology = 0;
+        glm::vec3 Barycentric {1,0,0}, Rest {0}, Offset {0};
+        float PositionWeight = 1, RotationWeight = 1, OffsetWeight = 1;
+        bool Smooth = false;
+        void RemapEntities(const std::function<uint64_t(uint64_t)>& remap) { Mesh = remap(Mesh); }
+        bool operator==(const SurfaceAnchorComponent& b) const
+        {
+            return Mesh == b.Mesh && Section == b.Section && Triangle == b.Triangle && Topology == b.Topology &&
+                   Barycentric == b.Barycentric && Rest == b.Rest && Offset == b.Offset && Smooth == b.Smooth &&
+                   PositionWeight == b.PositionWeight && RotationWeight == b.RotationWeight && OffsetWeight == b.OffsetWeight;
+        }
+        bool operator!=(const SurfaceAnchorComponent& b) const { return !(*this == b); }
+    };
+    struct SurfaceFrame
+    {
+        glm::vec3 Position {}, Corners[3] {};
+        glm::quat Rotation {1,0,0,0};
+    };
+    struct AnchorSurface
+    {
+        const MeshAsset& Asset;
+        const SkinningPose* Pose = nullptr;
+        glm::mat4 World {1};
+        bool RestOnly = false;
+        const struct MeshData* CacheFrame = nullptr;
+        const struct MeshDeformation* Deformation = nullptr;
+        const struct TextureData* BlendMap = nullptr;
+        bool Bind(SurfaceAnchorComponent&, uint32_t triangle, glm::vec3 bary) const;
+        bool Closest(SurfaceAnchorComponent&, glm::vec3 point, const glm::vec3* rayDirection = nullptr) const;
+        bool Evaluate(const SurfaceAnchorComponent&, SurfaceFrame&) const;
+    };
+    YAML::Node EncodeSurfaceAnchor(const SurfaceAnchorComponent&);
+    SurfaceAnchorComponent DecodeSurfaceAnchor(const YAML::Node&);
+
     // Shared source model for entity transform constraints. Offset is in joint/target space.
     struct TransformConstraintSource
     {

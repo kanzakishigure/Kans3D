@@ -10,7 +10,8 @@ namespace Kans
     // Evaluate a canonical (bind transform and shape keys already applied) vertex.
     // DQS uses rigid transforms only. Use Linear for non-uniform scale, shear or reflections.
     glm::vec3 EvaluateSkinningPosition(glm::vec3 position, const MeshSkinVertex& skin,
-        const std::vector<glm::mat4>& palette, SkinningMode mode = SkinningMode::Linear, float blend = 1);
+        const std::vector<glm::mat4>& palette, SkinningMode mode = SkinningMode::Linear, float blend = 1,
+        glm::mat3* basis = nullptr);
     struct SkinningPose
     {
         std::vector<glm::mat4> Palette;

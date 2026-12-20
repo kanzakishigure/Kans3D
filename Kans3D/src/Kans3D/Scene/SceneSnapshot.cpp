@@ -82,6 +82,7 @@ namespace Kans
                     x->second.Particles != y->second.Particles || x->second.Vehicle != y->second.Vehicle ||
                     x->second.CharacterController != y->second.CharacterController ||
                     x->second.MultiParentConstraint != y->second.MultiParentConstraint ||
+                    x->second.SurfaceAnchor != y->second.SurfaceAnchor ||
                     x->second.AimConstraint != y->second.AimConstraint || x->second.Joint != y->second.Joint ||
                     !(x->second.IK == y->second.IK) || !(x->second.PoseDrivers == y->second.PoseDrivers) ||
                     x->second.SpringBone != y->second.SpringBone ||
@@ -124,6 +125,7 @@ namespace Kans
         bool Same(const ActiveComponent& a, const ActiveComponent& b) { return a == b; }
         bool Same(const AimConstraintComponent& a, const AimConstraintComponent& b) { return a == b; }
         bool Same(const MultiParentConstraintComponent& a, const MultiParentConstraintComponent& b) { return a == b; }
+        bool Same(const SurfaceAnchorComponent& a, const SurfaceAnchorComponent& b) { return a == b; }
         bool Same(const PoseDriverComponent& a, const PoseDriverComponent& b) { return a == b; }
         bool Same(const IKComponent& a, const IKComponent& b) { return a == b; }
         bool Same(const ShapeKeysComponent& a, const ShapeKeysComponent& b) { return a == b; }
@@ -181,7 +183,7 @@ namespace Kans
                Same(a.UIWorld, b.UIWorld) && Same(a.Model, b.Model) && Same(a.Editable, b.Editable) &&
                Same(a.Prefab, b.Prefab) && Same(a.PrefabParent, b.PrefabParent) && Same(a.Animator, b.Animator) &&
                Same(a.IK, b.IK) && Same(a.PoseDrivers, b.PoseDrivers) &&
-               Same(a.MultiParentConstraint, b.MultiParentConstraint) && Same(a.AimConstraint, b.AimConstraint) &&
+               Same(a.SurfaceAnchor, b.SurfaceAnchor) && Same(a.MultiParentConstraint, b.MultiParentConstraint) && Same(a.AimConstraint, b.AimConstraint) &&
                Same(a.Timeline, b.Timeline) && Same(a.Video, b.Video) && Same(a.Active, b.Active) &&
                Same(a.ShapeKeys, b.ShapeKeys) && Same(a.MaterialDrivers, b.MaterialDrivers) &&
                Same(a.DirLight, b.DirLight) && Same(a.ReflectionProbe, b.ReflectionProbe) && Same(a.Volume, b.Volume) &&
@@ -243,6 +245,7 @@ namespace Kans
             Kans::Capture(entity, item.PoseDrivers);
             Kans::Capture(entity, item.AimConstraint);
             Kans::Capture(entity, item.MultiParentConstraint);
+            Kans::Capture(entity, item.SurfaceAnchor);
             Kans::Capture(entity, item.ShapeKeys);
             Kans::Capture(entity, item.MaterialDrivers);
             Kans::Capture(entity, item.AudioSource);
@@ -369,6 +372,7 @@ namespace Kans
             Kans::Restore(entity, item.PoseDrivers);
             Kans::Restore(entity, item.AimConstraint);
             Kans::Restore(entity, item.MultiParentConstraint);
+            Kans::Restore(entity, item.SurfaceAnchor);
             Kans::Restore(entity, item.ShapeKeys);
             if (item.Animator)
                 entity.AddComponent<AnimatorComponent>(*item.Animator).InstanceID = item.Animator->InstanceID;

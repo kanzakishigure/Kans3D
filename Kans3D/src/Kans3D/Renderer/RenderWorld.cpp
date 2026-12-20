@@ -35,6 +35,7 @@ namespace Kans
                                                     ClothComponent,
                                                     AimConstraintComponent,
                                                     MultiParentConstraintComponent,
+                                                    SurfaceAnchorComponent,
                                                     IKComponent,
                                                     ShapeKeysComponent,
                                                     CharacterControllerComponent,

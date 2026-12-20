@@ -132,8 +132,14 @@ namespace Kans
             return m_Geometry ? m_AliasSlots : m_Data.MaterialSlots;
         }
         const MeshData& GetData() const;
+        uint64_t TopologyHash() const;
+        const std::array<uint32_t, 8>& IncidentTriangles(uint32_t vertex) const;
 
     private:
+        mutable std::once_flag m_TopologyOnce;
+        mutable std::once_flag m_IncidentOnce;
+        mutable std::vector<std::array<uint32_t, 8>> m_Incident;
+        mutable uint64_t m_Topology = 0;
         MeshData m_Data;
         Ref<const MeshAsset>            m_Geometry;
         std::vector<MeshMaterialSlot>   m_AliasSlots;

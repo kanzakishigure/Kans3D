@@ -360,6 +360,8 @@ namespace Kans::SceneClipboard
                     {
                         deformerReferences(change["Deformation"]);
                         aimReferences(change["AimConstraintComponent"]);
+                        if (auto anchor = change["SurfaceAnchorComponent"])
+                            reference(anchor["Mesh"]);
                         aimReferences(change["MultiParentConstraintComponent"]);
                         springReferences(change["SpringBoneComponent"]);
                         springReferences(change["ClothComponent"]);
@@ -372,6 +374,8 @@ namespace Kans::SceneClipboard
                 if (auto drivers = node["MaterialParameterDriversComponent"])
                     for (auto binding : drivers["Bindings"])
                         reference(binding["SourceEntity"]);
+                if (auto anchor = node["SurfaceAnchorComponent"])
+                    reference(anchor["Mesh"]);
                 aimReferences(node["MultiParentConstraintComponent"]);
                 if (auto aim = node["AimConstraintComponent"])
                 {

@@ -157,6 +157,12 @@ namespace Kans
         aim.CreateName  = "Aim Constraint";
         aim.CreateOrder = 20;
         aim.Create      = aim.Add;
+        auto& anchor = registry.Register<SurfaceAnchorComponent>("Surface Anchor", ICON_FA_CROSSHAIRS, "Animation");
+        anchor.Draw = DrawSurfaceAnchor;
+        anchor.IconRank = 9;
+        anchor.CreateName = "Surface Anchor";
+        anchor.CreateOrder = 22;
+        anchor.Create = anchor.Add;
         auto& parentConstraint = registry.Register<MultiParentConstraintComponent>(
             "Multi-Parent Constraint", ICON_FA_CROSSHAIRS, "Animation");
         parentConstraint.Draw        = DrawMultiParentConstraint;

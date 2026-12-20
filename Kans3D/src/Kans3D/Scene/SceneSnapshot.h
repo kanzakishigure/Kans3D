@@ -34,6 +34,7 @@ namespace Kans
         std::optional<PoseDriverComponent>     PoseDrivers;
         std::optional<AimConstraintComponent>  AimConstraint;
         std::optional<MultiParentConstraintComponent>           MultiParentConstraint;
+        std::optional<SurfaceAnchorComponent>           SurfaceAnchor;
         std::optional<ShapeKeysComponent>      ShapeKeys;
         std::optional<MaterialParameterDriversComponent> MaterialDrivers;
         std::optional<AudioSourceComponent>              AudioSource;

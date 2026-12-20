@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "VfxCompiler.h"
+#include "Kans3D/Core/Math/SurfaceSample.h"
 #include <iomanip>
 #include <mutex>
 #include <regex>

@@ -93,6 +93,53 @@ namespace Kans
         }
     } // namespace
 
+    float SampleTextureChannel(const TextureData& t, float u, float v, unsigned channel)
+    {
+        if (t.Kind != TextureKind::Texture2D || t.Mips.empty() || !t.Width || !t.Height || channel >= 4 ||
+            !std::isfinite(u) || !std::isfinite(v))
+            return 0;
+        const auto& pixels = t.Mips.front().Pixels;
+        const auto stride = TexturePixelBlockBytes(t.Format);
+        const bool compressed = IsBlockCompressed(t.Format);
+        const bool flip = compressed ? t.TopDownBlocks : t.Origin == TextureOrigin::TopLeft;
+        auto        read       = [&](unsigned x, unsigned y) -> float {
+            if (flip)
+                y = t.Height - 1 - y;
+            const size_t index = compressed ? size_t(y / 4) * ((t.Width + 3) / 4) + x / 4 : size_t(y) * t.Width + x;
+            if (!stride || index >= pixels.size() / stride)
+                return 0;
+            const auto* bytes = pixels.data() + index * stride;
+            if (t.Format == TexturePixelFormat::RGBA32Float)
+            {
+                float value;
+                std::memcpy(&value, bytes + channel * sizeof(float), sizeof(float));
+                return value;
+            }
+            PixelBlock block;
+            if (compressed)
+            {
+                if ((t.Format == TexturePixelFormat::BC4 && channel > 0) ||
+                    (t.Format == TexturePixelFormat::BC5 && channel > 1))
+                    return channel == 3 ? 1.f : 0.f;
+                if (!DecodeBlock(t.Format, bytes, block))
+                    return 0;
+                bytes = reinterpret_cast<const std::byte*>(&block[4 * (y % 4) + x % 4]);
+            }
+            else if (channel >= stride)
+                return channel == 3 ? 1.f : 0.f;
+            float value = std::to_integer<unsigned>(bytes[channel]) / 255.f;
+            if (t.ColorSpace == TextureColorSpace::SRGB && channel < 3)
+                return value <= .04045f ? value / 12.92f : std::pow((value + .055f) / 1.055f, 2.4f);
+            return value;
+        };
+        float    x    = std::clamp(u * t.Width - .5f, 0.f, float(t.Width - 1));
+        float    y    = std::clamp(v * t.Height - .5f, 0.f, float(t.Height - 1));
+        unsigned left = unsigned(x), bottom = unsigned(y);
+        unsigned right = (std::min)(left + 1, t.Width - 1), top = (std::min)(bottom + 1, t.Height - 1);
+        auto row = [&](unsigned line) { return (1 - (x - left)) * read(left, line) + (x - left) * read(right, line); };
+        return (1 - (y - bottom)) * row(bottom) + (y - bottom) * row(top);
+    }
+
     std::variant<std::monostate, AssetError>
     EncodeTextureBlocks(TextureData& texture, TexturePixelFormat format, uint32_t bc7Quality)
     {

@@ -1,4 +1,5 @@
 #include "ViewportPanel.h"
+#include "Components/ComponentEditors.h"
 #include "VolumeShell.h"
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/Renderer/Renderer.h"
@@ -243,6 +244,34 @@ namespace Kans
         DrawToolbar();
         DrawViewCube();
         // After the toolbar and the view cube, so the gizmo knows whether they have the pointer.
+        if (ComponentEditors::AnchorPickScene == m_Scene.get() && m_Scene)
+        {
+            if (!selected || selected.GetUUID() != ComponentEditors::AnchorPickOwner ||
+                !selected.HasComponent<SurfaceAnchorComponent>() || m_Playing || UsesSceneCamera() ||
+                ImGui::IsKeyPressed(ImGuiKey_Escape))
+                ComponentEditors::AnchorPickScene = nullptr;
+            else
+            {
+                if (m_ImageHovered && !ImGui::IsAnyItemHovered())
+                {
+                    auto mouse               = ImGui::GetIO().MousePos;
+                    auto [origin, direction] = m_Camera.ScreenRay({mouse.x - m_Min.x, mouse.y - m_Min.y});
+                    bool click               = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+                    if (ComponentEditors::PreviewAnchor(*m_Scene,
+                                                        selected,
+                                                        origin,
+                                                        direction,
+                                                        click,
+                                                        [&](glm::vec3 a, glm::vec3 b, ImU32 color, float width) {
+                                                            OverlaySegment(
+                                                                ImGui::GetWindowDrawList(), a, b, color, width);
+                                                        }) &&
+                        click)
+                        ComponentEditors::AnchorPickScene = nullptr;
+                }
+                return;
+            }
+        }
         DrawGizmo();
         DrawStatsOverlay();
         // After the overlays, so clicks on their widgets do not navigate.

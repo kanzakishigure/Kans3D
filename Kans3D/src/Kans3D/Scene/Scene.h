@@ -173,6 +173,8 @@ namespace Kans
         void ApplyAnimatorPose(Entity root, const struct AnimationPose& pose, double seconds = 0);
         void EvaluatePoseIK(Entity, const struct SkeletonData&, struct AnimationPose&, double seconds = 0);
         void ApplyDeferredIK(double seconds);
+        bool EvaluateAnchor(const struct SurfaceAnchorComponent&, struct SurfaceFrame&) const;
+        bool BindAnchor(struct SurfaceAnchorComponent&, glm::vec3 point, const glm::vec3* direction = nullptr) const;
         void UpdateTransformConstraints(double seconds = 0);
         void BeginTransformConstraintFrame() { m_ConstraintsVisible = false; }
         void ResetTransformConstraints();

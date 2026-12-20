@@ -47,20 +47,19 @@ namespace Kans::ComponentEditors
         return EntityField(label, id, scene, {}, "(none)");
     }
 
-    bool EntityField(const char*                        label,
-                     uint64_t&                          id,
-                     Scene*                             scene,
-                     const std::function<bool(Entity)>& accept,
-                     const char*                        none,
-                     ImGuiTextFilter*                   search)
+    static bool EntityCombo(const char*                        label,
+                            uint64_t&                          id,
+                            Scene*                             scene,
+                            const std::function<bool(Entity)>& accept,
+                            const char*                        none,
+                            ImGuiTextFilter*                   search,
+                            float                              reserve)
     {
-        if (!PropertyGrid::Row(label))
-            return false;
         Entity      target  = scene && id ? scene->GetEntityByUUID(UUID(id)) : Entity {};
         std::string current = !id ? none : target ? target.GetComponent<TagComponent>().Tag : "(missing)";
         bool        changed = false;
         ImGui::PushID(label);
-        ImGui::SetNextItemWidth(-FLT_MIN);
+        ImGui::SetNextItemWidth(reserve > 0 ? -reserve : -FLT_MIN);
         if (ImGui::BeginCombo("##entity", current.c_str(), ImGuiComboFlags_HeightLarge))
         {
             if (search)
@@ -99,6 +98,30 @@ namespace Kans::ComponentEditors
         }
         ImGui::PopID();
         return changed;
+    }
+
+    bool EntityField(const char*                        label,
+                     uint64_t&                          id,
+                     Scene*                             scene,
+                     const std::function<bool(Entity)>& accept,
+                     const char*                        none,
+                     ImGuiTextFilter*                   search)
+    {
+        return PropertyGrid::Row(label) && EntityCombo(label, id, scene, accept, none, search, 0);
+    }
+
+    bool EntityActionField(const char* label, uint64_t& id, Scene* scene, const char* action)
+    {
+        if (!PropertyGrid::Row(label))
+            return false;
+        const auto& style   = ImGui::GetStyle();
+        float       reserve = ImGui::CalcTextSize(action).x + 2 * style.FramePadding.x + style.ItemSpacing.x;
+        EntityCombo(label, id, scene, {}, "(none)", nullptr, reserve);
+        ImGui::SameLine();
+        ImGui::BeginDisabled(!scene || !id || !scene->GetEntityByUUID(UUID(id)));
+        bool pressed = ImGui::Button(action);
+        ImGui::EndDisabled();
+        return pressed;
     }
 
     void DrawMaterialParameterDrivers(Entity entity, ComponentUI& ui)

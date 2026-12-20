@@ -6,7 +6,12 @@
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
+#include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "Entity.h"
+#include "Kans3D/Physics/GeometryCache.h"
+#include "Kans3D/Physics/ClothSolver.h"
+#include "Kans3D/Core/Math/SurfaceSample.h"
+#include <glm/gtx/intersect.hpp>
 
 namespace Kans
 {
@@ -80,6 +85,7 @@ namespace Kans
             return {n[0].as<float>(), n[1].as<float>(), n[2].as<float>()};
         }
     } // namespace
+#include "SurfaceAnchor.inc"
     YAML::Node EncodeAimConstraint(const AimConstraintComponent& c)
     {
         Validate(c);
@@ -213,10 +219,30 @@ namespace Kans
         Validate(c);
         return c;
     }
+    // Transient EnTT storage keeps the terminal pass out of CA3's per-frame maps.
+    // Neither the result nor its traversal state participates in snapshots.
+    struct AnchorResult
+    {
+        enum State
+        {
+            Pending,
+            Visiting,
+            Invalid,
+            Ready
+        } Status = Pending;
+        glm::vec3 Position {};
+        glm::quat Rotation {1, 0, 0, 0};
+    };
+
     glm::mat4 Scene::ConstraintLocalTransform(Entity e) const
     {
-        const auto& t     = e.GetComponent<TransformComponent>();
-        auto        found = m_ConstraintRotations.find(e.GetUUID());
+        const auto& t = e.GetComponent<TransformComponent>();
+        if (m_ConstraintsVisible && e.HasComponent<SurfaceAnchorComponent>())
+            if (auto* result = m_Registry.try_get<AnchorResult>(entt::entity(e));
+                result && result->Status == AnchorResult::Ready)
+                return glm::translate(glm::mat4(1), result->Position) * glm::mat4_cast(result->Rotation) *
+                       glm::scale(glm::mat4(1), t.Scale);
+        auto found = m_ConstraintRotations.find(e.GetUUID());
         if (!m_ConstraintsVisible || found == m_ConstraintRotations.end())
             return t.GetTransform();
         auto pos    = m_ConstraintPositions.find(e.GetUUID());
@@ -410,6 +436,9 @@ namespace Kans
         for (const auto& [id, rotation] : m_ConstraintRotations)
             if (auto e = GetEntityByUUID(id))
                 DirtySubtree(e);
+        for (auto h : m_Registry.view<AnchorResult>())
+            DirtySubtree(Entity {h,this});
+        m_Registry.clear<AnchorResult>();
         m_ConstraintRotations.clear();
         m_ConstraintPositions.clear();
         m_ResetConstraintSmoothing = true;
@@ -418,6 +447,8 @@ namespace Kans
     {
         KANS_PROFILE_SCOPE("Scene transform constraints");
         m_ConstraintsVisible = true;
+        for (auto h : m_Registry.view<AnchorResult>())
+            m_Registry.get<AnchorResult>(h).Status = AnchorResult::Pending;
         std::vector<UUID>    owners;
         for (auto h : m_Registry.view<AimConstraintComponent, IDComponent>())
             owners.push_back(m_Registry.get<IDComponent>(h).ID);
@@ -425,7 +456,7 @@ namespace Kans
             owners.push_back(m_Registry.get<IDComponent>(h).ID);
         m_ConstraintPositions.clear();
         // Do not allocate a dependency traversal for scenes that do not use constraints.
-        if (owners.empty() && m_ConstraintRotations.empty())
+        if (owners.empty() && m_ConstraintRotations.empty() && m_Registry.view<SurfaceAnchorComponent>().empty())
         {
             m_ConstraintWarnings.clear();
             m_ResetConstraintSmoothing = false;
@@ -439,7 +470,7 @@ namespace Kans
         m_ConstraintWarnings.clear();
         std::sort(owners.begin(), owners.end());
         // Parent edges matter even for unconstrained nodes: aiming at one's own child is a cycle.
-        std::function<bool(Entity)> visit = [&](Entity e) -> bool {
+        auto visit = [&](auto&& recurse, Entity e) -> bool {
             if (!e)
                 return true;
             const auto id = e.GetUUID();
@@ -451,12 +482,12 @@ namespace Kans
                 m_ConstraintWarnings.push_back("Transform constraint cycle at entity " + std::to_string(uint64_t(id)));
                 return false;
             }
-            bool ok = visit(GetParent(e));
+            bool ok = recurse(recurse, GetParent(e));
             auto dependencies = [&](const auto& c) {
                 for (const auto& source : c.Sources)
                     if (source.Weight > 0)
                     {
-                        ok = visit(GetEntityByUUID(source.Entity)) && ok;
+                        ok = recurse(recurse, GetEntityByUUID(source.Entity)) && ok;
                         // A named joint may itself have an entity constraint, independently of its model root.
                         if (!source.Joint.empty())
                         {
@@ -477,7 +508,7 @@ namespace Kans
                             }
                             const auto index = skeleton ? JointIndex(skeleton->GetData(), source.Joint) : -1;
                             if (index >= 0 && joints && size_t(index) < joints->size())
-                                ok = visit(GetEntityByUUID((*joints)[size_t(index)])) && ok;
+                                ok = recurse(recurse, GetEntityByUUID((*joints)[size_t(index)])) && ok;
                         }
                     }
             };
@@ -531,7 +562,7 @@ namespace Kans
                 {
                     dependencies(c);
                     if (uint64_t(c.UpObject))
-                        ok = visit(GetEntityByUUID(c.UpObject)) && ok;
+                        ok = recurse(recurse, GetEntityByUUID(c.UpObject)) && ok;
                     if (ok)
                     {
                         glm::vec3   target;
@@ -602,7 +633,7 @@ namespace Kans
             return ok;
         };
         for (auto id : owners)
-            visit(GetEntityByUUID(id));
+            visit(visit, GetEntityByUUID(id));
         // CA5 consumes CA3's resolved local transforms, including entity-distance inputs.
         // Start from the post-IK pose so scrubbing cannot accumulate corrective offsets.
         for (auto h : m_Registry.view<PoseDriverComponent>())
@@ -635,6 +666,52 @@ namespace Kans
                 finish(*animator, animator->Player.get());
             else if (auto* model = m_Registry.try_get<ModelPoseComponent>(h))
                 finish(*model, nullptr);
+        }
+        // Terminal pass after multi-parent, aim and CA5. Blend from the CA3 result, never
+        // feed an attachment back into its own corrective pose within the same frame.
+        auto attach = [&](auto&& self, Entity e) -> bool {
+            if (!e)
+                return true;
+            auto  parent = GetParent(e);
+            auto* c      = m_Registry.try_get<SurfaceAnchorComponent>(entt::entity(e));
+            if (!c || !IsEntityActive(e))
+                return self(self, parent);
+            auto& result = m_Registry.get<AnchorResult>(entt::entity(e));
+            if (result.Status != AnchorResult::Pending)
+                return result.Status == AnchorResult::Ready;
+            result.Status       = AnchorResult::Visiting;
+            auto         source = GetEntityByUUID(c->Mesh);
+            SurfaceFrame frame;
+            bool         valid = self(self, parent) && source && self(self, source) && EvaluateAnchor(*c, frame);
+            auto         id    = e.GetUUID();
+            if (valid)
+            {
+                auto        basis    = parent ? GetSpringBoneRenderTransform(parent) : glm::mat4(1);
+                auto        local    = glm::vec3(glm::inverse(basis) * glm::vec4(frame.Position, 1));
+                const auto& t        = e.GetComponent<TransformComponent>();
+                auto        position = m_ConstraintPositions.count(id) ? m_ConstraintPositions.at(id) : t.Position;
+                auto rotation = m_ConstraintRotations.count(id) ? m_ConstraintRotations.at(id) : glm::quat(t.Rotation);
+                valid         = Finite(local);
+                if (valid)
+                {
+                    result.Position = glm::mix(position, local, c->PositionWeight);
+                    result.Rotation = glm::normalize(
+                        glm::slerp(rotation, glm::inverse(Orientation(basis)) * frame.Rotation, c->RotationWeight));
+                }
+            }
+            if (!valid)
+                m_ConstraintWarnings.push_back("Invalid surface anchor or cycle on entity " +
+                                               std::to_string(uint64_t(id)));
+            result.Status = valid ? AnchorResult::Ready : AnchorResult::Invalid;
+            return valid;
+        };
+        for (auto h : m_Registry.view<SurfaceAnchorComponent>())
+            (void)m_Registry.get_or_emplace<AnchorResult>(h);
+        for (auto h : m_Registry.view<SurfaceAnchorComponent>())
+        {
+            Entity owner {h, this};
+            attach(attach, owner);
+            DirtySubtree(owner);
         }
         // Invalidate descendants as well, including light proxies parented below a moving head.
         for (const auto& [id, rotation] : previous)

@@ -47,11 +47,15 @@ namespace Kans
                                        const MeshSkinVertex&         skin,
                                        const std::vector<glm::mat4>& palette,
                                        SkinningMode                  mode,
-                                       float                         blend)
+                                       float                         blend,
+                                       glm::mat3*                    basis)
     {
-        glm::mat4 linear(0);
-        glm::quat real(0, 0, 0, 0), dual(0, 0, 0, 0), reference;
-        bool      first = true;
+        glm::mat4   linear(0);
+        glm::quat   real(0, 0, 0, 0), dual(0, 0, 0, 0), reference;
+        const float factor = mode == SkinningMode::Linear ? 0.f :
+                             mode == SkinningMode::DQS    ? 1.f :
+                                                            glm::clamp(blend, 0.f, 1.f);
+        bool        first  = true;
         for (unsigned i = 0; i < 4; ++i)
         {
             float w = skin.Weights[i];
@@ -59,6 +63,11 @@ namespace Kans
                 continue;
             const auto& m = palette.at(skin.Joints[i]);
             linear += m * w;
+            if (factor == 0)
+            {
+                first = false;
+                continue;
+            }
             auto q = glm::normalize(glm::quat_cast(glm::mat3(m)));
             if (first)
                 reference = q;
@@ -68,16 +77,20 @@ namespace Kans
             real += q * w;
             dual += (glm::quat(0, m[3].x, m[3].y, m[3].z) * q) * (.5f * w);
         }
+        if (basis)
+            *basis = first ? glm::mat3(1) : glm::mat3(linear);
         if (first)
             return position;
         glm::vec3 lbs = linear * glm::vec4(position, 1);
-        if (mode == SkinningMode::Linear || (mode == SkinningMode::Blend && blend <= 0))
+        if (factor == 0)
             return lbs;
         float length = glm::length(real);
         real /= length;
+        if (basis)
+            *basis = *basis * (1 - factor) + glm::mat3_cast(real) * factor;
         auto translation = (dual * glm::conjugate(real)) * (2.f / length);
         auto rigid       = real * position + glm::vec3(translation.x, translation.y, translation.z);
-        return mode == SkinningMode::DQS || blend >= 1 ? rigid : glm::mix(lbs, rigid, blend);
+        return factor == 1 ? rigid : glm::mix(lbs, rigid, factor);
     }
 
     std::string SkinningComputeGLSL(bool attributes, bool smoothStream, unsigned variant)

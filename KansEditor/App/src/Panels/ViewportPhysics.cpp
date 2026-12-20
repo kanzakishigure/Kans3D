@@ -91,6 +91,20 @@ namespace Kans
                                            Entity                                                         selected,
                                            const std::function<void(glm::vec3, glm::vec3, ImU32, float)>& draw)
     {
+        if (selected.HasComponent<SurfaceAnchorComponent>())
+        {
+            auto c = selected.GetComponent<SurfaceAnchorComponent>();
+            c.OffsetWeight = 0;
+            SurfaceFrame frame;
+            if (scene.EvaluateAnchor(c,frame))
+            {
+                const auto& theme = EditorTheme::Colors();
+                ImVec4 colors[] {theme.Danger,theme.Success,theme.Accent};
+                for (int i = 0; i < 3; ++i)
+                    draw(frame.Position,frame.Position+frame.Rotation*glm::mat3(.25f)[i],
+                         ImGui::GetColorU32(colors[i]),2);
+            }
+        }
         if (selected.HasComponent<MultiParentConstraintComponent>())
         {
             auto& c      = selected.GetComponent<MultiParentConstraintComponent>();

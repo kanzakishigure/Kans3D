@@ -361,6 +361,7 @@ namespace Kans
         std::optional<PoseDriverComponent>                  PoseDrivers;
         std::optional<AimConstraintComponent>       AimConstraint;
         std::optional<MultiParentConstraintComponent>       MultiParentConstraint;
+        std::optional<SurfaceAnchorComponent>       SurfaceAnchor;
         std::optional<MotionColliderComponent>      MotionCollider;
         std::optional<JointComponent>               Joint;
         std::optional<UIScreenComponent>            UIScreen;
@@ -378,7 +379,8 @@ namespace Kans
                    !Deformation && !CullScreenSize && !UIScreen && !UIWorld && !RigidBody && !BoxCollider && !SphereCollider &&
                    !CapsuleCollider && !MeshCollider && !ForceField && !Ragdoll && !Particles && !Vehicle &&
                    !ReflectionProbe && !Volume && !IrradianceVolume && !GlobalWind && !AudioSource && !MusicSet &&
-                   !AudioReverbZone && !CharacterController && !PoseDrivers && !IK && !MultiParentConstraint &&
+                   !AudioReverbZone && !CharacterController && !PoseDrivers && !IK && !SurfaceAnchor &&
+                   !MultiParentConstraint &&
                    !AimConstraint && !Joint && !GeometryCache && !Cloth && !SpringBone && !MotionCollider;
         }
     };
@@ -585,6 +587,7 @@ namespace Kans
                                          PoseDriverComponent,
                                          AimConstraintComponent,
                                          MultiParentConstraintComponent,
+                                         SurfaceAnchorComponent,
                                          ShapeKeysComponent,
                                          MaterialParameterDriversComponent,
                                          AudioSourceComponent,

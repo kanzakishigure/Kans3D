@@ -1584,6 +1584,8 @@ namespace Kans
                     item["AimConstraintComponent"] = EncodeAimConstraint(*change.AimConstraint);
                 if (change.MultiParentConstraint)
                     item["MultiParentConstraintComponent"] = EncodeMultiParentConstraint(*change.MultiParentConstraint);
+                if (change.SurfaceAnchor)
+                    item["SurfaceAnchorComponent"] = EncodeSurfaceAnchor(*change.SurfaceAnchor);
                 if (change.IK)
                     item["IKComponent"] = EncodeIKComponent(*change.IK);
                 if (change.PoseDrivers)
@@ -1657,6 +1659,7 @@ namespace Kans
                       "ClothComponent",
                       "AimConstraintComponent",
                       "MultiParentConstraintComponent",
+                      "SurfaceAnchorComponent",
                       "SpringBoneComponent",
                       "IKComponent",
                       "PoseDriverComponent",
@@ -1758,6 +1761,8 @@ namespace Kans
                     change.AimConstraint = DecodeAimConstraint(item["AimConstraintComponent"]);
                 if (item["MultiParentConstraintComponent"])
                     change.MultiParentConstraint = DecodeMultiParentConstraint(item["MultiParentConstraintComponent"]);
+                if (item["SurfaceAnchorComponent"])
+                    change.SurfaceAnchor = DecodeSurfaceAnchor(item["SurfaceAnchorComponent"]);
                 if (item["IKComponent"])
                     change.IK = DecodeIKComponent(item["IKComponent"]);
                 if (item["PoseDriverComponent"])
@@ -2359,6 +2364,9 @@ namespace Kans
             if (entity.HasComponent<MultiParentConstraintComponent>())
                 node["MultiParentConstraintComponent"] =
                     EncodeMultiParentConstraint(entity.GetComponent<MultiParentConstraintComponent>());
+            if (entity.HasComponent<SurfaceAnchorComponent>())
+                node["SurfaceAnchorComponent"] =
+                    EncodeSurfaceAnchor(entity.GetComponent<SurfaceAnchorComponent>());
             if (entity.HasComponent<IKComponent>())
                 node["IKComponent"] = EncodeIKComponent(entity.GetComponent<IKComponent>());
             if (entity.HasComponent<PoseDriverComponent>())
@@ -3011,6 +3019,7 @@ namespace Kans
                       "ClothComponent",
                       "AimConstraintComponent",
                       "MultiParentConstraintComponent",
+                      "SurfaceAnchorComponent",
                       "SpringBoneComponent",
                       "CharacterControllerComponent",
                       "JointComponent",
@@ -3220,6 +3229,9 @@ namespace Kans
                 if (node["MultiParentConstraintComponent"])
                     entity.AddComponent<MultiParentConstraintComponent>(
                         DecodeMultiParentConstraint(node["MultiParentConstraintComponent"]));
+                if (node["SurfaceAnchorComponent"])
+                    entity.AddComponent<SurfaceAnchorComponent>(
+                        DecodeSurfaceAnchor(node["SurfaceAnchorComponent"]));
                 if (node["IKComponent"])
                     entity.AddComponent<IKComponent>(DecodeIKComponent(node["IKComponent"]));
                 if (node["PoseDriverComponent"])

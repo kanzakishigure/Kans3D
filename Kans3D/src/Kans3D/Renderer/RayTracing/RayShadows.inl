@@ -27,8 +27,42 @@ namespace Kans
         RH::Handle<RH::Texture>            Raw, Width, History[2], Surface[2];
         RH::Handle<RH::Sampler>            Sampler;
         RH::Handle<RH::ComputePipeline>    Pipelines[5];
-        std::deque<RH::Handle<RH::Buffer>> Counters;
-        uint64_t                           Rays = 0;
+        struct Buffers
+        {
+            uint64_t               Serial = 0;
+            RH::Handle<RH::Buffer> Slices, Lights, Counter, Readback, Previous;
+        };
+        std::deque<Buffers>  Pending;
+        std::vector<Buffers> Available;
+        uint64_t             Rays = 0;
+
+        Buffers& AcquireBuffers(RH::Device& device)
+        {
+            // Consume counts in submission order. A target may be drawn more than once
+            // in one device frame, so a serial alone is not a unique upload slot.
+            const auto [serial, completed] = device.GetFrameSerials();
+            while (!Pending.empty() && Pending.front().Serial <= completed &&
+                   Pending.front().Readback->IsReadbackReady())
+            {
+                auto     bytes = Pending.front().Readback->Read(0, sizeof(uint32_t));
+                uint32_t count;
+                std::memcpy(&count, bytes.data(), sizeof(count));
+                Rays = count;
+                Available.push_back(std::move(Pending.front()));
+                Pending.pop_front();
+            }
+            auto& buffers = Pending.emplace_back();
+            if (!Available.empty())
+            {
+                buffers = std::move(Available.back());
+                Available.pop_back();
+            }
+            buffers.Serial = serial;
+            if (!buffers.Readback)
+                buffers.Readback =
+                    device.CreateBuffer({4, RH::BufferUsage::CopyDestination, RH::MemoryUsage::Readback});
+            return buffers;
+        }
     };
 
     void RenderFrame::SelectRayShadows()
@@ -278,22 +312,19 @@ namespace Kans
                 c.Light.History.x = -1;
             rows.push_back(c.Light);
         }
-        ShadowSlices = Table(*device, indices);
-        auto lights  = Table(*device, rows);
-        auto counter = device->CreateBuffer({4, BufferUsage::Storage | BufferUsage::CopySource, MemoryUsage::Upload});
+        auto& buffers = s.AcquireBuffers(*device);
+        auto  upload  = [&](RH::Handle<RH::Buffer>& buffer, BufferUsage usage, const void* data, size_t bytes) {
+            if (!buffer || buffer->GetDesc().Bytes < bytes)
+                buffer = device->CreateBuffer({bytes, usage, MemoryUsage::Upload});
+            buffer->Write(0, data, bytes);
+            return buffer;
+        };
+        ShadowSlices = upload(buffers.Slices, BufferUsage::Storage, indices.data(), indices.size() * sizeof(int));
+        auto lights  = upload(buffers.Lights, BufferUsage::Storage, rows.data(), rows.size() * sizeof(RayShadowLight));
         const uint32_t zero = 0;
-        counter->Write(0, &zero, 4);
-        while (!s.Counters.empty() && s.Counters.front()->IsReadbackReady())
-        {
-            auto     bytes = s.Counters.front()->Read(0, 4);
-            uint32_t count;
-            std::memcpy(&count, bytes.data(), 4);
-            s.Rays = count;
-            s.Counters.pop_front();
-        }
+        auto counter  = upload(buffers.Counter, BufferUsage::Storage | BufferUsage::CopySource, &zero, sizeof(zero));
+        auto readback = buffers.Readback;
         stats.Rays    = s.Rays;
-        auto readback = device->CreateBuffer({4, BufferUsage::CopyDestination, MemoryUsage::Readback});
-        s.Counters.push_back(readback);
         struct Constants
         {
             glm::mat4  Inverse;
@@ -417,8 +448,7 @@ namespace Kans
             };
             const auto jitter = glm::vec2(Output.GetTemporalState().Jitter);
             const Reprojection data {s.Previous, {(s.PreviousJitter-jitter)/glm::vec2(size),0,0}};
-            auto previous = device->CreateBuffer({sizeof(data), BufferUsage::Uniform, MemoryUsage::Upload});
-            previous->Write(0, &data, sizeof(data));
+            auto previous = upload(buffers.Previous, BufferUsage::Uniform, &data, sizeof(data));
             s.PreviousJitter = jitter;
             auto k = s.Frame % 2;
             run(2,

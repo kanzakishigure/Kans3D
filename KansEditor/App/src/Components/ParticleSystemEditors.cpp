@@ -108,6 +108,16 @@ namespace Kans
         if (PropertyGrid::BeginGroup("System"))
         {
             ui.AssetPicker("System", AssetType::VfxSystem, c.System);
+            // All emitters use the particle entity as their spawn frame.
+            const char* locations[] = {"Entity transform", "Surface anchor"};
+            int location = entity.HasComponent<SurfaceAnchorComponent>() ? 1 : 0;
+            if (PropertyGrid::Combo("Spawn location", locations, 2, location))
+            {
+                if (location)
+                    entity.AddComponent<SurfaceAnchorComponent>();
+                else
+                    entity.RemoveComponent<SurfaceAnchorComponent>();
+            }
             if (PropertyGrid::Row("Edit", "Edit the system in the VFX system editor"))
             {
                 ImGui::BeginDisabled(!c.System.IsValid());

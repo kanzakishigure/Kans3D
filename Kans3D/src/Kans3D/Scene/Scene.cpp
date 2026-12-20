@@ -181,6 +181,9 @@ namespace Kans
         m_Registry.on_construct<MultiParentConstraintComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_update<MultiParentConstraintComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_destroy<MultiParentConstraintComponent>().connect<&Scene::OnTransformChanged>(this);
+        m_Registry.on_construct<SurfaceAnchorComponent>().connect<&Scene::OnTransformChanged>(this);
+        m_Registry.on_update<SurfaceAnchorComponent>().connect<&Scene::OnTransformChanged>(this);
+        m_Registry.on_destroy<SurfaceAnchorComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_construct<IKComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_update<IKComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_destroy<IKComponent>().connect<&Scene::OnTransformChanged>(this);
@@ -1034,6 +1037,7 @@ namespace Kans
         CopyComponent<PoseDriverComponent>(source, copy);
         CopyComponent<AimConstraintComponent>(source, copy);
         CopyComponent<MultiParentConstraintComponent>(source, copy);
+        CopyComponent<SurfaceAnchorComponent>(source, copy);
         CopyComponent<ShapeKeysComponent>(source, copy);
         CopyComponent<MaterialParameterDriversComponent>(source, copy);
         CopyComponent<TimelinePlayerComponent>(source, copy);
@@ -1205,6 +1209,8 @@ namespace Kans
                 e.PatchComponent<AimConstraintComponent>([&](auto& c) { c.RemapEntities(springRemap); });
             if (e.HasComponent<MultiParentConstraintComponent>())
                 e.PatchComponent<MultiParentConstraintComponent>([&](auto& c) { c.RemapEntities(springRemap); });
+            if (e.HasComponent<SurfaceAnchorComponent>())
+                e.PatchComponent<SurfaceAnchorComponent>([&](auto& c) { c.RemapEntities(springRemap); });
             if (e.HasComponent<VehicleComponent>())
                 e.PatchComponent<VehicleComponent>([&](auto& c) { c.RemapEntities(springRemap); });
             if (e.HasComponent<ClothComponent>())
@@ -1222,6 +1228,8 @@ namespace Kans
                         change.AimConstraint->RemapEntities(springRemap);
                     if (change.MultiParentConstraint)
                         change.MultiParentConstraint->RemapEntities(springRemap);
+                    if (change.SurfaceAnchor)
+                        change.SurfaceAnchor->RemapEntities(springRemap);
                     if (change.Vehicle)
                         change.Vehicle->RemapEntities(springRemap);
                     if (change.Cloth)
@@ -1438,6 +1446,9 @@ namespace Kans
     {}
     template<>
     void Scene::OnComponentAdd<MultiParentConstraintComponent>(Entity, MultiParentConstraintComponent&)
+    {}
+    template<>
+    void Scene::OnComponentAdd<SurfaceAnchorComponent>(Entity, SurfaceAnchorComponent&)
     {}
     template<>
     void Scene::OnComponentAdd<PoseDriverComponent>(Entity, PoseDriverComponent&)

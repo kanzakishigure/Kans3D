@@ -412,6 +412,7 @@ namespace
         else
         {
             glm::vec3 indices {float(index)};
+            SurfaceSample sample;
             glm::vec3 bary(1, 0, 0);
             if (!vertex)
             {
@@ -437,13 +438,15 @@ namespace
                             oldSkin += MeshMatrix(f, uint32_t(f[2].x) + j * 4) * w;
                         }
                 }
-                position += glm::vec3(source * skin * p) * bary[c];
+                sample.Add(glm::vec3(source * skin * p),
+                    MeshUnit(glm::transpose(glm::inverse(glm::mat3(source * skin))) * n), bary[c]);
                 previous += glm::vec3(previousSource * oldSkin * p) * bary[c];
-                normal += MeshUnit(glm::transpose(glm::inverse(glm::mat3(source * skin))) * n) * bary[c];
                 tangent += glm::vec4(MeshUnit(glm::mat3(source * skin) * glm::vec3(t)), t.w) * bary[c];
                 uv += d[offset + 3] * bary[c];
                 color += d[offset + 4] * bary[c];
             }
+            position = sample.Position;
+            normal   = sample.Normal;
         }
         if (i.Output == "Position" || i.Output == "Value")
             result.Data = glm::vec4(position, 0);

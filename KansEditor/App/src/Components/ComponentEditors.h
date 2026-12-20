@@ -56,6 +56,11 @@ namespace Kans::ComponentEditors
     void DrawIK(Entity entity, ComponentUI& ui);
     void DrawAimConstraint(Entity entity, ComponentUI& ui);
     void DrawParentLines(Scene&, Entity, const std::function<void(glm::vec3, glm::vec3, ImU32, float)>&);
+    inline Scene* AnchorPickScene = nullptr;
+    inline UUID AnchorPickOwner = 0;
+    void DrawSurfaceAnchor(Entity entity, ComponentUI& ui);
+    bool PreviewAnchor(Scene&, Entity, glm::vec3 origin, glm::vec3 direction, bool commit,
+                       const std::function<void(glm::vec3, glm::vec3, ImU32, float)>&);
     void DrawMultiParentConstraint(Entity entity, ComponentUI& ui);
     void DrawShapeKeys(Entity entity, ComponentUI& ui);
     void DrawTimelinePlayer(Entity entity, ComponentUI& ui);
@@ -207,6 +212,7 @@ namespace Kans::ComponentEditors
     void DrawMaterialParameterDrivers(Entity entity, ComponentUI& ui);
     // Picks an entity of the scene (or one dragged from the Hierarchy); 0 = none. True when changed.
     bool        EntityField(const char* label, uint64_t& id, Scene* scene);
+    bool        EntityActionField(const char* label, uint64_t& id, Scene* scene, const char* action);
     // Only entities `accept` takes are listed (and dropped); `none` names the 0 entry.
     bool        EntityField(const char*                        label,
                             uint64_t&                          id,

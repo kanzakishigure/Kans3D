@@ -67,6 +67,7 @@ namespace Kans
                     x->second.Particles != y->second.Particles || x->second.Vehicle != y->second.Vehicle ||
                     x->second.CharacterController != y->second.CharacterController ||
                     x->second.MultiParentConstraint != y->second.MultiParentConstraint ||
+                    x->second.SurfaceAnchor != y->second.SurfaceAnchor ||
                     x->second.AimConstraint != y->second.AimConstraint || x->second.Joint != y->second.Joint ||
                     !(x->second.IK == y->second.IK) || !(x->second.PoseDrivers == y->second.PoseDrivers) ||
                     x->second.SpringBone != y->second.SpringBone ||
@@ -261,6 +262,10 @@ namespace Kans
             change.MultiParentConstraint =
                 part.HasComponent<MultiParentConstraintComponent>() ?
                     std::optional<MultiParentConstraintComponent>(part.GetComponent<MultiParentConstraintComponent>()) :
+                    std::nullopt;
+            change.SurfaceAnchor =
+                part.HasComponent<SurfaceAnchorComponent>() ?
+                    std::optional<SurfaceAnchorComponent>(part.GetComponent<SurfaceAnchorComponent>()) :
                     std::nullopt;
             change.IK = part.HasComponent<IKComponent>() ? std::optional<IKComponent>(part.GetComponent<IKComponent>()) :
                                                          std::nullopt;
@@ -706,6 +711,15 @@ namespace Kans
             }
             else if (entity.HasComponent<MultiParentConstraintComponent>())
                 entity.RemoveComponent<MultiParentConstraintComponent>();
+            if (change != instance.Overrides.end() && change->second.SurfaceAnchor)
+            {
+                if (!entity.HasComponent<SurfaceAnchorComponent>())
+                    entity.AddComponent<SurfaceAnchorComponent>(*change->second.SurfaceAnchor);
+                else if (entity.GetComponent<SurfaceAnchorComponent>() != *change->second.SurfaceAnchor)
+                    entity.SetComponent<SurfaceAnchorComponent>(*change->second.SurfaceAnchor);
+            }
+            else if (entity.HasComponent<SurfaceAnchorComponent>())
+                entity.RemoveComponent<SurfaceAnchorComponent>();
             if (change != instance.Overrides.end() && change->second.IK)
             {
                 if (!entity.HasComponent<IKComponent>())

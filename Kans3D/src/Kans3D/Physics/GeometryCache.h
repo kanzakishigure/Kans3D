@@ -215,6 +215,7 @@ namespace Kans
         Ref<const MeshAsset>     Mesh;
         Ref<DynamicVertexStream> Stream;
         double                   Clock = 0;
+        bool                     TopologyMismatch = false;
         struct Slot
         {
             size_t                 Frame = SIZE_MAX;
@@ -271,6 +272,7 @@ namespace Kans
         }
         void Update(const GeometrySettings& c, Ref<const MeshAsset> mesh, double t)
         {
+            TopologyMismatch = false;
             if (!mesh || !c.Product || t < c.Start || (c.End > c.Start && t >= c.End))
             {
                 Stream.reset();
@@ -281,7 +283,10 @@ namespace Kans
                 Stream.reset();
                 const auto& src = mesh->GetData();
                 if (!c.Product->Matches(src))
+                {
+                    TopologyMismatch = true;
                     return;
+                }
                 Mesh               = mesh;
                 Stream             = CreateRef<DynamicVertexStream>();
                 auto& d            = Stream->Data;
