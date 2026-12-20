@@ -2,12 +2,15 @@
 #include <algorithm>
 #include <cstdio>
 #include <map>
+#include <set>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/Animation/DeformationComponents.h"
 #include "Kans3D/Asset/Importer/MaterialSource.h"
+#include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Renderer/DebugDraw.h"
+#include "Kans3D/Renderer/Shading/DeformerContract.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
@@ -32,16 +35,28 @@ namespace Kans::ComponentEditors
             return nullptr;
         }
 
-        bool EntryHeader(const std::string& joint, int index, int& remove)
+        bool EntryHeader(const std::string& joint, int index, int& remove, int count = 0, int* step = nullptr)
         {
             float side = ImGui::GetFrameHeight();
-            PropertyGrid::SetNextGroupTrailer(side);
+            PropertyGrid::SetNextGroupTrailer(step ? 3 * side : side);
             bool open =
                 PropertyGrid::BeginGroup(((joint.empty() ? std::string("Choose joint") : joint) + "##entry").c_str());
             ImVec2 left, right;
             if (PropertyGrid::LastGroupHeading(left, right))
             {
                 auto cursor = ImGui::GetCursorScreenPos();
+                if (step)
+                {
+                    auto arrow = [&](const char* icon, int offset, int delta, bool disabled) {
+                        ImGui::SetCursorScreenPos({right.x - offset * side, left.y});
+                        ImGui::BeginDisabled(disabled);
+                        if (ImGui::Button(icon, {side, side}))
+                            *step = delta;
+                        ImGui::EndDisabled();
+                    };
+                    arrow(ICON_FA_ARROW_UP, 3, -1, index == 0);
+                    arrow(ICON_FA_ARROW_DOWN, 2, 1, index + 1 == count);
+                }
                 ImGui::SetCursorScreenPos({right.x - side, left.y});
                 if (ImGui::Button(ICON_FA_TRASH, {side, side}))
                     remove = index;
@@ -764,5 +779,185 @@ namespace Kans::ComponentEditors
             }
         if (groups.empty())
             ImGui::TextDisabled("No shape key matches the filter.");
+    }
+    void DrawMeshDeformation(Entity entity, ComponentUI& ui)
+    {
+        const auto& mesh       = entity.GetComponent<MeshComponent>();
+        auto        settings   = mesh.Deformation;
+        int         preview    = mesh.PreviewMask;
+        const char* channels[] = {"All", "Red", "Green", "Blue", "Alpha"};
+        const char* modes[]    = {"Linear", "DQS", "Blend"};
+        const char* types[]    = {"Inflate", "Capsule push", "Delta mush", "Custom"};
+        const char* spaces[]   = {"Object", "Tangent", "Entity"};
+        auto        source     = [&](bool blend, std::optional<AssetID>& texture, int& channel) {
+            const char* options[] = {"Vertex colour", "Texture"};
+            int         kind      = texture ? 1 : 0;
+            if (PropertyGrid::Combo(blend ? "Blend source" : "Mask source", options, 2, kind))
+            {
+                if (kind)
+                {
+                    texture.emplace();
+                    channel = std::max(0, channel);
+                }
+                else
+                    texture.reset();
+            }
+            if (texture)
+            {
+                ui.AssetPicker(blend ? "Blend texture" : "Mask texture", AssetType::Texture, *texture);
+                PropertyGrid::Text("UV set", "UV0", true);
+            }
+            if (blend || texture)
+                PropertyGrid::Combo(blend ? "Blend channel" : "Mask channel", channels + 1, 4, channel);
+            else
+            {
+                int index = channel + 1;
+                if (PropertyGrid::Combo("Mask", channels, 5, index))
+                    channel = index - 1;
+            }
+        };
+        auto driver = [&](Deformer& d) {
+            if (!PropertyGrid::Row("Weight driver"))
+                return;
+            std::string label = d.Driver.empty() ? "None" : (d.PoseDriver ? "Pose / " : "Animator / ") + d.Driver;
+            if (!ImGui::BeginCombo("##driver", label.c_str()))
+                return;
+            if (ImGui::Selectable("None", d.Driver.empty()))
+            {
+                d.Driver.clear();
+                d.PoseDriver = false;
+            }
+            auto root = ui.GetScene() ? ui.GetScene()->GetDeformationRoot(entity) : Entity {};
+            if (!root)
+                root = entity;
+            std::set<std::string> parameters, outputs;
+            if (root.HasComponent<AnimatorComponent>())
+            {
+                const auto& animator = root.GetComponent<AnimatorComponent>();
+                for (const auto& item : animator.Parameters)
+                    parameters.insert(item.first);
+                auto controller = animator.InlineController ? &*animator.InlineController :
+                                  animator.ControllerSource ? &animator.ControllerSource->GetData() :
+                                                              nullptr;
+                if (controller)
+                    for (const auto& p : controller->Parameters)
+                        if (p.Type != AnimationParameterType::Trigger)
+                            parameters.insert(p.Name);
+            }
+            if (root.HasComponent<PoseDriverComponent>())
+                for (const auto& pose : root.GetComponent<PoseDriverComponent>().Drivers)
+                    for (const auto& output : pose.Outputs)
+                        if (!output.Name.empty())
+                            outputs.insert(output.Name);
+            auto choices = [&](const char* title, const auto& names, bool pose) {
+                ImGui::PushID(title);
+                ImGui::TextDisabled("%s", title);
+                for (const auto& name : names)
+                    if (ImGui::Selectable(name.c_str(), d.PoseDriver == pose && d.Driver == name))
+                    {
+                        d.Driver     = name;
+                        d.PoseDriver = pose;
+                    }
+                ImGui::PopID();
+            };
+            choices("Animator parameter", parameters, false);
+            choices("Pose driver output", outputs, true);
+            ImGui::EndCombo();
+        };
+        if (PropertyGrid::BeginGroup("Skinning"))
+        {
+            int mode = int(settings.Mode);
+            if (PropertyGrid::Combo("Mode", modes, 3, mode))
+                settings.Mode = SkinningMode(mode);
+            if (settings.Mode == SkinningMode::Blend)
+                source(true, settings.BlendTexture, settings.BlendChannel);
+            PropertyGrid::EndGroup();
+        }
+        if (PropertyGrid::BeginGroup("Deformer stack"))
+        {
+            int   remove = -1, move = -1, direction = 0;
+            auto& stack = settings.Stack;
+            for (int i = 0; i < int(stack.size()); ++i)
+            {
+                auto& d = stack[i];
+                ImGui::PushID(i);
+                int step = 0;
+                if (EntryHeader(std::to_string(i + 1) + "  " + types[int(d.Type)], i, remove, int(stack.size()), &step))
+                {
+                    PropertyGrid::Checkbox("Enabled", d.Enabled);
+                    int type = int(d.Type), space = int(d.Space);
+                    if (PropertyGrid::Combo("Type", types, 4, type))
+                        d.Type = DeformerType(type);
+                    PropertyGrid::Float("Weight", d.Weight, .01f, 0, 1);
+                    driver(d);
+                    source(false, d.MaskTexture, d.Mask);
+                    bool normals = d.RebuildNormals();
+                    if (PropertyGrid::Checkbox("Recompute normals", normals))
+                        d.RecomputeNormals = normals;
+                    bool show = preview == i;
+                    if (PropertyGrid::Checkbox("Show mask", show))
+                        preview = show ? i : -1;
+                    if (d.Type == DeformerType::Inflate || d.Type == DeformerType::Custom)
+                    {
+                        if (PropertyGrid::Combo("Space", spaces, 3, space))
+                            d.Space = DeformerSpace(space);
+                        PropertyGrid::Float("Amount", d.Amount, .001f);
+                    }
+                    if (d.Type == DeformerType::Push || d.Type == DeformerType::Custom ||
+                        d.Space == DeformerSpace::Entity)
+                        EntityField("Entity", d.Entity, ui.GetScene());
+                    if (d.Type == DeformerType::Push || d.Type == DeformerType::Custom)
+                    {
+                        PropertyGrid::Vec3("Offset", d.Offset);
+                        PropertyGrid::Float("Radius", d.Radius, .01f, 0, 10000);
+                        PropertyGrid::Float("Half length", d.HalfLength, .01f, 0, 10000);
+                        PropertyGrid::Float("Falloff", d.Falloff, .01f, 0, 10000);
+                    }
+                    if (d.Type == DeformerType::Custom)
+                    {
+                        ui.AssetPicker("Shader", AssetType::Shader, d.Shader);
+                        if (d.Shader.IsValid() && ui.GetAssets())
+                        {
+                            auto status = ui.GetAssets()->Request<ShaderDataAsset>(d.Shader);
+                            if ((status.Error || (status.IsReady() && !ValidDeformerShader(status.Asset->GetData()))) &&
+                                PropertyGrid::Row("Error"))
+                            {
+                                ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().Warning);
+                                ImGui::TextWrapped("%s",
+                                                   status.Error ? status.Error->Message.c_str() :
+                                                                  "Expected a deformer compute shader with 64 threads "
+                                                                  "and the post-skin bindings.");
+                                ImGui::PopStyleColor();
+                            }
+                        }
+                    }
+                    PropertyGrid::EndGroup();
+                }
+                if (step)
+                {
+                    move      = i;
+                    direction = step;
+                }
+                ImGui::PopID();
+            }
+            if (remove >= 0)
+            {
+                stack.erase(stack.begin() + remove);
+                preview = -1;
+            }
+            if (move >= 0 && remove < 0)
+            {
+                std::swap(stack[move], stack[move + direction]);
+                preview = -1;
+            }
+            if (stack.size() < 256 && ImGui::Button("Add deformer", {-1, 0}))
+                stack.emplace_back();
+            PropertyGrid::EndGroup();
+        }
+        if (settings != mesh.Deformation || preview != mesh.PreviewMask)
+            entity.PatchComponent<MeshComponent>([&](auto& m) {
+                m.Deformation = std::move(settings);
+                m.PreviewMask = preview;
+            });
     }
 } // namespace Kans::ComponentEditors

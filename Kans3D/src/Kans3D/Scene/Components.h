@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Renderer/Shading/Deformer.h"
 #include <string.h>
 #include <map>
 #include <optional>
@@ -161,6 +162,8 @@ namespace Kans
         bool                    RenderCustomDepth = false;
         uint8_t                 CustomStencil     = 0;
         float                   CullScreenSize    = 0;
+        MeshDeformation Deformation;
+        int PreviewMask = -1;
     };
 
     inline bool operator==(const MeshComponent& a, const MeshComponent& b)
@@ -168,7 +171,7 @@ namespace Kans
         return a.Mesh == b.Mesh && a.Materials == b.Materials && a.Section == b.Section &&
                a.CastShadows == b.CastShadows && a.ReceiveShadows == b.ReceiveShadows &&
                a.RenderCustomDepth == b.RenderCustomDepth && a.CustomStencil == b.CustomStencil &&
-               a.CullScreenSize == b.CullScreenSize;
+               a.CullScreenSize == b.CullScreenSize && a.Deformation == b.Deformation;
     }
 
     // Mutually exclusive with MeshComponent. Callers must remove the previous
@@ -368,10 +371,11 @@ namespace Kans
         std::optional<bool>                         RenderCustomDepth;
         std::optional<uint8_t>                      CustomStencil;
         std::optional<float>                        CullScreenSize;
+        std::optional<MeshDeformation> Deformation;
         bool                                        Empty() const
         {
             return !LocalTransform && Materials.empty() && !Removed && !RenderCustomDepth && !CustomStencil &&
-                   !CullScreenSize && !UIScreen && !UIWorld && !RigidBody && !BoxCollider && !SphereCollider &&
+                   !Deformation && !CullScreenSize && !UIScreen && !UIWorld && !RigidBody && !BoxCollider && !SphereCollider &&
                    !CapsuleCollider && !MeshCollider && !ForceField && !Ragdoll && !Particles && !Vehicle &&
                    !ReflectionProbe && !Volume && !IrradianceVolume && !GlobalWind && !AudioSource && !MusicSet &&
                    !AudioReverbZone && !CharacterController && !PoseDrivers && !IK && !MultiParentConstraint &&

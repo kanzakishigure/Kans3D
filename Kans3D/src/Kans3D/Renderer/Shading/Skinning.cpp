@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
+#include <glm/gtc/quaternion.hpp>
 #include <shaderc/shaderc.hpp>
 #include <spirv_cross/spirv_glsl.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
@@ -42,7 +43,44 @@ namespace Kans
                                                 ShaderText::Skinning_uint_vertex_uint_gl);
     }
 
-    std::string SkinningComputeGLSL(bool attributes, bool smoothStream)
+    glm::vec3 EvaluateSkinningPosition(glm::vec3                     position,
+                                       const MeshSkinVertex&         skin,
+                                       const std::vector<glm::mat4>& palette,
+                                       SkinningMode                  mode,
+                                       float                         blend)
+    {
+        glm::mat4 linear(0);
+        glm::quat real(0, 0, 0, 0), dual(0, 0, 0, 0), reference;
+        bool      first = true;
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            float w = skin.Weights[i];
+            if (w == 0)
+                continue;
+            const auto& m = palette.at(skin.Joints[i]);
+            linear += m * w;
+            auto q = glm::normalize(glm::quat_cast(glm::mat3(m)));
+            if (first)
+                reference = q;
+            first = false;
+            if (glm::dot(reference, q) < 0)
+                w = -w;
+            real += q * w;
+            dual += (glm::quat(0, m[3].x, m[3].y, m[3].z) * q) * (.5f * w);
+        }
+        if (first)
+            return position;
+        glm::vec3 lbs = linear * glm::vec4(position, 1);
+        if (mode == SkinningMode::Linear || (mode == SkinningMode::Blend && blend <= 0))
+            return lbs;
+        float length = glm::length(real);
+        real /= length;
+        auto translation = (dual * glm::conjugate(real)) * (2.f / length);
+        auto rigid       = real * position + glm::vec3(translation.x, translation.y, translation.z);
+        return mode == SkinningMode::DQS || blend >= 1 ? rigid : glm::mix(lbs, rigid, blend);
+    }
+
+    std::string SkinningComputeGLSL(bool attributes, bool smoothStream, unsigned variant)
     {
         auto source = std::string(R"(#version 450
 layout(local_size_x=)") +
@@ -85,6 +123,55 @@ void main() {
                           "vec3 sn=n;\n";
         }
         source += SkinningEvaluation(attributes, attributes, attributes, !smoothStream, "uint vertex=index;\n");
+        if (variant)
+        {
+            source.insert(source.find("void main()"), R"(
+vec4 rotation(mat3 m){
+    float a=m[0][0], b=m[1][1], c=m[2][2];
+    vec4 d=vec4(a-b-c,b-a-c,c-a-b,a+b+c);
+    float s=max(max(d.x,d.y),max(d.z,d.w))+1;
+    if(s==d.w+1) return normalize(vec4(m[1][2]-m[2][1],m[2][0]-m[0][2],m[0][1]-m[1][0],s));
+    if(s==d.x+1) return normalize(vec4(s,m[1][0]+m[0][1],m[2][0]+m[0][2],m[1][2]-m[2][1]));
+    if(s==d.y+1) return normalize(vec4(m[1][0]+m[0][1],s,m[2][1]+m[1][2],m[2][0]-m[0][2]));
+    return normalize(vec4(m[2][0]+m[0][2],m[2][1]+m[1][2],s,m[0][1]-m[1][0]));
+}
+vec3 rotateDQ(vec4 q,vec3 v){return v+2*cross(q.xyz,cross(q.xyz,v)+q.w*v);}
+)");
+            // 2..5 are vertex RGBA, 6..9 sample the blend texture on UV0.
+            if (variant >= 6)
+            {
+                source.insert(source.find("void main()"), "layout(set=1,binding=6) uniform sampler2D blendMask;\n");
+                source += "float factor=clamp(textureLod(blendMask,vec2(rawVertices[src+6],rawVertices[src+7]),0.)[" +
+                          std::to_string(variant - 6) + "],0.,1.);\n";
+            }
+            else
+                source += variant == 1 ?
+                              "float factor=1;\n" :
+                              "float factor=clamp(rawVertices[src+" + std::to_string(variant + 6) + "],0,1);\n";
+            source += R"(
+if(factor>0 && dot(kans_Weights,vec4(1))>0){
+    vec4 refQ=vec4(0),r=vec4(0),d=vec4(0);
+    for(int j=0;j<4;++j){
+        float w=kans_Weights[j];
+        if(w==0) continue;
+        mat4 m=kans_Palette[kans_Joints[j]];
+        vec4 q=rotation(mat3(m));
+        if(dot(refQ,refQ)==0) refQ=q;
+        if(dot(refQ,q)<0) w=-w;
+        r+=q*w;
+        vec3 v=m[3].xyz;
+        d+=vec4(q.w*v+cross(v,q.xyz),-dot(v,q.xyz))*(0.5*w);
+    }
+    d/=length(r);
+    r=normalize(r);
+    vec3 shift=2*(r.w*d.xyz-d.w*r.xyz+cross(r.xyz,d.xyz));
+    mat4 rigid=mat4(vec4(rotateDQ(r,vec3(1,0,0)),0),vec4(rotateDQ(r,vec3(0,1,0)),0),
+                    vec4(rotateDQ(r,vec3(0,0,1)),0),vec4(shift,1));
+    skin=factor==1?rigid:skin*(1-factor)+rigid*factor;
+    kans_DeformedPosition=(skin*vec4(p,1)).xyz;
+}
+)";
+        }
         if (attributes)
         {
             source += ShaderText::Skinning_kans_Normal_normalize_transpose;

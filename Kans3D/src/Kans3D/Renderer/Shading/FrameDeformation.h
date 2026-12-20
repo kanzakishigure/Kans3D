@@ -16,9 +16,16 @@ namespace Kans
         };
         uint64_t Serial = 0, Shared = 0, Dispatches = 0;
         // Keyed by vertices, pose, pose version and whether normals/tangents are written.
-        std::map<std::tuple<const RenderHardware::Buffer*, const SkinningPose*, uint64_t, bool>, Result> Results;
-        std::array<RenderHardware::Handle<RenderHardware::ComputePipeline>, 3>                     Pipelines;
-        std::vector<std::shared_ptr<FrameUniforms>>                                                Pool;
+        std::map<std::tuple<const RenderHardware::Buffer*,
+                            const SkinningPose*,
+                            uint64_t,
+                            bool,
+                            unsigned,
+                            const RenderHardware::Texture*>,
+                 Result>
+                                                                                Results;
+        std::array<RenderHardware::Handle<RenderHardware::ComputePipeline>, 21> Pipelines;
+        std::vector<std::shared_ptr<FrameUniforms>>                             Pool;
     };
     namespace DeformationDetail
     {
@@ -55,7 +62,10 @@ namespace Kans
             Deformation Get(const GpuMesh&                 mesh,
                             Handle<RenderHardware::Buffer> palette,
                             const Ref<const SkinningPose>& pose,
-                            bool                           attributes)
+                            bool                           attributes,
+                            unsigned                       variant = 0,
+                            Handle<RenderHardware::Texture>                blend   = {},
+                            Handle<RenderHardware::Sampler>                sampler = {})
             {
                 auto& cache = m_Assets->Deformations;
                 if (!cache)
@@ -72,10 +82,12 @@ namespace Kans
                 // Positions sit at offset 0 in both layouts, so a positions request may reuse an attribute
                 // result; an attribute request never reuses a positions-only one.
                 if (!attributes)
-                    if (auto wide = cache->Results.find({mesh.Vertices.get(), pose.get(), version, true});
+                    if (auto wide =
+                            cache->Results.find({mesh.Vertices.get(), pose.get(), version, true, variant, blend.get()});
                         wide != cache->Results.end() && wide->second.Vertices)
                         attributes = true;
-                auto& result = cache->Results[{mesh.Vertices.get(), pose.get(), version, attributes}];
+                auto& result =
+                    cache->Results[{mesh.Vertices.get(), pose.get(), version, attributes, variant, blend.get()}];
                 if (result.Vertices)
                 {
                     if (!(result.Users & consumer))
@@ -116,13 +128,14 @@ namespace Kans
                     return deformation;
                 const auto width = (std::min)(groups, count[0]);
 
-                auto& pipeline = cache->Pipelines[attributes ? (smooth ? 2 : 1) : 0];
+                auto& pipeline = cache->Pipelines[variant * 2 + (attributes ? (smooth ? 2 : 1) : 0)];
                 if (!pipeline)
                 {
-                    const auto* name   = !attributes ? "Shadow skinning positions" :
-                                         smooth      ? "Shadow skinning with smooth normals" :
-                                                       "Shadow skinning attributes";
-                    const auto& shader = GetInternalComputeShaderData(name, SkinningComputeGLSL(attributes, smooth));
+                    const auto* name = !attributes ? "Shadow skinning positions" :
+                                       smooth      ? "Shadow skinning with smooth normals" :
+                                                     "Shadow skinning attributes";
+                    const auto& shader =
+                        GetInternalComputeShaderData(name, SkinningComputeGLSL(attributes, smooth, variant));
                     if (const auto* error = std::get_if<AssetError>(&shader))
                         throw std::runtime_error(error->Message);
                     // These buffers are bound whole. Set 1 avoids consuming dynamic descriptor slots.
@@ -130,6 +143,8 @@ namespace Kans
                     for (uint32_t i = 0; i < inputs.size(); ++i)
                         layout.Entries.push_back({i, BindingType::ReadOnlyStorageBuffer});
                     layout.Entries.push_back({uint32_t(inputs.size()), BindingType::StorageBuffer});
+                    if (blend)
+                        layout.Entries.push_back({6, BindingType::CombinedTextureSampler});
                     pipeline = m_Device.CreateComputePipeline({m_Device.CreateShader(std::get<ShaderData>(shader)),
                                                                {m_Device.CreateBindGroupLayout(layout)},
                                                                sizeof(uint32_t),
@@ -207,6 +222,8 @@ namespace Kans
                 }
                 m_Graph.AddUse(m_Pass, {deformation.Resource, GraphAccess::StorageWrite});
                 group.Entries.push_back({uint32_t(inputs.size()), output, 0, size_t(bytes)});
+                if (blend)
+                    group.Entries.push_back({6, {}, 0, 0, blend, sampler});
                 m_Dispatches->push_back(
                     {pipeline, m_Storage->Group(m_Device, group), mesh.VertexCount, width, 1 + (groups - 1) / width});
                 result = {output, stride, consumer, m_Storage};

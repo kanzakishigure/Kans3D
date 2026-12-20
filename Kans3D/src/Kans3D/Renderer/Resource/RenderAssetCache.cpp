@@ -11,6 +11,7 @@
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "Kans3D/Renderer/Shading/MeshInstances.h"
+#include "Kans3D/Renderer/Shading/PostSkin.h"
 
 namespace Kans
 {
@@ -787,6 +788,18 @@ namespace Kans
             }
             if (e.Version == id.Stream->Version)
                 return e.Current;
+            if (id.Stream->Post)
+            {
+                if (!e.Post)
+                    e.Post = std::make_shared<PostSkinCache>();
+                const auto* result = e.Post->Run(*this, m_Assets, *id.Stream);
+                if (result == &e.Post->Result)
+                {
+                    e.Current = &e.Post->Result;
+                    e.Version = id.Stream->Version;
+                }
+                return result;
+            }
             const auto& d = id.Stream->Data;
             e.Current     = nullptr;
             for (auto& mesh : e.Pool)

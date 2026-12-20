@@ -144,6 +144,42 @@ namespace Kans
                 field.remove_suffix(2);
             }
         }
+        if (field.rfind("Deformer.", 0) == 0 && e.HasComponent<MeshComponent>())
+        {
+            auto dot = field.find('.', 9);
+            if (dot == std::string_view::npos)
+                return false;
+            size_t index  = 0;
+            auto   parsed = std::from_chars(field.data() + 9, field.data() + dot, index);
+            auto&  stack  = e.GetComponent<MeshComponent>().Deformation.Stack;
+            if (parsed.ec != std::errc {} || parsed.ptr != field.data() + dot || index >= stack.size())
+                return false;
+            auto   name   = field.substr(dot + 1);
+            auto&  d      = stack[index];
+            float* scalar = name == "Weight"     ? &d.Weight :
+                            name == "Amount"     ? &d.Amount :
+                            name == "Radius"     ? &d.Radius :
+                            name == "HalfLength" ? &d.HalfLength :
+                            name == "Falloff"    ? &d.Falloff :
+                                                   nullptr;
+            if (name == "Offset" && channel >= 0 && channel < 3)
+                scalar = &d.Offset[channel];
+            if (!scalar)
+                return false;
+            if (write)
+            {
+                if (!std::isfinite(value.x))
+                    return false;
+                e.PatchComponent<MeshComponent>([&](auto&) {
+                    *scalar = name == "Weight"                     ? std::clamp(value.x, 0.f, 1.f) :
+                              name == "Amount" || name == "Offset" ? value.x :
+                                                                     std::max(0.f, value.x);
+                });
+            }
+            else
+                value = glm::vec4(*scalar, 0, 0, 0);
+            return true;
+        }
         if (field == "Wind.Strength" && e.HasComponent<WindZoneComponent>())
         {
             auto& strength = e.GetComponent<WindZoneComponent>().Strength;

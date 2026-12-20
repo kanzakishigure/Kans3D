@@ -20,6 +20,7 @@ namespace Kans::ComponentEditors
         std::string Parts(size_t count) { return std::to_string(count) + (count == 1 ? " part" : " parts"); }
     } // namespace
 
+    void DrawMeshDeformation(Entity, ComponentUI&);
     void DrawPrefabInstance(Entity root, ComponentUI& ui)
     {
         Scene* scene    = ui.GetScene();
@@ -163,6 +164,7 @@ namespace Kans::ComponentEditors
             ImGui::TextDisabled("Loading mesh...");
         if (!slots.empty())
             DrawMeshMaterials(entity, ui, *scene, data.get(), root, owned, slots);
+        DrawMeshDeformation(entity, ui);
         // A prefab part's shadow flags come from the prefab and are restored when it
         // re-expands; use the material's receive_shadows for parts instead.
         if (!owned && PropertyGrid::BeginGroup("Lighting"))

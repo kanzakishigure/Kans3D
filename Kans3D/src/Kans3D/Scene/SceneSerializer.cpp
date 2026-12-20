@@ -844,6 +844,130 @@ namespace Kans
                     "Invalid text dimensions");
             return c;
         }
+        YAML::Node EncodeDeformation(const MeshDeformation& settings)
+        {
+            YAML::Node node(YAML::NodeType::Map);
+            if (settings.Mode != SkinningMode::Linear)
+                node["Mode"] = int(settings.Mode);
+            if (settings.BlendTexture)
+                node["BlendTexture"] = IdentityText(*settings.BlendTexture);
+            if (settings.BlendChannel)
+                node["BlendChannel"] = settings.BlendChannel;
+            for (const auto& d : settings.Stack)
+            {
+                YAML::Node entry;
+                entry["Type"] = int(d.Type);
+                if (d.Space != DeformerSpace::Object)
+                    entry["Space"] = int(d.Space);
+                if (!d.Enabled)
+                    entry["Enabled"] = false;
+                if (d.MaskTexture)
+                    entry["MaskTexture"] = IdentityText(*d.MaskTexture);
+                if (d.RecomputeNormals)
+                    entry["RecomputeNormals"] = *d.RecomputeNormals;
+                if (d.PoseDriver)
+                    entry["PoseDriver"] = true;
+                if (d.Mask != -1)
+                    entry["Mask"] = d.Mask;
+                if (d.Weight != 1)
+                    entry["Weight"] = d.Weight;
+                if (d.Amount != .01f)
+                    entry["Amount"] = d.Amount;
+                if (d.Radius != .5f)
+                    entry["Radius"] = d.Radius;
+                if (d.HalfLength)
+                    entry["HalfLength"] = d.HalfLength;
+                if (d.Falloff)
+                    entry["Falloff"] = d.Falloff;
+                if (d.Entity)
+                    entry["Entity"] = d.Entity;
+                if (!d.Driver.empty())
+                    entry["Driver"] = d.Driver;
+                if (d.Shader.IsValid())
+                    entry["Shader"] = IdentityText(d.Shader);
+                for (int i = 0; i < 3; ++i)
+                    if (d.Offset[i])
+                        entry[std::string(1, "XYZ"[i])] = d.Offset[i];
+                node["Stack"].push_back(entry);
+            }
+            return node;
+        }
+        MeshDeformation DecodeDeformation(const YAML::Node& node)
+        {
+            Keys(node, {"Mode", "BlendChannel", "BlendTexture", "Stack"});
+            MeshDeformation settings;
+            if (node["Mode"])
+                settings.Mode = SkinningMode(node["Mode"].as<int>());
+            if (node["BlendTexture"])
+                settings.BlendTexture = Identity(node["BlendTexture"]);
+            if (node["BlendChannel"])
+                settings.BlendChannel = node["BlendChannel"].as<int>();
+            Require(unsigned(settings.Mode) <= 2 && unsigned(settings.BlendChannel) < 4,
+                    "Invalid skinning mode or channel");
+            auto stack = node["Stack"];
+            if (!stack)
+                return settings;
+            Require(stack.IsSequence() && stack.size() <= 256, "Invalid deformer stack");
+            for (auto e : stack)
+            {
+                Keys(e,
+                     {"Type",
+                      "Space",
+                      "Enabled",
+                      "Mask",
+                      "MaskTexture",
+                      "RecomputeNormals",
+                      "PoseDriver",
+                      "Weight",
+                      "Amount",
+                      "Radius",
+                      "HalfLength",
+                      "Falloff",
+                      "Driver",
+                      "Entity",
+                      "Shader",
+                      "X",
+                      "Y",
+                      "Z"});
+                auto& d = settings.Stack.emplace_back();
+                d.Type  = DeformerType(e["Type"].as<int>());
+                if (e["Space"])
+                    d.Space = DeformerSpace(e["Space"].as<int>());
+                if (e["Enabled"])
+                    d.Enabled = e["Enabled"].as<bool>();
+                if (e["MaskTexture"])
+                    d.MaskTexture = Identity(e["MaskTexture"]);
+                if (e["RecomputeNormals"])
+                    d.RecomputeNormals = e["RecomputeNormals"].as<bool>();
+                if (e["PoseDriver"])
+                    d.PoseDriver = e["PoseDriver"].as<bool>();
+                if (e["Mask"])
+                    d.Mask = e["Mask"].as<int>();
+                if (e["Entity"])
+                    d.Entity = e["Entity"].as<uint64_t>();
+                if (e["Driver"])
+                    d.Driver = Text(e["Driver"]);
+                if (e["Shader"])
+                    d.Shader = Identity(e["Shader"]);
+                auto scalar = [&](const char* key, float& value) {
+                    if (e[key])
+                        value = e[key].as<float>();
+                    Require(std::isfinite(value), "Non-finite deformer parameter");
+                };
+                scalar("Weight", d.Weight);
+                scalar("Amount", d.Amount);
+                scalar("Radius", d.Radius);
+                scalar("HalfLength", d.HalfLength);
+                scalar("Falloff", d.Falloff);
+                scalar("X", d.Offset.x);
+                scalar("Y", d.Offset.y);
+                scalar("Z", d.Offset.z);
+                Require(unsigned(d.Type) <= 3 && unsigned(d.Space) <= 2 && d.Mask >= -1 && d.Mask <= 3 &&
+                            d.Weight >= 0 && d.Weight <= 1 && d.Radius >= 0 && d.HalfLength >= 0 && d.Falloff >= 0,
+                        "Invalid deformer");
+            }
+            return settings;
+        }
         YAML::Node EncodeMesh(const MeshComponent& mesh)
         {
             YAML::Node value;
@@ -854,6 +978,8 @@ namespace Kans
             if (mesh.CustomStencil)
                 value["CustomStencil"] = uint32_t(mesh.CustomStencil);
             value["ReceiveShadows"] = mesh.ReceiveShadows;
+            if (mesh.Deformation != MeshDeformation {})
+                value["Deformation"] = EncodeDeformation(mesh.Deformation);
             if (mesh.CullScreenSize > 0.f)
                 value["CullScreenSize"] = mesh.CullScreenSize;
             value["Materials"]      = YAML::Node(YAML::NodeType::Sequence);
@@ -874,9 +1000,12 @@ namespace Kans
                   "ReceiveShadows",
                   "RenderCustomDepth",
                   "CustomStencil",
+                  "Deformation",
                   "CullScreenSize"});
             MeshComponent mesh;
             mesh.Mesh = Identity(value["Mesh"]);
+            if (value["Deformation"])
+                mesh.Deformation = DecodeDeformation(value["Deformation"]);
             if (value["RenderCustomDepth"])
                 mesh.RenderCustomDepth = value["RenderCustomDepth"].as<bool>();
             if (value["CustomStencil"])
@@ -1409,6 +1538,8 @@ namespace Kans
                     item["RenderCustomDepth"] = *change.RenderCustomDepth;
                 if (change.CustomStencil)
                     item["CustomStencil"] = uint32_t(*change.CustomStencil);
+                if (change.Deformation)
+                    item["Deformation"] = EncodeDeformation(*change.Deformation);
                 if (change.CullScreenSize)
                     item["CullScreenSize"] = *change.CullScreenSize;
                 if (change.RigidBody)
@@ -1503,6 +1634,7 @@ namespace Kans
                       "Materials",
                       "RenderCustomDepth",
                       "CustomStencil",
+                      "Deformation",
                       "CullScreenSize",
                       "RigidBodyComponent",
                       "BoxColliderComponent",
@@ -1660,6 +1792,8 @@ namespace Kans
                     Require(stencil <= 255, "Invalid prefab custom stencil");
                     change.CustomStencil = uint8_t(stencil);
                 }
+                if (item["Deformation"])
+                    change.Deformation = DecodeDeformation(item["Deformation"]);
                 if (item["CullScreenSize"])
                 {
                     const float size = item["CullScreenSize"].as<float>();

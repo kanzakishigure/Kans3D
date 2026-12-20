@@ -90,6 +90,7 @@ namespace Kans
 
                     x->second.RenderCustomDepth != y->second.RenderCustomDepth ||
                     x->second.CustomStencil != y->second.CustomStencil ||
+                    x->second.Deformation != y->second.Deformation ||
                     x->second.CullScreenSize != y->second.CullScreenSize ||
                     x->second.LocalTransform.has_value() != y->second.LocalTransform.has_value() ||
                     (x->second.LocalTransform && !Same(*x->second.LocalTransform, *y->second.LocalTransform)))

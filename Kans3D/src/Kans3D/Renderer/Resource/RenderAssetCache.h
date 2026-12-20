@@ -373,6 +373,7 @@ namespace Kans
             GpuMesh*                                 Current = nullptr;
             uint64_t                                 Version = UINT64_MAX;
             std::vector<float>                       Lines;
+            std::shared_ptr<struct PostSkinCache> Post;
         };
         std::map<const DynamicVertexStream*, StreamEntry>                  m_Streams;
         std::unordered_map<uint64_t, EditableEntry>                        m_EditableMeshes;

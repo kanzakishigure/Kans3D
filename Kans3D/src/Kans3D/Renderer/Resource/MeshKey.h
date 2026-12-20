@@ -1,4 +1,5 @@
 #pragma once
+#include "Kans3D/Renderer/Shading/Deformer.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
 
 namespace Kans
@@ -12,11 +13,13 @@ namespace Kans
         const uint64_t             Identity;
         const Ref<const MeshAsset> Source;
     };
+    struct PostSkinInput;
     struct DynamicVertexStream
     {
         MeshData Data;
         uint32_t Section = 0; // Original source section; Data contains one compact section.
         uint64_t Version = 0;
+        Ref<PostSkinInput> Post;
     };
     struct MeshKey
     {
@@ -53,5 +56,14 @@ namespace Kans
 
     private:
         uint64_t m_StaticBatch = 0;
+    };
+    struct SkinningPose;
+    struct PostSkinInput
+    {
+        MeshKey Source;
+        Ref<const SkinningPose> Pose;
+        MeshDeformation Settings;
+        std::vector<glm::mat4> Entities;
+        int Preview = -1;
     };
 } // namespace Kans

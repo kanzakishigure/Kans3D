@@ -252,6 +252,99 @@ namespace Kans
                         draw.WorldBounds = draw.LocalBounds.Transformed(draw.Transform);
                     }
         }
+        if (record.MeshSource && entity.HasComponent<MeshComponent>())
+        {
+            const auto&              component = entity.GetComponent<MeshComponent>();
+            const auto&              settings  = component.Deformation;
+            const auto&              data      = record.MeshSource->GetGeometry();
+            const auto               old       = m_Records.find(entt::entity(entity));
+            Ref<DynamicVertexStream> shared;
+            for (auto& draw : record.Draws)
+            {
+                if ((draw.Mesh.Stream || data.Skin.empty() || settings.Mode == SkinningMode::Linear) &&
+                    component.PreviewMask < 0 &&
+                    std::none_of(
+                        settings.Stack.begin(),
+                        settings.Stack.end(),
+                        [](const auto& d) { return d.Enabled && d.Weight > 0; }))
+                    continue;
+                auto stream = draw.Mesh.Stream ? Ref<DynamicVertexStream>() : shared;
+                if (!stream)
+                {
+                    if (old != m_Records.end() && old->second.MeshSource == record.MeshSource)
+                        for (const auto& previous : old->second.Draws)
+                            if (previous.Section == draw.Section && previous.Mesh.Stream &&
+                                previous.Mesh.Stream->Post && previous.Mesh.Stream->Post->Source == draw.Mesh)
+                                stream = std::const_pointer_cast<DynamicVertexStream>(previous.Mesh.Stream);
+                    if (!stream)
+                    {
+                        stream               = CreateRef<DynamicVertexStream>();
+                        stream->Post         = CreateRef<PostSkinInput>();
+                        stream->Post->Source = draw.Mesh;
+                        const auto& rest =
+                            draw.Mesh.Stream && draw.Mesh.Stream->Data.Vertices.size() != data.Vertices.size() ?
+                                draw.Mesh.Stream->Data :
+                                data;
+                        stream->Data.Vertices = rest.Vertices;
+                        stream->Data.Indices  = rest.Indices;
+                        stream->Data.Sections = rest.Sections;
+                        stream->Section       = draw.Section;
+                    }
+                    auto& input    = *stream->Post;
+                    input.Pose     = draw.SkinPose;
+                    input.Settings = settings;
+                    input.Preview  = component.PreviewMask;
+                    input.Entities.clear();
+                    for (auto& d : input.Settings.Stack)
+                    {
+                        if (!d.Driver.empty())
+                        {
+                            auto rootEntity = m_Scene->GetDeformationRoot(entity);
+                            if (!rootEntity)
+                                rootEntity = entity;
+                            float factor = 0;
+                            if (!d.PoseDriver && rootEntity.HasComponent<AnimatorComponent>())
+                            {
+                                const auto& animator = rootEntity.GetComponent<AnimatorComponent>();
+                                const auto& values   = animator.Parameters;
+                                if (auto it = values.find(d.Driver); it != values.end())
+                                    factor = float(it->second);
+                                if (animator.Player)
+                                    if (auto live = animator.Player->GetParameter(d.Driver))
+                                        factor = float(*live);
+                            }
+                            if (d.PoseDriver && rootEntity.HasComponent<PoseDriverComponent>())
+                            {
+                                const auto& pose = rootEntity.GetComponent<PoseDriverComponent>();
+                                for (size_t i = 0; i < pose.Drivers.size() && i < pose.Live.size(); ++i)
+                                    for (size_t k = 0;
+                                         k < pose.Drivers[i].Outputs.size() && k < pose.Live[i].Outputs.size();
+                                         ++k)
+                                        if (pose.Drivers[i].Outputs[k].Name == d.Driver)
+                                            factor = pose.Live[i].Outputs[k];
+                            }
+                            d.Weight *= std::clamp(factor, 0.f, 1.f);
+                        }
+                        auto target = d.Entity ? m_Scene->GetEntityByUUID(UUID(d.Entity)) : Entity {};
+                        input.Entities.push_back(
+                            target ? glm::inverse(draw.Transform) * m_Scene->GetWorldTransform(target) : glm::mat4(1));
+                    }
+                    ++stream->Version;
+                    if (!draw.Mesh.Stream)
+                        shared = stream;
+                }
+                glm::vec3 extent(0);
+                for (const auto& d : settings.Stack)
+                    if (d.Enabled && d.Weight > 0)
+                        extent += glm::vec3(std::abs(d.Amount) + d.Radius + d.Falloff) + glm::abs(d.Offset);
+                draw.LocalBounds.Min -= extent;
+                draw.LocalBounds.Max += extent;
+                draw.WorldBounds         = draw.LocalBounds.Transformed(draw.Transform);
+                stream->Data.LocalBounds = draw.LocalBounds;
+                draw.Mesh                = MeshKey(Ref<const DynamicVertexStream>(stream));
+                draw.SkinPose.reset();
+            }
+        }
         if (entity.HasComponent<DirLightComponent>())
         {
             DirLight light;
@@ -663,7 +756,26 @@ namespace Kans
                 m_Records.emplace(handle, std::move(next));
             }
         }
-        m_Dirty.clear();
+        // Only retain meshes with external inputs. No scene-wide scan on clean frames.
+        for (auto it = m_Dirty.begin(); it != m_Dirty.end();)
+        {
+            auto found = m_Records.find(*it);
+            if (found != m_Records.end() && found->second.Mesh)
+            {
+                const auto& stack = found->second.Mesh->Mesh.Deformation.Stack;
+                if (found->second.Mesh->Mesh.Deformation.BlendTexture ||
+                    std::any_of(stack.begin(), stack.end(), [](const auto& d) {
+                        return d.Enabled && d.Weight > 0 &&
+                               (d.Entity || d.MaskTexture || !d.Driver.empty() || d.Type == DeformerType::Custom);
+                    }))
+                {
+                    ++it;
+                    ++m_ChangeCount;
+                    continue;
+                }
+            }
+            it = m_Dirty.erase(it);
+        }
         // A group insertion/removal swaps only the affected packed positions.
         // Preserve its reverse-packed execution order without scanning all sprites.
         std::sort(m_SpritePositions.begin(), m_SpritePositions.end());
@@ -857,6 +969,14 @@ namespace Kans
         output.Sprites.clear();
         output.Grids.clear();
         output.ImmediateOrder.clear();
+        const auto showMask = [](auto& preview) {
+            static const auto maskParameters =
+                CreateRef<const InstanceMaterialParameters>(InstanceMaterialParameters {
+                    {"VertexColorStrength", {1, 0, 0, 0}, true, true}, {"BaseColor", {1, 1, 1, 1}, true, true}});
+            preview.ViewMode   = SceneViewMode::BaseColor;
+            preview.Material   = {};
+            preview.Parameters = maskParameters;
+        };
         for (const auto& proxy : m_ProceduralDraws)
             if (!hidden.count(proxy.EntityID) && !hidden.count(proxy.InstanceRoot))
             {
@@ -881,6 +1001,8 @@ namespace Kans
                                         proxy.CustomStencil,
                                         proxy.RenderMobility});
                 output.Draws.back().CullScreenSize = proxy.CullScreenSize;
+                if (proxy.Mesh.Stream && proxy.Mesh.Stream->Post && proxy.Mesh.Stream->Post->Preview >= 0)
+                    showMask(output.Draws.back());
             }
         const auto& state = settings.Piplinestate;
         for (const auto& [order, handle] : m_Order)
@@ -933,6 +1055,9 @@ namespace Kans
                     auto     found             = drivers.SlotValues.find(slot);
                     output.Draws[i].Parameters = found == drivers.SlotValues.end() ? drivers.Values : found->second;
                 }
+            if (submission.Mesh.PreviewMask >= 0)
+                for (size_t i = output.Draws.size() - record.Draws.size(); i < output.Draws.size(); ++i)
+                    showMask(output.Draws[i]);
             const auto& mesh = submission.Mesh;
             if (std::any_of(
                     record.Draws.begin(), record.Draws.end(), [](const auto& draw) { return bool(draw.Mesh.Stream); }))

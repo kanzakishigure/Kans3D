@@ -339,6 +339,14 @@ namespace Kans::SceneClipboard
                     for (auto source : aim["Sources"])
                         reference(source["Entity"]);
                 };
+                auto deformerReferences = [&](const YAML::Node& settings) {
+                    if (settings)
+                        for (auto d : settings["Stack"])
+                            if (d["Entity"])
+                                reference(d["Entity"]);
+                };
+                if (node["MeshComponent"])
+                    deformerReferences(node["MeshComponent"]["Deformation"]);
                 springReferences(node["SpringBoneComponent"]);
                 springReferences(node["ClothComponent"]);
                 auto vehicleReferences = [&](YAML::Node vehicle) {
@@ -350,6 +358,7 @@ namespace Kans::SceneClipboard
                 if (auto prefab = node["PrefabInstanceComponent"])
                     for (auto change : prefab["Overrides"])
                     {
+                        deformerReferences(change["Deformation"]);
                         aimReferences(change["AimConstraintComponent"]);
                         aimReferences(change["MultiParentConstraintComponent"]);
                         springReferences(change["SpringBoneComponent"]);

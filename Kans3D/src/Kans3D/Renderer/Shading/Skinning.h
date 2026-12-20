@@ -1,4 +1,5 @@
 #pragma once
+#include "Deformer.h"
 #include "Kans3D/Animation/AnimationData.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/ShaderData.h"
@@ -6,6 +7,10 @@
 #include "Kans3D/RHI/RHI.h"
 namespace Kans
 {
+    // Evaluate a canonical (bind transform and shape keys already applied) vertex.
+    // DQS uses rigid transforms only. Use Linear for non-uniform scale, shear or reflections.
+    glm::vec3 EvaluateSkinningPosition(glm::vec3 position, const MeshSkinVertex& skin,
+        const std::vector<glm::mat4>& palette, SkinningMode mode = SkinningMode::Linear, float blend = 1);
     struct SkinningPose
     {
         std::vector<glm::mat4> Palette;
@@ -26,7 +31,7 @@ namespace Kans
                                                                 bool normalLines          = false);
     std::variant<ShaderData, AssetError> MakeSkinnedShader(const ShaderData&, bool smoothNormalFallback = false);
     std::variant<ShaderData, AssetError> MakeDeformedShadowShader(const ShaderData&);
-    std::string                          SkinningComputeGLSL(bool attributes, bool smoothStream);
+    std::string                          SkinningComputeGLSL(bool attributes, bool smoothStream, unsigned variant = 0);
     inline constexpr uint32_t            PositionStride    = 3 * sizeof(float);
     inline constexpr uint32_t            DeformedStride    = 13 * sizeof(float);
     inline constexpr uint32_t            SkinningGroupSize = 64;

@@ -535,6 +535,11 @@ namespace Kans
         RestoreCameras();
         for (auto& [path, value] : m_State->MaterialParameters)
             TimelineProperty(m_Scene, {}, path, value, true);
+        // Restore only keyed stack fields so unrelated mesh edits survive preview.
+        for (auto& [key, value] : m_State->Properties)
+            if (key.second.rfind("Deformer.", 0) == 0)
+                if (auto e = m_Scene.GetEntityByUUID(key.first))
+                    TimelineProperty(m_Scene, e, std::string(key.second), value, true);
         for (const auto& [binding, state] : m_State->Particles)
             if (auto instance = m_Scene.GetVfxWorld().Find(state.Entity);
                 instance && instance == state.Instance && instance->Asset() == state.Source)
