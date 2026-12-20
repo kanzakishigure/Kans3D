@@ -67,8 +67,9 @@ namespace Kans
                     x->second.CharacterController != y->second.CharacterController ||
                     x->second.MultiParentConstraint != y->second.MultiParentConstraint ||
                     x->second.AimConstraint != y->second.AimConstraint || x->second.Joint != y->second.Joint ||
-                    !(x->second.IK == y->second.IK) || x->second.SpringBone != y->second.SpringBone ||
-                    x->second.Cloth != y->second.Cloth || x->second.MotionCollider != y->second.MotionCollider ||
+                    !(x->second.IK == y->second.IK) || !(x->second.PoseDrivers == y->second.PoseDrivers) ||
+                    x->second.SpringBone != y->second.SpringBone || x->second.Cloth != y->second.Cloth ||
+                    x->second.MotionCollider != y->second.MotionCollider ||
 
                     x->second.RenderCustomDepth != y->second.RenderCustomDepth ||
                     x->second.CustomStencil != y->second.CustomStencil ||
@@ -256,6 +257,9 @@ namespace Kans
                     std::nullopt;
             change.IK = part.HasComponent<IKComponent>() ? std::optional<IKComponent>(part.GetComponent<IKComponent>()) :
                                                          std::nullopt;
+            change.PoseDrivers = part.HasComponent<PoseDriverComponent>() ?
+                                     std::optional<PoseDriverComponent>(part.GetComponent<PoseDriverComponent>()) :
+                                     std::nullopt;
             change.SpringBone = part.HasComponent<SpringBoneComponent>() ?
                                     std::optional<SpringBoneComponent>(part.GetComponent<SpringBoneComponent>()) :
                                     std::nullopt;
@@ -698,6 +702,15 @@ namespace Kans
             }
             else if (entity.HasComponent<IKComponent>())
                 entity.RemoveComponent<IKComponent>();
+            if (change != instance.Overrides.end() && change->second.PoseDrivers)
+            {
+                if (!entity.HasComponent<PoseDriverComponent>())
+                    entity.AddComponent<PoseDriverComponent>(*change->second.PoseDrivers);
+                else if (!(entity.GetComponent<PoseDriverComponent>() == *change->second.PoseDrivers))
+                    entity.SetComponent<PoseDriverComponent>(*change->second.PoseDrivers);
+            }
+            else if (entity.HasComponent<PoseDriverComponent>())
+                entity.RemoveComponent<PoseDriverComponent>();
             if (change != instance.Overrides.end() && change->second.SpringBone)
             {
                 if (!entity.HasComponent<SpringBoneComponent>())

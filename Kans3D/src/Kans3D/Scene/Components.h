@@ -7,6 +7,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/Animation/DeformationComponents.h"
+#include "Kans3D/Animation/PoseDriver.h"
 #include "Kans3D/Animation/SpringBoneComponent.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
@@ -130,6 +131,7 @@ namespace Kans
         std::map<uint32_t, Ref<InstanceMaterialParameters>>                           SlotValues;
         // Runtime only, ordered by first set. Copies/snapshots retain bindings alone.
         std::vector<std::pair<std::string, std::array<float, 4>>> Overrides;
+        std::vector<std::pair<std::string, std::pair<float, bool>>> PoseOverrides;
         MaterialParameterDriversComponent() = default;
         MaterialParameterDriversComponent(const MaterialParameterDriversComponent& other) : Bindings(other.Bindings) {}
         MaterialParameterDriversComponent& operator=(const MaterialParameterDriversComponent& other)
@@ -139,6 +141,7 @@ namespace Kans
                 Bindings = other.Bindings;
                 Values.reset();
                 Overrides.clear();
+                PoseOverrides.clear();
                 SlotOverrides.clear();
                 SlotValues.clear();
             }
@@ -350,6 +353,7 @@ namespace Kans
         std::optional<ClothComponent>               Cloth;
         std::optional<SpringBoneComponent>          SpringBone;
         std::optional<IKComponent>                  IK;
+        std::optional<PoseDriverComponent>                  PoseDrivers;
         std::optional<AimConstraintComponent>       AimConstraint;
         std::optional<MultiParentConstraintComponent>       MultiParentConstraint;
         std::optional<MotionColliderComponent>      MotionCollider;
@@ -367,8 +371,9 @@ namespace Kans
             return !LocalTransform && Materials.empty() && !Removed && !RenderCustomDepth && !CustomStencil &&
                    !CullScreenSize && !UIScreen && !UIWorld && !RigidBody && !BoxCollider && !SphereCollider &&
                    !CapsuleCollider && !MeshCollider && !ForceField && !Ragdoll && !Particles && !Vehicle &&
-                   !ReflectionProbe && !Volume && !IrradianceVolume && !GlobalWind && !AudioSource && !MusicSet && !AudioReverbZone && !CharacterController &&
-                   !IK && !MultiParentConstraint && !AimConstraint && !Joint && !Cloth && !SpringBone && !MotionCollider;
+                   !ReflectionProbe && !Volume && !IrradianceVolume && !GlobalWind && !AudioSource && !MusicSet &&
+                   !AudioReverbZone && !CharacterController && !PoseDrivers && !IK && !MultiParentConstraint &&
+                   !AimConstraint && !Joint && !Cloth && !SpringBone && !MotionCollider;
         }
     };
     struct PrefabNodeState
@@ -570,6 +575,7 @@ namespace Kans
                                          VideoPlayerComponent,
                                          ActiveComponent,
                                          IKComponent,
+                                         PoseDriverComponent,
                                          AimConstraintComponent,
                                          MultiParentConstraintComponent,
                                          ShapeKeysComponent,

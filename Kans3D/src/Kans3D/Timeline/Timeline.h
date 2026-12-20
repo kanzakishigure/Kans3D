@@ -86,6 +86,7 @@ namespace Kans
         float Weight = 1;
         bool Additive = false;
         double ReferenceTime = 0;
+        AssetID RetargetProfile;
         bool Partial() const { return Additive || !Mask.empty() || !Properties.empty(); }
         // ClipOut=0 uses source duration; timeline End is explicit. Trim is clamped, never loops.
     };

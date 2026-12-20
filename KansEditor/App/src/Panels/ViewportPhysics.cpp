@@ -176,6 +176,8 @@ namespace Kans
                                ImGui::ColorConvertFloat4ToU32(accent),
                                EditorTheme::Px(1.5f));
             }
+            if (auto actor = scene.GetDeformationRoot(selected); actor && actor.HasComponent<PoseDriverComponent>())
+                ComponentEditors::DrawPoseCones(lines, scene, actor);
             if (auto root = scene.GetDeformationRoot(selected); root && root.HasComponent<IKComponent>())
             {
                 const auto& colors = EditorTheme::Colors();

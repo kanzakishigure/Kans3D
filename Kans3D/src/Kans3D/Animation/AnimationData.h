@@ -250,6 +250,7 @@ namespace Kans
         bool                        RootMotion = true;
         std::vector<ActionSection>  Sections;
         std::vector<AnimationEvent> Events;
+        AssetID                     RetargetProfile;
     };
     // With a clip, also checks section/event bounds. Asset import resolves the clip before encoding.
     std::variant<std::monostate, AssetError> ValidateAction(const ActionData&, const AnimationClipData* = nullptr);
@@ -301,6 +302,7 @@ namespace Kans
         AnimationNameMapping             Mapping;
         std::string                      ParameterX, ParameterY;
         std::vector<BlendTreeChild>      Children;
+        AssetID                          RetargetProfile;
     };
     struct AnimationState
     {

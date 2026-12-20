@@ -10,8 +10,12 @@ namespace Kans
         {
             ImportInputs inputs;
             for (const auto& motion : controller.Motions)
+            {
+                if (motion.RetargetProfile.IsValid())
+                    inputs.ProductsWithDependencies.emplace(motion.RetargetProfile, AssetType::RetargetProfile);
                 if (!motion.InlineClip && motion.Clip.IsValid())
                     inputs.ProductsWithDependencies.emplace(motion.Clip, AssetType::AnimationClip);
+            }
             return inputs;
         }
     } // namespace
@@ -53,6 +57,11 @@ namespace Kans
                 if (found == c.ProductBytes.end())
                     return AssetError {AssetErrorCode::NotFound,
                                        "AnimationController: unknown clip " + input.first.ToString()};
+                if (input.second == AssetType::RetargetProfile)
+                {
+                    dependencies.push_back(input.first);
+                    continue;
+                }
                 auto clip = DecodeAnimationClipProduct(found->second.data(), found->second.size());
                 if (auto error = std::get_if<AssetError>(&clip))
                     return AssetError {AssetErrorCode::InvalidData, "AnimationController Clip: " + error->Message};

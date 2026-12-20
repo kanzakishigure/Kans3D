@@ -3073,6 +3073,7 @@ namespace Kans
                     if (PropertyGrid::BeginGroup("Timing##clip"))
                     {
                         changed |= AssetCombo("Clip", AssetType::AnimationClip, clip.Clip);
+                        changed |= AssetCombo("Retarget profile", AssetType::RetargetProfile, clip.RetargetProfile);
                         time("Start", clip.Start);
                         time("End", clip.End);
                         seconds("Clip in", clip.ClipIn);

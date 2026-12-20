@@ -205,6 +205,23 @@ namespace Kans
                 clip = Stem(choice);
         ImGui::TextDisabled(
             "Clip %s%s%s", clip.c_str(), m_Document.Get().Slot.empty() ? "" : ", slot ", m_Document.Get().Slot.c_str());
+        auto        id      = m_Document.Get().RetargetProfile;
+        std::string profile = "Animator profile";
+        for (auto& choice : m_Choices)
+            if (choice.ID == id)
+                profile = Stem(choice);
+        if (ImGui::BeginCombo("Retarget", profile.c_str()))
+        {
+            if (ImGui::Selectable("Animator profile", !id.IsValid()))
+                id = {};
+            for (auto& choice : m_Choices)
+                if (choice.Type == AssetType::RetargetProfile &&
+                    ImGui::Selectable(Stem(choice).c_str(), choice.ID == id))
+                    id = choice.ID;
+            ImGui::EndCombo();
+        }
+        if (id != m_Document.Get().RetargetProfile)
+            Edit([id](ActionData& next) { next.RetargetProfile = id; });
     }
 
     void ActionMarkersPanel::DrawMarker(size_t index, MarkerBoxes& boxes)

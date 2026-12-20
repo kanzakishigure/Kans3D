@@ -530,6 +530,8 @@ namespace Kans
             {
                 YAML::Node a;
                 a["Clip"]     = c.Clip.ToString();
+                if (c.RetargetProfile.IsValid())
+                    a["Profile"] = c.RetargetProfile.ToString();
                 a["Start"]    = c.Start;
                 a["End"]      = c.End;
                 a["ClipIn"]   = c.ClipIn;
@@ -771,6 +773,8 @@ namespace Kans
                                            Get(c, "BlendIn", 0.0),
                                            Get(c, "BlendOut", 0.0)});
                         auto& section         = t.Clips.back();
+                        if (c["Profile"])
+                            section.RetargetProfile = ID(c["Profile"]);
                         section.Weight        = Get(c, "Weight", 1.f);
                         section.Additive      = Get(c, "Additive", false);
                         section.ReferenceTime = Get(c, "ReferenceTime", 0.0);
@@ -874,7 +878,7 @@ namespace Kans
         {
             YAML::Node n;
             n["magic"]   = "KTLN";
-            n["version"] = 3;
+            n["version"] = 4;
             n["data"]    = EncodeTimelineNode(d);
             YAML::Emitter out;
             out.SetDoublePrecision(17);
@@ -904,7 +908,7 @@ namespace Kans
             if (!n.IsMap() || n.size() != 3 || n["magic"].as<std::string>() != "KTLN")
                 throw std::runtime_error("Invalid Timeline product header");
             const auto version = n["version"].as<int>();
-            if (version != 1 && version != 2 && version != 3)
+            if (version < 1 || version > 4)
                 throw std::runtime_error("Unsupported Timeline product version");
             return DecodeTimelineNode(n["data"]);
         }

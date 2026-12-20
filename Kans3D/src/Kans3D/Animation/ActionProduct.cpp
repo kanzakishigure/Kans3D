@@ -56,6 +56,8 @@ namespace Kans
         Valid(a);
         YAML::Node n;
         n["Clip"]       = a.Clip.ToString();
+        if (a.RetargetProfile.IsValid())
+            n["Profile"] = a.RetargetProfile.ToString();
         n["Slot"]       = a.Slot;
         n["BlendIn"]    = a.BlendIn;
         n["BlendOut"]   = a.BlendOut;
@@ -87,6 +89,8 @@ namespace Kans
         if (!n.IsMap())
             throw std::runtime_error("Action must be a YAML map");
         ActionData a;
+        if (n["Profile"])
+            a.RetargetProfile = AssetID::FromString(n["Profile"].as<std::string>());
         const auto id = n["Clip"].as<std::string>();
         a.Clip        = AssetID::FromString(id);
         if (id != a.Clip.ToString())

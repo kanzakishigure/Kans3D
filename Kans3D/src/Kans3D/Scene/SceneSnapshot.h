@@ -31,6 +31,7 @@ namespace Kans
         std::optional<VideoPlayerComponent>    Video;
         std::optional<ActiveComponent>         Active;
         std::optional<IKComponent>             IK;
+        std::optional<PoseDriverComponent>     PoseDrivers;
         std::optional<AimConstraintComponent>  AimConstraint;
         std::optional<MultiParentConstraintComponent>           MultiParentConstraint;
         std::optional<ShapeKeysComponent>      ShapeKeys;

@@ -388,10 +388,23 @@ namespace Kans::SceneClipboard
                             reference(constraint["Data"]["pole_entity"]);
                     }
                 };
+                auto poseReferences = [&](YAML::Node drivers) {
+                    if (drivers)
+                        for (auto d : drivers)
+                            for (auto i : d["Inputs"])
+                            {
+                                reference(i["EntityA"]);
+                                reference(i["EntityB"]);
+                            }
+                };
+                poseReferences(node["PoseDriverComponent"]);
                 ikReferences(node["IKComponent"]);
                 if (auto prefab = node["PrefabInstanceComponent"])
                     for (auto change : prefab["Overrides"])
+                    {
                         ikReferences(change["IKComponent"]);
+                        poseReferences(change["PoseDriverComponent"]);
+                    }
                 if (auto timeline = node["TimelinePlayerComponent"])
                     for (auto binding : timeline["Bindings"])
                         reference(binding.second);

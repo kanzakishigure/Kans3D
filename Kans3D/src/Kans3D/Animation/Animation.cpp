@@ -306,6 +306,7 @@ namespace Kans
         for (size_t l = 0; l < controller.Layers.size(); ++l)
             m_ActionStatus[l].Slot = controller.Layers[l].Slot;
         m_Parameters.clear();
+        Driven.assign(controller.Parameters.size(), std::nullopt);
         for (const auto& p : controller.Parameters)
             m_Parameters.push_back(p.Default);
         ConvertedClips.clear();
@@ -330,15 +331,19 @@ namespace Kans
                 valid = ValidateAnimationClip(*clip);
                 if (std::holds_alternative<AssetError>(valid))
                     return valid;
-                if (Profile && SourceRig && &SourceRig->GetData() != &skeleton &&
+                auto rig = motion.RetargetProfile.IsValid() && ResolveProfile ? ResolveProfile(motion.RetargetProfile) :
+                                                                                RigPair {};
+                auto profile   = rig.Profile ? rig.Profile : Profile;
+                auto sourceRig = rig.Profile ? rig.Source : SourceRig;
+                if (profile && sourceRig && &sourceRig->GetData() != &skeleton &&
                     (!motion.Clip.IsValid() ||
-                     motion.Clip.GetSourceID() != Profile->GetData().Target.Skeleton.GetSourceID()))
+                     motion.Clip.GetSourceID() != profile->GetData().Target.Skeleton.GetSourceID()))
                 {
                     // Compile once to target-local tracks. Root motion, masks and blends
                     // then consume exactly the same data as the exported product.
                     auto settings = FindClipRetarget(Retargets, clip);
                     auto baked    = BakeRetarget(
-                        Profile->GetData(), SourceRig->GetData(), skeleton, *clip, motion.Mapping, settings);
+                        profile->GetData(), sourceRig->GetData(), skeleton, *clip, motion.Mapping, settings);
                     clip = &ConvertedClips.emplace_back(CreateRef<AnimationClipAsset>(std::move(baked)))->GetData();
                     m_Clips[i] = BindAnimationClip(skeleton, *clip);
                 }
@@ -433,10 +438,16 @@ namespace Kans
                     return int32_t(i);
         return -1;
     }
+    void Animator::DriveParameter(const std::string& name, double value, bool replace)
+    {
+        int i = Parameter(name);
+        if (i >= 0 && m_Controller->Parameters[i].Type == AnimationParameterType::Float)
+            Driven[i] = value + (replace ? 0 : Value(name));
+    }
     double Animator::Value(const std::string& name) const
     {
         auto i = Parameter(name);
-        return i < 0 ? 0 : m_Parameters[i];
+        return i < 0 ? 0 : Driven[i].value_or(m_Parameters[i]);
     }
     bool Animator::Set(const std::string& name, double value, AnimationParameterType type)
     {
@@ -444,6 +455,7 @@ namespace Kans
         if (i < 0 || !std::isfinite(value) || m_Controller->Parameters[i].Type != type)
             return false;
         m_Parameters[i] = value;
+        Driven[i].reset();
         return true;
     }
     bool Animator::SetFloat(const std::string& n, float v) { return Set(n, v, AnimationParameterType::Float); }
@@ -454,7 +466,7 @@ namespace Kans
     std::optional<double> Animator::GetParameter(const std::string& name) const
     {
         auto i = Parameter(name);
-        return i < 0 ? std::optional<double>() : m_Parameters[i];
+        return i < 0 ? std::optional<double>() : Driven[i].value_or(m_Parameters[i]);
     }
     bool Animator::SetLayerWeight(size_t layer, float weight)
     {

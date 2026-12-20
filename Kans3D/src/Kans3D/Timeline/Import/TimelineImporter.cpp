@@ -43,7 +43,11 @@ namespace Kans
         }
         for (const auto& t : d.Animations)
             for (const auto& clip : t.Clips)
+            {
                 inputs.ProductsWithDependencies.emplace(clip.Clip, AssetType::AnimationClip);
+                if (clip.RetargetProfile.IsValid())
+                    inputs.ProductsWithDependencies.emplace(clip.RetargetProfile, AssetType::RetargetProfile);
+            }
         for (const auto& t : d.Audio)
             for (const auto& clip : t.Clips)
                 inputs.ProductsWithDependencies.emplace(clip.Clip, AssetType::AudioClip);

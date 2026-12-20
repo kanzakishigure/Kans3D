@@ -5,6 +5,7 @@
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/Animation/DeformationComponents.h"
+#include "Kans3D/Asset/Importer/MaterialSource.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Renderer/DebugDraw.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
@@ -519,6 +520,7 @@ namespace Kans::ComponentEditors
         }
     }
 
+#include "PoseDriverEditor.inl"
     void DrawIK(Entity entity, ComponentUI& ui)
     {
         Scene*                                scene    = ui.GetScene();

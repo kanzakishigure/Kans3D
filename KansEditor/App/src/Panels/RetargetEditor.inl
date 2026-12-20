@@ -102,12 +102,20 @@ namespace Kans
                                 Status = "Export failed";
                         }
                     }
-                    if (ImGui::Button(Playing ? "Pause" : "Play"))
-                        Playing = !Playing;
-                    ImGui::SameLine();
                     if (Playing && clip.Duration > 0)
                         Time = float(std::fmod(Time + ImGui::GetIO().DeltaTime, clip.Duration));
-                    ImGui::SliderFloat("Time", &Time, 0, float(clip.Duration));
+                    if (PropertyGrid::Begin("Preview"))
+                    {
+                        if (PropertyGrid::Row("Time"))
+                        {
+                            ImGui::SetNextItemWidth(-EditorTheme::Px(70));
+                            ImGui::SliderFloat("##Time", &Time, 0, float(clip.Duration));
+                            ImGui::SameLine();
+                            if (ImGui::Button(Playing ? "Pause" : "Play"))
+                                Playing = !Playing;
+                        }
+                        PropertyGrid::End();
+                    }
                     AnimationPose a, b;
                     SampleAnimation(*s, BindAnimationClip(*s, clip), Time, false, a);
                     SampleAnimation(*t, BindAnimationClip(*t, *Baked), Time, false, b);

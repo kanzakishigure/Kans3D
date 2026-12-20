@@ -401,6 +401,7 @@ namespace Kans
             }
             return node;
         }
+#include "PoseDriverYaml.inl"
         // An empty string is an unassigned reference.
         AssetID Identity(const YAML::Node& node)
         {
@@ -1415,6 +1416,8 @@ namespace Kans
                     item["MultiParentConstraintComponent"] = EncodeMultiParentConstraint(*change.MultiParentConstraint);
                 if (change.IK)
                     item["IKComponent"] = EncodeIKComponent(*change.IK);
+                if (change.PoseDrivers)
+                    item["PoseDriverComponent"] = EncodePose(*change.PoseDrivers);
                 if (change.SpringBone)
                     item["SpringBoneComponent"] = PhysicsYaml::Encode(*change.SpringBone);
                 if (change.Cloth)
@@ -1482,6 +1485,7 @@ namespace Kans
                       "MultiParentConstraintComponent",
                       "SpringBoneComponent",
                       "IKComponent",
+                      "PoseDriverComponent",
                       "CharacterControllerComponent",
                       "JointComponent",
                       "UIScreen",
@@ -1582,6 +1586,8 @@ namespace Kans
                     change.MultiParentConstraint = DecodeMultiParentConstraint(item["MultiParentConstraintComponent"]);
                 if (item["IKComponent"])
                     change.IK = DecodeIKComponent(item["IKComponent"]);
+                if (item["PoseDriverComponent"])
+                    change.PoseDrivers = DecodePose(item["PoseDriverComponent"]);
                 if (item["SpringBoneComponent"])
                 {
                     SpringBoneComponent c;
@@ -2171,6 +2177,8 @@ namespace Kans
                     EncodeMultiParentConstraint(entity.GetComponent<MultiParentConstraintComponent>());
             if (entity.HasComponent<IKComponent>())
                 node["IKComponent"] = EncodeIKComponent(entity.GetComponent<IKComponent>());
+            if (entity.HasComponent<PoseDriverComponent>())
+                node["PoseDriverComponent"] = EncodePose(entity.GetComponent<PoseDriverComponent>());
             if (entity.HasComponent<ShapeKeysComponent>())
             {
                 const auto& c   = entity.GetComponent<ShapeKeysComponent>();
@@ -2798,6 +2806,7 @@ namespace Kans
                       "VideoPlayerComponent",
                       "ActiveComponent",
                       "IKComponent",
+                      "PoseDriverComponent",
                       "ShapeKeysComponent",
                       "MaterialParameterDriversComponent",
                       "RigidBodyComponent",
@@ -3022,6 +3031,8 @@ namespace Kans
                         DecodeMultiParentConstraint(node["MultiParentConstraintComponent"]));
                 if (node["IKComponent"])
                     entity.AddComponent<IKComponent>(DecodeIKComponent(node["IKComponent"]));
+                if (node["PoseDriverComponent"])
+                    entity.AddComponent<PoseDriverComponent>(DecodePose(node["PoseDriverComponent"]));
                 if (node["ShapeKeysComponent"])
                 {
                     const auto v = node["ShapeKeysComponent"];
@@ -3624,5 +3635,9 @@ namespace Kans
     void SceneSerializer::DeserializeEntity(YAML::Node&, Ref<Scene>)
     {
         CORE_ERROR("Use checked whole-Scene deserialization");
+    }
+    bool operator==(const PoseDriverComponent& a, const PoseDriverComponent& b)
+    {
+        return YAML::Dump(EncodePose(a)) == YAML::Dump(EncodePose(b));
     }
 } // namespace Kans

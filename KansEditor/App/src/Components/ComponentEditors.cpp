@@ -149,6 +149,7 @@ namespace Kans
         auto& ik    = registry.Register<IKComponent>("IK", ICON_FA_LINK, "Animation");
         ik.IconRank = 8;
         ik.Draw     = DrawIK;
+        registry.Register<PoseDriverComponent>("Pose Driver", ICON_FA_LINK, "Animation").Draw = DrawPoseDrivers;
 
         auto& aim       = registry.Register<AimConstraintComponent>("Aim Constraint", ICON_FA_CROSSHAIRS, "Animation");
         aim.Draw        = DrawAimConstraint;

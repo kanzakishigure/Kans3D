@@ -603,6 +603,39 @@ namespace Kans
         };
         for (auto id : owners)
             visit(GetEntityByUUID(id));
+        // CA5 consumes CA3's resolved local transforms, including entity-distance inputs.
+        // Start from the post-IK pose so scrubbing cannot accumulate corrective offsets.
+        for (auto h : m_Registry.view<PoseDriverComponent>())
+        {
+            auto& drivers = m_Registry.get<PoseDriverComponent>(h);
+            if (!drivers.PendingConstraints)
+                continue;
+            drivers.PendingConstraints = false;
+            Entity root {h, this};
+            auto finish = [&](auto& state, Animator* player) {
+                if (!state.SkeletonSource)
+                    return;
+                const auto& skeleton = state.SkeletonSource->GetData();
+                auto& pose = drivers.BeforeConstraints;
+                if (pose.Local.size() != skeleton.Joints.size())
+                    return;
+                for (size_t j = 0; j < state.JointEntities.size() && j < pose.Local.size(); ++j)
+                {
+                    const auto id = state.JointEntities[j];
+                    if (auto rotation = m_ConstraintRotations.find(id); rotation != m_ConstraintRotations.end())
+                        pose.Local[j].Rotation = rotation->second;
+                    if (auto position = m_ConstraintPositions.find(id); position != m_ConstraintPositions.end())
+                        pose.Local[j].Translation = position->second;
+                }
+                BuildModelPose(skeleton, pose);
+                drivers.Evaluate(skeleton, pose, player, &root, this);
+                ApplyModelPose(root, skeleton, pose, state.JointEntities, state.SkinPose, state.PoseVersion, false);
+            };
+            if (auto* animator = m_Registry.try_get<AnimatorComponent>(h))
+                finish(*animator, animator->Player.get());
+            else if (auto* model = m_Registry.try_get<ModelPoseComponent>(h))
+                finish(*model, nullptr);
+        }
         // Invalidate descendants as well, including light proxies parented below a moving head.
         for (const auto& [id, rotation] : previous)
             if (auto e = GetEntityByUUID(id))

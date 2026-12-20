@@ -870,6 +870,8 @@ namespace Kans
             YAML::Node v;
             v["type"] = int(m.Type);
             v["clip"] = m.Clip.ToString();
+            if (m.RetargetProfile.IsValid())
+                v["profile"] = m.RetargetProfile.ToString();
             if (m.InlineClip)
                 v["inline_clip"] = Clip(*m.InlineClip);
             v["strip_prefix"] = m.Mapping.StripPrefix;
@@ -1013,6 +1015,8 @@ namespace Kans
             AnimationMotion m;
             m.Type = ReadEnum(v["type"], AnimationMotionType::Blend2D);
             m.Clip = ReadID(v["clip"]);
+            if (v["profile"])
+                m.RetargetProfile = ReadID(v["profile"]);
             if (v["inline_clip"])
                 m.InlineClip = ReadClip(v["inline_clip"]);
             m.Mapping.StripPrefix = v["strip_prefix"].as<std::string>();

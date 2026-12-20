@@ -83,8 +83,9 @@ namespace Kans
                     x->second.CharacterController != y->second.CharacterController ||
                     x->second.MultiParentConstraint != y->second.MultiParentConstraint ||
                     x->second.AimConstraint != y->second.AimConstraint || x->second.Joint != y->second.Joint ||
-                    !(x->second.IK == y->second.IK) || x->second.SpringBone != y->second.SpringBone ||
-                    x->second.Cloth != y->second.Cloth || x->second.MotionCollider != y->second.MotionCollider ||
+                    !(x->second.IK == y->second.IK) || !(x->second.PoseDrivers == y->second.PoseDrivers) ||
+                    x->second.SpringBone != y->second.SpringBone || x->second.Cloth != y->second.Cloth ||
+                    x->second.MotionCollider != y->second.MotionCollider ||
 
                     x->second.RenderCustomDepth != y->second.RenderCustomDepth ||
                     x->second.CustomStencil != y->second.CustomStencil ||
@@ -121,6 +122,7 @@ namespace Kans
         bool Same(const ActiveComponent& a, const ActiveComponent& b) { return a == b; }
         bool Same(const AimConstraintComponent& a, const AimConstraintComponent& b) { return a == b; }
         bool Same(const MultiParentConstraintComponent& a, const MultiParentConstraintComponent& b) { return a == b; }
+        bool Same(const PoseDriverComponent& a, const PoseDriverComponent& b) { return a == b; }
         bool Same(const IKComponent& a, const IKComponent& b) { return a == b; }
         bool Same(const ShapeKeysComponent& a, const ShapeKeysComponent& b) { return a == b; }
         bool Same(const RigidBodyComponent& a, const RigidBodyComponent& b) { return a == b; }
@@ -175,11 +177,11 @@ namespace Kans
                Same(a.Sprite, b.Sprite) && Same(a.Text, b.Text) && Same(a.UIScreen, b.UIScreen) &&
                Same(a.UIWorld, b.UIWorld) && Same(a.Model, b.Model) && Same(a.Editable, b.Editable) &&
                Same(a.Prefab, b.Prefab) && Same(a.PrefabParent, b.PrefabParent) && Same(a.Animator, b.Animator) &&
-               Same(a.IK, b.IK) && Same(a.MultiParentConstraint, b.MultiParentConstraint) &&
-               Same(a.AimConstraint, b.AimConstraint) && Same(a.Timeline, b.Timeline) && Same(a.Video, b.Video) &&
-               Same(a.Active, b.Active) && Same(a.ShapeKeys, b.ShapeKeys) &&
-               Same(a.MaterialDrivers, b.MaterialDrivers) && Same(a.DirLight, b.DirLight) &&
-               Same(a.ReflectionProbe, b.ReflectionProbe) && Same(a.Volume, b.Volume) &&
+               Same(a.IK, b.IK) && Same(a.PoseDrivers, b.PoseDrivers) &&
+               Same(a.MultiParentConstraint, b.MultiParentConstraint) && Same(a.AimConstraint, b.AimConstraint) &&
+               Same(a.Timeline, b.Timeline) && Same(a.Video, b.Video) && Same(a.Active, b.Active) &&
+               Same(a.ShapeKeys, b.ShapeKeys) && Same(a.MaterialDrivers, b.MaterialDrivers) &&
+               Same(a.DirLight, b.DirLight) && Same(a.ReflectionProbe, b.ReflectionProbe) && Same(a.Volume, b.Volume) &&
                Same(a.IrradianceVolume, b.IrradianceVolume) && Same(a.AreaLight, b.AreaLight) &&
                Same(a.FogVolume, b.FogVolume) && Same(a.SpotLight, b.SpotLight) && Same(a.PointLight, b.PointLight) &&
                Same(a.Script, b.Script) && Same(a.AudioSource, b.AudioSource) &&
@@ -234,6 +236,7 @@ namespace Kans
             Kans::Capture(entity, item.Video);
             Kans::Capture(entity, item.Active);
             Kans::Capture(entity, item.IK);
+            Kans::Capture(entity, item.PoseDrivers);
             Kans::Capture(entity, item.AimConstraint);
             Kans::Capture(entity, item.MultiParentConstraint);
             Kans::Capture(entity, item.ShapeKeys);
@@ -358,6 +361,7 @@ namespace Kans
             Kans::Restore(entity, item.Editable);
             Kans::Restore(entity, item.Prefab);
             Kans::Restore(entity, item.IK);
+            Kans::Restore(entity, item.PoseDrivers);
             Kans::Restore(entity, item.AimConstraint);
             Kans::Restore(entity, item.MultiParentConstraint);
             Kans::Restore(entity, item.ShapeKeys);

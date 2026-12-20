@@ -90,28 +90,22 @@ namespace Kans
             data.Sections.push_back({"", 0, clip->Duration, ""});
         ActionWork next;
         next.Data    = std::move(data);
-        if (Profile && SourceRig && &SourceRig->GetData() != m_Skeleton &&
-            next.Data.Clip.GetSourceID() != Profile->GetData().Target.Skeleton.GetSourceID())
+        auto rig = next.Data.RetargetProfile.IsValid() && ResolveProfile ? ResolveProfile(next.Data.RetargetProfile) :
+                                                                           RigPair {};
+        auto profile   = rig.Profile ? rig.Profile : Profile;
+        auto sourceRig = rig.Profile ? rig.Source : SourceRig;
+        if (profile && sourceRig && &sourceRig->GetData() != m_Skeleton &&
+            next.Data.Clip.GetSourceID() != profile->GetData().Target.Skeleton.GetSourceID())
         {
             try
             {
-                auto found = std::find_if(ConvertedClips.begin(), ConvertedClips.end(), [&](auto& item) {
-                    return item->assetID == next.Data.Clip;
-                });
-                if (found == ConvertedClips.end())
-                {
-                    auto converted     = CreateRef<AnimationClipAsset>(BakeRetarget(Profile->GetData(),
-                                                                                    SourceRig->GetData(),
-                                                                                    *m_Skeleton,
-                                                                                    *clip,
-                                                                                    {},
-                                                                                    FindClipRetarget(Retargets, clip)));
-                    converted->assetID = next.Data.Clip;
-                    ConvertedClips.push_back(converted);
-                    clip = &converted->GetData();
-                }
-                else
-                    clip = &(*found)->GetData();
+                next.Converted = CreateRef<AnimationClipAsset>(BakeRetarget(profile->GetData(),
+                                                                            sourceRig->GetData(),
+                                                                            *m_Skeleton,
+                                                                            *clip,
+                                                                            {},
+                                                                            FindClipRetarget(Retargets, clip)));
+                clip           = &next.Converted->GetData();
             }
             catch (const std::exception& error)
             {

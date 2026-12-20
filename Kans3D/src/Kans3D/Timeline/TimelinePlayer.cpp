@@ -2,6 +2,7 @@
 #include <limits>
 #include <glm/gtx/quaternion.hpp>
 #include "Kans3D/Animation/ContactTracks.h"
+#include "Kans3D/Animation/Retarget.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Audio/MusicSetPlayer.h"
@@ -163,6 +164,8 @@ namespace Kans
             Ref<const SkeletonAsset>      Skeleton;
             Ref<const AnimationClipAsset> Source;
             BoundAnimationClip            Clip;
+            AssetID                       Profile;
+            Ref<const AnimationClipAsset> Converted;
         };
         std::map<const TimelineAnimationSection*, AnimationBinding> AnimationBindings;
     };
@@ -676,8 +679,55 @@ namespace Kans
                     continue;
                 AnimationPose sample;
                 auto&         binding = m_State->AnimationBindings[&section];
-                if (binding.Skeleton != skeleton || binding.Source != source)
-                    binding = {skeleton, source, BindAnimationClip(skeleton->GetData(), clip)};
+                auto          profileID = section.RetargetProfile;
+                if (!profileID.IsValid() && animator)
+                    profileID = e.GetComponent<AnimatorComponent>().RetargetProfile;
+                if (binding.Skeleton != skeleton || binding.Source != source || binding.Profile != profileID)
+                {
+                    Ref<const AnimationClipAsset> converted;
+                    if (profileID.IsValid())
+                    {
+                        auto resolved = animator && section.RetargetProfile.IsValid() && animator->ResolveProfile ?
+                                            animator->ResolveProfile(profileID) :
+                                            Animator::RigPair {};
+                        auto profile  = resolved.Profile ? resolved.Profile :
+                                        animator && !section.RetargetProfile.IsValid() ?
+                                                           animator->Profile :
+                                                           Load<RetargetProfileAsset>(m_Scene, profileID);
+                        if (!profile)
+                            return Fail("missing retarget profile");
+                        auto& p = profile->GetData();
+                        if (section.Clip.GetSourceID() != p.Target.Skeleton.GetSourceID() &&
+                            p.Source.Skeleton != p.Target.Skeleton)
+                        {
+                            auto rig = resolved.Source ? resolved.Source :
+                                       animator && profile == animator->Profile ?
+                                                         animator->SourceRig :
+                                                         Load<SkeletonAsset>(m_Scene, p.Source.Skeleton);
+                            if (!rig)
+                                return Fail("missing source skeleton");
+                            try
+                            {
+                                converted = CreateRef<AnimationClipAsset>(
+                                    BakeRetarget(p,
+                                                 rig->GetData(),
+                                                 skeleton->GetData(),
+                                                 clip,
+                                                 {},
+                                                 animator ? FindClipRetarget(animator->Retargets, &clip) : nullptr));
+                            }
+                            catch (const std::exception& ex)
+                            {
+                                return Fail(ex.what());
+                            }
+                        }
+                    }
+                    binding = {skeleton,
+                               source,
+                               BindAnimationClip(skeleton->GetData(), converted ? converted->GetData() : clip),
+                               profileID,
+                               converted};
+                }
                 const auto& bound = binding.Clip;
                 const auto  clipTime =
                     std::clamp(section.ClipIn + (t - section.Start) * section.Speed, section.ClipIn, out);

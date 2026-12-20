@@ -29,6 +29,8 @@ namespace Kans
             return *e;
         ImportInputs inputs;
         inputs.ProductsWithDependencies.emplace(std::get<ActionData>(data).Clip, AssetType::AnimationClip);
+        if (auto id = std::get<ActionData>(data).RetargetProfile; id.IsValid())
+            inputs.ProductsWithDependencies.emplace(id, AssetType::RetargetProfile);
         return inputs;
     }
     std::variant<SourceInventory, AssetError> ActionImporter::Inspect(const ImportContext& c) const
@@ -73,6 +75,12 @@ namespace Kans
             if (auto error = std::get_if<AssetError>(&bytes))
                 return *error;
             out.Products.push_back({local, AssetType::Action, std::to_string(local) + ".kacn", {action.Clip}});
+            if (action.RetargetProfile.IsValid())
+            {
+                if (!c.ProductBytes.count(action.RetargetProfile))
+                    return AssetError {AssetErrorCode::NotFound, "Action: unknown retarget profile"};
+                out.Products.back().Dependencies.push_back(action.RetargetProfile);
+            }
             auto written = WriteProductFile(c.StagingDirectory / out.Products[0].StagedFile,
                                             std::get<std::vector<std::byte>>(bytes));
             if (auto error = std::get_if<AssetError>(&written))

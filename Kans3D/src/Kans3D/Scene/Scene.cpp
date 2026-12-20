@@ -178,6 +178,9 @@ namespace Kans
         m_Registry.on_construct<IKComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_update<IKComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_destroy<IKComponent>().connect<&Scene::OnTransformChanged>(this);
+        m_Registry.on_construct<PoseDriverComponent>().connect<&Scene::OnTransformChanged>(this);
+        m_Registry.on_update<PoseDriverComponent>().connect<&Scene::OnTransformChanged>(this);
+        m_Registry.on_destroy<PoseDriverComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_construct<ShapeKeysComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_update<ShapeKeysComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_destroy<ShapeKeysComponent>().connect<&Scene::OnTransformChanged>(this);
@@ -868,7 +871,8 @@ namespace Kans
                     return binding.Parameter == entry.first;
                 }))
                 ++count;
-        values.resize(count);
+        if (values.size() < count)
+            values.resize(count);
         for (size_t i = 0; i < drivers.Bindings.size(); ++i)
         {
             const auto& binding = drivers.Bindings[i];
@@ -916,6 +920,24 @@ namespace Kans
                 value.RuntimeOverride = true;
             }
         }
+        if (entity.HasComponent<PoseDriverComponent>())
+            for (auto& [name, entry] : drivers.PoseOverrides)
+            {
+                auto end   = values.begin() + next;
+                auto found = std::find_if(values.begin(), end, [&](auto& p) { return p.Parameter == name; });
+                if (found == end)
+                {
+                    if (values.size() == next)
+                        values.emplace_back();
+                    found            = values.begin() + next++;
+                    found->Parameter = name;
+                    found->Value     = {};
+                    found->Resolved  = false;
+                }
+                found->Value[0] = entry.first + (entry.second || !found->Resolved ? 0 : found->Value[0]);
+                found->Resolved = found->RuntimeOverride = true;
+            }
+        values.resize(next);
         for (auto it = drivers.SlotValues.begin(); it != drivers.SlotValues.end();)
         {
             if (!drivers.SlotOverrides.count(it->first))
@@ -986,6 +1008,7 @@ namespace Kans
         CopyComponent<EditableMeshComponent>(source, copy);
         CopyComponent<AnimatorComponent>(source, copy);
         CopyComponent<IKComponent>(source, copy);
+        CopyComponent<PoseDriverComponent>(source, copy);
         CopyComponent<AimConstraintComponent>(source, copy);
         CopyComponent<MultiParentConstraintComponent>(source, copy);
         CopyComponent<ShapeKeysComponent>(source, copy);
@@ -1117,6 +1140,12 @@ namespace Kans
                     return found == remap.end() ? id : uint64_t(found->second);
                 });
         for (const auto& [source, target] : remap)
+            if (auto copied = GetEntityByUUID(target); copied.HasComponent<PoseDriverComponent>())
+                copied.GetComponent<PoseDriverComponent>().RemapEntities([&](uint64_t id) {
+                    auto found = remap.find(UUID(id));
+                    return found == remap.end() ? id : uint64_t(found->second);
+                });
+        for (const auto& [source, target] : remap)
             if (auto copied = GetEntityByUUID(target); copied.HasComponent<JointComponent>())
                 copied.PatchComponent<JointComponent>([&](auto& joint) {
                     for (auto* id : {&joint.BodyA, &joint.BodyB})
@@ -1161,6 +1190,8 @@ namespace Kans
             if (e.HasComponent<PrefabInstanceComponent>())
                 for (auto& [key, change] : e.GetComponent<PrefabInstanceComponent>().Overrides)
                 {
+                    if (change.PoseDrivers)
+                        change.PoseDrivers->RemapEntities(springRemap);
                     if (change.IK)
                         change.IK->RemapEntities(springRemap);
                     if (change.AimConstraint)
@@ -1380,6 +1411,9 @@ namespace Kans
     {}
     template<>
     void Scene::OnComponentAdd<MultiParentConstraintComponent>(Entity, MultiParentConstraintComponent&)
+    {}
+    template<>
+    void Scene::OnComponentAdd<PoseDriverComponent>(Entity, PoseDriverComponent&)
     {}
     template<>
     void Scene::OnComponentAdd<IKComponent>(Entity, IKComponent&)

@@ -97,6 +97,19 @@ namespace Kans
     public:
         Ref<const class RetargetProfileAsset> Profile;
         Ref<const SkeletonAsset> SourceRig;
+        struct RigPair
+        {
+            Ref<const RetargetProfileAsset> Profile;
+            Ref<const SkeletonAsset>        Source;
+        };
+        std::function<RigPair(AssetID)>    ResolveProfile;
+        std::vector<std::optional<double>> Driven;
+        void                               DriveParameter(const std::string&, double, bool);
+        void                               ClearDriven()
+        {
+            for (auto& v : Driven)
+                v.reset();
+        }
         std::vector<Ref<AnimationClipAsset>> ConvertedClips;
         std::vector<ClipRetargetSettings> Retargets;
         using ClipResolver   = std::function<const AnimationClipData*(AssetID)>;
@@ -233,6 +246,7 @@ namespace Kans
         void            Consume(const AnimationTransition&);
         struct ActionWork
         {
+            Ref<AnimationClipAsset> Converted;
             RootMotionDelta    RootDelta;
             float              RootCoverage = 0;
             ActionData         Data;

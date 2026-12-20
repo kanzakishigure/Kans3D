@@ -51,6 +51,8 @@ namespace Kans::ComponentEditors
     void DrawEditableMesh(Entity entity, ComponentUI& ui);
     void DrawAnimator(Entity entity, ComponentUI& ui);
     void DrawJointLimits(DebugDraw&, Scene&, Entity);
+    void                  DrawPoseDrivers(Entity, ComponentUI&);
+    void                  DrawPoseCones(DebugDraw&, Scene&, Entity);
     void DrawIK(Entity entity, ComponentUI& ui);
     void DrawAimConstraint(Entity entity, ComponentUI& ui);
     void DrawParentLines(Scene&, Entity, const std::function<void(glm::vec3, glm::vec3, ImU32, float)>&);

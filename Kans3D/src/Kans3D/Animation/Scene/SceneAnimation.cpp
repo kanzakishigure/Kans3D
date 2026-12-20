@@ -147,8 +147,21 @@ namespace Kans
                 player->SourceRig = source.Asset;
             }
         }
+        player->ResolveProfile = [this, skeleton](AssetID id) -> Animator::RigPair {
+            if (!m_PrefabAssets)
+                return {};
+            // Actions and explicit timeline scrubs can bind on a cold cache.
+            auto loaded = m_PrefabAssets->Load<RetargetProfileAsset>(id);
+            auto p      = std::get_if<Ref<const RetargetProfileAsset>>(&loaded);
+            if (!p || (*p)->GetData().Target.Skeleton != skeleton)
+                return {};
+            auto source = m_PrefabAssets->Load<SkeletonAsset>((*p)->GetData().Source.Skeleton);
+            if (auto rig = std::get_if<Ref<const SkeletonAsset>>(&source))
+                return {*p, *rig};
+            return {};
+        };
         player->EvaluateControllerIK = false;
-        player->SceneIK = [this, id = root.GetUUID()]() -> IKComponent* {
+        player->SceneIK              = [this, id = root.GetUUID()]() -> IKComponent* {
             auto entity = GetEntityByUUID(id);
             return entity && entity.HasComponent<IKComponent>() ? &entity.GetComponent<IKComponent>() : nullptr;
         };
@@ -260,9 +273,31 @@ namespace Kans
     }
     void Scene::EvaluatePoseIK(Entity root, const SkeletonData& skeleton, AnimationPose& pose, double seconds)
     {
+        // CA5 reads the sampled pose after CA1 limits, CA2 IK, CA3 constraints
+        // and CA4 twist/retarget. Commit offsets together before ApplyModelPose skins it.
+        auto drive = [&] {
+            auto* player =
+                root.HasComponent<AnimatorComponent>() ? root.GetComponent<AnimatorComponent>().Player.get() : nullptr;
+            if (player && !root.HasComponent<PoseDriverComponent>())
+                player->ClearDriven();
+            if (root.HasComponent<PoseDriverComponent>())
+            {
+                auto& drivers              = root.GetComponent<PoseDriverComponent>();
+                drivers.PendingConstraints = !m_Registry.view<AimConstraintComponent>().empty() ||
+                                             !m_Registry.view<MultiParentConstraintComponent>().empty();
+                if (drivers.PendingConstraints)
+                {
+                    drivers.BeforeConstraints = pose;
+                    if (!m_ConstraintsVisible)
+                        return; // The scene frame completes this pass in UpdateTransformConstraints.
+                }
+                drivers.Evaluate(skeleton, pose, player, &root, this);
+            }
+        };
         if (!root.HasComponent<IKComponent>())
         {
             BuildModelPose(skeleton, pose);
+            drive();
             return;
         }
         const auto& ik = root.GetComponent<IKComponent>();
@@ -292,6 +327,7 @@ namespace Kans
                 return true;
             },
             {m_PhysicsWorld ? m_PhysicsWorld.get() : m_IKPreviewPhysics.get(), seconds, uint64_t(root.GetUUID())});
+        drive();
     }
     void Scene::ApplyDeferredIK(double seconds)
     {
@@ -302,13 +338,18 @@ namespace Kans
                           const std::vector<UUID>& joints,
                           Ref<SkinningPose>&       skin,
                           uint64_t&                version) {
-            if (!root.HasComponent<IKComponent>() || !IsEntityActive(root))
+            if ((!root.HasComponent<IKComponent>() && !root.HasComponent<PoseDriverComponent>()) ||
+                !IsEntityActive(root))
                 return;
-            const bool tracks = UsesContactTracks(root.GetComponent<IKComponent>());
+            const bool tracks = root.HasComponent<IKComponent>() && UsesContactTracks(root.GetComponent<IKComponent>());
             // Tracks own their leg joints before secondary motion. Velocity retains S3's final pass.
             if (tracks != m_DeferIK)
                 return;
-            auto pose = input;
+            AnimationPose local;
+            auto&         pose = root.HasComponent<PoseDriverComponent>() ?
+                                     root.GetComponent<PoseDriverComponent>().DeferredPose :
+                                     local;
+            pose               = input;
             EvaluatePoseIK(root, skeleton, pose, seconds);
             ApplyModelPose(root, skeleton, pose, joints, skin, version);
             if (tracks)
@@ -611,7 +652,8 @@ namespace Kans
     {
         for (auto e = entity; e; e = GetParent(e))
             if (e.HasComponent<AnimatorComponent>() || e.HasComponent<IKComponent>() ||
-                e.HasComponent<ShapeKeysComponent>() || e.HasComponent<ModelPoseComponent>())
+                e.HasComponent<PoseDriverComponent>() || e.HasComponent<ShapeKeysComponent>() ||
+                e.HasComponent<ModelPoseComponent>())
                 return e;
         return {};
     }
@@ -686,7 +728,7 @@ namespace Kans
                         for (const auto& key : mesh->GetData().MorphTargets)
                             if (data.FindShapeKey(key.Name) < 0)
                                 data.ShapeKeys.push_back({key.Name, key.DefaultWeight});
-                if (data.ShapeKeys.empty())
+                if (data.ShapeKeys.empty() && !root.HasComponent<PoseDriverComponent>())
                     return;
                 skeleton = CreateRef<SkeletonAsset>(std::move(data));
             }
@@ -710,6 +752,8 @@ namespace Kans
                 BuildModelPose(data, state.Pose);
             ApplyModelPose(root, data, state.Pose, state.JointEntities, state.SkinPose, state.PoseVersion);
         };
+        for (auto handle : m_Registry.view<PoseDriverComponent>(entt::exclude<IKComponent, ShapeKeysComponent>))
+            evaluate({handle, this});
         for (auto handle : m_Registry.view<IKComponent>())
             evaluate({handle, this});
         for (auto handle : m_Registry.view<ShapeKeysComponent>(entt::exclude<IKComponent>))

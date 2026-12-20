@@ -88,6 +88,22 @@ namespace Kans
         m_Boxes.Clip = ImGui::GetCurrentContext()->LastItemData.Rect;
         if (changed)
             motion.InlineClip.reset();
+        std::string profile = "Animator profile";
+        for (auto& choice : m_Editor.Choices)
+            if (choice.ID == motion.RetargetProfile)
+                profile = choice.Name;
+        ImGui::PushID(id);
+        if (ImGui::BeginCombo("Retarget", profile.c_str()))
+        {
+            if (ImGui::Selectable("Animator profile", !motion.RetargetProfile.IsValid()))
+                motion.RetargetProfile = {}, changed = true;
+            for (auto& choice : m_Editor.Choices)
+                if (choice.Type == AssetType::RetargetProfile &&
+                    ImGui::Selectable(choice.Name.c_str(), choice.ID == motion.RetargetProfile))
+                    motion.RetargetProfile = choice.ID, changed = true;
+            ImGui::EndCombo();
+        }
+        ImGui::PopID();
         return changed;
     }
 
