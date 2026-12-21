@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "VfxWorld.h"
+#include "Kans3D/Renderer/OcclusionMap.h"
+#include "Kans3D/Renderer/RenderWorld.h"
 #include <glm/gtx/matrix_decompose.hpp>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/Log/Log.h"
@@ -638,10 +640,18 @@ namespace Kans::Vfx
             }
             e.DynamicBounds = Bounds {};
             e.SpriteRadius  = 0;
+            const bool useCover = Cover && std::any_of(compiled.Attributes.begin(), compiled.Attributes.end(),
+                [](const auto& attribute) { return attribute.Name == "Particles.Position"; });
             size_t write    = 0;
             for (auto slot : e.Alive)
             {
                 run(Stage::ParticleUpdate, slot);
+                if (useCover)
+                {
+                    auto pos = e.WorldPosition(slot, owner);
+                    if (Cover->Covered(pos))
+                        e.Attributes[AttributeIndex(compiled,"Particles.Alive")][slot] = Value::Int(0);
+                }
                 if (e.Read("Particles.Alive", slot).Integer && params["Emitter.ExecutionState"].Integer != 3 &&
                     params["System.ExecutionState"].Integer != 3)
                 {
@@ -1090,6 +1100,7 @@ namespace Kans::Vfx
     }
     void VfxWorld::Tick(float delta, bool preview, glm::vec3 camera)
     {
+        bool coverReady = false;
         auto loadRequests = m_Scene.TrackLoadRequests();
         KANS_PROFILE_SCOPE("Scene VFX simulation");
         m_FieldTime += std::max(0.f, delta);
@@ -1252,6 +1263,13 @@ namespace Kans::Vfx
                 instance->Depth              = Depth;
                 instance->Physics            = m_Scene.GetPhysicsWorld();
                 instance->CollisionMask      = c.CollisionMask;
+                if (c.KillUnderCover && !coverReady)
+                {
+                    m_Scene.GetRenderWorld().Synchronize(false);
+                    m_Scene.GetRenderWorld().UpdateCover();
+                    coverReady = true;
+                }
+                instance->Cover = c.KillUnderCover ? m_Scene.GetRenderWorld().Cover : nullptr;
                 instance->Fields             = fields;
                 instance->FieldTime          = m_FieldTime;
                 instance->FieldLayer         = c.FieldLayer;
@@ -1333,6 +1351,7 @@ namespace Kans
         YAML::Node n;
         n["FieldLayer"]        = c.FieldLayer;
         n["CollisionMask"]     = c.CollisionMask;
+        if (c.KillUnderCover) n["KillUnderCover"] = true;
         n["System"]            = c.System.ToString();
         n["AutoActivate"]      = c.AutoActivate;
         n["PreviewInEditMode"] = c.PreviewInEditMode;
@@ -1373,6 +1392,7 @@ namespace Kans
         if (fieldLayer < 0 || fieldLayer > 31)
             throw std::invalid_argument("Invalid particle field layer");
         c.FieldLayer    = uint32_t(fieldLayer);
+        c.KillUnderCover = n["KillUnderCover"].as<bool>(false);
         c.CollisionMask = n["CollisionMask"].as<uint32_t>(UINT32_MAX);
         if (n["FixedBounds"])
         {

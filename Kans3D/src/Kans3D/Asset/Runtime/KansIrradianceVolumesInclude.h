@@ -72,10 +72,18 @@ vec4 KansDynamic(KansVolume v,vec3 local,vec3 normal,vec3 offset) {
         float wrap=.5+.5*dot(normal,delta/max(length(delta),1e-6));
         vec3 toPoint=offset-delta;
         vec2 m=KansAtlas(id,toPoint,true).xy;
-        float variance=max(1e-5,m.y-m.x*m.x);
-        float excess=max(0.,length(toPoint)-m.x);
+        // A grazing footprint can mix a nearby partition with much longer
+        // rays. Bound uncertainty in cell units and keep the receiver bias
+        // from shortening the visibility ray towards a light across the wall.
+        float sigma=.05*v.extentSpacing.w;
+        float variance=max(1e-5,min(sigma*sigma,m.y-m.x*m.x));
+        float excess=max(0.,max(length(delta),length(toPoint))-m.x);
         float visibility=variance/(variance+excess*excess);
-        w*=max(1e-6,(.05+wrap*wrap)*visibility*visibility*visibility);
+        // Suppress uncertain, grazing probes before trilinear interpolation. Applying
+        // the threshold to w would also sharpen the cell boundaries.
+        float confidence=(.05+wrap*wrap)*visibility*visibility*visibility;
+        float attenuation=min(1.,confidence/.2);
+        w*=max(1e-8,confidence*attenuation*attenuation);
         sum+=w*vec4(KansAtlas(id,normal,false),1);
     }
     return sum;
@@ -104,6 +112,7 @@ vec4 KansReadSH(int slot, ivec3 p) {
 }
 // Keep the true receiver position. Clamp only the outer grid's texel indices
 // and limit the visibility test to the probe's local neighbourhood.
+#include <Kans3D/RainExposure.glsl>
 float KansSkyVisibility(vec3 position,vec3 direction) {
     if(kansVolumes.header.y==0) return 1.;
     KansVolume v=kansVolumes.records[kansVolumes.header.x-1];
@@ -204,7 +213,7 @@ vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir) {
                 float weight=fade*(1.-accumulated);
                 // A standalone diffuse map is absent from the probe rays.
                 vec3 indirect=sampleGI.rgb/sampleGI.w*v.sampling.y;
-                if(kansVolumes.header.z!=0) indirect+=sky;
+                if((kansVolumes.header.z&1)!=0) indirect+=sky;
                 result+=indirect*weight;
                 accumulated+=weight;
             }

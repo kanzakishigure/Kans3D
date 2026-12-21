@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "OcclusionMap.h"
 #include "RenderWorld.h"
 #include <stdexcept>
 #include "Kans3D/Physics/ClothSolver.h"
@@ -28,8 +29,15 @@ namespace Kans
             }
         };
 
-        using ShadowMotionComponents = ShadowMotion<AnimatorComponent,
-                                                    ModelPoseComponent,
+        // Importing a skeleton also installs an animator with the rest controller.
+        // Its rigid siblings can reuse shadow depth. Skinned draws are rejected
+        // separately and rigid world transforms are part of the cache key.
+        bool AnimatedHierarchy(const AnimatorComponent& animator, const PrefabInstanceComponent* instance)
+        {
+            return !instance || animator.ControllerSource || !instance->IsGeneratedAnimator(animator);
+        }
+
+        using ShadowMotionComponents = ShadowMotion<ModelPoseComponent,
                                                     SpringBoneComponent,
                                                     GeometryCacheComponent,
                                                     ClothComponent,
@@ -43,6 +51,51 @@ namespace Kans
                                                     RagdollComponent>;
     } // namespace
 
+    void RenderWorld::UpdateCover()
+    {
+        if (!m_Scene) return;
+        Entity selected;
+        for (auto handle : m_Scene->m_Registry.view<VolumeComponent, TransformComponent, IDComponent>())
+        {
+            Entity entity {handle,m_Scene};
+            const auto& p=entity.GetComponent<VolumeComponent>();
+            if (p.Enabled && p.CaptureOcclusion && m_Scene->IsEntityActive(entity) &&
+                (!selected || p.Priority>selected.GetComponent<VolumeComponent>().Priority ||
+                 (p.Priority==selected.GetComponent<VolumeComponent>().Priority && entity.GetUUID()<selected.GetUUID())))
+                selected=entity;
+        }
+        if (!selected) { Cover.reset(); return; }
+        const auto& p=selected.GetComponent<VolumeComponent>();
+        auto direction=glm::length(p.CaptureDirection)>.001f ? glm::normalize(p.CaptureDirection) : glm::vec3(0,-1,0);
+        auto axis=glm::normalize(glm::cross(direction,std::abs(direction.y)>.99f ? glm::vec3(0,0,1) : glm::vec3(0,1,0)));
+        glm::mat4 basis(glm::mat3(axis,glm::cross(direction,axis),direction));
+        auto extent=glm::max(p.HalfExtents,glm::vec3(.001f));
+        auto projection=glm::translate(glm::mat4(1),glm::vec3(.5f)) *
+            glm::scale(glm::mat4(1),.5f/glm::vec3(extent.x,extent.z,extent.y)) *
+            glm::transpose(basis)*glm::inverse(m_Scene->GetWorldTransform(selected));
+        if (!std::isfinite(projection[0][0])) { Cover.reset(); return; }
+        std::vector<OcclusionMap::Input> inputs;
+        for (const auto& entry : m_Order)
+        {
+            const auto& record = m_Records.at(entry.second);
+            if (!record.MeshSource) continue;
+            for (const auto& proxy : record.Draws)
+            {
+            if (proxy.RenderMobility!=Mobility::Static || proxy.SkinPose || proxy.Mesh.Stream) continue;
+            const auto& bounds=proxy.WorldBounds;
+            glm::vec3 center(projection*glm::vec4(bounds.Center(),1));
+            auto half=(bounds.Max-bounds.Min)*.5f;
+            auto radius=glm::abs(glm::vec3(projection[0]))*half.x+glm::abs(glm::vec3(projection[1]))*half.y+
+                        glm::abs(glm::vec3(projection[2]))*half.z;
+            if (glm::any(glm::lessThan(center+radius,glm::vec3(0))) ||
+                glm::any(glm::greaterThan(center-radius,glm::vec3(1)))) continue;
+            inputs.push_back({record.MeshSource,proxy.Section,proxy.Transform});
+            }
+        }
+        if (!Cover) Cover=std::make_shared<OcclusionMap>();
+        Cover->Update(std::clamp(p.CaptureResolution,16,2048),projection,std::move(inputs));
+    }
+
     bool RenderWorld::IsStaticShadowCaster(const DrawProxy& proxy) const
     {
         if (proxy.RenderMobility != Mobility::Static || proxy.SkinPose || proxy.Mesh.Stream || proxy.Parameters)
@@ -51,6 +104,11 @@ namespace Kans
             for (auto entity = m_Scene->GetEntityByUUID(proxy.EntityID); entity; entity = m_Scene->GetParent(entity))
             {
                 if (ShadowMotionComponents::Contains(entity))
+                    return false;
+                if (entity.HasComponent<AnimatorComponent>() &&
+                    AnimatedHierarchy(entity.GetComponent<AnimatorComponent>(),
+                                      entity.HasComponent<PrefabInstanceComponent>() ?
+                                          &entity.GetComponent<PrefabInstanceComponent>() : nullptr))
                     return false;
                 if (entity.HasComponent<RigidBodyComponent>() &&
                     entity.GetComponent<RigidBodyComponent>().Type != RigidBodyType::Static)
@@ -67,6 +125,11 @@ namespace Kans
         const auto&              registry = m_Scene->m_Registry;
         std::unordered_set<UUID> roots;
         ShadowMotionComponents::Collect(registry, roots);
+        const auto animators = registry.view<const AnimatorComponent, const IDComponent>();
+        for (const auto entity : animators)
+            if (AnimatedHierarchy(animators.get<const AnimatorComponent>(entity),
+                                  registry.try_get<PrefabInstanceComponent>(entity)))
+                roots.insert(animators.get<const IDComponent>(entity).ID);
         const auto bodies = registry.view<const RigidBodyComponent, const IDComponent>();
         for (const auto entity : bodies)
             if (bodies.get<const RigidBodyComponent>(entity).Type != RigidBodyType::Static)

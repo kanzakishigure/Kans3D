@@ -19,6 +19,40 @@ namespace Kans
                     "Kans3D/ClusterLights.glsl",
 #include "KansClusterLightsInclude.h"
                 },
+                {"Kans3D/RainExposure.glsl", R"(
+#ifdef KANS_PATH
+layout(set=0,binding=11,std430) readonly buffer CaptureDepth { uint atlas[]; } captureDepth;
+#define KANS_DEPTH_BUFFER captureDepth.atlas
+#else
+#define KANS_DEPTH_BUFFER kansVolumes.atlas
+#endif
+float KansRainExposure(vec3 world) {
+#ifdef KANS_PATH
+    int size=int(sqrt(float(captureDepth.atlas.length()-16)));
+    int base=0;
+#else
+    int size=kansVolumes.header.z>>1;
+    int base=kansVolumes.header.y*528;
+#endif
+    if(size<=0) return 1.;
+    mat4 transform;
+    for(int i=0;i<4;++i)
+        for(int j=0;j<4;++j) transform[i][j]=uintBitsToFloat(KANS_DEPTH_BUFFER[base+i*4+j]);
+    vec3 p=(transform*vec4(world,1)).xyz;
+    if(any(lessThan(p,vec3(0)))||any(greaterThanEqual(p,vec3(1)))) return 1.;
+    vec2 uv=p.xy*float(size)-.5, f=fract(uv);
+    float exposed=0.;
+    for(int k=0;k<4;++k) {
+        ivec2 bit=ivec2(k&1,k>>1);
+        ivec2 xy=clamp(ivec2(floor(uv))+bit,ivec2(0),ivec2(size-1));
+        vec2 w=mix(1.-f,f,vec2(bit));
+        float z=uintBitsToFloat(KANS_DEPTH_BUFFER[base+16+xy.y*size+xy.x]);
+        exposed+=w.x*w.y*step(p.z,z+.003);
+    }
+    return exposed;
+}
+#undef KANS_DEPTH_BUFFER
+)"},
                 {"Kans3D/IrradianceVolumes.glsl",
 #include "KansIrradianceVolumesInclude.h"
                 },
@@ -1748,6 +1782,9 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
 #endif
     vec3 kD = (1-energy.singleScatter-energy.multiScatter)*(1-metallic);
     vec3 ambient = (kD*irradiance+KansDirectionalAmbient())*albedo*screenAO*ao;
+    // Thin sheets collect diffuse irradiance on the opposite hemisphere too.
+    if (thin)
+        ambient += layers.backlight * KansAmbientIrradiance(worldPos,-N,-V);
     ambient += KansIndirectSpecular(energy,worldPos,N,V,roughness,visibility,irradiance,
                                     layers.coat>=.5 ? vec4(0) : hit);
     if (sheenEnabled)

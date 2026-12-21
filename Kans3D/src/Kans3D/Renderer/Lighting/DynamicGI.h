@@ -84,6 +84,9 @@ namespace Kans
             const void* Mesh;
         };
         uint64_t AtlasBytes = 0;
+        size_t CoverBytes = 0;
+        std::shared_ptr<const void> UploadedCover;
+        uint64_t CoverRevision = 0;
         size_t                                                  Capacity = 0;
         bool                                                    Reset = true, ShowSamples = false;
         std::vector<uint8_t>                                    DebugAtlas;

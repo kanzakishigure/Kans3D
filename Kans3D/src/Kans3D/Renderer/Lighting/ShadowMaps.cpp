@@ -1406,6 +1406,7 @@ void main() {
             shadows->StaticImages.clear();
             shadows->StaticCasterResources.clear();
         }
+        uint32_t remainingPointFaces = view.StaticPointFaceBudget;
         std::unordered_set<std::string>                     usedCaches;
         std::unordered_set<const RenderHardware::Texture*>  usedImages;
         std::map<const RenderHardware::Texture*, GraphPass> previousLivePass;
@@ -1750,7 +1751,9 @@ void main() {
             {
                 // A scissored far-depth draw clears only the dirty tile, preserving its neighbours.
                 KANS_FRAME_STAT(commands->SetDrawCategory(DrawCategory::Auxiliary);)
-                auto& clearPipeline = shadows->DepthPipelines["Static cache tile clear"];
+                // Ray-only frames release the view's maps. Keep this format-invariant
+                // pipeline in the asset cache so returning receivers need no recompile.
+                auto& clearPipeline = fallback->DepthPipelines["Static cache tile clear"];
                 if (!clearPipeline)
                 {
                     PipelineDesc desc;
@@ -2357,8 +2360,16 @@ void main() {
                 }
                 auto key    = viewKey;
                 key.Casters = shadows->StaticRevision;
-                if (!cache.Matches(key))
+                if (!cache.Matches(key) && point && remainingPointFaces == 0)
                 {
+                    // Copy the previous face (or its initialized clear depth) below.
+                    // Do not publish the new key until the face has actually rendered.
+                    ++view.ShadowStats.CacheMisses;
+                }
+                else if (!cache.Matches(key))
+                {
+                    if (point)
+                        --remainingPointFaces;
                     stats.CacheUpdated = true;
                     const auto offset = directionalCascade ? CascadeScroll(cache, key, staticDithered) : glm::ivec2(0);
                     if (offset != glm::ivec2(0))

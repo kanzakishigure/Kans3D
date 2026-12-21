@@ -178,7 +178,7 @@ vec3 trace(vec3 x,vec3 d){
         uint k=records[hit.customIndex].z+hit.geometry;
         vec2 uv=hit.barycentrics;
         vec3 v=-d;
-        BSDF b=surfaceAt(k,hit.primitive*3,vec3(1.-uv.x-uv.y,uv),v);
+        BSDF b=surfaceAt(k,hit.primitive*3,vec3(1.-uv.x-uv.y,uv),v,x+hit.t*d);
         float weight=1.;
         if(depth>0&&surfaces[k].data.z!=0xffffffffu){
             uint i=surfaces[k].data.z+hit.primitive;

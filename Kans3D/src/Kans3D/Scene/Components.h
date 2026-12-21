@@ -220,12 +220,18 @@ namespace Kans
         float Radius = 1, BlendDistance = 0, Priority = 0, Weight = 1;
         bool Enabled = true;
 
+        // Orthographic static depth capture, independent of the post-process profile.
+        bool CaptureOcclusion = false;
+        int CaptureResolution = 512;
+        glm::vec3 CaptureDirection {0,-1,0};
+
         float EffectiveWeight(const glm::mat4& transform, glm::vec3 position) const;
         bool operator==(const VolumeComponent& b) const
         {
             return Profile == b.Profile && Shape == b.Shape && HalfExtents == b.HalfExtents &&
                    Radius == b.Radius && BlendDistance == b.BlendDistance && Priority == b.Priority &&
-                   Weight == b.Weight && Enabled == b.Enabled;
+                   Weight == b.Weight && Enabled == b.Enabled && CaptureOcclusion == b.CaptureOcclusion &&
+                   CaptureResolution == b.CaptureResolution && CaptureDirection == b.CaptureDirection;
         }
         bool operator!=(const VolumeComponent& b) const { return !(*this == b); }
     };

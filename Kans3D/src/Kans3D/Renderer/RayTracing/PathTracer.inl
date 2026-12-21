@@ -1,4 +1,5 @@
 #include "../RenderWorld.h"
+#include "../OcclusionMap.h"
 #include "../Resource/RenderAssetCache.h"
 #include "RayTracingScene.h"
 
@@ -9,6 +10,9 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Texture>         Sum, Resolved;
         RenderHardware::Handle<RenderHardware::Buffer>          Distribution;
         RenderHardware::Handle<RenderHardware::ComputePipeline> Kernel[2];
+        RenderHardware::Handle<RenderHardware::Buffer> CoverBuffer;
+        std::shared_ptr<const OcclusionMap> Cover;
+        uint64_t CoverRevision = 0;
         std::chrono::steady_clock::time_point                   Started;
         uint64_t                                                Hash = 0, SkyHash = 0;
     };
@@ -91,8 +95,16 @@ namespace Kans
         {
             auto& g = scene->Geometries()[i];
             auto& s = surfaces[i];
-            mix(g);
-            mix(s);
+            // Bindless material rows can move between descriptor heaps. Hash
+            // presence, resolved parameter bytes (Data.w) and the images below,
+            // while keeping the actual indices for this dispatch.
+            auto geometry = g;
+            auto surface = s;
+            geometry.AlphaMaterial = uint32_t(g.AlphaMaterial != UINT32_MAX);
+            geometry.SurfaceIndex = uint32_t(g.SurfaceIndex != UINT32_MAX);
+            surface.Data.x = uint32_t(s.Data.x != UINT32_MAX);
+            mix(geometry);
+            mix(surface);
             glm::vec3 emission = glm::vec3(g.Emission) * g.Emission.w;
             if (glm::length(emission) <= 0)
                 continue;
@@ -131,6 +143,10 @@ namespace Kans
                   {0, 0, cfg.MaxBounces, cfg.Seed},
                   {lights.size(), analytic, cfg.Strategy % 3, cfg.Environment},
                   {cfg.FireflyClamp, float(mapped), float(cfg.Strategy == 3), settings.SurfaceWetness}};
+        frame.World.UpdateCover();
+        auto cover=frame.World.Cover;
+        mix(cover.get());
+        if (cover) mix(cover->Revision);
         mix(brdf.get());
         mix(params);
         mix(cfg);
@@ -199,7 +215,8 @@ namespace Kans
                                                           {7, B::ReadOnlyStorageBuffer},
                                                           {8, B::StorageBuffer},
                                                           {9, B::UniformBuffer},
-                                                          {10, B::CombinedTextureSampler}}});
+                                                          {10, B::CombinedTextureSampler},
+                                                          {11, B::ReadOnlyStorageBuffer}}});
             std::vector<Handle<BindGroupLayout>> layouts {layout};
             if (materials)
                 layouts.push_back(view.Assets->GetBindlessMaterialLayout());
@@ -212,6 +229,13 @@ namespace Kans
                 buffer->Write(0, data, bytes);
             return buffer;
         };
+        if (!state.CoverBuffer || cover != state.Cover || (cover && cover->Revision != state.CoverRevision))
+        {
+            state.Cover = cover;
+            state.CoverRevision = cover ? cover->Revision : 0;
+            state.CoverBuffer = cover ? upload(cover->Packed.data(),cover->Packed.size()*sizeof(float)) :
+                                         device->CreateBuffer({64, BufferUsage::Storage});
+        }
         auto          kernel = selected;
         BindGroupDesc group {kernel->GetDesc().GroupLayouts.front()};
         group.Entries = {{0},
@@ -224,7 +248,8 @@ namespace Kans
                          {7, upload(lights.data(), lights.size() * sizeof(Source))},
                          {8, state.Distribution},
                          {9, upload(&params, sizeof(params), BufferUsage::Uniform)},
-                         {10, {}, 0, 0, brdf, frame.Services.GetMaterialEnvironmentSampler()}};
+                         {10, {}, 0, 0, brdf, frame.Services.GetMaterialEnvironmentSampler()},
+                         {11, state.CoverBuffer}};
         group.Entries[0].Structure       = scene->TopLevel();
         group.Entries[1].TextureResource = state.Resolved;
         group.Entries[5].TextureResource = state.Sum;

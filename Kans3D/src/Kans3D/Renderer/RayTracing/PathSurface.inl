@@ -3,6 +3,7 @@ R"(
 #extension GL_EXT_ray_query : require
 #extension GL_EXT_buffer_reference2 : require
 #define KANS_PATH
+#include <Kans3D/RainExposure.glsl>
 #define KANS_RAY_GEOMETRY
 #ifdef MATERIALS
 #define KANS_BINDLESS_STANDARD
@@ -70,7 +71,7 @@ vec2 coords(uint k,uint i,vec3 w){
     return uv*p.UVTiling+p.UVOffset;
 }
 #endif
-BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v){
+BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v,vec3 world){
     KansGeometry g=sections[k];
     vec3 n=vec3(0);
     vec4 tangent=vec4(0), color=vec4(0);
@@ -111,7 +112,7 @@ BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v){
         detail.xy*=p.DetailNormalStrength;
         if(p.DetailNormalStrength>0.)norm=KansBlendDetailNormal(norm,detail);
         b.n=normalize(basis*norm);
-        float wet=clamp(p.Wetness+options.w*p.ReceiveSceneWetness,0.,1.);
+        float wet=clamp(p.Wetness+options.w*KansRainExposure(world)*p.ReceiveSceneWetness,0.,1.);
         b.puddle=smoothstep(min(p.PuddleLevel,.99999),1.,wet)*smoothstep(.6,.95,n.y)*TEX(r.SurfaceTextures.z,uv).r;
         KansApplyWetness(wet,b.puddle,b.metal,n,b.base,roughness,b.n);
         if(env.y!=background.w)

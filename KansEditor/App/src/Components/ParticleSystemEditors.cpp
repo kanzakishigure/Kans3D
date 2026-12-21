@@ -204,6 +204,7 @@ namespace Kans
         if (PropertyGrid::BeginGroup("Layers", nullptr, nullptr, false))
         {
             CollisionMask(c.CollisionMask);
+            PropertyGrid::Checkbox("Kill under cover (CPU)", c.KillUnderCover);
             int       layer = int(c.FieldLayer);
             const int zero  = 0;
             if (PropertyGrid::Int("Force field layer", layer, 0, 31, &zero))

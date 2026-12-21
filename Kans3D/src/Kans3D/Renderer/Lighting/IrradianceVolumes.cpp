@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "Kans3D/VFX/VfxWorld.h"
 #include "DynamicGI.h"
+#include "Kans3D/Renderer/OcclusionMap.h"
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/RayTracing/RayTracingScene.h"
@@ -299,7 +300,8 @@ void main(){
                 volumes.push_back({UUID(0), p, basis});
             }
         }
-        if (volumes.empty())
+        world.UpdateCover();
+        if (volumes.empty() && !world.Cover)
         {
             storage.reset();
             if (!view.CapturingProbe)
@@ -441,6 +443,8 @@ void main(){
                                {grid.Size, int(p.SHOrder)},
                                {int(records.size()), p.Importance, 0, 0}});
         }
+        auto cover = world.Cover;
+        size_t coverBytes = cover ? cover->Packed.size()*sizeof(float) : 0;
         stats.Visible = uint32_t(records.size());
         if (!count && !view.CapturingProbe)
         {
@@ -480,7 +484,7 @@ void main(){
                     shared->Count += grid.Lattice.Count();
                 shared->Inactive.resize(shared->Count);
             }
-            s.Reset = !s.Atlas || grids.size() != s.Grids.size();
+            s.Reset = !s.Atlas || grids.size() != s.Grids.size() || s.CoverBytes != coverBytes;
             shared->Sky = sky;
             const bool skyChanged = s.Sky.RequiresReset(sky);
             s.AdaptingSky = !skyChanged && s.Sky != sky;
@@ -499,8 +503,10 @@ void main(){
             }
             if (s.Reset)
             {
+                s.CoverBytes = coverBytes;
+                s.UploadedCover.reset();
                 s.AtlasBytes = uint64_t(count) * (10*10*8 + 18*18*4);
-                s.Atlas = m_Device->CreateBuffer({sizeof(s.Data) + count*sizeof(glm::vec4) + s.AtlasBytes,
+                s.Atlas = m_Device->CreateBuffer({sizeof(s.Data) + count*sizeof(glm::vec4) + s.AtlasBytes + coverBytes,
                     RH::BufferUsage::Storage | RH::BufferUsage::CopyDestination | RH::BufferUsage::CopySource,
                     RH::MemoryUsage::DeviceLocal});
             }
@@ -520,13 +526,14 @@ void main(){
             std::copy(records.begin(), records.end(), s.Data.Volumes);
             view.VolumeList = s.Atlas;
         }
-        else if (!records.empty())
+        else if (!records.empty() || cover)
         {
-            glm::ivec4 header(int(records.size()), 0, 0, 0);
+            glm::ivec4 header(int(records.size()), 0, cover ? 2*cover->Size : 0, 0);
             view.VolumeList = m_Device->CreateBuffer(
-                {sizeof(DynamicGIStorage::Header), RH::BufferUsage::Storage, RH::MemoryUsage::Upload});
+                {sizeof(DynamicGIStorage::Header)+coverBytes, RH::BufferUsage::Storage, RH::MemoryUsage::Upload});
             view.VolumeList->Write(0, &header, sizeof(header));
-            view.VolumeList->Write(sizeof(header), records.data(), records.size() * sizeof(Record));
+            if (!records.empty()) view.VolumeList->Write(sizeof(header), records.data(), records.size() * sizeof(Record));
+            if (cover) view.VolumeList->Write(sizeof(DynamicGIStorage::Header),cover->Packed.data(),coverBytes);
         }
         stats.CpuMilliseconds = RenderClockMilliseconds() - start;
     }

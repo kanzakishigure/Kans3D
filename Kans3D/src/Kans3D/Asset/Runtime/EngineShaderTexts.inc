@@ -175,8 +175,12 @@ void StandardSurface(vec2 uv0, vec4 vertexColor, out vec2 uv, out vec4 baseColor
 #endif
     float side = u_Object.MaterialRender.z != 0.0 && !KANS_FRONT_FACE ? -1.0 : 1.0;
     vec3 geometric = side*basis[2];
+    float sceneWetness = u_Frame.DirectionalAmbient.w;
+#ifndef KANS_RAY_TRACING
+    sceneWetness *= KansRainExposure(v_WorldPosition);
+#endif
     float wet = clamp(KANS_STANDARD_PARAMETERS.Wetness +
-                      u_Frame.DirectionalAmbient.w * KANS_STANDARD_PARAMETERS.ReceiveSceneWetness,0,1);
+                      sceneWetness * KANS_STANDARD_PARAMETERS.ReceiveSceneWetness,0,1);
     surfaceWetness = wet;
     float level = KANS_STANDARD_PARAMETERS.PuddleLevel;
     float fill = smoothstep(min(level,.99999),1.0,wet) * smoothstep(.6,.95,geometric.y);

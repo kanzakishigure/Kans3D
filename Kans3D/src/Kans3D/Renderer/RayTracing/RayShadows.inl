@@ -73,7 +73,10 @@ namespace Kans
         stats              = {};
         auto&       scene  = View.Scene;
         const auto& cfg    = World.Settings.RayTracedShadows;
-        if (!cfg.Enabled || View.Pipeline != "Forward" || View.DebugMode == SceneViewMode::RayTracedInstances ||
+        // The screen-space ray mask needs a mesh receiver. Particle-only views
+        // consume shadow maps and have no depth samples for this pass.
+        if (View.Draws.empty() || !cfg.Enabled || View.Pipeline != "Forward" ||
+            View.DebugMode == SceneViewMode::RayTracedInstances ||
             !RayTracingScene::Available(*GetDevice(), World))
         {
             state.reset();

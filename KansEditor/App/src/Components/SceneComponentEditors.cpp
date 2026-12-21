@@ -1,4 +1,6 @@
 #include "Kans3D/Scene/VolumeProfile.h"
+#include "Kans3D/Renderer/OcclusionMap.h"
+#include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Lighting/DynamicGI.h"
 #include "Kans3D/RHI/Backend.h"
 #include <algorithm>
@@ -285,6 +287,13 @@ namespace Kans::ComponentEditors
             if (PropertyGrid::BeginGroup("Settings", &p.Enabled))
             {
                 ui.VolumeProfileEditor(p.Profile);
+                PropertyGrid::Checkbox("Occlusion capture", p.CaptureOcclusion);
+                if (p.CaptureOcclusion)
+                {
+                    p.Shape = VolumeShape::Box;
+                    PropertyGrid::Int("Resolution", p.CaptureResolution, 16, 2048);
+                    PropertyGrid::Vec3("Direction", p.CaptureDirection, 0.f);
+                }
                 const char* names[] = {"Global", "Box", "Sphere"};
                 int shape = int(p.Shape);
                 if (PropertyGrid::Combo("Shape", names, 3, shape))
@@ -303,6 +312,27 @@ namespace Kans::ComponentEditors
                 PropertyGrid::EndGroup();
             }
         });
+        if (entity.GetComponent<VolumeComponent>().CaptureOcclusion && ui.GetScene() &&
+            ImGui::TreeNode("Occlusion depth preview"))
+        {
+            auto& world = ui.GetScene()->GetRenderWorld();
+            world.Synchronize(false);
+            world.UpdateCover();
+            if (auto map = world.Cover)
+            {
+                ImGui::Text("Active capture %d x %d, %zu sections",map->Size,map->Size,map->Inputs.size());
+                auto origin=ImGui::GetCursorScreenPos();
+                for (int y=0;y<64;++y)
+                    for (int x=0;x<64;++x)
+                    {
+                        int shade=int(255*(1-map->Packed[16+(y*map->Size/64)*map->Size+x*map->Size/64]));
+                        ImGui::GetWindowDrawList()->AddRectFilled({origin.x+3*x,origin.y+3*y},
+                            {origin.x+3*x+3,origin.y+3*y+3},IM_COL32(shade,shade,shade,255));
+                    }
+                ImGui::Dummy({192,192});
+            }
+            ImGui::TreePop();
+        }
     }
 
     void DrawVolumeProfile(VolumeProfileData& data, ComponentUI& ui)

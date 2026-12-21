@@ -65,6 +65,8 @@ namespace Kans
         if (!occlusionSeed)
             graph.ExportTexture(normal);
         std::vector<GraphUse> uses {{normal, proxies ? GraphAccess::ColorReadWrite : GraphAccess::ColorWrite}, {depth, Samples > 1 ? GraphAccess::DepthWrite : GraphAccess::DepthReadWrite}};
+        if (World.Cover && View.VolumeList)
+            uses.push_back({graph.ImportBuffer("Irradiance volumes",View.VolumeList),GraphAccess::StorageRead});
         if (reflections)
             uses.push_back({graph.ImportTexture("SSR receiver surface", ReflectionSurface), GraphAccess::ColorWrite});
         const auto            sampled = [&](const auto& image) {
@@ -196,6 +198,11 @@ namespace Kans
                 if (proxies && !proxySurface)
                     continue;
                 MaterialPassData data;
+                if (World.Cover)
+                {
+                    data.VolumeList = View.VolumeList;
+                    data.VolumeTextures = View.VolumeTextures;
+                }
                 data.MaterialParameters = View.MaterialParameters;
                 data.MaterialMipBias = MaterialMipBias;
                 data.DepthPrepass = true;

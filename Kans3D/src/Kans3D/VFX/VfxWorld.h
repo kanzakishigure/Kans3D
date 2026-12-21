@@ -6,6 +6,7 @@
 #include "VfxSystemAsset.h"
 namespace Kans
 {
+    struct OcclusionMap;
     class Scene;
     class AssetRegistry;
     class Entity;
@@ -96,6 +97,7 @@ namespace Kans::Vfx
         std::shared_ptr<CollisionSnapshot>      Colliders;
         std::shared_ptr<CollisionDepthSnapshot> Depth;
         PhysicsWorld*                           Physics       = nullptr;
+        std::shared_ptr<const OcclusionMap> Cover;
         uint32_t                                CollisionMask = UINT32_MAX;
         std::shared_ptr<FieldSnapshot>          Fields;
         uint32_t                                FieldLayer = 0;

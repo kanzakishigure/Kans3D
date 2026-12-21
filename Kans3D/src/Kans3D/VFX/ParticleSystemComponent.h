@@ -14,13 +14,14 @@ namespace Kans
         std::optional<Bounds>   FixedBounds;
         float                   TimeScale     = 1;
         uint32_t                FieldLayer    = 0;
+        bool KillUnderCover = false;
         uint32_t                CollisionMask = UINT32_MAX;
         bool                    operator==(const ParticleSystemComponent& b) const
         {
             return System == b.System && AutoActivate == b.AutoActivate && PreviewInEditMode == b.PreviewInEditMode &&
                    Loop == b.Loop && Prewarm == b.Prewarm && RandomSeed == b.RandomSeed &&
                    SeedOverride == b.SeedOverride && UserParameters == b.UserParameters && TimeScale == b.TimeScale &&
-                   FieldLayer == b.FieldLayer && CollisionMask == b.CollisionMask &&
+                   KillUnderCover == b.KillUnderCover && FieldLayer == b.FieldLayer && CollisionMask == b.CollisionMask &&
                    FixedBounds.has_value() == b.FixedBounds.has_value() &&
                    (!FixedBounds || (FixedBounds->Min == b.FixedBounds->Min && FixedBounds->Max == b.FixedBounds->Max));
         }

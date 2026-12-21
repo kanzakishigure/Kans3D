@@ -1386,6 +1386,12 @@ namespace Kans
             if (p.Profile.IsValid())
                 n["Profile"] = p.Profile.ToString();
             n["Shape"] = int(p.Shape);
+            if (p.CaptureOcclusion || p.CaptureResolution != 512 || p.CaptureDirection != glm::vec3(0,-1,0))
+            {
+                n["CaptureOcclusion"] = p.CaptureOcclusion;
+                n["CaptureResolution"] = p.CaptureResolution;
+                n["CaptureDirection"] = Vector(p.CaptureDirection, 3);
+            }
             for (int i = 0; i < 3; ++i)
                 n["HalfExtents"].push_back(p.HalfExtents[i]);
             n["Radius"] = p.Radius;
@@ -1398,8 +1404,13 @@ namespace Kans
 
         VolumeComponent DecodeRegion(const YAML::Node& n)
         {
-            Keys(n, {"Profile", "Shape", "HalfExtents", "Radius", "BlendDistance", "Priority", "Weight", "Enabled"});
+            Keys(n, {"Profile", "Shape", "HalfExtents", "Radius", "BlendDistance", "Priority", "Weight", "Enabled",
+                     "CaptureOcclusion", "CaptureResolution", "CaptureDirection"});
             VolumeComponent p;
+            p.CaptureOcclusion = n["CaptureOcclusion"].as<bool>(false);
+            p.CaptureResolution = std::clamp(n["CaptureResolution"].as<int>(512), 16, 2048);
+            if (n["CaptureDirection"])
+                p.CaptureDirection = Vec3(n["CaptureDirection"]);
             if (n["Profile"])
                 p.Profile = Identity(n["Profile"]);
             p.Shape = VolumeShape(n["Shape"].as<int>());

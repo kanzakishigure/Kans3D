@@ -1,4 +1,5 @@
 #include <random>
+#include "Kans3D/Renderer/OcclusionMap.h"
 #include <glm/gtc/matrix_transform.hpp>
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "DynamicGIShaders.h"
@@ -102,6 +103,22 @@ namespace Kans
             glm::any(glm::greaterThanEqual(glm::abs(s.Scroll), s.Grids.back().Lattice.Size)));
         // Only radiance maps contribute sky lighting to the traced probes.
         s.Data.Counts.z = View.EnvironmentMaps.IrradianceMap && !View.EnvironmentMaps.RadianceMap;
+        if (auto cover = World.Cover)
+        {
+            s.Data.Counts.z |= cover->Size << 1;
+            if (s.UploadedCover != cover || s.CoverRevision != cover->Revision)
+            {
+                auto staging = device->CreateBuffer({s.CoverBytes, BufferUsage::CopySource, MemoryUsage::Upload});
+                staging->Write(0,cover->Packed.data(),s.CoverBytes);
+                size_t offset = sizeof(s.Data)+count*16+s.AtlasBytes, bytes = s.CoverBytes;
+                graph.AddPass("Upload occlusion depth",GraphPassKind::Transfer,
+                    {{graph.ImportBuffer("Cover source",staging),GraphAccess::TransferRead},
+                     {graph.ImportBuffer("Irradiance volumes",atlas),GraphAccess::TransferWrite}},
+                    [=](RenderGraphContext& c){ c.Commands.CopyBuffer(staging,0,atlas,offset,bytes); },true);
+                s.UploadedCover=cover;
+                s.CoverRevision=cover->Revision;
+            }
+        }
         const auto             headerSize = sizeof(s.Data);
         std::vector<std::byte> header(headerSize + (reset ? count : 1) * 16);
         std::memcpy(header.data(), &s.Data, headerSize);

@@ -26,6 +26,7 @@ namespace Kans
         class VfxWorld;
     }
     class RayTracingScene;
+    struct OcclusionMap;
     // Persistent scene data. Device-specific ray tracing state is leased only on demand.
     class RenderWorld
     {
@@ -113,6 +114,8 @@ namespace Kans
         mutable std::unordered_set<AssetID> MissingProfiles;
         void CollectLights(SceneInfo& output, const std::unordered_set<UUID>& hidden = {}) const;
         void                             CacheVfxLight(const SceneInfo& info) const;
+        std::shared_ptr<OcclusionMap> Cover;
+        void UpdateCover();
         std::vector<DrawProxy> CollectDraws(UUID subtree = 0, const std::unordered_set<UUID>& hidden = {}) const;
         // Expands explicitly hidden roots to descendants in one traversal.
         std::unordered_set<UUID>      ResolveHiddenEntities(const std::unordered_set<UUID>& hidden) const;
