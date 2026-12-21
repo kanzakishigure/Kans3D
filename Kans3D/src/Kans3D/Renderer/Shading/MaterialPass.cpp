@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Shading/MaterialPass.h"
+#include "Kans3D/Renderer/Shading/MaterialOffsets.h"
 #include <chrono>
 #include "Kans3D/RHI/PipelineKey.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
@@ -637,17 +638,10 @@ namespace Kans
         if (data.UniformStorage)
         {
             commands->Retain(data.UniformStorage);
-            std::array<uint32_t, 4> offsets;
-            size_t                  count = 0;
-            for (const auto& binding : shader.EngineResources)
-                if (binding.Kind == ShaderBindingKind::UniformBuffer)
-                    offsets[count++] = binding.Binding == uint32_t(EngineBinding::Frame) ? uint32_t(data.FrameOffset) :
-                                       binding.Binding == uint32_t(EngineBinding::Object) ?
-                                                                                           uint32_t(data.ObjectOffset) :
-                                                                                           0u;
-                else if (binding.Kind == ShaderBindingKind::ReadOnlyStorageBuffer)
-                    offsets[count++] = 0;
-            commands->BindGroup(engine, offsets.data(), count);
+            // BindGroup copies the offsets. Reuse capacity across draws on this recording thread.
+            thread_local std::vector<uint32_t> offsets;
+            MaterialOffsets(shader.EngineLayout->GetDesc(), data.FrameOffset, data.ObjectOffset, offsets);
+            commands->BindGroup(engine, offsets.data(), offsets.size());
         }
         else
             commands->BindGroup(engine);

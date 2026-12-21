@@ -365,6 +365,8 @@ struct VKLayout final : BindGroupLayout
         std::sort(Desc.Entries.begin(), Desc.Entries.end(), [](auto a, auto b) { return a.Slot < b.Slot; });
         std::vector<VkDescriptorSetLayoutBinding> bindings;
         std::vector<VkDescriptorBindingFlags> flags;
+        const auto& limits = Memory.Owner->Native.Properties.limits;
+        size_t dynamicUniforms = 0, dynamicStorage = 0;
         for (auto entry : Desc.Entries)
         {
             Require(entry.Type != BindingType::AccelerationStructure || Memory.Owner->Native.Rays.AccelerationStructures,
@@ -378,9 +380,17 @@ struct VKLayout final : BindGroupLayout
                         "Invalid bindless texture layout");
                 BindlessCount = entry.BindlessCount;
             }
+            // Only group zero has dynamic descriptors, so it accounts for the whole pipeline.
+            const auto type = LayoutDescriptorType(Desc.Group, entry.Type);
+            if (type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC)
+                Require(++dynamicUniforms <= limits.maxDescriptorSetUniformBuffersDynamic,
+                        "Too many dynamic uniform buffers");
+            if (type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC)
+                Require(++dynamicStorage <= limits.maxDescriptorSetStorageBuffersDynamic,
+                        "Too many dynamic storage buffers");
             bindings.push_back(
                 {entry.Slot,
-                 LayoutDescriptorType(Desc.Group, entry.Type),
+                 type,
                  entry.BindlessCount ? entry.BindlessCount : 1,
                  VkShaderStageFlags(entry.BindlessCount ?
                      VK_SHADER_STAGE_FRAGMENT_BIT | VK_SHADER_STAGE_COMPUTE_BIT |

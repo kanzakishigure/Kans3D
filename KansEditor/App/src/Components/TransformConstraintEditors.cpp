@@ -165,8 +165,8 @@ namespace Kans::ComponentEditors
                 size_t selected = strongest - c.Sources.begin();
                 for (size_t i = 0; i < c.Sources.size(); ++i)
                 {
-                    auto& v      = c.Sources[i];
-                    auto  target = scene->GetEntityByUUID(v.Entity);
+                    auto&  v      = c.Sources[i];
+                    Entity target = scene->GetEntityByUUID(v.Entity);
                     ImGui::PushID(int(i));
                     PropertyGrid::BeginFree();
                     ImGui::Separator();
@@ -185,7 +185,7 @@ namespace Kans::ComponentEditors
                         v.Joint.clear();
                     }
                     PropertyGrid::Float("Source weight", v.Weight, .01f, 0, 1000);
-                    auto root = target ? scene->GetDeformationRoot(target) : Entity {};
+                    Entity root = target ? scene->GetDeformationRoot(target) : Entity {};
                     if (!root)
                         root = target;
                     Ref<const SkeletonAsset> skeleton;

@@ -491,7 +491,7 @@ namespace Kans
                         // A named joint may itself have an entity constraint, independently of its model root.
                         if (!source.Joint.empty())
                         {
-                            auto                     root = GetDeformationRoot(GetEntityByUUID(source.Entity));
+                            Entity                   root = GetDeformationRoot(GetEntityByUUID(source.Entity));
                             Ref<const SkeletonAsset> skeleton;
                             const std::vector<UUID>* joints = nullptr;
                             if (root && root.HasComponent<AnimatorComponent>())
