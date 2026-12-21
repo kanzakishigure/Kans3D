@@ -99,6 +99,7 @@ namespace Kans
         // Compatibility: output indices 2 and 3 select depth with two colors.
         uintptr_t GetOutput(uint32_t index) const;
 
+        std::shared_ptr<struct ClusterHistory> Clusters;
         std::shared_ptr<GpuMeshCulling>& GetGpuMeshCulling() { return m_GpuMeshCulling; }
 
     private:

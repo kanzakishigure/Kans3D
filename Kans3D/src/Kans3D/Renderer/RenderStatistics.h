@@ -119,6 +119,10 @@ namespace Kans
         uint64_t AlphaTestedGeometries = 0, ExcludedTransparentSections = 0, AlphaTestFallbacks = 0;
         double PreparationMilliseconds = 0;
     };
+    struct ClusterStatistics
+    {
+        uint64_t Tested = 0, Frustum = 0, Backface = 0, Occluded = 0, Drawn = 0, Triangles = 0, Overflow = 0;
+    };
     struct FrameStatistics
     {
         struct ProbeStats

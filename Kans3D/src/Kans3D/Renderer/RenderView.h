@@ -14,6 +14,8 @@
 #include "ImmediatePassState.h"
 #include "Lighting/Fog.h"
 #include "RenderSettings.h"
+#include "RenderStatistics.h"
+#include "MeshLodSettings.h"
 
 namespace Kans
 {
@@ -48,6 +50,7 @@ namespace Kans
         uint32_t PrepassDrawCalls   = 0;
         uint32_t VelocityDrawCalls  = 0;
         uint64_t PrepassTriangles   = 0;
+        ClusterStatistics Clusters;
         uint64_t VisibleMeshlets = 0;
         std::array<uint64_t, MeshLodLimit> TrianglesByLod {};
         uint64_t SimulatedParticles = 0, ParticleDraws = 0;
@@ -317,6 +320,8 @@ namespace Kans
         std::optional<UpscalingSettings>                  Upscaling;    // nullopt inherits the camera.
         bool                                              DepthPrepass           = true;
         // A small view defaults to the direct path. Explicit true enables capable devices at any size.
+        std::optional<ClusterMode> ClusterCulling;
+        uint32_t ClusterThreshold = 0, ClusterCapacity = 0;
         std::optional<bool>                               GpuCulling;
         bool                                              TemporalJitter = false, Velocity = false, CameraCut = false;
         enum class DebugBuffer

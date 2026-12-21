@@ -64,11 +64,12 @@ namespace Kans
             graph.ImportTexture(occlusionSeed ? "Occlusion seed depth" : "SceneDepthStencil", depthImage);
         if (!occlusionSeed)
             graph.ExportTexture(normal);
-        std::vector<GraphUse> uses {{normal, proxies ? GraphAccess::ColorReadWrite : GraphAccess::ColorWrite}, {depth, Samples > 1 ? GraphAccess::DepthWrite : GraphAccess::DepthReadWrite}};
+        const bool preserve = proxies || (Clusters && !ClusterEarly && Samples == 1);
+        std::vector<GraphUse> uses {{normal, preserve ? GraphAccess::ColorReadWrite : GraphAccess::ColorWrite}, {depth, Samples > 1 ? GraphAccess::DepthWrite : GraphAccess::DepthReadWrite}};
         if (World.Cover && View.VolumeList)
             uses.push_back({graph.ImportBuffer("Irradiance volumes",View.VolumeList),GraphAccess::StorageRead});
         if (reflections)
-            uses.push_back({graph.ImportTexture("SSR receiver surface", ReflectionSurface), GraphAccess::ColorWrite});
+            uses.push_back({graph.ImportTexture("SSR receiver surface", ReflectionSurface), Clusters && !ClusterEarly ? GraphAccess::ColorReadWrite : GraphAccess::ColorWrite});
         const auto            sampled = [&](const auto& image) {
             if (!image)
                 return;
@@ -83,9 +84,9 @@ namespace Kans
                                                                       GpuMeshCullPass();
         RenderingDesc target;
         target.Colors.push_back(
-            {color, {}, proxies ? LoadOp::Load : LoadOp::Clear, occlusionSeed ? StoreOp::Discard : StoreOp::Store, {0, 0, 0, 0}});
+            {color, {}, preserve ? LoadOp::Load : LoadOp::Clear, occlusionSeed ? StoreOp::Discard : StoreOp::Store, {0, 0, 0, 0}});
         if (reflections)
-            target.Colors.push_back({ReflectionSurface, {}, LoadOp::Clear});
+            target.Colors.push_back({ReflectionSurface, {}, Clusters && !ClusterEarly ? LoadOp::Load : LoadOp::Clear});
         target.Depth.Target = depthImage;
         target.Depth.Load   = occlusionSeed || Samples > 1 ? LoadOp::Clear : LoadOp::Load;
         commands->BeginRendering(target);
@@ -137,6 +138,8 @@ namespace Kans
                 KANS_PROFILE_SCOPE("Prepare depth batch resources and draw");
                 const auto& batch    = batches.Ordered.Groups[index];
                 const auto& item = View.MaterialOrder[batch.First];
+                if (ClusterEarly && !ClusterMeshes[item.DrawIndex])
+                    continue;
                 const auto& draw = View.Draws[item.DrawIndex];
                 auto [mesh, bindings, shader] = [&] {
                     KANS_PROFILE_SCOPE("Resolve depth draw assets");
@@ -206,6 +209,8 @@ namespace Kans
                 data.MaterialParameters = View.MaterialParameters;
                 data.MaterialMipBias = MaterialMipBias;
                 data.DepthPrepass = true;
+                if (!proxies)
+                    BindClusters(item.DrawIndex, data);
                 // Preserve Main's stencil history even if a later unmarked opaque
                 // surface hides this draw before Main runs (selection outlines use it).
                 data.WriteStencil       = draw.Stencil == ModelStencilMode::WriteReference;
@@ -349,7 +354,7 @@ namespace Kans
                 if (recorded)
                 {
                     recordedAny = true;
-                    if (!occlusionSeed && !proxySurface)
+                    if (!ClusterEarly && !occlusionSeed && !proxySurface)
                     {
                         if (bindless)
                             VisitCameraBatch(batch, [&](size_t index) {
@@ -390,7 +395,8 @@ namespace Kans
         }
         commands->EndRendering();
         const double recordMilliseconds = RenderClockMilliseconds() - start;
-        const char*  name               = occlusionSeed ? "Occlusion seed" : "Depth prepass";
+        UseClusters(uses);
+        const char*  name               = ClusterEarly ? "Cluster history depth" : occlusionSeed ? "Occlusion seed" : "Depth prepass";
         if (GpuCulling && !cull.Empty())
             GpuCulling->Schedule(graph,
                                  *device,
@@ -408,7 +414,16 @@ namespace Kans
         const auto pass = std::move(preparedCommands).AddPass(graph, name, std::move(uses), recordMilliseconds);
         if (pass)
             graph.OrderAfter(pass, pass - 1);
-        if (!proxies && GpuCulling && CameraCullSource.Index != uint32_t(-1))
+        if (ClusterEarly && !GpuCulling)
+        {
+            auto& storage = Output.GetGpuMeshCulling();
+            if (!storage)
+                storage = std::make_shared<GpuMeshCulling>();
+            CameraCullDepth = BuildHiZ(graph, *device, depthImage, storage->OcclusionHiZ, true);
+        }
+        // Later depth writes can only add occluders. The first pyramid remains
+        // conservative for any remaining instance draws in the materials pass.
+        else if (!proxies && GpuCulling && (ClusterEarly || (!Clusters && CameraCullSource.Index != uint32_t(-1))))
             CameraCullDepth = BuildHiZ(graph, *device, depthImage, GpuCulling->OcclusionHiZ, true);
 
         // A custom vertex stage can move the Main surface away from its proxy.

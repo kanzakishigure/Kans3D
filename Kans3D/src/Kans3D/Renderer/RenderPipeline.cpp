@@ -390,7 +390,7 @@ namespace Kans
             BuildMSAA(graph, renderer);
             return;
         }
-        if (renderer.TraceShadows || ssr || contact || HasSpotBeams(renderer) || view.HalfResolutionEffects || view.DepthPrepass ||
+        if (!renderer.ClusterMeshes.empty() || renderer.TraceShadows || ssr || contact || HasSpotBeams(renderer) || view.HalfResolutionEffects || view.DepthPrepass ||
             view.Environment.AmbientOcclusion.Enabled || renderer.VelocityActive ||
             view.DebugBuffer == RenderView::DebugBuffer::NormalRoughness)
             renderer.Output.EnsureSampledDepth();
@@ -587,10 +587,19 @@ namespace Kans
         featureContext.Immediate = nullptr;
         // Immediates retain their original cleared-depth behavior. Test camera
         // geometry against their depth before the opaque lighting pass.
+        renderer.PrepareClusters(graph);
+        if (renderer.Clusters && renderer.Samples == 1)
+        {
+            renderer.ClusterEarly = true;
+            renderer.CullClusters(graph, true);
+            renderer.BuildDepthPrepass(graph);
+            renderer.ClusterEarly = false;
+        }
+        renderer.CullClusters(graph, false);
         if (renderer.TraceShadows || ssr || contact || view.DepthPrepass || view.Environment.AmbientOcclusion.Enabled ||
             view.DebugBuffer == RenderView::DebugBuffer::NormalRoughness)
             renderer.BuildDepthPrepass(graph);
-        else if (renderer.CameraCullSource.Index != uint32_t(-1))
+        else if (!renderer.Clusters && renderer.CameraCullSource.Index != uint32_t(-1))
             renderer.BuildDepthPrepass(graph, true);
         if (contact)
         {
@@ -664,6 +673,7 @@ namespace Kans
                        GpuMeshCullPass();
         };
         const auto scheduleCull = [&](GpuMeshCullPass cull, auto& uses) {
+            renderer.UseClusters(uses);
             if (!cull.Empty())
                 renderer.GpuCulling->Schedule(graph,
                                               *renderer.GetDevice(),
@@ -1268,6 +1278,8 @@ namespace Kans
         }
         BuildFogPasses(graph, frame);
         AddFogBackground(graph, frame);
+        frame.PrepareClusters(graph);
+        frame.CullClusters(graph, false);
         // The single-sample prepass uses the resolve destination until MSAA Main
         // finishes. Main retains independent per-sample depth and coverage.
         if (frame.TraceShadows)
@@ -1283,6 +1295,7 @@ namespace Kans
         if (!view.MaterialOrder.empty())
         {
             auto uses    = scene;
+            frame.UseClusters(uses);
             ReadClusterLights(graph, frame, uses);
             auto sampled = [&](const auto& image) {
                 if (!image)

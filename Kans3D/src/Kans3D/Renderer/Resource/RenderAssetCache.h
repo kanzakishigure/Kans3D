@@ -30,10 +30,10 @@ namespace Kans
     };
     struct GpuMesh
     {
-        void                        UploadMeshlets(const MeshletData&);
+        void                        UploadMeshlets(const MeshletData&) const;
         void                        EnsureBuffers(bool normalLines = false) const;
-        std::vector<MeshIndexRange> MeshletRanges;
-        uint32_t MeshletCount = 0;
+        mutable std::vector<MeshIndexRange> MeshletRanges;
+        mutable uint32_t MeshletCount = 0;
         bool Deformed = false;
         uint32_t SectionMeshlets(uint32_t section, uint32_t lod) const
         {

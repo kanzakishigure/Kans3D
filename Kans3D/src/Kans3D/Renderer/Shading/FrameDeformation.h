@@ -158,7 +158,7 @@ namespace Kans
                     output = m_Storage->AcquireBuffer(
                         m_Device,
                         {size_t(bytes),
-                         BufferUsage::Vertex | BufferUsage::Storage |
+                         BufferUsage::Vertex | BufferUsage::Storage | BufferUsage::CopySource |
                              (m_Device.GetRayTracingCapabilities().RayQuery ? BufferUsage::AccelerationStructureInput :
                                                                               BufferUsage {}),
                          MemoryUsage::DeviceLocal,

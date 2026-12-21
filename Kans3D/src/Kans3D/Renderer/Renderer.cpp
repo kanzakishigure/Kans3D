@@ -691,6 +691,10 @@ namespace Kans
             view.Exposure = 1.f;
         }
         const auto& meshLod = KansFileSystem::GetProjectMeshLodSettings();
+        if (!view.ClusterCulling)
+            view.ClusterCulling = meshLod.ClusterCulling;
+        if (!view.ClusterThreshold)
+            view.ClusterThreshold = meshLod.ClusterThreshold;
         view.MeshLodBias += meshLod.Bias;
         view.ShadowLodBias += meshLod.ShadowBias - 1;
         view.ApplyScalability();

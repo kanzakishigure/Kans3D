@@ -710,8 +710,10 @@ namespace Kans
                                           0}});
         if (data.Instances.Buffer)
             commands->BindVertexBuffers({{3, data.Instances.Buffer, data.Instances.Offset}});
-        commands->BindIndexBuffer(data.Geometry ? data.Geometry->Indices : mesh.Indices, IndexType::Uint32);
-        if (data.IndirectCount)
+        commands->BindIndexBuffer(data.ClusterIndices ? data.ClusterIndices : data.Geometry ? data.Geometry->Indices : mesh.Indices, IndexType::Uint32);
+        if (data.ClusterIndices && !data.IndirectCount)
+            commands->DrawIndexedIndirect(data.IndirectArguments, data.IndirectOffset);
+        else if (data.IndirectCount)
             commands->DrawIndexedIndirectCount(data.IndirectArguments,
                                                data.IndirectOffset,
                                                data.IndirectArguments,

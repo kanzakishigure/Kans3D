@@ -789,3 +789,5 @@ void main() {
         m_Current = {};
     }
 } // namespace Kans
+
+#include "ClusterCulling.inl"

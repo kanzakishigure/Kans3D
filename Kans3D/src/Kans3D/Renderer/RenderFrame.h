@@ -161,6 +161,15 @@ namespace Kans
             for (const auto index : batch.Rest)
                 visit(View.MaterialOrder[index].DrawIndex);
         }
+        std::vector<const GpuMesh*> ClusterMeshes;
+        std::shared_ptr<struct ClusterFrame> Clusters;
+        std::vector<GpuMeshInstance> ClusterSource;
+        bool ClusterEarly = false;
+        uint64_t ClusterKey = 0;
+        void PrepareClusters(RenderGraph&);
+        void CullClusters(RenderGraph&, bool early);
+        void UseClusters(std::vector<GraphUse>&);
+        void BindClusters(size_t, struct MaterialPassData&, bool velocity = false);
         GraphTexture                                    CameraCullDepth = GraphTexture(-1);
         void                                            PrepareCameraCulling(RenderGraph&);
         void      BuildDepthPrepass(RenderGraph& graph, bool occlusionSeed = false, bool proxies = false);

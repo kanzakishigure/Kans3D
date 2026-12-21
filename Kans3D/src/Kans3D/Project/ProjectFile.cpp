@@ -29,7 +29,8 @@ namespace Kans
             if (!IsValidAudioOcclusion(project.DefaultAudioOcclusion.Resolve()))
                 return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid DefaultAudioOcclusion");
             if (!std::isfinite(project.MeshLod.Bias) || std::abs(project.MeshLod.Bias) > 4.f ||
-                project.MeshLod.ShadowBias < -3 || project.MeshLod.ShadowBias > 3)
+                project.MeshLod.ClusterThreshold < 1 || project.MeshLod.ClusterThreshold > 65536 ||
+                unsigned(project.MeshLod.ClusterCulling) > 2 || project.MeshLod.ShadowBias < -3 || project.MeshLod.ShadowBias > 3)
                 return ProjectYaml::Error(AssetErrorCode::InvalidData, file, "Invalid mesh LOD bias");
             if (project.TextureStreaming.PoolMiB > 65536 || !project.TextureStreaming.UploadKiB ||
                 project.TextureStreaming.UploadKiB > 65536)
@@ -121,6 +122,19 @@ namespace Kans
                             AssetErrorCode::InvalidData, kproj, "Invalid or duplicate plugin override " + name);
                 }
             }
+            if (auto rendering = node["Rendering"])
+            {
+                if (auto mode = rendering["ClusterCulling"])
+                {
+                    const auto value = mode.as<std::string>();
+                    project.MeshLod.ClusterCulling = ClusterMode(3);
+                    for (int i = 0; i < 3; ++i)
+                        if (value == ClusterModes[i])
+                            project.MeshLod.ClusterCulling = ClusterMode(i);
+                }
+                if (auto threshold = rendering["ClusterThreshold"])
+                    project.MeshLod.ClusterThreshold = threshold.as<int>();
+            }
             if (node["MeshLodBias"])
                 project.MeshLod.Bias = node["MeshLodBias"].as<float>();
             if (node["ShadowLodBias"])
@@ -180,6 +194,10 @@ namespace Kans
             << project.StartupScene.generic_u8string() << YAML::Key << "AssetDirectory" << YAML::Value
             << project.AssetDirectory.generic_u8string() << YAML::Key << "CacheDirectory" << YAML::Value
             << project.CacheDirectory.generic_u8string();
+        if (project.MeshLod.ClusterCulling != ClusterMode::Auto || project.MeshLod.ClusterThreshold != 4)
+            out << YAML::Key << "Rendering" << YAML::Value << YAML::BeginMap
+                << YAML::Key << "ClusterCulling" << YAML::Value << ClusterModes[int(project.MeshLod.ClusterCulling)]
+                << YAML::Key << "ClusterThreshold" << YAML::Value << project.MeshLod.ClusterThreshold << YAML::EndMap;
         if (project.MeshLod.Bias != 0.f)
             out << YAML::Key << "MeshLodBias" << YAML::Value << project.MeshLod.Bias;
         if (project.MeshLod.ShadowBias != 1)

@@ -32,6 +32,7 @@ namespace Kans
         std::string                                                    DebugName {};
         bool                                Wireframe = false, WriteStencil = false;
         bool                                                           ParticleMesh   = false;
+        RenderHardware::Handle<RenderHardware::Buffer> ClusterIndices;
         size_t                                                         IndirectOffset = 0;
         std::optional<size_t>                                          IndirectCount;
         uint32_t                                                       IndirectCommands = 1, IndirectStride = 0;

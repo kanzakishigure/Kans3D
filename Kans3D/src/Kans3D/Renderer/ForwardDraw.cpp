@@ -209,6 +209,16 @@ namespace Kans
                                             }),
                              View.Draws.end());
         PreparedDrawAssets.clear();
+        // A lone section has no external occluder. For pooled views require a
+        // large section to amortize compute, then keep the smaller occluders
+        // with it to avoid splitting material batches and running both culls.
+        const auto threshold = poolGeometry ? (std::max)(128u, uint32_t(View.ClusterThreshold)) :
+                                              uint32_t(View.ClusterThreshold);
+        auto mode = View.ClusterCulling.value_or(ClusterMode::Off);
+        if (mode == ClusterMode::Auto &&
+            (View.Draws.size() < 2 || !View.Geometry.empty() || Samples != 1))
+            mode = ClusterMode::Off;
+        bool thresholdMet = false;
         const bool             streamTextures = Assets() && Assets()->IsStreamingTextures();
         glm::mat4              streamingViewProjection(1.f);
         float                  streamingProjectionScale = 0.f;
@@ -308,6 +318,45 @@ namespace Kans
             if (!PreparedDrawAssets.empty() && state.Shader && !draw.Mesh.Stream && !geometry->Skin &&
                 geometry->MorphTargets.empty() && !draw.Parameters)
                 PreparedDrawAssets[i] = {geometry, state.Bindings, state.Shader};
+            // Published products before v11 have no meshlet stream. Keep the derived data in memory only.
+            if (mode != ClusterMode::Off && !geometry->MeshletCount && geometry->DeferredSource &&
+                IsStandardShader(state.Bindings->Shader) && !IsTransparentMaterial(draw.Render.AlphaMode))
+                geometry->UploadMeshlets(BuildMeshlets(geometry->DeferredSource->GetGeometry()));
+            const auto count = mode == ClusterMode::Off ? 0u : geometry->SectionMeshlets(draw.Section, draw.Lod);
+            if (count &&
+                View.Pipeline == "Forward" && !debug && state.Shader &&
+                IsStandardShader(state.Bindings->Shader) && draw.Stencil == ModelStencilMode::Disabled &&
+                (draw.Render.AlphaMode == MaterialAlphaMode::Opaque || draw.Render.AlphaMode == MaterialAlphaMode::Mask))
+            {
+                if (geometry->Deformed)
+                    geometry->EnsureBuffers();
+                if (geometry->Meshlets)
+                {
+                    if (ClusterMeshes.empty())
+                        ClusterMeshes.resize(View.Draws.size());
+                    ClusterMeshes[i] = geometry;
+                    thresholdMet |= count >= threshold;
+                    if (!GpuCulling)
+                    {
+                        if (ClusterSource.empty())
+                            ClusterSource.resize(View.Draws.size());
+                        ClusterSource[i] = GpuMeshInstance::Make(draw.Transform, {}, 1, nullptr);
+                    }
+                    // Fold topology into the existing draw preparation traversal. Transforms for GPU
+                    // instances come from the dirty-slot camera source and do not invalidate this table.
+                    auto mixKey = [&](uint64_t word) { ClusterKey = (ClusterKey ^ word) * 1099511628211ull; };
+                    mixKey(i);
+                    mixKey(reinterpret_cast<uintptr_t>(geometry->Meshlets.get()));
+                    mixKey(uint64_t(draw.EntityID));
+                    mixKey(std::hash<AssetID>{}(draw.Material));
+                    mixKey(gpuCamera);
+                    mixKey(state.Instances);
+                    mixKey(uint64_t(draw.Section) << 16 | uint64_t(draw.Lod) << 8 | uint64_t(draw.Render.DoubleSided));
+                    const auto caps = GetDevice()->GetIndirectCapabilities();
+                    if (!caps.FirstInstance || !caps.MultiDraw || !caps.DrawCount)
+                        continue;
+                }
+            }
             if (state.Instances && !geometry->Skin && geometry->MorphTargets.empty() && !draw.Parameters)
             {
                 draw.InstanceMesh     = geometry;
@@ -335,6 +384,8 @@ namespace Kans
                 }
             }
         }
+        if (mode == ClusterMode::Auto && !thresholdMet)
+            ClusterMeshes.clear();
     }
 
     RenderFrame::DrawAssets RenderFrame::GetDrawAssets(const RenderView& view, size_t index, size_t& hits) const
@@ -449,8 +500,8 @@ namespace Kans
     void RenderFrame::PrepareCameraCulling(RenderGraph& graph)
     {
         KANS_PROFILE_SCOPE("Prepare camera culling");
-        if (!GpuCulling ||
-            std::none_of(View.Draws.begin(), View.Draws.end(), [](const auto& draw) { return draw.GpuCull; }))
+        if (!GpuCulling || (ClusterMeshes.empty() &&
+            std::none_of(View.Draws.begin(), View.Draws.end(), [](const auto& draw) { return draw.GpuCull; })))
             return;
         auto&                        source = GpuCulling->Camera;
         if (Assets() && GetDevice()->GetBindlessTextureLimit())
@@ -483,7 +534,7 @@ namespace Kans
         for (size_t i = 0; i < View.Draws.size(); ++i)
         {
             const auto& draw = View.Draws[i];
-            if (draw.GpuCull)
+            if (draw.GpuCull || (!ClusterMeshes.empty() && ClusterMeshes[i]))
                 instances[i] = GpuMeshInstance::Make(draw.Transform,
                                                      draw.HasWorldBounds ? draw.WorldBounds :
                                                                            draw.LocalBounds.Transformed(draw.Transform),
@@ -519,7 +570,8 @@ namespace Kans
         // Pool chunks contain the canonical static layout. The commands already
         // carry each mesh's section range, so no cached mesh pointer is needed.
         static const GpuMesh canonicalMesh;
-        m_Data.SetCullDraw(m_Cull->EndDraw(m_Draw));
+        if (!m_Data.ClusterIndices)
+            m_Data.SetCullDraw(m_Cull->EndDraw(m_Draw));
         m_Frame.Complete &= RecordBoundMaterialDraw(*m_Frame.Assets(), m_Commands, *m_Shader, canonicalMesh, m_Data);
         m_Shader = nullptr;
     }
@@ -538,7 +590,8 @@ namespace Kans
         if (!geometry)
         {
             Flush();
-            data.SetCullDraw(m_Cull->Add(
+            if (!data.ClusterIndices)
+                data.SetCullDraw(m_Cull->Add(
                 batch,
                 [&](size_t i) { return view.MaterialOrder[i].DrawIndex; },
                 section.FirstIndex,
@@ -555,6 +608,9 @@ namespace Kans
         // Shader, chunk, descriptor and all varying pipeline/engine state must agree.
         // The remaining engine resources and attachment formats are fixed in a rendering scope.
         if (!m_Shader || m_Data.Geometry->Indices != geometry->Indices || m_Shader != &shader ||
+            bool(m_Data.ClusterIndices) != bool(data.ClusterIndices) ||
+            (data.ClusterIndices && (m_Data.IndirectOffset + m_Data.IndirectCommands * m_Data.IndirectStride != data.IndirectOffset ||
+             uint64_t(m_Data.IndirectCommands) + data.IndirectCommands > m_Cull->MaxDrawCount())) ||
             m_Draw.Commands == m_Cull->MaxDrawCount() || m_Data.BindlessGroup != data.BindlessGroup ||
             (!bindless && m_Data.MaterialGroup != data.MaterialGroup) || m_ObjectRender != render ||
             m_Data.Render.TemporalResponse != data.Render.TemporalResponse || m_Data.FrameOffset != data.FrameOffset ||
@@ -568,9 +624,15 @@ namespace Kans
             m_Data.Geometry = shared;
             m_ObjectRender  = render;
             m_Draw          = m_Cull->BeginDraw();
+            if (data.ClusterIndices) m_Data.IndirectCommands = 0;
         }
         if (m_Retained.insert(geometry).second)
             m_Commands.Retain(shared);
+        if (data.ClusterIndices)
+        {
+            m_Data.IndirectCommands += data.IndirectCommands;
+            return;
+        }
         m_Cull->Append(
             m_Draw,
             batch,
@@ -1302,6 +1364,8 @@ namespace Kans
             bool       recorded  = false;
             uint32_t   calls     = 0;
             const auto triangles = uint64_t(mesh->IndexRange(draw.Section, draw.Lod).IndexCount / 3) * batch.Count();
+            if (primary && tag.empty())
+                BindClusters(item.DrawIndex, pass);
             if (gpu)
             {
                 submissions.Append(batch, *mesh, *shader, pass, object.MaterialRender);

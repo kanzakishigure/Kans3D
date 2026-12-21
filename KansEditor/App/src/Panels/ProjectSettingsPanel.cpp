@@ -107,6 +107,18 @@ namespace Kans
             else if (m_Page == Page::Rendering)
             {
                 auto settings = KansFileSystem::GetProjectMeshLodSettings();
+                if (PropertyGrid::BeginGroup("Geometry"))
+                {
+                    int mode = int(settings.ClusterCulling);
+                    if (PropertyGrid::Combo("Cluster culling", ClusterModes, 3, mode) |
+                        PropertyGrid::Int("Auto threshold", settings.ClusterThreshold, 1, 65536))
+                    {
+                        settings.ClusterCulling = ClusterMode(mode);
+                        KansFileSystem::SetProjectMeshLodSettings(settings);
+                        m_RenderPending = true;
+                    }
+                    PropertyGrid::EndGroup();
+                }
                 if (PropertyGrid::BeginGroup("Mesh LOD"))
                 {
                     const bool edited = PropertyGrid::Float("LOD bias", settings.Bias, .05f, -4.f, 4.f, "%.2f") |

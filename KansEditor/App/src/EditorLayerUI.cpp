@@ -14,6 +14,7 @@
 #include "UI/BloomSettingsWidget.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
+#include "UI/ClusterStatistics.h"
 #include "UI/Widgets.h"
 #include "UI/MainWindowCommands.h"
 
@@ -1318,6 +1319,7 @@ namespace Kans
 
         if (PropertyGrid::BeginCard("Render", ICON_FA_LAYER_GROUP, "Render"))
         {
+            DrawClusterStatistics(result.Stats.Clusters);
             if (PropertyGrid::BeginGroup("CPU"))
             {
                 PropertyGrid::Text("Sync / extract", ms(stats.WorldSyncExtractMilliseconds));

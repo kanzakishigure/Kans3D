@@ -135,10 +135,10 @@ namespace Kans
             // Byte offsets remain packed. Only pad the final storage word for uint loads.
             std::vector<uint32_t> words((data.Triangles.size() + 3) / 4);
             std::memcpy(words.data(), data.Triangles.data(), data.Triangles.size());
-            mesh.MeshletVertices = upload(data.Vertices, BufferUsage::Storage);
-            mesh.MicroIndices = upload(words, BufferUsage::Storage);
-            mesh.MeshletBounds = upload(data.Bounds, BufferUsage::Storage);
-            mesh.Meshlets = upload(data.Records, BufferUsage::Storage);
+            mesh.MeshletVertices = upload(data.Vertices, BufferUsage::Storage | BufferUsage::CopySource);
+            mesh.MicroIndices = upload(words, BufferUsage::Storage | BufferUsage::CopySource);
+            mesh.MeshletBounds = upload(data.Bounds, BufferUsage::Storage | BufferUsage::CopySource);
+            mesh.Meshlets = upload(data.Records, BufferUsage::Storage | BufferUsage::CopySource);
         }
 
         void UploadMeshStreams(const GpuMesh&                           mesh,
@@ -167,9 +167,7 @@ namespace Kans
                 return target;
             };
             UploadClusters(mesh, data.Meshlets, upload);
-            const auto vertexUsage   = data.Skin.empty() && data.MorphTargets.empty() ?
-                                           BufferUsage::Vertex :
-                                           BufferUsage::Vertex | BufferUsage::Storage;
+            const auto vertexUsage = BufferUsage::Vertex | BufferUsage::Storage | BufferUsage::CopySource;
             auto       vertexBuffer  = upload(vertices, vertexUsage);
             auto [indexStaging, indexBuffer] =
                 allocate(MeshIndexStreamSize(data) * sizeof(uint32_t), BufferUsage::Index);
@@ -183,7 +181,7 @@ namespace Kans
         }
     } // namespace
 
-    void GpuMesh::UploadMeshlets(const MeshletData& data)
+    void GpuMesh::UploadMeshlets(const MeshletData& data) const
     {
         MeshletRanges = data.Ranges;
         MeshletCount = uint32_t(data.Records.size());
@@ -218,7 +216,8 @@ namespace Kans
         return Vertices;
     }
 
-    std::variant<GpuMesh, AssetError> UploadMesh(const MeshData& data, std::shared_ptr<RenderHardware::Device> device)
+    static std::variant<GpuMesh, AssetError>
+    UploadMeshImpl(const MeshData& data, std::shared_ptr<RenderHardware::Device> device, bool writable)
     {
         KANS_PROFILE_SCOPE("Complete and upload mesh asset");
         auto valid = ValidateMeshData(data);
@@ -361,6 +360,10 @@ namespace Kans
                                                            RenderHardware::MemoryUsage::Upload});
             mesh.BindSmoothNormals->Write(0, data.SmoothNormals.data(), smooth->size() * sizeof((*smooth)[0]));
         }
+        // Meshlet traversal is spatial, so large immutable vertex streams must tolerate
+        // random fetches without going back across the host bus on discrete GPUs.
+        mesh.UseTransferUpload = !writable && !mesh.Deformed && vertices->size() * sizeof(MeshVertexData) >= 1024 * 1024 &&
+                                 RenderHardware::GetBackend() == RenderHardware::Backend::Vulkan;
         UploadMeshStreams(mesh, data, *vertices, *smooth);
         auto lines = UploadNormalLines(mesh, data, *vertices);
         if (!skinStream->empty())
@@ -435,6 +438,11 @@ namespace Kans
             mesh.BindPaletteData = identity;
         }
         return mesh;
+    }
+
+    std::variant<GpuMesh, AssetError> UploadMesh(const MeshData& data, std::shared_ptr<RenderHardware::Device> device)
+    {
+        return UploadMeshImpl(data, std::move(device), false);
     }
 
     const std::vector<glm::mat4>& RenderAssetCache::GetSkinningPaletteData(const Ref<const SkinningPose>& pose,
@@ -845,7 +853,7 @@ namespace Kans
                 }
             if (!e.Current)
             {
-                auto built = UploadMesh(d, GetDevice());
+                auto built = UploadMeshImpl(d, GetDevice(), true);
                 if (auto error = std::get_if<AssetError>(&built))
                 {
                     CORE_ERROR("Cloth stream upload: {}", error->Message);
@@ -879,6 +887,12 @@ namespace Kans
             e.Current->LocalBounds = d.LocalBounds;
             e.Current->Sections.resize(id.Stream->Section + 1);
             e.Current->Sections[id.Stream->Section] = d.Sections[0];
+            if (id.Stream->Section && !e.Current->MeshletRanges.empty())
+            {
+                const MeshIndexRange range {0,e.Current->MeshletCount};
+                e.Current->MeshletRanges.assign(id.Stream->Section + 1, {});
+                e.Current->MeshletRanges[id.Stream->Section] = range;
+            }
             e.Version                               = id.Stream->Version;
             return e.Current;
         }
@@ -906,7 +920,9 @@ namespace Kans
                         return *error;
                     auto metadata           = MeshMetadata(data, GetDevice());
                     metadata.DeferredSource = asset;
-                    metadata.UseTransferUpload = AsyncMaterialPipelines();
+                    metadata.UseTransferUpload = AsyncMaterialPipelines() ||
+                        (data.Vertices.size() * sizeof(MeshVertexData) >= 1024 * 1024 &&
+                         RenderHardware::GetBackend() == RenderHardware::Backend::Vulkan);
                     return metadata;
                 });
             if (mesh && requireBuffers)
@@ -1037,9 +1053,18 @@ namespace Kans
                                                                                  chunk.SmoothNormals,
                                                                                  uint32_t(index->Start),
                                                                                  int32_t(vertex->Start)});
-                geometry->Vertices->Write(
-                    vertex->Start * vertexStride, data.Vertices.data(), data.Vertices.size() * vertexStride);
-                WriteMeshIndices(*geometry->Indices, index->Start * indexStride, data);
+                // Pool leases share a destination buffer. Use the graphics queue for partial
+                // copies so live ranges never transfer ownership to a dedicated queue.
+                auto commands = device.CreateCommandList();
+                const size_t vertexBytes = data.Vertices.size() * vertexStride;
+                const size_t indexBytes = MeshIndexStreamSize(data) * indexStride;
+                auto staging = device.CreateBuffer(
+                    {vertexBytes + indexBytes, BufferUsage::CopySource, MemoryUsage::Upload});
+                staging->Write(0, data.Vertices.data(), vertexBytes);
+                WriteMeshIndices(*staging, vertexBytes, data);
+                commands->CopyBuffer(staging, 0, geometry->Vertices, vertex->Start * vertexStride, vertexBytes);
+                commands->CopyBuffer(staging, vertexBytes, geometry->Indices, index->Start * indexStride, indexBytes);
+                device.Submit(commands);
                 if (smooth)
                     geometry->SmoothNormals->Write(vertex->Start * smoothStride,
                                                    data.SmoothNormals.data(),
@@ -1066,13 +1091,13 @@ namespace Kans
             Chunk chunk {Ranges(vertexCapacity),
                          Ranges(indexCapacity),
                          device.CreateBuffer({vertexCapacity * vertexStride,
-                                              BufferUsage::Vertex,
-                                              MemoryUsage::Upload,
+                                              BufferUsage::Vertex | BufferUsage::CopyDestination,
+                                              MemoryUsage::DeviceLocal,
                                               "Static geometry vertices",
                                               true}),
                          device.CreateBuffer({indexCapacity * indexStride,
-                                              BufferUsage::Index,
-                                              MemoryUsage::Upload,
+                                              BufferUsage::Index | BufferUsage::CopyDestination,
+                                              MemoryUsage::DeviceLocal,
                                               "Static geometry indices",
                                               true}),
                          smooth ? device.CreateBuffer({vertexCapacity * smoothStride,

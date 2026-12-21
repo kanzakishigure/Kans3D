@@ -7,6 +7,7 @@
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "Kans3D/Renderer/Shading/SkinningSource.h"
 #include "RenderFrame.h"
+#include "Shading/MaterialPass.h"
 
 namespace Kans
 {
@@ -811,7 +812,7 @@ void main() {
             if (instanced ? !motionMatrices.empty() : object->Moving || drawStatic)
             {
                 const auto geometry =
-                    poolVelocity && draw.GpuCull && bindings == draw.InstanceBindings && shader == draw.InstanceShader ?
+                    poolVelocity && (!Clusters || !ClusterMeshes[item.DrawIndex]) && draw.GpuCull && bindings == draw.InstanceBindings && shader == draw.InstanceShader ?
                         GetCameraGeometry(item.DrawIndex, *mesh) :
                         nullptr;
                 if (geometry)
@@ -953,11 +954,24 @@ void main() {
                     // The same upload block can contain both uniform and vertex input.
                     commands->BindVertexBuffers({{3, instanceUpload.Buffer, instanceUpload.Offset}});
                 }
-                use({graph.ImportBuffer("Velocity indices", mesh->Indices), GraphAccess::IndexRead});
-                commands->BindIndexBuffer(mesh->Indices, IndexType::Uint32);
-                const auto section = mesh->IndexRange(draw.Section, draw.Lod);
-                commands->DrawIndexed(
-                    section.IndexCount, instanced ? uint32_t(motionMatrices.size()) : 1, section.FirstIndex);
+                if (!instanced && Clusters && ClusterMeshes[item.DrawIndex])
+                {
+                    MaterialPassData data;
+                    BindClusters(item.DrawIndex, data, true);
+                    use({graph.ImportBuffer("Velocity cluster indices", data.ClusterIndices), GraphAccess::IndexRead});
+                    use({graph.ImportBuffer("Velocity cluster draw", data.IndirectArguments), GraphAccess::IndirectRead});
+                    commands->BindIndexBuffer(data.ClusterIndices, IndexType::Uint32);
+                    commands->DrawIndexedIndirect(data.IndirectArguments, data.IndirectOffset,
+                                                  data.IndirectCommands, data.IndirectStride);
+                }
+                else
+                {
+                    use({graph.ImportBuffer("Velocity indices", mesh->Indices), GraphAccess::IndexRead});
+                    commands->BindIndexBuffer(mesh->Indices, IndexType::Uint32);
+                    const auto section = mesh->IndexRange(draw.Section, draw.Lod);
+                    commands->DrawIndexed(
+                        section.IndexCount, instanced ? uint32_t(motionMatrices.size()) : 1, section.FirstIndex);
+                }
                 ++Stats.VelocityDrawCalls;
                 ++drawsRecorded;
             }
