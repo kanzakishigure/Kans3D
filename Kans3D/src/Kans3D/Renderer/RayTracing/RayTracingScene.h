@@ -17,6 +17,36 @@ namespace Kans
     {
     friend struct RenderFrame;
     public:
+        enum class TraceKind
+        {
+            Shadow,
+            AO,
+            Reflection
+        };
+        struct TraceState
+        {
+            RenderHardware::Handle<RenderHardware::RayTracingPipeline> Pipeline;
+            RenderHardware::Handle<RenderHardware::ShaderBindingTable> Table;
+        };
+        struct MaterialHit
+        {
+            std::shared_ptr<const ShaderData> Program;
+            uint32_t                          Index;
+            bool                              Standard, Dither;
+            std::string                       Parameters;
+            bool                              operator==(const MaterialHit& rhs) const
+            {
+                return Program == rhs.Program && Index == rhs.Index && Standard == rhs.Standard &&
+                       Dither == rhs.Dither && Parameters == rhs.Parameters;
+            }
+        };
+        struct TraceCache;
+        struct TextureRows;
+        uint64_t   ShaderTableBuilds() const { return m_TableBuilds; }
+        uint64_t   ProxyWarnings() const { return m_ProxyWarnings; }
+        TraceState Trace(const RenderHardware::Handle<RenderHardware::ComputePipeline>& compute,
+                         TraceKind                                                      kind,
+                         const std::function<std::string()>&                            source);
         struct SectionInfo
         {
             glm::mat4 Transform;
@@ -37,9 +67,10 @@ namespace Kans
             uint32_t SurfaceIndex = UINT32_MAX;
             glm::vec4 Base {1}, Emission {0};
             uint32_t EmissionTexture = UINT32_MAX, NormalStride = 0;
-            uint64_t Normals = 0;
+            uint64_t  Normals = 0, Positions = 0;
+            float     Time = 0, Wetness = 0;
         };
-        static_assert(sizeof(GeometryRecord) == 96);
+        static_assert(sizeof(GeometryRecord) == 112);
         static bool          Available(const RenderHardware::Device&, const RenderWorld&);
         static bool          Declare(RenderGraph&,
                                      RenderWorld&,
@@ -57,6 +88,13 @@ namespace Kans
         const auto&          TopLevel() const { return m_Top; }
 
     private:
+        uint64_t m_TableBuilds = 0, m_ProxyWarnings = 0;
+        // Destroy all cached shader tables and libraries before the last device reference.
+        std::shared_ptr<RenderHardware::Device> m_Device;
+        bool                                    m_UsePipeline = false;
+        std::vector<MaterialHit>                m_Hits;
+        std::shared_ptr<TextureRows>            m_TextureRows;
+        std::map<RenderHardware::Handle<RenderHardware::ComputePipeline>, std::shared_ptr<TraceCache>> m_TraceCache;
         struct Bottom
         {
             RenderHardware::Handle<RenderHardware::AccelerationStructure> Structure;
@@ -76,7 +114,6 @@ namespace Kans
         };
         void                                    Prepare(RenderGraph&, RenderWorld&, const RenderView&, uint64_t serial);
         void                                    Debug(RenderGraph&, const RenderView&, ViewTarget&, GraphBuffer);
-        std::shared_ptr<RenderHardware::Device> m_Device;
         bool                                    m_Consumed = false;
         uint64_t                                m_Serial = 0, m_Preparation = 0;
         RayTracingStatistics                    m_Stats;

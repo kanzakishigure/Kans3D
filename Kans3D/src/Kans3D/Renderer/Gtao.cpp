@@ -203,8 +203,16 @@ namespace Kans
                     bindings     = device->CreateBindGroup(group);
                     lease->CacheGroup(std::string(bytes), bindings);
                 }
+                auto rt =
+                    i ? RayTracingScene::TraceState {} : scene->Trace(pipeline, RayTracingScene::TraceKind::AO, [&] {
+                        return std::string(settings.BentNormals ? "#define BENT\n" : "") + RayAOShaders::Common +
+                               RayAOShaders::Pass[0];
+                    });
                 auto pass = graph.AddPass(name, GraphPassKind::Compute, std::move(uses), [=](RenderGraphContext& c) {
-                    c.Commands.BindComputePipeline(pipeline);
+                    if (rt.Pipeline)
+                        c.Commands.BindRayTracingPipeline(rt.Pipeline);
+                    else
+                        c.Commands.BindComputePipeline(pipeline);
                     c.Commands.Retain(lease);
                     c.Commands.BindGroup(bindings);
                     if (!i && alpha)
@@ -213,7 +221,10 @@ namespace Kans
                         for (auto& image : scene->AlphaImages())
                             c.Commands.UseBindlessTexture(image);
                     }
-                    c.Commands.Dispatch((size.x + 7) / 8, (size.y + 7) / 8);
+                    if (rt.Table)
+                        c.Commands.TraceRays(rt.Table, size.x, size.y);
+                    else
+                        c.Commands.Dispatch((size.x + 7) / 8, (size.y + 7) / 8);
                 });
                 if (pass)
                     graph.OrderAfter(pass, pass - 1);

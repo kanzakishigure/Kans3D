@@ -1,0 +1,350 @@
+// Included inside namespace Kans.
+namespace
+{
+    void ReplaceRayText(std::string& code, const std::string& key, const std::string& replacement)
+    {
+        for (size_t pos = 0; (pos = code.find(key, pos)) != std::string::npos; pos += replacement.size())
+            code.replace(pos, key.size(), replacement);
+    }
+
+    std::string ExpandRayIncludes(std::string code)
+    {
+        for (size_t pos = 0; (pos = code.find("#include <Kans3D/", pos)) != std::string::npos;)
+        {
+            auto end     = code.find('>', pos);
+            auto name    = code.substr(pos + 10, end - pos - 10);
+            auto include = FindEngineShaderInclude(name);
+            if (!include)
+                throw std::runtime_error("Missing ray include " + name);
+            code.replace(pos, end - pos + 1, *include);
+        }
+        return code;
+    }
+
+    constexpr char RayHeader[] = R"(#version 460
+#extension GL_EXT_ray_tracing : require
+#define KANS_PIPELINE
+#define KANS_RAY_GEOMETRY
+#include <Kans3D/RayQuery.glsl>
+#include <Kans3D/Surface.glsl>
+struct HitPayload { KansPackedSurface value; float t; uint front; };
+)";
+    constexpr char RayCalls[]  = R"(
+layout(location=0) rayPayloadEXT float blocker;
+#ifdef KANS_HIT_LIGHTING
+layout(location=1) rayPayloadEXT HitPayload kansPayload;
+#endif
+bool KansAnyHit(accelerationStructureEXT top,uint mask,vec3 o,float lo,vec3 d,float hi) {
+    blocker=1.;
+    traceRayEXT(top,gl_RayFlagsTerminateOnFirstHitEXT|gl_RayFlagsSkipClosestHitShaderEXT,mask,0,1,0,o,lo,d,hi,0);
+    return blocker>=0.;
+}
+bool KansAnyHit(accelerationStructureEXT top,uint mask,vec3 o,float lo,vec3 d,float hi,out float t) {
+    // Soft shadows need the first accepted blocker's distance for penumbra filtering.
+    traceRayEXT(top,gl_RayFlagsTerminateOnFirstHitEXT,mask,0,1,0,o,lo,d,hi,0);
+    t=blocker;
+    return t>=0.;
+}
+bool KansClosestHit(accelerationStructureEXT top,uint mask,vec3 o,float lo,vec3 d,float hi,uint flags,out KansRayHit h) {
+#ifdef KANS_HIT_LIGHTING
+    traceRayEXT(top,flags,mask,0,1,1,o,lo,d,hi,1);
+    h.t=kansPayload.t;
+    h.frontFace=kansPayload.front!=0;
+#else
+    // AO weights the nearest committed intersection, not the first traversal candidate.
+    traceRayEXT(top,flags,mask,0,1,0,o,lo,d,hi,0);
+    h.t=blocker;
+#endif
+    return h.t>=0.;
+}
+)";
+    constexpr char HitInput[]  = R"(
+layout(shaderRecordEXT,std430) buffer Record { uint materialIndex; uint dither; };
+hitAttributeEXT vec2 bary;
+vec3 readVector(KansVertices stream,uint offset) {
+    return vec3(stream.values[offset],stream.values[offset+1],stream.values[offset+2]);
+}
+KansSurfaceInput reconstruct(KansGeometry g) {
+    vec3 weights=vec3(1.-bary.x-bary.y,bary);
+    vec3 n=vec3(0), positions[3];
+    vec4 color=vec4(0), tangent=vec4(0);
+    vec2 uv=vec2(0);
+    for(uint j=0;j<3;j++) {
+        uint ix=KansVertex(g,3u*gl_PrimitiveID+j);
+        uint start=ix*g.stride/4;
+        positions[j]=readVector(g.positions,ix*g.normalStride/4);
+        n+=weights[j]*readVector(g.normals,ix*g.normalStride/4);
+        uint u=start+g.uvOffset/4;
+        uv+=weights[j]*vec2(g.vertices.values[u],g.vertices.values[u+1]);
+        if(g.stride>=64) {
+            color+=weights[j]*vec4(readVector(g.vertices,start+8),g.vertices.values[start+11]);
+            tangent+=weights[j]*vec4(readVector(g.vertices,start+12),g.vertices.values[start+15]);
+        }
+    }
+    mat3 normalMatrix=transpose(mat3(gl_WorldToObjectEXT));
+    vec3 geom=normalize(normalMatrix*cross(positions[1]-positions[0],positions[2]-positions[0]));
+    n=normalize(normalMatrix*n);
+    if(dot(n,gl_WorldRayDirectionEXT)>0.) n=-n;
+    vec3 t=mat3(gl_ObjectToWorldEXT)*tangent.xyz;
+    t-=n*dot(n,t);
+    t=length(t)>1e-5?normalize(t):vec3(0);
+    return KansSurfaceInput(gl_WorldRayOriginEXT+gl_HitTEXT*gl_WorldRayDirectionEXT,geom,n,
+        mat3(t,cross(n,t)*sign(tangent.w),n),uv,color,mat4(gl_ObjectToWorldEXT),
+        gl_InstanceCustomIndexEXT,g.time,-gl_WorldRayDirectionEXT,gl_HitKindEXT==gl_HitKindFrontFacingTriangleEXT);
+}
+)";
+    constexpr char HitMain[]   = R"(
+#ifndef ANY_HIT
+layout(location=1) rayPayloadInEXT HitPayload result;
+#endif
+void main(){
+    KansGeometry g=sections[records[gl_InstanceCustomIndexEXT].z+gl_GeometryIndexEXT];
+#ifdef FAST_ALPHA
+#ifdef DITHER_ALPHA
+    if(g.alphaMaterial!=0xffffffffu) {
+        uint first=3u*gl_PrimitiveID;
+        vec2 uv=KansUV(g,first)*(1.-bary.x-bary.y)+KansUV(g,first+1)*bary.x+KansUV(g,first+2)*bary.y;
+        KansStandardMaterial row=kans_Materials[g.alphaMaterial];
+        uv=uv*row.Parameters.UVTiling+row.Parameters.UVOffset;
+        float alpha=g.factor*textureLod(kans_MaterialTextures[nonuniformEXT(row.Textures.x)],uv,0.).a;
+        float threshold=fract(52.982*fract(dot(vec2(gl_LaunchIDEXT.xy),vec2(.06711,.00583))+g.time));
+        if(alpha<threshold) ignoreIntersectionEXT;
+    }
+#else
+    if(!KansAlphaPass(gl_InstanceCustomIndexEXT,gl_GeometryIndexEXT,gl_PrimitiveID,bary)) ignoreIntersectionEXT;
+#endif
+#else
+    KansSurfaceInput i=reconstruct(g);
+#ifdef KANS_EVALUATE
+    KansSurface s=KANS_EVALUATE(i);
+#else
+    KansSurface s=KansDefaultSurface(i);
+    s.BaseColor=g.baseColor.rgb;
+    s.Emission=g.emission.rgb*g.emission.a;
+#endif
+#ifdef ANY_HIT
+    float threshold=s.AlphaClip;
+    if(dither!=0u) threshold=fract(52.982*fract(dot(vec2(gl_LaunchIDEXT.xy),vec2(.06711,.00583))+g.time));
+    if(s.Opacity<threshold) ignoreIntersectionEXT;
+#else
+    result.value=KansPackSurface(s);
+    result.t=gl_HitTEXT;
+    result.front=uint(i.FrontFace);
+#endif
+#endif
+}
+)";
+} // namespace
+
+struct RayTracingScene::TraceCache
+{
+    RH::RayTracingPipelineDesc                             Desc;
+    std::map<std::tuple<const ShaderData*, bool, bool>, uint32_t> Groups;
+    std::vector<std::shared_ptr<const ShaderData>>         Owners;
+    std::vector<MaterialHit>                               Rows;
+    TraceState                                             State;
+};
+
+RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputePipeline>& compute,
+                                                   TraceKind                              kind,
+                                                   const std::function<std::string()>&    source)
+{
+    if (!m_UsePipeline)
+        return {};
+    auto& cache = m_TraceCache[compute];
+    if (!cache)
+        cache = std::make_shared<TraceCache>();
+    auto& c = *cache;
+    if (c.State.Table && c.Rows == m_Hits)
+        return c.State;
+    auto&      d          = c.Desc;
+    const bool reflection = kind == TraceKind::Reflection;
+    const bool textures   = compute->GetDesc().GroupLayouts.size() > 1;
+    auto       compile    = [&](ShaderProductStage stage, const std::string& code) {
+        return m_Device->CreateShader(
+            RH::CompileRayTracingShader(stage, ExpandRayIncludes(code), compute->GetDesc().DebugName));
+    };
+    using Stage = ShaderProductStage;
+    if (!d.RayGeneration)
+    {
+        d.DebugName         = compute->GetDesc().DebugName;
+        d.GroupLayouts      = compute->GetDesc().GroupLayouts;
+        d.PushConstantBytes = compute->GetDesc().PushConstantBytes;
+        d.PayloadBytes      = reflection ? 72 : 4;
+        std::string body    = source();
+        ReplaceRayText(body, "#version 460", "");
+        ReplaceRayText(body, "#include <Kans3D/RayQuery.glsl>", "");
+        ReplaceRayText(body, "layout(local_size_x=8,local_size_y=8) in;", "");
+        ReplaceRayText(body, "gl_GlobalInvocationID", "gl_LaunchIDEXT");
+        auto header = std::string(RayHeader);
+        if (reflection)
+            header += "#define KANS_HIT_LIGHTING\n";
+        d.RayGeneration = compile(Stage::RayGeneration, header + RayCalls + body);
+        d.Miss.push_back(compile(
+            Stage::Miss, std::string(RayHeader) + "layout(location=0) rayPayloadInEXT float t; void main(){t=-1.;}"));
+        if (reflection)
+            d.Miss.push_back(
+                compile(Stage::Miss,
+                        std::string(RayHeader) +
+                            "layout(location=1) rayPayloadInEXT HitPayload h; void main(){h.t=-1.;h.front=0;}"));
+    }
+    RH::ShaderBindingTableDesc table;
+    for (uint32_t i = 0; i < d.Miss.size(); ++i)
+        table.Miss.push_back({1 + i});
+    bool link = !c.State.Pipeline;
+    for (const auto& row : m_Hits)
+    {
+        auto       key      = row.Program.get();
+        const auto identity = std::make_tuple(row.Standard ? nullptr : key, row.Standard, row.Dither);
+        auto       found    = c.Groups.find(identity);
+        if (found == c.Groups.end())
+        {
+            const bool  custom = key && !key->RaySurfaceSource.empty();
+            std::string header = RayHeader;
+            if (row.Dither) header += "#define DITHER_ALPHA\n";
+            if (textures)
+                header.insert(header.find("#define KANS_PIPELINE"), "#define KANS_RAY_ALPHA\n");
+            std::string code = header + HitInput;
+            if (custom)
+            {
+                auto body = key->RaySurfaceSource;
+                // A material's std140 block follows the 16-byte record prefix.
+                // Preserve its field offsets and instance name (including Toon).
+                // Texture rows follow the material binding order, including gaps in
+                // descriptor binding numbers. Resolve names once, at library creation.
+                std::map<unsigned, std::string> samplers;
+                while (true)
+                {
+                    const auto sampler = body.find("uniform sampler2D ");
+                    if (sampler == std::string::npos)
+                        break;
+                    const auto start = body.rfind("layout", sampler);
+                    const auto slot  = body.find("binding", start);
+                    const auto end   = body.find(';', sampler);
+                    const auto first = body.find_first_not_of(" \t", sampler + 18);
+                    auto       name  = body.substr(first, body.find_first_of(" ;\t", first) - first);
+                    samplers.emplace(std::stoul(body.substr(body.find('=', slot) + 1)), name);
+                    body.erase(start, end - start + 1);
+                }
+                std::string index   = "materialIndex";
+                auto        uniform = body.find("uniform ");
+                if (uniform != std::string::npos && body.find('{', uniform) < body.find(';', uniform))
+                {
+                    auto start    = body.rfind("layout", uniform);
+                    auto brace    = body.find('{', uniform);
+                    auto instance = body.find_first_not_of(" \t\r\n", body.find('}', brace) + 1);
+                    index         = body[instance] == ';' ?
+                                        "kansHeader.x" :
+                                        body.substr(instance, body.find_first_of(" ;\t\r\n", instance) - instance) +
+                                            ".kansHeader.x";
+                    body.replace(start,
+                                 brace - start + 1,
+                                 "layout(shaderRecordEXT,std140) buffer MaterialRecord { uvec4 kansHeader;");
+                    ReplaceRayText(code,
+                                   "layout(shaderRecordEXT,std430) buffer Record { uint materialIndex; uint dither; };",
+                                   "#define dither " + index.substr(0, index.size() - 1) + "y");
+                }
+                if (!samplers.empty())
+                {
+                    if (!textures || samplers.size() > 11)
+                        throw std::runtime_error("Material hit samplers exceed the available texture row");
+                    unsigned slot = 0;
+                    for (const auto& [binding, name] : samplers)
+                    {
+                        const auto group = slot < 4 ? "Textures" : slot < 8 ? "EmissiveTexture" : "SurfaceTextures";
+                        code += "\n#undef " + name + "\n#define " + name +
+                                " kans_MaterialTextures[nonuniformEXT(kans_Materials[" + index + "]." + group + "[" +
+                                std::to_string(slot % 4) + "])]\n";
+                        ++slot;
+                    }
+                }
+                code += "\n#extension GL_GOOGLE_cpp_style_line_directive : enable\n" + body;
+            }
+            else if (row.Standard && textures && reflection)
+            {
+                // Standard's reflection override matches the shared GI hit-lighting
+                // contract. Avoid fetching lobes the current lighting does not consume.
+                code += R"(
+#define KANS_EVALUATE SurfaceRayTraced
+KansSurface SurfaceRayTraced(KansSurfaceInput i) {
+    KansSurface s=KansDefaultSurface(i);
+    KansGeometry g=sections[records[i.InstanceIndex].z+gl_GeometryIndexEXT];
+    KansStandardMaterial row=kans_Materials[materialIndex];
+    s.BaseColor=row.Parameters.BaseColor.rgb*textureLod(kans_MaterialTextures[nonuniformEXT(row.Textures.x)],i.UV0,0.).rgb;
+    s.Emission=row.Parameters.EmissiveColor*row.Parameters.EmissiveIntensity;
+    if(g.emissionTexture!=0xffffffffu)
+        s.Emission*=textureLod(kans_MaterialTextures[nonuniformEXT(g.emissionTexture)],i.UV0,0.).rgb;
+    if(row.Parameters.TransmissionEnabled>=.5) {
+        vec2 st=i.UV0*row.Parameters.UVTiling+row.Parameters.UVOffset;
+        s.Transmission=row.Parameters.TransmissionColor*row.Parameters.TransmissionStrength*
+            textureLod(kans_MaterialTextures[nonuniformEXT(row.SurfaceTextures.w)],st,0.).rgb;
+    }
+    return s;
+}
+)";
+            }
+            else if (key && !key->HasSurface)
+            {
+                // Debug names can be empty or shared. Deduplicate across passes
+                // by loaded program without keeping unloaded shader data alive.
+                using Program = std::weak_ptr<const ShaderData>;
+                static std::mutex guard;
+                static std::set<Program, std::owner_less<Program>> warned;
+                std::lock_guard lock(guard);
+                for (auto it = warned.begin(); it != warned.end();)
+                    it = it->expired() ? warned.erase(it) : std::next(it);
+                if (warned.emplace(row.Program).second)
+                {
+                    ++m_ProxyWarnings;
+                    if (Log::GetCoreLogger())
+                        CORE_WARN("Ray tracing: Base-colour proxy for {}", key->DebugName);
+                }
+            }
+            RH::RayTracingHitGroup hit;
+            hit.ClosestHit =
+                compile(Stage::ClosestHit,
+                        reflection ? code + HitMain :
+                                     std::string(RayHeader) +
+                                         "layout(location=0) rayPayloadInEXT float t; void main(){t=gl_HitTEXT;}");
+            if (custom || textures)
+                hit.AnyHit = compile(Stage::AnyHit,
+                                     (custom ? code : header + HitInput + "#define FAST_ALPHA\n") +
+                                         "#define ANY_HIT\n" + HitMain);
+            if (m_Device->GetRayTracingCapabilities().PipelineLibrary)
+            {
+                RH::RayTracingPipelineDesc lib;
+                lib.Library           = true;
+                lib.GroupLayouts      = d.GroupLayouts;
+                lib.PushConstantBytes = d.PushConstantBytes;
+                lib.PayloadBytes      = d.PayloadBytes;
+                lib.HitGroups.push_back(hit);
+                d.Libraries.push_back(m_Device->CreateRayTracingPipeline(lib));
+            }
+            else
+                d.HitGroups.push_back(hit);
+            c.Owners.push_back(row.Program);
+            found = c.Groups.emplace(identity, uint32_t(1 + d.Miss.size() + c.Groups.size())).first;
+            link  = true;
+        }
+        RH::ShaderRecord record {found->second};
+        // Standard visibility reads the alpha row from the existing geometry
+        // table. No inline data is needed, so the common case fits a single handle.
+        if (!reflection && (!key || key->RaySurfaceSource.empty()))
+        {
+            table.Hit.push_back(std::move(record));
+            continue;
+        }
+        uint32_t         data[] = {row.Index, uint32_t(row.Dither)};
+        record.Data.resize(row.Parameters.empty() ? sizeof(data) : 16 + row.Parameters.size());
+        if (!row.Parameters.empty())
+            std::memcpy(record.Data.data() + 16, row.Parameters.data(), row.Parameters.size());
+        std::memcpy(record.Data.data(), data, sizeof(data));
+        table.Hit.push_back(std::move(record));
+    }
+    if (link)
+        c.State.Pipeline = m_Device->CreateRayTracingPipeline(d);
+    c.State.Table = m_Device->CreateShaderBindingTable(c.State.Pipeline, table);
+    ++m_TableBuilds;
+    c.Rows = m_Hits;
+    return c.State;
+}

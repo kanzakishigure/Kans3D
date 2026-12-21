@@ -337,7 +337,7 @@ namespace Kans
         const auto& camera = View.Scene.sceneCamera;
         Constants   pc {glm::inverse(SceneProjection() * camera.viewMatrix),
                         {camera.Position, 1},
-                        {int(s.Frame % 4096), int(std::clamp(cfg.SamplesPerPixel, 1u, 4u)), 0, 0}};
+                        {int(s.Frame % 4096), int(std::clamp(cfg.SamplesPerPixel, 1u, 4u)), 0, int(cfg.Denoise)}};
         auto        depth  = RayDepth ? RayDepth : Output.GetDepth();
         auto        normal = RayNormals ? RayNormals : Output.GetNormalRoughness();
         auto        run    = [&](int                         index,
@@ -407,9 +407,16 @@ namespace Kans
                     {device->CreateShader(std::get<ShaderData>(built)), layouts, sizeof(pc), name});
             }
             auto     group  = device->CreateBindGroup({pipeline->GetDesc().GroupLayouts.front(), entries});
+            auto     rt     = trace ? scene->Trace(pipeline,
+                                                   RayTracingScene::TraceKind::Shadow,
+                                                   [&] { return std::string(Common) + body; }) :
+                                      RayTracingScene::TraceState {};
             uint32_t slices = stats.Selected;
             graph.AddPass(name, GraphPassKind::Compute, std::move(uses), [=](RenderGraphContext& c) {
-                c.Commands.BindComputePipeline(pipeline);
+                if (rt.Pipeline)
+                    c.Commands.BindRayTracingPipeline(rt.Pipeline);
+                else
+                    c.Commands.BindComputePipeline(pipeline);
                 c.Commands.BindGroup(group);
                 if (trace && scene->m_Materials)
                 {
@@ -418,7 +425,10 @@ namespace Kans
                         c.Commands.UseBindlessTexture(image);
                 }
                 c.Commands.PushConstants(0, &pc, sizeof(pc));
-                c.Commands.Dispatch((size.x + 7) / 8, (size.y + 7) / 8, slices);
+                if (rt.Table)
+                    c.Commands.TraceRays(rt.Table, size.x, size.y, slices);
+                else
+                    c.Commands.Dispatch((size.x + 7) / 8, (size.y + 7) / 8, slices);
             });
         };
         BindGroupEntry top {0};

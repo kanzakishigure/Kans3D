@@ -218,6 +218,7 @@ namespace Kans
         ShaderProgramCode RenderTextureCode;
         bool HasSurface = false;
         std::string RayTracingWarning;
+        std::string RaySurfaceSource;
     };
     std::variant<std::vector<ShaderStageReflection>, AssetError> InspectShaderProgram(const ShaderProgramCode& code);
     class ShaderDataAsset                                        final : public Asset

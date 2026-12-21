@@ -248,7 +248,7 @@ namespace Kans
         }
 
         std::string CheckSurface(ShaderInputs& inputs, const ShaderStageSource& source,
-                                 const std::string& manifest, bool discoverOnly)
+                                 const std::string& manifest, bool discoverOnly, std::string* hitSource = nullptr)
         {
             const bool alternate = !source.SurfaceRT.empty();
             const auto file = alternate ? source.SurfaceRT : source.Path.ToString();
@@ -268,6 +268,16 @@ namespace Kans
                 {
                     RenderHardware::CompileRayTracingShader(ShaderProductStage::ClosestHit,
                         std::string(expanded.cbegin(), expanded.cend()), file);
+                    if (hitSource)
+                    {
+                        std::string body(expanded.cbegin(), expanded.cend());
+                        body.resize(body.rfind("void main"));
+                        // Discard the probe's common contract. The renderer supplies it
+                        // before embedding this preprocessed material in either hit stage.
+                        auto contextEnd = body.find('}', body.find("struct KansLightingContext"));
+                        body.erase(0, body.find(';', contextEnd) + 1);
+                        *hitSource = body + "\n#define KANS_EVALUATE " + entry + "\n";
+                    }
                     return {};
                 }
                 catch (const std::invalid_argument& e) { error = e.what(); }
@@ -357,7 +367,7 @@ namespace Kans
                 if (shader.HasSurface)
                 {
                     const auto& surface = stages.back();
-                    shader.RayTracingWarning = CheckSurface(inputs, surface, primaryName, discoverOnly);
+                    shader.RayTracingWarning = CheckSurface(inputs, surface, primaryName, discoverOnly, &shader.RaySurfaceSource);
                     const auto generate = [&](ShaderProgramCode* target, const std::string& tag) {
                         std::string vertex = ShaderText::StandardVertex;
                         vertex.insert(vertex.find('\n') + 1, "#define KANS_CUSTOM_SURFACE\n");
@@ -538,7 +548,7 @@ namespace Kans
                                                   shader.OutputSpace,
                                                   shader.Domain,
                                                   shader.PostStage,
-                                                  shader.RenderTextureCode, shader.HasSurface, shader.RayTracingWarning);
+                                                  shader.RenderTextureCode, shader.HasSurface, shader.RayTracingWarning, shader.RaySurfaceSource);
         if (auto* error = std::get_if<AssetError>(&encoded))
             return *error;
         const auto& bytes = std::get<std::vector<std::byte>>(encoded);
@@ -581,7 +591,7 @@ namespace Kans
                                                       shader.OutputSpace,
                                                       shader.Domain,
                                                       shader.PostStage,
-                                                      shader.RenderTextureCode, shader.HasSurface, shader.RayTracingWarning);
+                                                      shader.RenderTextureCode, shader.HasSurface, shader.RayTracingWarning, shader.RaySurfaceSource);
             if (auto* error = std::get_if<AssetError>(&encoded))
                 return std::move(*error);
             auto allocated = AllocateLocalIDs(context.PreviousLocalIDs, {"shader:root"});

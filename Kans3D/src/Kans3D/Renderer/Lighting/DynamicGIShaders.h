@@ -76,6 +76,11 @@ vec3 normalAt(KansGeometry g,uint i) {
     return vec3(g.normals.values[b],g.normals.values[b+1],g.normals.values[b+2]);
 }
 vec3 shade(KansRayHit h,vec3 p,vec3 d) {
+#ifdef KANS_HIT_LIGHTING
+    KansSurface material=KansUnpackSurface(kansPayload.value);
+    vec3 n=material.Normal, base=material.BaseColor, emission=material.Emission;
+    vec3 backlight=material.Transmission;
+#else
     KansGeometry g=sections[records[h.customIndex].z+h.geometry];
     uint i=h.primitive*3u;
     vec3 b=vec3(1.-h.barycentrics.x-h.barycentrics.y,h.barycentrics);
@@ -95,6 +100,7 @@ vec3 shade(KansRayHit h,vec3 p,vec3 d) {
         }
     }
     if(g.emissionTexture!=0xffffffffu) emission*=textureLod(kans_MaterialTextures[nonuniformEXT(g.emissionTexture)],uv,0.).rgb;
+#endif
 #endif
     vec3 lit=vec3(0);
     for(int k=-1;k<limits.y;++k) {

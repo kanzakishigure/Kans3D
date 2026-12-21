@@ -82,8 +82,26 @@ vec4 sun=p.sunDir, power=p.sunPower;
             auto pos = ssr.find(first);
             source += ssr.substr(pos, ssr.find(last, pos) - pos);
         };
-        append("vec3 unproject(", "// Velocity");
-        append("float distribution(", "void main()");
+        // Receiver tangents subtract adjacent unprojected positions. Keep
+        // their multiply-add order identical before taking the difference.
+        source += R"(
+vec3 unproject(vec2 uv,float z) {
+    precise vec4 q=fma(p.inverseProjection[0],vec4(uv.x*2-1),
+                   fma(p.inverseProjection[1],vec4(uv.y*2-1),
+                   fma(p.inverseProjection[2],vec4(z),p.inverseProjection[3])));
+    return q.xyz*(1./q.w);
+}
+)";
+        append("vec3 normalAt(vec2", "// Velocity");
+        append("float distribution(", "float ign(");
+        // Keep contraction of the interleaved gradient noise identical across
+        // compute and raygen. An ulp before fract can select another VNDF sample.
+        source += R"(
+float ign(vec2 pixel) {
+    precise float phase=pixel.x*.06711056+pixel.y*.00583715;
+    return fract(52.9829189*fract(phase));
+}
+)";
         source += R"(
 // Use the nearer depth neighbour on each axis to avoid crossing silhouettes.
 vec3 receiverTangent(vec2 uv,vec2 delta,vec3 origin) {
@@ -103,7 +121,7 @@ void main() {
     // A half-resolution texel can lie on a full-resolution pixel boundary.
     // Reconstruct at the centre of the same texel as the nearest depth sample.
     vec2 extent=vec2(textureSize(Normal,0));
-    uv=(floor(uv*extent)+.5)/extent;
+    uv=(floor(uv*extent)+.5)*(1./extent);
     vec4 packed=textureLod(Normal,uv,0);
     float depth=textureLod(HiZ,uv,0).r, roughness=packed.b;
     if((packed.a!=1 && packed.a!=3) || depth>=1 || roughness>p.shape.y || textureLod(Surface,uv,0).a<.5) return;
@@ -124,7 +142,12 @@ void main() {
     vec3 plane=cross(dx,dy);
     vec3 geometric=dot(plane,plane)>0 ? normalize(plane) : n;
     if(dot(geometric,v)<0) geometric=-geometric;
-    vec3 start=origin+geometric*.002, world=(p.inverseView*vec4(start,1)).xyz;
+    precise vec3 start=origin+geometric*.002;
+    // Fix the accumulation order across compute and raygen. Small origin
+    // differences near the receiver can turn self-intersections into misses.
+    precise vec3 world=fma(p.inverseView[0].xyz,vec3(start.x),
+                       fma(p.inverseView[1].xyz,vec3(start.y),
+                       fma(p.inverseView[2].xyz,vec3(start.z),p.inverseView[3].xyz)));
     vec3 sum=vec3(0);
     int hits=0;
     // Retain the existing raster fallback for rough IBL and equal intensities.
@@ -133,12 +156,12 @@ void main() {
     vec4 endpoint=vec4(0);
     for(int i=0;i<p.counts.x;++i) {
         float frame=mod(p.shape.x+17*i,64.);
-        vec2 random=vec2(ign(vec2(id)+frame*vec2(5.588238,5.588238)),
+        precise vec2 random=vec2(ign(vec2(id)+frame*vec2(5.588238,5.588238)),
                          ign(vec2(id.yx)+frame*vec2(13.371,7.173)+19));
         vec3 h=roughness==0?n:basis*vndf(transpose(basis)*v,roughness,random);
         vec3 direction=reflect(-v,h);
         if(dot(n,direction)<=0) direction=reflect(-v,n);
-        vec3 d=mat3(p.inverseView)*direction;
+        precise vec3 d=mat3(p.inverseView)*direction;
         KansRayHit hit;
         // A perturbed shading normal can send even a valid VNDF sample through the receiver.
         bool found=dot(geometric,direction)>0 && KansClosestHit(scene,0x07u,world,.001,d,p.shape.z,0u,hit);
@@ -309,11 +332,16 @@ void main() {
             pipeline =
                 device->CreateComputePipeline({device->CreateShader(std::get<ShaderData>(built)), layouts, 0, name});
         }
+        auto rt = scene->Trace(
+            pipeline, RayTracingScene::TraceKind::Reflection, [&] { return ReflectionShader(false, cubeArrays); });
         graph.AddPass(
             name, GraphPassKind::Compute, uses, [=, nearest = state.ReflectionSampler](RenderGraphContext& c) mutable {
                 for (uint32_t i = 0; i < 3; ++i)
                     entries[9 + i] = {9 + i, {}, 0, 0, c.Texture(inputs[i]), nearest};
-                c.Commands.BindComputePipeline(pipeline);
+                if (rt.Pipeline)
+                    c.Commands.BindRayTracingPipeline(rt.Pipeline);
+                else
+                    c.Commands.BindComputePipeline(pipeline);
                 c.Commands.BindGroup(c.Device.CreateBindGroup({pipeline->GetDesc().GroupLayouts.front(), entries}));
                 if (scene->m_Materials)
                 {
@@ -321,7 +349,10 @@ void main() {
                     for (auto& image : scene->m_Images)
                         c.Commands.UseBindlessTexture(image);
                 }
-                c.Commands.Dispatch((size.x + 7) / 8, (size.y + 7) / 8, 1);
+                if (rt.Table)
+                    c.Commands.TraceRays(rt.Table, size.x, size.y, 1);
+                else
+                    c.Commands.Dispatch((size.x + 7) / 8, (size.y + 7) / 8, 1);
             });
         s.Pending.push_back(slot.Read);
         graph.AddPass(

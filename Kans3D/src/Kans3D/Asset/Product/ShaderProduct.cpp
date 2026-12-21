@@ -64,7 +64,7 @@ namespace Kans
                         ShaderDomain                               domain,
                         PostProcessStage                           postStage,
                         const ShaderProgramCode&                   renderTexture,
-                        bool hasSurface, const std::string& warning)
+                        bool hasSurface, const std::string& warning, const std::string& hitSource)
     {
         if (uint32_t(domain) > 1 || uint32_t(postStage) > 1 || (domain == ShaderDomain::PostProcess && !passes.empty()))
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader domain/stage"};
@@ -213,6 +213,9 @@ namespace Kans
             Write(bytes, uint32_t(warning.size()));
             const auto* first = reinterpret_cast<const std::byte*>(warning.data());
             bytes.insert(bytes.end(), first, first + warning.size());
+            Write(bytes, uint32_t(hitSource.size()));
+            auto source = reinterpret_cast<const std::byte*>(hitSource.data());
+            bytes.insert(bytes.end(), source, source + hitSource.size());
         }
         if (bytes.size() > MaximumBytes)
             return AssetError {AssetErrorCode::InvalidArgument, "Shader Product exceeds byte budget"};
@@ -461,11 +464,21 @@ namespace Kans
             if (size - size_t(cursor - bytes) < 4)
                 return AssetError {AssetErrorCode::InvalidData, "Missing surface metadata"};
             const auto count = Read(cursor);
-            if (count > 4096 || count != size - size_t(cursor - bytes))
+            if (count > 4096 || count > size - size_t(cursor - bytes))
                 return AssetError {AssetErrorCode::InvalidData, "Invalid surface diagnostic"};
             result.HasSurface = true;
             result.RayTracingWarning.assign(reinterpret_cast<const char*>(cursor), count);
             cursor += count;
+            if (version >= 11)
+            {
+                if (size - size_t(cursor - bytes) < 4)
+                    return AssetError {AssetErrorCode::InvalidData, "Missing hit source"};
+                auto length = Read(cursor);
+                if (length != size - size_t(cursor - bytes))
+                    return AssetError {AssetErrorCode::InvalidData, "Invalid hit source"};
+                result.RaySurfaceSource.assign(reinterpret_cast<const char*>(cursor), length);
+                cursor += length;
+            }
         }
         if (size_t(cursor - bytes) != size)
             return AssetError {AssetErrorCode::InvalidData, "Trailing Shader Product bytes"};

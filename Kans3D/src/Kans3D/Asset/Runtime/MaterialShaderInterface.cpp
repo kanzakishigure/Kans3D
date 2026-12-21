@@ -61,7 +61,9 @@ float KansRainExposure(vec3 world) {
                 },
                 {"Kans3D/RayQuery.glsl", R"(#ifndef KANS_RAY_QUERY_GLSL
 #define KANS_RAY_QUERY_GLSL
+#ifndef KANS_PIPELINE
 #extension GL_EXT_ray_query : require
+#endif
 // Scene queries define KANS_RAY_ALPHA and bind the instance and geometry tables
 // at set 0 slots 2 and 3, plus the standard material texture array at set 1.
 #if defined(KANS_RAY_GEOMETRY) || defined(KANS_RAY_ALPHA)
@@ -77,7 +79,8 @@ struct KansGeometry {
     uint surfaceIndex;
     vec4 baseColor, emission;
     uint emissionTexture, normalStride;
-    KansVertices normals;
+    KansVertices normals, positions;
+    float time, wetness;
 };
 layout(set=0,binding=2,std430) readonly buffer KansRecords { uvec4 records[]; };
 layout(set=0,binding=3,std430) readonly buffer KansSections { KansGeometry sections[]; };
@@ -119,6 +122,7 @@ struct KansRayHit {
     vec2 barycentrics;
     bool frontFace;
 };
+#ifndef KANS_PIPELINE
 bool KansClosestHit(accelerationStructureEXT scene, uint mask, vec3 origin, float tMin,
                     vec3 direction, float tMax, uint flags, out KansRayHit hit) {
     rayQueryEXT query;
@@ -166,6 +170,7 @@ bool KansAnyHit(accelerationStructureEXT scene, uint mask, vec3 origin, float tM
     float distanceHit;
     return KansAnyHit(scene, mask, origin, tMin, direction, tMax, distanceHit);
 }
+#endif
 #endif
 )"},
                 {"Kans3D/MaterialInstance.glsl", R"(#ifndef KANS3D_MATERIAL_INSTANCE_GLSL

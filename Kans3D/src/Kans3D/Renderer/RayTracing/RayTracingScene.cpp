@@ -1,7 +1,9 @@
 #include "kspch.h"
 #include "RayTracingScene.h"
-#include "Kans3D/Renderer/Lighting/DynamicGI.h"
+#include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/RHI/RayTracing.h"
+#include "Kans3D/Renderer/Lighting/DynamicGI.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
 #include "Kans3D/Renderer/Shading/FrameDeformation.h"
@@ -11,6 +13,42 @@
 namespace Kans
 {
     namespace RH = RenderHardware;
+#include "MaterialTrace.inl"
+
+    // Classic material samplers use the existing bindless texture pool. Only the
+    // texture IDs are copied into this adapter. Uniform bytes stay in the SBT.
+    struct RayTracingScene::TextureRows
+    {
+        struct Entry
+        {
+            GpuMaterialBindings Proxy;
+            uint64_t            LastUse = 0;
+        };
+        std::map<std::vector<std::pair<uint32_t, AssetID>>, Entry> Rows;
+        uint64_t                                                   Generation = 0;
+        std::shared_ptr<BindlessMaterial> Resolve(RenderAssetCache& assets, const GpuMaterialBindings& binding)
+        {
+            if (binding.Textures.empty())
+                return {};
+            const auto* shader = assets.GetShader(StandardShaderID());
+            if (!shader)
+                return {};
+            auto [it, inserted] = Rows.try_emplace(binding.Textures);
+            auto& row           = it->second;
+            row.LastUse         = Generation;
+            if (inserted)
+            {
+                auto material = ResolveStandardMaterial({});
+                row.Proxy     = std::get<GpuMaterialBindings>(
+                    MakeGpuMaterialBindings(std::get<MaterialData>(material), GetStandardShader(), assets.GetDevice()));
+                row.Proxy.Textures.clear();
+                uint32_t slot = 1;
+                for (auto& texture : binding.Textures)
+                    row.Proxy.Textures.emplace_back(slot++, texture.second);
+            }
+            return assets.GetBindlessMaterial(*shader, row.Proxy, 0);
+        }
+    };
     namespace
     {
         using TableRing = std::vector<RH::Handle<RH::Buffer>>;
@@ -47,20 +85,23 @@ namespace Kans
             std::vector<std::shared_ptr<BindlessMaterial>> Materials;
             uint64_t                                       Triangles  = 0;
             uint8_t                                        Mask       = 0;
-            bool                                           Attributes = false;
+            bool                                           Attributes = false, CustomHit = false;
             uint32_t                                       FirstSlot  = 0;
             Bounds                                         LocalBounds;
         };
 
-        MeshBuild Describe(const RenderView&                      view,
-                           const GpuMesh&                         mesh,
-                           const std::shared_ptr<StaticGeometry>& pool,
-                           const RenderWorld::DrawProxy*          draws,
-                           size_t                                 count,
-                           bool                                   dynamic,
-                           bool                                   whole,
-                           bool                                   indirect,
-                           RayTracingStatistics&                  stats)
+        MeshBuild Describe(const RenderView&                          view,
+                           const GpuMesh&                             mesh,
+                           const std::shared_ptr<StaticGeometry>&     pool,
+                           const RenderWorld::DrawProxy*              draws,
+                           size_t                                     count,
+                           bool                                       dynamic,
+                           bool                                       whole,
+                           bool                                       indirect,
+                           std::vector<RayTracingScene::MaterialHit>& hits,
+                           size_t&                                    hitCount,
+                           RayTracingScene::TextureRows&              textures,
+                           RayTracingStatistics&                      stats)
         {
             MeshBuild      build;
             auto*          assets      = view.Assets.get();
@@ -113,8 +154,11 @@ namespace Kans
                                                      0};
                 row.Normals = row.Vertices + offsetof(MeshVertexData, Normal);
                 row.NormalStride = stride;
+                row.Positions    = row.Vertices;
+                row.Time         = view.Time;
+                row.Wetness      = view.Environment.SurfaceWetness;
                 uint32_t index = UINT32_MAX;
-                if (indirect && binding && (reference || IsStandardShader(binding->Shader)) && !binding->Defaults.empty())
+                if (indirect && binding && !binding->Defaults.empty())
                 {
                     // Instance snapshots contain the resolved bytes. Reflection belongs to the base binding.
                     for (const auto& slot : layout->ParameterSlots)
@@ -141,27 +185,57 @@ namespace Kans
                         build.Materials.push_back(surface);
                     }
                 }
-                if (mode == MaterialAlphaMode::Mask || mode == MaterialAlphaMode::Dithered)
+                auto       program  = shader ? shader->Source() : nullptr;
+                const bool standard = binding && IsStandardShader(binding->Shader) && program && program->HasSurface &&
+                                      program->RaySurfaceSource.empty();
+                const bool custom   = program && !program->RaySurfaceSource.empty();
+                build.CustomHit |= custom;
+                auto mapped = assets && binding && !IsStandardShader(binding->Shader) ?
+                                  textures.Resolve(*assets, *binding) :
+                                  nullptr;
+                if (mapped)
                 {
-                    if (assets && it == view.MaterialResources.end() && !IsStandardShader(binding->Shader))
+                    index = mapped->Index;
+                    build.Materials.push_back(mapped);
+                }
+                if (!custom && (mode == MaterialAlphaMode::Mask || mode == MaterialAlphaMode::Dithered))
+                {
+                    if (!mapped && assets && it == view.MaterialResources.end() && !IsStandardShader(binding->Shader))
                     {
                         binding = assets->GetMaterialBindings(draw.Material, true);
                         if (binding && draw.Parameters)
                             binding = assets->GetInstanceMaterialBindings(*binding, draw.Parameters);
                         shader = binding ? assets->GetShader(binding->Shader) : nullptr;
                     }
-                    auto material = assets && shader ? assets->GetBindlessMaterial(*shader, *binding, 0) : nullptr;
+                    auto material = mapped           ? mapped :
+                                    assets && shader ? assets->GetBindlessMaterial(*shader, *binding, 0) :
+                                                       nullptr;
                     if (material)
                     {
                         row.AlphaMaterial = material->Index;
                         row.AlphaFactor  = material->AlphaFactor;
                         row.Cutoff       = mode == MaterialAlphaMode::Dithered ? 0.5f : binding->Render.AlphaCutoff;
-                        build.Materials.push_back(material);
+                        if (!mapped)
+                            build.Materials.push_back(material);
                     }
                     else
                         ++stats.AlphaTestFallbacks;
                 }
-                const bool opaque = row.AlphaMaterial == UINT32_MAX;
+                const bool opaque = row.AlphaMaterial == UINT32_MAX && !custom;
+                if (hits.size() == hitCount)
+                    hits.emplace_back();
+                auto& hit = hits[hitCount++];
+                hit.Parameters.clear();
+                hit.Program  = program;
+                hit.Index    = index != UINT32_MAX ? index : row.AlphaMaterial;
+                hit.Standard = standard && hit.Index != UINT32_MAX;
+                hit.Dither   = mode == MaterialAlphaMode::Dithered;
+                if (custom && binding && !binding->Defaults.empty() &&
+                    program->RaySurfaceSource.find("uniform ") != std::string::npos)
+                {
+                    const auto& bytes = binding->Defaults.front().Bytes;
+                    hit.Parameters.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                }
                 build.Mask |= opaque ? 1 : 2;
                 if (build.Records.empty())
                     build.FirstSlot = mesh.Sections[section].MaterialSlot;
@@ -255,6 +329,10 @@ namespace Kans
         const auto generation = ++m_Preparation;
         m_Stats               = {};
         m_Instances.clear();
+        size_t hitCount = 0;
+        if (!m_TextureRows)
+            m_TextureRows = std::make_shared<TextureRows>();
+        m_TextureRows->Generation = generation;
         m_Records.clear();
         std::vector<std::shared_ptr<void>> leases;
         m_Geometries.clear();
@@ -274,6 +352,15 @@ namespace Kans
         auto*                        assets = view.Assets.get();
         FrameDeformation             deformation(graph, assets, *m_Device);
         const auto&                  settings = world.Settings.RayTracing;
+        // Pass pipelines are owned by their view. Retire the matching RT cache
+        // after that view (or an old descriptor layout) has gone away.
+        for (auto it = m_TraceCache.begin(); it != m_TraceCache.end();)
+            if (it->first.use_count() == 1)
+                it = m_TraceCache.erase(it);
+            else
+                ++it;
+        m_UsePipeline      = settings.Pipeline == RayTracingBackend::Pipeline &&
+                             m_Device->GetRayTracingCapabilities().RayTracingPipeline;
         uint64_t remaining = settings.TriangleBudget, dynamicRemaining = settings.DeformableTriangleBudget;
         auto     draws = world.CollectDraws(0, view.HiddenHierarchy);
         auto* gi = view.DebugMode == SceneViewMode::PathTraced ? nullptr : world.DynamicGI.get();
@@ -310,7 +397,19 @@ namespace Kans
 
             // Procedural draws may supply a single material for the entire mesh.
             const bool whole = end == begin + 1 && !proxy.Section && !stream && !world.GetAssetManager();
-            auto       build = Describe(view, *mesh, pool, &draws[begin], end - begin, dynamic, whole, indirect, m_Stats);
+            const auto firstHit = hitCount;
+            auto       build    = Describe(view,
+                                           *mesh,
+                                           pool,
+                                           &draws[begin],
+                                           end - begin,
+                                           dynamic,
+                                           whole,
+                                           indirect,
+                                           m_Hits,
+                                           hitCount,
+                                           *m_TextureRows,
+                                           m_Stats);
             if (!build.Triangles)
                 continue;
             const uint64_t root     = proxy.InstanceRoot;
@@ -356,6 +455,7 @@ namespace Kans
                     {
                         if (!bottom.Structure)
                         {
+                            hitCount = firstHit;
                             ++m_Stats.Pending;
                             continue;
                         }
@@ -367,7 +467,7 @@ namespace Kans
                     budget -= build.Triangles;
             }
             // UVs remain in the source stream. Posed normals use the same deformation as the BLAS.
-            if (indirect && mesh->Skin && assets && !stale)
+            if ((indirect || (m_UsePipeline && build.CustomHit)) && mesh->Skin && assets && !stale)
             {
                 build.Attributes = true;
                 auto result = deformation.Get(*mesh, assets->GetSkinningPalette(pose, mesh), pose, true);
@@ -378,7 +478,8 @@ namespace Kans
                 leases.push_back(result.Vertices);
                 for (auto& row : build.Records)
                 {
-                    row.Normals = result.Vertices->GetDeviceAddress() + 12;
+                    row.Positions    = result.Vertices->GetDeviceAddress();
+                    row.Normals      = row.Positions + 12;
                     row.NormalStride = result.Stride;
                 }
             }
@@ -473,7 +574,7 @@ namespace Kans
             for (auto& material : bottom.Materials)
             {
                 leases.push_back(material);
-                if (reference)
+                if (reference || (m_UsePipeline && !m_TextureRows->Rows.empty()))
                 {
                     for (size_t i = 0; i < material->Images.size(); ++i)
                         if (material->Images[i] && (i != 11 || material->Transmission))
@@ -492,6 +593,10 @@ namespace Kans
                 leases.push_back(bottom.PoolLease);
             RH::RayTracingInstance instance;
             instance.BottomLevel = bottom.Structure;
+            // One record per section per pass. The geometry stride is one, visibility
+            // reuses the same any-hit with SkipClosestHit. BLASes can be instanced
+            // with entirely different material lists.
+            instance.ShaderBindingTableRecordOffset = uint32_t(firstHit);
             instance.CustomIndex = uint32_t(m_Records.size());
             // Vulkan accepts any common bit. Non-casters must not retain the geometry bits.
             instance.Mask        = proxy.CastShadows ? bottom.Mask : 4;
@@ -555,6 +660,12 @@ namespace Kans
                 gi->Changes.push_back(gi->Geometry.back().Box);
                 gi->Geometry.pop_back();
             }
+        m_Hits.resize(hitCount);
+        for (auto it = m_TextureRows->Rows.begin(); it != m_TextureRows->Rows.end();)
+            if (it->second.LastUse != generation)
+                it = m_TextureRows->Rows.erase(it);
+            else
+                ++it;
         m_Stats.Instances = m_Instances.size();
         if (!m_Top || std::get<RH::TopLevelDesc>(m_Top->GetDesc()).MaxInstances < m_Instances.size())
             m_Top = m_Device->CreateTopLevel({std::max(1u, uint32_t(m_Instances.size())), false, "World TLAS"});

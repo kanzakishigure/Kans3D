@@ -44,7 +44,9 @@ layout(set=0,binding=7,r16f) uniform writeonly image2DArray Width;
 layout(set=0,binding=8,std430) buffer Counter { uint rays; };
 const float tau=6.283185307;
 vec2 disk(vec2 u) { return sqrt(u.x)*vec2(cos(tau*u.y),sin(tau*u.y)); }
+#ifndef KANS_PIPELINE
 shared uint groupRays;
+#endif
 void tracePixel() {
     ivec3 p=ivec3(gl_GlobalInvocationID);
     if(any(greaterThanEqual(p,imageSize(Mask)))) return;
@@ -63,11 +65,11 @@ void tracePixel() {
     vec3 N=decode(nr.xy);
     float pixel=footprint(p.xy,d,P);
     if(nr.a==3 && dot(N,kind==0 ? -l.directionCone.xyz : delta)<0.) N=-N;
-    vec3 origin=P+N*max(0.00005*max(1.,length(P-eye.xyz)),min(.25*pixel,l.settings.z));
+    precise vec3 origin=P+N*max(0.00005*max(1.,length(P-eye.xyz)),min(.25*pixel,l.settings.z));
     vec3 axis=kind==0 ? -l.directionCone.xyz : normalize(l.positionRange.xyz-origin);
     vec3 T=normalize(cross(axis,abs(axis.z)<.9?vec3(0,0,1):vec3(0,1,0)));
     vec3 B=cross(axis,T);
-    vec2 seed=fract(vec2(dot(vec3(p),vec3(.06711056,.00583715,.413)),
+    precise vec2 seed=fract(vec2(dot(vec3(p),vec3(.06711056,.00583715,.413)),
                          dot(vec3(p),vec3(.75487766,.56984029,.317))));
     seed=fract(52.9829189*seed);
     float blocked=0, width=0;
@@ -92,22 +94,38 @@ void tracePixel() {
             ray=l.positionRange.xyz+offset-origin;
         }
         float limit=kind==0 ? l.settings.w : min(length(ray),l.settings.w);
+#ifdef KANS_PIPELINE
+        // Only the denoiser consumes penumbra width. An unfiltered soft
+        // sample needs the same binary visibility as a hard shadow.
+        if(radius==0. || params.w==0) {
+            if(KansAnyHit(scene,0x03u,origin,0.,normalize(ray),limit)) blocked++;
+            continue;
+        }
+#endif
         float hit;
         if(KansAnyHit(scene,0x03u,origin,0.,normalize(ray),limit,hit)) {
             blocked++;
             width+=min(64.,hit*radius/(pixel*(kind==0 ? 1. : max(.001,dist-hit))));
         }
     }
+#ifdef KANS_PIPELINE
+    atomicAdd(rays,uint(params.y));
+#else
     atomicAdd(groupRays,uint(params.y));
+#endif
     imageStore(Mask,p,vec4(1.-blocked/params.y));
     imageStore(Width,p,vec4(width/max(blocked,1.)));
 }
 void main() {
+#ifdef KANS_PIPELINE
+    tracePixel();
+#else
     if(gl_LocalInvocationIndex==0) groupRays=0;
     barrier();
     tracePixel();
     barrier();
     if(gl_LocalInvocationIndex==0 && groupRays!=0) atomicAdd(rays,groupRays);
+#endif
 }
 )";
     constexpr char Temporal[] = R"(
