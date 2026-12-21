@@ -86,6 +86,9 @@ namespace Kans
         ExtractModelMaterials(SourceAssetID                   source,
                               const std::filesystem::path&    directory,
                               const std::vector<std::string>& slots = {});
+        std::variant<std::monostate, AssetError> ExtractModelTextures(SourceAssetID source);
+        std::variant<std::monostate, AssetError> UndoTextureExtraction(SourceAssetID source);
+        bool CanUndoTextureExtraction(SourceAssetID source) const { return m_Extractions.count(source) != 0; }
         // The published Registry after a source deletion or refresh, consumed once.
         [[nodiscard]] std::variant<std::optional<Ref<const AssetRegistry>>, AssetError> ConsumeRuntimeRegistryChange();
         // Safe while a build runs.
@@ -105,6 +108,12 @@ namespace Kans
         std::optional<AssetError> CheckOwner() const;
         std::optional<AssetError> CheckIdle() const;
         std::variant<std::monostate, AssetError> StartJob(SourceAssetID source, AssetBuildOptions options);
+        struct Extraction
+        {
+            std::map<std::string, std::string> Overrides;
+            std::map<std::filesystem::path, std::string> Files;
+        };
+        std::map<SourceAssetID, Extraction> m_Extractions;
         struct Job
         {
             std::atomic<bool> Cancel {false};

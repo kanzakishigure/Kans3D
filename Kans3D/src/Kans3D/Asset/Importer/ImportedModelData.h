@@ -72,8 +72,15 @@ namespace Kans
         std::vector<uint32_t> Meshes;
     };
 
+    struct EmbeddedImage
+    {
+        std::string Format, Key;
+        std::vector<std::byte> Bytes;
+    };
+
     struct ImportedModelData
     {
+        std::map<std::string, EmbeddedImage> Images;
         std::vector<ImportedMeshData>     Meshes;
         std::vector<ImportedMaterialData> Materials;
         std::vector<ImportedNodeData>     Nodes;
@@ -87,7 +94,6 @@ namespace Kans
     };
 
     // Owns all returned data. No Assimp or rendering objects escape this boundary.
-    // Embedded textures are reported but not imported.
     [[nodiscard]] std::variant<ImportedModelData, AssetError>
     ParseModelCpu(const std::filesystem::path& path,
                   std::optional<bool>          recomputeMorphNormals = {},

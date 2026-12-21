@@ -72,6 +72,19 @@ namespace Kans
         const auto& configuration = std::get<TextureImportSettings>(settings);
         int         channels      = 0;
         auto        parsed        = ParseTextureSource(context.SourceFile, configuration, &result.Warnings, &channels);
+        auto encoded = BuildTextureBytes(std::move(parsed), configuration, channels);
+        if (const auto* failure = std::get_if<AssetError>(&encoded))
+            return *failure;
+        const auto written = WriteProductFile(context.StagingDirectory / result.Products[0].StagedFile,
+                                              std::get<std::vector<std::byte>>(encoded));
+        if (const auto* failure = std::get_if<AssetError>(&written))
+            return *failure;
+        return result;
+    }
+
+    std::variant<std::vector<std::byte>, AssetError> BuildTextureBytes(std::variant<TextureData, AssetError> parsed,
+        const TextureImportSettings& configuration, int channels)
+    {
         if (const auto* failure = std::get_if<AssetError>(&parsed))
             return *failure;
         auto& texture = std::get<TextureData>(parsed);
@@ -87,14 +100,6 @@ namespace Kans
             else if (!IsBlockCompressed(texture.Format) && configuration.Compression != TextureCompression::Auto)
                 return AssetError {AssetErrorCode::InvalidArgument, "Forced compression requires an 8-bit 2D texture"};
         }
-        auto encoded = EncodeTextureProduct(texture);
-        if (const auto* failure = std::get_if<AssetError>(&encoded))
-            return *failure;
-        const auto written = WriteProductFile(context.StagingDirectory / result.Products[0].StagedFile,
-                                              std::get<std::vector<std::byte>>(encoded));
-        if (const auto* failure = std::get_if<AssetError>(&written))
-            return *failure;
-        return result;
+        return EncodeTextureProduct(texture);
     }
-
 } // namespace Kans

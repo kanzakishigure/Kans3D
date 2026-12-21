@@ -1204,6 +1204,15 @@ namespace Kans
         if (const auto* failure = std::get_if<AssetError>(&read))
             return *failure;
         const auto& owned = std::get<std::vector<std::byte>>(read);
+        return ParseTextureBytes(file, owned, settings, warnings, sourceChannels);
+    }
+
+    std::variant<TextureData, AssetError> ParseTextureBytes(const std::filesystem::path& file,
+        const std::vector<std::byte>& owned, const TextureImportSettings& settings,
+        std::vector<std::string>* warnings, int* sourceChannels)
+    {
+        if (owned.size() > SourceBudget)
+            return AssetError {AssetErrorCode::InvalidData, "Texture exceeds source budget"};
         if (IsDds(file))
             return ReadDds(owned, settings, sourceChannels);
         if (file.extension()==".ktex")

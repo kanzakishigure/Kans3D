@@ -24,6 +24,8 @@ namespace Kans
     {
         std::string           MaterialSlot, Reference;
         std::filesystem::path ResolvedPath; // Expected path when missing; empty for embedded references.
+        std::string           Usage, Format;
+        uint64_t              ByteSize = 0;
         bool                  Found = false, Embedded = false;
     };
     struct InspectedSkeleton

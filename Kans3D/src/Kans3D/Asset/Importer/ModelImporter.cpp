@@ -12,9 +12,12 @@
 #include "Kans3D/Asset/Runtime/TextureBlocks.h"
 #include "ImportedModelData.h"
 #include "TextureSource.h"
+#include <assimp/material.h>
+#include "Kans3D/Asset/Product/ContentDigest.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cctype>
 #include <fstream>
 #include <map>
 #include <set>
@@ -66,7 +69,7 @@ namespace Kans
         }
 
         // glTF allows separate images and either factor can have no image at all.
-        std::variant<TextureData, AssetError> PackLayer(const std::array<std::filesystem::path, 2>& paths, bool sheen)
+        std::variant<TextureData, AssetError> PackLayer(const std::array<std::filesystem::path, 2>& paths, bool sheen, const ImportedModelData& model)
         {
             TextureData images[2], packed;
             packed.Usage      = sheen ? TextureUsage::Color : TextureUsage::Data;
@@ -79,7 +82,9 @@ namespace Kans
                 settings.Usage        = TextureUsage::Data;
                 settings.GenerateMips = false;
                 settings.Compression  = TextureCompression::None;
-                auto decoded          = ParseTextureSource(paths[j], settings);
+                auto found = model.Images.find(paths[j].u8string());
+                auto decoded = found == model.Images.end() ? ParseTextureSource(paths[j], settings) :
+                    ParseTextureBytes("image." + found->second.Format, found->second.Bytes, settings);
                 if (auto* error = std::get_if<AssetError>(&decoded))
                     return *error;
                 images[j] = std::get<TextureData>(std::move(decoded));
@@ -331,6 +336,66 @@ namespace Kans
             }
         };
 
+        const char* UnsupportedImage(const std::filesystem::path& path)
+        {
+            auto extension = path.extension().u8string();
+            std::transform(extension.begin(), extension.end(), extension.begin(), [](unsigned char c) {
+                return char(std::tolower(c));
+            });
+            if (extension == ".ktx2" || extension == ".basis")
+                return "KTX2/BasisU";
+            return extension == ".webp" ? "WebP" : nullptr;
+        }
+
+        using TextureHints = std::map<std::string, std::string>;
+        TextureHints TextureHint(const ImportedMaterialData&     material,
+                                 const ImportedTextureReference& texture,
+                                 const ModelSettings&            settings)
+        {
+            // Suggested import settings: non-color textures must not be decoded as
+            // sRGB, and an opaque material's color texture uses its alpha as data,
+            // not coverage. A texture referenced with different needs gets none.
+            using S                                     = MaterialTextureSemantic;
+            const auto                         semantic = static_cast<S>(texture.Semantic);
+            std::map<std::string, std::string> hint;
+            if (PackedLayer(texture))
+            {
+                if (semantic == S::Clearcoat || texture.Slot == 1)
+                    hint = {{"usage", "data"}};
+            }
+            else if (semantic == S::Height || semantic == S::Displacement)
+            {
+                const bool separate =
+                    std::any_of(material.Textures.begin(), material.Textures.end(), [](const auto& slot) {
+                        return slot.UVChannel == 0 &&
+                               (slot.Semantic == uint32_t(S::Normal) || slot.Semantic == uint32_t(S::NormalCamera));
+                    });
+                hint = {{"usage", separate ? "data" : "normal"}};
+            }
+            else if (semantic == S::Normal || semantic == S::NormalCamera || semantic == S::Clearcoat)
+                hint = {{"usage", "normal"}};
+            else if ((semantic == S::Specular && settings.PackedOrm) || semantic == S::MetallicRoughness ||
+                     semantic == S::Metalness || semantic == S::DiffuseRoughness || semantic == S::AmbientOcclusion ||
+                     semantic == S::Unknown || semantic == S::Lightmap)
+                hint = {{"usage", "data"}};
+            else if ((semantic == S::BaseColor || semantic == S::Diffuse) && material.Opaque)
+                hint = {{"alpha_mode", "opaque"}};
+            if (settings.DirectXNormals && hint.count("usage") && hint.at("usage") == "normal")
+                hint["normal_flip_y"] = "true";
+            return hint;
+        }
+
+        void ApplyExtraction(ImportedModelData& model, const ImportContext& context)
+        {
+            for (auto& material : model.Materials)
+                for (auto& texture : material.Textures)
+                {
+                    auto found = context.Settings.find("texture.extract." + texture.Source);
+                    if (found != context.Settings.end() && model.Images.count(texture.Source))
+                        texture.Source = found->second;
+                }
+        }
+
         std::variant<ModelSettings, AssetError> ParseModelSettings(const std::map<std::string, std::string>& settings)
         {
             auto compression = ParseAnimationCompressionSettings(settings);
@@ -339,6 +404,9 @@ namespace Kans
             ModelSettings parsed;
             for (const auto& [key, value] : settings)
             {
+                if (key.rfind("texture.extract.*", 0) == 0 && !value.empty() &&
+                    std::filesystem::u8path(value).filename() == std::filesystem::u8path(value))
+                    continue;
                 if (key.compare(0, 9, "mesh.lod.") == 0)
                 {
                     const auto separator = key.find('.', 9);
@@ -529,9 +597,10 @@ namespace Kans
     {
         // Mesh streams can vary between Assimp builds. Do not reuse products
         // built by a different revision or ABI in a shared derived cache.
-        return GetEngineShaderDigest() + ";assimp=" + std::to_string(aiGetVersionMajor()) + "." +
-               std::to_string(aiGetVersionMinor()) + "." + std::to_string(aiGetVersionPatch()) + "." +
-               std::to_string(aiGetVersionRevision()) + "." + std::to_string(aiGetCompileFlags());
+        return GetEngineShaderDigest() + (TextureCompressionEnabled() ? "" : ";texture-compression=0") +
+               ";assimp=" + std::to_string(aiGetVersionMajor()) + "." + std::to_string(aiGetVersionMinor()) + "." +
+               std::to_string(aiGetVersionPatch()) + "." + std::to_string(aiGetVersionRevision()) + "." +
+               std::to_string(aiGetCompileFlags());
     }
 
     std::variant<std::monostate, AssetError>
@@ -553,7 +622,8 @@ namespace Kans
         auto parsed = InspectModelCpu(context.SourceFile);
         if (auto* error = std::get_if<AssetError>(&parsed))
             return *error;
-        const auto&     model = std::get<ImportedModelData>(parsed);
+        auto& model = std::get<ImportedModelData>(parsed);
+        ApplyExtraction(model, context);
         SourceInventory inventory;
         inventory.Warnings = model.Warnings;
         std::vector<std::string> slots;
@@ -579,7 +649,15 @@ namespace Kans
                 texture.MaterialSlot = slot.Key;
                 texture.Reference    = t.Source;
                 texture.Embedded     = !t.Source.empty() && t.Source[0] == '*';
-                texture.Found        = texture.Embedded;
+                auto hint            = TextureHint(model.Materials[i], t, std::get<ModelSettings>(settings));
+                texture.Usage        = hint.count("usage") ? hint.at("usage") : "color";
+                if (texture.Embedded && model.Images.count(t.Source))
+                {
+                    const auto& image = model.Images.at(t.Source);
+                    texture.ByteSize  = image.Bytes.size();
+                    texture.Format    = image.Format;
+                    texture.Found     = texture.ByteSize != 0;
+                }
                 if (!texture.Embedded)
                 {
                     auto path = ResolveModelTexture(context.SourceFile, t.Source);
@@ -672,7 +750,8 @@ namespace Kans
         auto parsed = DiscoverModelCpuInputs(context.SourceFile);
         if (const auto* error = std::get_if<AssetError>(&parsed))
             return *error;
-        const auto&  model = std::get<ImportedModelData>(parsed);
+        auto& model = std::get<ImportedModelData>(parsed);
+        ApplyExtraction(model, context);
         ImportInputs inputs;
         inputs.Warnings = model.Warnings;
         std::vector<std::string> slots;
@@ -695,7 +774,18 @@ namespace Kans
                 for (const auto& texture : material.Textures)
                 {
                     if (!texture.Source.empty() && texture.Source[0] == '*')
-                        continue; // Embedded texture; reported by the parser.
+                    {
+                        if (!model.Images.count(texture.Source))
+                            inputs.Warnings.push_back(material.Name + " missing embedded image " + texture.Source);
+                        continue;
+                    }
+                    if (auto format = UnsupportedImage(std::filesystem::u8path(texture.Source)))
+                    {
+                        inputs.Warnings.push_back(material.Name + " " +
+                                                  aiTextureTypeToString(static_cast<aiTextureType>(texture.Semantic)) +
+                                                  " unsupported " + format + " " + texture.Source);
+                        continue;
+                    }
                     // A missing texture leaves the material slot empty instead of failing the model.
                     auto resolved = ResolveModelTexture(context.SourceFile, texture.Source);
                     if (const auto* error = std::get_if<AssetError>(&resolved))
@@ -711,33 +801,7 @@ namespace Kans
                             inputs.SourceFiles.push_back(path);
                         continue;
                     }
-                    // Suggested import settings: non-color textures must not be decoded as
-                    // sRGB, and an opaque material's color texture uses its alpha as data,
-                    // not coverage. A texture referenced with different needs gets none.
-                    using S                                     = MaterialTextureSemantic;
-                    const auto                         semantic = static_cast<S>(texture.Semantic);
-                    std::map<std::string, std::string> hint;
-                    if (semantic == S::Height || semantic == S::Displacement)
-                    {
-                        const bool separate = std::any_of(material.Textures.begin(), material.Textures.end(),
-                            [](const auto& slot) {
-                                return slot.UVChannel == 0 && (slot.Semantic == uint32_t(S::Normal) ||
-                                                               slot.Semantic == uint32_t(S::NormalCamera));
-                            });
-                        hint = {{"usage", separate ? "data" : "normal"}};
-                    }
-                    else if (semantic == S::Normal || semantic == S::NormalCamera || semantic == S::Clearcoat)
-                        hint = {{"usage", "normal"}};
-                    else if ((semantic == S::Specular && std::get<ModelSettings>(settings).PackedOrm) ||
-                             semantic == S::MetallicRoughness || semantic == S::Metalness ||
-                             semantic == S::DiffuseRoughness || semantic == S::AmbientOcclusion ||
-                             semantic == S::Unknown || semantic == S::Lightmap)
-                        hint = {{"usage", "data"}};
-                    else if ((semantic == S::BaseColor || semantic == S::Diffuse) && material.Opaque)
-                        hint = {{"alpha_mode", "opaque"}};
-                    if (std::get<ModelSettings>(settings).DirectXNormals && hint.count("usage") &&
-                        hint.at("usage") == "normal")
-                        hint["normal_flip_y"] = "true";
+                    auto hint = TextureHint(material, texture, std::get<ModelSettings>(settings));
                     const bool first = std::find(inputs.ProductSources.begin(), inputs.ProductSources.end(), path) ==
                                        inputs.ProductSources.end();
                     if (first)
@@ -778,6 +842,7 @@ namespace Kans
         if (const auto* error = std::get_if<AssetError>(&parsed))
             return *error;
         auto& source = std::get<ImportedModelData>(parsed);
+        ApplyExtraction(source, context);
         if (std::get<ModelSettings>(scale).Scale != 1.0f)
             ScaleModel(source, std::get<ModelSettings>(scale).Scale);
         std::vector<std::string> materialKeys;
@@ -856,7 +921,47 @@ namespace Kans
         keys.insert(keys.end(), clipKeys.begin(), clipKeys.end());
         if (source.Skeleton)
             keys.push_back("skeleton:root");
-        auto allocated = AllocateLocalIDs(context.PreviousLocalIDs, keys);
+        std::map<std::string, TextureHints> hints;
+        std::map<std::string, std::string>  slotsByImage;
+        if (std::get<ModelSettings>(scale).ImportMaterials)
+            for (const auto& material : source.Materials)
+                for (const auto& texture : material.Textures)
+                {
+                    if (!source.Images.count(texture.Source))
+                        continue;
+                    auto hint           = TextureHint(material, texture, std::get<ModelSettings>(scale));
+                    auto [entry, first] = hints.emplace(texture.Source, hint);
+                    if (!first && entry->second != hint)
+                        entry->second.clear();
+                    auto& slots = slotsByImage[texture.Source];
+                    if (!slots.empty())
+                        slots += ", ";
+                    slots += material.Name + " ";
+                    slots += texture.Semantic == uint32_t(LayerRole::MetallicRoughness) ?
+                                 "MetallicRoughness" :
+                                 aiTextureTypeToString(static_cast<aiTextureType>(texture.Semantic));
+                }
+        // Seed the manifest with content-derived IDs so a fresh cache gives the same
+        // image IDs even when unrelated products have been added or removed.
+        auto               previous = context.PreviousLocalIDs;
+        std::set<uint64_t> reserved;
+        for (const auto& entry : previous)
+            reserved.insert(entry.second);
+        for (const auto& [ref, hint] : hints)
+        {
+            const auto& key = source.Images.at(ref).Key;
+            if (previous.count(key))
+                continue;
+            const auto  identity = context.SourceID.ToString() + ":" + key;
+            const auto* begin    = reinterpret_cast<const std::byte*>(identity.data());
+            auto        digest   = ComputeContentDigest({begin, begin + identity.size()});
+            uint64_t    local    = std::stoull(digest.substr(0, 15), nullptr, 16);
+            while (!local || reserved.count(local))
+                ++local;
+            reserved.insert(local);
+            previous.emplace(key, local);
+        }
+        auto allocated = AllocateLocalIDs(previous, keys);
         if (const auto* error = std::get_if<AssetError>(&allocated))
             return *error;
         ImportResult result;
@@ -864,6 +969,31 @@ namespace Kans
         result.Warnings = source.Warnings;
         std::vector<StagedProduct> staged;
         const auto idFor = [&](const std::string& key) { return AssetID(context.SourceID, result.LocalIDs.at(key)); };
+        std::map<std::string, AssetID> embedded;
+        for (const auto& [ref, hint] : hints)
+        {
+            const auto& image    = source.Images.at(ref);
+            auto        config   = std::get<TextureImportSettings>(ParseTextureImportSettings(hint));
+            int         channels = 0;
+            auto        parsedImage =
+                ParseTextureBytes("image." + image.Format, image.Bytes, config, &result.Warnings, &channels);
+            auto bytes = BuildTextureBytes(std::move(parsedImage), config, channels);
+            if (auto* error = std::get_if<AssetError>(&bytes))
+            {
+                auto format = image.Format == "ktx2" || image.Format == "basis" ? "KTX2/BasisU" :
+                              image.Format == "webp" ? "WebP" :
+                              image.Format == "dds"  ? "DDS" :
+                                                       image.Format;
+                result.Warnings.push_back(slotsByImage.at(ref) + " embedded " + format + " " + ref + ": " +
+                                          error->Message);
+                continue;
+            }
+            auto id = idFor(image.Key);
+            embedded.emplace(ref, id);
+            ProductDescriptor product {
+                id.GetLocalID(), AssetType::Texture, std::to_string(id.GetLocalID()) + ".ktex", {}};
+            staged.push_back({std::move(product), std::get<std::vector<std::byte>>(std::move(bytes))});
+        }
 
         for (size_t i = 0; i < source.Materials.size(); ++i)
         {
@@ -879,39 +1009,58 @@ namespace Kans
             std::map<uint32_t, std::array<std::filesystem::path, 2>> layers;
             for (const auto& texture : input.Textures)
             {
-                auto resolved = ResolveModelTexture(context.SourceFile, texture.Source);
-                if (std::holds_alternative<AssetError>(resolved))
-                    continue; // Reported as a warning by DiscoverInputs.
-                const auto& path = std::get<std::filesystem::path>(resolved);
-                if (PackedLayer(texture))
+                AssetID textureID;
+                if (source.Images.count(texture.Source))
                 {
-                    if (texture.UVChannel == 0)
-                        layers[texture.Semantic][texture.Slot] = path;
-                    continue;
+                    if (!embedded.count(texture.Source))
+                        continue;
+                    if (PackedLayer(texture))
+                    {
+                        if (!texture.UVChannel)
+                            layers[texture.Semantic][texture.Slot] = texture.Source;
+                        continue;
+                    }
+                    textureID = embedded.at(texture.Source);
                 }
-                const auto found = context.ProductsBySource.find(path);
-                if (found == context.ProductsBySource.end())
-                    return AssetError {AssetErrorCode::NotFound,
-                                       "Unresolved model texture Product: " + path.u8string()};
-                if (!found->second.IsValid())
-                    continue; // Optional texture build failure; the coordinator warned.
+                else
+                {
+                    if (UnsupportedImage(std::filesystem::u8path(texture.Source)))
+                        continue;
+                    auto resolved = ResolveModelTexture(context.SourceFile, texture.Source);
+                    if (std::holds_alternative<AssetError>(resolved))
+                        continue; // Reported as a warning by DiscoverInputs.
+                    const auto& path = std::get<std::filesystem::path>(resolved);
+                    if (PackedLayer(texture))
+                    {
+                        if (texture.UVChannel == 0)
+                            layers[texture.Semantic][texture.Slot] = path;
+                        continue;
+                    }
+                    const auto found = context.ProductsBySource.find(path);
+                    if (found == context.ProductsBySource.end())
+                        return AssetError {AssetErrorCode::NotFound,
+                                           "Unresolved model texture Product: " + path.u8string()};
+                    if (!found->second.IsValid())
+                        continue; // Optional texture build failure; the coordinator warned.
+                    textureID = found->second;
+                }
                 if (materialSettings.PackedOrm && texture.Semantic == uint32_t(LayerRole::Specular))
                 {
                     if (materialSettings.PackedOcclusion)
                         data.Textures.push_back(
-                            {uint32_t(LayerRole::AmbientOcclusion), texture.UVChannel, found->second});
-                    data.Textures.push_back({uint32_t(LayerRole::MetallicRoughness), texture.UVChannel, found->second});
+                            {uint32_t(LayerRole::AmbientOcclusion), texture.UVChannel, textureID});
+                    data.Textures.push_back({uint32_t(LayerRole::MetallicRoughness), texture.UVChannel, textureID});
                     data.Metallic = data.Roughness = 1;
                 }
                 else if (texture.Semantic == uint32_t(LayerRole::Clearcoat))
-                    coatNormal = found->second;
+                    coatNormal = textureID;
                 else
-                    data.Textures.push_back({texture.Semantic, texture.UVChannel, found->second});
-                AddUnique(descriptor.Dependencies, found->second);
+                    data.Textures.push_back({texture.Semantic, texture.UVChannel, textureID});
+                AddUnique(descriptor.Dependencies, textureID);
             }
             for (const auto& [role, paths] : layers)
             {
-                auto packed = PackLayer(paths, role == uint32_t(LayerRole::Sheen));
+                auto packed = PackLayer(paths, role == uint32_t(LayerRole::Sheen), source);
                 if (auto* error = std::get_if<AssetError>(&packed))
                     return *error;
                 auto bytes = EncodeTextureProduct(std::get<TextureData>(packed));
@@ -935,7 +1084,16 @@ namespace Kans
                         continue;
                     const auto found = context.ProductBytes.find(binding.Texture);
                     if (found == context.ProductBytes.end())
-                        continue;
+                    {
+                        auto image = std::find_if(staged.begin(), staged.end(), [&](const auto& item) {
+                            return item.Descriptor.LocalID == binding.Texture.GetLocalID() &&
+                                   binding.Texture.GetSourceID() == context.SourceID;
+                        });
+                        if (image == staged.end())
+                            continue;
+                        data.Render.AlphaMode = ClassifyCoverage(image->Bytes);
+                        break;
+                    }
                     data.Render.AlphaMode = ClassifyCoverage(found->second);
                     break;
                 }

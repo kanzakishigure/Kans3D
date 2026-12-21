@@ -565,7 +565,10 @@ namespace Kans
         if (m_Inventory->Texture)
             DrawTextureContents(*m_Inventory->Texture);
         else
+        {
             DrawModelContents(*m_Inventory);
+            if (!m_Inventory) return;
+        }
         if (!m_Inventory->Warnings.empty() && PropertyGrid::BeginGroup("Warnings"))
         {
             PropertyGrid::BeginFree();
@@ -760,6 +763,16 @@ namespace Kans
         if (!inventory.Textures.empty() &&
             PropertyGrid::BeginGroup(("Textures (" + std::to_string(inventory.Textures.size()) + ")").c_str()))
         {
+            const bool undo        = m_Service->CanUndoTextureExtraction(m_Selected);
+            const bool hasEmbedded = std::any_of(
+                inventory.Textures.begin(), inventory.Textures.end(), [](const auto& item) { return item.Embedded; });
+            bool clicked = false;
+            if ((undo || hasEmbedded) && PropertyGrid::Row("Images", "Save embedded images beside the model"))
+            {
+                ImGui::BeginDisabled(m_Draft.IsDirty() || m_Service->IsReadOnly(SelectedFile()));
+                clicked = ImGui::Button(undo ? "Undo texture extraction" : "Extract textures");
+                ImGui::EndDisabled();
+            }
             PropertyGrid::BeginFree();
             if (missing)
                 Hint("Missing textures import as defaults. Put the files where the paths point, then reimport.");
@@ -784,7 +797,14 @@ namespace Kans
                                           texture.Found    ? "Found" :
                                                              "Missing");
                     ImGui::TableNextColumn();
-                    ImGui::TextUnformatted(texture.Reference.c_str());
+                    if (texture.Embedded)
+                        ImGui::Text("Embedded %s   %s   %s   %llu B",
+                                    texture.Reference.c_str(),
+                                    texture.Usage.c_str(),
+                                    texture.Format.c_str(),
+                                    static_cast<unsigned long long>(texture.ByteSize));
+                    else
+                        ImGui::TextUnformatted(texture.Reference.c_str());
                     if (ImGui::IsItemHovered() && !texture.ResolvedPath.empty())
                         ImGui::SetTooltip(
                             "%s%s", texture.Found ? "" : "Expected at ", texture.ResolvedPath.u8string().c_str());
@@ -795,6 +815,17 @@ namespace Kans
             }
             PropertyGrid::EndFree();
             PropertyGrid::EndGroup();
+            if (clicked)
+            {
+                Record(undo ? m_Service->UndoTextureExtraction(m_Selected) :
+                              m_Service->ExtractModelTextures(m_Selected));
+                if (m_Error.empty())
+                {
+                    ReloadSources();
+                    Import();
+                }
+                return;
+            }
         }
         if (inventory.Skeleton && PropertyGrid::BeginGroup("Skeleton"))
         {

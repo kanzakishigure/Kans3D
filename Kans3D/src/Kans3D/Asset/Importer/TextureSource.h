@@ -6,6 +6,11 @@
 namespace Kans
 {
     [[nodiscard]] std::variant<SourceInventory, AssetError> InspectTextureSource(const std::filesystem::path& file);
+    std::variant<TextureData, AssetError> ParseTextureBytes(const std::filesystem::path& file,
+        const std::vector<std::byte>& owned, const TextureImportSettings& settings,
+        std::vector<std::string>* warnings = nullptr, int* sourceChannels = nullptr);
+    std::variant<std::vector<std::byte>, AssetError> BuildTextureBytes(std::variant<TextureData, AssetError> parsed,
+        const TextureImportSettings& configuration, int channels);
     // Owned CPU decoding. Never modifies the legacy renderer's stb configuration.
     [[nodiscard]] std::variant<TextureData, AssetError> ParseTextureSource(const std::filesystem::path& file,
                                                                            const TextureImportSettings& settings = {},

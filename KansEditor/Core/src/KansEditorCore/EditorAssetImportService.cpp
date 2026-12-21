@@ -1,6 +1,9 @@
 #include "kspch.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include <chrono>
+#include "Kans3D/Asset/Importer/EmbeddedImage.h"
+#include "Kans3D/Asset/Importer/TextureSource.h"
+#include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Asset/Product/MeshProduct.h"
 #include "Kans3D/Asset/Product/ModelProduct.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
@@ -486,5 +489,114 @@ namespace Kans
         if (auto error = CheckIdle())
             return *error;
         return m_Project->GetAssetWarnings();
+    }
+    std::variant<std::monostate, AssetError> EditorAssetImportService::ExtractModelTextures(SourceAssetID source)
+    {
+        if (auto error = CheckIdle())
+            return *error;
+        const auto metadata = m_Project->GetSourceAssetDatabase().FindByID(source);
+        if (!metadata.IsValid() || m_Project->IsReadOnly(metadata.Path) || CanUndoTextureExtraction(source))
+            return AssetError {AssetErrorCode::InvalidArgument, "Cannot extract textures for this source"};
+        const auto path   = ResolveSourcePath(metadata.Path);
+        auto       parsed = DiscoverModelCpuInputs(path);
+        if (auto* error = std::get_if<AssetError>(&parsed))
+            return *error;
+        auto       config = metadata.Import;
+        Extraction undo;
+        auto       rollback = [&](AssetError error) {
+            std::error_code ec;
+            for (const auto& [file, digest] : undo.Files)
+            {
+                std::filesystem::remove(file, ec);
+                std::filesystem::remove(std::filesystem::path(file) += ".kmeta", ec);
+            }
+            (void)RefreshSources();
+            return error;
+        };
+        for (auto& [ref, image] : std::get<ImportedModelData>(parsed).Images)
+        {
+            auto key = "texture.extract." + ref;
+            if (config.Settings.count(key))
+                continue;
+            TextureImportSettings settings;
+            settings.GenerateMips = false;
+            auto decoded = ParseTextureBytes("image." + image.Format, image.Bytes, settings);
+            const auto* raster = std::get_if<TextureData>(&decoded);
+            if (!raster)
+                continue;
+            // Only create registered image extensions. Preserve other stb rasters as PNG.
+            static const std::set<std::string> formats {"png", "jpg", "jpeg", "bmp", "tga", "dds", "hdr", "ktex"};
+            if (!formats.count(image.Format) &&
+                (raster->Format != TexturePixelFormat::RGBA8 ||
+                 !EncodeEmbeddedPng(image, raster->Width, raster->Height, raster->Mips.front().Pixels.data())))
+                return rollback({AssetErrorCode::InvalidData, "Cannot extract " + image.Format});
+            auto file = path.parent_path() / std::filesystem::u8path(
+                path.stem().u8string() + "_texture_" + ref.substr(1) + "." + image.Format);
+            std::error_code ec;
+            if (std::filesystem::exists(std::filesystem::path(file) += ".kmeta", ec) || ec)
+                return rollback({AssetErrorCode::IoError, "Existing texture metadata for " + file.u8string()});
+            auto written = WriteProductFile(file, image.Bytes);
+            if (auto* error = std::get_if<AssetError>(&written))
+                return rollback(*error);
+            undo.Files[file]     = ComputeContentDigest(image.Bytes);
+            config.Settings[key] = undo.Overrides[key] = file.filename().u8string();
+        }
+        if (undo.Files.empty())
+            return AssetError {AssetErrorCode::InvalidData, "No supported embedded textures to extract"};
+        auto refreshed = RefreshSources();
+        if (auto* error = std::get_if<AssetError>(&refreshed))
+            return rollback(*error);
+        for (const auto& [file, digest] : undo.Files)
+            if (!m_Project->GetSourceAssetDatabase().FindIDByPath(LogicalSourcePath(file)).IsValid())
+                return rollback(
+                    {AssetErrorCode::InvalidData, "Unregistered texture format " + file.extension().string()});
+        auto saved = SetSourceImportConfiguration(source, config);
+        if (auto* error = std::get_if<AssetError>(&saved))
+            return rollback(*error);
+        m_Extractions.emplace(source, std::move(undo));
+        return std::monostate {};
+    }
+
+    std::variant<std::monostate, AssetError> EditorAssetImportService::UndoTextureExtraction(SourceAssetID source)
+    {
+        if (auto error = CheckIdle())
+            return *error;
+        if (!CanUndoTextureExtraction(source))
+            return AssetError {AssetErrorCode::InvalidArgument, "No extraction to undo"};
+        auto        config = m_Project->GetSourceAssetDatabase().FindByID(source).Import;
+        const auto& undo   = m_Extractions.at(source);
+        for (const auto& [key, name] : undo.Overrides)
+        {
+            if (config.Settings[key] != name)
+                return AssetError {AssetErrorCode::InvalidData, "Texture mapping changed since extraction"};
+            config.Settings.erase(key);
+        }
+        std::vector<SourceAssetID> files;
+        for (const auto& [file, digest] : undo.Files)
+        {
+            auto id    = m_Project->GetSourceAssetDatabase().FindIDByPath(LogicalSourcePath(file));
+            auto bytes = ReadProductFile(file);
+            if (!id.IsValid() || !std::holds_alternative<std::vector<std::byte>>(bytes) ||
+                ComputeContentDigest(std::get<std::vector<std::byte>>(bytes)) != digest)
+                return AssetError {AssetErrorCode::InvalidData, "Extracted file changed: " + file.u8string()};
+            auto plan = PlanSourceAssetDeletion(id);
+            if (auto* error = std::get_if<AssetError>(&plan))
+                return *error;
+            for (const auto& dependent : std::get<SourceAssetDeletionPlan>(plan).Dependents)
+                if (dependent.sourceAssetID != source)
+                    return AssetError {AssetErrorCode::InvalidData, "Another source uses " + file.u8string()};
+            files.push_back(id);
+        }
+        auto saved = SetSourceImportConfiguration(source, config);
+        if (auto* error = std::get_if<AssetError>(&saved))
+            return *error;
+        m_Extractions.erase(source);
+        for (auto id : files)
+        {
+            auto deleted = DeleteSourceAsset(id);
+            if (auto* error = std::get_if<AssetError>(&deleted))
+                return *error;
+        }
+        return std::monostate {};
     }
 } // namespace Kans

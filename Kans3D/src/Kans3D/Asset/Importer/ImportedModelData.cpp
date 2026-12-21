@@ -2,6 +2,11 @@
 #include "ImportedModelData.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "FbxSkinWeights.h"
+#include "EmbeddedImage.h"
+#include "../../../../vendor/json/single_include/nlohmann/json.hpp"
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "../../../../vendor/GLFW/deps/stb_image_write.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,8 +27,114 @@
 
 namespace Kans
 {
+    bool EncodeEmbeddedPng(EmbeddedImage& image, unsigned width, unsigned height, const void* rgba)
+    {
+        auto append = [](void* out, void* data, int length) {
+            auto& bytes = *static_cast<std::vector<std::byte>*>(out);
+            auto* start = static_cast<std::byte*>(data);
+            bytes.insert(bytes.end(), start, start + length);
+        };
+        std::vector<std::byte> png;
+        if (!stbi_write_png_to_func(append, &png, width, height, 4, rgba, width * 4))
+            return false;
+        image.Bytes = std::move(png);
+        image.Format = "png";
+        return true;
+    }
+
+    EmbeddedImage CopyEmbeddedImage(const aiTexture& image, const std::string& reference)
+    {
+        EmbeddedImage result;
+        result.Key = "embedded:" + reference.substr(1) + ":invalid";
+        if (!image.pcData || !image.mWidth)
+            return result;
+        if (image.mHeight)
+        {
+            if (image.mWidth > 16384 || image.mHeight > 16384 || uint64_t(image.mWidth) * image.mHeight > 67108864)
+                return result;
+            std::vector<unsigned char> rgba;
+            rgba.reserve(size_t(image.mWidth) * image.mHeight * 4);
+            for (size_t i = 0; i < image.mWidth * image.mHeight; ++i)
+            {
+                const auto& pixel = image.pcData[i];
+                rgba.insert(rgba.end(), {pixel.r, pixel.g, pixel.b, pixel.a});
+            }
+            if (!EncodeEmbeddedPng(result, image.mWidth, image.mHeight, rgba.data()))
+                return result;
+        }
+        else
+        {
+            if (image.mWidth > 256 * 1024 * 1024)
+                return result;
+            const auto* bytes = reinterpret_cast<const std::byte*>(image.pcData);
+            result.Bytes.assign(bytes, bytes + image.mWidth);
+            auto starts = [&](std::string_view magic) {
+                return image.mWidth >= magic.size() && !memcmp(bytes, magic.data(), magic.size());
+            };
+            result.Format = std::string(image.achFormatHint, strnlen(image.achFormatHint, sizeof image.achFormatHint));
+            if (starts("\x89PNG"))
+                result.Format = "png";
+            else if (starts("\xff\xd8"))
+                result.Format = "jpg";
+            else if (starts("DDS "))
+                result.Format = "dds";
+            else if (starts("\xabKTX 20"))
+                result.Format = "ktx2";
+            else if (starts("sB"))
+                result.Format = "basis";
+            else if (starts("RIFF"))
+                result.Format = "webp";
+            else if (starts("BM"))
+                result.Format = "bmp";
+            else if (starts("#?RADIANCE"))
+                result.Format = "hdr";
+            if (result.Format.empty() ||
+                result.Format.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") != std::string::npos)
+                result.Format = "bin";
+        }
+        result.Key = "embedded:" + reference.substr(1) + ":" + ComputeContentDigest(result.Bytes);
+        return result;
+    }
+
     namespace
     {
+        // Assimp prioritizes BasisU/WebP over a core fallback and ignores MSFT_texture_dds.
+        // Present the selected image as a core source through the existing closed IO adapter.
+        std::vector<char> SelectImageSources(const std::string& json, std::istream& input, bool binary)
+        {
+            if (json.find("KHR_texture_basisu") == std::string::npos &&
+                json.find("EXT_texture_webp") == std::string::npos &&
+                json.find("MSFT_texture_dds") == std::string::npos)
+                return {};
+            auto doc = nlohmann::json::parse(json);
+            if (!doc.contains("textures"))
+                return {};
+            for (auto& texture : doc.at("textures"))
+            {
+                if (!texture.contains("extensions"))
+                    continue;
+                auto& extensions = texture.at("extensions");
+                for (auto name : {"MSFT_texture_dds", "KHR_texture_basisu", "EXT_texture_webp"})
+                    if (extensions.contains(name))
+                    {
+                        if (!texture.contains("source"))
+                            texture["source"] = extensions.at(name).at("source");
+                        extensions.erase(name);
+                    }
+            }
+            auto text = doc.dump();
+            if (!binary)
+                return {text.begin(), text.end()};
+            while (text.size() % 4)
+                text += ' ';
+            std::vector<char> bytes(20);
+            bytes.insert(bytes.end(), text.begin(), text.end());
+            bytes.insert(bytes.end(), std::istreambuf_iterator<char>(input), {});
+            uint32_t header[] = {0x46546c67, 2, uint32_t(bytes.size()), uint32_t(text.size()), 0x4e4f534a};
+            memcpy(bytes.data(), header, sizeof header);
+            return bytes;
+        }
+
         // Assimp 6 numbering for aiTextureType_GLTF_METALLIC_ROUGHNESS; absent before Assimp 6.
         constexpr uint32_t AssimpGltfMetallicRoughness = 27;
 
@@ -669,7 +780,7 @@ namespace Kans
         std::vector<size_t>     gltfMeshIndices;
         std::vector<bool>       gltfExtraWeights;
         std::streamoff          glbBinary = 0;
-        if (gltfSource && !inputsOnly &&
+        if (gltfSource &&
             (!allowedFiles || std::find(allowedFiles->begin(), allowedFiles->end(), normalized) != allowedFiles->end()))
         {
             try
@@ -692,23 +803,29 @@ namespace Kans
                 }
                 if (!input)
                     throw std::runtime_error("Cannot read glTF JSON");
-                gltf             = YAML::Load(json);
-                size_t meshIndex = 0;
-                for (const auto& m : gltf["meshes"])
+                context.Prepared = SelectImageSources(json, input, extensionText == ".glb");
+                if (!context.Prepared.empty())
+                    context.PreparedPath = normalized;
+                if (!inputsOnly)
                 {
-                    for (const auto& primitive : m["primitives"])
+                    gltf             = YAML::Load(json);
+                    size_t meshIndex = 0;
+                    for (const auto& m : gltf["meshes"])
                     {
-                        gltfMeshes.push_back(m);
-                        gltfPrimitives.push_back(primitive);
-                        gltfMeshIndices.push_back(meshIndex);
-                        const auto attributes = primitive["attributes"];
-                        const auto extensions = primitive["extensions"];
-                        // Compressed geometry must keep using Assimp's decoder.
-                        const bool compressed = extensions && extensions["KHR_draco_mesh_compression"];
-                        gltfExtraWeights.push_back(!compressed && attributes &&
-                                                   (attributes["JOINTS_1"] || attributes["WEIGHTS_1"]));
+                        for (const auto& primitive : m["primitives"])
+                        {
+                            gltfMeshes.push_back(m);
+                            gltfPrimitives.push_back(primitive);
+                            gltfMeshIndices.push_back(meshIndex);
+                            const auto attributes = primitive["attributes"];
+                            const auto extensions = primitive["extensions"];
+                            // Compressed geometry must keep using Assimp's decoder.
+                            const bool compressed = extensions && extensions["KHR_draco_mesh_compression"];
+                            gltfExtraWeights.push_back(!compressed && attributes &&
+                                                       (attributes["JOINTS_1"] || attributes["WEIGHTS_1"]));
+                        }
+                        ++meshIndex;
                     }
-                    ++meshIndex;
                 }
             }
             catch (const std::exception& e)
@@ -784,8 +901,6 @@ namespace Kans
         // Unsupported content is skipped so the static geometry still imports.
         ImportedModelData result;
         result.SourceFiles = context.Files;
-        if (scene->HasTextures())
-            result.Warnings.push_back(std::to_string(scene->mNumTextures) + " embedded texture(s) were not imported");
         for (uint32_t i = 0; i < scene->mNumMaterials; ++i)
         {
             const auto*          material = scene->mMaterials[i];
@@ -880,7 +995,11 @@ namespace Kans
                             continue;
                         return AssetError {AssetErrorCode::InvalidData, "Cannot read model texture reference"};
                     }
-                    data.Textures.push_back({engineSemantic, uv, source.C_Str(), slot});
+                    auto reference = EmbeddedReference(*scene, source.C_Str());
+                    if (reference.size() && reference.front() == '*' && !result.Images.count(reference))
+                        if (auto* image = scene->GetEmbeddedTexture(reference.c_str()))
+                            result.Images.emplace(reference, CopyEmbeddedImage(*image, reference));
+                    data.Textures.push_back({engineSemantic, uv, reference, slot});
                 }
             }
             result.Materials.push_back(std::move(data));
