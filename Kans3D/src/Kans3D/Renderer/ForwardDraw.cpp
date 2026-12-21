@@ -544,7 +544,7 @@ namespace Kans
                 section.FirstIndex,
                 section.IndexCount,
                 bool(data.BindlessGroup),
-                data.Lod));
+                data.Lod, mesh.SectionMeshlets(data.Section, data.Lod)));
             m_Frame.Complete &= RecordBoundMaterialDraw(*m_Frame.Assets(), m_Commands, shader, mesh, data);
             return;
         }
@@ -579,7 +579,7 @@ namespace Kans
             section.IndexCount,
             geometry->VertexOffset,
             bindless,
-            data.Lod);
+            data.Lod, mesh.SectionMeshlets(data.Section, data.Lod));
     }
 
     std::shared_ptr<const RenderFrame::MaterialBatchList> RenderFrame::MaterialBatches(const RenderView&       view,
@@ -1365,6 +1365,8 @@ namespace Kans
                 Stats.DrawCalls += calls;
                 Stats.Triangles += triangles;
                 Stats.TrianglesByLod[draw.Lod] += triangles;
+                if (!suppliedView)
+                    Stats.VisibleMeshlets += uint64_t(mesh->SectionMeshlets(draw.Section, draw.Lod)) * batch.Count();
             }
             ++range;
         }

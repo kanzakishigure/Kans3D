@@ -30,14 +30,26 @@ namespace Kans
     };
     struct GpuMesh
     {
+        void                        UploadMeshlets(const MeshletData&);
         void                        EnsureBuffers(bool normalLines = false) const;
+        std::vector<MeshIndexRange> MeshletRanges;
+        uint32_t MeshletCount = 0;
+        bool Deformed = false;
+        uint32_t SectionMeshlets(uint32_t section, uint32_t lod) const
+        {
+            const auto index = size_t(lod) * Sections.size() + section;
+            return index < MeshletRanges.size() ? MeshletRanges[index].IndexCount : 0;
+        }
         bool                        HasSmoothNormals() const;
         std::shared_ptr<const void> GeometryIdentity() const;
 
         Ref<const MeshAsset>                                   DeferredSource;
         bool                                                   UseTransferUpload = false;
+        // A retained mesh can be the last device owner. Declare all GPU handles after Device
+        // so reverse member destruction retires them before destroying the device.
         std::shared_ptr<RenderHardware::Device> Device;
         mutable RenderHardware::Handle<RenderHardware::Buffer> Vertices, Indices, NormalLines, SmoothNormals;
+        mutable RenderHardware::Handle<RenderHardware::Buffer> Meshlets, MeshletVertices, MicroIndices, MeshletBounds;
         RenderHardware::Handle<RenderHardware::Buffer>         Skin, NormalSkin, BindPalette;
         RenderHardware::Handle<RenderHardware::Buffer>         BindSmoothNormals;
         // Original mesh-local streams for submissions without an animator palette.

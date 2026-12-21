@@ -75,6 +75,25 @@ namespace Kans
         AssetID     DefaultMaterial, AuthoredMaterial;
     };
 
+    struct MeshletRecord
+    {
+        uint32_t VertexOffset, TriangleByteOffset, VertexCount, TriangleCount;
+    };
+    struct MeshletBounds
+    {
+        std::array<float, 4> Sphere, Apex, AxisCutoff;
+    };
+    static_assert(sizeof(MeshletRecord) == 16 && sizeof(MeshletBounds) == 48);
+
+    struct MeshletData
+    {
+        std::vector<MeshIndexRange> Ranges; // LOD-major, then section, in records.
+        std::vector<MeshletRecord> Records;
+        std::vector<uint32_t> Vertices;
+        std::vector<uint8_t> Triangles;
+        std::vector<MeshletBounds> Bounds;
+    };
+
     // One geometry Product. Node instances/transforms belong to model/scene data,
     // rather than duplicating the same geometry for every source node instance.
     struct MeshData
@@ -102,8 +121,12 @@ namespace Kans
         glm::mat4 SkinBindTransform {1};
         std::vector<MeshMorphTarget> MorphTargets;
         std::vector<MeshLod>         Lods; // LOD1 and above, sharing the LOD0 vertices.
+        MeshletData Meshlets;
+        bool IsDeformed() const { return !Skin.empty() || !MorphTargets.empty(); }
         float                        UvDensity = -1.f; // UV units per mesh-space unit. Procedural data can omit it.
     };
+    MeshletData BuildMeshlets(const MeshData&, uint32_t vertexLimit = 64, uint32_t triangleLimit = 124);
+
     // Explicit construction helper for procedural single-material meshes. Importers
     // build their sections and bounds in source mesh space instead.
     void                                                   BuildSingleSection(MeshData& mesh);

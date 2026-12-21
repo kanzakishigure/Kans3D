@@ -7,6 +7,8 @@
 
 namespace Kans
 {
+    inline constexpr uint32_t MeshProductVersion = 11;
+
     struct MeshProductMaterialRange
     {
         size_t Begin = 0, End = 0;

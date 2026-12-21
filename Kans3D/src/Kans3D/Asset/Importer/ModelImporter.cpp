@@ -308,6 +308,7 @@ namespace Kans
 
         struct ModelSettings
         {
+            uint32_t MeshletVertices = 64, MeshletTriangles = 124;
             AnimationNameMapping           Mapping;
             float                          Scale = 1;
             int                            ClothColorSet = -1, ClothColorChannel = 0;
@@ -407,6 +408,16 @@ namespace Kans
                 if (key.rfind("texture.extract.*", 0) == 0 && !value.empty() &&
                     std::filesystem::u8path(value).filename() == std::filesystem::u8path(value))
                     continue;
+                if (key == "meshlet.vertices" || key == "meshlet.triangles")
+                {
+                    const bool vertices = key == "meshlet.vertices";
+                    char* end = nullptr;
+                    const long limit = std::strtol(value.c_str(), &end, 10);
+                    if (end != value.data() + value.size() || limit < (vertices ? 3 : 1) || limit > (vertices ? 256 : 512))
+                        return AssetError {AssetErrorCode::InvalidArgument, "Invalid meshlet limit: " + key};
+                    (vertices ? parsed.MeshletVertices : parsed.MeshletTriangles) = uint32_t(limit);
+                    continue;
+                }
                 if (key.compare(0, 9, "mesh.lod.") == 0)
                 {
                     const auto separator = key.find('.', 9);
@@ -1354,6 +1365,7 @@ namespace Kans
             const auto lodOptions = options.MeshLods.find(source.Meshes.at(groups[groupIndex].front()).Name);
             GenerateMeshLods(data, lodOptions == options.MeshLods.end() ? MeshLodOptions {} : lodOptions->second);
             data.UvDensity = ComputeMeshUvDensity(data);
+            data.Meshlets = BuildMeshlets(data, options.MeshletVertices, options.MeshletTriangles);
             MeshProductMaterialRange materialRange;
             auto                     encoded = EncodeMeshProduct(data, &materialRange);
             if (const auto* error = std::get_if<AssetError>(&encoded))

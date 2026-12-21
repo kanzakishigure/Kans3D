@@ -13,7 +13,52 @@ namespace Kans
     {
         constexpr uint32_t kMagic        = 0x48534d4b; // KMSH, little endian
         constexpr uint32_t kAliasMagic   = 0x414d534b; // KSMA, little endian
-        constexpr uint32_t kVersion      = 10;
+
+        uint32_t MeshletChecksum(const std::byte* data, size_t size)
+        {
+            uint32_t hash = 2166136261u;
+            for (size_t i = 0; i < size; ++i)
+                hash = (hash ^ uint8_t(data[i])) * 16777619u;
+            return hash;
+        }
+
+        bool ValidMeshlets(const MeshData& mesh, const MeshletData& data)
+        {
+            if (data.Ranges.size() != mesh.Sections.size() * (1 + mesh.Lods.size()) ||
+                data.Bounds.size() != data.Records.size())
+                return false;
+            size_t record = 0, vertex = 0, byte = 0;
+            for (size_t i = 0; i < data.Ranges.size(); ++i)
+            {
+                const size_t level = i / mesh.Sections.size(), section = i % mesh.Sections.size();
+                const auto range = data.Ranges[i];
+                if (range.FirstIndex != record || record + range.IndexCount > data.Records.size())
+                    return false;
+                const auto start = byte;
+                for (uint32_t j = 0; j < range.IndexCount; ++j, ++record)
+                {
+                    const auto& r = data.Records[record];
+                    const auto& b = data.Bounds[record];
+                    if (r.VertexOffset != vertex || r.TriangleByteOffset != byte || !r.VertexCount ||
+                        r.VertexCount > 256 || !r.TriangleCount || r.TriangleCount > 512 ||
+                        vertex + r.VertexCount > data.Vertices.size() || byte + r.TriangleCount * 3 > data.Triangles.size() ||
+                        b.Sphere[3] < 0 || b.AxisCutoff[3] < 0 || b.AxisCutoff[3] > 1)
+                        return false;
+                    for (size_t k = 0; k < 4; ++k)
+                        if (!std::isfinite(b.Sphere[k]) || !std::isfinite(b.Apex[k]) || !std::isfinite(b.AxisCutoff[k]))
+                            return false;
+                    for (uint32_t k = 0; k < r.VertexCount; ++k)
+                        if (data.Vertices[vertex++] >= mesh.Vertices.size())
+                            return false;
+                    for (uint32_t k = 0; k < r.TriangleCount * 3; ++k)
+                        if (data.Triangles[byte++] >= r.VertexCount)
+                            return false;
+                }
+                if (byte - start != (level ? mesh.Lods[level - 1].SectionCounts[section] : mesh.Sections[section].IndexCount))
+                    return false;
+            }
+            return record == data.Records.size() && vertex == data.Vertices.size() && byte == data.Triangles.size();
+        }
         constexpr size_t   kMaximumBytes = 512 * 1024 * 1024;
         static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559,
                       "Mesh Products require IEEE 754 binary32");
@@ -129,9 +174,15 @@ namespace Kans
         for (const auto& slot : mesh.MaterialSlots)
             size += 40 + slot.Name.size() + slot.ObjectKey.size();
         std::vector<std::byte> bytes;
+        const auto& streams = mesh.Meshlets;
+        if (!streams.Records.empty())
+            size += 24 + streams.Records.size() * 64 + streams.Ranges.size() * 8 +
+                    streams.Vertices.size() * 4 + streams.Triangles.size();
+        if (size > kMaximumBytes)
+            return AssetError {AssetErrorCode::InvalidData, "Mesh Product too large"};
         bytes.reserve(size);
         Write(bytes, kMagic);
-        const uint32_t version = mesh.UvDensity >= 0.f                          ? kVersion :
+        const uint32_t version = mesh.UvDensity >= 0.f || !streams.Records.empty() ? MeshProductVersion :
                                  !mesh.Lods.empty()                             ? 9u :
                                  !mesh.ImportedClothMaxDistance.empty()         ? 8u :
                                  mesh.HasSmoothNormals()                        ? 7u :
@@ -232,7 +283,41 @@ namespace Kans
             }
         }
         if (version >= 10)
-            WriteFloat(bytes, mesh.UvDensity);
+        {
+            WriteFloat(bytes, mesh.UvDensity >= 0.f ? mesh.UvDensity : ComputeMeshUvDensity(mesh));
+            MeshletData generated;
+            if (mesh.Meshlets.Records.empty())
+                generated = BuildMeshlets(mesh);
+            const auto& data = generated.Records.empty() ? mesh.Meshlets : generated;
+            if (!ValidMeshlets(mesh, data))
+                return AssetError {AssetErrorCode::InvalidData, "Invalid meshlet streams"};
+            const auto start = bytes.size();
+            for (auto count : {data.Ranges.size(), data.Records.size(), data.Vertices.size(), data.Triangles.size()})
+                Write(bytes, uint32_t(count));
+            for (const auto& range : data.Ranges)
+            {
+                Write(bytes, range.FirstIndex);
+                Write(bytes, range.IndexCount);
+            }
+            for (const auto& record : data.Records)
+            {
+                Write(bytes, record.VertexOffset);
+                Write(bytes, record.TriangleByteOffset);
+                Write(bytes, record.VertexCount);
+                Write(bytes, record.TriangleCount);
+            }
+            for (auto index : data.Vertices)
+                Write(bytes, index);
+            for (auto index : data.Triangles)
+                bytes.push_back(std::byte(index));
+            for (const auto& bounds : data.Bounds)
+                for (const auto& field : {bounds.Sphere, bounds.Apex, bounds.AxisCutoff})
+                    for (float value : field)
+                        WriteFloat(bytes, value);
+            Write(bytes, MeshletChecksum(bytes.data() + start, bytes.size() - start));
+            if (bytes.size() > kMaximumBytes)
+                return AssetError {AssetErrorCode::InvalidData, "Mesh Product too large"};
+        }
         return bytes;
     }
 
@@ -297,7 +382,7 @@ namespace Kans
             if (reader.Read<uint32_t>() != kMagic)
                 return AssetError {AssetErrorCode::InvalidData, "Invalid Mesh Product magic"};
             const auto version = reader.Read<uint32_t>();
-            if (version != kVersion && version != 3 && (version < 5 || version > 9))
+            if (version != 3 && (version < 5 || version > MeshProductVersion))
                 return AssetError {AssetErrorCode::UnsupportedVersion, "Unsupported Mesh Product version"};
             if (reader.Read<uint32_t>() != static_cast<uint32_t>(AssetType::StaticMesh))
                 return AssetError {AssetErrorCode::InvalidData, "Invalid Mesh Product type"};
@@ -434,6 +519,37 @@ namespace Kans
                 mesh.UvDensity = reader.Float();
                 if (!std::isfinite(mesh.UvDensity) || mesh.UvDensity < 0.f)
                     throw std::runtime_error("Invalid mesh UV density");
+            }
+            if (version >= 11)
+            {
+                auto& data = mesh.Meshlets;
+                const auto* start = reader.Cursor;
+                const auto ranges = reader.Read<uint32_t>(), records = reader.Read<uint32_t>();
+                const auto refs = reader.Read<uint32_t>(), bytesCount = reader.Read<uint32_t>();
+                if (ranges != sections * (1 + mesh.Lods.size()) ||
+                    ranges * 8ull + records * 64ull + refs * 4ull + bytesCount + 4 != reader.Remaining)
+                    throw std::runtime_error("Invalid meshlet stream lengths");
+                data.Ranges.resize(ranges);
+                data.Records.resize(records);
+                data.Vertices.resize(refs);
+                data.Triangles.resize(bytesCount);
+                data.Bounds.resize(records);
+                for (auto& range : data.Ranges)
+                    range = {reader.Read<uint32_t>(), reader.Read<uint32_t>()};
+                for (auto& record : data.Records)
+                    record = {reader.Read<uint32_t>(), reader.Read<uint32_t>(), reader.Read<uint32_t>(), reader.Read<uint32_t>()};
+                for (auto& index : data.Vertices)
+                    index = reader.Read<uint32_t>();
+                std::memcpy(data.Triangles.data(), reader.Cursor, bytesCount);
+                reader.Cursor += bytesCount;
+                reader.Remaining -= bytesCount;
+                for (auto& bounds : data.Bounds)
+                    for (auto* field : {&bounds.Sphere, &bounds.Apex, &bounds.AxisCutoff})
+                        for (float& value : *field)
+                            value = reader.Float();
+                const auto checksum = MeshletChecksum(start, reader.Cursor - start);
+                if (reader.Read<uint32_t>() != checksum || !ValidMeshlets(mesh, data))
+                    throw std::runtime_error("Invalid meshlet data");
             }
             if (reader.Remaining)
                 return AssetError {AssetErrorCode::InvalidData, "Trailing Mesh Product bytes"};

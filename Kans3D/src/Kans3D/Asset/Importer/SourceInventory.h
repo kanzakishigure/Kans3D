@@ -13,7 +13,7 @@ namespace Kans
         bool                     Skinned          = false;
         uint32_t                 MorphTargetCount = 0;
         std::vector<std::string> MaterialSlots, MorphTargets;
-        std::vector<uint32_t>    LodTriangles;
+        std::vector<uint32_t>    LodTriangles, LodMeshlets;
     };
     struct InspectedMaterialSlot
     {

@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include <meshoptimizer.h>
 #include "MeshData.h"
 #include <algorithm>
 #include <cmath>
@@ -9,6 +10,83 @@
 
 namespace Kans
 {
+    MeshletData BuildMeshlets(const MeshData& mesh, uint32_t vertexLimit, uint32_t triangleLimit)
+    {
+        if (vertexLimit < 3 || vertexLimit > 256 || !triangleLimit || triangleLimit > 512)
+            throw std::invalid_argument("Invalid meshlet limits");
+        MeshletData output;
+        std::vector<glm::vec3> positions;
+        positions.reserve(mesh.Vertices.size());
+        for (const auto& vertex : mesh.Vertices)
+        {
+            const auto& p = vertex.Position;
+            const glm::vec3 point(p[0], p[1], p[2]);
+            positions.push_back(mesh.Skin.empty() ? point : glm::vec3(mesh.SkinBindTransform * glm::vec4(point, 1)));
+        }
+        std::vector<meshopt_Meshlet> clusters;
+        for (size_t level = 0; level <= mesh.Lods.size(); ++level)
+        {
+            const auto* lod = level ? &mesh.Lods[level - 1] : nullptr;
+            const auto& indices = lod ? lod->Indices : mesh.Indices;
+            uint32_t start = 0;
+            for (size_t section = 0; section < mesh.Sections.size(); ++section)
+            {
+                const auto count = lod ? lod->SectionCounts.at(section) : mesh.Sections[section].IndexCount;
+                if (!lod)
+                    start = mesh.Sections[section].FirstIndex;
+                output.Ranges.push_back({uint32_t(output.Records.size()), 0});
+                if (!count)
+                    continue;
+                const auto vertexBase = output.Vertices.size(), byteBase = output.Triangles.size();
+                if (byteBase + count > UINT32_MAX || size_t(start) + count > indices.size() || count % 3)
+                    throw std::invalid_argument("Invalid meshlet index range");
+                output.Vertices.resize(vertexBase + count);
+                output.Triangles.resize(byteBase + count);
+                clusters.resize(meshopt_buildMeshletsBound(count, vertexLimit, triangleLimit));
+                auto* vertices = output.Vertices.data() + vertexBase;
+                auto* triangles = output.Triangles.data() + byteBase;
+                const auto total = meshopt_buildMeshlets(clusters.data(), vertices, triangles, indices.data() + start,
+                    count, &positions.front().x, positions.size(), sizeof(glm::vec3), vertexLimit, triangleLimit, 0.f);
+                output.Ranges.back().IndexCount = uint32_t(total);
+                size_t used = 0;
+                for (size_t i = 0; i < total; ++i)
+                {
+                    const auto& c = clusters[i];
+                    auto* v = vertices + c.vertex_offset;
+                    auto* t = triangles + c.triangle_offset;
+                    meshopt_optimizeMeshlet(v, t, c.triangle_count, c.vertex_count);
+                    auto b = meshopt_computeMeshletBounds(v, t, c.triangle_count,
+                        &positions.front().x, positions.size(), sizeof(glm::vec3));
+                    // Degenerate faces can be ignored by the cone fit. Include their vertices too.
+                    if (b.radius == 0)
+                    {
+                        // meshoptimizer returns a zero sphere at the origin for an all-degenerate cluster.
+                        glm::vec3 points[256];
+                        for (unsigned j = 0; j < c.vertex_count; ++j)
+                            points[j] = positions[v[j]];
+                        const auto sphere = meshopt_computeSphereBounds(&points[0].x, c.vertex_count,
+                                                                       sizeof(glm::vec3), nullptr, 0);
+                        std::copy_n(sphere.center, 3, b.center);
+                        b.radius = sphere.radius;
+                        b.cone_cutoff = 1;
+                    }
+                    float radius = b.radius;
+                    for (unsigned j = 0; j < c.vertex_count; ++j)
+                        radius = std::max(radius, glm::distance(positions[v[j]], glm::vec3(b.center[0], b.center[1], b.center[2])));
+                    output.Bounds.push_back({{b.center[0], b.center[1], b.center[2], radius},
+                        {b.cone_apex[0], b.cone_apex[1], b.cone_apex[2], 0},
+                        {b.cone_axis[0], b.cone_axis[1], b.cone_axis[2], b.cone_cutoff}});
+                    output.Records.push_back({uint32_t(vertexBase + c.vertex_offset),
+                        uint32_t(byteBase + c.triangle_offset), c.vertex_count, c.triangle_count});
+                    used += c.vertex_count;
+                }
+                output.Vertices.resize(vertexBase + used);
+                start += count;
+            }
+        }
+        return output;
+    }
+
     float ComputeMeshUvDensity(const MeshData& mesh)
     {
         double positionLengthSquared = 0, uvLengthSquared = 0;

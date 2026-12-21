@@ -53,6 +53,9 @@ namespace Kans
         {
             GpuMesh mesh;
             mesh.Device           = std::move(device);
+            mesh.Deformed = data.IsDeformed();
+            mesh.MeshletCount = uint32_t(data.Meshlets.Records.size());
+            mesh.MeshletRanges = data.Meshlets.Ranges;
             mesh.VertexCount      = uint32_t(data.Vertices.size());
             mesh.IndexCount       = uint32_t(data.Indices.size());
             mesh.LocalBounds      = data.LocalBounds;
@@ -123,6 +126,21 @@ namespace Kans
                 write(lod.Indices);
         }
 
+        template<class Upload>
+        void UploadClusters(const GpuMesh& mesh, const MeshletData& data, Upload upload)
+        {
+            if (mesh.Meshlets || data.Records.empty())
+                return;
+            using RenderHardware::BufferUsage;
+            // Byte offsets remain packed. Only pad the final storage word for uint loads.
+            std::vector<uint32_t> words((data.Triangles.size() + 3) / 4);
+            std::memcpy(words.data(), data.Triangles.data(), data.Triangles.size());
+            mesh.MeshletVertices = upload(data.Vertices, BufferUsage::Storage);
+            mesh.MicroIndices = upload(words, BufferUsage::Storage);
+            mesh.MeshletBounds = upload(data.Bounds, BufferUsage::Storage);
+            mesh.Meshlets = upload(data.Records, BufferUsage::Storage);
+        }
+
         void UploadMeshStreams(const GpuMesh&                           mesh,
                                const MeshData&                          data,
                                const std::vector<MeshVertexData>&       vertices,
@@ -148,6 +166,7 @@ namespace Kans
                 staging->Write(0, stream.data(), bytes);
                 return target;
             };
+            UploadClusters(mesh, data.Meshlets, upload);
             const auto vertexUsage   = data.Skin.empty() && data.MorphTargets.empty() ?
                                            BufferUsage::Vertex :
                                            BufferUsage::Vertex | BufferUsage::Storage;
@@ -163,6 +182,18 @@ namespace Kans
             mesh.SmoothNormals = std::move(smoothBuffer);
         }
     } // namespace
+
+    void GpuMesh::UploadMeshlets(const MeshletData& data)
+    {
+        MeshletRanges = data.Ranges;
+        MeshletCount = uint32_t(data.Records.size());
+        UploadClusters(*this, data, [&](const auto& stream, RenderHardware::BufferUsage usage) {
+            const auto bytes = stream.size() * sizeof(stream[0]);
+            auto buffer = Device->CreateBuffer({bytes, usage, RenderHardware::MemoryUsage::Upload, {}, true});
+            buffer->Write(0, stream.data(), bytes);
+            return buffer;
+        });
+    }
 
     void GpuMesh::EnsureBuffers(bool normalLines) const
     {
@@ -229,6 +260,8 @@ namespace Kans
         }
         static_assert(sizeof(MeshVertexData) == 64 && std::is_standard_layout_v<MeshVertexData>);
         auto                        mesh = MeshMetadata(data, device);
+        if (data.Meshlets.Records.empty())
+            mesh.UploadMeshlets(BuildMeshlets(data));
         std::vector<MeshSkinVertex> morphSkin;
         const auto*                 skinStream = &data.Skin;
         if (data.Skin.empty() && !data.MorphTargets.empty())
@@ -842,6 +875,7 @@ namespace Kans
                     }
                 e.Current->NormalLines->Write(0, e.Lines.data(), e.Lines.size() * sizeof(float));
             }
+            e.Current->Deformed = true;
             e.Current->LocalBounds = d.LocalBounds;
             e.Current->Sections.resize(id.Stream->Section + 1);
             e.Current->Sections[id.Stream->Section] = d.Sections[0];
@@ -1094,7 +1128,10 @@ namespace Kans
                 m_StaticGeometry = std::make_shared<StaticGeometryPool>();
             try
             {
-                cached.Geometry = m_StaticGeometry->Upload(*GetDevice(), it->second.Source->GetData());
+                const auto& source = it->second.Source->GetData();
+                cached.Geometry = m_StaticGeometry->Upload(*GetDevice(), source);
+                if (cached.Geometry && !cached.Meshlets)
+                    cached.UploadMeshlets(source.Meshlets);
             }
             catch (const std::runtime_error&)
             {

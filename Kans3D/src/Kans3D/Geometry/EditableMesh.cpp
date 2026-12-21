@@ -389,6 +389,7 @@ namespace Kans
         }
         if (auto valid = ValidateMeshData(result); std::holds_alternative<AssetError>(valid))
             throw std::invalid_argument(std::get<AssetError>(valid).Message);
+        result.Meshlets = BuildMeshlets(result);
         return result;
     }
 } // namespace Kans

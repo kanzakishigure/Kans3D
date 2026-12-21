@@ -641,9 +641,17 @@ namespace Kans
             PropertyGrid::EndGroup();
         }
 
-        const auto table = [](const char* id, int columns) {
-            return ImGui::BeginTable(
-                id, columns, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV | ImGuiTableFlags_SizingStretchProp);
+        const auto table = [](const char* id, int columns, size_t rows = 0) {
+            ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerV |
+                                    ImGuiTableFlags_SizingStretchProp;
+            constexpr size_t visibleRows = 8;
+            ImVec2 size {};
+            if (rows > visibleRows)
+            {
+                flags |= ImGuiTableFlags_ScrollY;
+                size.y = (visibleRows + 1) * (ImGui::GetTextLineHeight() + 2 * ImGui::GetStyle().CellPadding.y);
+            }
+            return ImGui::BeginTable(id, columns, flags, size);
         };
         if (!meshes.empty() && PropertyGrid::BeginGroup(("Meshes (" + std::to_string(meshes.size()) + ")").c_str()))
         {
@@ -695,19 +703,6 @@ namespace Kans
                         count = 4;
                     if (ImGui::SliderInt("LOD count limit", &count, 1, 4))
                         m_Draft.Set(countKey, std::to_string(count));
-                    size_t levels = 1;
-                    for (const auto* section : mesh.Sections)
-                        levels = (std::max)(levels, section->LodTriangles.size());
-                    ImGui::Text("Imported LODs: %zu", levels);
-                    for (size_t level = 0; level < levels; ++level)
-                    {
-                        uint64_t triangles = 0;
-                        for (const auto* section : mesh.Sections)
-                            triangles += section->LodTriangles.empty() ?
-                                             section->TriangleCount :
-                                             section->LodTriangles[(std::min)(level, section->LodTriangles.size() - 1)];
-                        ImGui::Text("LOD%zu: %llu triangles", level, static_cast<unsigned long long>(triangles));
-                    }
                     for (int level = 1; level < count; ++level)
                     {
                         const auto screenKey   = "mesh.lod.screen" + std::to_string(level) + "." + name;
@@ -723,6 +718,83 @@ namespace Kans
             }
             ImGui::EndDisabled();
             PropertyGrid::EndFree();
+            PropertyGrid::EndGroup();
+        }
+        const bool hasClusters = std::any_of(inventory.Meshes.begin(), inventory.Meshes.end(),
+                                             [](const auto& section) { return !section.LodMeshlets.empty(); });
+        if (hasClusters && PropertyGrid::BeginGroup("Clusters"))
+        {
+            // These counts belong to the saved import, even while Configure has unsaved edits.
+            const auto limit = [&](const char* key) {
+                const auto it = m_Draft.Saved().find(key);
+                if (it != m_Draft.Saved().end())
+                    return it->second;
+                const auto* setting = m_Draft.Schema().Find(key);
+                return setting ? setting->Default : std::string("?");
+            };
+            PropertyGrid::Text("Limits", limit("meshlet.vertices") + " v / " + limit("meshlet.triangles") + " t");
+            struct ClusterRow
+            {
+                const char* Name;
+                size_t      Level;
+                uint64_t    Triangles = 0, Meshlets = 0;
+            };
+            std::vector<ClusterRow> rows;
+            uint64_t                total = 0;
+            for (const auto& [name, mesh] : meshes)
+            {
+                size_t levels = 0;
+                for (const auto* section : mesh.Sections)
+                    levels = std::max(levels, section->LodMeshlets.size());
+                for (size_t level = 0; level < levels; ++level)
+                {
+                    ClusterRow row {name.empty() ? "(unnamed)" : name.c_str(), level};
+                    for (const auto* section : mesh.Sections)
+                    {
+                        if (section->LodMeshlets.empty())
+                            continue;
+                        const auto index = std::min(level, section->LodMeshlets.size() - 1);
+                        row.Triangles += section->LodTriangles[index];
+                        row.Meshlets += section->LodMeshlets[index];
+                    }
+                    if (level == 0)
+                        total += row.Meshlets;
+                    rows.push_back(row);
+                }
+            }
+
+            PropertyGrid::BeginFree();
+            if (table("##Clusters", 5, rows.size()))
+            {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                ImGui::TableSetupColumn("Mesh", ImGuiTableColumnFlags_WidthStretch, 3.f);
+                ImGui::TableSetupColumn("LOD", ImGuiTableColumnFlags_WidthStretch, .7f);
+                ImGui::TableSetupColumn("Triangles", ImGuiTableColumnFlags_WidthStretch, 1.f);
+                ImGui::TableSetupColumn("Meshlets", ImGuiTableColumnFlags_WidthStretch, 1.f);
+                ImGui::TableSetupColumn("Avg tris", ImGuiTableColumnFlags_WidthStretch, 1.f);
+                ImGui::TableHeadersRow();
+                ImGuiListClipper clipper;
+                clipper.Begin(int(rows.size()));
+                while (clipper.Step())
+                    for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+                    {
+                        const auto& row = rows[i];
+                        ImGui::TableNextRow();
+                        ImGui::TableNextColumn();
+                        ImGui::TextUnformatted(row.Name);
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%zu", row.Level);
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%llu", static_cast<unsigned long long>(row.Triangles));
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%llu", static_cast<unsigned long long>(row.Meshlets));
+                        ImGui::TableNextColumn();
+                        ImGui::Text("%.2f", row.Meshlets ? double(row.Triangles) / row.Meshlets : 0.);
+                    }
+                ImGui::EndTable();
+            }
+            PropertyGrid::EndFree();
+            PropertyGrid::Text("LOD0 meshlets", std::to_string(total));
             PropertyGrid::EndGroup();
         }
         if (!inventory.Clips.empty() &&

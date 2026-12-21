@@ -48,6 +48,7 @@ namespace Kans
         uint32_t PrepassDrawCalls   = 0;
         uint32_t VelocityDrawCalls  = 0;
         uint64_t PrepassTriangles   = 0;
+        uint64_t VisibleMeshlets = 0;
         std::array<uint64_t, MeshLodLimit> TrianglesByLod {};
         uint64_t SimulatedParticles = 0, ParticleDraws = 0;
         std::optional<float> AutoExposureEV;

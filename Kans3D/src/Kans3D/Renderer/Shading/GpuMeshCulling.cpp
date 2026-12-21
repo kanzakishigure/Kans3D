@@ -503,7 +503,7 @@ void main() {
                                  commands,
                                  std::move(pass.m_MultiDraws),
                                  size_t(pass.m_CommandBase) * sizeof(CullCommand),
-                                 std::move(pass.m_CommandLods)});
+                                 std::move(pass.m_CommandLods), std::move(pass.m_CommandMeshlets)});
     }
 
     void GpuMeshCulling::ScheduleShadowBatch(RenderGraph& graph, Device& device, ShadowBatch& batch)
@@ -656,7 +656,7 @@ void main() {
                                      batches,
                                      std::move(pass.m_MultiDraws),
                                      0,
-                                     std::move(pass.m_CommandLods)});
+                                     std::move(pass.m_CommandLods), std::move(pass.m_CommandMeshlets)});
     }
 
     void GpuMeshCulling::Begin(uint64_t frame)
@@ -715,6 +715,8 @@ void main() {
                             stats.Draws += command.DrawCount;
                         const auto triangles = uint64_t(command.IndexCount / 3) * command.InstanceCount;
                         stats.Triangles += triangles;
+                        if (!sample.CommandMeshlets.empty())
+                            stats.VisibleMeshlets += uint64_t(sample.CommandMeshlets[index]) * command.InstanceCount;
                         stats.TrianglesByLod[sample.CommandLods.empty() ? 0 : sample.CommandLods[index]] += triangles;
                     }
                     if (stats.Category == DrawCategory::Opaque)

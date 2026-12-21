@@ -310,7 +310,7 @@ namespace Kans
                             std::map<std::string, const ModelSectionIdentity*> identities;
                             for (const auto& section : value->SectionIdentities)
                                 identities.emplace(section.ObjectKey, &section);
-                            std::map<AssetID, std::vector<std::vector<uint32_t>>> counts;
+                            std::map<AssetID, std::vector<std::vector<uint32_t>>> counts, clusters;
                             for (auto& mesh : inventory->Meshes)
                             {
                                 const auto identity = identities.find(mesh.ObjectKey);
@@ -331,6 +331,14 @@ namespace Kans
                                         if (const auto* imported = std::get_if<MeshData>(&geometry))
                                         {
                                             entry->second.resize(imported->Sections.size());
+                                            auto& sections = clusters[product->Metadata.assetID];
+                                            sections.resize(imported->Sections.size());
+                                            MeshletData legacy;
+                                            if (imported->Meshlets.Records.empty())
+                                                legacy = BuildMeshlets(*imported);
+                                            const auto& ranges = legacy.Ranges.empty() ? imported->Meshlets.Ranges : legacy.Ranges;
+                                            for (size_t i = 0; i < ranges.size(); ++i)
+                                                sections[i % sections.size()].push_back(ranges[i].IndexCount);
                                             for (size_t section = 0; section < imported->Sections.size(); ++section)
                                             {
                                                 auto& triangles = entry->second[section];
@@ -343,7 +351,10 @@ namespace Kans
                                 }
                                 const auto section = identity->second->Section;
                                 if (section < entry->second.size())
+                                {
                                     mesh.LodTriangles = entry->second[section];
+                                    mesh.LodMeshlets = clusters.at(product->Metadata.assetID)[section];
+                                }
                             }
                         }
                     }

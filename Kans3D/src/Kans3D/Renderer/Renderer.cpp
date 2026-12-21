@@ -1013,6 +1013,8 @@ namespace Kans
                     {
                         result.Stats.DrawCalls += uint32_t(pass.Draws);
                         result.Stats.Triangles += pass.Triangles;
+                        if (pass.Category == RenderHardware::DrawCategory::Opaque)
+                            result.Stats.VisibleMeshlets += pass.VisibleMeshlets;
                         for (size_t level = 0; level < MeshLodLimit; ++level)
                             result.Stats.TrianglesByLod[level] += pass.TrianglesByLod[level];
                     }

@@ -13,6 +13,8 @@ namespace Kans
         if (const auto* error = std::get_if<AssetError>(&decoded))
             return *error;
         auto mesh = std::get<MeshData>(std::move(decoded));
+        if (mesh.Meshlets.Records.empty())
+            mesh.Meshlets = BuildMeshlets(mesh);
         if (mesh.UvDensity < 0.f)
             mesh.UvDensity = ComputeMeshUvDensity(mesh);
         auto asset     = CreateRef<MeshAsset>(std::move(mesh));

@@ -315,6 +315,13 @@ void main(){
             graph.Compile();
             graph.ExecuteImportedPrefix(device);
             lease->End();
+            Result.Deformed = true;
+            Result.Meshlets = mesh->Meshlets;
+            Result.MeshletVertices = mesh->MeshletVertices;
+            Result.MicroIndices = mesh->MicroIndices;
+            Result.MeshletBounds = mesh->MeshletBounds;
+            Result.MeshletRanges = mesh->MeshletRanges;
+            Result.MeshletCount = mesh->MeshletCount;
             Result.Device        = mesh->Device;
             Result.Vertices      = Buffer(lease, current.get());
             Result.Indices       = mesh->Indices;

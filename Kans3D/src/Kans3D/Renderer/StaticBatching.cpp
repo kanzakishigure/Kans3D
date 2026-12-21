@@ -159,7 +159,7 @@ namespace Kans
 
     namespace
     {
-        std::shared_ptr<const GpuMesh> UploadBatch(const MeshData&                                data,
+        std::shared_ptr<const GpuMesh> UploadBatch(MeshData&                                      data,
                                                    const std::shared_ptr<RenderHardware::Device>& device,
                                                    const std::vector<StaticBatchSection>&         members,
                                                    bool                                           useLod)
@@ -216,6 +216,21 @@ namespace Kans
                     baseOffset += source.IndexCount;
                 }
             }
+            // Reconstruct the logical LOD streams without changing the packed draw ranges.
+            data.Sections = mesh->Sections;
+            for (const auto& level : mesh->Lods)
+            {
+                auto& lod = data.Lods.emplace_back();
+                for (const auto& section : level.Sections)
+                {
+                    const bool base = section.FirstIndex < data.Indices.size();
+                    const auto& stream = base ? data.Indices : simplified;
+                    const auto offset = base ? section.FirstIndex : section.FirstIndex - data.Indices.size();
+                    lod.SectionCounts.push_back(section.IndexCount);
+                    lod.Indices.insert(lod.Indices.end(), stream.begin() + offset, stream.begin() + offset + section.IndexCount);
+                }
+            }
+            mesh->UploadMeshlets(BuildMeshlets(data));
             const size_t vertexBytes = data.Vertices.size() * sizeof(MeshVertexData);
             const size_t baseBytes   = data.Indices.size() * sizeof(uint32_t);
             const size_t lodBytes    = simplified.size() * sizeof(uint32_t);
@@ -485,7 +500,7 @@ namespace Kans
                 for (auto index : indices)
                     members.push_back(candidates[index]);
 
-                const auto baked = BakeStaticBatch(members);
+                auto baked = BakeStaticBatch(members);
                 if (baked.Indices.empty())
                     entry = {std::move(members), {}, {}, {}};
                 else

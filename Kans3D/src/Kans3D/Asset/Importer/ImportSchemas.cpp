@@ -38,6 +38,12 @@ namespace Kans
         s.push_back(Setting("scale", T::Float, "1", "Scale", "Mesh", "Positive uniform model scale."));
         s.back().Min  = 0;
         s.back().Step = .1;
+        s.push_back(Setting("meshlet.vertices", T::Int, "64", "Meshlet vertices", "Mesh", "Vertex limit per cluster."));
+        s.back().Min = 3;
+        s.back().Max = 256;
+        s.push_back(Setting("meshlet.triangles", T::Int, "124", "Meshlet triangles", "Mesh", "Triangle limit per cluster."));
+        s.back().Min = 1;
+        s.back().Max = 512;
         s.push_back(Setting(
             "import_lights", T::Bool, "false", "Import lights", "Scene", "FBX point, spot and directional lights."));
         s.push_back(Setting("import_cameras",
