@@ -1,4 +1,4 @@
 KansShaderProgram 1
-vertex=ToonExample.vert
-fragment=ToonExample.frag
+surface=ToonExample.glsl
+lighting=ToonLighting.glsl
 output_space=linear_hdr

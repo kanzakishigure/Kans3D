@@ -49,7 +49,15 @@ namespace Kans
                 if (reflect.get_decoration(input.id, spv::DecorationLocation) >= 8)
                     return false;
             for (const auto& input : resources.builtin_inputs)
-                if (input.builtin == spv::BuiltInInstanceIndex)
+                // The generated mesh vertex deliberately forwards the draw-local instance
+                // index. Legacy programs may use it to index their own data, so keep the
+                // conservative fallback unless the surface ABI is present.
+                if (input.builtin == spv::BuiltInInstanceIndex &&
+                    std::none_of(resources.stage_outputs.begin(), resources.stage_outputs.end(),
+                        [&](const auto& output) {
+                            return output.name == "kans_SurfaceInstance" &&
+                                   reflect.get_decoration(output.id, spv::DecorationLocation) == 10;
+                        }))
                     return false;
             if (!object)
                 return true;

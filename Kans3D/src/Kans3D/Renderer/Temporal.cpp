@@ -497,7 +497,7 @@ void main() {
         Handle<Pipeline>                                                             lastPipeline;
         std::vector<VertexBinding>                                                   lastBindings;
         std::vector<VertexAttribute>                                                 lastAttributes;
-        std::tuple<const BindGroupLayout*, bool, bool, bool, bool, bool, bool, bool> lastState {};
+        std::tuple<const BindGroupLayout*, bool, bool, bool, bool, bool, bool, bool, bool> lastState {};
         const auto bindPipeline = [&](const GpuMesh&             mesh,
                                       const GpuShader&           shader,
                                       const MaterialRenderState& render,
@@ -510,8 +510,12 @@ void main() {
             const auto layout        = bindless ? Assets()->GetBindlessMaterialLayout() :
                                        standard ? shader.MaterialLayout :
                                                   state.EmptyMaterialLayout;
+            // Generated surfaces use the same vertex positions for camera depth and motion.
+            // Reuse their actual coverage, including procedural discard and dither, without
+            // re-evaluating the material against the velocity pass's reduced descriptor set.
+            const bool surfaceDepth = !standard && shader.Source() && shader.Source()->HasSurface;
             const auto pipelineState = std::make_tuple(
-                layout.get(), standard, skinned, instanced, wireframe, pooled, bindless, render.DoubleSided);
+                layout.get(), standard, skinned, instanced, wireframe, pooled, bindless, render.DoubleSided, surfaceDepth);
             const auto sameBinding = [](const auto& a, const auto& b) {
                 return a.Slot == b.Slot && a.Stride == b.Stride && a.PerInstance == b.PerInstance;
             };
@@ -587,11 +591,11 @@ void main() {
             pipeline.DepthStencilFormat        = Output.GetDepth()->GetDesc().PixelFormat;
             pipeline.DepthStencil.DepthTest    = true;
             pipeline.DepthStencil.DepthWrite   = false;
-            pipeline.DepthStencil.DepthCompare = CompareOp::LessEqual;
+            pipeline.DepthStencil.DepthCompare = surfaceDepth ? CompareOp::Equal : CompareOp::LessEqual;
             pipeline.Rasterizer.Cull           = render.DoubleSided ? CullMode::None : CullMode::Back;
             pipeline.Rasterizer.Polygon        = wireframe ? PolygonMode::Line : PolygonMode::Fill;
             // One D24 quantization step, no slope term: cannot reach meaningfully occluded geometry.
-            pipeline.Rasterizer.DepthBiasConstant = -1;
+            pipeline.Rasterizer.DepthBiasConstant = surfaceDepth ? 0 : -1;
             pipeline.Blends.resize(1);
             lastPipeline   = Services.CachedPipeline(pipeline);
             lastState      = pipelineState;

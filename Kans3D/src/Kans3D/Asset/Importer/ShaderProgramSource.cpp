@@ -90,6 +90,7 @@ namespace Kans
         auto passes = ParseShaderProgramPasses(text);
         if (auto* error = std::get_if<AssetError>(&passes))
             return *error;
+        std::string lighting, surfaceRT;
         bool                           inPass = false;
         std::vector<ShaderStageSource> result;
         std::set<ShaderProductStage>   stages;
@@ -116,17 +117,41 @@ namespace Kans
                 return AssetError {AssetErrorCode::InvalidData, "Invalid Shader program stage field"};
             const auto key   = line.substr(0, split);
             const auto path  = line.substr(split + 1);
+            const bool surface = key == "surface";
+            const bool auxiliary = key == "lighting" || key == "surface_rt";
             const auto stage = key == "vertex"   ? ShaderProductStage::Vertex :
-                               key == "fragment" ? ShaderProductStage::Fragment :
+                               (surface || key == "fragment") ? ShaderProductStage::Fragment :
                                                    ShaderProductStage::Compute;
-            if ((key != "vertex" && key != "fragment" && key != "compute") || !stages.insert(stage).second ||
+            if ((!surface && !auxiliary && key != "vertex" && key != "fragment" && key != "compute") ||
+                (!auxiliary && !stages.insert(stage).second) || path.find('"') != std::string::npos ||
                 path.size() > 4096 || path.find('\\') != std::string::npos || path.find(':') != std::string::npos)
                 return AssetError {AssetErrorCode::InvalidData, "Invalid or duplicate Shader program stage"};
             AssetPath logical(std::filesystem::u8path(path));
             if (!logical.IsValid() ||
                 std::any_of(path.begin(), path.end(), [](unsigned char c) { return c < 32 || c == 127; }))
                 return AssetError {AssetErrorCode::InvalidData, "Invalid Shader program stage path"};
-            result.push_back({stage, std::move(logical)});
+            if (auxiliary)
+            {
+                auto& field = key == "lighting" ? lighting : surfaceRT;
+                if (!field.empty())
+                    return AssetError {AssetErrorCode::InvalidData, "Duplicate surface file"};
+                field = path;
+                continue;
+            }
+            if (surface)
+            {
+                if (post || !stages.insert(ShaderProductStage::Vertex).second)
+                    return AssetError {AssetErrorCode::InvalidData, "surface requires a generated vertex stage"};
+                result.push_back({ShaderProductStage::Vertex, logical, true});
+            }
+            result.push_back({stage, std::move(logical), surface});
+        }
+        if (!lighting.empty() || !surfaceRT.empty())
+        {
+            if (result.empty() || !result.back().Surface)
+                return AssetError {AssetErrorCode::InvalidData, "lighting and surface_rt require surface"};
+            result.back().Lighting = lighting;
+            result.back().SurfaceRT = surfaceRT;
         }
         if (post && (stages.size() != 1 || !stages.count(ShaderProductStage::Fragment)))
             return AssetError {AssetErrorCode::InvalidData, "Post-process requires exactly one fragment stage"};

@@ -5,6 +5,7 @@
 #include "AssetImporterBase.h"
 namespace Kans
 {
+    std::string CheckStandardSurface();
     // Engine-owned sources use the same compiler and Product validation as project sources.
     std::variant<ShaderData, AssetError> CompileEmbeddedShaderProgram(const std::string& manifest,
                                                                       const std::map<std::string, std::string>& stages,
@@ -17,7 +18,7 @@ namespace Kans
     public:
         std::string GetEnvironmentFingerprint() const override { return GetEngineShaderDigest(); }
         // Registered shader text and the explicit engine contract version also participate in the fingerprint.
-        uint32_t GetVersion() const override { return 20; }
+        uint32_t GetVersion() const override { return 21; }
         [[nodiscard]] std::variant<ImportInputs, AssetError>
         DiscoverInputs(const ImportContext& context) const override;
         [[nodiscard]] std::variant<ImportResult, AssetError> Import(const ImportContext& context) const override;

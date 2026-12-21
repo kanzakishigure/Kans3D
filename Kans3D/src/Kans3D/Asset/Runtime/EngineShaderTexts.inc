@@ -81,10 +81,18 @@ layout(location = 1) out vec3 v_WorldPosition;
 layout(location = 2) out vec3 v_Normal;
 layout(location = 3) out vec4 v_Color;
 layout(location = 4) out vec4 v_Tangent;
+#ifdef KANS_CUSTOM_SURFACE
+layout(location = 6) flat out mat4 kans_ObjectToWorld;
+layout(location = 10) flat out uint kans_SurfaceInstance;
+#endif
 void main()
 {
     v_UV = a_UV;
     KansSetMaterialIndex();
+#ifdef KANS_CUSTOM_SURFACE
+    kans_ObjectToWorld = KANS_MATERIAL_TRANSFORM;
+    kans_SurfaceInstance = uint(gl_InstanceIndex);
+#endif
     v_WorldPosition = vec3(KANS_MATERIAL_TRANSFORM * vec4(a_Position, 1));
     v_Normal = mat3(KANS_MATERIAL_NORMAL_MATRIX) * a_Normal;
     v_Color = a_Color;
@@ -97,6 +105,16 @@ void main()
 )")
 KANS_SHADER_TEXT(StandardFragment, "Standard/Fragment", R"(#version 450
 #include <Kans3D/StandardMaterial.glsl>
+#ifdef KANS_RAY_TRACING
+#include <Kans3D/Engine.glsl>
+#include <Kans3D/Surface.glsl>
+#ifndef KANS_MATERIAL_ALPHA_CUTOFF
+#define KANS_MATERIAL_ALPHA_CUTOFF u_Object.MaterialRender.y
+#endif
+KansSurfaceInput kans_Hit;
+#define KANS_FRONT_FACE kans_Hit.FrontFace
+#else
+#define KANS_FRONT_FACE gl_FrontFacing
 #include <Kans3D/Lighting.glsl>
 #include <Kans3D/Alpha.glsl>
 layout(location = 0) in vec2 v_UV;
@@ -105,36 +123,10 @@ layout(location = 2) in vec3 v_Normal;
 layout(location = 3) in vec4 v_Color;
 layout(location = 4) in vec4 v_Tangent;
 layout(location = 0) out vec4 o_Color;
+#include <Kans3D/Surface.glsl>
+#include <Kans3D/SurfaceFrame.glsl>
+#endif
 #include <Kans3D/SurfaceDetail.glsl>
-mat3 StandardFrame(vec2 uv)
-{
-    vec3 N = normalize(v_Normal);
-    vec3 T = v_Tangent.xyz - N * dot(N, v_Tangent.xyz);
-    vec3 B;
-    if (dot(T, T) > 1e-8 && abs(v_Tangent.w) > 1e-8)
-    {
-        T = normalize(T);
-        B = cross(N, T) * sign(v_Tangent.w);
-    }
-    else
-    {
-        vec3 q1 = dFdx(v_WorldPosition), q2 = dFdy(v_WorldPosition);
-        vec2 st1 = dFdx(uv), st2 = dFdy(uv);
-        float determinantUV = st1.x * st2.y - st1.y * st2.x;
-        T = (q1 * st2.y - q2 * st1.y) * sign(determinantUV);
-        T -= N * dot(N, T);
-        if (dot(T, T) < 1e-8 || abs(determinantUV) < 1e-8)
-            return mat3(vec3(0),vec3(0),N);
-        T = normalize(T);
-        // Recover +V in world space. The sign of the screen-space UV
-        // determinant alone changes when framebuffer Y changes direction.
-        vec3 derivativeB = (q2 * st1.x - q1 * st2.x) * sign(determinantUV);
-        B = cross(N, T) * sign(dot(cross(N, T), derivativeB));
-    }
-
-    return mat3(T,B,N);
-}
-
 vec3 StandardDecode(vec3 mapped, float strength)
 {
     // BC5 supplies zero for the missing blue channel.
@@ -146,7 +138,7 @@ vec3 StandardDecode(vec3 mapped, float strength)
 
 vec2 dx, dy;
 mat3 basis;
-float puddle;
+float puddle, surfaceWetness;
 // Keep implicit LOD on the original UVs. Only displaced coordinates need
 // the gradients captured before ray marching.
 #define STANDARD_SAMPLE(tex) (KANS_STANDARD_PARAMETERS.HeightScale > 0 ? textureGrad(tex,uv,dx,dy) : texture(tex,uv))
@@ -167,23 +159,34 @@ vec3 StandardCoatNormal(vec2 uv)
     vec3 mapped = STANDARD_SAMPLE(ClearcoatNormalMap).xyz*2-1;
     if (dot(mapped.xy,mapped.xy)<.00004) mapped.xy = vec2(0);
     vec3 n = basis[0] == vec3(0) ? basis[2] : normalize(basis*StandardDecode(mapped,1));
-    return u_Object.MaterialRender.z != 0.0 && !gl_FrontFacing ? -n : n;
+    return u_Object.MaterialRender.z != 0.0 && !KANS_FRONT_FACE ? -n : n;
 }
-void StandardSurface(out vec2 uv, out vec4 baseColor, out vec3 N, out float metallic, out float roughness)
+void StandardSurface(vec2 uv0, vec4 vertexColor, out vec2 uv, out vec4 baseColor, out vec3 N, out float metallic, out float roughness)
 {
-    uv = v_UV * KANS_STANDARD_PARAMETERS.UVTiling + KANS_STANDARD_PARAMETERS.UVOffset;
+    uv = uv0 * KANS_STANDARD_PARAMETERS.UVTiling + KANS_STANDARD_PARAMETERS.UVOffset;
+#ifdef KANS_RAY_TRACING
+    // No pixel derivatives at a hit. Use the reconstructed frame and base mip.
+    dx = dy = vec2(0);
+    basis = kans_Hit.TangentFrame;
+#else
     dx = dFdx(uv);
     dy = dFdy(uv);
-    basis = StandardFrame(uv);
-    float side = u_Object.MaterialRender.z != 0.0 && !gl_FrontFacing ? -1.0 : 1.0;
+    basis = KansSurfaceFrame(uv);
+#endif
+    float side = u_Object.MaterialRender.z != 0.0 && !KANS_FRONT_FACE ? -1.0 : 1.0;
     vec3 geometric = side*basis[2];
     float wet = clamp(KANS_STANDARD_PARAMETERS.Wetness +
                       u_Frame.DirectionalAmbient.w * KANS_STANDARD_PARAMETERS.ReceiveSceneWetness,0,1);
+    surfaceWetness = wet;
     float level = KANS_STANDARD_PARAMETERS.PuddleLevel;
     float fill = smoothstep(min(level,.99999),1.0,wet) * smoothstep(.6,.95,geometric.y);
     puddle = 0;
     if (KANS_STANDARD_PARAMETERS.HeightScale > 0) {
+#ifdef KANS_RAY_TRACING
+        vec3 viewTS = kans_Hit.ViewDirection*basis;
+#else
         vec3 viewTS = normalize(u_Frame.CameraPosition.xyz-v_WorldPosition)*basis;
+#endif
         vec2 shifted = KansParallaxUV(HeightMap,uv,dx,dy,viewTS,KANS_STANDARD_PARAMETERS.HeightScale,
                                       KANS_STANDARD_PARAMETERS.ParallaxSteps);
         if (fill > 0) {
@@ -193,23 +196,75 @@ void StandardSurface(out vec2 uv, out vec4 baseColor, out vec3 N, out float meta
         }
         uv = mix(shifted,uv,puddle);
     } else if (fill > 0) puddle = fill * STANDARD_SAMPLE(PuddleMap).r;
-    baseColor = KANS_STANDARD_PARAMETERS.BaseColor * mix(vec4(1), v_Color, KANS_STANDARD_PARAMETERS.VertexColorStrength) * STANDARD_SAMPLE(BaseColorMap);
+    baseColor = KANS_STANDARD_PARAMETERS.BaseColor * mix(vec4(1), vertexColor, KANS_STANDARD_PARAMETERS.VertexColorStrength) * STANDARD_SAMPLE(BaseColorMap);
+#ifndef KANS_RAY_TRACING
     KansAlphaClip(baseColor.a);
+#endif
     N = side*StandardNormal(uv);
     vec4 mr = STANDARD_SAMPLE(MetallicRoughnessMap);
     metallic = clamp(KANS_STANDARD_PARAMETERS.Metallic * mr.b,0,1);
     roughness = KANS_STANDARD_PARAMETERS.Roughness * mr.g;
     KansApplyWetness(wet,puddle,metallic,geometric,baseColor.rgb,roughness,N);
 }
-void main()
+// Forward surface inputs
+#ifndef KANS_RAY_TRACING
+// Standard evaluates in world space and never reads ObjectToWorld or InstanceIndex.
+KansSurfaceInput KansRasterInput()
 {
+    vec3 geometric = normalize(cross(dFdx(v_WorldPosition),dFdy(v_WorldPosition)));
+    vec3 n = normalize(v_Normal);
+    if (dot(geometric,n)<0) geometric = -geometric;
+    return KansSurfaceInput(v_WorldPosition,geometric,n,KansSurfaceFrame(v_UV),v_UV,v_Color,
+        mat4(1),0u,u_Frame.Time,normalize(u_Frame.CameraPosition.xyz-v_WorldPosition),gl_FrontFacing);
+}
+#endif
+KansSurface Surface(KansSurfaceInput i)
+{
+#ifdef KANS_RAY_TRACING
+    kans_Hit = i;
+#endif
     vec2 uv;
     vec4 baseColor;
     vec3 N;
     float metallic, roughness;
-    StandardSurface(uv,baseColor,N,metallic,roughness);
-    float alpha = KansOutputAlpha(baseColor.a);
-    vec3 albedo = baseColor.rgb;
+    StandardSurface(i.UV0,i.VertexColor,uv,baseColor,N,metallic,roughness);
+    float ao = mix(1.0, STANDARD_SAMPLE(OcclusionMap).r, KANS_STANDARD_PARAMETERS.OcclusionStrength);
+    KansSurface s = KansDefaultSurface(i);
+    s.BaseColor = baseColor.rgb;
+    s.Opacity = baseColor.a;
+    s.AlphaClip = KANS_MATERIAL_ALPHA_CUTOFF;
+    s.Normal = s.CoatNormal = N;
+    s.Roughness = roughness;
+    s.Metallic = metallic;
+    s.AO = ao;
+    s.Wetness = surfaceWetness;
+    s.Puddle = puddle;
+    if (KANS_STANDARD_PARAMETERS.TransmissionEnabled >= .5)
+        s.Transmission = KANS_STANDARD_PARAMETERS.TransmissionColor *
+                           KANS_STANDARD_PARAMETERS.TransmissionStrength * STANDARD_SAMPLE(TransmissionMap).rgb;
+#ifndef KANS_PARTICLE_DIFFUSE_ONLY
+    if (KANS_STANDARD_PARAMETERS.ClearcoatStrength > 0) {
+        vec2 coat = STANDARD_SAMPLE(ClearcoatMap).rg;
+        s.Coat = KANS_STANDARD_PARAMETERS.ClearcoatStrength * coat.r;
+        s.CoatRoughness = KANS_STANDARD_PARAMETERS.ClearcoatRoughness * coat.g;
+        s.CoatNormal = StandardCoatNormal(uv);
+    }
+    if (any(greaterThan(KANS_STANDARD_PARAMETERS.SheenColor,vec3(0)))) {
+        vec4 sheen = STANDARD_SAMPLE(SheenMap);
+        s.Sheen = KANS_STANDARD_PARAMETERS.SheenColor * sheen.rgb;
+        s.SheenRoughness = KANS_STANDARD_PARAMETERS.SheenRoughness * sheen.a;
+    }
+#endif
+    s.Emission = KANS_STANDARD_PARAMETERS.EmissiveColor * KANS_STANDARD_PARAMETERS.EmissiveIntensity * STANDARD_SAMPLE(EmissiveMap).rgb;
+    return s;
+}
+void main()
+{
+    KansSurface surface = Surface(KansRasterInput());
+    float alpha = KansOutputAlpha(surface.Opacity);
+    vec3 albedo = surface.BaseColor;
+    vec3 N = surface.Normal;
+    float metallic = surface.Metallic, roughness = surface.Roughness;
     if (u_Frame.DebugView == 1)
     {
         o_Color = vec4(pow(albedo, vec3(1.0 / 2.2)), alpha);
@@ -249,27 +304,11 @@ void main()
         if(u_Object.MaterialRender.x==7.0)o_Color.rgb*=alpha;
         return;
     }
-    float ao = mix(1.0, STANDARD_SAMPLE(OcclusionMap).r, KANS_STANDARD_PARAMETERS.OcclusionStrength);
-    KansStandardLayers layers = KansNoLayers(N);
-    layers.puddle = puddle;
-    if (KANS_STANDARD_PARAMETERS.TransmissionEnabled >= .5)
-        layers.backlight = KANS_STANDARD_PARAMETERS.TransmissionColor *
-                           KANS_STANDARD_PARAMETERS.TransmissionStrength * STANDARD_SAMPLE(TransmissionMap).rgb;
-#ifndef KANS_PARTICLE_DIFFUSE_ONLY
-    if (KANS_STANDARD_PARAMETERS.ClearcoatStrength > 0) {
-        vec2 coat = STANDARD_SAMPLE(ClearcoatMap).rg;
-        layers.coat = KANS_STANDARD_PARAMETERS.ClearcoatStrength * coat.r;
-        layers.coatRoughness = KANS_STANDARD_PARAMETERS.ClearcoatRoughness * coat.g;
-        layers.coatNormal = StandardCoatNormal(uv);
-    }
-    if (any(greaterThan(KANS_STANDARD_PARAMETERS.SheenColor,vec3(0)))) {
-        vec4 sheen = STANDARD_SAMPLE(SheenMap);
-        layers.sheen = KANS_STANDARD_PARAMETERS.SheenColor * sheen.rgb;
-        layers.sheenRoughness = KANS_STANDARD_PARAMETERS.SheenRoughness * sheen.a;
-    }
-#endif
+    float ao = surface.AO;
+    KansStandardLayers layers = KansStandardLayers(surface.Coat, surface.CoatRoughness, surface.CoatNormal,
+        surface.Sheen, surface.SheenRoughness, surface.Puddle, surface.Transmission);
     vec3 color = KansShadePbr(albedo, metallic, roughness, ao, N, v_WorldPosition, layers);
-    color += KANS_STANDARD_PARAMETERS.EmissiveColor * KANS_STANDARD_PARAMETERS.EmissiveIntensity * STANDARD_SAMPLE(EmissiveMap).rgb;
+    color += surface.Emission;
     o_Color = u_Frame.DebugView == 3 ? KansToneMap(color) : vec4(color, alpha);
     o_Color.a = alpha;
     if(u_Object.MaterialRender.x==7.0)o_Color.rgb*=alpha;
@@ -488,7 +527,7 @@ void main()
     vec4 baseColor;
     vec3 N;
     float metallic, roughness;
-    StandardSurface(uv,baseColor,N,metallic,roughness);
+    StandardSurface(v_UV,v_Color,uv,baseColor,N,metallic,roughness);
     o_Color = KansNormalRoughness(N, roughness);
 #ifdef KANS_SSR_SURFACE
     vec3 f0 = mix(mix(vec3(.04),baseColor.rgb,metallic),vec3(.02),puddle);
@@ -1188,4 +1227,61 @@ KANS_SHADER_TEXT(RenderTextureVertexPrefix, "RenderTexture/VertexPrefix", R"(#ve
 KANS_SHADER_TEXT(RenderTextureVertexMain, "RenderTexture/VertexMain", R"(void main(){ vec2 uv=vec2((gl_VertexIndex<<1)&2, gl_VertexIndex&2);
 )")
 KANS_SHADER_TEXT(RenderTextureVertexEnd, "RenderTexture/VertexEnd", R"(gl_Position=vec4(uv*2.0-1.0,0,1); }
+)")
+
+KANS_SHADER_TEXT(SurfaceHeader, "Importer/SurfaceHeader", R"(#version 450
+#include <Kans3D/Surface.glsl>
+vec3 kans_Dielectric;
+#define KANS_SURFACE_DIELECTRIC kans_Dielectric
+#include <Kans3D/Lighting.glsl>
+#include <Kans3D/ShadowCaster.glsl>
+layout(location=0) in vec2 v_UV;
+layout(location=1) in vec3 v_WorldPosition;
+layout(location=2) in vec3 v_Normal;
+layout(location=3) in vec4 v_Color;
+layout(location=4) in vec4 v_Tangent;
+layout(location = 6) flat in mat4 kans_ObjectToWorld;
+layout(location = 10) flat in uint kans_SurfaceInstance;
+#include <Kans3D/SurfaceFrame.glsl>
+)")
+
+KANS_SHADER_TEXT(SurfaceMain, "Importer/SurfaceMain", R"(
+void main()
+{
+    float n2 = dot(v_Normal,v_Normal);
+    vec3 n = n2 > 1e-12 ? v_Normal * inversesqrt(n2) : vec3(0,0,1);
+    vec3 g = normalize(cross(dFdx(v_WorldPosition),dFdy(v_WorldPosition)));
+    vec3 view = u_Frame.CameraPosition.xyz-v_WorldPosition;
+    KansSurfaceInput i = KansSurfaceInput(v_WorldPosition,dot(g,n)<0 ? -g : g,n,
+        KansSurfaceFrame(v_UV),v_UV,v_Color,kans_ObjectToWorld,
+        kans_SurfaceInstance,u_Frame.Time,normalize(view),gl_FrontFacing);
+    KansSurface s = Surface(i);
+    KansAlphaClip(s.Opacity);
+    if (s.Opacity < s.AlphaClip) discard;
+)")
+
+KANS_SHADER_TEXT(SurfacePbr, "Importer/SurfacePbr", R"(    kans_Dielectric = s.F0;
+    KansStandardLayers layers = KansStandardLayers(s.Coat,s.CoatRoughness,s.CoatNormal,
+        s.Sheen,s.SheenRoughness,s.Puddle,s.Transmission);
+    vec3 color = KansShadePbr(s.BaseColor,s.Metallic,s.Roughness,s.AO,s.Normal,i.WorldPosition,layers);
+)")
+
+KANS_SHADER_TEXT(SurfaceOutput, "Importer/SurfaceOutput", R"(    o_Color = vec4(color+s.Emission,KansOutputAlpha(s.Opacity));
+    if (u_Object.MaterialRender.x == 7.0) o_Color.rgb *= o_Color.a;
+)")
+
+KANS_SHADER_TEXT(SurfaceHitProbe, "Importer/SurfaceHitProbe", R"(#version 460
+#extension GL_EXT_ray_tracing : require
+#extension GL_GOOGLE_include_directive : require
+#define KANS_RAY_TRACING 1
+#include <Kans3D/Surface.glsl>
+#include ")")
+
+KANS_SHADER_TEXT(SurfaceOutline, "Importer/SurfaceOutline", R"(
+    // Same projected width and distance fade as the editor's inverted hull.
+    vec3 projected = mat3(u_Frame.ViewProjection) * v_Normal;
+    float distanceToEye = distance(v_WorldPosition,u_Frame.CameraPosition.xyz);
+    float fade = 1.0 / (1.0 + pow(distanceToEye / 10.0,5.5));
+    vec2 direction = normalize(vec3(projected.xy,-0.5)).xy;
+    gl_Position.xy += direction * gl_Position.w * 0.004 * fade;
 )")

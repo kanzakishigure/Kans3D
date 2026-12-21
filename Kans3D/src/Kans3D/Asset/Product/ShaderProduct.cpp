@@ -9,8 +9,8 @@ namespace Kans
     {
         // v2 defaults, v3 hints, v4 fallbacks, v5 groups, v6 passes, v7 output space.
         // v8 appends post-process domain/stage; v9 appends a nonrecursive render-texture fragment variant.
-        // Products without either feature retain the v7 layout. Readers retain v1-v8.
-        constexpr uint32_t Magic = 0x4448534b, Version = 9, TargetVulkan12 = 1;
+        // v10 adds surface diagnostics. Products without newer features retain their original layouts.
+        constexpr uint32_t Magic = 0x4448534b, TargetVulkan12 = 1;
         constexpr size_t   MaximumDefaults = 4096, MaximumDefaultValues = 4096;
         constexpr size_t   MaximumBytes = 16 * 1024 * 1024;
         void               Write(std::vector<std::byte>& bytes, uint32_t word)
@@ -63,7 +63,8 @@ namespace Kans
                         ShaderOutputSpace                          outputSpace,
                         ShaderDomain                               domain,
                         PostProcessStage                           postStage,
-                        const ShaderProgramCode&                   renderTexture)
+                        const ShaderProgramCode&                   renderTexture,
+                        bool hasSurface, const std::string& warning)
     {
         if (uint32_t(domain) > 1 || uint32_t(postStage) > 1 || (domain == ShaderDomain::PostProcess && !passes.empty()))
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader domain/stage"};
@@ -97,7 +98,7 @@ namespace Kans
                 return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader parameter default '" + name + "'"};
         std::vector<std::byte> bytes;
         Write(bytes, Magic);
-        Write(bytes, !renderTexture.Modules.empty() ? Version : domain == ShaderDomain::PostProcess ? 8 : 7);
+        Write(bytes, hasSurface ? ShaderProductVersion : !renderTexture.Modules.empty() ? 9 : domain == ShaderDomain::PostProcess ? 8 : 7);
         Write(bytes, uint32_t(AssetType::Shader));
         Write(bytes, TargetVulkan12);
         Write(bytes, uint32_t(code.Modules.size()));
@@ -205,21 +206,32 @@ namespace Kans
             Write(bytes, uint32_t(payload.size()));
             bytes.insert(bytes.end(), payload.begin(), payload.end());
         }
+        if (hasSurface)
+        {
+            if (renderTexture.Modules.empty() || warning.size() > 4096)
+                return AssetError {AssetErrorCode::InvalidArgument, "Invalid surface metadata"};
+            Write(bytes, uint32_t(warning.size()));
+            const auto* first = reinterpret_cast<const std::byte*>(warning.data());
+            bytes.insert(bytes.end(), first, first + warning.size());
+        }
         if (bytes.size() > MaximumBytes)
             return AssetError {AssetErrorCode::InvalidArgument, "Shader Product exceeds byte budget"};
         return bytes;
     }
     std::variant<ShaderData, AssetError> DecodeShaderProduct(const std::byte* bytes, size_t size)
     {
-        if (!bytes || size < 24 || size > MaximumBytes)
-            return AssetError {AssetErrorCode::InvalidData, "Invalid Shader Product byte length"};
+        // Only the magic and version words are common to future layouts.
+        if (!bytes || size < 8)
+            return AssetError {AssetErrorCode::InvalidData, "Truncated Shader Product prefix"};
         const auto* cursor = bytes;
-        if (Read(cursor) != Magic)
-            return AssetError {AssetErrorCode::InvalidData, "Invalid Shader Product magic"};
+        const auto magic   = Read(cursor);
         const auto version = Read(cursor);
-        // Nested variants cannot recurse: their record must be the ordinary v7 layout.
-        if (version < 1 || version > Version)
+        if (version < 1 || version > ShaderProductVersion)
             return AssetError {AssetErrorCode::UnsupportedVersion, "Unsupported Shader Product version"};
+        if (magic != Magic)
+            return AssetError {AssetErrorCode::InvalidData, "Invalid Shader Product magic"};
+        if (size < 24 || size > MaximumBytes)
+            return AssetError {AssetErrorCode::InvalidData, "Invalid Shader Product byte length"};
         if (Read(cursor) != uint32_t(AssetType::Shader) || Read(cursor) != TargetVulkan12)
             return AssetError {AssetErrorCode::InvalidData, "Invalid Shader Product type/target"};
         const auto count = Read(cursor);
@@ -433,7 +445,7 @@ namespace Kans
                 return AssetError {AssetErrorCode::InvalidData, "Truncated RenderTexture shader"};
             const auto  length = Read(cursor);
             const auto* header = cursor + 4;
-            if (length != remaining - 4 || Read(header) != 7)
+            if (length > remaining - 4 || Read(header) != 7)
                 return AssetError {AssetErrorCode::InvalidData, "Invalid RenderTexture shader record"};
             auto decoded = DecodeShaderProduct(cursor, length);
             if (auto* error = std::get_if<AssetError>(&decoded))
@@ -443,6 +455,17 @@ namespace Kans
                 result.RenderTextureCode.Modules[0].Stage != ShaderProductStage::Fragment)
                 return AssetError {AssetErrorCode::InvalidData, "RenderTexture variant must be a fragment"};
             cursor += length;
+        }
+        if (version >= 10)
+        {
+            if (size - size_t(cursor - bytes) < 4)
+                return AssetError {AssetErrorCode::InvalidData, "Missing surface metadata"};
+            const auto count = Read(cursor);
+            if (count > 4096 || count != size - size_t(cursor - bytes))
+                return AssetError {AssetErrorCode::InvalidData, "Invalid surface diagnostic"};
+            result.HasSurface = true;
+            result.RayTracingWarning.assign(reinterpret_cast<const char*>(cursor), count);
+            cursor += count;
         }
         if (size_t(cursor - bytes) != size)
             return AssetError {AssetErrorCode::InvalidData, "Trailing Shader Product bytes"};

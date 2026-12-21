@@ -170,7 +170,7 @@ namespace Kans
         const auto fragment = [reflections] {
             // Reuse Standard's parameter ABI and exact tangent/derivative normal evaluation.
             auto text = GetStandardShader().DebugSources.at(ShaderProductStage::Fragment);
-            text.resize(text.find("void main()"));
+            text.resize(text.find("// Forward surface inputs"));
             text += ShaderText::Depth_include_Kans3D_DepthNormals_void;
             if (reflections)
                 text.insert(text.find('\n') + 1, ShaderText::Depth_ReflectionDefine);

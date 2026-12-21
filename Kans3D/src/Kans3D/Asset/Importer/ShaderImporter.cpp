@@ -13,6 +13,7 @@
 #include "Kans3D/Core/Hash.h"
 #include "Kans3D/Core/Utilities/StringUtils.h"
 #include "ShaderProgramSource.h"
+#include "Kans3D/RHI/RayTracing.h"
 
 namespace Kans
 {
@@ -217,6 +218,65 @@ namespace Kans
             shaderc_include_result m_Failure {};
         };
 
+        // Keep raster-only lighting out of the closest-hit translation unit.
+        std::string SurfaceFragment(const ShaderStageSource& source, const std::string& pass)
+        {
+            std::string text = ShaderText::SurfaceHeader;
+            text += "#include \"" + source.Path.ToString() + "\"\n";
+            if (!source.Lighting.empty())
+                text += "#include \"" + source.Lighting + "\"\n";
+            if (pass == "DepthNormals")
+                text += "#include <Kans3D/DepthNormals.glsl>\n";
+            if (pass.empty() || pass == "DepthNormals" || pass == "Outline")
+                text += "layout(location=0) out vec4 o_Color;\n";
+            text += ShaderText::SurfaceMain;
+            if (pass == "DepthNormals")
+                text += "    o_Color = KansNormalRoughness(s.Normal,s.Roughness);\n";
+            if (pass == "Outline")
+                text += "    o_Color = vec4(0,0,0,s.Opacity);\n";
+            if (pass == "ShadowCaster")
+                text += "    KansWriteShadowDepth(i.WorldPosition);\n";
+            if (pass.empty())
+            {
+                if (!source.Lighting.empty())
+                    text += "    vec3 color = Lighting(s,KansLightingContext(i,view,i.ObjectToWorld[3].xyz));\n";
+                else
+                    text += ShaderText::SurfacePbr;
+                text += ShaderText::SurfaceOutput;
+            }
+            return text + "}\n";
+        }
+
+        std::string CheckSurface(ShaderInputs& inputs, const ShaderStageSource& source,
+                                 const std::string& manifest, bool discoverOnly)
+        {
+            const bool alternate = !source.SurfaceRT.empty();
+            const auto file = alternate ? source.SurfaceRT : source.Path.ToString();
+            const auto entry = alternate ? "SurfaceRayTraced" : "Surface";
+            const std::string probe = std::string(ShaderText::SurfaceHitProbe) + file + "\"\nvoid main(){ KansSurfaceInput i; KansSurface s = " + entry + "(i); }\n";
+            shaderc::CompileOptions options;
+            options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
+            options.SetIncluder(std::make_unique<Includer>(inputs));
+            thread_local shaderc::Compiler compiler;
+            const auto expanded = compiler.PreprocessGlsl(probe, shaderc_closesthit_shader, manifest.c_str(), options);
+            if (discoverOnly)
+                return {};
+            std::string error = expanded.GetErrorMessage();
+            if (expanded.GetCompilationStatus() == shaderc_compilation_status_success)
+            {
+                try
+                {
+                    RenderHardware::CompileRayTracingShader(ShaderProductStage::ClosestHit,
+                        std::string(expanded.cbegin(), expanded.cend()), file);
+                    return {};
+                }
+                catch (const std::invalid_argument& e) { error = e.what(); }
+            }
+            return ("Ray tracing cannot compile " + file +
+                    ". Provide a closest-hit compatible SurfaceRayTraced() via surface_rt= or fix the indicated construct. " +
+                    error).substr(0,4096);
+        }
+
         // Compiles the source (a stage file or a .shaderprog listing stage files and
         // parameter defaults).
         std::variant<ShaderData, AssetError> CompileShader(const ImportContext& context,
@@ -241,6 +301,7 @@ namespace Kans
                 ShaderProductStage Stage;
                 std::string        Name;
                 ShaderProgramCode* Code;
+                std::string Generated;
             };
             std::vector<ModuleSource>                               modules;
             ShaderData                                              shader;
@@ -280,16 +341,47 @@ namespace Kans
                     return *error;
                 shader.Groups           = std::get<std::vector<MaterialParameterGroup>>(std::move(groups));
                 shader.TextureFallbacks = std::get<ShaderTextureFallbacks>(std::move(fallbacks));
-                for (const auto& stage : std::get<std::vector<ShaderStageSource>>(parsed))
-                    modules.push_back(
-                        {stage.Stage,
-                         (fs::u8path(primaryName).parent_path() / stage.Path.GetPath()).generic_u8string(),
-                         &shader.Code});
+                const auto& stages = std::get<std::vector<ShaderStageSource>>(parsed);
+                shader.HasSurface = stages.front().Surface;
+                if (!shader.HasSurface)
+                    for (const auto& stage : stages)
+                        modules.push_back(
+                            {stage.Stage,
+                             (fs::u8path(primaryName).parent_path() / stage.Path.GetPath()).generic_u8string(),
+                             &shader.Code});
                 auto passes = ParseShaderProgramPasses(*primary);
                 if (auto* error = std::get_if<AssetError>(&passes))
                     return *error;
                 const auto& sources = std::get<std::vector<ShaderPassSource>>(passes);
-                shader.Passes.reserve(sources.size());
+                shader.Passes.reserve(sources.size() + 4);
+                if (shader.HasSurface)
+                {
+                    const auto& surface = stages.back();
+                    shader.RayTracingWarning = CheckSurface(inputs, surface, primaryName, discoverOnly);
+                    const auto generate = [&](ShaderProgramCode* target, const std::string& tag) {
+                        std::string vertex = ShaderText::StandardVertex;
+                        vertex.insert(vertex.find('\n') + 1, "#define KANS_CUSTOM_SURFACE\n");
+                        if (tag == "Outline")
+                            vertex.insert(vertex.rfind('}'), ShaderText::SurfaceOutline);
+                        modules.push_back({ShaderProductStage::Vertex, primaryName, target, std::move(vertex)});
+                        modules.push_back({ShaderProductStage::Fragment, primaryName, target, SurfaceFragment(surface, tag)});
+                    };
+                    generate(&shader.Code, {});
+                    for (const auto* tag : {"DepthOnly", "ShadowCaster", "DepthNormals", "Outline"})
+                    {
+                        if (std::any_of(sources.begin(), sources.end(), [&](const auto& p) { return p.Tag == tag; }))
+                            continue;
+                        ShaderPassState state;
+                        if (std::string_view(tag) == "Outline")
+                        {
+                            state.Cull = ShaderCullMode::Front;
+                            state.DepthWrite = false;
+                            state.DepthCompare = ShaderDepthCompare::LessEqual;
+                        }
+                        shader.Passes.push_back({tag, tag, {}, state, {}});
+                        generate(&shader.Passes.back().Code, tag);
+                    }
+                }
                 for (const auto& source : sources)
                 {
                     shader.Passes.push_back({source.Name, source.Tag, {}, source.State, {}});
@@ -307,9 +399,9 @@ namespace Kans
                                    primaryName,
                                    &shader.Code});
 
-            for (const auto& [stage, name, code] : modules)
+            for (const auto& [stage, name, code, generated] : modules)
             {
-                const auto* text = inputs.Find(name);
+                const auto* text = generated.empty() ? inputs.Find(name) : &generated;
                 if (!text)
                     return AssetError {AssetErrorCode::NotFound, "Cannot read Shader stage source " + name};
                 // Keep shaderc's compiler initialization alive across an import worker's
@@ -404,6 +496,20 @@ namespace Kans
         }
     } // namespace
 
+    std::string CheckStandardSurface()
+    {
+        // Use the exact Standard evaluator up to the raster entry point. The probe
+        // supplies #version, the RT stage extension and a closest-hit entry point.
+        std::string source = ShaderText::StandardFragment;
+        source.erase(0, source.find('\n') + 1);
+        source.resize(source.find("void main()"));
+        ImportContext context;
+        ShaderInputs inputs(context, false, true);
+        inputs.Add("Standard.glsl", source);
+        return CheckSurface(inputs, {ShaderProductStage::Fragment, AssetPath("Standard.glsl"), true},
+                            "Standard.shaderprog", false);
+    }
+
     std::variant<ShaderData, AssetError> CompileEmbeddedShaderProgram(const std::string& manifest,
                                                                       const std::map<std::string, std::string>& stages,
                                                                       std::string_view profileName)
@@ -432,7 +538,7 @@ namespace Kans
                                                   shader.OutputSpace,
                                                   shader.Domain,
                                                   shader.PostStage,
-                                                  shader.RenderTextureCode);
+                                                  shader.RenderTextureCode, shader.HasSurface, shader.RayTracingWarning);
         if (auto* error = std::get_if<AssetError>(&encoded))
             return *error;
         const auto& bytes = std::get<std::vector<std::byte>>(encoded);
@@ -475,7 +581,7 @@ namespace Kans
                                                       shader.OutputSpace,
                                                       shader.Domain,
                                                       shader.PostStage,
-                                                      shader.RenderTextureCode);
+                                                      shader.RenderTextureCode, shader.HasSurface, shader.RayTracingWarning);
             if (auto* error = std::get_if<AssetError>(&encoded))
                 return std::move(*error);
             auto allocated = AllocateLocalIDs(context.PreviousLocalIDs, {"shader:root"});

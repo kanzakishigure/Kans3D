@@ -150,6 +150,113 @@ void KansSetMaterialIndex() {}
 #endif
 #endif
 )"},
+                {"Kans3D/Surface.glsl", R"(#ifndef KANS_SURFACE_GLSL
+#define KANS_SURFACE_GLSL
+// World space. ViewDirection points toward the viewer. TangentFrame columns are T,B,N.
+// The mesh ABI has one UV set. A zero tangent denotes a degenerate UV mapping.
+struct KansSurfaceInput {
+    vec3 WorldPosition, GeometricNormal, Normal;
+    mat3 TangentFrame;
+    vec2 UV0;
+    vec4 VertexColor;
+    mat4 ObjectToWorld;
+    uint InstanceIndex;
+    float Time;
+    vec3 ViewDirection;
+    bool FrontFace;
+};
+struct KansSurface {
+    vec3 BaseColor;
+    float Opacity, AlphaClip;
+    vec3 Normal;
+    float Roughness, Metallic;
+    vec3 F0;
+    float AO;
+    vec3 Emission;
+    float Coat, CoatRoughness;
+    vec3 CoatNormal, Sheen;
+    float SheenRoughness;
+    vec3 Transmission;
+    float Wetness, Puddle;
+    uint ShadingModel;
+};
+KansSurface KansDefaultSurface(KansSurfaceInput i) {
+    return KansSurface(vec3(1),1,0,i.Normal,.5,0,vec3(.04),1,vec3(0),
+                       0,0,i.Normal,vec3(0),0,vec3(0),0,0,0u);
+}
+// Four registers. Binary16 for finite material values and unit-vector
+// components. The high half of the last word stores the model verbatim.
+struct KansPackedSurface { uvec4 a, b, c, d; };
+KansPackedSurface KansPackSurface(KansSurface s)
+{
+    return KansPackedSurface(
+        uvec4(packHalf2x16(s.BaseColor.xy), packHalf2x16(vec2(s.BaseColor.z,s.Opacity)),
+              packHalf2x16(vec2(s.AlphaClip,s.AO)), packHalf2x16(vec2(s.Roughness,s.Metallic))),
+        uvec4(packHalf2x16(s.Normal.xy), packHalf2x16(vec2(s.Normal.z,s.Coat)),
+              packHalf2x16(s.CoatNormal.xy), packHalf2x16(vec2(s.CoatNormal.z,s.CoatRoughness))),
+        uvec4(packHalf2x16(s.F0.xy), packHalf2x16(vec2(s.F0.z,s.Wetness)),
+              packHalf2x16(s.Sheen.xy), packHalf2x16(vec2(s.Sheen.z,s.SheenRoughness))),
+        uvec4(packHalf2x16(s.Emission.xy), packHalf2x16(vec2(s.Emission.z,s.Puddle)),
+              packHalf2x16(s.Transmission.xy), packHalf2x16(vec2(s.Transmission.z,0)) | (s.ShadingModel << 16)));
+}
+KansSurface KansUnpackSurface(KansPackedSurface p)
+{
+    KansSurface s;
+    s.BaseColor.xy = unpackHalf2x16(p.a.x);
+    vec2 v = unpackHalf2x16(p.a.y); s.BaseColor.z = v.x; s.Opacity = v.y;
+    v = unpackHalf2x16(p.a.z); s.AlphaClip = v.x; s.AO = v.y;
+    v = unpackHalf2x16(p.a.w); s.Roughness = v.x; s.Metallic = v.y;
+    s.Normal.xy = unpackHalf2x16(p.b.x);
+    v = unpackHalf2x16(p.b.y); s.Normal.z = v.x; s.Coat = v.y;
+    s.CoatNormal.xy = unpackHalf2x16(p.b.z);
+    v = unpackHalf2x16(p.b.w); s.CoatNormal.z = v.x; s.CoatRoughness = v.y;
+    s.F0.xy = unpackHalf2x16(p.c.x);
+    v = unpackHalf2x16(p.c.y); s.F0.z = v.x; s.Wetness = v.y;
+    s.Sheen.xy = unpackHalf2x16(p.c.z);
+    v = unpackHalf2x16(p.c.w); s.Sheen.z = v.x; s.SheenRoughness = v.y;
+    s.Emission.xy = unpackHalf2x16(p.d.x);
+    v = unpackHalf2x16(p.d.y); s.Emission.z = v.x; s.Puddle = v.y;
+    s.Transmission = vec3(unpackHalf2x16(p.d.z),unpackHalf2x16(p.d.w).x);
+    s.ShadingModel = p.d.w >> 16;
+    return s;
+}
+struct KansLightingContext {
+    KansSurfaceInput Input;
+    vec3 ViewVector;
+    vec3 ReferencePoint;
+};
+#endif
+)"},
+                {"Kans3D/SurfaceFrame.glsl", R"(mat3 KansSurfaceFrame(vec2 uv)
+{
+    vec3 N = normalize(v_Normal);
+    vec3 T = v_Tangent.xyz - N * dot(N, v_Tangent.xyz);
+    vec3 B;
+    if (dot(T, T) > 1e-8 && abs(v_Tangent.w) > 1e-8)
+    {
+        T = normalize(T);
+        B = cross(N, T) * sign(v_Tangent.w);
+    }
+    else
+    {
+        vec3 q1 = dFdx(v_WorldPosition), q2 = dFdy(v_WorldPosition);
+        vec2 st1 = dFdx(uv), st2 = dFdy(uv);
+        float determinantUV = st1.x * st2.y - st1.y * st2.x;
+        T = (q1 * st2.y - q2 * st1.y) * sign(determinantUV);
+        T -= N * dot(N, T);
+        if (dot(T, T) < 1e-8 || abs(determinantUV) < 1e-8)
+            return mat3(vec3(0),vec3(0),N);
+        T = normalize(T);
+        // Recover +V in world space. The sign of the screen-space UV
+        // determinant alone changes when framebuffer Y changes direction.
+        vec3 derivativeB = (q2 * st1.x - q1 * st2.x) * sign(determinantUV);
+        B = cross(N, T) * sign(dot(cross(N, T), derivativeB));
+    }
+
+    return mat3(T,B,N);
+}
+
+)"},
                 {"Kans3D/SurfaceDetail.glsl", R"(#ifndef KANS3D_SURFACE_DETAIL
 #define KANS3D_SURFACE_DETAIL
 vec2 KansParallaxUV(sampler2D heights, vec2 uv, vec2 dx, vec2 dy, vec3 viewTS, float scale, float steps)
@@ -1525,7 +1632,11 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
     metallic = clamp(metallic, 0.0, 1.0);
     vec3 V = normalize(u_Frame.CameraPosition.xyz - worldPos);
     vec3 R = reflect(-V, N);
+#ifdef KANS_SURFACE_DIELECTRIC
+    vec3 F0 = mix(KANS_SURFACE_DIELECTRIC, albedo, metallic);
+#else
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
+#endif
     F0 = mix(F0,vec3(.02),layers.puddle);
     float NdotV = max(dot(N, V), 0.0);
     vec3 F = F0 + (max(vec3(1.0-roughness),F0)-F0)*pow(clamp(1.0-NdotV,0.0,1.0),5.0);

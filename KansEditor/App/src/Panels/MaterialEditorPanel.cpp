@@ -1,3 +1,4 @@
+#include "MaterialShaderDiagnostic.h"
 #include "MaterialEditorPanel.h"
 #include <fstream>
 #include <set>
@@ -1260,6 +1261,15 @@ namespace Kans
             PropertyGrid::EndGroup();
         }
         Schema(); // The render state shows the Shader's passes once it is known.
+        const auto* parent = IsInstance() ? ParentEffective() : nullptr;
+        const auto id = parent ? parent->Shader : m_Source.Shader;
+        if (!IsInstance() || parent)
+        {
+            if (IsStandardShader(id))
+                DrawMaterialShaderDiagnostic("Standard", GetStandardShader());
+            else if (m_SchemaShader && m_SchemaShader->assetID == id)
+                DrawMaterialShaderDiagnostic(ChoiceName(id), m_SchemaShader->GetData());
+        }
         DrawRenderState();
     }
 
@@ -1278,7 +1288,7 @@ namespace Kans
         const std::string shaderName  = !IsStandardShader(shownShader) ? ChoiceName(shownShader) : "Standard";
         // Disable only for instances: a disabled combo never opens, so the pair cannot
         // straddle the combo's popup window (ImGui asserts on a mismatched stack there).
-        if (!PropertyGrid::Row("Shader"))
+        if (!PropertyGrid::Row("Shader asset"))
             return;
         if (IsInstance())
             ImGui::BeginDisabled();
@@ -1309,7 +1319,7 @@ namespace Kans
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Shaders appear here once imported. Import a .shaderprog (vertex + fragment)\n"
+            ImGui::SetTooltip("Shaders appear here once imported. Import a .shaderprog (surface or vertex + fragment)\n"
                               "that follows the material contract, e.g. assets/shaders/Toon/Toon.shaderprog.");
     }
 

@@ -66,6 +66,9 @@ namespace Kans
             if (auto* error = std::get_if<AssetError>(&compiled))
                 throw std::runtime_error("Standard shader: " + error->Message);
             auto value    = std::get<ShaderData>(std::move(compiled));
+            value.HasSurface = true;
+            if (!particle)
+                value.RayTracingWarning = CheckStandardSurface();
             value.DebugName    = particle ? "Kans3D/Standard/Particle" : "Kans3D/Standard";
             value.DebugSources = {{ShaderProductStage::Vertex, stages.at("Standard.vert")},
                                   {ShaderProductStage::Fragment, stages.at("Standard.frag")}};

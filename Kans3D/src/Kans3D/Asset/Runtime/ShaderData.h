@@ -216,6 +216,8 @@ namespace Kans
         // Appended to preserve positional initializers. Fragment compiled with KANS_RENDER_TEXTURE;
         // the renderer supplies full-screen geometry.
         ShaderProgramCode RenderTextureCode;
+        bool HasSurface = false;
+        std::string RayTracingWarning;
     };
     std::variant<std::vector<ShaderStageReflection>, AssetError> InspectShaderProgram(const ShaderProgramCode& code);
     class ShaderDataAsset                                        final : public Asset

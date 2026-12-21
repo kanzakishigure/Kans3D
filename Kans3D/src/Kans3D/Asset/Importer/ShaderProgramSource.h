@@ -13,6 +13,8 @@ namespace Kans
     {
         ShaderProductStage Stage;
         AssetPath          Path;
+        bool Surface = false;
+        std::string Lighting, SurfaceRT;
     };
     struct ShaderPassSource
     {
