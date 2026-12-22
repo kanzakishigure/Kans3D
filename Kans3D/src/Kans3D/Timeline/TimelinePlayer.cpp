@@ -6,10 +6,11 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Audio/MusicSetPlayer.h"
+#include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Physics/ClothPlayback.h"
-#include "Kans3D/Scene/SceneSnapshot.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
 #include "Kans3D/Scene/Entity.h"
+#include "Kans3D/Scene/SceneSnapshot.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "Kans3D/Script/ScriptTimeline.h"
 #include "Kans3D/VFX/VfxWorld.h"
@@ -325,9 +326,27 @@ namespace Kans
         auto e = m_Scene.GetEntityByUUID(m_Owner);
         return e && e.HasComponent<TimelinePlayerComponent>() ? &e.GetComponent<TimelinePlayerComponent>() : nullptr;
     }
-    bool TimelinePlayer::Fail(std::string text)
+    bool TimelinePlayer::Fail(std::string_view text, std::string_view detail, const void* track)
     {
-        m_Error = AssetError {AssetErrorCode::InvalidData, "Timeline: " + text};
+        if ((m_Root ? m_Root->m_Playing : m_Playing) && m_State)
+        {
+            auto& failure = m_Failures[track];
+            if (failure.Seen)
+                return false;
+            failure.Seen         = true;
+            std::string_view old = failure.Message;
+            if (old.size() != text.size() + detail.size() || old.substr(0, text.size()) != text ||
+                old.substr(text.size()) != detail)
+            {
+                failure.Message = std::string(text).append(detail);
+                if (auto& report = m_Root ? m_Root->Diagnostic : Diagnostic)
+                    report(failure.Message);
+                else if (Log::GetCoreLogger())
+                    CORE_WARN("Timeline: {}", failure.Message);
+            }
+            return false;
+        }
+        m_Error = AssetError {AssetErrorCode::InvalidData, "Timeline: " + std::string(text).append(detail)};
         return false;
     }
     uint64_t TimelinePlayer::Subscribe(EventSink sink)
@@ -629,6 +648,11 @@ namespace Kans
                 }
             }
         m_State.reset();
+        if (!m_Local)
+        {
+            m_Failures.clear();
+            m_Phases.clear();
+        }
         m_Error.reset();
         m_Time      = 0;
         m_Entered   = false;
@@ -693,11 +717,11 @@ namespace Kans
                     {
                         auto source = Load<AnimationClipAsset>(m_Scene, motion.Clip);
                         if (!source)
-                            return Fail("missing controller clip");
+                            return Fail("missing controller clip ", track.Binding, &track);
                         authored.ClipSources[motion.Clip] = source;
                     }
             if (!m_Scene.PrepareAnimator(e))
-                return Fail("cannot prepare Animator");
+                return Fail("cannot prepare Animator ", track.Binding, &track);
             auto& a  = e.GetComponent<AnimatorComponent>();
             skeleton = a.SkeletonSource;
             if (!m_State->Bases.count(id))
@@ -756,7 +780,7 @@ namespace Kans
             }
         }
         if (!skeleton)
-            return Fail("animation binding has no skeleton");
+            return Fail("animation binding has no skeleton ", track.Binding, &track);
         AnimationPose mixed;
         RestPose(skeleton->GetData(), mixed);
         // Normalize automatic overlap weights before authored envelopes. Three-way overlaps
@@ -765,7 +789,7 @@ namespace Kans
             float weight = 1;
             for (const auto& other : track.Clips)
                 if (!other.Partial() && &other != &section && other.Start != section.Start &&
-                    TimelineRange {other.Start, other.End}.Contains(t))
+                    TimelineRange {other.Start, other.End}.Contains(t, m_Source->GetData().Length))
                 {
                     if (other.Start < section.Start)
                     {
@@ -782,7 +806,7 @@ namespace Kans
         };
         float automaticTotal = 0;
         for (const auto& section : track.Clips)
-            if (TimelineRange {section.Start, section.End}.Contains(t))
+            if (TimelineRange {section.Start, section.End}.Contains(t, m_Source->GetData().Length))
                 if (!section.Partial())
                     automaticTotal += overlapWeight(section);
         struct Overlay
@@ -795,7 +819,7 @@ namespace Kans
         std::vector<Overlay> overlays;
         float total = 0;
         for (const auto& section : track.Clips)
-            if (TimelineRange {section.Start, section.End}.Contains(t))
+            if (TimelineRange {section.Start, section.End}.Contains(t, m_Source->GetData().Length))
             {
                 if (!Clips.count(section.Clip) && e.HasComponent<AnimatorComponent>())
                 {
@@ -807,11 +831,11 @@ namespace Kans
                     Clips[section.Clip] = Load<AnimationClipAsset>(m_Scene, section.Clip);
                 auto source = Clips[section.Clip];
                 if (!source)
-                    return Fail("missing animation clip");
+                    return Fail("missing animation clip ", track.Binding, &track);
                 const auto& clip = source->GetData();
                 double      out  = section.ClipOut == 0 ? clip.Duration : section.ClipOut;
                 if (section.ClipIn >= out || out > clip.Duration)
-                    return Fail("clip trim exceeds duration");
+                    return Fail("clip trim exceeds duration ", track.Binding, &track);
                 float weight = 1;
                 if (section.BlendIn > 0)
                     weight = std::min(weight, float((t - section.Start) / section.BlendIn));
@@ -840,7 +864,7 @@ namespace Kans
                                                            animator->Profile :
                                                            Load<RetargetProfileAsset>(m_Scene, profileID);
                         if (!profile)
-                            return Fail("missing retarget profile");
+                            return Fail("missing retarget profile ", track.Binding, &track);
                         auto& p = profile->GetData();
                         if (section.Clip.GetSourceID() != p.Target.Skeleton.GetSourceID() &&
                             p.Source.Skeleton != p.Target.Skeleton)
@@ -850,7 +874,7 @@ namespace Kans
                                                          animator->SourceRig :
                                                          Load<SkeletonAsset>(m_Scene, p.Source.Skeleton);
                             if (!rig)
-                                return Fail("missing source skeleton");
+                                return Fail("missing source skeleton ", track.Binding, &track);
                             try
                             {
                                 converted = CreateRef<AnimationClipAsset>(
@@ -863,7 +887,7 @@ namespace Kans
                             }
                             catch (const std::exception& ex)
                             {
-                                return Fail(ex.what());
+                                return Fail(ex.what(), {}, &track);
                             }
                         }
                     }
@@ -894,7 +918,7 @@ namespace Kans
                     {
                         int index = rig.FindJoint(entry.Joint);
                         if (index < 0)
-                            return Fail("unknown mask joint " + entry.Joint);
+                            return Fail("unknown mask joint ", entry.Joint, &track);
                         for (int j = index; j < int(rig.Joints.size()); ++j)
                         {
                             int ancestor = j;
@@ -908,13 +932,13 @@ namespace Kans
                     {
                         int index = rig.FindShapeKey(name);
                         if (index < 0)
-                            return Fail("unknown shape key " + name);
+                            return Fail("unknown shape key ", name, &track);
                         layer.Morphs[index] = 1;
                     }
                     if (section.Additive)
                     {
                         if (section.ReferenceTime > clip.Duration)
-                            return Fail("reference exceeds clip duration");
+                            return Fail("reference exceeds clip duration ", track.Binding, &track);
                         SampleAnimation(rig, bound, section.ReferenceTime, false, layer.Reference);
                         if (animator)
                             if (auto settings = FindClipRetarget(animator->Retargets, bound.Clip))
@@ -969,7 +993,7 @@ namespace Kans
             if (total > 0)
             {
                 if (!animator->SetTimelinePose(slot, mixed, std::min(total, 1.f)))
-                    return Fail("Animator has no requested slot " + slot);
+                    return Fail("Animator has no requested slot ", slot, &track);
             }
             else
                 animator->ClearTimelinePose(slot);
@@ -1024,7 +1048,7 @@ namespace Kans
     {
         auto entity = m_Scene.GetEntityByUUID(id);
         if (!entity.HasComponent<ParticleSystemComponent>())
-            return Fail("particle track " + track.Binding + " requires ParticleSystemComponent");
+            return Fail("particle track requires ParticleSystemComponent ", track.Binding, &track);
         auto& world    = m_Scene.GetVfxWorld();
         auto  instance = world.Find(id);
         if (!instance)
@@ -1046,16 +1070,18 @@ namespace Kans
                     source = result.Asset;
             }
             if (!source)
-                return Fail("particle track " + track.Binding + " asset missing");
+                return Fail("particle track asset missing ", track.Binding, &track);
             if (!world.Bind(entity, source, true))
-                return Fail("particle track " + track.Binding + " cannot start");
+                return Fail("particle track cannot start ", track.Binding, &track);
             instance = world.Find(id);
         }
         if (auto validation = ValidateTimelineParticleParameters(track, *instance->Asset());
             auto error      = std::get_if<AssetError>(&validation))
         {
-            m_Error = *error;
             world.ReleaseTimelinePreview(id);
+            if (m_Playing)
+                return Fail(error->Message, {}, &track);
+            m_Error = *error;
             return false;
         }
         auto& state = m_State->Particles[track.Binding];
@@ -1145,6 +1171,8 @@ namespace Kans
         if (!CaptureBoundState())
             return false;
         m_Error.reset();
+        for (auto& entry : m_Failures)
+            entry.second.Seen = false;
         m_WaitingForAssets = false;
         const auto& data = m_Source->GetData();
         RestoreChildren();
@@ -1169,18 +1197,28 @@ namespace Kans
                 {
                     auto prefab = Load<PrefabAsset>(m_Scene, b.Prefab);
                     if (m_Scene.GetAssetManager() && !prefab)
-                        return Fail("missing spawnable prefab");
+                    {
+                        Fail("missing spawnable prefab ", b.ID, &b);
+                        continue;
+                    }
                     if (prefab)
                     {
-                        for (const auto& node : prefab->GetEntities())
-                            if (node.Mesh.IsValid() && !Load<MeshAsset>(m_Scene, node.Mesh))
-                                return Fail("missing spawnable mesh");
+                        if (std::any_of(prefab->GetEntities().begin(), prefab->GetEntities().end(), [&](auto& node) {
+                                return node.Mesh.IsValid() && !Load<MeshAsset>(m_Scene, node.Mesh);
+                            }))
+                        {
+                            Fail("missing spawnable mesh ", b.ID, &b);
+                            continue;
+                        }
                         auto skeletonID = prefab->GetMeshData().Skeleton;
                         if (skeletonID.IsValid())
                         {
                             auto s = Load<SkeletonAsset>(m_Scene, skeletonID);
                             if (!s)
-                                return Fail("missing spawnable skeleton");
+                            {
+                                Fail("missing spawnable skeleton ", b.ID, &b);
+                                continue;
+                            }
                             Skeletons[skeletonID] = s;
                         }
                     }
@@ -1235,7 +1273,29 @@ namespace Kans
             {
                 auto bound = entity(b.ID);
                 if (!bound || !CaptureEntity(bound.GetUUID()))
-                    Fail("unresolved binding " + b.ID);
+                {
+                    bool reported = false;
+                    auto missing  = [&](const auto& track) {
+                        reported = true;
+                        Fail("unresolved binding ", b.ID, &track);
+                    };
+                    auto check = [&](const auto& tracks) {
+                        for (const auto& tr : tracks)
+                            if (tr.Binding == b.ID)
+                                missing(tr);
+                    };
+                    check(data.Properties);
+                    check(data.Transforms);
+                    check(data.Particles);
+                    check(data.Animations);
+                    check(data.Activations);
+                    check(data.Spaces);
+                    for (const auto& tr : data.Patterns)
+                        if (std::find(tr.Members.begin(), tr.Members.end(), b.ID) != tr.Members.end())
+                            missing(tr);
+                    if (!reported)
+                        missing(b);
+                }
             }
         for (const auto& b : data.Bindings)
             if (auto e = entity(b.ID); e && e.HasComponent<PrefabInstanceComponent>())
@@ -1245,18 +1305,27 @@ namespace Kans
                 {
                     auto source = Load<PrefabAsset>(m_Scene, prefab.Prefab);
                     if (!source)
-                        return Fail("missing possessable prefab");
-                    for (const auto& node : source->GetEntities())
-                        if (node.Mesh.IsValid() && !Load<MeshAsset>(m_Scene, node.Mesh))
-                            return Fail("missing possessable mesh");
+                    {
+                        Fail("missing possessable prefab ", b.ID, &b);
+                        continue;
+                    }
+                    if (std::any_of(source->GetEntities().begin(), source->GetEntities().end(), [&](auto& node) {
+                            return node.Mesh.IsValid() && !Load<MeshAsset>(m_Scene, node.Mesh);
+                        }))
+                    {
+                        Fail("missing possessable mesh ", b.ID, &b);
+                        continue;
+                    }
                     auto skeletonID = source->GetMeshData().Skeleton;
                     if (skeletonID.IsValid() && !Load<SkeletonAsset>(m_Scene, skeletonID))
-                        return Fail("missing possessable skeleton");
+                    {
+                        Fail("missing possessable skeleton ", b.ID, &b);
+                        continue;
+                    }
                     e.PatchComponent<PrefabInstanceComponent>([&](auto& c) { c.Source = source; });
                     m_Scene.UpdatePrefabs();
                     for (auto child : m_Scene.GetChildren(e))
-                        if (!CaptureEntity(child.GetUUID()))
-                            return false;
+                        CaptureEntity(child.GetUUID());
                 }
             }
         for (const auto& b : data.Bindings)
@@ -1264,9 +1333,28 @@ namespace Kans
                 for (const auto& c : b.ExpectedComponents)
                     if (!TimelineHasComponent(e, c))
                     {
-                        Fail("binding " + b.ID + " expected " + c);
+                        Fail("expected component ", c, &b);
                         continue;
                     }
+        // Reset before lower tracks so a seek cannot accumulate the previous sample.
+        for (auto& track : data.Patterns)
+            for (auto& id : track.Members)
+                if (auto e = entity(id))
+                {
+                    auto key   = std::make_pair(e.GetUUID(), std::string_view(track.Path));
+                    auto found = m_State->Properties.find(key);
+                    if (found != m_State->Properties.end())
+                    {
+                        auto value = found->second;
+                        TimelineProperty(m_Scene, e, track.Path, value, true);
+                    }
+                    else
+                    {
+                        glm::vec4 value {};
+                        if (TimelineProperty(m_Scene, e, track.Path, value, false))
+                            m_State->Properties.emplace(key, value);
+                    }
+                }
         for (const auto& tr : data.Transforms)
             if (auto e = entity(tr.Binding))
             {
@@ -1361,7 +1449,7 @@ namespace Kans
             if (auto e = entity(tr.Binding))
             {
                 bool active =
-                    std::any_of(tr.Ranges.begin(), tr.Ranges.end(), [&](const auto& r) { return r.Contains(t); });
+                    std::any_of(tr.Ranges.begin(), tr.Ranges.end(), [&](const auto& r) { return r.Contains(t, m_Source->GetData().Length); });
                 m_Scene.SetEntityActive(e, active);
             }
         // Legacy RGB channel tracks decompose radiance into colour and magnitude.
@@ -1407,7 +1495,7 @@ namespace Kans
                             glm::vec4 base;
                             if (!TimelineProperty(m_Scene, e, tr.Path, base, false))
                             {
-                                Fail("unknown property " + tr.Path);
+                                Fail("unknown property ", tr.Path, &tr);
                                 continue;
                             }
                             m_State->Properties.emplace(key, base);
@@ -1419,14 +1507,14 @@ namespace Kans
                 {
                     if (!m_State->MaterialParameters.count(tr.Path))
                     {
-                        Fail("invalid collection property " + tr.Path);
+                        Fail("invalid collection property ", tr.Path, &tr);
                         continue;
                     }
                     auto value = tr.UseTimelineTime ? glm::vec4(float(t), 0, 0, 0) :
                                                       tr.Curve.Sample(t, m_State->MaterialParameters.at(tr.Path));
                     if (!TimelineProperty(m_Scene, {}, tr.Path, value, true))
                     {
-                        Fail("cannot write property " + tr.Path);
+                        Fail("cannot write property ", tr.Path, &tr);
                         continue;
                     }
                 }
@@ -1439,7 +1527,7 @@ namespace Kans
                         glm::vec4 base;
                         if (!TimelineProperty(m_Scene, e, tr.Path, base, false))
                         {
-                            Fail("unknown property " + tr.Path);
+                            Fail("unknown property ", tr.Path, &tr);
                             continue;
                         }
                         baseline = m_State->Properties.emplace(key, base).first;
@@ -1447,10 +1535,46 @@ namespace Kans
                     auto value = tr.Curve.Sample(t, baseline->second);
                     if (!TimelineProperty(m_Scene, e, tr.Path, value, true))
                     {
-                        Fail("cannot write property " + tr.Path);
+                        Fail("cannot write property ", tr.Path, &tr);
                         continue;
                     }
                 }
+            }
+        }
+        for (auto it = data.Patterns.rbegin(); it != data.Patterns.rend(); ++it)
+        {
+            auto& track = *it;
+            for (auto& clip : track.Clips)
+            {
+                if (!TimelineRange{clip.Start, clip.End}.Contains(t, data.Length))
+                    continue;
+                const auto* pattern = &clip.Pattern;
+                if (clip.Preset.IsValid())
+                {
+                    auto& asset = m_Root ? m_Root->Timelines[clip.Preset] : Timelines[clip.Preset];
+                    if (!asset)
+                        asset = Load<TimelineAsset>(m_Scene, clip.Preset);
+                    if (!asset || !asset->GetData().PatternPreset)
+                    {
+                        Fail("missing pattern preset ", track.Path, &track);
+                        continue;
+                    }
+                    pattern = &*asset->GetData().PatternPreset;
+                }
+                const auto& phases = m_Phases[{pattern, track.Members.size()}].Get(*pattern, track.Members.size());
+                for (size_t i = 0; i < track.Members.size(); ++i)
+                    if (auto e = entity(track.Members[i]))
+                    {
+                        glm::vec4 value {};
+                        if (!TimelineProperty(m_Scene, e, track.Path, value, false))
+                        {
+                            Fail("unknown pattern property ", track.Path, &track);
+                            continue;
+                        }
+                        value = clip.Apply(*pattern, data.Tempo, t, phases[i], value, data.Length);
+                        if (!TimelineProperty(m_Scene, e, track.Path, value, true))
+                            Fail("cannot write pattern property ", track.Path, &track);
+                    }
             }
         }
         m_State->EvaluatedAnimators.clear();
@@ -1485,12 +1609,12 @@ namespace Kans
                 EvaluateParticles(tr, e.GetUUID(), t);
         RestoreCameras();
         for (const auto& cut : data.CameraCuts)
-            if (TimelineRange {cut.Start, cut.End}.Contains(t))
+            if (TimelineRange {cut.Start, cut.End}.Contains(t, m_Source->GetData().Length))
             {
                 auto target = entity(cut.Binding);
                 if (!target || !target.HasComponent<CameraComponent>())
                 {
-                    Fail("camera cut target is not a camera");
+                    Fail("camera cut target is not a camera ", cut.Binding, &cut);
                     continue;
                 }
                 for (const auto& [id, primary] : m_State->Cameras)
@@ -1520,7 +1644,7 @@ namespace Kans
                     map[key] = entry->second;
                 else if (local)
                 {
-                    Fail("unresolved host binding " + host);
+                    Fail("unresolved host binding ", host, &section);
                     local.reset();
                     break;
                 }
@@ -1530,7 +1654,7 @@ namespace Kans
             if (local)
             {
                 if (!child.Evaluate(*local))
-                    Fail(child.Error() ? child.Error()->Message : "subsequence evaluation failed");
+                    Fail(child.Error() ? child.Error()->Message : "subsequence evaluation failed", {}, &section);
                 m_WaitingForAssets |= child.WaitingForAssets();
             }
         }
@@ -1566,7 +1690,7 @@ namespace Kans
                     catch (const std::exception& ex)
                     {
                         sim.reset();
-                        Fail(ex.what());
+                        Fail(ex.what(), {}, &cloth);
                         continue;
                     }
                 }
@@ -1575,13 +1699,13 @@ namespace Kans
                 {
                     if (frame > UINT32_MAX || !sim->Seek(uint32_t(frame)))
                     {
-                        Fail("Cloth replay budget exceeded. Bake simulation or seek closer.");
+                        Fail("Cloth replay budget exceeded. Bake simulation or seek closer.", {}, &cloth);
                         continue;
                     }
                 }
                 catch (const std::exception& ex)
                 {
-                    Fail(ex.what());
+                    Fail(ex.what(), {}, &cloth);
                     continue;
                 }
                 *r                = sim->Current;
@@ -1615,7 +1739,12 @@ namespace Kans
         if (!m_Scene.m_DeferIK && (!m_State->LiveAdvance || !data.Spaces.empty()))
             m_Scene.UpdateTransformConstraints(0);
         m_Scene.UpdateBounds();
-        return !m_Error;
+        for (auto it = m_Failures.begin(); it != m_Failures.end();)
+            if (!it->second.Seen)
+                it = m_Failures.erase(it);
+            else
+                ++it;
+        return m_Playing || !m_Error;
     }
     bool TimelinePlayer::Play()
     {
@@ -1626,9 +1755,14 @@ namespace Kans
             Stop();
             m_Time = 0;
         }
-        if (!CaptureBoundState() || !Evaluate(m_Time))
+        if (!CaptureBoundState())
             return false;
-        m_Playing   = true;
+        m_Playing = true;
+        if (!Evaluate(m_Time))
+        {
+            m_Playing = false;
+            return false;
+        }
         m_Completed = false;
         UpdateAudio(true);
         if (!m_Entered)
@@ -1785,6 +1919,7 @@ namespace Kans
             }
             m_State.reset();
         }
+        m_Failures.clear();
         m_Time      = 0;
         m_Completed = false;
         m_Entered   = false;
@@ -1930,6 +2065,7 @@ namespace Kans
             }
             return evaluated;
         };
+
         std::optional<double> clock;
         if (c->Speed > 0)
         {

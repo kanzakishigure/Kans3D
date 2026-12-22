@@ -265,9 +265,16 @@ namespace Kans
         m_RenderWorld->Dirty(entity);
         if (!entity.HasComponent<RelationshipComponent>())
             return;
+        // A leaf without geometry has no world bounds to propagate when it moves.
+        const auto& children = entity.GetComponent<RelationshipComponent>().Children;
+        if (children.empty() && !entity.HasComponent<MeshComponent>() && !entity.HasComponent<EditableMeshComponent>() &&
+            !entity.HasComponent<TextComponent>() && entity.HasComponent<BoundsComponent>() &&
+            !entity.GetComponent<BoundsComponent>().World.IsValid())
+            return;
         DirtyBounds(entity);
-        for (auto child : GetChildren(entity))
-            DirtySubtree(child);
+        for (UUID id : children)
+            if (auto child = GetEntityByUUID(id))
+                DirtySubtree(child);
     }
     void Scene::OnTransformChanged(entt::registry&, entt::entity handle)
     {

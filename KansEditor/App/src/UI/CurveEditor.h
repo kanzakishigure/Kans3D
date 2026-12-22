@@ -9,5 +9,6 @@ namespace Kans::CurveEditor
 {
     // `start` and `end` label the graph's two ends (a chain's root and tip by default).
     bool Draw(const char* id, TimelineCurve& curve, int components, glm::vec4 fallback, float speed = 0.01f,
-              const char* start = "Root", const char* end = "Tip");
+              const char* start = "Root", const char* end = "Tip",
+              size_t* selection = nullptr, double phase = -1);
 } // namespace Kans::CurveEditor

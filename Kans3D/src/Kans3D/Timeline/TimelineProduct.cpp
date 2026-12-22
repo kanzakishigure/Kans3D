@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "TimelineProduct.h"
+#include "TimelinePatternPhase.h"
 #include "Kans3D/Scene/TransformConstraints.h"
 #include <cstring>
 #include <set>
@@ -18,6 +19,103 @@ namespace Kans
             return std::max<int64_t>(1, int64_t(std::ceil(CleanBeat((b.Time - a.Time) * a.BPM / 60) / a.BeatsPerBar)));
         }
     } // namespace
+    static uint32_t PhaseHash(uint32_t x, unsigned seed)
+    {
+        x += seed * 0x9e3779b9u;
+        x = (x ^ (x >> 16)) * 0x7feb352du;
+        x = (x ^ (x >> 15)) * 0x846ca68bu;
+        return x ^ (x >> 16);
+    }
+
+    const std::vector<double>& TimelinePhaseCache::Get(const TimelinePattern& p, size_t count)
+    {
+        if (m_Phases.size() == count && m_Group == p.GroupSize && m_Order == p.Order &&
+            m_Spread == p.Spread && m_Seed == p.Seed)
+            return m_Phases;
+        m_Group = p.GroupSize;
+        m_Order = p.Order;
+        m_Spread = p.Spread;
+        m_Seed = p.Seed;
+        m_Phases.resize(count);
+        if (p.Order == PatternOrder::Random && count && p.GroupSize)
+        {
+            const size_t groups = 1 + (count - 1) / p.GroupSize;
+            std::vector<std::pair<uint32_t, size_t>> ranks;
+            ranks.reserve(groups);
+            for (size_t i = 0; i < groups; ++i)
+                ranks.emplace_back(PhaseHash(uint32_t(i), p.Seed), i);
+            std::sort(ranks.begin(), ranks.end());
+            for (size_t i = 0; i < groups; ++i)
+            {
+                size_t start = ranks[i].second * p.GroupSize;
+                for (size_t j = start; j < std::min(count, start + p.GroupSize); ++j)
+                    m_Phases[j] = p.Spread * double(i) / double(groups);
+            }
+        }
+        else
+            for (size_t i = 0; i < count; ++i)
+                m_Phases[i] = p.Phase(i, count);
+        return m_Phases;
+    }
+
+    double TimelinePattern::Phase(size_t member, size_t count) const
+    {
+        if (!GroupSize || member >= count)
+            return 0;
+        size_t i = member / GroupSize, last = (count - 1) / GroupSize;
+        if (!last)
+            return 0;
+        switch (Order)
+        {
+            case PatternOrder::Forward:
+                break;
+            case PatternOrder::Reverse:
+                i = last - i;
+                break;
+            case PatternOrder::FromCentre:
+            case PatternOrder::ToCentre:
+                i = (i * 2 > last ? i * 2 - last : last - i * 2) / 2;
+                last /= 2;
+                if (Order == PatternOrder::ToCentre)
+                    i = last - i;
+                break;
+            case PatternOrder::Alternating:
+                i %= 2;
+                last = 1;
+                break;
+            case PatternOrder::Random: {
+                auto hash = [&](uint32_t x) { return PhaseHash(x, Seed); };
+                const auto target = hash(uint32_t(i));
+                i                 = 0;
+                for (size_t j = 0; j <= last; ++j)
+                    i += hash(uint32_t(j)) < target;
+                break;
+            }
+        }
+        return last ? Spread * double(i) / double(last + 1) : 0;
+    }
+
+    glm::vec4 TimelinePatternClip::Apply(const TimelinePattern& pattern,
+                                         const TempoMap&        tempo,
+                                         double                 time,
+                                         double                 delay,
+                                         glm::vec4              base, double length) const
+    {
+        if (!TimelineRange{Start, End}.Contains(time, length) || !Weight)
+            return base;
+        auto value = pattern.Curve.Sample(TimelinePatternPhase(*this, pattern, tempo, time, delay));
+        double envelope = 1;
+        if (BlendIn > 0)
+            envelope = std::min(envelope, (time - Start) / BlendIn);
+        if (BlendOut > 0)
+            envelope = std::min(envelope, (End - time) / BlendOut);
+        if (pattern.Combine == PatternCombine::Multiply)
+            value *= base;
+        if (pattern.Combine == PatternCombine::Add)
+            value += base;
+        return glm::mix(base, value, Weight * float(envelope));
+    }
+
     std::optional<BeatPosition> TimelineBeat(const TempoMap& map, double time)
     {
         if (map.empty() || !std::isfinite(time))
@@ -148,6 +246,10 @@ namespace Kans
             for (const auto& t : d.Properties)
                 if (t.Binding == binding.ID)
                     curve(t.Curve);
+            for (auto& t : d.Patterns)
+                if (std::find(t.Members.begin(), t.Members.end(), binding.ID) != t.Members.end())
+                    for (auto& clip : t.Clips)
+                        add(clip.Start);
             for (auto& t : d.Spaces)
                 if (t.Binding == binding.ID)
                     for (auto& k : t.Keys)
@@ -196,7 +298,7 @@ namespace Kans
                 (i && m.Time <= d.Tempo[i - 1].Time))
                 return error("Invalid tempo marker or marker order");
         }
-        if (d.Bindings.size() > 4096 || d.Geometry.size() + d.Spaces.size() + d.Transforms.size() +
+        if (d.Bindings.size() > 4096 || d.Geometry.size() + d.Spaces.size() + d.Transforms.size() + d.Patterns.size() +
                                                 d.Properties.size() + d.Activations.size() + d.Animations.size() +
                                                 d.Particles.size() + d.Events.size() + d.CameraCuts.size() +
                                                 d.Audio.size() + d.Subsequences.size() >
@@ -230,14 +332,14 @@ namespace Kans
                 return error("invalid particle component for spawnable " + b.ID);
         }
         auto known = [&](const auto& t) { return ids.count(t.Binding) != 0; };
-        auto curve = [&](const TimelineCurve& c) {
+        auto curve = [&](const TimelineCurve& c, bool normalized = false) {
             if (c.Keys.size() > 1000000)
                 return false;
             double prev = -1;
             for (const auto& k : c.Keys)
             {
-                if (!std::isfinite(k.Time) || k.Time < 0 || k.Time > d.Length || k.Time <= prev || !finite(k.Value) ||
-                    !finite(k.InTangent) || !finite(k.OutTangent) || unsigned(k.Interpolation) > 2)
+                if (!std::isfinite(k.Time) || k.Time < 0 || k.Time > (normalized ? 1.0 : d.Length) || k.Time <= prev ||
+                    !finite(k.Value) || !finite(k.InTangent) || !finite(k.OutTangent) || unsigned(k.Interpolation) > 2)
                     return false;
                 prev = k.Time;
             }
@@ -310,6 +412,27 @@ namespace Kans
                 !properties.insert(t.Binding + "\n" + t.Path).second || !curve(t.Curve))
                 return error(
                     "unknown binding, duplicate property, invalid property source or invalid/unsorted property keys");
+        }
+        auto pattern = [&](const TimelinePattern& p) {
+            return p.Period > 0 && std::isfinite(p.Period) && std::isfinite(p.Spread) && p.GroupSize &&
+                   unsigned(p.Order) <= 5 && unsigned(p.Combine) <= 2 && !p.Curve.Keys.empty() && curve(p.Curve, true);
+        };
+        if (d.PatternPreset && !pattern(*d.PatternPreset))
+            return error("invalid pattern preset");
+        for (auto& track : d.Patterns)
+        {
+            if (track.Path.empty() || !text(track.Path) || track.Path.rfind("MaterialParameters.", 0) == 0)
+                return error("invalid pattern property");
+            std::set<std::string> members;
+            for (auto& id : track.Members)
+                if (!ids.count(id) || !members.insert(id).second)
+                    return error("unknown or duplicate pattern member");
+            for (auto& c : track.Clips)
+                if (!range(c.Start, c.End) || !(c.Weight >= 0 && c.Weight <= 1) ||
+                    !(c.BlendIn >= 0 && c.BlendOut >= 0 && c.PeriodScale > 0) ||
+                    !std::isfinite(c.BlendIn + c.BlendOut + c.PeriodScale) || !std::isfinite(c.PhaseOffset) ||
+                    (!c.Preset.IsValid() && !pattern(c.Pattern)))
+                    return error("invalid pattern clip");
         }
         std::set<std::string> spaces;
         for (auto& t : d.Spaces)
@@ -519,6 +642,42 @@ namespace Kans
     {
         Valid(d);
         YAML::Node n;
+        auto       preset = [](const TimelinePattern& p) {
+            YAML::Node v;
+            v["Keys"]      = Curve(p.Curve);
+            v["Period"]    = p.Period;
+            v["Spread"]    = p.Spread;
+            v["Order"]     = int(p.Order);
+            v["GroupSize"] = p.GroupSize;
+            v["Seed"]      = p.Seed;
+            v["Combine"]   = int(p.Combine);
+            return v;
+        };
+        if (d.PatternPreset)
+            n["PatternPreset"] = preset(*d.PatternPreset);
+        for (auto& track : d.Patterns)
+        {
+            YAML::Node v;
+            v["Members"] = track.Members;
+            v["Path"]    = track.Path;
+            for (auto& c : track.Clips)
+            {
+                YAML::Node a;
+                a["Start"]       = c.Start;
+                a["End"]         = c.End;
+                a["BlendIn"]     = c.BlendIn;
+                a["BlendOut"]    = c.BlendOut;
+                a["Weight"]      = c.Weight;
+                a["PeriodScale"] = c.PeriodScale;
+                a["PhaseOffset"] = c.PhaseOffset;
+                if (c.Preset.IsValid())
+                    a["Preset"] = c.Preset.ToString();
+                else
+                    a["Pattern"] = preset(c.Pattern);
+                v["Clips"].push_back(a);
+            }
+            n["Patterns"].push_back(v);
+        }
         n["Warp"] = Curve(d.Warp);
         for (auto& s : d.Subsequences)
         {
@@ -806,6 +965,44 @@ namespace Kans
         }
         d.Length    = n["Length"].as<double>();
         d.FrameRate = Get(n, "FrameRate", 30.0);
+        auto preset = [](const YAML::Node& v) {
+            TimelinePattern p;
+            p.Curve    = Curve(v["Keys"]);
+            p.Period   = v["Period"].as<double>();
+            p.Spread   = v["Spread"].as<double>();
+            auto order = v["Order"].as<unsigned>(), combine = v["Combine"].as<unsigned>();
+            if (order > 5 || combine > 2)
+                throw std::runtime_error("Invalid pattern mode");
+            p.Order     = PatternOrder(order);
+            p.GroupSize = v["GroupSize"].as<unsigned>();
+            p.Seed      = v["Seed"].as<unsigned>();
+            p.Combine   = PatternCombine(combine);
+            return p;
+        };
+        if (n["PatternPreset"])
+            d.PatternPreset = preset(n["PatternPreset"]);
+        Sequence(n["Patterns"]);
+        for (auto v : n["Patterns"])
+        {
+            auto& track   = d.Patterns.emplace_back();
+            track.Members = v["Members"].as<std::vector<std::string>>();
+            track.Path    = v["Path"].as<std::string>();
+            Sequence(v["Clips"]);
+            for (auto a : v["Clips"])
+            {
+                auto& c       = track.Clips.emplace_back();
+                c.Start       = a["Start"].as<double>();
+                c.End         = a["End"].as<double>();
+                c.BlendIn     = a["BlendIn"].as<double>();
+                c.BlendOut    = a["BlendOut"].as<double>();
+                c.Weight      = a["Weight"].as<float>();
+                c.PeriodScale = a["PeriodScale"].as<double>();
+                c.PhaseOffset = a["PhaseOffset"].as<double>();
+                c.Preset      = ID(a["Preset"]);
+                if (!c.Preset.IsValid())
+                    c.Pattern = preset(a["Pattern"]);
+            }
+        }
         Sequence(n["Tempo"]);
         for (const auto& m : n["Tempo"])
             d.Tempo.push_back({m["Time"].as<double>(), m["BPM"].as<double>(), m["BeatsPerBar"].as<int>()});

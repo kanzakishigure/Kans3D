@@ -157,6 +157,8 @@ namespace Kans
             if (path.extension() == ".cs") return OpenScript(path);
             if (path.extension() == ".kans")
                 ConfirmDiscard("opening " + path.filename().u8string(), [this, path] { Record(OpenScene(path)); });
+            else if (path.extension() == ".timeline" && m_TimelinePanel.OpenPreset(path))
+                m_Panels.Open(PanelID::Timeline);
             else if (path.extension() == ".material")
                 OpenMaterial(path);
             else if (path.extension() == ".matparams")

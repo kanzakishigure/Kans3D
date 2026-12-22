@@ -29,7 +29,10 @@ namespace Kans
     struct TimelineRange
     {
         double Start = 0, End = 0;
-        bool   Contains(double t) const { return t >= Start && t < End; }
+        bool Contains(double t, double length = -1) const
+        {
+            return t >= Start && (t < End || (t == End && End == length));
+        }
     };
     enum class TimelineBindingKind : uint8_t
     {
@@ -188,6 +191,42 @@ namespace Kans
     double SnapBeat(const TempoMap&, double time, int divisions);
     std::vector<double> TimelineGrid(const TempoMap&, double from, double to, int divisions, double spacing = 0);
 
+    enum class PatternOrder : uint8_t { Forward, Reverse, FromCentre, ToCentre, Alternating, Random };
+    enum class PatternCombine : uint8_t { Replace, Multiply, Add };
+    struct TimelinePattern
+    {
+        TimelineCurve Curve; // Normalized phase in [0,1].
+        double Period = 1, Spread = 1;
+        PatternOrder Order = PatternOrder::Forward;
+        unsigned GroupSize = 1, Seed = 1;
+        PatternCombine Combine = PatternCombine::Replace;
+        double Phase(size_t member, size_t count) const;
+    };
+    struct TimelinePhaseCache
+    {
+        const std::vector<double>& Get(const TimelinePattern&, size_t count);
+    private:
+        std::vector<double> m_Phases;
+        unsigned m_Group = 0, m_Seed = 0;
+        double m_Spread = 0;
+        PatternOrder m_Order = PatternOrder::Forward;
+    };
+    struct TimelinePatternClip
+    {
+        double Start = 0, End = 1, BlendIn = 0, BlendOut = 0;
+        float Weight = 1;
+        double PeriodScale = 1, PhaseOffset = 0;
+        TimelinePattern Pattern;
+        AssetID Preset;
+        glm::vec4 Apply(const TimelinePattern&, const TempoMap&, double time, double delay, glm::vec4 base,
+                        double length = -1) const;
+    };
+    struct TimelinePatternTrack
+    {
+        std::vector<std::string> Members;
+        std::string Path;
+        std::vector<TimelinePatternClip> Clips;
+    };
     struct TimelineData
     {
         double                               Length = 0, FrameRate = 30;
@@ -206,6 +245,8 @@ namespace Kans
         std::vector<TimelineGeometrySection> Geometry;
         uint32_t SnapshotInterval = 15, ReplayBudget = 120;
         TempoMap Tempo;
+        std::optional<TimelinePattern> PatternPreset;
+        std::vector<TimelinePatternTrack> Patterns;
     };
     struct TimelineActiveSections
     {
@@ -270,6 +311,7 @@ namespace Kans
         ~TimelinePlayer();
         TimelinePlayer(const TimelinePlayer&)            = delete;
         TimelinePlayer& operator=(const TimelinePlayer&) = delete;
+        std::function<void(const std::string&)> Diagnostic;
         bool            Play();
         void            Pause();
         void            Stop();
@@ -300,7 +342,10 @@ namespace Kans
 
     private:
         TimelinePlayerComponent*                  Component() const;
-        bool                                      Fail(std::string);
+        bool Fail(std::string_view, std::string_view detail = {}, const void* track = nullptr);
+        std::map<std::pair<const TimelinePattern*, size_t>, TimelinePhaseCache> m_Phases;
+        struct Failure { std::string Message; bool Seen = false; };
+        std::map<const void*, Failure> m_Failures;
         bool                                      CaptureEntity(UUID);
         bool                                      EvaluateAnimation(const TimelineAnimationTrack&, UUID, double);
         bool                                      EvaluateParticles(const TimelineParticleTrack&, UUID, double);

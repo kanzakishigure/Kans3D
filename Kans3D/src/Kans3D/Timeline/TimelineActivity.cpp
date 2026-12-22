@@ -89,10 +89,10 @@ namespace Kans
         time               = std::max(0.0, time);
         result.Time        = loop && data.Length > 0 ? std::fmod(time, data.Length) : std::min(time, data.Length);
         result.Time        = std::clamp(TimelineMap(data.Warp, result.Time), 0.0, data.Length);
-        const auto collect = [&](const auto& sections) {
+        const auto collect = [&](const auto& sections, bool hold = true) {
             std::vector<size_t> active;
             for (size_t i = 0; i < sections.size(); ++i)
-                if (TimelineRange {sections[i].Start, sections[i].End}.Contains(result.Time))
+                if (TimelineRange {sections[i].Start, sections[i].End}.Contains(result.Time, hold ? data.Length : -1))
                     active.push_back(i);
             return active;
         };
@@ -101,9 +101,9 @@ namespace Kans
         for (const auto& track : data.Animations)
             result.Animations.push_back(collect(track.Clips));
         for (const auto& track : data.Particles)
-            result.Particles.push_back(collect(track.Sections));
+            result.Particles.push_back(collect(track.Sections, false));
         for (const auto& track : data.Audio)
-            result.Audio.push_back(collect(track.Clips));
+            result.Audio.push_back(collect(track.Clips, false));
         result.CameraCuts = collect(data.CameraCuts);
         return result;
     }

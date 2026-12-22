@@ -30,6 +30,10 @@ namespace Kans
             return *e;
         ImportInputs inputs;
         const auto&  d = std::get<TimelineData>(data);
+        for (const auto& track : d.Patterns)
+            for (const auto& clip : track.Clips)
+                if (clip.Preset.IsValid())
+                    inputs.ProductsWithDependencies.emplace(clip.Preset, AssetType::Timeline);
         for (const auto& s : d.Subsequences)
             inputs.ProductsWithDependencies.emplace(s.Child, AssetType::Timeline);
         for (const auto& b : d.Bindings)

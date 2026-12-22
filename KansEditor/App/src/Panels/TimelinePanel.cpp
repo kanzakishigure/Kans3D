@@ -1,5 +1,7 @@
 #include "../CaptureControls.h"
 #include "TimelinePanel.h"
+#include "../UI/CurveEditor.h"
+#include "Kans3D/Timeline/TimelinePatternPhase.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
@@ -416,6 +418,47 @@ namespace Kans
         return found == c->Bindings.end() ? Entity {} : GetScene()->GetEntityByUUID(found->second);
     }
 
+    bool TimelinePanel::OpenPreset(const std::filesystem::path& file)
+    {
+        TimelineData source;
+        try
+        {
+            source = DecodeTimelineNode(YAML::LoadFile(file.string()));
+        }
+        catch (const std::exception&)
+        {
+            return false;
+        }
+        if (!source.PatternPreset)
+            return false;
+        if (m_Data.PatternPreset && m_File == file)
+            return true;
+        StopPreview();
+        if (!m_Data.PatternPreset)
+        {
+            m_PresetReturn = m_Selected;
+            m_Parents.push_back({m_Asset, 0, std::move(m_Data), m_Time, m_Dirty, m_File, std::move(m_History)});
+        }
+        else if (m_Dirty)
+        {
+            Save();
+            if (m_Dirty)
+                return false;
+        }
+        m_Asset = {};
+        for (const auto& choice : m_Choices)
+            if (choice.Type == AssetType::Timeline && Canonical(choice.SourcePath) == Canonical(file))
+                m_Asset = choice.ID;
+        m_Data = std::move(source);
+        m_File = file;
+        m_Loaded = true;
+        m_Dirty = false;
+        m_Status.clear();
+        m_History.Reset(m_Data);
+        Single({});
+        return true;
+    }
+
     void TimelinePanel::Open(Entity owner)
     {
         if (!owner || !owner.HasComponent<TimelinePlayerComponent>())
@@ -737,6 +780,10 @@ namespace Kans
                 m_Player.reset();
                 return;
             }
+            for (auto& track : m_Data.Patterns)
+                for (auto& clip : track.Clips)
+                    if (clip.Preset.IsValid())
+                        m_Player->Timelines[clip.Preset] = ChildAsset(clip.Preset);
             m_PlayerDirty   = false;
             m_NeedsEvaluate = true;
         }
@@ -854,6 +901,8 @@ namespace Kans
     std::vector<TimelinePanel::Row> TimelinePanel::Rows() const
     {
         std::vector<Row> rows;
+        for (size_t i = 0; i < m_Data.Patterns.size(); ++i)
+            rows.push_back({RowKind::Pattern, i, {}});
         for (size_t b = 0; b < m_Data.Bindings.size(); ++b)
         {
             const auto& id = m_Data.Bindings[b].ID;
@@ -935,6 +984,12 @@ namespace Kans
                     item.BlendIn *= factor;
                     item.BlendOut *= factor;
                 }
+                if constexpr (std::is_same_v<T, TimelinePatternClip>)
+                {
+                    item.PeriodScale *= factor;
+                    item.BlendIn *= factor;
+                    item.BlendOut *= factor;
+                }
                 if constexpr (std::is_same_v<T, TimelineAudioClip>)
                 {
                     item.FadeIn.Length *= factor;
@@ -955,6 +1010,7 @@ namespace Kans
         m_Index.clear();
         m_Tracks.clear();
         m_Selected = s;
+        m_PatternKey = 0;
     }
     bool TimelinePanel::Selected(Selection s) const { return SameItem(s, m_Selected) || m_Index.count(s); }
     void TimelinePanel::Toggle(Selection s, bool toggle)
@@ -1005,6 +1061,9 @@ namespace Kans
                 for (double t : KeyTimes(m_Data.Transforms[index]))
                     result.push_back({kind, index, 0, t, t});
                 break;
+            case RowKind::Pattern:
+                collect(m_Data.Patterns[index].Clips);
+                break;
             case RowKind::Audio:
                 collect(m_Data.Audio[index].Clips);
                 break;
@@ -1049,9 +1108,111 @@ namespace Kans
             m_Selected = {};
             if (!m_Tracks.insert(id).second)
                 m_Tracks.erase(id);
-            if (kind == RowKind::Audio && m_Tracks.size() == 1 && m_Tracks.count(id))
+            if ((kind == RowKind::Audio || kind == RowKind::Pattern) && m_Tracks.size() == 1 && m_Tracks.count(id))
                 m_Selected = {kind, track};
         }
+    }
+
+    static std::string PropertyLabel(const std::string& path)
+    {
+        auto label = path.substr(path.find('.') + 1);
+        for (size_t i = 1; i < label.size(); ++i)
+            if (label[i] == '.')
+                label[i] = ' ';
+            else if (label[i] >= 'A' && label[i] <= 'Z' && label[i - 1] >= 'a' && label[i - 1] <= 'z')
+                label.insert(i++, " ");
+        return label;
+    }
+
+    std::vector<std::string> TimelinePanel::CommonProperties(const std::vector<std::string>& members) const
+    {
+        std::vector<std::string> paths;
+        if (members.empty())
+            return paths;
+        auto offer = [&](std::string path) {
+            glm::vec4 v {};
+            for (const auto& id : members)
+                if (!BoundEntity(id) || !TimelineProperty(*GetScene(), BoundEntity(id), path, v, false))
+                    return;
+            paths.push_back(path);
+        };
+        for (std::string prefix : {"SpotLight.", "PointLight.", "AreaLight.", "DirLight."})
+            for (auto field : {"Intensity", "Color", "Temperature", "Range", "DiffuseScale", "SpecularScale"})
+                offer(prefix + field);
+        for (auto path : {"Transform.Rotation", "Transform.Position", "Transform.Scale",
+                          "SpotLight.InnerConeAngle", "SpotLight.OuterConeAngle", "SpotLight.CookieRotation",
+                          "SpotLight.CookieScale", "SpotLight.Beam.Intensity", "SpotLight.Beam.Length",
+                          "AreaLight.Width", "AreaLight.Height", "AreaLight.Radius", "DirLight.Direction",
+                          "Text.Size", "Text.Color", "Text.WrapWidth", "Text.BoxHeight", "Text.LineSpacing",
+                          "Text.LetterSpacing", "Sprite.Color", "Sprite.TilingFactor", "Sprite.UVRect",
+                          "Wind.Strength", "ForceField.Strength", "Volume.Weight", "AimConstraint.Weight",
+                          "MultiParentConstraint.Weight", "Camera.Exposure", "Camera.PerspectiveVerticalFOV",
+                          "Camera.OrthographicSize", "Camera.DepthOfField.FocusDistance", "Camera.Aperture"})
+            offer(path);
+        for (auto& track : m_Data.Properties)
+            if (!track.Binding.empty() && std::find(paths.begin(), paths.end(), track.Path) == paths.end())
+                offer(track.Path);
+        return paths;
+    }
+
+    void TimelinePanel::AddMembers(std::vector<std::string>& members, const std::string& binding)
+    {
+        auto* component = Component();
+        if (!component)
+            return;
+        std::vector<std::string> selected;
+        for (auto [kind, index] : m_Tracks)
+            if (kind == RowKind::Binding && index < m_Data.Bindings.size())
+                selected.push_back(m_Data.Bindings[index].ID);
+        if (!binding.empty() && std::find(selected.begin(), selected.end(), binding) == selected.end())
+            selected = {binding};
+        auto add = [&](const std::string& id) {
+            if (std::find(members.begin(), members.end(), id) == members.end())
+                members.push_back(id);
+        };
+        auto visit = [&](auto&& self, Entity e) -> void {
+            if (!selected.empty())
+            {
+                for (const auto& id : selected)
+                    if (BoundEntity(id) == e)
+                        add(id);
+            }
+            else if (m_Hierarchy.IsSelected(e) && e.GetUUID() != m_Owner)
+            {
+                auto found = std::find_if(m_Data.Bindings.begin(), m_Data.Bindings.end(),
+                                          [&](auto& entry) { return BoundEntity(entry.ID) == e; });
+                if (found != m_Data.Bindings.end())
+                    add(found->ID);
+                else
+                {
+                    auto name = e.GetComponent<TagComponent>().Tag;
+                    if (name.empty())
+                        name = "Member";
+                    auto id = name;
+                    for (int n = 2; component->Bindings.count(id) || std::any_of(m_Data.Bindings.begin(),
+                         m_Data.Bindings.end(), [&](auto& b) { return b.ID == id || b.Name == id; }); ++n)
+                        id = name + std::to_string(n);
+                    m_Data.Bindings.push_back({id, id});
+                    component->Bindings[id] = e.GetUUID();
+                    add(id);
+                }
+            }
+            for (Entity child : GetScene()->GetChildren(e))
+                self(self, child);
+        };
+        for (Entity root : GetScene()->GetRootEntities())
+            visit(visit, root);
+        for (const auto& id : selected)
+            add(id);
+    }
+
+    void TimelinePanel::AddPatternTrack(const std::string& binding)
+    {
+        auto& track = m_Data.Patterns.emplace_back();
+        AddMembers(track.Members, binding);
+        auto paths = CommonProperties(track.Members);
+        track.Path = paths.empty() ? "Transform.Rotation" : paths.front();
+        AddPatternClip(m_Data.Patterns.size() - 1);
     }
 
     int TimelinePanel::PropertyWidth(const TimelinePropertyTrack& track) const
@@ -1136,6 +1297,12 @@ namespace Kans
                         return {data.Activations[i].Binding, {}};
                     case RowKind::Animation:
                         return {data.Animations[i].Binding, data.Animations[i].Slot};
+                    case RowKind::Pattern: {
+                        std::string ids;
+                        for (auto& id : data.Patterns[i].Members)
+                            ids += std::to_string(id.size()) + "/" + id;
+                        return {ids, data.Patterns[i].Path};
+                    }
                     case RowKind::Audio:
                         return {data.Audio[i].Binding, data.Audio[i].Bus};
                     default:
@@ -1283,6 +1450,9 @@ namespace Kans
                 case RowKind::Space:
                     transfer(src.Spaces[a].Keys, next.Spaces[b].Keys);
                     break;
+                case RowKind::Pattern:
+                    transfer(src.Patterns[a].Clips, next.Patterns[b].Clips);
+                    break;
                 case RowKind::Audio:
                     transfer(src.Audio[a].Clips, next.Audio[b].Clips);
                     break;
@@ -1373,7 +1543,9 @@ namespace Kans
                                                          (u * (3 * u - 2)) * b.InTangent;
                     }
                 }
-                else if (upper == curve.Keys.end())
+                else if (upper == curve.Keys.end() &&
+                         curve.Keys.back().Interpolation == TimelineInterpolation::Bezier &&
+                         curve.Keys.back().OutTangent != glm::vec4(0))
                     keys[curve.Keys.size() - 1].Interpolation = TimelineInterpolation::Constant;
                 keys.push_back(key);
                 changed = true;
@@ -1731,19 +1903,20 @@ namespace Kans
         }
         // Follows a selected Timeline Player; selecting the bound actors keeps the timeline open.
         Entity selected = m_Hierarchy.GetSelected();
-        if (selected && selected.HasComponent<TimelinePlayerComponent>() && selected.GetUUID() != m_Owner)
+        if (!m_Data.PatternPreset && selected && selected.HasComponent<TimelinePlayerComponent>() && selected.GetUUID() != m_Owner)
             Open(selected);
         // Without a timeline the window keeps its arrangement: an empty body saying why, its actions disabled.
         std::string empty;
         bool        create = false;
         auto*       c      = Component();
-        if (!c)
+        const bool editingPreset = m_Data.PatternPreset && !m_Parents.empty();
+        if (!editingPreset && !c)
         {
             m_Owner = 0;
             StopPreviewAudio();
             empty = "Select an entity with a Timeline Player to edit its timeline.";
         }
-        else
+        else if (!editingPreset)
         {
             // A new timeline file is assigned once its build has published it.
             if (!m_PendingFile.empty())
@@ -1812,6 +1985,34 @@ namespace Kans
         }
         else
             m_Active = {};
+
+        if (open && m_Data.PatternPreset)
+        {
+            if (!m_Parents.empty())
+            {
+                if (ImGui::Button("< Back"))
+                {
+                    LeaveSubsequence();
+                    if (!m_Data.PatternPreset)
+                        Single(m_PresetReturn);
+                    return;
+                }
+                ImGui::SameLine();
+            }
+            ImGui::BeginDisabled(readOnly);
+            if (ImGui::Button("Save preset"))
+                Save();
+            ImGui::SameLine();
+            ImGui::TextUnformatted(m_File.stem().u8string().c_str());
+            if (!m_Status.empty())
+                ImGui::TextWrapped("%s", m_Status.c_str());
+            if (ImGui::BeginChild("##patternEditor", {std::min(EditorTheme::Px(520), ImGui::GetContentRegionAvail().x), 0}))
+                DrawInspector();
+            ImGui::EndChild();
+            ImGui::EndDisabled();
+            m_History.Settle(m_Data, ImGui::IsAnyItemActive());
+            return;
+        }
 
         // The regions, as Unreal's Sequencer: the toolbar along the top; the track list on the left (its add-track
         // buttons above it) and the time area on the right, split by a draggable divider; the transport under the
@@ -1945,6 +2146,17 @@ namespace Kans
         // frame's edits become one undo step once no drag or field is active.
         UpdatePreviewAudio();
         m_History.Settle(m_Data, m_Drag != DragKind::None || ImGui::IsAnyItemActive());
+        if (m_EditPreset.IsValid())
+        {
+            for (const auto& choice : m_Choices)
+                if (choice.ID == m_EditPreset)
+                {
+                    if (!OpenPreset(choice.SourcePath))
+                        m_Status = "Cannot open pattern preset";
+                    break;
+                }
+            m_EditPreset = {};
+        }
         if (m_Enter)
         {
             EnterSubsequence(*m_Enter);
@@ -1980,6 +2192,10 @@ namespace Kans
             ImGui::OpenPopup("Sequence");
         if (ImGui::BeginPopup("Sequence"))
         {
+            if (ImGui::MenuItem(ICON_FA_CHART_LINE "  Pattern track"))
+            {
+                AddPatternTrack();
+            }
             if (ImGui::MenuItem("Time warp", nullptr, false, m_Data.Warp.Keys.empty()))
             {
                 SetKey(m_Data.Warp, 0, glm::vec4(0));
@@ -2405,6 +2621,9 @@ namespace Kans
                             label += " (Timeline time)";
                     }
                     break;
+                case RowKind::Pattern:
+                    label = ICON_FA_CHART_LINE "  Pattern  " + PropertyLabel(m_Data.Patterns[row.Track].Path);
+                    break;
                 case RowKind::Audio: {
                     const auto& track = m_Data.Audio[row.Track];
                     label = (row.Binding.empty() ? std::string(ICON_FA_MUSIC "  Audio") : std::string("    Audio")) +
@@ -2470,12 +2689,12 @@ namespace Kans
                     ImGui::SetTooltip(muted ? "Unmute the track" : "Mute the track");
             }
             ImGui::SetCursorScreenPos(min);
-            ImGui::InvisibleButton("##row", {w, rowHeight}, ImGuiButtonFlags_MouseButtonRight);
+            ImGui::InvisibleButton("##row", {w, rowHeight}, ImGuiButtonFlags_MouseButtonRight | ImGuiButtonFlags_MouseButtonLeft);
             const bool editable =
                 row.Kind != RowKind::Binding && row.Kind != RowKind::Warp && row.Kind != RowKind::Subsequence;
             if (m_Tracks.count({row.Kind, row.Track}))
                 draw->AddRectFilled(min, {min.x + w, min.y + rowHeight}, Color(p.Accent, .25f));
-            if (editable && !locked && !overButton && ImGui::IsItemClicked(ImGuiMouseButton_Left))
+            if ((editable || row.Kind == RowKind::Binding) && !locked && !overButton && ImGui::IsItemClicked(ImGuiMouseButton_Left))
                 SelectTrack(row.Kind, row.Track, ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyShift);
             if (!locked && ImGui::BeginPopupContextItem("##rowmenu"))
             {
@@ -2508,6 +2727,9 @@ namespace Kans
                         erase(m_Data.Geometry), erase(m_Data.Transforms), erase(m_Data.Animations),
                             erase(m_Data.Spaces), erase(m_Data.Activations), erase(m_Data.Properties),
                             erase(m_Data.Particles), erase(m_Data.Audio);
+                        for (auto& track : m_Data.Patterns)
+                            track.Members.erase(std::remove(track.Members.begin(), track.Members.end(), id),
+                                                track.Members.end());
                         m_Data.Bindings.erase(m_Data.Bindings.begin() + long(row.Track));
                         Single({});
                         Changed();
@@ -2541,6 +2763,9 @@ namespace Kans
                             break;
                         case RowKind::Property:
                             m_Data.Properties.erase(m_Data.Properties.begin() + long(row.Track));
+                            break;
+                        case RowKind::Pattern:
+                            m_Data.Patterns.erase(m_Data.Patterns.begin() + row.Track);
                             break;
                         case RowKind::Audio:
                             m_Data.Audio.erase(m_Data.Audio.begin() + long(row.Track));
@@ -2767,10 +2992,21 @@ namespace Kans
             m_Data.Spaces.push_back({binding}), Changed();
         if (ImGui::MenuItem(ICON_FA_EYE "  Activation track"))
             m_Data.Activations.push_back({binding, {{0, m_Data.Length}}}), Changed();
+        if (ImGui::MenuItem(ICON_FA_CHART_LINE "  Pattern track"))
+        {
+            AddPatternTrack(binding);
+        }
         if (ImGui::MenuItem(ICON_FA_MUSIC "  Audio track"))
             AddAudioTrack(binding);
         if (ImGui::BeginMenu(ICON_FA_SLIDERS "  Property track"))
         {
+            for (const auto& path : CommonProperties({binding}))
+                if (ImGui::MenuItem((PropertyLabel(path) + "##" + path).c_str()))
+                {
+                    m_Data.Properties.push_back({binding, path});
+                    Changed();
+                }
+            ImGui::Separator();
             ImGui::SetNextItemWidth(EditorTheme::Px(200.0f));
             ImGui::InputTextWithHint(
                 "##path", "Light.Intensity, Material.0.Glow", m_PropertyPath, sizeof(m_PropertyPath));
@@ -3043,6 +3279,16 @@ namespace Kans
                     case RowKind::Property:
                         m_Data.Properties[sel.Track].Curve.Keys[sel.Item].Time = t;
                         break;
+                    case RowKind::Pattern: {
+                        auto& clip = m_Data.Patterns[sel.Track].Clips[sel.Item];
+                        if (m_Drag == DragKind::Move)
+                            move(clip.Start, clip.End);
+                        else if (m_Drag == DragKind::Start && t < clip.End)
+                            clip.Start = t;
+                        else if (m_Drag == DragKind::End && t > clip.Start)
+                            clip.End = t;
+                        break;
+                    }
                     case RowKind::Animation: {
                         auto& clip = m_Data.Animations[sel.Track].Clips[sel.Item];
                         if (m_Drag == DragKind::Move)
@@ -3350,6 +3596,63 @@ namespace Kans
                     const bool selected = Selected({row.Kind, row.Track, i});
                     if (diamond(keys[i].Time, selected) && clicked)
                         press({RowKind::Property, row.Track, i, keys[i].Time}, DragKind::Move, keys[i].Time);
+                }
+                break;
+            }
+            case RowKind::Pattern: {
+                auto& track = m_Data.Patterns[row.Track];
+                for (size_t i = 0; i < track.Clips.size(); ++i)
+                {
+                    auto& c        = track.Clips[i];
+                    bool  selected = Selected({row.Kind, row.Track, i});
+                    auto  part     = bar(c.Start, c.End, p.Accent, selected, nullptr);
+                    auto  asset    = c.Preset.IsValid() ? ChildAsset(c.Preset) : nullptr;
+                    auto& pattern =
+                        asset && asset->GetData().PatternPreset ? *asset->GetData().PatternPreset : c.Pattern;
+                    int width = track.Members.empty() ? 4 : PropertyWidth({track.Members.front(), track.Path});
+                    if (!width)
+                        width = 4;
+                    const ImU32 colors[] = {IM_COL32(222, 82, 74, 255), IM_COL32(104, 186, 92, 255),
+                                            IM_COL32(72, 132, 232, 255), IM_COL32_WHITE};
+                    auto preview = pattern;
+                    preview.Combine = PatternCombine::Replace;
+                    const float left = ToX(c.Start + shift(selected)), right = ToX(c.End + shift(selected));
+                    const float start = std::max(left, ImGui::GetWindowPos().x);
+                    const float end = std::min(right, ImGui::GetWindowPos().x + ImGui::GetWindowWidth());
+                    std::vector<glm::vec4> samples;
+                    glm::vec4 low(FLT_MAX), high(-FLT_MAX);
+                    const double delay = pattern.Phase(0, track.Members.size());
+                    for (float x = start; x < end; x += 2)
+                    {
+                        double t = c.Start + (x - left) / (right - left) * (c.End - c.Start);
+                        auto value = c.Apply(preview, m_Data.Tempo, t, delay, glm::vec4(0));
+                        samples.push_back(value);
+                        low = glm::min(low, value);
+                        high = glm::max(high, value);
+                    }
+                    float floorValue = FLT_MAX, ceiling = -FLT_MAX;
+                    for (int channel = 0; channel < width; ++channel)
+                        if (high[channel] > low[channel])
+                        {
+                            floorValue = std::min(floorValue, low[channel]);
+                            ceiling = std::max(ceiling, high[channel]);
+                        }
+                    for (int channel = 0; channel < width; ++channel)
+                    {
+                        if (high[channel] <= low[channel])
+                            continue;
+                        ImVec2 previous;
+                        for (size_t j = 0; j < samples.size(); ++j)
+                        {
+                            float y = (samples[j][channel] - floorValue) / (ceiling - floorValue);
+                            ImVec2 point {start + 2 * float(j), mid + .85f * half * (1 - 2 * y)};
+                            if (j)
+                                draw->AddLine(previous, point, width == 1 ? Color(p.Text) : colors[channel], 1.5f);
+                            previous = point;
+                        }
+                    }
+                    if (clicked && part != DragKind::None)
+                        press({row.Kind, row.Track, i}, part, part == DragKind::End ? c.End : c.Start);
                 }
                 break;
             }
@@ -3711,6 +4014,13 @@ namespace Kans
                         ImGui::EndMenu();
                     }
                     break;
+                case RowKind::Pattern:
+                    if (ImGui::MenuItem(ICON_FA_PLUS "  Add pattern clip here"))
+                    {
+                        SetPlayhead(t);
+                        AddPatternClip(row.Track);
+                    }
+                    break;
                 case RowKind::Audio:
                     if (ImGui::BeginMenu(ICON_FA_PLUS "  Add audio clip here"))
                     {
@@ -3950,6 +4260,165 @@ namespace Kans
         return changed;
     }
 
+    void TimelinePanel::AddPatternClip(size_t track)
+    {
+        auto&               clips = m_Data.Patterns.at(track).Clips;
+        TimelinePatternClip clip;
+        clip.Start = m_Time < m_Data.Length ? std::max(0.0, Snap(m_Time)) : 0;
+        if (clip.Start >= m_Data.Length)
+            clip.Start = 0;
+        clip.End                = m_Data.Length;
+        clip.Pattern.Curve.Keys = {{0, glm::vec4(0)}, {.5, glm::vec4(1)}, {1, glm::vec4(0)}};
+        clips.push_back(clip);
+        Single({RowKind::Pattern, track, clips.size() - 1, clip.Start, clip.End});
+        Changed();
+    }
+
+    bool TimelinePanel::BakePattern(size_t index, size_t item)
+    {
+        if (IsReadOnly() || index >= m_Data.Patterns.size())
+            return false;
+        auto& track = m_Data.Patterns[index];
+        if (track.Members.empty() || item >= track.Clips.size() || ValidateTimeline(m_Data).index())
+            return false;
+        auto& clip  = track.Clips[item];
+        for (size_t row = index; row < m_Data.Patterns.size(); ++row)
+        {
+            const auto& lower = m_Data.Patterns[row];
+            if (lower.Path != track.Path || std::none_of(lower.Members.begin(), lower.Members.end(),
+                [&](const auto& id) { return std::find(track.Members.begin(), track.Members.end(), id) != track.Members.end(); }))
+                continue;
+            for (size_t j = 0; j < (row == index ? item : lower.Clips.size()); ++j)
+            {
+                const auto& other = lower.Clips[j];
+                if (other.Start < clip.End && clip.Start < other.End)
+                {
+                    m_Status = "Bake pattern track " + std::to_string(row + 1) + ", clip " +
+                               std::to_string(j + 1) + " (" + lower.Path + ") first";
+                    return false;
+                }
+            }
+        }
+        auto  asset = clip.Preset.IsValid() ? ChildAsset(clip.Preset) : nullptr;
+        if (clip.Preset.IsValid() && (!asset || !asset->GetData().PatternPreset))
+            return false;
+        auto& pattern = asset ? *asset->GetData().PatternPreset : clip.Pattern;
+        StopPreview();
+        auto properties = m_Data.Properties;
+        TimelinePhaseCache cache;
+        const auto& phases = cache.Get(pattern, track.Members.size());
+        for (size_t i = 0; i < track.Members.size(); ++i)
+        {
+            auto&     id = track.Members[i];
+            auto      e  = BoundEntity(id);
+            glm::vec4 base {};
+            if (!e || !TimelineProperty(*GetScene(), e, track.Path, base, false))
+                return false;
+            auto found = std::find_if(properties.begin(), properties.end(), [&](auto& tr) {
+                return tr.Binding == id && tr.Path == track.Path;
+            });
+            if (found == properties.end())
+            {
+                properties.push_back({id, track.Path});
+                found = std::prev(properties.end());
+            }
+            const TimelineCurve* underlying = &found->Curve;
+            if (underlying->Keys.empty())
+                for (auto& tr : m_Data.Transforms)
+                    if (tr.Binding == id && !tr.Relative)
+                    {
+                        if (track.Path == "Transform.Rotation")
+                            underlying = &tr.Rotation;
+                        if (track.Path == "Transform.Position")
+                            underlying = &tr.Position;
+                        if (track.Path == "Transform.Scale")
+                            underlying = &tr.Scale;
+                    }
+            double delay  = phases[i];
+            auto   sample = [&](double t) {
+                auto lower = underlying->Sample(t, base);
+                return clip.Apply(pattern, m_Data.Tempo, t, delay, lower, m_Data.Length);
+            };
+            // Split at tempo and envelope boundaries, then refine curved and discontinuous segments.
+            std::set<double> times {0, clip.Start, clip.End, m_Data.Length};
+            for (auto& key : underlying->Keys)
+                times.insert(key.Time);
+            for (auto& marker : m_Data.Tempo)
+                if (marker.Time > clip.Start && marker.Time < clip.End)
+                    times.insert(marker.Time);
+            if (clip.BlendIn < clip.End - clip.Start)
+                times.insert(clip.Start + clip.BlendIn);
+            if (clip.BlendOut < clip.End - clip.Start)
+                times.insert(clip.End - clip.BlendOut);
+            double rate = 1;
+            for (auto& marker : m_Data.Tempo)
+                rate = std::max(rate, marker.BPM / 60);
+            double step = std::min(1 / m_Data.FrameRate, pattern.Period * clip.PeriodScale / (32 * rate));
+            if ((clip.End - clip.Start) / step > 500000)
+                return false;
+            for (size_t j = 1; clip.Start + j * step < clip.End; ++j)
+                times.insert(clip.Start + j * step);
+            // Include each authored phase even when the pulse is narrower than one frame.
+            double cursor = clip.Start, phase = clip.PhaseOffset - delay;
+            double bpm = m_Data.Tempo.empty() ? 60 : m_Data.Tempo.front().BPM;
+            auto segment = [&](double end) {
+                double duration = pattern.Period * clip.PeriodScale * 60 / bpm;
+                double cycles = (end - cursor) / duration;
+                phase -= std::floor(phase);
+                for (int cycle = 0; cycle <= cycles + 1; ++cycle)
+                    for (auto& key : pattern.Curve.Keys)
+                    {
+                        double t = cursor + (cycle + key.Time - phase) * duration;
+                        if (t > cursor && t < end)
+                            times.insert(t);
+                        if (times.size() >= 1000000)
+                            return false;
+                    }
+                phase += cycles;
+                cursor = end;
+                return true;
+            };
+            for (auto& marker : m_Data.Tempo)
+            {
+                if (marker.Time >= clip.End)
+                    break;
+                if (marker.Time > cursor && !segment(marker.Time))
+                    return false;
+                bpm = marker.BPM;
+            }
+            if (!segment(clip.End))
+                return false;
+            TimelineCurve result;
+            result.Keys.push_back({0, sample(0)});
+            auto append = [&](auto&& self, double t, glm::vec4 value, int depth) -> void {
+                if (result.Keys.size() > 1000000)
+                    return;
+                auto   a   = result.Keys.back();
+                double mid = (a.Time + t) * .5;
+                if (depth && mid > a.Time && mid < t && glm::length(sample(mid) - (a.Value + value) * .5f) > .0001f)
+                {
+                    self(self, mid, sample(mid), depth - 1);
+                    self(self, t, value, depth - 1);
+                }
+                else
+                    result.Keys.push_back({t, value});
+            };
+            for (double t : times)
+                if (t > 0)
+                    append(append, t, sample(t), 32);
+            if (result.Keys.size() > 1000000)
+                return false;
+            found->Curve = std::move(result);
+        }
+        m_History.Settle(m_Data, false);
+        m_Data.Properties = std::move(properties);
+        track.Clips.erase(track.Clips.begin() + item);
+        Single({});
+        Changed();
+        m_History.Settle(m_Data, false);
+        return true;
+    }
+
     void TimelinePanel::DrawInspector()
     {
         bool       changed = false;
@@ -3995,6 +4464,64 @@ namespace Kans
                 }
             }
         };
+        auto  number = [&](const char* label, double& value, float low, float high) {
+            float v = float(value);
+            if (PropertyGrid::Float(label, v, .01f, low, high, "%.4f"))
+                value = std::clamp(v, low, high), changed = true;
+        };
+        auto patternEditor = [&](TimelinePattern* pattern, int width, double phase) {
+            if (PropertyGrid::BeginGroup("Distribution"))
+            {
+                number(m_Data.PatternPreset ? "Period" : m_Data.Tempo.empty() ? "Seconds" : "Beats", pattern->Period, .001f, 10000);
+                number("Spread", pattern->Spread, -1000, 1000);
+                const char* orders[] = {
+                    "Forward", "Reverse", "From centre", "To centre", "Alternating", "Random"};
+                int order = int(pattern->Order);
+                if (PropertyGrid::Combo("Order", orders, 6, order))
+                    pattern->Order = PatternOrder(order), changed = true;
+                if (PropertyGrid::Row("Group size") &&
+                    ImGui::InputScalar("##group", ImGuiDataType_U32, &pattern->GroupSize))
+                    pattern->GroupSize = std::max(1u, pattern->GroupSize), changed = true;
+                if (pattern->Order == PatternOrder::Random && PropertyGrid::Row("Seed"))
+                    changed |= ImGui::InputScalar("##seed", ImGuiDataType_U32, &pattern->Seed);
+                const char* modes[] = {"Replace", "Multiply", "Add"};
+                int         mode    = int(pattern->Combine);
+                if (PropertyGrid::Combo("Combine", modes, 3, mode))
+                    pattern->Combine = PatternCombine(mode), changed = true;
+                PropertyGrid::EndGroup();
+            }
+            if (PropertyGrid::BeginGroup("Period curve"))
+            {
+                auto& keys = pattern->Curve.Keys;
+                width = width ? width : 4;
+                PropertyGrid::BeginFree();
+                changed |= CurveEditor::Draw("##period", pattern->Curve, width, {}, .01f, "0", "1", &m_PatternKey, phase);
+                m_Layout.PatternCurve = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+                PropertyGrid::EndFree();
+                PropertyGrid::EndGroup();
+                if (!keys.empty() && PropertyGrid::BeginGroup("Selected key"))
+                {
+                    m_PatternKey = std::min(m_PatternKey, keys.size() - 1);
+                    auto& key = keys[m_PatternKey];
+                    float pos = float(key.Time);
+                    if (PropertyGrid::Float("Phase", pos, .001f, 0, 1, "%.4f") && pos >= 0 && pos <= 1 &&
+                        (!m_PatternKey || keys[m_PatternKey - 1].Time < pos) &&
+                        (m_PatternKey + 1 == keys.size() || pos < keys[m_PatternKey + 1].Time))
+                        key.Time = pos, changed = true;
+                    curveKey(key, width);
+                    if (keys.size() > 1 && PropertyGrid::Row("") && ImGui::Button(ICON_FA_TRASH " Remove key"))
+                        keys.erase(keys.begin() + m_PatternKey), changed = true;
+                    PropertyGrid::EndGroup();
+                }
+            }
+        };
+        if (m_Data.PatternPreset)
+        {
+            patternEditor(&*m_Data.PatternPreset, 4, -1);
+            if (changed)
+                Changed();
+            return;
+        }
         if (!s.Valid())
         {
             ImGui::TextDisabled("Select a key, clip, range, event, cut or audio clip.");
@@ -4017,6 +4544,221 @@ namespace Kans
         else
             switch (s.Kind)
             {
+                case RowKind::Pattern: {
+                    auto& track   = m_Data.Patterns[s.Track];
+                    auto& members = track.Members;
+                    if (PropertyGrid::BeginGroup("Pattern track"))
+                    {
+                        if (PropertyGrid::Row("Property"))
+                        {
+                            ImGui::SetNextItemWidth(-FLT_MIN);
+                            bool open = ImGui::BeginCombo("##path", PropertyLabel(track.Path).c_str());
+                            m_Layout.PatternProperty = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+                            if (open)
+                            {
+                                for (auto& path : CommonProperties(members))
+                                    if (ImGui::Selectable((PropertyLabel(path) + "##" + path).c_str(), path == track.Path))
+                                        track.Path = path, changed = true;
+                                ImGui::EndCombo();
+                            }
+                        }
+                        if (PropertyGrid::Row("Clips") && ImGui::Button("Add at playhead"))
+                            AddPatternClip(s.Track);
+                        PropertyGrid::EndGroup();
+                    }
+                    TimelinePattern*         pattern = nullptr;
+                    Ref<const TimelineAsset> asset;
+                    if (s.Item < track.Clips.size())
+                    {
+                        auto& c      = track.Clips[s.Item];
+                        if (PropertyGrid::BeginGroup("Pattern clip"))
+                        {
+                            time("Start", c.Start);
+                            time("End", c.End);
+                            time("Blend in", c.BlendIn);
+                            time("Blend out", c.BlendOut);
+                            changed |= PropertyGrid::Float("Weight", c.Weight, .01f, 0, 1, "%.3f");
+                            number("Period scale", c.PeriodScale, .001f, 1000);
+                            number("Phase offset", c.PhaseOffset, -1000, 1000);
+                            if (PropertyGrid::Row("Preset"))
+                            {
+                                std::string label = c.Preset.IsValid() ? "Unavailable" : "Inline";
+                                for (auto& choice : m_Choices)
+                                    if (choice.ID == c.Preset)
+                                        label = choice.Name;
+                                ImGui::SetNextItemWidth(-FLT_MIN);
+                                if (ImGui::BeginCombo("##preset", label.c_str()))
+                                {
+                                    if (ImGui::Selectable("Inline", !c.Preset.IsValid()))
+                                    {
+                                        if (auto source = ChildAsset(c.Preset);
+                                            source && source->GetData().PatternPreset)
+                                            c.Pattern = *source->GetData().PatternPreset;
+                                        c.Preset = {};
+                                        changed  = true;
+                                    }
+                                    for (auto& choice : m_Choices)
+                                        if (choice.Type == AssetType::Timeline && choice.ID != m_Asset)
+                                            if (auto source = ChildAsset(choice.ID);
+                                                source && source->GetData().PatternPreset &&
+                                                ImGui::Selectable(choice.Name.c_str(), choice.ID == c.Preset))
+                                                c.Preset = choice.ID, changed = true;
+                                    ImGui::EndCombo();
+                                }
+                            }
+                            if (!c.Preset.IsValid() && PropertyGrid::Row("Library"))
+                            {
+                                if (ImGui::Button("Save preset"))
+                                {
+                                    m_PresetName = PropertyLabel(track.Path) + " pattern";
+                                    ImGui::OpenPopup("Save pattern");
+                                }
+                                if (ImGui::BeginPopup("Save pattern"))
+                                {
+                                    ImGui::InputText("Name", &m_PresetName);
+                                    auto path = m_File.parent_path() / (m_PresetName + ".timeline");
+                                    bool valid = !m_PresetName.empty() && m_PresetName.find_first_of("/\\:*?\"<>|") == std::string::npos;
+                                    if (valid && std::filesystem::exists(path))
+                                        ImGui::TextDisabled("Name already in use"), valid = false;
+                                    ImGui::BeginDisabled(!valid);
+                                    if (ImGui::Button("Save"))
+                                    {
+                                        TimelineData data;
+                                        data.Length = 1;
+                                        data.PatternPreset = c.Pattern;
+                                        if (!m_File.empty() && !ValidateTimeline(data).index() &&
+                                            (std::ofstream(path) << YAML::Dump(EncodeTimelineNode(data))))
+                                            m_Status = BuildSavedSource(m_Service, path);
+                                        else
+                                            m_Status = "Cannot save pattern";
+                                        ImGui::CloseCurrentPopup();
+                                    }
+                                    ImGui::EndDisabled();
+                                    ImGui::EndPopup();
+                                }
+                            }
+                            bool bake = PropertyGrid::Row("Convert") && ImGui::Button("Bake to keys");
+                            PropertyGrid::EndGroup();
+                            if (bake)
+                            {
+                                m_Status.clear();
+                                if (!BakePattern(s.Track, s.Item) && m_Status.empty())
+                                    m_Status = "Check members, property and clip settings before baking";
+                                return;
+                            }
+                        }
+                        if (c.Preset.IsValid())
+                            asset = ChildAsset(c.Preset);
+                        else
+                            pattern = &c.Pattern;
+                        TimelinePattern copy;
+                        if (asset && asset->GetData().PatternPreset)
+                        {
+                            copy = *asset->GetData().PatternPreset;
+                            pattern = &copy;
+                            if (ImGui::Button("Edit preset"))
+                                m_EditPreset = c.Preset;
+                            m_Layout.EditPreset = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+                            ImGui::SameLine();
+                            if (ImGui::Button("Make inline"))
+                            {
+                                c.Pattern = copy;
+                                c.Preset = {};
+                                changed = true;
+                            }
+                        }
+                        if (pattern)
+                        {
+                            double t = TimelineMap(m_Data.Warp, m_Follow.GetMode() == TimelineFollow::Mode::Following ?
+                                                              m_Follow.Time() : m_Time);
+                            double phase = TimelineRange{c.Start, c.End}.Contains(t, m_Data.Length) ?
+                                TimelinePatternPhase(c, *pattern, m_Data.Tempo, t, pattern->Phase(0, members.size())) : -1;
+                            ImGui::BeginDisabled(c.Preset.IsValid());
+                            patternEditor(pattern, members.empty() ? 4 : PropertyWidth({members.front(), track.Path}), phase);
+                            ImGui::EndDisabled();
+                            if (asset)
+                                pattern = nullptr;
+                        }
+                    }
+                    if (PropertyGrid::BeginGroup("Members"))
+                    {
+                        auto add = [&](const std::string& id) {
+                            if (std::find(members.begin(), members.end(), id) == members.end())
+                            {
+                                members.push_back(id);
+                                auto paths = CommonProperties(members);
+                                if (!paths.empty() && (members.size() == 1 || std::find(paths.begin(), paths.end(), track.Path) == paths.end()))
+                                    track.Path = paths.front();
+                                changed = true;
+                            }
+                        };
+                        if (PropertyGrid::Row("Binding") && ImGui::BeginCombo("##add", "Add member"))
+                        {
+                            for (auto& b : m_Data.Bindings)
+                                if (ImGui::Selectable(b.Name.c_str()))
+                                    add(b.ID);
+                            ImGui::EndCombo();
+                        }
+                        if (PropertyGrid::Row("") && ImGui::Button("Add selected entities"))
+                        {
+                            bool empty = members.empty();
+                            AddMembers(members);
+                            auto paths = CommonProperties(members);
+                            if (!paths.empty() && (empty || std::find(paths.begin(), paths.end(), track.Path) == paths.end()))
+                                track.Path = paths.front();
+                            changed = true;
+                        }
+                        const auto* preview =
+                            asset && asset->GetData().PatternPreset ? &*asset->GetData().PatternPreset : pattern;
+                        for (size_t i = 0; i < members.size(); ++i)
+                        {
+                            ImGui::PushID(int(i));
+                            bool remove = false;
+                            auto entry = std::find_if(m_Data.Bindings.begin(), m_Data.Bindings.end(),
+                                                      [&](auto& b) { return b.ID == members[i]; });
+                            if (PropertyGrid::Row(entry == m_Data.Bindings.end() ? members[i].c_str() : entry->Name.c_str()))
+                            {
+                                if (preview)
+                                {
+                                    double phase = m_GhostPhases.Get(*preview, members.size())[i];
+                                    float  ghost[64];
+                                    for (int j = 0; j < 64; ++j)
+                                    {
+                                        double x = j / 64.0 - phase + track.Clips[s.Item].PhaseOffset;
+                                        ghost[j] = preview->Curve.Sample(x - std::floor(x)).x;
+                                    }
+                                    ImGui::PlotLines("##phase",
+                                                     ghost,
+                                                     64,
+                                                     0,
+                                                     nullptr,
+                                                     FLT_MAX,
+                                                     FLT_MAX,
+                                                     {std::max(12.f, ImGui::GetContentRegionAvail().x - 3 * (ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x)), ImGui::GetFrameHeight()});
+                                    if (ImGui::IsItemHovered())
+                                        ImGui::SetTooltip("Delay %.4f periods", phase);
+                                    ImGui::SameLine();
+                                }
+                                if (ImGui::ArrowButton("up", ImGuiDir_Up) && i)
+                                    std::swap(members[i], members[i - 1]), changed = true;
+                                ImGui::SameLine();
+                                if (ImGui::ArrowButton("down", ImGuiDir_Down) && i + 1 < members.size())
+                                    std::swap(members[i], members[i + 1]), changed = true;
+                                ImGui::SameLine();
+                                remove = ImGui::Button(ICON_FA_XMARK, {ImGui::GetFrameHeight(), ImGui::GetFrameHeight()});
+                            }
+                            ImGui::PopID();
+                            if (remove)
+                            {
+                                members.erase(members.begin() + i);
+                                changed = true;
+                                break;
+                            }
+                        }
+                        PropertyGrid::EndGroup();
+                    }
+                    break;
+                }
                 case RowKind::Warp:
                     if (PropertyGrid::BeginGroup("Time warp"))
                     {
@@ -4393,6 +5135,12 @@ namespace Kans
             case RowKind::Subsequence:
                 m_Data.Subsequences.erase(m_Data.Subsequences.begin() + s.Track);
                 break;
+            case RowKind::Pattern: {
+                auto& clips = m_Data.Patterns[s.Track].Clips;
+                if (s.Item < clips.size())
+                    clips.erase(clips.begin() + s.Item);
+                break;
+            }
             case RowKind::Property:
                 m_Data.Properties[s.Track].Curve.Keys.erase(m_Data.Properties[s.Track].Curve.Keys.begin() +
                                                             long(s.Item));

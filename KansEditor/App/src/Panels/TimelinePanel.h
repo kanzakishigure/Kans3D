@@ -44,6 +44,7 @@ namespace Kans
         void SetProgress(EditorProgress* value) { m_Progress = value; }
         // Edits the timeline of `owner`, an entity with a Timeline Player.
         void Open(Entity owner);
+        bool OpenPreset(const std::filesystem::path& file);
         bool AddSubsequence(AssetID id);
         bool EnterSubsequence(size_t index);
         void LeaveSubsequence();
@@ -126,7 +127,7 @@ namespace Kans
         {
             ImRect             Toolbar, AssetName, List, Divider, TimeArea, Transport, RangeBar, RangeTrack, RangeThumb, Inspector;
             std::vector<float> ListRows, TimeRows;
-            ImRect             BatchValue, TimingButton, Magnet;
+            ImRect             BatchValue, TimingButton, Magnet, PatternProperty, PatternCurve, EditPreset;
             double             DragDelta = 0;
             std::string        Readout;
             bool               MissingTempo = false;
@@ -155,6 +156,7 @@ namespace Kans
             Activation,
             Particle,
             Property,
+            Pattern,
             Audio,
             Events,
             Cuts,
@@ -194,6 +196,9 @@ namespace Kans
             Off
         };
         void   SetGrid(int ruler, SnapMode mode, float zoom);
+        bool BakePattern(size_t track, size_t clip);
+        void AddPatternClip(size_t track);
+        void AddPatternTrack(const std::string& binding = {});
         void   SelectTrack(RowKind kind, size_t track, bool add = false, bool all = false);
         bool   EditSelection(Operation op, double value = 0);
         bool   KeyGrid(double from, double to, int divisions);
@@ -261,6 +266,13 @@ namespace Kans
         Scene*                   GetScene() const { return m_Hierarchy.GetScene(); }
         TimelinePlayerComponent* Component() const;
         Entity                   BoundEntity(const std::string& binding) const;
+        std::vector<std::string> CommonProperties(const std::vector<std::string>& members) const;
+        void AddMembers(std::vector<std::string>& members, const std::string& binding = {});
+        size_t m_PatternKey = 0; // Shared by the graph and the numeric key rows.
+        AssetID m_EditPreset;
+        Selection m_PresetReturn;
+        TimelinePhaseCache m_GhostPhases;
+        std::string m_PresetName;
         void                     Load();
         void                     CreateAsset();
         void                     Changed();
