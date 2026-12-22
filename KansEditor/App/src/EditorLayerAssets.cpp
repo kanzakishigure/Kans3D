@@ -1779,6 +1779,7 @@ namespace Kans
                 if (!client)
                 {
                     client = std::make_shared<ViewportClient>();
+                    client->UseProjectSpotShadows = false;
                     client->SetAssetManager(m_Assets.get());
                 }
                 if (client->GetScene() != scene)

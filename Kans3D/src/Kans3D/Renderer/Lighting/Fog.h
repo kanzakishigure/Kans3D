@@ -19,8 +19,8 @@ namespace Kans
     // Nearest centre, then UUID: stable under registry insertion/removal order.
     std::vector<ViewFogVolume> SelectFogVolumes(std::vector<ViewFogVolume> volumes, glm::vec3 camera);
     struct SpotLight;
-    constexpr uint32_t    SpotBeamLimit = 16;
-    std::vector<uint32_t> SelectSpotBeams(const std::vector<SpotLight>& lights, glm::vec3 camera);
+    constexpr uint32_t    SpotBeamLimit = 32;
+    std::vector<uint32_t> SelectSpotBeams(const std::vector<SpotLight>& lights, glm::vec3 camera, uint32_t budget = 8);
     bool                  HasSpotBeams(const RenderFrame& frame);
     void                  BuildSpotBeamPasses(RenderGraph& graph, RenderFrame& frame);
     struct BeamState

@@ -249,6 +249,8 @@ namespace Kans
         view.Assets              = m_Assets;
         view.Features            = &m_Features;
         view.Quality             = m_Quality;
+        if (UseProjectSpotShadows)
+            ApplyProjectSpotShadows(view);
         view.DynamicResolution   = m_DynamicResolution;
         if (editorFeatures && m_ReflectionDebug)
             view.DebugBuffer = m_ReflectionDebug == 1 ? RenderView::DebugBuffer::Reflections :

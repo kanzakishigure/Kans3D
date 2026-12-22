@@ -333,7 +333,7 @@ namespace Kans
         }
     } // namespace
     std::vector<SpotShadowTile>
-    AllocateSpotShadows(const SceneInfo& scene, uint32_t size, uint32_t cap, SpotShadowSelection* history)
+    AllocateSpotShadows(const SceneInfo& scene, uint32_t size, uint32_t cap, SpotShadowSelection* history, const Frustum* frustum)
     {
         size = ShadowPowerOfTwo(std::clamp(size, 64u, 4096u));
         struct Candidate
@@ -348,7 +348,7 @@ namespace Kans
         for (uint32_t i = 0; i < std::min(scene.spotLights.size(), size_t(EngineSpotLightLimit)); ++i)
         {
             const auto& light = scene.spotLights[i];
-            if (!light.Shadows.Enabled)
+            if (!light.Shadows.Enabled || !(light.Intensity > 0) || (frustum && !frustum->IntersectsSpot(light)))
                 continue;
             auto  delta    = light.Position - scene.sceneCamera.Position;
             float distance = glm::dot(delta, delta);
@@ -384,7 +384,7 @@ namespace Kans
             auto x = uint64_t(scene.spotLights[a.Index].EntityID), y = uint64_t(scene.spotLights[b.Index].EntityID);
             return x != y ? x < y : a.Index < b.Index;
         });
-        candidates.resize(std::min(candidates.size(), size_t(std::min(cap, 8u))));
+        candidates.resize(std::min(candidates.size(), size_t(std::min({cap, 32u, (size / 64) * (size / 64)}))));
         struct Square
         {
             uint32_t X, Y, Size;
@@ -428,6 +428,19 @@ namespace Kans
             free.erase(region);
             split(square, tile.X, tile.Y, tile.Resolution);
             available -= uint64_t(tile.Resolution) * tile.Resolution;
+        }
+        // Growing a full atlas must reclaim pixels from incumbents too.
+        if (available < order.size() * 64ull * 64)
+        {
+            free = {{0, 0, size}};
+            available = uint64_t(size) * size;
+            order.clear();
+            requested = 0;
+            for (size_t i = 0; i < candidates.size(); ++i)
+            {
+                order.push_back(i);
+                requested += uint64_t(candidates[i].Resolution) * candidates[i].Resolution;
+            }
         }
         while (requested > available)
         {
@@ -949,6 +962,7 @@ void main() {
     {
         KANS_PROFILE_SCOPE("Shadow pass setup");
         auto& view = frame.View;
+        bool retainSpotDepth = false;
         if (view.Scene.pointLights.empty() && view.Scene.pointLight.Shadows.Enabled)
             view.Scene.pointLights.push_back(view.Scene.pointLight);
         const auto directional = view.Scene.dirLight.Shadows.Validated();
@@ -957,10 +971,15 @@ void main() {
             storage.reset();
         const auto selected = storage ? SelectPointShadows(view.Scene, view.MaxShadowedPointLights, storage->PointSelection)
                                       : SelectPointShadows(view.Scene, view.MaxShadowedPointLights);
+        const auto& camera = view.Scene.sceneCamera;
+        const Frustum visible(DeviceProjection(camera.camera.GetProjectionMatrix(),
+                                                frame.GetDevice()->GetCoordinateConventions()) * camera.viewMatrix);
+        const auto oldTiles = storage && view.HalfRateSpotShadows ? storage->SpotSelection.Tiles :
+                                                                   std::vector<SpotShadowTile>{};
         const auto spots       = AllocateSpotShadows(view.Scene,
                                                      view.SpotShadowAtlasSize,
                                                      view.MaxShadowedSpotLights,
-                                                     storage ? &storage->SpotSelection : nullptr);
+                                                     storage ? &storage->SpotSelection : nullptr, &visible);
         const bool cookies = std::any_of(view.Scene.spotLights.begin(), view.Scene.spotLights.end(), [](const auto& l) {
             return l.Cookie.IsValid();
         });
@@ -970,6 +989,8 @@ void main() {
         auto requested = [](const auto& lights) {
             return std::count_if(lights.begin(), lights.end(), [](const auto& l) { return l.Shadows.Enabled; });
         };
+        view.ShadowStats.SpotMapsRequested = uint32_t(requested(view.Scene.spotLights));
+        view.ShadowStats.SpotMapsAssigned = uint32_t(spots.size());
         // Count the union. Fog and transparent receivers may retain a map for a traced light.
         uint32_t skipped = uint32_t(requested(view.Scene.pointLights) + requested(view.Scene.spotLights) +
                                     requested(view.Scene.areaLights) - selected.size() - spots.size());
@@ -1836,14 +1857,14 @@ void main() {
             const uint32_t x = spot ? spot->X : point ? 0 : (cascade & 1) * settings.Resolution;
             const uint32_t y = spot ? spot->Y : point ? 0 : (cascade >> 1) * settings.Resolution;
             rendering.Depth.Load =
-                !preserveDepth && !border && (point || (staticOnly ? spot != nullptr : cascade == 0)) ? LoadOp::Clear :
+                !(spot && retainSpotDepth) && !preserveDepth && !border && (point || (staticOnly ? spot != nullptr : cascade == 0)) ? LoadOp::Clear :
                                                                                                         LoadOp::Load;
             commands->BeginRendering(rendering);
             commands->SetViewport({float(x), float(y), float(settings.Resolution), float(settings.Resolution)});
             commands->SetScissor(
                 border ? Scissor {int32_t(x) + border->X, int32_t(y) + border->Y, border->Width, border->Height} :
                          Scissor {int32_t(x), int32_t(y), settings.Resolution, settings.Resolution});
-            if (staticOnly && !point && (!spot || preserveDepth))
+            if ((staticOnly && !point && (!spot || preserveDepth)) || (spot && retainSpotDepth && !preserveDepth))
             {
                 // A scissored far-depth draw clears only the dirty tile, preserving its neighbours.
                 KANS_FRAME_STAT(commands->SetDrawCategory(DrawCategory::Auxiliary);)
@@ -2437,7 +2458,7 @@ void main() {
                                            light.first};
             const bool direct    = !directionalCascade && motion.StillFrames < ShadowStillFrames;
             const auto previous  = previousLivePass.find(texture.get());
-            const bool clearLive = !point && previous == previousLivePass.end() && (spot || directional.Cascades < 4);
+            const bool clearLive = !point && previous == previousLivePass.end() && (spot ? !retainSpotDepth : directional.Cascades < 4);
             GraphPass  firstLive, lastLive;
             if (staticCasters.empty() || direct)
             {
@@ -2737,6 +2758,7 @@ void main() {
         if (!spots.empty())
         {
             const auto atlasSize = shadows->SpotSelection.AtlasSize;
+            retainSpotDepth = !oldTiles.empty() && spots.size() > 8 && shadows->Spots->GetDesc().Width == atlasSize;
             if (shadows->Spots->GetDesc().Width != atlasSize)
                 shadows->Spots = DepthTexture(*device, atlasSize, false);
             for (uint32_t slot = 0; slot < spots.size(); ++slot)
@@ -2752,6 +2774,10 @@ void main() {
                     settings.NormalOffset, 1.f / tile.Resolution, float(settings.Filter), settings.SourceRadius};
                 ++view.ShadowStats.ShadowedLights;
                 const auto id = LightId(tile.Entity, tile.Light);
+                if (retainSpotDepth && slot >= 8 && ((shadows->Frame + tile.Light) & 1) &&
+                    shadows->SpotMotion.at(id).StillFrames >= ShadowStillFrames &&
+                    std::find(oldTiles.begin(), oldTiles.end(), tile) != oldTiles.end())
+                    continue;
                 record("Spot shadow " + std::to_string(tile.Light),
                        shadows->Spots,
                        0,

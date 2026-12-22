@@ -357,6 +357,7 @@ namespace Kans::Benchmark
             auto       renderer                          = Renderer::Acquire(device);
             ViewTarget target(device, 1);
             RenderView view;
+            ApplyProjectSpotShadows(view);
             view.Viewport                             = resolution;
             view.Quality                              = options.Quality;
             view.DynamicResolution.TargetMilliseconds = options.TargetGpuMilliseconds;

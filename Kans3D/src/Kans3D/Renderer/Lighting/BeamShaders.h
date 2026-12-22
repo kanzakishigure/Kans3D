@@ -6,7 +6,7 @@ void main(){vec2 p=vec2((gl_VertexIndex<<1)&2,gl_VertexIndex&2);gl_Position=vec4
 )";
     inline constexpr const char* March             = R"(
 struct Beam { vec4 indexLengthScaleSamples; vec4 fadesFlags; };
-layout(set=1,binding=4,std140) uniform Beams { Beam beams[16]; vec4 renderSize; };
+layout(set=1,binding=4,std140) uniform Beams { Beam beams[32]; vec4 renderSize; };
 #ifdef MULTISAMPLE_DEPTH
 layout(set=1,binding=5) uniform sampler2DMS sceneDepth;
 float readDepth(ivec2 p){return texelFetch(sceneDepth,p,0).r;}

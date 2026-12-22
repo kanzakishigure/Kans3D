@@ -134,6 +134,10 @@ namespace Kans
                 }
                 if (auto threshold = rendering["ClusterThreshold"])
                     project.MeshLod.ClusterThreshold = threshold.as<int>();
+                if (auto budget = rendering["MaxShadowedSpotLights"])
+                    project.MeshLod.MaxShadowedSpotLights = std::clamp(budget.as<int>(), 0, 32);
+                if (auto halfRate = rendering["HalfRateSpotShadows"])
+                    project.MeshLod.HalfRateSpotShadows = halfRate.as<bool>();
             }
             if (node["MeshLodBias"])
                 project.MeshLod.Bias = node["MeshLodBias"].as<float>();
@@ -194,10 +198,13 @@ namespace Kans
             << project.StartupScene.generic_u8string() << YAML::Key << "AssetDirectory" << YAML::Value
             << project.AssetDirectory.generic_u8string() << YAML::Key << "CacheDirectory" << YAML::Value
             << project.CacheDirectory.generic_u8string();
-        if (project.MeshLod.ClusterCulling != ClusterMode::Auto || project.MeshLod.ClusterThreshold != 4)
+        if (project.MeshLod.ClusterCulling != ClusterMode::Auto || project.MeshLod.ClusterThreshold != 4 ||
+            project.MeshLod.MaxShadowedSpotLights != 8 || project.MeshLod.HalfRateSpotShadows)
             out << YAML::Key << "Rendering" << YAML::Value << YAML::BeginMap
                 << YAML::Key << "ClusterCulling" << YAML::Value << ClusterModes[int(project.MeshLod.ClusterCulling)]
-                << YAML::Key << "ClusterThreshold" << YAML::Value << project.MeshLod.ClusterThreshold << YAML::EndMap;
+                << YAML::Key << "ClusterThreshold" << YAML::Value << project.MeshLod.ClusterThreshold
+                << YAML::Key << "MaxShadowedSpotLights" << YAML::Value << std::clamp(project.MeshLod.MaxShadowedSpotLights, 0, 32)
+                << YAML::Key << "HalfRateSpotShadows" << YAML::Value << project.MeshLod.HalfRateSpotShadows << YAML::EndMap;
         if (project.MeshLod.Bias != 0.f)
             out << YAML::Key << "MeshLodBias" << YAML::Value << project.MeshLod.Bias;
         if (project.MeshLod.ShadowBias != 1)

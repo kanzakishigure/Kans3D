@@ -66,6 +66,7 @@ namespace Kans
     {
         uint32_t Passes = 0, DrawCalls = 0, CastersCulled = 0;
         uint32_t                          ShadowedLights = 0, SkippedShadowLights = 0;
+        uint32_t                          SpotMapsRequested = 0, SpotMapsAssigned = 0;
         uint64_t CachedCasters = 0, StaticCastersRendered = 0, MovableCastersRendered = 0, CacheBytes = 0;
         uint32_t CacheHits = 0, CacheMisses = 0;
         uint32_t                          SkinningDispatches = 0;
@@ -350,6 +351,7 @@ namespace Kans
         uint32_t                                          MaxShadowedPointLights = 4;
         uint32_t StaticPointFaceBudget = 6;
         uint32_t                                          MaxShadowedSpotLights  = 8;
+        bool                                              HalfRateSpotShadows = false;
         uint32_t                                          SpotShadowAtlasSize = 2048; // Pixels per side, at most 4096.
         bool                                              CacheStaticShadows     = true;
         bool                                              BatchStaticMeshes      = true;
@@ -402,6 +404,7 @@ namespace Kans
         std::vector<GizmoDraw> Gizmo;
     };
     // Scene-camera game view: no editor features, highlights or previews.
+    void ApplyProjectSpotShadows(RenderView& view);
     std::optional<RenderView> MakeRuntimeView(Scene& scene, glm::uvec2 viewport);
     // CPU-only extraction of an available mesh; absent data emits no draws.
     void
@@ -410,6 +413,7 @@ namespace Kans
     class Frustum
     {
     public:
+        bool IntersectsSpot(const SpotLight& light) const;
         explicit Frustum(const glm::mat4& deviceViewProjection);
         bool Intersects(const Bounds& worldBounds) const;
 

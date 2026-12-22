@@ -304,6 +304,11 @@ namespace Kans
                 !png.flush())
                 throw std::runtime_error("cannot write " + file.u8string());
             CORE_INFO("Captured {} rect {} {} {} {}", file.u8string(), x, y, width, height);
+            if (editor->m_Viewport)
+            {
+                const auto& view = editor->m_Viewport->GetLastResult().View;
+                CORE_INFO("Spot shadow budget {} half rate {}", view.MaxShadowedSpotLights, view.HalfRateSpotShadows);
+            }
         }
 
         bool Ready(const Json& s)

@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "RenderView.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include <algorithm>
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
 #include "Kans3D/Scene/Entity.h"
@@ -87,6 +88,25 @@ namespace Kans
         const auto rows = glm::transpose(matrix);
         m_Planes        = {
             rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1], rows[2], rows[3] - rows[2]};
+    }
+    bool Frustum::IntersectsSpot(const SpotLight& light) const
+    {
+        // Visible fog is inside the camera frustum. Test the apex and the support of the end disc.
+        const float range = light.Range > 0 ? light.Range : light.Shadows.Validated().MaxDistance;
+        const float length = light.Beam.Enabled ? std::max(range, light.Beam.Length) : range;
+        const float radius = length * std::tan(glm::radians(std::clamp(light.OuterConeAngle, .01f, 89.f)));
+        const auto axis = glm::length(light.Direction) > 1e-6f ? glm::normalize(light.Direction) : glm::vec3(0, 0, -1);
+        for (auto plane : m_Planes)
+        {
+            const glm::vec3 normal(plane);
+            const float apex = glm::dot(normal, light.Position) + plane.w;
+            if (apex >= -1e-4f)
+                continue;
+            const float axial = glm::dot(normal, axis);
+            if (apex + axial * length + radius * glm::length(normal - axis * axial) < -1e-4f)
+                return false;
+        }
+        return true;
     }
     bool Frustum::Intersects(const Bounds& bounds) const
     {
@@ -277,6 +297,13 @@ namespace Kans
 
 namespace Kans
 {
+    void ApplyProjectSpotShadows(RenderView& view)
+    {
+        const auto& settings = KansFileSystem::GetProjectMeshLodSettings();
+        view.MaxShadowedSpotLights = uint32_t(std::clamp(settings.MaxShadowedSpotLights, 0, 32));
+        view.HalfRateSpotShadows = settings.HalfRateSpotShadows;
+    }
+
     std::optional<RenderView> MakeRuntimeView(Scene& scene, glm::uvec2 viewport)
     {
         const auto entity = scene.GetCameraEntity();
@@ -284,6 +311,7 @@ namespace Kans
             return std::nullopt;
         const auto transform = scene.GetWorldTransform(entity);
         RenderView view;
+        ApplyProjectSpotShadows(view);
         view.Scene.PostProcess            = scene.GetPostProcessSettings();
         view.FrameTimeDelta               = scene.GetFrameTimeDelta();
         view.Viewport                     = viewport;

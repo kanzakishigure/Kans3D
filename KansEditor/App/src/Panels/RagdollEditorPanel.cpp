@@ -51,6 +51,7 @@ namespace Kans
         if (!m_Client)
         {
             m_Client = std::make_unique<ViewportClient>();
+            m_Client->UseProjectSpotShadows = false;
             m_Client->SetAssetManager(m_Assets);
         }
         if (m_Client->GetScene() != scene)

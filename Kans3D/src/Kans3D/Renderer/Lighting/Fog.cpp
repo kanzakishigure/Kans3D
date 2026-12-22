@@ -9,6 +9,7 @@
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 #include "AreaLights.h"
+#include "BeamSelection.h"
 #include "BeamShaders.h"
 #include "ClusterLights.h"
 #include "FogInjection.h"
@@ -66,14 +67,16 @@ namespace Kans
             volumes.resize(FogVolumeLimit);
         return volumes;
     }
-    std::vector<uint32_t> SelectSpotBeams(const std::vector<SpotLight>& lights, glm::vec3 camera)
+    static std::vector<uint32_t> SelectBeams(const std::vector<SpotLight>& lights, glm::vec3 camera,
+                                             uint32_t budget, const Frustum* visible)
     {
         std::vector<uint32_t> result;
         for (uint32_t i = 0; i < std::min(lights.size(), size_t(EngineSpotLightLimit)); ++i)
         {
             const auto& l = lights[i];
             const auto  b = l.Beam.Validated();
-            if (b.Enabled && b.EffectiveLength(l.Range) > 0 &&
+            if (b.Enabled && l.Intensity > 0 && b.EffectiveLength(l.Range) > 0 &&
+                (!visible || visible->IntersectsSpot(l)) &&
                 std::isfinite(glm::dot(l.Position - camera, l.Position - camera)))
                 result.push_back(i);
         }
@@ -86,14 +89,27 @@ namespace Kans
                 return uint64_t(lights[a].EntityID) < uint64_t(lights[b].EntityID);
             return a < b;
         });
-        if (result.size() > SpotBeamLimit)
-            result.resize(SpotBeamLimit);
+        const auto limit = std::clamp(budget, 16u, SpotBeamLimit);
+        if (result.size() > limit)
+            result.resize(limit);
         return result;
+    }
+    std::vector<uint32_t> SelectSpotBeams(const std::vector<SpotLight>& lights, glm::vec3 camera, uint32_t budget)
+    {
+        return SelectBeams(lights, camera, budget, nullptr);
+    }
+    std::vector<uint32_t> SelectVisibleSpotBeams(const RenderFrame& frame)
+    {
+        const auto& scene = frame.View.Scene;
+        const auto& camera = scene.sceneCamera;
+        const Frustum visible(DeviceProjection(camera.camera.GetProjectionMatrix(),
+                                                frame.GetDevice()->GetCoordinateConventions()) * camera.viewMatrix);
+        return SelectBeams(scene.spotLights, camera.Position, frame.View.MaxShadowedSpotLights, &visible);
     }
     bool HasSpotBeams(const RenderFrame& frame)
     {
         return frame.View.Environment.Fog.Enabled &&
-               !SelectSpotBeams(frame.View.Scene.spotLights, frame.View.Scene.sceneCamera.Position).empty();
+               !SelectVisibleSpotBeams(frame).empty();
     }
     struct FogLightHistory
     {
@@ -644,7 +660,7 @@ namespace Kans
             scales.Areas[i / 4][i % 4] = positive(scene.areaLights[i].VolumetricScattering);
         // Selected spots are replaced completely, including Intensity=0; overflow stays in froxels.
         // Extinction is never removed. Beam intensity scales only the replacement in-scattering.
-        for (auto i : SelectSpotBeams(scene.spotLights, frame.View.Scene.sceneCamera.Position))
+        for (auto i : SelectVisibleSpotBeams(frame))
             scales.Spots[i / 4][i % 4] = 0;
         scales.Directional.x   = positive(scene.dirLight.VolumetricScattering);
         const auto lighting         = frame.View.LightingUniforms.value_or(MakeLightingUniforms(scene));
@@ -829,7 +845,7 @@ namespace Kans
         if (!fog->Beams)
             fog->Beams = std::make_shared<BeamState>();
         auto       state    = fog->Beams;
-        const auto selected = SelectSpotBeams(frame.View.Scene.spotLights, frame.View.Scene.sceneCamera.Position);
+        const auto selected = SelectVisibleSpotBeams(frame);
         const auto full     = frame.View.Viewport;
         const auto size     = frame.View.BeamHalfResolution ? glm::max((full + 1u) / 2u, glm::uvec2(1)) : full;
         struct PackedBeam

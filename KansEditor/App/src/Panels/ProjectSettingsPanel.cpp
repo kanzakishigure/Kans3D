@@ -119,6 +119,23 @@ namespace Kans
                     }
                     PropertyGrid::EndGroup();
                 }
+                if (PropertyGrid::BeginGroup("Spot shadows"))
+                {
+                    bool edited = false;
+                    if (PropertyGrid::Row("Map budget", "Maximum shadowed spot lights per view (0 to 32). "
+                                                       "Additional lights keep shining without a shadow map."))
+                        edited = ImGui::DragInt("##SpotBudget", &settings.MaxShadowedSpotLights, .2f, 0, 32,
+                                                "%d", ImGuiSliderFlags_AlwaysClamp);
+                    if (PropertyGrid::Row("Half rate after 8", "Update lower priority maps every other frame after "
+                                                              "the first eight. Moving lights still update every frame."))
+                        edited |= ImGui::Checkbox("##HalfRateSpotShadows", &settings.HalfRateSpotShadows);
+                    if (edited)
+                    {
+                        KansFileSystem::SetProjectMeshLodSettings(settings);
+                        m_RenderPending = true;
+                    }
+                    PropertyGrid::EndGroup();
+                }
                 if (PropertyGrid::BeginGroup("Mesh LOD"))
                 {
                     const bool edited = PropertyGrid::Float("LOD bias", settings.Bias, .05f, -4.f, 4.f, "%.2f") |

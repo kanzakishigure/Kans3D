@@ -2,6 +2,7 @@
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Features/ParticleRenderFeature.h"
 #include "RayShadowShaders.h"
+#include "Kans3D/Renderer/Lighting/BeamSelection.h"
 
 namespace Kans
 {
@@ -206,6 +207,11 @@ namespace Kans
                 transparent.push_back(draw.HasWorldBounds ? draw.WorldBounds : draw.LocalBounds.Transformed(draw.Transform));
         }
         const auto particles = ParticleRenderFeature::ShadowReceivers(*this);
+        const bool needBeams = View.Environment.Fog.Enabled &&
+            std::any_of(state->Selected.begin(), state->Selected.end(), [&](const auto& c) {
+                return c.Slot >= 257 && c.Slot < 321 && scene.spotLights[c.Slot - 257].Beam.Enabled;
+            });
+        const auto beams = needBeams ? SelectVisibleSpotBeams(*this) : std::vector<uint32_t>{};
         for (const auto& c : state->Selected)
         {
             stats.LightIDs.push_back(c.Entity);
@@ -251,7 +257,25 @@ namespace Kans
             else if (c.Slot < 257)
                 disable(scene.pointLights[c.Slot - 1]);
             else
-                disable(scene.spotLights[c.Slot - 257]);
+            {
+                auto& spot = scene.spotLights[c.Slot - 257];
+                disable(spot);
+                if (fog && !glass && !vfx && spot.Beam.Enabled)
+                {
+                    const auto index = c.Slot - 257;
+                    if (std::find(beams.begin(), beams.end(), index) != beams.end())
+                    {
+                        if (spot.Beam.UseShadow && spot.Beam.Intensity > 0)
+                            spot.Shadows.Resolution = std::min(spot.Shadows.Resolution, 256u);
+                        else
+                        {
+                            spot.Shadows.Enabled = false;
+                            ++stats.MapsSkipped;
+                            --stats.MapsKeptFog;
+                        }
+                    }
+                }
+            }
         }
         stats.CpuMilliseconds = RenderClockMilliseconds() - start;
     }

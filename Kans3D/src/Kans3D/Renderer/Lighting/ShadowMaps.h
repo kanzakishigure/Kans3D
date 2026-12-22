@@ -54,7 +54,8 @@ namespace Kans
     std::vector<SpotShadowTile> AllocateSpotShadows(const SceneInfo&,
                                                     uint32_t             size    = 2048,
                                                     uint32_t             cap     = 8,
-                                                    SpotShadowSelection* history = nullptr);
+                                                    SpotShadowSelection* history = nullptr,
+                                                    const Frustum* frustum = nullptr);
     using ShadowLightId = std::pair<uint64_t, uint32_t>;
     struct ShadowLightMotion
     {

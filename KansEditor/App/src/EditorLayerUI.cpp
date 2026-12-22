@@ -1336,6 +1336,20 @@ namespace Kans
         }
         PropertyGrid::EndCard();
 
+        if (PropertyGrid::BeginCard("SpotShadows", ICON_FA_LAYER_GROUP, "Spot shadows"))
+        {
+            PropertyGrid::Begin("SpotShadows");
+            const auto& shadow = result.View.ShadowStats;
+            const bool overBudget = shadow.SpotMapsRequested > result.View.MaxShadowedSpotLights;
+            if (overBudget)
+                ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().Warning);
+            PropertyGrid::Text("Maps", count(shadow.SpotMapsAssigned) + " assigned / " +
+                               count(shadow.SpotMapsRequested) + " requested");
+            if (overBudget)
+                ImGui::PopStyleColor();
+            PropertyGrid::End();
+        }
+        PropertyGrid::EndCard();
         if (PropertyGrid::BeginCard("Render", ICON_FA_LAYER_GROUP, "Render"))
         {
             DrawClusterStatistics(result.Stats.Clusters);
