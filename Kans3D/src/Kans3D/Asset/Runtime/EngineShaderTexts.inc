@@ -139,9 +139,14 @@ vec3 StandardDecode(vec3 mapped, float strength)
 vec2 dx, dy;
 mat3 basis;
 float puddle, surfaceWetness;
+#ifdef KANS_RAY_TRACING
+// The hit contract has no screen gradients. Match the fixed base mip used by MaterialTrace.
+#define STANDARD_SAMPLE(tex) textureLod(tex,uv,0.0)
+#else
 // Keep implicit LOD on the original UVs. Only displaced coordinates need
 // the gradients captured before ray marching.
 #define STANDARD_SAMPLE(tex) (KANS_STANDARD_PARAMETERS.HeightScale > 0 ? textureGrad(tex,uv,dx,dy) : texture(tex,uv))
+#endif
 vec3 StandardNormal(vec2 uv)
 {
     if (basis[0] == vec3(0)) return basis[2];

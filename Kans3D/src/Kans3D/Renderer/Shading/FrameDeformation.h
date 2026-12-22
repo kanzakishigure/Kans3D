@@ -159,7 +159,7 @@ namespace Kans
                         m_Device,
                         {size_t(bytes),
                          BufferUsage::Vertex | BufferUsage::Storage | BufferUsage::CopySource |
-                             (m_Device.GetRayTracingCapabilities().RayQuery ? BufferUsage::AccelerationStructureInput :
+                             (m_Device.GetRayTracingCapabilities().AccelerationStructures ? BufferUsage::AccelerationStructureInput :
                                                                               BufferUsage {}),
                          MemoryUsage::DeviceLocal,
                          "Shadow deformed vertices"});

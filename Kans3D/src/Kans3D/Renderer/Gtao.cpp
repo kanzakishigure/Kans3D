@@ -177,26 +177,26 @@ namespace Kans
                     group.Entries.back().Subresource = TextureSubresource {};
                     if (!pipeline)
                     {
-                        std::string                          source = "#version 460\n";
                         std::vector<Handle<BindGroupLayout>> layouts {device->CreateBindGroupLayout(layout)};
                         if (!i)
                         {
                             if (alpha)
-                            {
-                                source += "#define KANS_RAY_ALPHA\n";
                                 layouts.push_back(View.Assets->GetBindlessMaterialLayout());
-                            }
-                            source += "#include <Kans3D/RayQuery.glsl>\n";
+                            pipeline = RayTracingScene::Layout({{}, layouts, 0, name});
                         }
-                        if (settings.BentNormals)
-                            source += "#define BENT\n";
-                        source += RayAOShaders::Common;
-                        source += RayAOShaders::Pass[i];
-                        const auto& built = GetInternalComputeShaderData(name, source);
-                        if (auto error = std::get_if<AssetError>(&built))
-                            throw std::runtime_error(error->Message);
-                        pipeline = device->CreateComputePipeline(
-                            {device->CreateShader(std::get<ShaderData>(built)), layouts, 0, name});
+                        else
+                        {
+                            std::string source = "#version 460\n";
+                            if (settings.BentNormals)
+                                source += "#define BENT\n";
+                            source += RayAOShaders::Common;
+                            source += RayAOShaders::Pass[i];
+                            const auto& built = GetInternalComputeShaderData(name, source);
+                            if (auto error = std::get_if<AssetError>(&built))
+                                throw std::runtime_error(error->Message);
+                            pipeline = device->CreateComputePipeline(
+                                {device->CreateShader(std::get<ShaderData>(built)), layouts, 0, name});
+                        }
                     }
                     group.Layout = pipeline->GetDesc().GroupLayouts.front();
                     key[1]       = group.Layout.get();

@@ -86,31 +86,10 @@ vec3 shade(KansRayHit h,vec3 p,vec3 d) {
     vec3 n=normalize(vec3(zn.y,unpackHalf2x16(kansPayload.normalYZ)));
     vec3 emission=vec3(unpackHalf2x16(kansPayload.emissionXY),et.x);
     vec3 backlight=vec3(et.y,unpackHalf2x16(kansPayload.transmissionYZ));
-#elif defined(KANS_HIT_LIGHTING)
+#else
     KansSurface material=KansUnpackSurface(kansPayload.value);
     vec3 n=normalize(material.Normal), emission=material.Emission;
     vec3 backlight=material.Transmission;
-#else
-    KansGeometry g=sections[records[h.customIndex].z+h.geometry];
-    uint i=h.primitive*3u;
-    vec3 b=vec3(1.-h.barycentrics.x-h.barycentrics.y,h.barycentrics);
-    vec3 n=normalize(mat3(normals[h.customIndex])*(normalAt(g,i)*b.x+normalAt(g,i+1)*b.y+normalAt(g,i+2)*b.z));
-    if(dot(n,d)>0.) n=-n;
-    vec3 backlight=vec3(0);
-    vec3 base=g.baseColor.rgb, emission=g.emission.rgb*g.emission.w;
-#ifdef KANS_RAY_ALPHA
-    vec2 uv=KansUV(g,i)*b.x+KansUV(g,i+1)*b.y+KansUV(g,i+2)*b.z;
-    if(g.surfaceIndex!=0xffffffffu) {
-        KansStandardMaterial row=kans_Materials[g.surfaceIndex];
-        base*=textureLod(kans_MaterialTextures[nonuniformEXT(row.Textures.x)],uv,0.).rgb;
-        if(row.Parameters.TransmissionEnabled>=.5) {
-            vec2 st=uv*row.Parameters.UVTiling+row.Parameters.UVOffset;
-            backlight=row.Parameters.TransmissionColor*row.Parameters.TransmissionStrength*
-                      textureLod(kans_MaterialTextures[nonuniformEXT(row.SurfaceTextures.w)],st,0.).rgb;
-        }
-    }
-    if(g.emissionTexture!=0xffffffffu) emission*=textureLod(kans_MaterialTextures[nonuniformEXT(g.emissionTexture)],uv,0.).rgb;
-#endif
 #endif
     vec3 lit=vec3(0);
     for(int k=-1;k<limits.y;++k) {
@@ -166,22 +145,15 @@ vec3 shade(KansRayHit h,vec3 p,vec3 d) {
 }
 )";
     constexpr auto Trace = R"(
-#ifndef KANS_PIPELINE
-layout(local_size_x=64) in;
-#endif
 void main() {
     vec3 cell=(vec3(task.xyz)-.5*vec3(grid.gridOrder.xyz-1))*grid.extentSpacing.w;
     vec3 origin=(grid.basis*vec4(cell,1)).xyz+KansState(id).xyz;
     float limit=settings.x>0.?settings.x:1.5*length(vec3(grid.gridOrder.xyz))*grid.extentSpacing.w;
-#ifdef KANS_PIPELINE
     {
         // Eight golden-angle steps are close to three full turns. Transpose
         // complete 8x8 blocks to keep adjacent launches pointing together.
         int start=lane & ~63;
         int i=start+64<=limits.x ? start+(lane%8)*8+(lane%64)/8 : lane;
-#else
-    for(int i=lane;i<limits.x;i+=64) {
-#endif
         float z=1.-(2.*i+1.)/limits.x, a=2.39996323*i;
         vec3 d=mat3(rotation)*vec3(sqrt(max(0.,1.-z*z))*vec2(cos(a),sin(a)),z);
         KansRayHit h;

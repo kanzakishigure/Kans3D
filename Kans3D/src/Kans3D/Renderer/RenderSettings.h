@@ -79,14 +79,12 @@ namespace Kans
         float MaxRayDistance = 0; // Zero selects local range or 200 m for the sun.
     };
 
-    enum class RayTracingBackend { RayQuery, Pipeline };
     struct RayTracingSettings
     {
         bool Enabled = true;
         uint64_t TriangleBudget = 2000000;
         uint64_t DeformableTriangleBudget = 1000000;
         uint32_t DeformableRebuildInterval = 60;
-        RayTracingBackend Pipeline = RayTracingBackend::Pipeline;
     };
 
     struct RenderResource

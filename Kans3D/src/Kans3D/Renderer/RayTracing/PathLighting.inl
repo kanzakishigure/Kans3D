@@ -78,6 +78,9 @@ void buildDistribution(){
         cdf[N+j]=sum;
     }
 }
+#ifdef KANS_CDF
+void main(){if(gl_LocalInvocationIndex==0)buildDistribution();}
+#else
 float mis(float p,float q){
     if(counts.z==1)return 1.;
     if(counts.z==2)return 0.;
@@ -180,14 +183,8 @@ vec3 trace(vec3 x,vec3 d){
             break;
         }
         vec3 v=-d;
-#ifdef KANS_PIPELINE
         uint k=hit.geometry;
         BSDF b=pathBSDF(v);
-#else
-        uint k=records[hit.customIndex].z+hit.geometry;
-        vec2 uv=hit.barycentrics;
-        BSDF b=surfaceAt(k,hit.primitive*3,vec3(1.-uv.x-uv.y,uv),v,x+hit.t*d);
-#endif
         float weight=1.;
         if(depth>0&&surfaces[k].data.z!=0xffffffffu){
             uint i=surfaces[k].data.z+hit.primitive;
@@ -218,19 +215,9 @@ vec3 trace(vec3 x,vec3 d){
             // A camera/continuation ray may see a non-caster. Analytic
             // light visibility on the same direction uses the shadow mask.
             float limit=found?hit.t:1e30;
-#ifdef KANS_PIPELINE
             if(found&&(surfaces[hit.geometry].data.w&1u)==0u){
-#else
-            if(found&&(surfaces[records[hit.customIndex].z+hit.geometry].data.w&1u)==0u){
-#endif
-#ifdef KANS_PIPELINE
                 limit=uintBitsToFloat(kansPayload.value.a.z);
                 bool blocked=limit<1e30;
-#else
-                KansRayHit blocker;
-                bool blocked=KansClosestHit(scene,3u,x,EPS,d,1e30,0u,blocker);
-                limit=blocked?blocker.t:1e30;
-#endif
                 if(!blocked&&counts.w!=0)
                     local+=(env.x*diffuse+b.skyScale*spec)*environment(d)*(1.-mis(skyPDF(d),previous))/previous;
             }
@@ -255,10 +242,6 @@ vec3 trace(vec3 x,vec3 d){
 }
 void main(){
     ivec2 pixel=ivec2(gl_GlobalInvocationID.xy),size=imageSize(history);
-    if(phase!=0){
-        if(all(equal(pixel,ivec2(0))))buildDistribution();
-        return;
-    }
     if(any(greaterThanEqual(pixel,size)))return;
     vec3 total=samples.x==0?vec3(0):imageLoad(history,pixel).rgb;
     for(uint i=0;i<samples.y;i++){
@@ -272,4 +255,5 @@ void main(){
     imageStore(history,pixel,vec4(total,count));
     imageStore(hdr,pixel,vec4(total/count,1));
 }
+#endif
 )"

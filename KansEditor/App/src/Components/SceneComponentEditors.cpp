@@ -523,8 +523,8 @@ namespace Kans::ComponentEditors
                     PropertyGrid::Text("Inactive", std::to_string(probes - active));
                     PropertyGrid::Text("Status", "Updated in real time");
                     auto device = RenderHardware::FindSharedDevice();
-                    if (!device || !device->GetRayTracingCapabilities().RayQuery)
-                        PropertyGrid::Text("Fallback", "Ray tracing unavailable: uses baked data if present");
+                    if (!device || !device->GetRayTracingCapabilities().RayTracingPipeline)
+                        PropertyGrid::Text("Fallback", "VK_KHR_ray_tracing_pipeline unavailable, uses baked data if present");
                     PropertyGrid::EndGroup();
                 }
             }

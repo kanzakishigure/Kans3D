@@ -150,11 +150,10 @@ namespace Kans
         mix(brdf.get());
         mix(params);
         mix(cfg);
-        mix(frame.World.Settings.RayTracing.Pipeline);
         mix(view.Scene.sceneCamera.Position);
         mix(sky.get());
         mix(target.GetSize());
-        bool reset = !state.Sum || state.Hash != hash;
+        bool reset = !state.Sum || state.Hash != hash || scene->Compiling();
         if (reset)
         {
             state.Hash         = hash;
@@ -205,6 +204,7 @@ namespace Kans
         if (!selected)
         {
             auto shader = makeSource();
+            shader.insert(shader.find('\n', shader.find("#version")) + 1, "#define KANS_CDF\n#define KANS_PIPELINE\n");
             auto& data = GetInternalComputeShaderData("Reference path tracing", shader);
             if (auto error = std::get_if<AssetError>(&data))
                 throw std::runtime_error(error->Message);
@@ -263,7 +263,7 @@ namespace Kans
         auto cdf      = graph.ImportBuffer("Path sampling distribution", state.Distribution);
         auto rt = scene->Trace(kernel, RayTracingScene::TraceKind::Path, makeSource);
         auto dispatch = [=](RenderGraphContext& c, uint32_t phase) {
-            if (!phase && rt.Pipeline)
+            if (!phase)
                 c.Commands.BindRayTracingPipeline(rt.Pipeline);
             else
                 c.Commands.BindComputePipeline(kernel);
@@ -274,10 +274,10 @@ namespace Kans
                 if (image)
                     c.Commands.UseBindlessTexture(image);
             c.Commands.PushConstants(0, &phase, sizeof(phase));
-            if (!phase && rt.Table)
+            if (!phase)
                 c.Commands.TraceRays(rt.Table, desc.Width, desc.Height, 1);
             else
-                c.Commands.Dispatch(phase ? 1 : (desc.Width + 7) / 8, phase ? 1 : (desc.Height + 7) / 8);
+                c.Commands.Dispatch(1, 1);
         };
         auto                  table    = graph.ImportBuffer("Ray tracing TLAS", scene->InstanceBuffer());
         auto                  geometry = graph.ImportBuffer("Ray tracing geometry", scene->GeometryBuffer());

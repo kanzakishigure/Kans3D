@@ -211,7 +211,7 @@ void main(){
             FrameDeformation deformation(graph, &assets, device);
             auto             lease = FrameUniforms::Acquire(Pool);
             auto             usage = BufferUsage::Storage | BufferUsage::Vertex | BufferUsage::CopySource;
-            if (device.GetRayTracingCapabilities().RayQuery)
+            if (device.GetRayTracingCapabilities().AccelerationStructures)
                 usage = usage | BufferUsage::AccelerationStructureInput;
             auto dispatch = [&](int operation, Pipeline program, Buffer input, Buffer scratch) {
                 params.Operation = operation;

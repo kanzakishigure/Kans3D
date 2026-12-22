@@ -8,6 +8,12 @@ namespace Kans::RenderHardware
     // #extension GL_EXT_ray_tracing : require after their #version directive.
     ShaderData CompileRayTracingShader(ShaderProductStage stage, const std::string& source, const std::string& name);
 
+    // Layout and inline data must be unchanged. Linked executables can assign
+    // different opaque handles even to groups from the same library.
+    Handle<ShaderBindingTable> RelinkShaderTable(const Handle<ShaderBindingTable>& previous,
+                                                const Handle<RayTracingPipeline>& pipeline,
+                                                const ShaderBindingTableDesc& records);
+
     namespace Detail
     {
         // Handles are immutable and retained by the pipeline. Expired cache entries are never reused.

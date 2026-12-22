@@ -1,8 +1,5 @@
 R"(
 #version 460
-#ifndef KANS_PIPELINE
-#extension GL_EXT_ray_query : require
-#endif
 #extension GL_EXT_buffer_reference2 : require
 #define KANS_PATH
 #include <Kans3D/RainExposure.glsl>
@@ -15,14 +12,16 @@ R"(
 #endif
 struct Surface { mat4 model; uvec4 data; };
 layout(set=0,binding=4,std430) readonly buffer Instances { Surface surfaces[]; };
-#ifndef KANS_PIPELINE
+#ifdef KANS_CDF
 )"
 #include "PathRandom.inl"
 R"(
 #endif
 #include <Kans3D/RayQuery.glsl>
 layout(local_size_x=8,local_size_y=8) in;
+#ifndef KANS_CDF
 layout(set=0,binding=0) uniform accelerationStructureEXT scene;
+#endif
 layout(set=0,binding=1,rgba16f) uniform writeonly image2D hdr;
 layout(set=0,binding=5,rgba32f) uniform image2D history;
 layout(set=0,binding=6) uniform samplerCube sky;
@@ -78,7 +77,7 @@ vec2 coords(uint k,uint i,vec3 w){
     return uv*p.UVTiling+p.UVOffset;
 }
 #endif
-#if !defined(KANS_PIPELINE) || defined(PATH_STANDARD)
+#ifdef PATH_STANDARD
 BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v,vec3 world){
     KansGeometry g=sections[k];
     vec3 n=vec3(0);
@@ -148,10 +147,6 @@ BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v,vec3 world){
             b.sheen=p.SheenColor*sheen.rgb;
             b.sheenR=p.SheenRoughness*sheen.a;
         }
-#ifndef PATH_STANDARD
-        float peak=max(max(b.sheen.r,b.sheen.g),b.sheen.b);
-        if(peak>0.)b.transmission=1.-peak*textureLod(brdfLut,vec2(max(dot(b.n,v),0.),b.sheenR),0.).b;
-#endif
     }
 #endif
     return b;

@@ -1,11 +1,23 @@
 #pragma once
+#include <atomic>
 #include <map>
 #include <tuple>
+#include "Kans3D/Asset/Asset.h"
 #include "Kans3D/Renderer/Graph/RenderGraph.h"
 
 namespace Kans
 {
     class RenderWorld;
+    struct RayMaterialPrewarm
+    {
+        using Key = std::tuple<std::string, uint32_t, unsigned>;
+        std::map<Key, RenderHardware::RayTracingHitGroup> Groups;
+        std::map<AssetID, std::shared_ptr<const ShaderData>> Programs;
+        std::atomic<size_t> Pending {0};
+        // Written by independent workers and read after Pending reaches zero.
+        std::map<Key, double> StageMilliseconds;
+        std::weak_ptr<RenderHardware::Device> Device;
+    };
     struct RenderView;
     struct BindlessMaterial;
     struct DeformationCache;
@@ -43,7 +55,33 @@ namespace Kans
                        Dither == rhs.Dither && Parameters == rhs.Parameters;
             }
         };
+        // Shared pass caches also hold compute filters. Trace slots only need
+        // layout metadata and are never submitted as compute pipelines.
+        struct TraceLayout final : RenderHardware::ComputePipeline
+        {
+            RenderHardware::ComputePipelineDesc Desc;
+            const RenderHardware::ComputePipelineDesc& GetDesc() const override { return Desc; }
+        };
+        static auto Layout(RenderHardware::ComputePipelineDesc desc)
+        {
+            auto result = std::make_shared<TraceLayout>();
+            result->Desc = std::move(desc);
+            return result;
+        }
+        static void Prewarm(RenderHardware::Device&, const std::vector<MaterialHit>&,
+                            const std::shared_ptr<RayMaterialPrewarm>&);
         struct TraceCache;
+        static std::string HitStatus(const ShaderData&);
+        static std::string HitSummary();
+        bool Compiling() const;
+        uint64_t ShaderRowUpdates() const { return m_RowUpdates; }
+        uint64_t CompileWaits() const { return m_CompileWaits; }
+        struct CompilationStatistics
+        {
+            uint64_t Count = 0;
+            double TotalMs = 0, LongestMs = 0;
+        };
+        CompilationStatistics CompilationStats() const { return m_CompileStats; }
         struct TextureRows;
         uint64_t   ShaderTableBuilds() const { return m_TableBuilds; }
         uint64_t   ProxyWarnings() const { return m_ProxyWarnings; }
@@ -91,10 +129,12 @@ namespace Kans
         const auto&          TopLevel() const { return m_Top; }
 
     private:
+        uint64_t m_RowUpdates = 0, m_CompileWaits = 0;
+        CompilationStatistics m_CompileStats;
+        std::shared_ptr<RayMaterialPrewarm> m_Prepared;
         uint64_t m_TableBuilds = 0, m_ProxyWarnings = 0;
         // Destroy all cached shader tables and libraries before the last device reference.
         std::shared_ptr<RenderHardware::Device> m_Device;
-        bool                                    m_UsePipeline = false;
         std::vector<MaterialHit>                m_Hits;
         std::shared_ptr<TextureRows>            m_TextureRows;
         std::map<RenderHardware::Handle<RenderHardware::ComputePipeline>, std::shared_ptr<TraceCache>> m_TraceCache;

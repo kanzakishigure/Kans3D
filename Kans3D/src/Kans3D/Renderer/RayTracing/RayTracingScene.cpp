@@ -281,7 +281,7 @@ namespace Kans
 
     bool RayTracingScene::Available(const RH::Device& device, const RenderWorld& world)
     {
-        return world.Settings.RayTracing.Enabled && device.GetRayTracingCapabilities().RayQuery;
+        return world.Settings.RayTracing.Enabled && device.GetRayTracingCapabilities().RayTracingPipeline;
     }
 
     bool RayTracingScene::Declare(RenderGraph&                       graph,
@@ -295,7 +295,11 @@ namespace Kans
         auto& scene = reference ? world.ReferenceScene : world.RayTracing;
         if (scene && scene->m_Device != device)
             scene.reset();
-        if ((!shadows && view.DebugMode != SceneViewMode::RayTracedInstances) || !(reference ? device->GetRayTracingCapabilities().RayQuery : Available(*device, world)))
+        const auto caps = device->GetRayTracingCapabilities();
+        if (!shadows && (view.DebugMode != SceneViewMode::RayTracedInstances || !caps.RayQuery ||
+                         !world.Settings.RayTracing.Enabled))
+            return false;
+        if (shadows && !(reference ? caps.RayTracingPipeline : Available(*device, world)))
             return false;
         if (!scene)
         {
@@ -312,6 +316,8 @@ namespace Kans
                 return false;
             });
         }
+        scene->m_Prepared = world.RayMaterials && world.RayMaterials->Device.lock() == device ?
+                                world.RayMaterials : nullptr;
         scene->m_Consumed = true;
         auto serial       = device->GetFrameSerials().first;
         if (!scene->m_Top || scene->m_Serial != serial)
@@ -357,12 +363,10 @@ namespace Kans
         // Pass pipelines are owned by their view. Retire the matching RT cache
         // after that view (or an old descriptor layout) has gone away.
         for (auto it = m_TraceCache.begin(); it != m_TraceCache.end();)
-            if (it->first.use_count() == 1)
+            if (it->first.use_count() == 1 && std::exchange(it->second->Retiring, true))
                 it = m_TraceCache.erase(it);
             else
                 ++it;
-        m_UsePipeline      = settings.Pipeline == RayTracingBackend::Pipeline &&
-                             m_Device->GetRayTracingCapabilities().RayTracingPipeline;
         uint64_t remaining = settings.TriangleBudget, dynamicRemaining = settings.DeformableTriangleBudget;
         auto     draws = world.CollectDraws(0, view.HiddenHierarchy);
         auto* gi = view.DebugMode == SceneViewMode::PathTraced ? nullptr : world.DynamicGI.get();
@@ -469,7 +473,7 @@ namespace Kans
                     budget -= build.Triangles;
             }
             // UVs remain in the source stream. Posed normals use the same deformation as the BLAS.
-            if ((indirect || (m_UsePipeline && build.CustomHit)) && mesh->Skin && assets && !stale)
+            if ((indirect || (build.CustomHit)) && mesh->Skin && assets && !stale)
             {
                 build.Attributes = true;
                 auto result = deformation.Get(*mesh, assets->GetSkinningPalette(pose, mesh), pose, true);
@@ -576,7 +580,7 @@ namespace Kans
             for (auto& material : bottom.Materials)
             {
                 leases.push_back(material);
-                if (reference || (m_UsePipeline && !m_TextureRows->Rows.empty()))
+                if (reference || (!m_TextureRows->Rows.empty()))
                 {
                     for (size_t i = 0; i < material->Images.size(); ++i)
                         if (material->Images[i] && (i != 11 || material->Transmission))
@@ -601,7 +605,7 @@ namespace Kans
             instance.ShaderBindingTableRecordOffset = uint32_t(firstHit);
             instance.CustomIndex = uint32_t(m_Records.size());
             // Vulkan accepts any common bit. Non-casters must not retain the geometry bits.
-            instance.ForceNoOpaque = reference && m_UsePipeline && !proxy.CastShadows;
+            instance.ForceNoOpaque = reference && !proxy.CastShadows;
             instance.Mask        = proxy.CastShadows ? bottom.Mask : 4;
             for (int row = 0; row < 3; ++row)
                 for (int column = 0; column < 4; ++column)

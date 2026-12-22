@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include <regex>
 #include "ShaderImporter.h"
 #include <algorithm>
 #include <functional>
@@ -266,8 +267,15 @@ namespace Kans
             {
                 try
                 {
-                    RenderHardware::CompileRayTracingShader(ShaderProductStage::ClosestHit,
-                        std::string(expanded.cbegin(), expanded.cend()), file);
+                    // Check expanded tokens so macros and includes cannot hide implicit gradients.
+                    // Hit shaders use explicit textureLod (fixed mip zero for Standard).
+                    const std::string code(expanded.cbegin(), expanded.cend());
+                    static const std::regex raster(
+                        R"(\b((?:dFdx|dFdy|fwidth)(?:Fine|Coarse)?|texture(?:Proj|Offset|ProjOffset)?|textureQueryLod)\s*\(|\b(gl_FragCoord|gl_FrontFacing|gl_PointCoord|gl_SampleID|gl_SamplePosition)\b)");
+                    std::smatch match;
+                    if (std::regex_search(code, match, raster))
+                        throw std::invalid_argument("Raster-only construct " + match.str(0));
+                    RenderHardware::CompileRayTracingShader(ShaderProductStage::ClosestHit, code, file);
                     if (hitSource)
                     {
                         std::string body(expanded.cbegin(), expanded.cend());

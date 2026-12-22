@@ -393,7 +393,9 @@ namespace Kans::Benchmark
                 auto state = scene.GetLoadState();
                 if (state.HasFailures())
                     throw std::runtime_error("Benchmark scene load failed:" + state.Describe());
-                if (!initialized && state.IsReady())
+                // Ray material preparation may overlap camera and timeline
+                // initialization. Keep the final readiness check below.
+                if (!initialized && state.PendingCount() == state.PendingRayMaterials)
                 {
                     const auto entities = Entities(scene);
                     if (std::any_of(entities.begin(), entities.end(), [](Entity entity) {

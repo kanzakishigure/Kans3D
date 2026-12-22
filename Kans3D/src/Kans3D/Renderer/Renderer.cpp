@@ -698,6 +698,19 @@ namespace Kans
         view.MeshLodBias += meshLod.Bias;
         view.ShadowLodBias += meshLod.ShadowBias - 1;
         view.ApplyScalability();
+        const auto rayCaps = m_Device->GetRayTracingCapabilities();
+        if (!rayCaps.RayTracingPipeline)
+        {
+            static std::once_flag unsupported;
+            if (Log::GetCoreLogger())
+                std::call_once(unsupported, [] {
+                    CORE_WARN("VK_KHR_ray_tracing_pipeline unavailable. Using raster lighting and screen-space effects.");
+                });
+            if (view.DebugMode == SceneViewMode::PathTraced || view.DebugMode == SceneViewMode::RayTracedShadowMask)
+                view.DebugMode = SceneViewMode::Lit;
+        }
+        if (view.DebugMode == SceneViewMode::RayTracedInstances && !rayCaps.RayQuery)
+            view.DebugMode = SceneViewMode::Lit;
         RenderFrame frame {world, view, target, *this, result.Stats, result.SpriteStats, result.Complete};
         auto        pipeline = RenderPipelineRegistry::Create(view.Pipeline);
         std::optional<RenderView>    sceneView;
@@ -706,8 +719,6 @@ namespace Kans
         {
             KANS_PROFILE_SCOPE("Prepare render view targets");
             const bool reference = view.DebugMode == SceneViewMode::PathTraced;
-            if (reference && !m_Device->GetRayTracingCapabilities().RayQuery)
-                throw std::runtime_error("Reference rendering requires ray queries");
             if (!reference) { target.Path.reset(); target.PathSamples = 0; }
             const auto requestedAA = reference ? AntiAliasing::None : view.AntiAliasing.value_or(view.Scene.sceneCamera.camera.GetAntiAliasing());
             uint32_t   supportedAA = 15;

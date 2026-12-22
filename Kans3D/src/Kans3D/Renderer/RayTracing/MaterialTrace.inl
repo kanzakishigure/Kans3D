@@ -267,7 +267,193 @@ void main(){
 #endif
 }
 )";
+
+    std::string MaterialHeader(bool path, bool probe, bool textures)
+    {
+        std::string base = RayHeader;
+        if (probe)
+            base.insert(base.find("#define KANS_PIPELINE"), "#define PROBE_PAYLOAD\n");
+        if (path)
+        {
+            // PT uses the facing word for stochastic alpha state. The two extra
+            // words identify the triangle for the competing emissive light PDF.
+            std::string prefix = "#define PATH_PAYLOAD\n#define KANS_PATH\n";
+            prefix +=
+#include "PathRandom.inl"
+                ;
+            if (textures)
+                prefix += "#define KANS_RAY_ALPHA\n#define KANS_BINDLESS_STANDARD\n#include <Kans3D/StandardMaterial.glsl>\n";
+            base.insert(base.find("#define KANS_PIPELINE"), prefix);
+        }
+        return base;
+    }
+
+    RH::RayTracingHitGroup CompileMaterialHit(RH::Device* device, const RayTracingScene::MaterialHit& row,
+                                            const std::string& base, bool path, bool surfaceRay, bool textures)
+    {
+        using Stage = ShaderProductStage;
+        auto compile = [device](Stage stage, const std::string& source) {
+            auto data = RH::CompileRayTracingShader(stage, ExpandRayIncludes(source), "Material hit");
+            return device->CreateShader(data);
+        };
+        auto key = row.Program.get();
+        const bool  custom = key && !key->RaySurfaceSource.empty();
+        std::string header = base;
+        if (row.Dither) header += "#define DITHER_ALPHA\n";
+        if (textures && !path)
+            header.insert(header.find("#define KANS_PIPELINE"), "#define KANS_RAY_ALPHA\n");
+        std::string code = header + HitInput;
+        if (custom)
+        {
+            auto body = key->RaySurfaceSource;
+            // A material's std140 block follows the 16-byte record prefix.
+            // Preserve its field offsets and instance name (including Toon).
+            // Texture rows follow the material binding order, including gaps in
+            // descriptor binding numbers. Resolve names once, at library creation.
+            std::map<unsigned, std::string> samplers;
+            while (true)
+            {
+                const auto sampler = body.find("uniform sampler2D ");
+                if (sampler == std::string::npos)
+                    break;
+                const auto start = body.rfind("layout", sampler);
+                const auto slot  = body.find("binding", start);
+                const auto end   = body.find(';', sampler);
+                const auto first = body.find_first_not_of(" \t", sampler + 18);
+                auto       name  = body.substr(first, body.find_first_of(" ;\t", first) - first);
+                samplers.emplace(std::stoul(body.substr(body.find('=', slot) + 1)), name);
+                body.erase(start, end - start + 1);
+            }
+            std::string index   = "materialIndex";
+            auto        uniform = body.find("uniform ");
+            if (uniform != std::string::npos && body.find('{', uniform) < body.find(';', uniform))
+            {
+                auto start    = body.rfind("layout", uniform);
+                auto brace    = body.find('{', uniform);
+                auto instance = body.find_first_not_of(" \t\r\n", body.find('}', brace) + 1);
+                index         = body[instance] == ';' ?
+                                    "kansHeader.x" :
+                                    body.substr(instance, body.find_first_of(" ;\t\r\n", instance) - instance) +
+                                        ".kansHeader.x";
+                body.replace(start,
+                             brace - start + 1,
+                             "layout(shaderRecordEXT,std140) buffer MaterialRecord { uvec4 kansHeader;");
+                ReplaceRayText(code,
+                               "layout(shaderRecordEXT,std430) buffer Record { uint materialIndex; uint dither; };",
+                               "#define dither " + index.substr(0, index.size() - 1) + "y");
+            }
+            if (!samplers.empty())
+            {
+                if (!textures || samplers.size() > 11)
+                    throw std::runtime_error("Material hit samplers exceed the available texture row");
+                unsigned slot = 0;
+                for (const auto& [binding, name] : samplers)
+                {
+                    const auto group = slot < 4 ? "Textures" : slot < 8 ? "EmissiveTexture" : "SurfaceTextures";
+                    code += "\n#undef " + name + "\n#define " + name +
+                            " kans_MaterialTextures[nonuniformEXT(kans_Materials[" + index + "]." + group + "[" +
+                            std::to_string(slot % 4) + "])]\n";
+                    ++slot;
+                }
+            }
+            code += "\n#extension GL_GOOGLE_cpp_style_line_directive : enable\n" + body;
+        }
+        else if (row.Standard && textures && path)
+        {
+            std::string surface =
+#include "PathSurface.inl"
+                ;
+            ReplaceRayText(surface, "#version 460", "");
+            ReplaceRayText(surface, "layout(local_size_x=8,local_size_y=8) in;", "");
+            code += "#define MATERIALS\n#define PATH_STANDARD\n" + surface;
+        }
+        else if (row.Standard && textures && surfaceRay)
+        {
+            // Standard's reflection override matches the shared GI hit-lighting
+            // contract. Avoid fetching lobes the current lighting does not consume.
+            code += R"(
+#define KANS_EVALUATE SurfaceRayTraced
+KansSurface SurfaceRayTraced(KansSurfaceInput i) {
+    KansSurface s=KansDefaultSurface(i);
+    KansGeometry g=sections[records[i.InstanceIndex].z+gl_GeometryIndexEXT];
+    KansStandardMaterial row=kans_Materials[materialIndex];
+    s.BaseColor=row.Parameters.BaseColor.rgb*textureLod(kans_MaterialTextures[nonuniformEXT(row.Textures.x)],i.UV0,0.).rgb;
+    s.Emission=row.Parameters.EmissiveColor*row.Parameters.EmissiveIntensity;
+    if(g.emissionTexture!=0xffffffffu)
+        s.Emission*=textureLod(kans_MaterialTextures[nonuniformEXT(g.emissionTexture)],i.UV0,0.).rgb;
+    if(row.Parameters.TransmissionEnabled>=.5) {
+        vec2 st=i.UV0*row.Parameters.UVTiling+row.Parameters.UVOffset;
+        s.Transmission=row.Parameters.TransmissionColor*row.Parameters.TransmissionStrength*
+        textureLod(kans_MaterialTextures[nonuniformEXT(row.SurfaceTextures.w)],st,0.).rgb;
+    }
+    return s;
+}
+)";
+        }
+        RH::RayTracingHitGroup hit;
+        hit.ClosestHit =
+            compile(Stage::ClosestHit,
+                    surfaceRay ? code + HitMain :
+                                 std::string(RayHeader) +
+                                     "layout(location=0) rayPayloadInEXT float t; void main(){t=gl_HitTEXT;}");
+        if (path && row.NonCaster)
+            hit.AnyHit = compile(Stage::AnyHit, code + (row.Standard ? "#define STANDARD_ALPHA\n" : "") +
+                "#define ANY_HIT\n#define NON_CASTER\n" + HitMain);
+        else if (custom || textures)
+            hit.AnyHit = compile(Stage::AnyHit,
+                                 (custom ? code : header + HitInput + "#define FAST_ALPHA\n") +
+                                     "#define ANY_HIT\n" + HitMain);
+        return hit;
+    }
 } // namespace
+
+// Editor and scene preparation run on the owning thread. Jobs only write
+// shader handles to their assigned slots and publish completion via Pending.
+static thread_local std::vector<std::weak_ptr<RayMaterialPrewarm>> LoadedMaterials;
+
+static RayMaterialPrewarm::Key WarmKey(const RayTracingScene::MaterialHit& row, RayTracingScene::TraceKind kind)
+{
+    return {row.Standard ? std::string() : row.Program->RaySurfaceSource, row.Dither,
+            unsigned(kind == RayTracingScene::TraceKind::AO ? RayTracingScene::TraceKind::Shadow : kind)};
+}
+
+// Precompile stage binaries before view-specific descriptor layouts exist.
+// Runtime library creation consumes the identical source and shader cache key.
+void RayTracingScene::Prewarm(RH::Device& device, const std::vector<MaterialHit>& materials,
+                              const std::shared_ptr<RayMaterialPrewarm>& warm)
+{
+    if (warm->Groups.empty() && (!materials.empty() || !warm->Programs.empty()))
+    {
+        LoadedMaterials.erase(std::remove_if(LoadedMaterials.begin(), LoadedMaterials.end(),
+                                             [](auto& entry) { return entry.expired(); }), LoadedMaterials.end());
+        LoadedMaterials.push_back(warm);
+    }
+    // Map nodes are stable. Each job writes its own node and publication is
+    // gated on the atomic count, including when the disk cache is disabled.
+    for (const auto& row : materials)
+        for (auto kind : {TraceKind::Shadow, TraceKind::Probe, TraceKind::Reflection, TraceKind::Path})
+        {
+            auto [it, added] = warm->Groups.try_emplace(WarmKey(row, kind));
+            if (!added) continue;
+            auto* duration = &warm->StageMilliseconds[it->first];
+            ++warm->Pending;
+            device.QueueRayCompilation([warm, row, kind, duration, slot = &it->second, owner = &device] {
+                const auto start = std::chrono::steady_clock::now();
+                try
+                {
+                    const bool path = kind == TraceKind::Path;
+                    auto base = MaterialHeader(path, kind == TraceKind::Probe, true);
+                    *slot = CompileMaterialHit(owner, row, base, path, kind != TraceKind::Shadow, true);
+                }
+                catch (const std::exception& error)
+                {
+                    if (Log::GetCoreLogger()) CORE_ERROR("Ray material prewarm failed: {}", error.what());
+                }
+                *duration = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                --warm->Pending;
+            });
+        }
+}
 
 struct RayTracingScene::TraceCache
 {
@@ -276,44 +462,98 @@ struct RayTracingScene::TraceCache
     std::vector<std::shared_ptr<const ShaderData>>         Owners;
     std::vector<MaterialHit>                               Rows;
     TraceState                                             State;
+    using Key = std::tuple<const ShaderData*, bool, uint32_t>;
+    static Key Identity(const MaterialHit& row, bool path)
+    {
+        return {row.Standard ? nullptr : row.Program.get(), row.Standard,
+                row.Dither | (path && row.NonCaster ? 4u : 0u)};
+    }
+    std::map<Key, std::string> Failed;
+    std::future<std::shared_ptr<TraceCache>> Pending;
+    std::vector<MaterialHit> Building;
+    RH::ShaderBindingTableDesc Records;
+    static inline thread_local std::vector<std::weak_ptr<TraceCache>> Active;
+    CompilationStatistics Stats;
+    bool Path = false, Retiring = false;
 };
 
 RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputePipeline>& compute,
                                                    TraceKind                              kind,
                                                    const std::function<std::string()>&    source)
 {
-    if (!m_UsePipeline)
-        return {};
     auto& cache = m_TraceCache[compute];
     if (!cache)
+    {
         cache = std::make_shared<TraceCache>();
+        cache->Path = kind == TraceKind::Path;
+        auto& active = TraceCache::Active;
+        active.erase(std::remove_if(active.begin(), active.end(), [](auto& w){ return w.expired(); }), active.end());
+        active.push_back(cache);
+    }
     auto& c = *cache;
+    c.Retiring = false;
+    bool published = false;
+    auto poll = [&](std::chrono::milliseconds timeout) {
+        if (timeout.count()) ++m_CompileWaits;
+        return c.Pending.wait_for(timeout) == std::future_status::ready;
+    };
+    if (c.Pending.valid() && poll(std::chrono::milliseconds(0)))
+    {
+        try
+        {
+            auto built = c.Pending.get();
+            m_CompileStats.Count += built->Stats.Count;
+            m_CompileStats.TotalMs += built->Stats.TotalMs;
+            m_CompileStats.LongestMs = std::max(m_CompileStats.LongestMs, built->Stats.LongestMs);
+            c.Failed.merge(built->Failed);
+            c.Desc = std::move(built->Desc);
+            c.Groups = std::move(built->Groups);
+            c.Owners = std::move(built->Owners);
+            c.State.Pipeline = std::move(built->State.Pipeline);
+            published = true;
+        }
+        catch (const std::exception& error)
+        {
+            for (const auto& row : c.Building)
+            {
+                c.Failed[TraceCache::Identity(row, c.Path)] = error.what();
+                c.Owners.push_back(row.Program);
+            }
+            if (Log::GetCoreLogger()) CORE_ERROR("Ray material compilation failed: {}", error.what());
+        }
+        c.Building.clear();
+    }
     if (c.State.Table && c.Rows == m_Hits)
-        return c.State;
+    {
+        if (published)
+        {
+            for (size_t i = 0; i < c.Rows.size(); ++i)
+            {
+                auto group = c.Groups.find(TraceCache::Identity(c.Rows[i], c.Path));
+                auto& slot = c.Records.Hit[i].Group;
+                if (group != c.Groups.end() && slot != group->second)
+                {
+                    slot = group->second;
+                    ++m_RowUpdates;
+                }
+            }
+            c.State.Table = RH::RelinkShaderTable(c.State.Table, c.State.Pipeline, c.Records);
+        }
+        if (!published || std::none_of(c.Rows.begin(), c.Rows.end(), [&](const auto& row) {
+                return (row.Standard || (row.Program && !row.Program->RaySurfaceSource.empty())) &&
+                       !c.Groups.count(TraceCache::Identity(row, c.Path));
+            }))
+            return c.State;
+    }
     auto&      d          = c.Desc;
     const bool path = kind == TraceKind::Path;
     const bool surfaceRay = path || kind == TraceKind::Probe || kind == TraceKind::Reflection;
     const bool textures   = compute->GetDesc().GroupLayouts.size() > 1;
-    auto       compile    = [&](ShaderProductStage stage, const std::string& code) {
-        return m_Device->CreateShader(
-            RH::CompileRayTracingShader(stage, ExpandRayIncludes(code), compute->GetDesc().DebugName));
+    auto compile = [device = m_Device.get(), name = compute->GetDesc().DebugName](ShaderProductStage stage, const std::string& code) {
+        return device->CreateShader(RH::CompileRayTracingShader(stage, ExpandRayIncludes(code), name));
     };
     const bool probe = kind == TraceKind::Probe;
-    std::string base = RayHeader;
-    if (probe)
-        base.insert(base.find("#define KANS_PIPELINE"), "#define PROBE_PAYLOAD\n");
-    if (path)
-    {
-        // PT uses the facing word for stochastic alpha state. The two extra
-        // words identify the triangle for the competing emissive light PDF.
-        std::string prefix = "#define PATH_PAYLOAD\n#define KANS_PATH\n";
-        prefix +=
-#include "PathRandom.inl"
-            ;
-        if (textures)
-            prefix += "#define KANS_RAY_ALPHA\n#define KANS_BINDLESS_STANDARD\n#include <Kans3D/StandardMaterial.glsl>\n";
-        base.insert(base.find("#define KANS_PIPELINE"), prefix);
-    }
+    auto base = MaterialHeader(path, probe, textures);
     using Stage = ShaderProductStage;
     if (!d.RayGeneration)
     {
@@ -321,6 +561,18 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
         d.GroupLayouts      = compute->GetDesc().GroupLayouts;
         d.PushConstantBytes = compute->GetDesc().PushConstantBytes;
         d.PayloadBytes      = path ? 80 : probe ? 28 : surfaceRay ? 72 : 4;
+        // The raygen differs across views. Reuse compatible material libraries
+        // including the base-colour groups when replacing a view or GI atlas.
+        if (m_Device->GetRayTracingCapabilities().PipelineLibrary)
+            for (auto& [pass, other] : m_TraceCache)
+                if (other.get() != &c && other->Desc.PayloadBytes == d.PayloadBytes &&
+                    other->Desc.PushConstantBytes == d.PushConstantBytes &&
+                    other->Desc.GroupLayouts == d.GroupLayouts && other->Groups.size() > c.Groups.size())
+                {
+                    c.Groups = other->Groups;
+                    c.Owners = other->Owners;
+                    d.Libraries = other->Desc.Libraries;
+                }
         std::string body    = source();
         ReplaceRayText(body, "#version 460", "");
         ReplaceRayText(body, "#include <Kans3D/RayQuery.glsl>", "");
@@ -341,131 +593,57 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
                         base + "layout(location=1) rayPayloadInEXT HitPayload h; void main(){" +
                             (probe ? "h.distanceFace=0.;" : path ? "h.value.a.z=floatBitsToUint(1e30);" : "h.t=-1.;") + "}"));
     }
+    auto prepared = m_Prepared && !m_Prepared->Pending.load() ? m_Prepared : nullptr;
+    auto add = [device = m_Device.get(), base, path, surfaceRay, textures, prepared, kind](TraceCache& c, const MaterialHit& row) {
+        auto& d = c.Desc;
+        auto identity = TraceCache::Identity(row, path);
+        if (!c.Groups.count(identity))
+        {
+            RH::RayTracingHitGroup hit;
+            if (prepared && textures && (row.Standard || row.Program) && !(path && row.NonCaster))
+            {
+                auto material = prepared->Groups.find(WarmKey(row, kind));
+                if (material != prepared->Groups.end()) hit = material->second;
+            }
+            if (!hit.ClosestHit)
+                hit = CompileMaterialHit(device, row, base, path, surfaceRay, textures);
+            if (device->GetRayTracingCapabilities().PipelineLibrary)
+            {
+                RH::RayTracingPipelineDesc lib;
+                lib.Library           = true;
+                lib.GroupLayouts      = d.GroupLayouts;
+                lib.PushConstantBytes = d.PushConstantBytes;
+                lib.PayloadBytes      = d.PayloadBytes;
+                lib.HitGroups.push_back(hit);
+                d.Libraries.push_back(device->CreateRayTracingPipeline(lib));
+            }
+            else
+                d.HitGroups.push_back(hit);
+            c.Owners.push_back(row.Program);
+            c.Groups.emplace(identity, uint32_t(1 + d.Miss.size() + c.Groups.size()));
+        }
+    };
     RH::ShaderBindingTableDesc table;
     for (uint32_t i = 0; i < d.Miss.size(); ++i)
         table.Miss.push_back({1 + i});
     bool link = !c.State.Pipeline;
+    // Bootstrap both proxy variants together so adding a dithered material
+    // or non-caster never forces synchronous relinking later in the scene.
+    if (link)
+    {
+        add(c, {nullptr, 0, false, false, 0, {}});
+        if (path || textures)
+            add(c, {nullptr, 0, false, path, path ? 0u : 1u, {}});
+    }
+    std::vector<MaterialHit> missing;
     for (const auto& row : m_Hits)
     {
-        auto       key      = row.Program.get();
-        const auto identity = std::make_tuple(row.Standard ? nullptr : key, row.Standard, row.Dither | (path && row.NonCaster ? 4u : 0u));
-        auto       found    = c.Groups.find(identity);
-        // Layout handles are canonical on Vulkan. A second view can link the
-        // same material library even when its raygen and table differ.
-        if (found == c.Groups.end() && m_Device->GetRayTracingCapabilities().PipelineLibrary)
-        {
-            for (const auto& [otherKernel, other] : m_TraceCache)
-            {
-                const auto& desc = other->Desc;
-                if (other.get() == &c || desc.PayloadBytes != d.PayloadBytes ||
-                    desc.PushConstantBytes != d.PushConstantBytes || desc.GroupLayouts != d.GroupLayouts)
-                    continue;
-                auto group = other->Groups.find(identity);
-                if (group == other->Groups.end())
-                    continue;
-                d.Libraries.push_back(desc.Libraries.at(group->second - 1 - desc.Miss.size()));
-                c.Owners.push_back(row.Program);
-                found = c.Groups.emplace(identity, uint32_t(1 + d.Miss.size() + c.Groups.size())).first;
-                link = true;
-                break;
-            }
-        }
+        auto key = row.Program.get();
+        auto identity = TraceCache::Identity(row, path);
+        auto found = c.Groups.find(identity);
         if (found == c.Groups.end())
         {
-            const bool  custom = key && !key->RaySurfaceSource.empty();
-            std::string header = base;
-            if (row.Dither) header += "#define DITHER_ALPHA\n";
-            if (textures && !path)
-                header.insert(header.find("#define KANS_PIPELINE"), "#define KANS_RAY_ALPHA\n");
-            std::string code = header + HitInput;
-            if (custom)
-            {
-                auto body = key->RaySurfaceSource;
-                // A material's std140 block follows the 16-byte record prefix.
-                // Preserve its field offsets and instance name (including Toon).
-                // Texture rows follow the material binding order, including gaps in
-                // descriptor binding numbers. Resolve names once, at library creation.
-                std::map<unsigned, std::string> samplers;
-                while (true)
-                {
-                    const auto sampler = body.find("uniform sampler2D ");
-                    if (sampler == std::string::npos)
-                        break;
-                    const auto start = body.rfind("layout", sampler);
-                    const auto slot  = body.find("binding", start);
-                    const auto end   = body.find(';', sampler);
-                    const auto first = body.find_first_not_of(" \t", sampler + 18);
-                    auto       name  = body.substr(first, body.find_first_of(" ;\t", first) - first);
-                    samplers.emplace(std::stoul(body.substr(body.find('=', slot) + 1)), name);
-                    body.erase(start, end - start + 1);
-                }
-                std::string index   = "materialIndex";
-                auto        uniform = body.find("uniform ");
-                if (uniform != std::string::npos && body.find('{', uniform) < body.find(';', uniform))
-                {
-                    auto start    = body.rfind("layout", uniform);
-                    auto brace    = body.find('{', uniform);
-                    auto instance = body.find_first_not_of(" \t\r\n", body.find('}', brace) + 1);
-                    index         = body[instance] == ';' ?
-                                        "kansHeader.x" :
-                                        body.substr(instance, body.find_first_of(" ;\t\r\n", instance) - instance) +
-                                            ".kansHeader.x";
-                    body.replace(start,
-                                 brace - start + 1,
-                                 "layout(shaderRecordEXT,std140) buffer MaterialRecord { uvec4 kansHeader;");
-                    ReplaceRayText(code,
-                                   "layout(shaderRecordEXT,std430) buffer Record { uint materialIndex; uint dither; };",
-                                   "#define dither " + index.substr(0, index.size() - 1) + "y");
-                }
-                if (!samplers.empty())
-                {
-                    if (!textures || samplers.size() > 11)
-                        throw std::runtime_error("Material hit samplers exceed the available texture row");
-                    unsigned slot = 0;
-                    for (const auto& [binding, name] : samplers)
-                    {
-                        const auto group = slot < 4 ? "Textures" : slot < 8 ? "EmissiveTexture" : "SurfaceTextures";
-                        code += "\n#undef " + name + "\n#define " + name +
-                                " kans_MaterialTextures[nonuniformEXT(kans_Materials[" + index + "]." + group + "[" +
-                                std::to_string(slot % 4) + "])]\n";
-                        ++slot;
-                    }
-                }
-                code += "\n#extension GL_GOOGLE_cpp_style_line_directive : enable\n" + body;
-            }
-            else if (row.Standard && textures && path)
-            {
-                std::string surface =
-#include "PathSurface.inl"
-                    ;
-                ReplaceRayText(surface, "#version 460", "");
-                ReplaceRayText(surface, "layout(local_size_x=8,local_size_y=8) in;", "");
-                code += "#define MATERIALS\n#define PATH_STANDARD\n" + surface;
-            }
-            else if (row.Standard && textures && surfaceRay)
-            {
-                // Standard's reflection override matches the shared GI hit-lighting
-                // contract. Avoid fetching lobes the current lighting does not consume.
-                code += R"(
-#define KANS_EVALUATE SurfaceRayTraced
-KansSurface SurfaceRayTraced(KansSurfaceInput i) {
-    KansSurface s=KansDefaultSurface(i);
-    KansGeometry g=sections[records[i.InstanceIndex].z+gl_GeometryIndexEXT];
-    KansStandardMaterial row=kans_Materials[materialIndex];
-    s.BaseColor=row.Parameters.BaseColor.rgb*textureLod(kans_MaterialTextures[nonuniformEXT(row.Textures.x)],i.UV0,0.).rgb;
-    s.Emission=row.Parameters.EmissiveColor*row.Parameters.EmissiveIntensity;
-    if(g.emissionTexture!=0xffffffffu)
-        s.Emission*=textureLod(kans_MaterialTextures[nonuniformEXT(g.emissionTexture)],i.UV0,0.).rgb;
-    if(row.Parameters.TransmissionEnabled>=.5) {
-        vec2 st=i.UV0*row.Parameters.UVTiling+row.Parameters.UVOffset;
-        s.Transmission=row.Parameters.TransmissionColor*row.Parameters.TransmissionStrength*
-            textureLod(kans_MaterialTextures[nonuniformEXT(row.SurfaceTextures.w)],st,0.).rgb;
-    }
-    return s;
-}
-)";
-            }
-            else if (key && !key->HasSurface)
+            if (key && !key->HasSurface)
             {
                 // Debug names can be empty or shared. Deduplicate across passes
                 // by loaded program without keeping unloaded shader data alive.
@@ -482,34 +660,17 @@ KansSurface SurfaceRayTraced(KansSurfaceInput i) {
                         CORE_WARN("Ray tracing: Base-colour proxy for {}", key->DebugName);
                 }
             }
-            RH::RayTracingHitGroup hit;
-            hit.ClosestHit =
-                compile(Stage::ClosestHit,
-                        surfaceRay ? code + HitMain :
-                                     std::string(RayHeader) +
-                                         "layout(location=0) rayPayloadInEXT float t; void main(){t=gl_HitTEXT;}");
-            if (path && row.NonCaster)
-                hit.AnyHit = compile(Stage::AnyHit, code + (row.Standard ? "#define STANDARD_ALPHA\n" : "") +
-                    "#define ANY_HIT\n#define NON_CASTER\n" + HitMain);
-            else if (custom || textures)
-                hit.AnyHit = compile(Stage::AnyHit,
-                                     (custom ? code : header + HitInput + "#define FAST_ALPHA\n") +
-                                         "#define ANY_HIT\n" + HitMain);
-            if (m_Device->GetRayTracingCapabilities().PipelineLibrary)
+            // One base-colour group per opacity variant. Retain inline material
+            // bytes so publishing a library changes only the group selection.
+            MaterialHit proxy {nullptr, 0, false, row.NonCaster, !path && textures ? uint32_t(row.Dither != 0) : 0u, {}};
+            found = c.Groups.find(TraceCache::Identity(proxy, path));
+            if ((row.Standard || (key && !key->RaySurfaceSource.empty())) && !c.Failed.count(identity))
             {
-                RH::RayTracingPipelineDesc lib;
-                lib.Library           = true;
-                lib.GroupLayouts      = d.GroupLayouts;
-                lib.PushConstantBytes = d.PushConstantBytes;
-                lib.PayloadBytes      = d.PayloadBytes;
-                lib.HitGroups.push_back(hit);
-                d.Libraries.push_back(m_Device->CreateRayTracingPipeline(lib));
+                if (std::none_of(missing.begin(), missing.end(), [&](auto& item) {
+                        return TraceCache::Identity(item, path) == identity;
+                    }))
+                    missing.push_back(row);
             }
-            else
-                d.HitGroups.push_back(hit);
-            c.Owners.push_back(row.Program);
-            found = c.Groups.emplace(identity, uint32_t(1 + d.Miss.size() + c.Groups.size())).first;
-            link  = true;
         }
         RH::ShaderRecord record {found->second};
         // Standard visibility reads the alpha row from the existing geometry
@@ -530,6 +691,116 @@ KansSurface SurfaceRayTraced(KansSurfaceInput i) {
         c.State.Pipeline = m_Device->CreateRayTracingPipeline(d);
     c.State.Table = m_Device->CreateShaderBindingTable(c.State.Pipeline, table);
     ++m_TableBuilds;
+    c.Records = std::move(table);
+    if (!missing.empty() && !c.Pending.valid())
+    {
+        auto next = std::make_shared<TraceCache>();
+        next->Path = path;
+        next->Desc = d;
+        next->Groups = c.Groups;
+        next->Owners = c.Owners;
+        c.Building = missing;
+        auto job = std::make_shared<std::packaged_task<std::shared_ptr<TraceCache>()>>(
+            [next, add, missing = std::move(missing), device = m_Device.get()] {
+                for (const auto& row : missing)
+                {
+                    auto start = std::chrono::steady_clock::now();
+                    try
+                    {
+                        add(*next, row);
+                    }
+                    catch (const std::exception& error)
+                    {
+                        next->Failed.emplace(TraceCache::Identity(row, next->Path), error.what());
+                        next->Owners.push_back(row.Program);
+                        if (Log::GetCoreLogger()) CORE_ERROR("Ray material compilation failed: {}", error.what());
+                        continue;
+                    }
+                    auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+                    ++next->Stats.Count;
+                    next->Stats.TotalMs += ms;
+                    next->Stats.LongestMs = std::max(next->Stats.LongestMs, ms);
+                }
+                next->State.Pipeline = device->CreateRayTracingPipeline(next->Desc);
+                return next;
+            });
+        c.Pending = job->get_future();
+        m_Device->QueueRayCompilation([job] { (*job)(); });
+    }
     c.Rows = m_Hits;
     return c.State;
+}
+
+bool RayTracingScene::Compiling() const
+{
+    for (auto& [pass, cache] : m_TraceCache)
+        if (cache->Pending.valid())
+            return true;
+    return false;
+}
+
+std::string RayTracingScene::HitStatus(const ShaderData& shader)
+{
+    if (!shader.RayTracingWarning.empty())
+        return "Error: " + shader.RayTracingWarning;
+    if (!shader.HasSurface)
+        return "Proxy (legacy)";
+    bool ready = false;
+    for (auto& weak : TraceCache::Active)
+        if (auto cache = weak.lock())
+            for (auto& row : cache->Rows)
+            {
+                if (!row.Program || !row.Program->HasSurface || (!row.Standard && row.Program->RaySurfaceSource.empty()) ||
+                    row.Program->RaySurfaceSource != shader.RaySurfaceSource)
+                    continue;
+                auto key = TraceCache::Identity(row, cache->Path);
+                if (auto failure = cache->Failed.find(key); failure != cache->Failed.end())
+                    return "Error: " + failure->second;
+                if (!cache->Groups.count(key))
+                    return "Compiling";
+                ready = true;
+            }
+    if (ready) return "Ready";
+    for (auto& weak : LoadedMaterials)
+        if (auto warm = weak.lock())
+            for (const auto& [key, group] : warm->Groups)
+                if (std::get<0>(key) == shader.RaySurfaceSource)
+                {
+                    if (warm->Pending.load()) return "Compiling";
+                    if (!group.ClosestHit) return "Error: hit shader preparation failed";
+                    ready = true;
+                }
+    return ready ? "Ready" : "Not loaded";
+}
+
+std::string RayTracingScene::HitSummary()
+{
+    std::set<const ShaderData*> seen;
+    unsigned pending = 0, proxy = 0, errors = 0;
+    std::set<AssetID> loaded;
+    std::set<std::string> sources;
+    for (auto& weak : LoadedMaterials)
+        if (auto warm = weak.lock())
+            for (const auto& [id, program] : warm->Programs)
+                if (loaded.insert(id).second)
+                {
+                    const auto& shader = program ? *program : GetStandardShader();
+                    sources.insert(shader.RaySurfaceSource);
+                    auto state = HitStatus(shader);
+                    pending += state == "Compiling";
+                    proxy += state == "Proxy (legacy)";
+                    errors += state.find("Error") == 0;
+                }
+    for (auto& weak : TraceCache::Active)
+        if (auto cache = weak.lock())
+            for (auto& row : cache->Rows)
+                if (row.Program && !sources.count(row.Program->RaySurfaceSource) && seen.insert(row.Program.get()).second)
+                {
+                    auto state = HitStatus(*row.Program);
+                    pending += state == "Compiling";
+                    proxy += state == "Proxy (legacy)";
+                    errors += state.find("Error") == 0;
+                }
+    return std::to_string(pending) + " compiling, " + std::to_string(proxy) +
+           " proxy, " + std::to_string(errors) + " errors";
 }

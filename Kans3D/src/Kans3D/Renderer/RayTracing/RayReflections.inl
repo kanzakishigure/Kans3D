@@ -34,15 +34,12 @@ namespace Kans
         return buffer;
     }
 
-    static std::string ReflectionShader(bool materials, bool cubeArrays)
+    static std::string ReflectionShader(bool cubeArrays)
     {
         std::string source = "#version 460\n#define KANS_RAY_GEOMETRY\n";
         if (cubeArrays)
             source += "#define REFLECTION_PROBES\n";
-        if (materials)
-            source += "#define KANS_RAY_ALPHA\n";
         source += R"(
-#include <Kans3D/RayQuery.glsl>
 #define KANS_REFLECTION
 #define KANS3D_ENGINE_GLSL
 layout(local_size_x=8,local_size_y=8) in;
@@ -323,25 +320,18 @@ void main() {
         auto& pipeline = s.Pipeline[bool(scene->m_Materials)];
         if (!pipeline)
         {
-            auto& built = GetInternalComputeShaderData(name, ReflectionShader(bool(scene->m_Materials), cubeArrays));
-            if (auto error = std::get_if<AssetError>(&built))
-                throw std::runtime_error(error->Message);
             std::vector<Handle<BindGroupLayout>> layouts {device->CreateBindGroupLayout(layout)};
             if (scene->m_Materials)
                 layouts.push_back(View.Assets->GetBindlessMaterialLayout());
-            pipeline =
-                device->CreateComputePipeline({device->CreateShader(std::get<ShaderData>(built)), layouts, 0, name});
+            pipeline = RayTracingScene::Layout({{}, layouts, 0, name});
         }
         auto rt = scene->Trace(
-            pipeline, RayTracingScene::TraceKind::Reflection, [&] { return ReflectionShader(false, cubeArrays); });
+            pipeline, RayTracingScene::TraceKind::Reflection, [&] { return ReflectionShader(cubeArrays); });
         graph.AddPass(
             name, GraphPassKind::Compute, uses, [=, nearest = state.ReflectionSampler](RenderGraphContext& c) mutable {
                 for (uint32_t i = 0; i < 3; ++i)
                     entries[9 + i] = {9 + i, {}, 0, 0, c.Texture(inputs[i]), nearest};
-                if (rt.Pipeline)
-                    c.Commands.BindRayTracingPipeline(rt.Pipeline);
-                else
-                    c.Commands.BindComputePipeline(pipeline);
+                c.Commands.BindRayTracingPipeline(rt.Pipeline);
                 c.Commands.BindGroup(c.Device.CreateBindGroup({pipeline->GetDesc().GroupLayouts.front(), entries}));
                 if (scene->m_Materials)
                 {
@@ -349,10 +339,7 @@ void main() {
                     for (auto& image : scene->m_Images)
                         c.Commands.UseBindlessTexture(image);
                 }
-                if (rt.Table)
-                    c.Commands.TraceRays(rt.Table, size.x, size.y, 1);
-                else
-                    c.Commands.Dispatch((size.x + 7) / 8, (size.y + 7) / 8, 1);
+                c.Commands.TraceRays(rt.Table, size.x, size.y, 1);
             });
         s.Pending.push_back(slot.Read);
         graph.AddPass(

@@ -1874,14 +1874,16 @@ namespace Kans
                 if (mode == SceneViewMode::PathTraced)
                 {
                     auto device = RenderHardware::FindSharedDevice();
-                    if (!device || !device->GetRayTracingCapabilities().RayQuery)
-                        unavailable = "Reference rendering requires ray queries.";
+                    if (!device || !device->GetRayTracingCapabilities().RayTracingPipeline)
+                        unavailable = "Reference rendering requires VK_KHR_ray_tracing_pipeline.";
                 }
                 if (mode == SceneViewMode::RayTracedInstances || mode == SceneViewMode::RayTracedShadowMask)
                 {
                     auto device = RenderHardware::FindSharedDevice();
-                    if (!device || !device->GetRayTracingCapabilities().RayQuery)
-                        unavailable = "Ray queries are unsupported or disabled by KANS_RAY_TRACING=0.";
+                    if (!device || (mode == SceneViewMode::RayTracedShadowMask && !device->GetRayTracingCapabilities().RayTracingPipeline))
+                        unavailable = "VK_KHR_ray_tracing_pipeline is unsupported or disabled by KANS_RAY_TRACING=0.";
+                    else if (mode == SceneViewMode::RayTracedInstances && !device->GetRayTracingCapabilities().RayQuery)
+                        unavailable = "Instance inspection requires VK_KHR_ray_query.";
                     else if (m_Scene && !m_Scene->GetRenderWorld().Settings.RayTracing.Enabled)
                         unavailable = "Ray tracing is disabled for this scene.";
                     else if (mode == SceneViewMode::RayTracedShadowMask && m_Scene &&

@@ -1,3 +1,4 @@
+#include "Kans3D/Renderer/RayTracing/RayTracingScene.h"
 #include "ShadowSettingsWidget.h"
 #include "Kans3D/RHI/Backend.h"
 #include <imgui.h>
@@ -59,7 +60,7 @@ namespace Kans
         if (PropertyGrid::Row("Method"))
         {
             const auto device = RenderHardware::FindSharedDevice();
-            const bool available = device && device->GetRayTracingCapabilities().RayQuery;
+            const bool available = device && device->GetRayTracingCapabilities().RayTracingPipeline;
             const bool ray = settings.Method == ShadowMethod::RayTraced;
             if (ImGui::BeginCombo("##ShadowMethod", ray ? "Ray Traced" : "Shadow Map"))
             {
@@ -76,10 +77,12 @@ namespace Kans
                 }
                 ImGui::EndDisabled();
                 if (!available && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                    ImGui::SetTooltip("Ray queries are unsupported or disabled by KANS_RAY_TRACING=0.");
+                    ImGui::SetTooltip("VK_KHR_ray_tracing_pipeline is unsupported or disabled by KANS_RAY_TRACING=0.");
                 ImGui::EndCombo();
             }
         }
+        if (settings.Method == ShadowMethod::RayTraced)
+            PropertyGrid::Text("Hit groups", RayTracingScene::HitSummary());
         if (area)
         {
             PropertyGrid::Text("Softness", "From light shape", true);

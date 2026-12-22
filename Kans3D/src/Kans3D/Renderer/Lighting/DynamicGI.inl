@@ -342,9 +342,6 @@ namespace Kans
                         source += "#define GI_MAPS\n";
                     if (sky)
                         source += "#define GI_SKY\n";
-                    if (scene->m_Materials)
-                        source += "#define KANS_RAY_ALPHA\n";
-                    source += "#define KANS_RAY_GEOMETRY\n#include <Kans3D/RayQuery.glsl>\n";
                 }
                 source += GIShaders::Common;
                 if (trace) source += GIShaders::HitLighting;
@@ -353,15 +350,20 @@ namespace Kans
             };
             if (!pipeline)
             {
-                auto source = makeSource();
-                auto& built = GetInternalComputeShaderData(name, source);
-                if (auto error = std::get_if<AssetError>(&built))
-                    throw std::runtime_error(error->Message);
                 std::vector<Handle<BindGroupLayout>> layouts {device->CreateBindGroupLayout(layout)};
                 if (trace && scene->m_Materials)
                     layouts.push_back(View.Assets->GetBindlessMaterialLayout());
-                pipeline = device->CreateComputePipeline(
-                    {device->CreateShader(std::get<ShaderData>(built)), layouts, sizeof(pc), name});
+                if (trace)
+                    pipeline = RayTracingScene::Layout({{}, layouts, sizeof(pc), name});
+                else
+                {
+                    auto source = makeSource();
+                    auto& built = GetInternalComputeShaderData(name, source);
+                    if (auto error = std::get_if<AssetError>(&built))
+                        throw std::runtime_error(error->Message);
+                    pipeline = device->CreateComputePipeline(
+                        {device->CreateShader(std::get<ShaderData>(built)), layouts, sizeof(pc), name});
+                }
             }
             auto rt = trace ? scene->Trace(pipeline, RayTracingScene::TraceKind::Probe, makeSource) :
                               RayTracingScene::TraceState {};

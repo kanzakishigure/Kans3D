@@ -388,23 +388,22 @@ namespace Kans
             auto& pipeline = s.Pipelines[index];
             if (!pipeline)
             {
-                std::string source = "#version 460\n";
-                if (trace)
-                {
-                    if (scene->m_Materials)
-                        source += "#define KANS_RAY_ALPHA\n";
-                    source += "#include <Kans3D/RayQuery.glsl>\n";
-                }
-                source += Common;
-                source += body;
-                const auto& built = GetInternalComputeShaderData(name, source);
-                if (auto error = std::get_if<AssetError>(&built))
-                    throw std::runtime_error(error->Message);
                 std::vector<Handle<BindGroupLayout>> layouts {device->CreateBindGroupLayout(layout)};
                 if (trace && scene->m_Materials)
                     layouts.push_back(View.Assets->GetBindlessMaterialLayout());
-                pipeline = device->CreateComputePipeline(
-                    {device->CreateShader(std::get<ShaderData>(built)), layouts, sizeof(pc), name});
+                if (trace)
+                    pipeline = RayTracingScene::Layout({{}, layouts, sizeof(pc), name});
+                else
+                {
+                    std::string source = "#version 460\n";
+                    source += Common;
+                    source += body;
+                    const auto& built = GetInternalComputeShaderData(name, source);
+                    if (auto error = std::get_if<AssetError>(&built))
+                        throw std::runtime_error(error->Message);
+                    pipeline = device->CreateComputePipeline(
+                        {device->CreateShader(std::get<ShaderData>(built)), layouts, sizeof(pc), name});
+                }
             }
             auto     group  = device->CreateBindGroup({pipeline->GetDesc().GroupLayouts.front(), entries});
             auto     rt     = trace ? scene->Trace(pipeline,

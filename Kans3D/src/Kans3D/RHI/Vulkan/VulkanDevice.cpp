@@ -3143,8 +3143,21 @@ namespace Kans::RenderHardware
                 return pipeline;
             }
             std::unordered_map<std::string, std::weak_ptr<VKRayPipeline>> RayCache;
+            void QueueRayCompilation(std::function<void()> work) override
+            {
+                Owner->CheckThread();
+                PipelineJob job([work = std::move(work)] {
+                    work();
+                    return Handle<Pipeline>{};
+                });
+                EnqueuePipeline(std::move(job));
+            }
             Handle<RayTracingPipeline> CreateRayTracingPipeline(const RayTracingPipelineDesc& d) override
             {
+                // Workers share the internally synchronized VkPipelineCache, but
+                // never access the owning thread's weak object map.
+                if (s_PipelineDevice == Owner.get())
+                    return std::make_shared<VKRayPipeline>(Owner, d);
                 Owner->CheckThread();
                 auto key = Detail::RayPipelineKey(d);
                 if (auto found = RayCache.find(key); found != RayCache.end())
@@ -3234,7 +3247,8 @@ namespace Kans::RenderHardware
             }
             Handle<Shader> CreateShader(const Kans::ShaderData& data) override
             {
-                Owner->CheckThread();
+                if (s_PipelineDevice != Owner.get())
+                    Owner->CheckThread();
                 return std::make_shared<VKShader>(Owner, data);
             }
             Handle<BindGroupLayout> CreateBindGroupLayout(const BindGroupLayoutDesc& desc) override
@@ -3341,7 +3355,12 @@ namespace Kans::RenderHardware
                     ValidatePipeline(owner, desc);
                     return std::make_shared<VKPipeline>(owner, desc);
                 });
-                auto        result = job.get_future().share();
+                auto result = job.get_future().share();
+                EnqueuePipeline(std::move(job));
+                return result;
+            }
+            void EnqueuePipeline(PipelineJob job)
+            {
                 {
                     std::lock_guard lock(PipelineQueueMutex);
                     while (PipelineWorkers.size() < 2)
@@ -3349,7 +3368,6 @@ namespace Kans::RenderHardware
                     PipelineQueue.push_back(std::move(job));
                 }
                 PipelineQueued.notify_one();
-                return result;
             }
             Handle<CommandList>     CreateCommandList() override
             {
@@ -4158,6 +4176,39 @@ namespace Kans::RenderHardware
             options.RequireCpuDevice = true;
         return CreateVulkanDevice(desc, options);
     }
+    Handle<ShaderBindingTable> RelinkShaderTable(const Handle<ShaderBindingTable>& previous,
+                                                const Handle<RayTracingPipeline>& pipeline,
+                                                const ShaderBindingTableDesc& records)
+    {
+        using namespace VulkanDetail;
+        auto& table = dynamic_cast<VKShaderTable&>(*previous);
+        auto owner = table.Memory.Owner;
+        owner->CheckThread();
+        // Command lists retain their table through retirement. Never mutate a
+        // submitted version or wait for it to retire.
+        if (previous.use_count() != 1 || table.Storage.use_count() != 1)
+            return std::make_shared<VKShaderTable>(owner, Cast<VKRayPipeline>(pipeline, owner), records);
+        auto linked = Cast<VKRayPipeline>(pipeline, owner);
+        size_t bytes = owner->Native.Rays.ShaderGroupHandleSize;
+        std::vector<uint8_t> handles(bytes * linked->Regions.size());
+        Check(RayFunction<PFN_vkGetRayTracingShaderGroupHandlesKHR>(*owner, "vkGetRayTracingShaderGroupHandlesKHR")(
+            owner->Native.Logical, linked->Native, 0, uint32_t(linked->Regions.size()), handles.size(), handles.data()));
+        auto patch = [&](unsigned region, size_t row, const ShaderRecord& record) {
+            const auto& layout = table.Regions[region];
+            Require(record.Group < linked->Regions.size() && linked->Regions[record.Group] == region &&
+                    row * layout.Stride < layout.Size, "Invalid shader record patch");
+            auto offset = layout.Offset + row * layout.Stride;
+            auto data = handles.data() + bytes * record.Group;
+            if (std::memcmp(static_cast<uint8_t*>(table.Storage->Mapped) + offset, data, bytes))
+                table.Storage->Write(offset, data, bytes);
+        };
+        patch(0, 0, records.RayGeneration);
+        for (size_t i = 0; i < records.Miss.size(); ++i) patch(1, i, records.Miss[i]);
+        for (size_t i = 0; i < records.Hit.size(); ++i) patch(2, i, records.Hit[i]);
+        for (size_t i = 0; i < records.Callable.size(); ++i) patch(3, i, records.Callable[i]);
+        table.Pipeline = std::move(linked);
+        return previous;
+    }
 } // namespace Kans::RenderHardware
 
 namespace Kans::RenderHardware::VulkanTestProbes
@@ -4190,6 +4241,12 @@ namespace Kans::RenderHardware::VulkanTestProbes
         (void)device;
         return {};
 #endif
+    }
+    void OverrideRayPipeline(const Device& device, bool enabled)
+    {
+        auto owner = dynamic_cast<const VKDevice&>(device).GetOwner();
+        owner->CheckThread();
+        owner->Native.Rays.RayTracingPipeline = enabled;
     }
     void ReportEqualCompactSize(const Device& device, bool enabled)
     {

@@ -22,6 +22,7 @@ namespace Kans::RenderHardware::VulkanTestProbes
     };
     using BuildBarrierObserver = std::function<void(const VkMemoryBarrier2&)>;
     void SetBuildBarrierObserver(const Device&, BuildBarrierObserver);
+    void OverrideRayPipeline(const Device&, bool enabled);
     void ReportEqualCompactSize(const Device&, bool enabled);
     using BarrierObserver =
         std::function<void(const std::vector<VkBufferMemoryBarrier2>&, const std::vector<VkImageMemoryBarrier2>&)>;

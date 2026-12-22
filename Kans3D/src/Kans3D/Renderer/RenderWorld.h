@@ -26,12 +26,14 @@ namespace Kans
         class VfxWorld;
     }
     class RayTracingScene;
+    struct RayMaterialPrewarm;
     struct OcclusionMap;
     // Persistent scene data. Device-specific ray tracing state is leased only on demand.
     class RenderWorld
     {
     public:
         std::shared_ptr<RayTracingScene> RayTracing, ReferenceScene;
+        std::shared_ptr<RayMaterialPrewarm> RayMaterials;
         struct DrawProxy
         {
             MeshKey   Mesh;

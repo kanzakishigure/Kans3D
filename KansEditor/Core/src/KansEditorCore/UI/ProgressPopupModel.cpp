@@ -46,6 +46,8 @@ namespace Kans::ProgressUI
                     return "Scene load failed: " + key.first.ToString() + " (" + error->Message + ")";
             if (scene->VfxError)
                 return "Scene load failed: " + scene->VfxError->Message;
+            if (scene->PendingRayMaterials)
+                return "Compiling ray tracing materials (" + std::to_string(scene->PendingRayMaterials) + ")";
             if (const auto pending = scene->PendingCount())
                 return "Loading scene: " + std::to_string(pending) + (pending == 1 ? " item" : " items");
         }

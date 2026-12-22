@@ -71,12 +71,12 @@ namespace Kans
     {
         std::vector<std::pair<UUID, AssetID>> Prefabs;
         AssetLoadRequests                     Assets;
-        size_t                                PendingVfx = 0;
+        size_t                                PendingVfx = 0, PendingRayMaterials = 0;
         std::optional<AssetError>             VfxError;
 
         size_t                                PendingCount() const;
         bool                                  HasFailures() const;
-        bool IsReady() const { return Prefabs.empty() && Assets.Items.empty() && !PendingVfx && !VfxError; }
+        bool IsReady() const { return Prefabs.empty() && Assets.Items.empty() && !PendingVfx && !PendingRayMaterials && !VfxError; }
         std::string                           Describe() const;
     };
 
@@ -502,6 +502,7 @@ namespace Kans
         std::shared_ptr<AssetChangeObserver> m_AssetChanges;
         void                                         BeginRuntime(const SceneRuntimeOptions& options);
         void                                         QueueReferencedProducts();
+        bool                                         m_QueueRayMaterials = false;
         mutable AssetLoadRequests                    m_LoadRequests;
         std::unordered_set<entt::entity>             m_PendingPrefabs;
         std::unordered_set<AssetID>                  m_QueuedPrefabProducts;

@@ -880,6 +880,10 @@ namespace Kans::RenderHardware
         virtual uint32_t                GetBindlessTextureLimit() const { return 0; }
         virtual bool                    SupportsVertexStorageWrites() const { return false; }
         virtual bool                    SupportsFragmentStorageWrites() const { return false; }
+        // Runs on the pipeline compiler pool. Only shader and ray pipeline creation
+        // may be called from this callback. Device shutdown joins the pool.
+        virtual void QueueRayCompilation(std::function<void()>)
+        { throw std::runtime_error("Ray tracing compiler unavailable"); }
         virtual Handle<RayTracingPipeline> CreateRayTracingPipeline(const RayTracingPipelineDesc&)
         { throw std::runtime_error("Ray tracing pipeline unavailable"); }
         virtual Handle<ShaderBindingTable> CreateShaderBindingTable(const Handle<RayTracingPipeline>&,

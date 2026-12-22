@@ -145,7 +145,30 @@ struct VKRayPipeline final : RayTracingPipeline
         try
         {
             ++owner->PipelineAttempts;
-            Check(create(device, VK_NULL_HANDLE, owner->PipelineCache, 1, &info, nullptr, &Native));
+            // Acceleration structures require KHR_deferred_host_operations.
+            VkDeferredOperationKHR operation = VK_NULL_HANDLE;
+            // Mesa llvmpipe 26.3.1 returns VK_SUCCESS for a non-null deferred
+            // operation and crashes after linking. Keep compilation on the
+            // same worker but use the immediate driver entry on llvmpipe.
+            if (s_PipelineDevice == owner.get() &&
+                !std::strstr(owner->Native.Properties.deviceName, "llvmpipe"))
+                Check(KANS_RT(*owner, vkCreateDeferredOperationKHR)(device, nullptr, &operation));
+            auto result = create(device, operation, owner->PipelineCache, 1, &info, nullptr, &Native);
+            if (operation)
+            {
+                if (result == VK_OPERATION_DEFERRED_KHR)
+                {
+                    do
+                    {
+                        result = KANS_RT(*owner, vkDeferredOperationJoinKHR)(device, operation);
+                    } while (result == VK_THREAD_IDLE_KHR);
+                    if (result == VK_SUCCESS || result == VK_THREAD_DONE_KHR)
+                        result = KANS_RT(*owner, vkGetDeferredOperationResultKHR)(device, operation);
+                }
+                KANS_RT(*owner, vkDestroyDeferredOperationKHR)(device, operation, nullptr);
+            }
+            if (result != VK_OPERATION_NOT_DEFERRED_KHR)
+                Check(result);
             if (explicitStack)
             {
                 auto size = KANS_RT(*owner, vkGetRayTracingShaderGroupStackSizeKHR);
