@@ -43,13 +43,29 @@ namespace Kans
             }
         }
 
+        struct Candidates
+        {
+            std::string Text;
+            int         Count = 0;
+            void        Add(const std::string& name)
+            {
+                if (Count < 40)
+                    Text += (Count ? ", " : "") + name;
+                else if (Count == 40)
+                    Text += ", ...";
+                ++Count;
+            }
+        };
+
         Entity Find(const std::string& key)
         {
             auto                                     scene = editor->m_ActiveScene;
+            Candidates                               names;
             Entity                                   result;
             std::function<void(Entity, std::string)> visit = [&](Entity e, std::string prefix) {
                 auto name = e.GetComponent<TagComponent>().Tag;
                 auto path = prefix + name;
+                names.Add(path);
                 if (key == name || key == path || key == "/" + path)
                 {
                     if (result)
@@ -62,18 +78,183 @@ namespace Kans
             for (auto root : scene->GetRootEntities())
                 visit(root, "");
             if (!result)
-                throw std::runtime_error("entity not found " + key);
+                throw std::runtime_error("entity not found '" + key + "'; entities: " + names.Text);
             return result;
         }
 
-        PanelManager::Panel& Panel(std::string name)
+        struct PanelRef
+        {
+            PanelManager*        Manager;
+            PanelManager::Panel* Entry;
+            ImGuiWindow*         Window;
+        };
+
+        PanelRef Panel(std::string name, bool visible = false)
         {
             if (name == "Inspector")
                 name = "Properties";
-            for (auto& panel : editor->m_Panels.m_Panels)
-                if (panel.Spec.Title == name || panel.Spec.ID == name)
-                    return panel;
-            throw std::runtime_error("panel not found " + name);
+            Candidates names;
+            PanelRef   result {};
+            auto       consider = [&](const std::string& title, const std::string& id, PanelRef panel) {
+                if (visible && (!panel.Window || !panel.Window->Active || panel.Window->Hidden))
+                    return;
+                names.Add(title == id ? title : title + " (" + id + ")");
+                if (name == title || name == id)
+                    result = panel;
+            };
+            auto inspect = [&](PanelManager& manager) {
+                for (auto& p : manager.m_Panels)
+                {
+                    auto window = manager.WindowName(p);
+                    if (manager.OpenDrawer() == p.Spec.ID)
+                        window = manager.DrawerWindowName(p.Spec.ID);
+                    else if (manager.IsInSidebar(p.Spec.ID))
+                        window = manager.SidebarWindowName(p.Spec.ID);
+                    consider(p.Spec.Title, p.Spec.ID, {&manager, &p, ImGui::FindWindowByName(window.c_str())});
+                }
+            };
+            for (auto* asset : editor->AssetEditors())
+            {
+                if (asset->Active() || asset->MainActive())
+                    inspect(asset->Panels());
+                if (visible && asset->Active())
+                    consider(
+                        asset->GetConfig().Title, asset->GetConfig().Kind, {nullptr, nullptr, asset->HostWindow()});
+            }
+            inspect(editor->m_Panels);
+            if (!result.Entry && !result.Window)
+                throw std::runtime_error("panel not found '" + name + "'; panels: " + names.Text);
+            return result;
+        }
+
+        static std::string Label(std::string text)
+        {
+            if (auto suffix = text.find("##"); suffix != std::string::npos)
+                text.resize(suffix);
+            auto pos = text.rfind(" (");
+            if (pos != std::string::npos && text.back() == ')' && pos + 3 < text.size() &&
+                text.find_first_not_of("0123456789", pos + 2) == text.size() - 1)
+                text.resize(pos);
+            return text;
+        }
+
+        CaptureControls::Item Locate(const Json& s)
+        {
+            std::vector<CaptureControls::Item> items;
+            struct Reset
+            {
+                ~Reset() { CaptureControls::Items = nullptr; }
+            } reset;
+            CaptureControls::Items = &items;
+            Frame();
+            auto                  scope  = s.value("panel", "");
+            auto*                 panel  = scope.empty() ? nullptr : Panel(scope, true).Window;
+            auto                  label  = s.at("label").get<std::string>();
+            auto                  key    = Label(label);
+            bool                  scroll = s.at("type") == "scrollTo";
+            Candidates            names, matches;
+            CaptureControls::Item found {};
+            for (auto& item : items)
+            {
+                auto* window = item.Window;
+                while (window->Flags & ImGuiWindowFlags_ChildWindow && window->ParentWindow && !window->DockIsActive)
+                    window = window->ParentWindow;
+                if (panel && window != panel)
+                    continue;
+                if (window->Hidden || (!scroll && !item.Key) || item.Label.empty())
+                    continue;
+                names.Add(item.Label);
+                if (Label(item.Label) == key)
+                {
+                    found = item;
+                    matches.Add(window->Name);
+                }
+            }
+            std::string kind = scroll ? "label" : "group";
+            if (!found.Window)
+                throw std::runtime_error(kind + " not found '" + label + "'; " + kind + "s in " +
+                                         (scope.empty() ? "visible panels" : scope) + ": " + names.Text);
+            if (matches.Count > 1)
+                throw std::runtime_error("ambiguous " + kind + " '" + label + "' in " + matches.Text);
+            return found;
+        }
+
+        void Scroll(const Json& s)
+        {
+            auto  item    = Locate(s);
+            float initial = item.Y;
+            auto  align   = s.value("align", "top");
+            float ratio   = align == "center" ? 0.5f : align == "bottom" ? 1.f : 0.f;
+            // A card is an auto-sized child. Scroll its enclosing list, then any outer scroll regions.
+            for (auto* w = item.Window; w; w = w->ParentWindow)
+            {
+                if (w->ScrollMax.y > 0 && !(w->ChildFlags & ImGuiChildFlags_AutoResizeY))
+                {
+                    float offset = (w->InnerRect.GetHeight() - item.Height) * ratio;
+                    ImGui::SetScrollY(w, w->Scroll.y + item.Y - w->InnerRect.Min.y - offset);
+                    item = Locate(s);
+                }
+                if (!(w->Flags & ImGuiWindowFlags_ChildWindow) || w->DockIsActive)
+                    break;
+            }
+            CORE_INFO("Scrolled {} y {} {} {}", item.Label, initial, item.Y, item.Height);
+        }
+
+        void LayoutAsset(const Json& s, const Path& path)
+        {
+            auto         dock     = s.value("dock", "");
+            bool         floating = dock == "floating";
+            ImGuiWindow* window   = nullptr;
+            if (s.value("editor", "") == "importSettings" || path.extension() == ".timeline")
+            {
+                auto id = s.value("editor", "") == "importSettings" ? PanelID::AssetImporter : PanelID::Timeline;
+                if (dock == "tab")
+                    editor->m_Panels.DockInLayout(id);
+                Frame(2);
+                window = Panel(id, true).Window;
+                if (floating)
+                    ImGui::SetWindowDock(window, 0, ImGuiCond_Always);
+            }
+            else
+            {
+                auto* asset = path.extension() == ".material" ? &editor->m_MaterialEditor.Window() :
+                                                                &editor->m_Controllers.Window();
+                auto  host  = asset->HostOf(path);
+                if (!host)
+                    throw std::runtime_error("asset editor did not open");
+                auto target = dock.empty() ? *host :
+                              floating     ? AssetEditorHost::NewWindow :
+                                             AssetEditorHost::MainWindow;
+                if (*host != target)
+                    asset->Move(asset->Find(path), target);
+                asset->ShowLayoutIn(target);
+                for (int attempt = 0; attempt < 16; ++attempt)
+                {
+                    Frame();
+                    if (asset->LayoutFrame() == ImGui::GetFrameCount() && asset->LayoutHost() == target)
+                        break;
+                    if (attempt == 15)
+                        throw std::runtime_error("asset editor layout unavailable");
+                }
+                window = asset->HostWindow();
+            }
+            if (s.contains("rect"))
+            {
+                auto& r = s["rect"];
+                int   x = r["x"], y = r["y"], width = r["width"], height = r["height"];
+                if (!window || x + width > session.Width || y + height > session.Height)
+                    throw std::runtime_error("floating rect outside canvas");
+                ImGui::SetWindowPos(window, {float(x), float(y)});
+                ImGui::SetWindowSize(window, {float(width), float(height)});
+            }
+            Frame(2);
+            if (s.contains("rect"))
+            {
+                auto& r = s["rect"];
+                if (window->Pos.x != r["x"].get<float>() || window->Pos.y != r["y"].get<float>() ||
+                    window->Size.x != r["width"].get<float>() || window->Size.y != r["height"].get<float>())
+                    throw std::runtime_error("could not place floating editor at requested rect");
+            }
         }
 
         void Save(const Json& s)
@@ -89,16 +270,7 @@ namespace Kans
                 auto& c = s["crop"];
                 if (c.contains("panel"))
                 {
-                    auto& panels = editor->m_Panels;
-                    auto& p      = Panel(c["panel"]);
-                    auto  name   = panels.WindowName(p);
-                    if (panels.OpenDrawer() == p.Spec.ID)
-                        name = panels.DrawerWindowName(p.Spec.ID);
-                    else if (panels.IsInSidebar(p.Spec.ID))
-                        name = panels.SidebarWindowName(p.Spec.ID);
-                    auto* window = ImGui::FindWindowByName(name.c_str());
-                    if (!window || !window->Active || window->Hidden)
-                        throw std::runtime_error("panel not visible " + p.Spec.Title);
+                    auto* window = Panel(c["panel"], true).Window;
                     x      = int(window->Pos.x);
                     y      = int(window->Pos.y);
                     width  = int(window->Size.x);
@@ -252,6 +424,11 @@ namespace Kans
                     e.m_Controllers.Open(path);
                 else
                     throw std::runtime_error("unsupported asset editor");
+                if (type == "openAssetEditor")
+                {
+                    LayoutAsset(s, path);
+                    return;
+                }
             }
             else if (type == "layout")
             {
@@ -289,26 +466,25 @@ namespace Kans
                 e.m_HierarchyPanel.SetSelected(Find(s.at(s.contains("path") ? "path" : "name")));
             else if (type == "openPanel" || type == "focusPanel" || type == "closePanel")
             {
-                auto& p = Panel(s.at("name"));
+                auto panel = Panel(s.at("name"));
+                auto& p = *panel.Entry;
                 if (type == "closePanel")
                 {
                     if (!p.Spec.Closable)
                         throw std::runtime_error("cannot close " + p.Spec.Title);
-                    panels.Close(p.Spec.ID);
+                    panel.Manager->Close(p.Spec.ID);
                 }
                 else
-                    panels.Open(p.Spec.ID);
+                    panel.Manager->Open(p.Spec.ID);
             }
             else if (type == "expandGroup" || type == "collapseGroup")
             {
-                CaptureControls::Expand = type == "expandGroup";
-                CaptureControls::Found  = false;
-                CaptureControls::Group  = s.at("label");
-                Frame();
-                CaptureControls::Group.clear();
-                if (!CaptureControls::Found)
-                    throw std::runtime_error("group not found " + s.at("label").get<std::string>());
+                auto item = Locate(s);
+                item.Storage->SetBool(item.Key, type == "expandGroup");
+                Frame(); // Let auto-sized cards update before the next lookup.
             }
+            else if (type == "scrollTo")
+                Scroll(s);
             else if (type == "setViewMode")
             {
                 const std::vector<std::string> modes {"Lit",

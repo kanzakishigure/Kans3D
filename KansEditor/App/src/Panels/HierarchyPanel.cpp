@@ -1,3 +1,4 @@
+#include "../CaptureControls.h"
 #include "HierarchyPanel.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -398,6 +399,8 @@ namespace Kans
         if (hidden)
             text.w *= 0.6f;
         ImGui::PushStyleColor(ImGuiCol_Text, text);
+        if (CaptureControls::Items && !(flags & ImGuiTreeNodeFlags_Leaf))
+            CaptureControls::Record(name.c_str(), ImGui::GetID(reinterpret_cast<void*>(uintptr_t(uint64_t(id)))));
         const bool open = ImGui::TreeNodeEx(reinterpret_cast<void*>(uintptr_t(uint64_t(id))),
                                             flags,
                                             "%s  %s",

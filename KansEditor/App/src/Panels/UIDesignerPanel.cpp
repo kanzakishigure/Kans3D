@@ -1,3 +1,4 @@
+#include "../CaptureControls.h"
 #include "UIDesignerPanel.h"
 #include <imgui_internal.h>
 #include <algorithm>
@@ -747,6 +748,8 @@ namespace Kans
             const std::string label = std::string(TypeIcon(w.Type)) + "  " + w.Name;
             if (!w.Visible)
                 ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().TextOff);
+            if (CaptureControls::Items && !(flags & ImGuiTreeNodeFlags_Leaf))
+                CaptureControls::Record(label.c_str(), ImGui::GetID("##node"));
             const bool open = ImGui::TreeNodeEx("##node", flags, "%s", label.c_str());
             if (!w.Visible)
                 ImGui::PopStyleColor();

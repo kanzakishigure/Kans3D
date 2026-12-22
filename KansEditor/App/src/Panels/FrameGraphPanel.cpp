@@ -1,3 +1,4 @@
+#include "../CaptureControls.h"
 #include "FrameGraphPanel.h"
 #include <algorithm>
 #include <cmath>
@@ -535,7 +536,7 @@ namespace Kans
             if (stats && stats->Draws)
                 ImGui::Text("%llu draws, %llu triangles", (unsigned long long)stats->Draws->DrawCalls,
                             (unsigned long long)stats->Draws->Triangles);
-            if (ImGui::TreeNodeEx("Resources", ImGuiTreeNodeFlags_DefaultOpen))
+            if (CaptureControls::Tree("Resources", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 for (const auto& use : pass->Uses)
                     if (use.Texture < m_Resources.size())
@@ -570,7 +571,7 @@ namespace Kans
                                 resource->PhysicalSlot != uint32_t(-1) ?
                                     (", aliased slot " + std::to_string(resource->PhysicalSlot)).c_str() :
                                     "");
-            if (!pass && ImGui::TreeNodeEx("Used by", ImGuiTreeNodeFlags_DefaultOpen))
+            if (!pass && CaptureControls::Tree("Used by", ImGuiTreeNodeFlags_DefaultOpen))
             {
                 for (const auto& access : resource->DeclaredAccesses)
                     if (access.Pass < m_Passes.size())

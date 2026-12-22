@@ -1,3 +1,4 @@
+#include "../CaptureControls.h"
 #include "RagdollEditorPanel.h"
 #include <imgui.h>
 #include <algorithm>
@@ -611,6 +612,8 @@ namespace Kans
             std::string label = bone;
             if (body)
                 label = std::string(ICON_FA_CAPSULES " ") + label;
+            if (CaptureControls::Items && !(flags & ImGuiTreeNodeFlags_Leaf))
+                CaptureControls::Record(label.c_str(), ImGui::GetID("##bone"));
             const bool open = ImGui::TreeNodeEx("##bone", flags, "%s", label.c_str());
             if (constraint)
             {

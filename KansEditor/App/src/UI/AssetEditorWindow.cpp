@@ -1,4 +1,5 @@
 #include "AssetEditorWindow.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include <algorithm>
 #include <cfloat>
 #include <cstring>
@@ -1313,7 +1314,8 @@ namespace Kans
         const ImGuiViewport* main = ImGui::GetMainViewport();
         ImGui::SetNextWindowSize(FirstSize(main->WorkSize), ImGuiCond_FirstUseEver);
         ImGui::SetNextWindowPos(main->GetCenter(), ImGuiCond_FirstUseEver, {0.5f, 0.5f});
-        ImGui::SetNextWindowSizeConstraints(MinimumSize(), {FLT_MAX, FLT_MAX});
+        if (!OffscreenSession::Current)
+            ImGui::SetNextWindowSizeConstraints(MinimumSize(), {FLT_MAX, FLT_MAX});
         const ImGuiIO& io = ImGui::GetIO();
         if (m_Focus)
         {

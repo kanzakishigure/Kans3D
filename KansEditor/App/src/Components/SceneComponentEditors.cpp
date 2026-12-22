@@ -1,3 +1,4 @@
+#include "../CaptureControls.h"
 #include "Kans3D/Scene/VolumeProfile.h"
 #include "Kans3D/Renderer/OcclusionMap.h"
 #include "Kans3D/Renderer/RenderWorld.h"
@@ -313,7 +314,7 @@ namespace Kans::ComponentEditors
             }
         });
         if (entity.GetComponent<VolumeComponent>().CaptureOcclusion && ui.GetScene() &&
-            ImGui::TreeNode("Occlusion depth preview"))
+            CaptureControls::Tree("Occlusion depth preview"))
         {
             auto& world = ui.GetScene()->GetRenderWorld();
             world.Synchronize(false);

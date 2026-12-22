@@ -1,3 +1,4 @@
+#include "../CaptureControls.h"
 #include "ContentBrowserPanel.h"
 #include <imgui_internal.h>
 #include <algorithm>
@@ -1155,6 +1156,8 @@ namespace Kans
         const std::string id    = directory.generic_u8string();
         const float       icon  = ImGui::GetFontSize();
         const float       start = ImGui::GetCursorScreenPos().x;
+        if (CaptureControls::Items && !(flags & ImGuiTreeNodeFlags_Leaf))
+            CaptureControls::Record(label.c_str(), ImGui::GetID(id.c_str()));
         const bool        open  = ImGui::TreeNodeEx(
             id.c_str(), flags, "%s%s", IconSpace(icon + EditorTheme::Px(6.0f)).c_str(), label.c_str());
         // The current folder and expanded folders show the open folder.
@@ -1788,7 +1791,7 @@ namespace Kans
             }
             PropertyGrid::EndGroup();
         }
-        if (status->Products && m_Registry && ImGui::TreeNode("Products"))
+        if (status->Products && m_Registry && CaptureControls::Tree("Products"))
         {
             for (const auto& record : m_Registry->GetAllProducts())
                 if (record.Target == EditorAssetTarget && !record.IsMeshAlias() &&

@@ -1,3 +1,4 @@
+#include "../CaptureControls.h"
 #include "ProductImportPanel.h"
 #include <imgui.h>
 #include <algorithm>
@@ -690,7 +691,7 @@ namespace Kans
             {
                 ImGui::PushID(name.c_str());
                 const auto label = (name.empty() ? "(unnamed)" : name) + " LODs";
-                if (ImGui::TreeNode(label.c_str()))
+                if (CaptureControls::Tree(label.c_str()))
                 {
                     const auto enabledKey = "mesh.lod.enabled." + name;
                     bool       enabled    = m_Draft.Get(enabledKey) != "false";

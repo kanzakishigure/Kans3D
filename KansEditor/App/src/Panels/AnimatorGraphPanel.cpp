@@ -1,3 +1,4 @@
+#include "../CaptureControls.h"
 #include "AnimatorGraphPanel.h"
 #include <imgui_internal.h>
 #include <algorithm>
@@ -1201,6 +1202,8 @@ namespace Kans
         {
             auto& preset = controller.Expressions[e];
             ImGui::PushID(int(e));
+            if (CaptureControls::Items)
+                CaptureControls::Record(preset.Name.c_str(), ImGui::GetID("##preset"));
             const bool open = ImGui::TreeNodeEx("##preset", ImGuiTreeNodeFlags_DefaultOpen, "%s", preset.Name.c_str());
             ImGui::SameLine();
             if (ImGui::SmallButton(ICON_FA_TRASH))

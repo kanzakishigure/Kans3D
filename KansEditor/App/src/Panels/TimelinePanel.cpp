@@ -1,3 +1,4 @@
+#include "../CaptureControls.h"
 #include "TimelinePanel.h"
 #include <imgui_internal.h>
 #include <algorithm>
@@ -2961,6 +2962,8 @@ namespace Kans
                         ImGui::TableNextRow();
                         ImGui::TableSetColumnIndex(0);
                         bool leaf = children[j + 1].empty();
+                        if (CaptureControls::Items && !leaf)
+                            CaptureControls::Record(joint.Name.c_str(), ImGui::GetID("##joint"));
                         bool expanded =
                             ImGui::TreeNodeEx("##joint",
                                               ImGuiTreeNodeFlags_DefaultOpen | ImGuiTreeNodeFlags_OpenOnArrow |

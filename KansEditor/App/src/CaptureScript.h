@@ -42,15 +42,43 @@ namespace Kans::Capture
             {
                 auto type = Required(step, "type");
                 if (type == "openProject" || type == "openScene" || type == "selectAsset" || type == "openAssetEditor")
+                {
                     Required(step, "path");
+                    if (type == "openAssetEditor")
+                    {
+                        auto dock = step.value("dock", "");
+                        if (step.contains("dock") && dock != "floating" && dock != "tab")
+                            throw std::runtime_error("invalid dock");
+                        if (step.contains("rect"))
+                        {
+                            if (dock != "floating")
+                                throw std::runtime_error("rect requires floating dock");
+                            auto& rect = step["rect"];
+                            Size(rect);
+                            for (auto key : {"x", "y"})
+                                if (!rect.at(key).is_number_integer() || rect[key] < 0 || rect[key] > 16384)
+                                    throw std::runtime_error("invalid rect origin");
+                        }
+                    }
+                }
                 else if (type == "layout")
                     Required(step, step.contains("path") ? "path" : "preset");
                 else if (type == "theme" || type == "openPanel" || type == "focusPanel" || type == "closePanel")
                     Required(step, "name");
                 else if (type == "selectEntity")
                     Required(step, step.contains("path") ? "path" : "name");
-                else if (type == "expandGroup" || type == "collapseGroup")
+                else if (type == "expandGroup" || type == "collapseGroup" || type == "scrollTo")
+                {
                     Required(step, "label");
+                    if (step.contains("panel"))
+                        Required(step, "panel");
+                    if (type == "scrollTo")
+                    {
+                        auto align = step.value("align", "top");
+                        if (align != "top" && align != "center" && align != "bottom")
+                            throw std::runtime_error("invalid align");
+                    }
+                }
                 else if (type == "captureSize" || type == "windowSize" || type == "setViewportSize")
                     Size(step);
                 else if (type == "scale")

@@ -1,3 +1,4 @@
+#include "CaptureControls.h"
 #include "Components/ComponentEditors.h"
 #include "UI/PropertyGrid.h"
 #include <fstream>
@@ -284,7 +285,7 @@ namespace Kans
             ImGui::SameLine();
             if (created)
                 ImGui::SetNextItemOpen(true);
-            if (!path.empty() && ImGui::TreeNode("Edit inline"))
+            if (!path.empty() && CaptureControls::Tree("Edit inline"))
             {
                 if (path != m_VolumePath)
                     OpenVolumeProfile(path, true);

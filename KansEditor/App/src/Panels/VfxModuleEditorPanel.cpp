@@ -1,3 +1,4 @@
+#include "../CaptureControls.h"
 #include "VfxModuleEditorPanel.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -743,7 +744,7 @@ namespace Kans
                 else if (ImGui::IsItemDeactivated())
                     m_RenameFrom.clear();
             }
-            else if (ImGui::TreeNodeEx(short_.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen |
+            else if (CaptureControls::Tree(short_.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen |
                                                            ImGuiTreeNodeFlags_FramePadding))
             {
                 ImGui::Indent();

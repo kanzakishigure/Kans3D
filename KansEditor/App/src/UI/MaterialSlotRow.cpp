@@ -1,4 +1,5 @@
 #include "MaterialSlotRow.h"
+#include "../CaptureControls.h"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <algorithm>
@@ -34,6 +35,7 @@ namespace Kans::Widgets
         ImGui::BeginGroup();
 
         const ImVec2 at = ImGui::GetCursorScreenPos(), end {at.x + side, at.y + side};
+        CaptureControls::Record(title.c_str(), 0, side);
         ImGui::Dummy({side, side});
         draw->AddRectFilled(at, end, ImGui::GetColorU32(colors.Inset), style.FrameRounding);
         if (const auto texture = ui.MaterialThumbnail(current))

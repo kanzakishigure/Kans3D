@@ -9,6 +9,14 @@
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "EditorIcons.h"
 
+void Kans::CaptureControls::Record(const char* label, ImGuiID key, float height)
+{
+    if (Items && label[0])
+        Items->push_back({std::string(label, ImGui::FindRenderedTextEnd(label)), ImGui::GetCurrentWindowRead(),
+                          key ? ImGui::GetStateStorage() : nullptr, key, ImGui::GetCursorScreenPos().y,
+                          height ? height : ImGui::GetFrameHeight()});
+}
+
 namespace Kans::PropertyGrid
 {
     namespace
@@ -152,12 +160,6 @@ namespace Kans::PropertyGrid
         const ImGuiID openID    = ImGui::GetID("##open");
         const ImGuiID shownID   = ImGui::GetID("##shown");
         bool          open      = storage->GetBool(openID, options.DefaultOpen);
-        if (!CaptureControls::Group.empty() && ImGui::GetCurrentWindow()->RootWindow->ID == ImHashStr("###Properties") &&
-            CaptureControls::Group == std::string(title, ImGui::FindRenderedTextEnd(title)))
-        {
-            CaptureControls::Found = true;
-            storage->SetBool(openID, open = CaptureControls::Expand);
-        }
         // While filtering, a card whose rows all failed the filter last frame keeps only its header.
         const bool    empty     = IsFiltering() && storage->GetInt(shownID, 1) == 0;
         g.CardID                = shownID;
@@ -169,6 +171,7 @@ namespace Kans::PropertyGrid
         g.CardMin = ImGui::GetCursorScreenPos();
 
         const float headerHeight = ImGui::GetFrameHeight() + Px(6.0f);
+        CaptureControls::Record(title, openID, headerHeight);
         const std::string label = std::string(icon) + "  " + title;
 
         ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0, 0, 0, 0)); // The outline is drawn behind the child.
@@ -265,12 +268,6 @@ namespace Kans::PropertyGrid
         const ImGuiID modifiedID = ImGui::GetID("##modified");
         const ImGuiID shownID    = ImGui::GetID("##shown");
         bool          open       = storage->GetBool(openID, defaultOpen);
-        if (!CaptureControls::Group.empty() && ImGui::GetCurrentWindow()->RootWindow->ID == ImHashStr("###Properties") &&
-            CaptureControls::Group == std::string(title, ImGui::FindRenderedTextEnd(title)))
-        {
-            CaptureControls::Found = true;
-            storage->SetBool(openID, open = CaptureControls::Expand);
-        }
         if (toggled)
             *toggled = false;
         // While filtering every group opens, and one that matched nothing last frame keeps
@@ -306,6 +303,7 @@ namespace Kans::PropertyGrid
         const float  width  = ImGui::GetContentRegionAvail().x;
         ImGui::Dummy({0, Px(2.0f)});
         const ImVec2 at = ImGui::GetCursorScreenPos();
+        CaptureControls::Record(title, openID);
         ImGui::SetNextItemAllowOverlap();
         if (ImGui::InvisibleButton("##heading", {width, height}))
         {
@@ -477,6 +475,7 @@ namespace Kans::PropertyGrid
         g.GroupModified += modified;
 
         const auto&  p      = EditorTheme::Colors();
+        CaptureControls::Record(label);
         const ImVec2 start  = ImGui::GetCursorScreenPos();
         const float  height = ImGui::GetFrameHeight();
         // Nested groups step in, so their rows end at the narrower region.

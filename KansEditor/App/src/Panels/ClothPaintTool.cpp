@@ -1,3 +1,4 @@
+#include "../CaptureControls.h"
 #include "ClothPaintTool.h"
 #include <imgui_internal.h>
 #include <algorithm>
@@ -460,7 +461,7 @@ namespace Kans
             ImGui::SameLine();
             ImGui::Checkbox("Backstop", &m_ShowBackstop);
             // Import a vertex colour channel into the active map (meshes imported without the cloth option).
-            if (ImGui::TreeNodeEx("Import", ImGuiTreeNodeFlags_SpanAvailWidth))
+            if (CaptureControls::Tree("Import", ImGuiTreeNodeFlags_SpanAvailWidth))
             {
                 const char* channels[] = {"R", "G", "B", "A"};
                 ImGui::SetNextItemWidth(Px(60.0f));
