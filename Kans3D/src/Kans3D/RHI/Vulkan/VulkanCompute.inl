@@ -237,6 +237,8 @@ void RecordTrace(const Handle<ShaderBindingTable>& handle, uint32_t x, uint32_t 
     Require(BoundRay == table->Pipeline, "Shader table must match bound ray pipeline");
     PrepareDispatch(BoundRay, BoundRay->Bindings, args, table);
     Recorded.push_back([=](Execution& e) {
+        if (table->Pipeline->StackBytes)
+            KANS_RT(*e.Owner, vkCmdSetRayTracingPipelineStackSizeKHR)(e.Native, table->Pipeline->StackBytes);
         const auto* r = table->Native.data();
         if (args)
             KANS_RT(*e.Owner, vkCmdTraceRaysIndirectKHR)(e.Native, r, r+1, r+2, r+3, Address(*args) + offset);

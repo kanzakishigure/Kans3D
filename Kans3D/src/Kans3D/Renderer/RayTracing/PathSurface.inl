@@ -1,6 +1,8 @@
 R"(
 #version 460
+#ifndef KANS_PIPELINE
 #extension GL_EXT_ray_query : require
+#endif
 #extension GL_EXT_buffer_reference2 : require
 #define KANS_PATH
 #include <Kans3D/RainExposure.glsl>
@@ -13,13 +15,11 @@ R"(
 #endif
 struct Surface { mat4 model; uvec4 data; };
 layout(set=0,binding=4,std430) readonly buffer Instances { Surface surfaces[]; };
-uint rng;
-uint pcg(uint v) {
-    uint s=v*747796405u+2891336453u;
-    uint x=((s>>((s>>28u)+4u))^s)*277803737u;
-    return (x>>22u)^x;
-}
-float random01(){return float(pcg(rng++)>>8u)*(1./16777216.);}
+#ifndef KANS_PIPELINE
+)"
+#include "PathRandom.inl"
+R"(
+#endif
 #include <Kans3D/RayQuery.glsl>
 layout(local_size_x=8,local_size_y=8) in;
 layout(set=0,binding=0) uniform accelerationStructureEXT scene;
@@ -61,16 +61,24 @@ vec3 vertex(uint k,uint i){
     KansGeometry g=sections[k];
     return (surfaces[k].model*vec4(read3(g.vertices,KansVertex(g,i)*g.stride/4),1)).xyz;
 }
-struct BSDF {vec3 n,coatN,base,emission,sheen; float metal,alpha,coat,coatA,sheenR,puddle,transmission; vec3 backlight; float skyScale;};
+struct BSDF {vec3 n,coatN,base,emission,sheen; float metal,alpha,coat,coatA,sheenR,puddle,transmission; vec3 backlight; float skyScale; vec3 f0;};
 #ifdef MATERIALS
 #define TEX(id,uv) textureLod(kans_MaterialTextures[nonuniformEXT(id)],uv,0.)
+uint pathMaterial(uint k){
+#ifdef PATH_STANDARD
+    return materialIndex;
+#else
+    return surfaces[k].data.x;
+#endif
+}
 vec2 coords(uint k,uint i,vec3 w){
     KansGeometry g=sections[k];
     vec2 uv=KansUV(g,i)*w.x+KansUV(g,i+1)*w.y+KansUV(g,i+2)*w.z;
-    KansStandardParameters p=kans_Materials[surfaces[k].data.x].Parameters;
+    KansStandardParameters p=kans_Materials[pathMaterial(k)].Parameters;
     return uv*p.UVTiling+p.UVOffset;
 }
 #endif
+#if !defined(KANS_PIPELINE) || defined(PATH_STANDARD)
 BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v,vec3 world){
     KansGeometry g=sections[k];
     vec3 n=vec3(0);
@@ -87,10 +95,10 @@ BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v,vec3 world){
     mat3 m=mat3(surfaces[k].model);
     n=normalize(transpose(inverse(m))*n);
     if(dot(n,v)<0.) n=-n;
-    BSDF b=BSDF(n,n,g.baseColor.rgb,g.emission.rgb*g.emission.a,vec3(0),-1.,1.,0.,1.,1.,0.,1.,vec3(0),env.y);
+    BSDF b=BSDF(n,n,g.baseColor.rgb,g.emission.rgb*g.emission.a,vec3(0),-1.,1.,0.,1.,1.,0.,1.,vec3(0),env.y,vec3(.04));
 #ifdef MATERIALS
-    if(surfaces[k].data.x!=0xffffffffu){
-        KansStandardMaterial r=kans_Materials[surfaces[k].data.x];
+    if(pathMaterial(k)!=0xffffffffu){
+        KansStandardMaterial r=kans_Materials[pathMaterial(k)];
         KansStandardParameters p=r.Parameters;
         vec2 uv=coords(k,first,w);
         if(p.TransmissionEnabled>=.5)
@@ -107,10 +115,15 @@ BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v,vec3 world){
         vec3 norm=TEX(r.Textures.y,uv).xyz*2.-1.;
         if(norm.z==-1.)norm.z=sqrt(max(0.,1.-dot(norm.xy,norm.xy)));
         norm.xy*=p.NormalStrength;
-        vec3 detail=TEX(r.SurfaceTextures.y,uv*p.DetailUVTiling).xyz*2.-1.;
-        if(detail.z==-1.)detail.z=sqrt(max(0.,1.-dot(detail.xy,detail.xy)));
-        detail.xy*=p.DetailNormalStrength;
-        if(p.DetailNormalStrength>0.)norm=KansBlendDetailNormal(norm,detail);
+#ifdef PATH_STANDARD
+        if(p.DetailNormalStrength>0.)
+#endif
+        {
+            vec3 detail=TEX(r.SurfaceTextures.y,uv*p.DetailUVTiling).xyz*2.-1.;
+            if(detail.z==-1.)detail.z=sqrt(max(0.,1.-dot(detail.xy,detail.xy)));
+            detail.xy*=p.DetailNormalStrength;
+            if(p.DetailNormalStrength>0.)norm=KansBlendDetailNormal(norm,detail);
+        }
         b.n=normalize(basis*norm);
         float wet=clamp(p.Wetness+options.w*KansRainExposure(world)*p.ReceiveSceneWetness,0.,1.);
         b.puddle=smoothstep(min(p.PuddleLevel,.99999),1.,wet)*smoothstep(.6,.95,n.y)*TEX(r.SurfaceTextures.z,uv).r;
@@ -118,19 +131,68 @@ BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v,vec3 world){
         if(env.y!=background.w)
             b.skyScale=mix(env.y,background.w,1.-smoothstep(.045,.2,roughness));
         b.alpha=square(clamp(roughness,.045,1.));
-        vec2 coat=TEX(r.EmissiveTexture.y,uv).rg;
-        b.coat=p.ClearcoatStrength*coat.r;
-        b.coatA=square(clamp(p.ClearcoatRoughness*coat.g,.045,1.));
-        b.coatN=normalize(basis*(TEX(r.EmissiveTexture.z,uv).xyz*2.-1.));
-        vec4 sheen=TEX(r.EmissiveTexture.w,uv);
-        b.sheen=p.SheenColor*sheen.rgb;
-        b.sheenR=p.SheenRoughness*sheen.a;
+#ifdef PATH_STANDARD
+        if(p.ClearcoatStrength!=0.)
+#endif
+        {
+            vec2 coat=TEX(r.EmissiveTexture.y,uv).rg;
+            b.coat=p.ClearcoatStrength*coat.r;
+            b.coatA=square(clamp(p.ClearcoatRoughness*coat.g,.045,1.));
+            b.coatN=normalize(basis*(TEX(r.EmissiveTexture.z,uv).xyz*2.-1.));
+        }
+#ifdef PATH_STANDARD
+        if(any(notEqual(p.SheenColor,vec3(0))))
+#endif
+        {
+            vec4 sheen=TEX(r.EmissiveTexture.w,uv);
+            b.sheen=p.SheenColor*sheen.rgb;
+            b.sheenR=p.SheenRoughness*sheen.a;
+        }
+#ifndef PATH_STANDARD
         float peak=max(max(b.sheen.r,b.sheen.g),b.sheen.b);
         if(peak>0.)b.transmission=1.-peak*textureLod(brdfLut,vec2(max(dot(b.n,v),0.),b.sheenR),0.).b;
+#endif
     }
 #endif
     return b;
 }
+#endif
+#ifdef PATH_STANDARD
+#define KANS_EVALUATE pathSurface
+KansSurface pathSurface(KansSurfaceInput i){
+    uint k=records[i.InstanceIndex].z+gl_GeometryIndexEXT;
+    vec3 w=vec3(1.-bary.x-bary.y,bary);
+    BSDF b=surfaceAt(k,3u*gl_PrimitiveID,w,i.ViewDirection,i.WorldPosition);
+    KansSurface s=KansDefaultSurface(i);
+    s.Normal=b.n;
+    s.CoatNormal=b.coatN;
+    s.BaseColor=b.base;
+    s.Emission=b.emission;
+    s.Sheen=b.sheen;
+    s.Metallic=b.metal;
+    s.Roughness=sqrt(b.alpha);
+    s.Coat=b.coat;
+    s.CoatRoughness=sqrt(b.coatA);
+    s.SheenRoughness=b.sheenR;
+    s.Puddle=b.puddle;
+    s.Transmission=b.backlight;
+    KansStandardMaterial row=kans_Materials[materialIndex];
+    s.Opacity=row.Parameters.BaseColor.a*TEX(row.Textures.x,coords(k,3u*gl_PrimitiveID,w)).a;
+    return s;
+}
+#endif
+#ifdef KANS_HIT_LIGHTING
+BSDF pathBSDF(vec3 v){
+    KansSurface s=KansUnpackSurface(kansPayload.value);
+    vec3 n=normalize(s.Normal);
+    float peak=max(max(s.Sheen.r,s.Sheen.g),s.Sheen.b);
+    float attenuation=peak>0.?1.-peak*textureLod(brdfLut,vec2(max(dot(n,v),0.),s.SheenRoughness),0.).b:1.;
+    float scale=mix(env.y,background.w,1.-smoothstep(.045,.2,s.Roughness));
+    return BSDF(n,normalize(s.CoatNormal),s.BaseColor,s.Emission,s.Sheen,s.Metallic,
+        square(clamp(s.Roughness,.045,1.)),s.Coat,square(clamp(s.CoatRoughness,.045,1.)),
+        s.SheenRoughness,s.Puddle,attenuation,s.Transmission,scale,s.F0);
+}
+#endif
 // Heitz visible GGX: stretch, sample the projected hemisphere, unstretch.
 vec3 visible(vec3 n,vec3 v,float a){
     mat3 f=frame(n);
@@ -184,7 +246,7 @@ vec3 evalBSDF(BSDF b,vec3 v,vec3 l,out vec3 spec,out float pdf){
     }
     vec3 h=normalize(v+l);
     float a,c,f=pow(clamp(1.-dot(v,h),0.,1.),5.);
-    vec3 f0=mix(mix(vec3(.04),b.base,b.metal),vec3(.02),b.puddle);
+    vec3 f0=mix(mix(b.f0,b.base,b.metal),vec3(.02),b.puddle);
     vec3 F=mix(f0,vec3(1),f);
     float coat=b.coat*mix(.04,1.,f);
     spec=b.transmission*F*ggx(b.n,b.alpha,v,l,h,a);

@@ -228,8 +228,10 @@ namespace Kans
                 hit.Parameters.clear();
                 hit.Program  = program;
                 hit.Index    = index != UINT32_MAX ? index : row.AlphaMaterial;
+                hit.NonCaster = reference && !draw.CastShadows;
                 hit.Standard = standard && hit.Index != UINT32_MAX;
-                hit.Dither   = mode == MaterialAlphaMode::Dithered;
+                hit.Dither   = reference && custom && IsTransparentMaterial(mode) ? 2u :
+                               uint32_t(mode == MaterialAlphaMode::Dithered);
                 if (custom && binding && !binding->Defaults.empty() &&
                     program->RaySurfaceSource.find("uniform ") != std::string::npos)
                 {
@@ -599,6 +601,7 @@ namespace Kans
             instance.ShaderBindingTableRecordOffset = uint32_t(firstHit);
             instance.CustomIndex = uint32_t(m_Records.size());
             // Vulkan accepts any common bit. Non-casters must not retain the geometry bits.
+            instance.ForceNoOpaque = reference && m_UsePipeline && !proxy.CastShadows;
             instance.Mask        = proxy.CastShadows ? bottom.Mask : 4;
             for (int row = 0; row < 3; ++row)
                 for (int column = 0; column < 4; ++column)

@@ -334,6 +334,7 @@ namespace Kans::RenderHardware
         uint32_t ScratchAlignment = 0;
         bool RayTracingPipeline = false, PipelineLibrary = false, TraceRaysIndirect = false;
         uint32_t ShaderGroupHandleSize = 0, ShaderGroupHandleAlignment = 0, ShaderGroupBaseAlignment = 0;
+        bool InvocationReorderNV = false;
         uint32_t MaxRecursionDepth = 0, MaxRayHitAttributeSize = 0, MaxShaderGroupStride = 0, MaxRayDispatchInvocationCount = 0;
     };
     struct RayTracingGeometryDesc

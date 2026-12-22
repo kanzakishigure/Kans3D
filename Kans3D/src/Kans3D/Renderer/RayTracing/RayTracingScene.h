@@ -21,7 +21,9 @@ namespace Kans
         {
             Shadow,
             AO,
-            Reflection
+            Reflection,
+            Probe,
+            Path
         };
         struct TraceState
         {
@@ -32,11 +34,12 @@ namespace Kans
         {
             std::shared_ptr<const ShaderData> Program;
             uint32_t                          Index;
-            bool                              Standard, Dither;
+            bool                              Standard, NonCaster;
+            uint32_t                          Dither;
             std::string                       Parameters;
             bool                              operator==(const MaterialHit& rhs) const
             {
-                return Program == rhs.Program && Index == rhs.Index && Standard == rhs.Standard &&
+                return Program == rhs.Program && Index == rhs.Index && Standard == rhs.Standard && NonCaster == rhs.NonCaster &&
                        Dither == rhs.Dither && Parameters == rhs.Parameters;
             }
         };

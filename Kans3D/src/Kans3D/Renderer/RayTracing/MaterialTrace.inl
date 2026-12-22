@@ -27,17 +27,56 @@ namespace
 #define KANS_RAY_GEOMETRY
 #include <Kans3D/RayQuery.glsl>
 #include <Kans3D/Surface.glsl>
-struct HitPayload { KansPackedSurface value; float t; uint front; };
+struct HitPayload {
+#ifdef PROBE_PAYLOAD
+    uint baseXY, baseZnx, normalYZ, emissionXY, emissionZtx, transmissionYZ;
+    float distanceFace;
+#else
+#ifdef PATH_PAYLOAD
+    // Any-hit reads the same first word for surface and visibility rays.
+    uint randomState;
+#endif
+    KansPackedSurface value;
+    float t;
+#ifdef PATH_PAYLOAD
+    uint section, primitive;
+#else
+    uint front;
+#endif
+#endif
+};
 )";
     constexpr char RayCalls[]  = R"(
 layout(location=0) rayPayloadEXT float blocker;
+#ifdef PATH_PAYLOAD
+uint pathBounce, rayOrdinal;
+uint raySeed(){
+    uint pixel=gl_LaunchIDEXT.x+gl_LaunchSizeEXT.x*gl_LaunchIDEXT.y;
+    // A positive finite float denotes an accepted blocker. Only miss writes -1.
+    return 0x3f800000u | (pcg(pixel ^ pcg(pathBounce) ^ pcg(rng+rayOrdinal++)) & 0x007fffffu);
+}
+#endif
 #ifdef KANS_HIT_LIGHTING
 layout(location=1) rayPayloadEXT HitPayload kansPayload;
 #endif
 bool KansAnyHit(accelerationStructureEXT top,uint mask,vec3 o,float lo,vec3 d,float hi) {
+#ifdef PATH_PAYLOAD
+    blocker=uintBitsToFloat(raySeed());
+#else
     blocker=1.;
+#endif
+#ifdef REORDER_RAYS
+#ifdef PROBE_PAYLOAD
+    // Regroup the surviving lanes after per-light rejection.
+    reorderThreadNV(0u,0u);
+#endif
+    hitObjectNV shadow;
+    hitObjectTraceRayNV(shadow,top,gl_RayFlagsTerminateOnFirstHitEXT|gl_RayFlagsSkipClosestHitShaderEXT,mask,0,1,0,o,lo,d,hi,0);
+    return hitObjectIsHitNV(shadow);
+#else
     traceRayEXT(top,gl_RayFlagsTerminateOnFirstHitEXT|gl_RayFlagsSkipClosestHitShaderEXT,mask,0,1,0,o,lo,d,hi,0);
     return blocker>=0.;
+#endif
 }
 bool KansAnyHit(accelerationStructureEXT top,uint mask,vec3 o,float lo,vec3 d,float hi,out float t) {
     // Soft shadows need the first accepted blocker's distance for penumbra filtering.
@@ -47,9 +86,41 @@ bool KansAnyHit(accelerationStructureEXT top,uint mask,vec3 o,float lo,vec3 d,fl
 }
 bool KansClosestHit(accelerationStructureEXT top,uint mask,vec3 o,float lo,vec3 d,float hi,uint flags,out KansRayHit h) {
 #ifdef KANS_HIT_LIGHTING
+#ifdef PATH_PAYLOAD
+    kansPayload.randomState=rng;
+    kansPayload.t=-1.;
+#endif
+#ifdef REORDER_RAYS
+    hitObjectNV object;
+    hitObjectTraceRayNV(object,top,flags,mask,0,1,1,o,lo,d,hi,1);
+#ifdef PROBE_PAYLOAD
+    reorderThreadNV(object);
+#else
+    uint hint=0;
+    if(hitObjectIsHitNV(object)){
+        uint section=records[hitObjectGetInstanceCustomIndexNV(object)].z+hitObjectGetGeometryIndexNV(object);
+        hint=sections[section].surfaceIndex;
+    }
+    reorderThreadNV(object,hint,8);
+#endif
+    hitObjectExecuteShaderNV(object,1);
+#else
     traceRayEXT(top,flags,mask,0,1,1,o,lo,d,hi,1);
-    h.t=kansPayload.t;
+#endif
+#ifdef PROBE_PAYLOAD
+    h.frontFace=kansPayload.distanceFace>0.;
+    h.t=abs(kansPayload.distanceFace);
+    return h.t>0.;
+#else
+#ifdef PATH_PAYLOAD
+    rng=kansPayload.randomState;
+    h.geometry=kansPayload.section;
+    h.primitive=kansPayload.primitive;
+#else
     h.frontFace=kansPayload.front!=0;
+#endif
+    h.t=kansPayload.t;
+#endif
 #else
     // AO weights the nearest committed intersection, not the first traversal candidate.
     traceRayEXT(top,flags,mask,0,1,0,o,lo,d,hi,0);
@@ -94,13 +165,29 @@ KansSurfaceInput reconstruct(KansGeometry g) {
 }
 )";
     constexpr char HitMain[]   = R"(
-#ifndef ANY_HIT
+#if defined(ANY_HIT) && defined(PATH_PAYLOAD) && !defined(NON_CASTER)
+layout(location=0) rayPayloadInEXT uint seedIn;
+#elif !defined(ANY_HIT) || defined(PATH_PAYLOAD)
 layout(location=1) rayPayloadInEXT HitPayload result;
 #endif
 void main(){
     KansGeometry g=sections[records[gl_InstanceCustomIndexEXT].z+gl_GeometryIndexEXT];
+#if defined(ANY_HIT) && defined(PATH_PAYLOAD)
+#ifdef NON_CASTER
+    #define seedIn result.randomState
+#endif
+    // Hit-object traversal defers closest-hit execution, so SkipClosestHit
+    // need not reach any-hit. Only visibility rays terminate on first hit.
+    bool visibilityRay=(gl_IncomingRayFlagsEXT & gl_RayFlagsTerminateOnFirstHitEXT)!=0u;
+    if(!visibilityRay) rng=seedIn;
+    else rng=pcg(seedIn ^ pcg(gl_InstanceCustomIndexEXT) ^ pcg(gl_PrimitiveID) ^ gl_GeometryIndexEXT);
+#endif
 #ifdef FAST_ALPHA
-#ifdef DITHER_ALPHA
+#ifdef PATH_PAYLOAD
+    bool passed=KansAlphaPass(gl_InstanceCustomIndexEXT,gl_GeometryIndexEXT,gl_PrimitiveID,bary);
+    if(!visibilityRay) seedIn=rng;
+    if(!passed) ignoreIntersectionEXT;
+#elif defined(DITHER_ALPHA)
     if(g.alphaMaterial!=0xffffffffu) {
         uint first=3u*gl_PrimitiveID;
         vec2 uv=KansUV(g,first)*(1.-bary.x-bary.y)+KansUV(g,first+1)*bary.x+KansUV(g,first+2)*bary.y;
@@ -114,22 +201,68 @@ void main(){
     if(!KansAlphaPass(gl_InstanceCustomIndexEXT,gl_GeometryIndexEXT,gl_PrimitiveID,bary)) ignoreIntersectionEXT;
 #endif
 #else
+#ifdef NON_CASTER
+#ifdef STANDARD_ALPHA
+    bool passed=KansAlphaPass(gl_InstanceCustomIndexEXT,gl_GeometryIndexEXT,gl_PrimitiveID,bary);
+    seedIn=rng;
+    if(!passed) ignoreIntersectionEXT;
+#endif
+    if(result.t>=0. && result.t<=gl_HitTEXT) ignoreIntersectionEXT;
+#elif defined(PATH_PAYLOAD) && !defined(ANY_HIT)
+    // Alpha clip and AO are dead after acceptance. Their word carries
+    // nearest caster distance even when a closer non-caster won.
+    if(result.t>=0. && result.t<=gl_HitTEXT) {
+        result.value.a.z=floatBitsToUint(gl_HitTEXT);
+        return;
+    }
+#endif
     KansSurfaceInput i=reconstruct(g);
 #ifdef KANS_EVALUATE
     KansSurface s=KANS_EVALUATE(i);
 #else
     KansSurface s=KansDefaultSurface(i);
     s.BaseColor=g.baseColor.rgb;
+#ifdef PATH_PAYLOAD
+    s.Metallic=-1.;
+#endif
     s.Emission=g.emission.rgb*g.emission.a;
 #endif
 #ifdef ANY_HIT
     float threshold=s.AlphaClip;
     if(dither!=0u) threshold=fract(52.982*fract(dot(vec2(gl_LaunchIDEXT.xy),vec2(.06711,.00583))+g.time));
+#ifdef PATH_PAYLOAD
+    if(dither==2u) {
+        threshold=random01();
+        if(!visibilityRay) seedIn=rng;
+    }
+#endif
     if(s.Opacity<threshold) ignoreIntersectionEXT;
+#endif
+#if !defined(ANY_HIT) || defined(NON_CASTER)
+#ifdef PROBE_PAYLOAD
+    result.baseXY=packHalf2x16(s.BaseColor.xy);
+    result.baseZnx=packHalf2x16(vec2(s.BaseColor.z,s.Normal.x));
+    result.normalYZ=packHalf2x16(s.Normal.yz);
+    result.emissionXY=packHalf2x16(s.Emission.xy);
+    result.emissionZtx=packHalf2x16(vec2(s.Emission.z,s.Transmission.x));
+    result.transmissionYZ=packHalf2x16(s.Transmission.yz);
+    result.distanceFace=i.FrontFace?gl_HitTEXT:-gl_HitTEXT;
 #else
     result.value=KansPackSurface(s);
+#if defined(PATH_PAYLOAD) && !defined(NON_CASTER)
+    result.value.a.z=floatBitsToUint(gl_HitTEXT);
+#endif
     result.t=gl_HitTEXT;
+#ifdef PATH_PAYLOAD
+    result.section=records[gl_InstanceCustomIndexEXT].z+gl_GeometryIndexEXT;
+    result.primitive=gl_PrimitiveID;
+#ifdef NON_CASTER
+    ignoreIntersectionEXT;
+#endif
+#else
     result.front=uint(i.FrontFace);
+#endif
+#endif
 #endif
 #endif
 }
@@ -139,7 +272,7 @@ void main(){
 struct RayTracingScene::TraceCache
 {
     RH::RayTracingPipelineDesc                             Desc;
-    std::map<std::tuple<const ShaderData*, bool, bool>, uint32_t> Groups;
+    std::map<std::tuple<const ShaderData*, bool, uint32_t>, uint32_t> Groups;
     std::vector<std::shared_ptr<const ShaderData>>         Owners;
     std::vector<MaterialHit>                               Rows;
     TraceState                                             State;
@@ -158,35 +291,55 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
     if (c.State.Table && c.Rows == m_Hits)
         return c.State;
     auto&      d          = c.Desc;
-    const bool reflection = kind == TraceKind::Reflection;
+    const bool path = kind == TraceKind::Path;
+    const bool surfaceRay = path || kind == TraceKind::Probe || kind == TraceKind::Reflection;
     const bool textures   = compute->GetDesc().GroupLayouts.size() > 1;
     auto       compile    = [&](ShaderProductStage stage, const std::string& code) {
         return m_Device->CreateShader(
             RH::CompileRayTracingShader(stage, ExpandRayIncludes(code), compute->GetDesc().DebugName));
     };
+    const bool probe = kind == TraceKind::Probe;
+    std::string base = RayHeader;
+    if (probe)
+        base.insert(base.find("#define KANS_PIPELINE"), "#define PROBE_PAYLOAD\n");
+    if (path)
+    {
+        // PT uses the facing word for stochastic alpha state. The two extra
+        // words identify the triangle for the competing emissive light PDF.
+        std::string prefix = "#define PATH_PAYLOAD\n#define KANS_PATH\n";
+        prefix +=
+#include "PathRandom.inl"
+            ;
+        if (textures)
+            prefix += "#define KANS_RAY_ALPHA\n#define KANS_BINDLESS_STANDARD\n#include <Kans3D/StandardMaterial.glsl>\n";
+        base.insert(base.find("#define KANS_PIPELINE"), prefix);
+    }
     using Stage = ShaderProductStage;
     if (!d.RayGeneration)
     {
         d.DebugName         = compute->GetDesc().DebugName;
         d.GroupLayouts      = compute->GetDesc().GroupLayouts;
         d.PushConstantBytes = compute->GetDesc().PushConstantBytes;
-        d.PayloadBytes      = reflection ? 72 : 4;
+        d.PayloadBytes      = path ? 80 : probe ? 28 : surfaceRay ? 72 : 4;
         std::string body    = source();
         ReplaceRayText(body, "#version 460", "");
         ReplaceRayText(body, "#include <Kans3D/RayQuery.glsl>", "");
         ReplaceRayText(body, "layout(local_size_x=8,local_size_y=8) in;", "");
         ReplaceRayText(body, "gl_GlobalInvocationID", "gl_LaunchIDEXT");
-        auto header = std::string(RayHeader);
-        if (reflection)
+        auto header = base;
+        if ((path || probe) && m_Device->GetRayTracingCapabilities().InvocationReorderNV)
+            header.insert(header.find("#extension"),
+                          "#extension GL_NV_shader_invocation_reorder : require\n#define REORDER_RAYS\n");
+        if (surfaceRay)
             header += "#define KANS_HIT_LIGHTING\n";
         d.RayGeneration = compile(Stage::RayGeneration, header + RayCalls + body);
         d.Miss.push_back(compile(
             Stage::Miss, std::string(RayHeader) + "layout(location=0) rayPayloadInEXT float t; void main(){t=-1.;}"));
-        if (reflection)
+        if (surfaceRay)
             d.Miss.push_back(
                 compile(Stage::Miss,
-                        std::string(RayHeader) +
-                            "layout(location=1) rayPayloadInEXT HitPayload h; void main(){h.t=-1.;h.front=0;}"));
+                        base + "layout(location=1) rayPayloadInEXT HitPayload h; void main(){" +
+                            (probe ? "h.distanceFace=0.;" : path ? "h.value.a.z=floatBitsToUint(1e30);" : "h.t=-1.;") + "}"));
     }
     RH::ShaderBindingTableDesc table;
     for (uint32_t i = 0; i < d.Miss.size(); ++i)
@@ -195,14 +348,34 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
     for (const auto& row : m_Hits)
     {
         auto       key      = row.Program.get();
-        const auto identity = std::make_tuple(row.Standard ? nullptr : key, row.Standard, row.Dither);
+        const auto identity = std::make_tuple(row.Standard ? nullptr : key, row.Standard, row.Dither | (path && row.NonCaster ? 4u : 0u));
         auto       found    = c.Groups.find(identity);
+        // Layout handles are canonical on Vulkan. A second view can link the
+        // same material library even when its raygen and table differ.
+        if (found == c.Groups.end() && m_Device->GetRayTracingCapabilities().PipelineLibrary)
+        {
+            for (const auto& [otherKernel, other] : m_TraceCache)
+            {
+                const auto& desc = other->Desc;
+                if (other.get() == &c || desc.PayloadBytes != d.PayloadBytes ||
+                    desc.PushConstantBytes != d.PushConstantBytes || desc.GroupLayouts != d.GroupLayouts)
+                    continue;
+                auto group = other->Groups.find(identity);
+                if (group == other->Groups.end())
+                    continue;
+                d.Libraries.push_back(desc.Libraries.at(group->second - 1 - desc.Miss.size()));
+                c.Owners.push_back(row.Program);
+                found = c.Groups.emplace(identity, uint32_t(1 + d.Miss.size() + c.Groups.size())).first;
+                link = true;
+                break;
+            }
+        }
         if (found == c.Groups.end())
         {
             const bool  custom = key && !key->RaySurfaceSource.empty();
-            std::string header = RayHeader;
+            std::string header = base;
             if (row.Dither) header += "#define DITHER_ALPHA\n";
-            if (textures)
+            if (textures && !path)
                 header.insert(header.find("#define KANS_PIPELINE"), "#define KANS_RAY_ALPHA\n");
             std::string code = header + HitInput;
             if (custom)
@@ -260,7 +433,16 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
                 }
                 code += "\n#extension GL_GOOGLE_cpp_style_line_directive : enable\n" + body;
             }
-            else if (row.Standard && textures && reflection)
+            else if (row.Standard && textures && path)
+            {
+                std::string surface =
+#include "PathSurface.inl"
+                    ;
+                ReplaceRayText(surface, "#version 460", "");
+                ReplaceRayText(surface, "layout(local_size_x=8,local_size_y=8) in;", "");
+                code += "#define MATERIALS\n#define PATH_STANDARD\n" + surface;
+            }
+            else if (row.Standard && textures && surfaceRay)
             {
                 // Standard's reflection override matches the shared GI hit-lighting
                 // contract. Avoid fetching lobes the current lighting does not consume.
@@ -303,10 +485,13 @@ KansSurface SurfaceRayTraced(KansSurfaceInput i) {
             RH::RayTracingHitGroup hit;
             hit.ClosestHit =
                 compile(Stage::ClosestHit,
-                        reflection ? code + HitMain :
+                        surfaceRay ? code + HitMain :
                                      std::string(RayHeader) +
                                          "layout(location=0) rayPayloadInEXT float t; void main(){t=gl_HitTEXT;}");
-            if (custom || textures)
+            if (path && row.NonCaster)
+                hit.AnyHit = compile(Stage::AnyHit, code + (row.Standard ? "#define STANDARD_ALPHA\n" : "") +
+                    "#define ANY_HIT\n#define NON_CASTER\n" + HitMain);
+            else if (custom || textures)
                 hit.AnyHit = compile(Stage::AnyHit,
                                      (custom ? code : header + HitInput + "#define FAST_ALPHA\n") +
                                          "#define ANY_HIT\n" + HitMain);
@@ -329,12 +514,12 @@ KansSurface SurfaceRayTraced(KansSurfaceInput i) {
         RH::ShaderRecord record {found->second};
         // Standard visibility reads the alpha row from the existing geometry
         // table. No inline data is needed, so the common case fits a single handle.
-        if (!reflection && (!key || key->RaySurfaceSource.empty()))
+        if (!surfaceRay && (!key || key->RaySurfaceSource.empty()))
         {
             table.Hit.push_back(std::move(record));
             continue;
         }
-        uint32_t         data[] = {row.Index, uint32_t(row.Dither)};
+        uint32_t         data[] = {row.Index, row.Dither};
         record.Data.resize(row.Parameters.empty() ? sizeof(data) : 16 + row.Parameters.size());
         if (!row.Parameters.empty())
             std::memcpy(record.Data.data() + 16, row.Parameters.data(), row.Parameters.size());

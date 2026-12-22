@@ -150,6 +150,7 @@ namespace Kans
         mix(brdf.get());
         mix(params);
         mix(cfg);
+        mix(frame.World.Settings.RayTracing.Pipeline);
         mix(view.Scene.sceneCamera.Position);
         mix(sky.get());
         mix(target.GetSize());
@@ -190,8 +191,7 @@ namespace Kans
         state.SkyHash   = hash;
         auto  materials = scene->MaterialGroup();
         auto& selected  = state.Kernel[materials ? 1 : 0];
-        if (!selected)
-        {
+        auto makeSource = [&] {
             std::string shader =
 #include "PathSurface.inl"
                 ;
@@ -200,6 +200,11 @@ namespace Kans
                 ;
             if (materials)
                 shader.insert(shader.find('#', shader.find("460")), "#define MATERIALS\n");
+            return shader;
+        };
+        if (!selected)
+        {
+            auto shader = makeSource();
             auto& data = GetInternalComputeShaderData("Reference path tracing", shader);
             if (auto error = std::get_if<AssetError>(&data))
                 throw std::runtime_error(error->Message);
@@ -256,8 +261,12 @@ namespace Kans
         group.Entries[1].Subresource = group.Entries[5].Subresource = TextureSubresource {};
         auto bindings                                               = device->CreateBindGroup(group);
         auto cdf      = graph.ImportBuffer("Path sampling distribution", state.Distribution);
+        auto rt = scene->Trace(kernel, RayTracingScene::TraceKind::Path, makeSource);
         auto dispatch = [=](RenderGraphContext& c, uint32_t phase) {
-            c.Commands.BindComputePipeline(kernel);
+            if (!phase && rt.Pipeline)
+                c.Commands.BindRayTracingPipeline(rt.Pipeline);
+            else
+                c.Commands.BindComputePipeline(kernel);
             c.Commands.BindGroup(bindings);
             if (materials)
                 c.Commands.BindGroup(materials);
@@ -265,7 +274,10 @@ namespace Kans
                 if (image)
                     c.Commands.UseBindlessTexture(image);
             c.Commands.PushConstants(0, &phase, sizeof(phase));
-            c.Commands.Dispatch(phase ? 1 : (desc.Width + 7) / 8, phase ? 1 : (desc.Height + 7) / 8);
+            if (!phase && rt.Table)
+                c.Commands.TraceRays(rt.Table, desc.Width, desc.Height, 1);
+            else
+                c.Commands.Dispatch(phase ? 1 : (desc.Width + 7) / 8, phase ? 1 : (desc.Height + 7) / 8);
         };
         auto                  table    = graph.ImportBuffer("Ray tracing TLAS", scene->InstanceBuffer());
         auto                  geometry = graph.ImportBuffer("Ray tracing geometry", scene->GeometryBuffer());

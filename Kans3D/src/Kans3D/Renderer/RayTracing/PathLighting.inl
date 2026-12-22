@@ -40,7 +40,7 @@ vec3 emitted(Light a,vec3 w,bool average){
     vec3 e=a.energy.rgb;
 #ifdef MATERIALS
     uint k=a.info.y;
-    if(surfaces[k].data.x!=0xffffffffu){
+    if(surfaces[k].data.x!=0xffffffffu && sections[k].emissionTexture!=0xffffffffu){
         uint id=sections[k].emissionTexture;
         vec2 uv=coords(k,a.info.z*3,w);
         if(average) e*=textureLod(kans_MaterialTextures[nonuniformEXT(id)],vec2(.5),32.).rgb;
@@ -167,6 +167,10 @@ vec3 trace(vec3 x,vec3 d){
     float previous=0.;
     vec3 skyWeight=vec3(background.w);
     KansRayHit hit;
+#ifdef PATH_PAYLOAD
+    pathBounce=0;
+    rayOrdinal=0;
+#endif
     bool found=KansClosestHit(scene,255u,x,EPS,d,1e30,0u,hit);
     for(uint depth=0;depth<=samples.z;depth++){
         if(!found){
@@ -175,10 +179,15 @@ vec3 trace(vec3 x,vec3 d){
             sum+=miss;
             break;
         }
+        vec3 v=-d;
+#ifdef KANS_PIPELINE
+        uint k=hit.geometry;
+        BSDF b=pathBSDF(v);
+#else
         uint k=records[hit.customIndex].z+hit.geometry;
         vec2 uv=hit.barycentrics;
-        vec3 v=-d;
         BSDF b=surfaceAt(k,hit.primitive*3,vec3(1.-uv.x-uv.y,uv),v,x+hit.t*d);
+#endif
         float weight=1.;
         if(depth>0&&surfaces[k].data.z!=0xffffffffu){
             uint i=surfaces[k].data.z+hit.primitive;
@@ -202,14 +211,26 @@ vec3 trace(vec3 x,vec3 d){
         vec3 spec;
         vec3 diffuse=evalBSDF(b,v,d,spec,previous);
         if(previous>0.){
+#ifdef PATH_PAYLOAD
+            pathBounce=depth+1;
+#endif
             found=KansClosestHit(scene,255u,x,EPS,d,1e30,0u,hit);
             // A camera/continuation ray may see a non-caster. Analytic
             // light visibility on the same direction uses the shadow mask.
             float limit=found?hit.t:1e30;
+#ifdef KANS_PIPELINE
+            if(found&&(surfaces[hit.geometry].data.w&1u)==0u){
+#else
             if(found&&(surfaces[records[hit.customIndex].z+hit.geometry].data.w&1u)==0u){
+#endif
+#ifdef KANS_PIPELINE
+                limit=uintBitsToFloat(kansPayload.value.a.z);
+                bool blocked=limit<1e30;
+#else
                 KansRayHit blocker;
                 bool blocked=KansClosestHit(scene,3u,x,EPS,d,1e30,0u,blocker);
                 limit=blocked?blocker.t:1e30;
+#endif
                 if(!blocked&&counts.w!=0)
                     local+=(env.x*diffuse+b.skyScale*spec)*environment(d)*(1.-mis(skyPDF(d),previous))/previous;
             }

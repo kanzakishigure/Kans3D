@@ -151,7 +151,16 @@ struct VKShader final : Shader
                                     features.shaderStorageImageWriteWithoutFormat,
                                 "Shader requires shaderStorageImageWriteWithoutFormat");
                     }
-                spirv_cross::Compiler reflection(module.Words);
+                // SDK 1.3.243 SPIRV-Cross predates OpTypeHitObjectNV. The type
+                // is private to raygen, never a descriptor or push member.
+                // Substitute another two-word scalar declaration for reflection
+                // only. Vulkan receives the original shader module below.
+                auto words = module.Words;
+                if (ray)
+                    for (size_t i = 5; i < words.size(); i += words[i] >> 16)
+                        if (words[i] == ((2u << 16) | 5281u)) // OpTypeHitObjectNV
+                            words[i] = (2u << 16) | spv::OpTypeBool;
+                spirv_cross::Compiler reflection(std::move(words));
                 reflection.set_entry_point(module.EntryPoint, static_cast<spv::ExecutionModel>(module.Stage));
                 auto resources = reflection.get_shader_resources();
                 if (Compute)

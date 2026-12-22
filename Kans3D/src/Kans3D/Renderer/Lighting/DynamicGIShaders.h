@@ -12,8 +12,12 @@ layout(push_constant) uniform Params {
 layout(set=0,binding=5,std430) readonly buffer Jobs { ivec4 jobs[]; };
 struct Ray { vec4 direction; vec4 light; };
 layout(set=0,binding=6,std430) buffer Results { Ray rays[]; };
+#ifdef KANS_PIPELINE
+int job=int(gl_LaunchIDEXT.y), lane=int(gl_LaunchIDEXT.x);
+#else
 int job=int(gl_WorkGroupID.x);
 int lane=int(gl_LocalInvocationIndex);
+#endif
 ivec4 task=jobs[job];
 KansVolume grid=kansVolumes.records[task.w];
 int id=KansProbeIndex(grid,task.xyz);
@@ -76,9 +80,15 @@ vec3 normalAt(KansGeometry g,uint i) {
     return vec3(g.normals.values[b],g.normals.values[b+1],g.normals.values[b+2]);
 }
 vec3 shade(KansRayHit h,vec3 p,vec3 d) {
-#ifdef KANS_HIT_LIGHTING
+#ifdef PROBE_PAYLOAD
+    vec2 zn=unpackHalf2x16(kansPayload.baseZnx);
+    vec2 et=unpackHalf2x16(kansPayload.emissionZtx);
+    vec3 n=normalize(vec3(zn.y,unpackHalf2x16(kansPayload.normalYZ)));
+    vec3 emission=vec3(unpackHalf2x16(kansPayload.emissionXY),et.x);
+    vec3 backlight=vec3(et.y,unpackHalf2x16(kansPayload.transmissionYZ));
+#elif defined(KANS_HIT_LIGHTING)
     KansSurface material=KansUnpackSurface(kansPayload.value);
-    vec3 n=material.Normal, base=material.BaseColor, emission=material.Emission;
+    vec3 n=normalize(material.Normal), emission=material.Emission;
     vec3 backlight=material.Transmission;
 #else
     KansGeometry g=sections[records[h.customIndex].z+h.geometry];
@@ -141,16 +151,37 @@ vec3 shade(KansRayHit h,vec3 p,vec3 d) {
         if(prev.w>0.) lit+=prev.rgb/prev.w;
     }
 #endif
+#ifdef KANS_HIT_LIGHTING
+    // Visibility uses payload zero, so the packed hit remains available.
+    // Explicit half lanes avoid a red/green reversal observed on NVIDIA 617.14.
+#ifdef PROBE_PAYLOAD
+    uvec2 packedBase=uvec2(kansPayload.baseXY,kansPayload.baseZnx);
+#else
+    uvec2 packedBase=kansPayload.value.a.xy;
+#endif
+    vec3 base=vec3(unpackHalf2x16(packedBase.x & 0xffffu).x,
+                   unpackHalf2x16(packedBase.x >> 16u).x,unpackHalf2x16(packedBase.y).x);
+#endif
     return emission+base*lit;
 }
 )";
     constexpr auto Trace = R"(
+#ifndef KANS_PIPELINE
 layout(local_size_x=64) in;
+#endif
 void main() {
     vec3 cell=(vec3(task.xyz)-.5*vec3(grid.gridOrder.xyz-1))*grid.extentSpacing.w;
     vec3 origin=(grid.basis*vec4(cell,1)).xyz+KansState(id).xyz;
     float limit=settings.x>0.?settings.x:1.5*length(vec3(grid.gridOrder.xyz))*grid.extentSpacing.w;
+#ifdef KANS_PIPELINE
+    {
+        // Eight golden-angle steps are close to three full turns. Transpose
+        // complete 8x8 blocks to keep adjacent launches pointing together.
+        int start=lane & ~63;
+        int i=start+64<=limits.x ? start+(lane%8)*8+(lane%64)/8 : lane;
+#else
     for(int i=lane;i<limits.x;i+=64) {
+#endif
         float z=1.-(2.*i+1.)/limits.x, a=2.39996323*i;
         vec3 d=mat3(rotation)*vec3(sqrt(max(0.,1.-z*z))*vec2(cos(a),sin(a)),z);
         KansRayHit h;

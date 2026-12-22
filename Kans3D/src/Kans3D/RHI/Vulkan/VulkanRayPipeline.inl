@@ -3,6 +3,7 @@ struct VKRayPipeline final : RayTracingPipeline
 {
     Allocation                    Memory;
     RayTracingPipelineDesc        Desc;
+    uint32_t StackBytes = 0;
     VkPipeline                    Native {};
     VkPipelineLayout              Layout {};
     Handle<VKLayout>              EmptyLayout;
@@ -122,6 +123,15 @@ struct VKRayPipeline final : RayTracingPipeline
             d.AttributeBytes};
         VkRayTracingPipelineCreateInfoKHR info {VK_STRUCTURE_TYPE_RAY_TRACING_PIPELINE_CREATE_INFO_KHR};
         info.flags                        = d.Library ? VK_PIPELINE_CREATE_LIBRARY_BIT_KHR : 0;
+        VkDynamicState stack = VK_DYNAMIC_STATE_RAY_TRACING_PIPELINE_STACK_SIZE_KHR;
+        VkPipelineDynamicStateCreateInfo dynamic {VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
+        dynamic.dynamicStateCount = 1;
+        dynamic.pDynamicStates = &stack;
+        // One level with no callables needs raygen plus the largest possible
+        // child. More general pipelines retain the driver calculation.
+        const bool explicitStack = !d.Library && d.MaxRecursionDepth == 1 && d.Callable.empty();
+        if (explicitStack) info.pDynamicState = &dynamic;
+        if (owner->Native.CaptureRayStats) info.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
         info.stageCount                   = uint32_t(stages.size());
         info.pStages                      = stages.data();
         info.groupCount                   = uint32_t(groups.size());
@@ -136,6 +146,53 @@ struct VKRayPipeline final : RayTracingPipeline
         {
             ++owner->PipelineAttempts;
             Check(create(device, VK_NULL_HANDLE, owner->PipelineCache, 1, &info, nullptr, &Native));
+            if (explicitStack)
+            {
+                auto size = KANS_RT(*owner, vkGetRayTracingShaderGroupStackSizeKHR);
+                VkDeviceSize primary = size(device, Native, 0, VK_SHADER_GROUP_SHADER_GENERAL_KHR);
+                VkDeviceSize child = 0;
+                uint32_t index = 1;
+                for (; index <= d.Miss.size(); ++index)
+                    child = std::max(child, size(device, Native, index, VK_SHADER_GROUP_SHADER_GENERAL_KHR));
+                auto append = [&](VkPipeline source, const auto& hits) {
+                    for (const auto& hit : hits)
+                    {
+                        child = std::max(child, size(device, source, index, VK_SHADER_GROUP_SHADER_CLOSEST_HIT_KHR));
+                        VkDeviceSize candidate = 0;
+                        if (hit.AnyHit) candidate += size(device, source, index, VK_SHADER_GROUP_SHADER_ANY_HIT_KHR);
+                        if (hit.Intersection) candidate += size(device, source, index, VK_SHADER_GROUP_SHADER_INTERSECTION_KHR);
+                        child = std::max(child, candidate);
+                        ++index;
+                    }
+                };
+                append(Native, d.HitGroups);
+                // Group indices are local to the pipeline that owns the stages.
+                for (auto& lib : d.Libraries)
+                {
+                    index = 0;
+                    append(Cast<VKRayPipeline>(lib, owner)->Native, lib->GetDesc().HitGroups);
+                }
+                StackBytes = uint32_t(primary + child);
+                if (owner->Native.CaptureRayStats) std::printf("%s stack %u + %u bytes\n", d.DebugName.c_str(), unsigned(primary), unsigned(child));
+            }
+            if (!d.Library && owner->Native.CaptureRayStats)
+            {
+                VkPipelineInfoKHR request {VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, nullptr, Native};
+                uint32_t count = 0;
+                auto status = KANS_RT(*owner, vkGetPipelineExecutablePropertiesKHR)(device, &request, &count, nullptr);
+                std::printf("%s executable query %d count %u\n", d.DebugName.c_str(), int(status), count);
+                for (uint32_t i = 0; i < count; ++i)
+                {
+                    VkPipelineExecutableInfoKHR item {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, nullptr, Native, i};
+                    uint32_t n = 0;
+                    auto stats = KANS_RT(*owner, vkGetPipelineExecutableStatisticsKHR);
+                    if (stats(device, &item, &n, nullptr) != VK_SUCCESS || !n) continue;
+                    std::vector<VkPipelineExecutableStatisticKHR> values(n, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR});
+                    if (stats(device, &item, &n, values.data()) == VK_SUCCESS)
+                        for (auto& v : values)
+                            std::printf("%u %s %llu\n", i, v.name, (unsigned long long)v.value.u64);
+                }
+            }
             NameObject(*owner, VK_OBJECT_TYPE_PIPELINE, (uint64_t)Native, d.DebugName);
             Memory.Delete = [device, pipeline = Native, layoutHandle = Layout, state = owner.get()] {
                 vkDestroyPipeline(device, pipeline, nullptr);

@@ -338,6 +338,10 @@ namespace Kans::RenderHardware::VulkanDetail
             VkPhysicalDeviceRayQueryFeaturesKHR queries {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR};
             VkPhysicalDeviceRayTracingPipelineFeaturesKHR rt {
                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
+            VkPhysicalDeviceRayTracingInvocationReorderFeaturesNV reorder {
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_FEATURES_NV};
+            VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR executable {
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
             const char* setting = std::getenv("KANS_RAY_TRACING");
             if ((!setting || std::strcmp(setting, "0")) && f12.bufferDeviceAddress &&
                 available(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
@@ -381,6 +385,32 @@ namespace Kans::RenderHardware::VulkanDetail
                         rt.rayTracingPipelineTraceRaysIndirect = Rays.TraceRaysIndirect;
                         enabled12.pNext = &rt;
                         enabledExtensions.push_back(VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
+                        // The pinned 1.3.243 shader compiler only supports the NV dialect.
+                        const bool ext = available("VK_EXT_ray_tracing_invocation_reorder");
+                        auto enable = [&](auto& feature, const char* extension, VkBool32& supported) {
+                            if (!available(extension)) return false;
+                            VkPhysicalDeviceFeatures2 query {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &feature};
+                            vkGetPhysicalDeviceFeatures2(Physical, &query);
+                            if (!supported) return false;
+                            feature.pNext = enabled12.pNext;
+                            enabled12.pNext = &feature;
+                            enabledExtensions.push_back(extension);
+                            return true;
+                        };
+                        VkPhysicalDeviceRayTracingInvocationReorderPropertiesNV hints {
+                            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_INVOCATION_REORDER_PROPERTIES_NV};
+                        props.pNext = &hints;
+                        if (available(VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME))
+                            vkGetPhysicalDeviceProperties2(Physical, &props);
+                        const char* ser = std::getenv("KANS_RAY_SER");
+                        Rays.InvocationReorderNV = (!ser || std::strcmp(ser, "0")) &&
+                            hints.rayTracingInvocationReorderReorderingHint == VK_RAY_TRACING_INVOCATION_REORDER_MODE_REORDER_NV &&
+                            enable(reorder, VK_NV_RAY_TRACING_INVOCATION_REORDER_EXTENSION_NAME,
+                                                          reorder.rayTracingInvocationReorder);
+                        CaptureRayStats = std::getenv("KANS_RP4_STATS") &&
+                            enable(executable, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME, executable.pipelineExecutableInfo);
+                        if (CaptureRayStats)
+                            std::printf("SER EXT advertised %d NV enabled %d\n", int(ext), int(Rays.InvocationReorderNV));
                         Rays.PipelineLibrary = available(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);
                         if (Rays.PipelineLibrary)
                             enabledExtensions.push_back(VK_KHR_PIPELINE_LIBRARY_EXTENSION_NAME);

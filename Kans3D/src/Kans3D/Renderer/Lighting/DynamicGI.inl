@@ -334,8 +334,7 @@ namespace Kans
                 layout.Entries.push_back({e.Slot, type});
             }
             auto& pipeline = s.Pipelines[index];
-            if (!pipeline)
-            {
+            auto makeSource = [&] {
                 std::string source = "#version 460\n";
                 if (trace)
                 {
@@ -350,6 +349,11 @@ namespace Kans
                 source += GIShaders::Common;
                 if (trace) source += GIShaders::HitLighting;
                 source += body;
+                return source;
+            };
+            if (!pipeline)
+            {
+                auto source = makeSource();
                 auto& built = GetInternalComputeShaderData(name, source);
                 if (auto error = std::get_if<AssetError>(&built))
                     throw std::runtime_error(error->Message);
@@ -359,6 +363,8 @@ namespace Kans
                 pipeline = device->CreateComputePipeline(
                     {device->CreateShader(std::get<ShaderData>(built)), layouts, sizeof(pc), name});
             }
+            auto rt = trace ? scene->Trace(pipeline, RayTracingScene::TraceKind::Probe, makeSource) :
+                              RayTracingScene::TraceState {};
             auto group  = device->CreateBindGroup({pipeline->GetDesc().GroupLayouts.front(), entries});
             auto groups = stats.Updated;
             graph.AddPass(
@@ -366,7 +372,10 @@ namespace Kans
                 GraphPassKind::Compute,
                 std::move(uses),
                 [=](RenderGraphContext& c) {
-                    c.Commands.BindComputePipeline(pipeline);
+                    if (rt.Pipeline)
+                        c.Commands.BindRayTracingPipeline(rt.Pipeline);
+                    else
+                        c.Commands.BindComputePipeline(pipeline);
                     c.Commands.BindGroup(group);
                     if (trace && scene->m_Materials)
                     {
@@ -375,7 +384,10 @@ namespace Kans
                             c.Commands.UseBindlessTexture(image);
                     }
                     c.Commands.PushConstants(0, &pc, sizeof(pc));
-                    c.Commands.Dispatch(groups, 1, 1);
+                    if (rt.Table)
+                        c.Commands.TraceRays(rt.Table, n, groups, 1);
+                    else
+                        c.Commands.Dispatch(groups, 1, 1);
                 },
                 true);
         };
