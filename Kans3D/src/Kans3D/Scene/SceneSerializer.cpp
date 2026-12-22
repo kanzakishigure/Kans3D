@@ -130,6 +130,49 @@ namespace Kans
         }
         AssetID Identity(const YAML::Node& node);
 
+        YAML::Node EncodeScripts(const ScriptComponent& scripts)
+        {
+            YAML::Node node;
+            auto list = node["Entries"] = YAML::Node(YAML::NodeType::Sequence);
+            std::set<uint64_t> ids;
+            for (const auto& entry : scripts.Entries)
+            {
+                Require(entry.InstanceID && ids.insert(entry.InstanceID).second, "Invalid script ID");
+                Require(entry.ClassName.size() <= 4096 && entry.ClassName.find('\0') == std::string::npos, "Invalid Script name");
+                YAML::Node item;
+                item["InstanceID"] = entry.InstanceID;
+                item["ClassName"] = entry.ClassName;
+                item["Enabled"] = entry.Enabled;
+                list.push_back(item);
+            }
+            return node;
+        }
+
+        ScriptComponent DecodeScripts(const YAML::Node& node)
+        {
+            if (node["ClassName"])
+            {
+                Keys(node, {"ClassName"});
+                // Legacy files have exactly one slot. IDs are local to the owner.
+                ScriptComponent scripts;
+                scripts.Entries.push_back({Text(node["ClassName"]), true, 1});
+                return scripts;
+            }
+            Keys(node, {"Entries"});
+            const auto list = node["Entries"];
+            Require(list.IsSequence(), "Invalid script list");
+            ScriptComponent result;
+            std::set<uint64_t> ids;
+            for (auto item : list)
+            {
+                Keys(item, {"InstanceID", "ClassName", "Enabled"});
+                auto id = item["InstanceID"].as<uint64_t>();
+                Require(id && ids.insert(id).second, "Invalid script ID");
+                result.Entries.push_back({Text(item["ClassName"]), item["Enabled"].as<bool>(), id});
+            }
+            return result;
+        }
+
         YAML::Node EncodeMusicSet(const MusicSetPlayerComponent& component)
         {
             YAML::Node node;
@@ -1575,6 +1618,8 @@ namespace Kans
                     item["IrradianceVolumeComponent"] = EncodeVolume(*change.IrradianceVolume);
                 if (change.GlobalWind)
                     item["WindZoneComponent"] = PhysicsYaml::Encode(*change.GlobalWind);
+                if (change.Scripts)
+                    item["ScriptComponent"] = EncodeScripts(*change.Scripts);
                 if (change.MusicSet)
                     item["MusicSetPlayerComponent"] = EncodeMusicSet(*change.MusicSet);
                 if (change.AudioSource)
@@ -1659,6 +1704,7 @@ namespace Kans
                       "IrradianceVolumeComponent",
                       "WindZoneComponent",
                       "AudioSourceComponent",
+                      "ScriptComponent",
                       "MusicSetPlayerComponent",
                       "AudioReverbZoneComponent",
                       "ForceFieldComponent",
@@ -1736,6 +1782,8 @@ namespace Kans
                     PhysicsYaml::Decode(item["WindZoneComponent"], c);
                     change.GlobalWind = c;
                 }
+                if (item["ScriptComponent"])
+                    change.Scripts = DecodeScripts(item["ScriptComponent"]);
                 if (item["MusicSetPlayerComponent"])
                     change.MusicSet = DecodeMusicSet(item["MusicSetPlayerComponent"]);
                 if (item["AudioSourceComponent"])
@@ -2609,9 +2657,7 @@ namespace Kans
             }
             if (entity.HasComponent<ScriptComponent>())
             {
-                const auto& name = entity.GetComponent<ScriptComponent>().ClassName;
-                Require(name.size() <= 4096 && name.find('\0') == std::string::npos, "Invalid Script name");
-                node["ScriptComponent"]["ClassName"] = name;
+                node["ScriptComponent"] = EncodeScripts(entity.GetComponent<ScriptComponent>());
             }
             if (entity.HasComponent<SpriteRendererComponent>())
             {
@@ -2729,7 +2775,8 @@ namespace Kans
                 textBytes += entity.GetComponent<TextComponent>().Text.size() +
                              entity.GetComponent<TextComponent>().Language.size();
             if (entity.HasComponent<ScriptComponent>())
-                textBytes += entity.GetComponent<ScriptComponent>().ClassName.size();
+                for (const auto& entry : entity.GetComponent<ScriptComponent>().Entries)
+                    textBytes += entry.ClassName.size();
             const auto* prefab = registry.try_get<PrefabInstanceComponent>(handle);
             budget.Add(textBytes, prefab && prefab->LegacyPending ? &*prefab->LegacyPending : nullptr);
             if (const auto* editable = registry.try_get<EditableMeshComponent>(handle))
@@ -3079,7 +3126,8 @@ namespace Kans
                     textBytes += text.Text.size() + text.Language.size();
                 }
                 if (node["ScriptComponent"])
-                    textBytes += Text(node["ScriptComponent"]["ClassName"]).size();
+                    for (const auto& entry : DecodeScripts(node["ScriptComponent"]).Entries)
+                        textBytes += entry.ClassName.size();
                 std::optional<ProductModelComponent> model;
                 if (node["ProductModelComponent"])
                     model = DecodeModel(node["ProductModelComponent"]);
@@ -3730,8 +3778,7 @@ namespace Kans
                 }
                 if (node["ScriptComponent"])
                 {
-                    Keys(node["ScriptComponent"], {"ClassName"});
-                    entity.AddComponent<ScriptComponent>(Text(node["ScriptComponent"]["ClassName"]));
+                    entity.AddComponent<ScriptComponent>(DecodeScripts(node["ScriptComponent"]));
                 }
                 if (node["SpriteRendererComponent"])
                 {

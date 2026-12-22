@@ -76,6 +76,7 @@ namespace Kans
                     x->second.IrradianceVolume != y->second.IrradianceVolume ||
                     x->second.ReflectionProbe != y->second.ReflectionProbe ||
                     x->second.GlobalWind != y->second.GlobalWind || !(x->second.AudioSource == y->second.AudioSource) ||
+                    x->second.Scripts != y->second.Scripts ||
                     x->second.MusicSet != y->second.MusicSet ||
                     x->second.AudioReverbZone != y->second.AudioReverbZone ||
                     x->second.ForceField != y->second.ForceField || x->second.Ragdoll != y->second.Ragdoll ||
@@ -145,7 +146,7 @@ namespace Kans
         bool Same(const ClothComponent& a, const ClothComponent& b) { return a == b; }
         bool Same(const SpringBoneComponent& a, const SpringBoneComponent& b) { return a == b; }
         bool Same(const MotionColliderComponent& a, const MotionColliderComponent& b) { return a == b; }
-        bool Same(const ScriptComponent& a, const ScriptComponent& b) { return a.ClassName == b.ClassName; }
+        bool Same(const ScriptComponent& a, const ScriptComponent& b) { return a == b; }
 
         template<typename T>
         bool Same(const std::optional<T>& a, const std::optional<T>& b)

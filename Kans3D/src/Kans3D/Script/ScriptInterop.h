@@ -11,7 +11,7 @@
 namespace Kans::Scripting
 {
     // Native and managed tables must change together.
-    constexpr uint32_t ApiVersion = 15;
+    constexpr uint32_t ApiVersion = 17;
     enum class ComponentType : uint32_t
     {
 #define KANS_COMPONENT(id, name) name = id,
@@ -162,18 +162,18 @@ namespace Kans::Scripting
         int32_t(KANS_SCRIPT_CALL* ClassCount)()                                   = nullptr;
         int32_t(KANS_SCRIPT_CALL* ClassName)(int32_t, char*, int32_t)             = nullptr;
         int32_t(KANS_SCRIPT_CALL* ClassExists)(const char*)                       = nullptr;
-        uint64_t(KANS_SCRIPT_CALL* Create)(uint64_t, const char*)                 = nullptr;
-        void(KANS_SCRIPT_CALL* Destroy)(uint64_t, uint64_t)                                 = nullptr;
-        void(KANS_SCRIPT_CALL* Update)(const uint64_t*, int32_t, float)           = nullptr;
-        void(KANS_SCRIPT_CALL* SetPlaying)(int32_t)                               = nullptr;
-        int64_t(KANS_SCRIPT_CALL* AllocatedBytes)()                               = nullptr;
-        int32_t(KANS_SCRIPT_CALL* LastUnloadCollected)()                          = nullptr;
-        void(KANS_SCRIPT_CALL* FixedUpdate)(const uint64_t*, int32_t, float)      = nullptr;
-        void(KANS_SCRIPT_CALL* PhysicsEvent)(uint64_t, const PhysicsEventData*)   = nullptr;
-        uint32_t(KANS_SCRIPT_CALL* PhysicsCallbacks)(uint64_t)                    = nullptr;
-        void(KANS_SCRIPT_CALL* ControllerHit)(uint64_t, const ControllerHitData*) = nullptr;
-        void(KANS_SCRIPT_CALL* JointBreak)(uint64_t, uint64_t)                    = nullptr;
-        int32_t(KANS_SCRIPT_CALL* CollectionCount)(int32_t)                       = nullptr;
+        uint64_t(KANS_SCRIPT_CALL* Create)(uint64_t, const char*, uint64_t, int32_t) = nullptr;
+        void(KANS_SCRIPT_CALL* Destroy)(uint64_t, int32_t)                           = nullptr;
+        void(KANS_SCRIPT_CALL* Update)(const uint64_t*, int32_t, float)              = nullptr;
+        void(KANS_SCRIPT_CALL* SetPlaying)(int32_t)                                  = nullptr;
+        int64_t(KANS_SCRIPT_CALL* AllocatedBytes)()                                  = nullptr;
+        int32_t(KANS_SCRIPT_CALL* LastUnloadCollected)()                             = nullptr;
+        void(KANS_SCRIPT_CALL* FixedUpdate)(const uint64_t*, int32_t, float)         = nullptr;
+        void(KANS_SCRIPT_CALL* PhysicsEvent)(uint64_t, const PhysicsEventData*)      = nullptr;
+        void(KANS_SCRIPT_CALL* ControllerHit)(uint64_t, const ControllerHitData*)    = nullptr;
+        void(KANS_SCRIPT_CALL* JointBreak)(uint64_t, uint64_t)                       = nullptr;
+        void(KANS_SCRIPT_CALL* Sync)(const uint64_t*, int32_t)                       = nullptr;
+        int32_t(KANS_SCRIPT_CALL* CollectionCount)(int32_t)                          = nullptr;
     };
     using InitializeFn = int32_t(KANS_SCRIPT_CALL*)(const NativeApi*, int32_t, ManagedApi*, int32_t);
     static_assert(sizeof(Vector3) == 12);

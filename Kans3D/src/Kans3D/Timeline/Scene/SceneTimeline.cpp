@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Script/ScriptEngine.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Scene/Entity.h"
@@ -23,6 +24,7 @@ namespace Kans
         }
         else
             e.AddComponent<ActiveComponent>(ActiveComponent {active});
+        ScriptEngine::HierarchyChanged(*this);
     }
     bool Scene::PrepareTimeline(Entity owner)
     {

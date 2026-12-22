@@ -44,16 +44,13 @@ namespace Kans
 namespace Game
 {
     // Attach with a Script component whose class is "Game.Rotator".
-    public class Rotator : Entity
+    public class Rotator : Script
     {
         public float Speed = 1.0f;
 
-        protected override void OnUpdate(float ts)
+        protected override void Update()
         {
-            var transform = GetComponent<TransformComponent>()!;
-            var rotation = transform.Rotation;
-            rotation.Y += Speed * ts;
-            transform.Rotation = rotation;
+            Transform.Rotate(new Vector3(0, Speed * Time.DeltaTime, 0));
         }
     }
 }

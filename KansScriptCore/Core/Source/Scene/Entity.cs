@@ -1,49 +1,50 @@
 using System;
 using System.Text;
+using System.Collections.Generic;
 
 namespace Kans
 {
     public partial class Entity
     {
         public ulong ID { get; private set; }
-        private Transform m_Transform;
-        private MaterialComponent m_Material;
-        private CameraComponent m_Camera;
-        private ScriptComponent m_Script;
-        private CharacterControllerComponent m_CharacterController;
-        private JointComponent m_Joint;
-        private RagdollComponent m_Ragdoll;
-        private ParticleSystemComponent m_Particles;
-        private VehicleComponent m_Vehicle;
-        private ForceFieldComponent m_ForceField;
-        private WindZoneComponent m_WindZone;
-        private ClothComponent m_Cloth;
-        private SpringBoneComponent m_SpringBone;
-        private MotionColliderComponent m_MotionCollider;
-        private AudioSource m_AudioSource;
-        private MusicSetPlayer m_MusicSet;
+        private readonly Transform m_Transform;
+        private readonly Component[] wrappers;
 
         public Entity() : this(0) { }
         public Entity(ulong id)
         {
             ID = id;
-            // Wrappers are created before callbacks, including for absent components.
-            m_Transform = new Transform { Entity = this };
-            m_Material = new MaterialComponent { Entity = this };
-            m_Camera = new CameraComponent { Entity = this };
-            m_Script = new ScriptComponent { Entity = this };
-            m_CharacterController = new CharacterControllerComponent { Entity = this };
-            m_Joint = new JointComponent { Entity = this };
-            m_Ragdoll = new RagdollComponent { Entity = this };
-            m_Particles = new ParticleSystemComponent { Entity = this };
-            m_Vehicle = new VehicleComponent { Entity = this };
-            m_ForceField = new ForceFieldComponent { Entity = this };
-            m_WindZone = new WindZoneComponent { Entity = this };
-            m_Cloth = new ClothComponent { Entity = this };
-            m_SpringBone = new SpringBoneComponent { Entity = this };
-            m_MotionCollider = new MotionColliderComponent { Entity = this };
-            m_AudioSource = new AudioSource { Entity = this };
-            m_MusicSet = new MusicSetPlayer { Entity = this };
+            // Allocate wrappers once, including for components added during play.
+            wrappers = new Component[]
+            {
+                m_Transform = new Transform { Entity = this, NativeID = ComponentIds.TransformComponent },
+                new MaterialComponent { Entity = this, NativeID = ComponentIds.MaterialComponent },
+                new CameraComponent { Entity = this, NativeID = ComponentIds.CameraComponent },
+                new ScriptComponent { Entity = this, NativeID = ComponentIds.ScriptComponent },
+                new AnimatorComponent { Entity = this, NativeID = ComponentIds.AnimatorComponent },
+                new TimelinePlayerComponent { Entity = this, NativeID = ComponentIds.TimelinePlayerComponent },
+                new CharacterControllerComponent { Entity = this, NativeID = ComponentIds.CharacterControllerComponent },
+                new JointComponent { Entity = this, NativeID = ComponentIds.JointComponent },
+                new RigidBodyComponent { Entity = this, NativeID = ComponentIds.RigidBodyComponent },
+                new BoxColliderComponent { Entity = this, NativeID = ComponentIds.BoxColliderComponent },
+                new SphereColliderComponent { Entity = this, NativeID = ComponentIds.SphereColliderComponent },
+                new CapsuleColliderComponent { Entity = this, NativeID = ComponentIds.CapsuleColliderComponent },
+                new MeshColliderComponent { Entity = this, NativeID = ComponentIds.MeshColliderComponent },
+                new ParticleSystemComponent { Entity = this, NativeID = ComponentIds.ParticleSystemComponent },
+                new RagdollComponent { Entity = this, NativeID = ComponentIds.RagdollComponent },
+                new VehicleComponent { Entity = this, NativeID = ComponentIds.VehicleComponent },
+                new ForceFieldComponent { Entity = this, NativeID = ComponentIds.ForceFieldComponent },
+                new WindZoneComponent { Entity = this, NativeID = ComponentIds.WindZoneComponent },
+                new ClothComponent { Entity = this, NativeID = ComponentIds.ClothComponent },
+                new SpringBoneComponent { Entity = this, NativeID = ComponentIds.SpringBoneComponent },
+                new MotionColliderComponent { Entity = this, NativeID = ComponentIds.MotionColliderComponent },
+                new AudioSource { Entity = this, NativeID = ComponentIds.AudioSourceComponent },
+                new MusicSetPlayer { Entity = this, NativeID = ComponentIds.MusicSetPlayerComponent },
+                new TextComponent { Entity = this, NativeID = ComponentIds.TextComponent },
+                new SpriteRendererComponent { Entity = this, NativeID = ComponentIds.SpriteRendererComponent },
+                new UIScreenComponent { Entity = this, NativeID = ComponentIds.UIScreenComponent },
+                new UIWorldComponent { Entity = this, NativeID = ComponentIds.UIWorldComponent },
+            };
         }
 
         protected virtual void OnCreate() { }
@@ -124,41 +125,72 @@ namespace Kans
             bytes[length] = 0;
         }
 
-        public bool HasComponent<T>() => InternalCalls.HasComponent(ID, ComponentType<T>.ID);
-        public T? GetComponent<T>() where T : Component, new()
+        private T? Collect<T>(List<T>? results = null) where T : class
         {
-            if (!HasComponent<T>()) return null;
-            // These casts do not box or allocate; no reflection or generic Activator on the frame path.
-            if (typeof(T) == typeof(TransformComponent)) return (T)(Component)m_Transform;
-            if (typeof(T) == typeof(MaterialComponent)) return (T)(Component)m_Material;
-            if (typeof(T) == typeof(CameraComponent)) return (T)(Component)m_Camera;
-            if (typeof(T) == typeof(ScriptComponent)) return (T)(Component)m_Script;
-            if (typeof(T) == typeof(CharacterController) || typeof(T) == typeof(CharacterControllerComponent)) return (T)(Component)m_CharacterController;
-            if (typeof(T) == typeof(Joint) || typeof(T) == typeof(JointComponent)) return (T)(Component)m_Joint;
-            if (typeof(T) == typeof(ParticleSystem) || typeof(T) == typeof(ParticleSystemComponent)) return (T)(Component)m_Particles;
-            if (typeof(T) == typeof(Ragdoll) || typeof(T) == typeof(RagdollComponent)) return (T)(Component)m_Ragdoll;
-            if (typeof(T) == typeof(Vehicle) || typeof(T) == typeof(VehicleComponent)) return (T)(Component)m_Vehicle;
-            if (typeof(T) == typeof(ForceField) || typeof(T) == typeof(ForceFieldComponent)) return (T)(Component)m_ForceField;
-            if (typeof(T) == typeof(WindZone) || typeof(T) == typeof(WindZoneComponent)) return (T)(Component)m_WindZone;
-            if (typeof(T) == typeof(Cloth) || typeof(T) == typeof(ClothComponent)) return (T)(Component)m_Cloth;
-            if (typeof(T) == typeof(SpringBone) || typeof(T) == typeof(SpringBoneComponent)) return (T)(Component)m_SpringBone;
-            if (typeof(T) == typeof(MotionCollider) || typeof(T) == typeof(MotionColliderComponent)) return (T)(Component)m_MotionCollider;
-            if (typeof(T) == typeof(AudioSource)) return (T)(Component)m_AudioSource;
-            if (typeof(T) == typeof(MusicSetPlayer)) return (T)(Component)m_MusicSet;
-            return new T { Entity = this };
+            bool known = false;
+            foreach (var wrapper in wrappers)
+            {
+                if (wrapper is not T match) continue;
+                known = true;
+                if (!InternalCalls.HasComponent(ID, wrapper.NativeID)) continue;
+                if (results == null) return match;
+                results.Add(match);
+            }
+            return Interop.Host.Find<T>(ID, results, known);
+        }
+
+        public bool HasComponent<T>() where T : class => GetComponent<T>() != null;
+        public T? GetComponent<T>() where T : class => Collect<T>();
+        public bool TryGetComponent<T>([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out T? result) where T : class => (result = Collect<T>()) != null;
+        public void GetComponents<T>(List<T> results) where T : class
+        {
+            results.Clear();
+            Collect(results);
+        }
+        public T? GetComponentInParent<T>() where T : class
+        {
+            for (Entity? e = this; e != null; e = e.Transform.Parent?.Entity)
+                if (e.Collect<T>() is T value) return value;
+            return null;
+        }
+        public T? GetComponentInChildren<T>() where T : class => Descend<T>(null);
+        public void GetComponentsInChildren<T>(List<T> results) where T : class
+        {
+            results.Clear();
+            Descend(results);
+        }
+        private T? Descend<T>(List<T>? results) where T : class
+        {
+            if (Collect(results) is T found) return found;
+            foreach (var child in Transform.Children)
+                if (child.Entity.Descend(results) is T value) return value;
+            return null;
+        }
+        public bool RemoveComponent<T>() where T : class
+        {
+            if (Collect<T>() is not Component component) return false;
+            component.Remove();
+            return true;
         }
         public unsafe T AddComponent<T>() where T : Component, new()
         {
-            if (InternalCalls.Api.AddComponent(ID, ComponentType<T>.ID) <= 0)
+            uint type = ComponentType<T>.ID;
+            if (type == 0) return Interop.Host.Add<T>(this);
+            if (InternalCalls.Api.AddComponent(ID, type) <= 0)
                 throw new InvalidOperationException($"Cannot add {typeof(T).Name} to entity {ID}.");
             return GetComponent<T>()!;
         }
-        public unsafe void Destroy() => InternalCalls.Api.DestroyEntity(ID);
+        internal bool PendingDestroy;
+        public unsafe void Destroy()
+        {
+            if (InternalCalls.Api.DestroyEntity(ID) > 0)
+                Scene.Resolve(ID)!.PendingDestroy = true;
+        }
     }
 
     internal static class ComponentType<T>
     {
-        internal static readonly uint ID = typeof(T) == typeof(TransformComponent) ? ComponentIds.TransformComponent :
+        internal static readonly uint ID = (typeof(T) == typeof(Transform) || typeof(T) == typeof(TransformComponent)) ? ComponentIds.TransformComponent :
             typeof(T) == typeof(MaterialComponent) ? ComponentIds.MaterialComponent :
             typeof(T) == typeof(CameraComponent) ? ComponentIds.CameraComponent :
             typeof(T) == typeof(ScriptComponent) ? ComponentIds.ScriptComponent :

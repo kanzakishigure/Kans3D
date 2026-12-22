@@ -23,8 +23,36 @@ enum class SceneOp : uint32_t
     Speed,
     Draw,
     Pending,
-    Orientation
+    Orientation,
+    Clone,
+    BindScripts,
+    Prefab,
+    AppendScript,
+    EnableScript,
+    RemoveScript,
+    RemoveNative,
+    AnimatorEnabled,
+    PhysicsMask,
+    RecordRebuild,
+    ScriptOrder
 };
+
+template<class T>
+uint64_t RemoveNative(Entity entity)
+{
+    if (!entity.HasComponent<T>())
+        return 0;
+    entity.RemoveComponent<T>();
+    return 1;
+}
+
+void BindScripts(Scene& scene, Entity entity)
+{
+    if (entity.HasComponent<ScriptComponent>())
+        ScriptEngine::OnCreateEntity(entity);
+    for (auto child : scene.GetChildren(entity))
+        BindScripts(scene, child);
+}
 
 glm::quat WorldOrientation(Scene& scene, Entity e)
 {
@@ -45,6 +73,17 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
         auto& scene = *context;
         auto  e     = Resolve(id);
         auto  op    = SceneOp(command);
+        if (op == SceneOp::ScriptOrder)
+        {
+            const auto& order = ScriptEngine::ScriptOrder();
+            *static_cast<const uint64_t**>(data) = order.data();
+            return order.size();
+        }
+        if (op == SceneOp::RecordRebuild)
+        {
+            ScriptEngine::RecordRebuild();
+            return 1;
+        }
         if (op == SceneOp::Clock)
         {
             auto clock  = scene.Clock;
@@ -140,6 +179,120 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
         auto& links = e.GetComponent<RelationshipComponent>();
         switch (op)
         {
+            case SceneOp::Clone: {
+                auto parent = Resolve(arg);
+                if ((arg && !parent) || scene.PendingDestroy(id))
+                    return 0;
+                auto copy = scene.DuplicateEntity(e);
+                if (!copy)
+                    return 0;
+                if (scene.GetParent(copy) != parent && !scene.SetParent(copy, parent, {}, false))
+                {
+                    scene.QueueDestroy(copy.GetUUID());
+                    return 0;
+                }
+                return copy.GetUUID();
+            }
+            case SceneOp::BindScripts:
+                BindScripts(scene, e);
+                return 1;
+            case SceneOp::PhysicsMask:
+                ScriptEngine::SetPhysicsMask(id, uint32_t(arg));
+                return 1;
+            case SceneOp::Prefab: {
+                auto root = scene.GetPrefabInstanceRoot(e);
+                if (!root)
+                    return 0;
+                auto asset                    = root.GetComponent<PrefabInstanceComponent>().Prefab;
+                *static_cast<uint64_t*>(data) = asset.GetLocalID();
+                return asset.GetSourceID().GetUUID();
+            }
+            case SceneOp::AppendScript: {
+                if (!e.HasComponent<ScriptComponent>())
+                    e.AddComponent<ScriptComponent>();
+                ScriptEngine::OnCreateEntity(e);
+                const ScriptEntry entry {text};
+                e.PatchComponent<ScriptComponent>([&](auto& scripts) { scripts.Entries.push_back(entry); });
+                return entry.InstanceID;
+            }
+            case SceneOp::EnableScript:
+            case SceneOp::RemoveScript: {
+                if (!e.HasComponent<ScriptComponent>())
+                    return 0;
+                auto& entries = e.GetComponent<ScriptComponent>().Entries;
+                for (auto it = entries.begin(); it != entries.end(); ++it)
+                    if (it->InstanceID == arg)
+                    {
+                        e.PatchComponent<ScriptComponent>([&](auto& scripts) {
+                            if (op == SceneOp::EnableScript)
+                                it->Enabled = capacity != 0;
+                            else
+                                scripts.Entries.erase(it);
+                        });
+                        return 1;
+                    }
+                return 0;
+            }
+            case SceneOp::AnimatorEnabled:
+                if (!e.HasComponent<AnimatorComponent>())
+                    return 0;
+                if (arg)
+                    e.GetComponent<AnimatorComponent>().Enabled = arg == 2;
+                return e.GetComponent<AnimatorComponent>().Enabled;
+            case SceneOp::RemoveNative:
+                switch (Scripting::ComponentType(arg))
+                {
+                    case Scripting::ComponentType::CameraComponent:
+                        return RemoveNative<CameraComponent>(e);
+                    case Scripting::ComponentType::ScriptComponent:
+                        return RemoveNative<ScriptComponent>(e);
+                    case Scripting::ComponentType::TextComponent:
+                        return RemoveNative<TextComponent>(e);
+                    case Scripting::ComponentType::SpriteRendererComponent:
+                        return RemoveNative<SpriteRendererComponent>(e);
+                    case Scripting::ComponentType::UIScreenComponent:
+                        return RemoveNative<UIScreenComponent>(e);
+                    case Scripting::ComponentType::UIWorldComponent:
+                        return RemoveNative<UIWorldComponent>(e);
+                    case Scripting::ComponentType::AnimatorComponent:
+                        return RemoveNative<AnimatorComponent>(e);
+                    case Scripting::ComponentType::TimelinePlayerComponent:
+                        return RemoveNative<TimelinePlayerComponent>(e);
+                    case Scripting::ComponentType::RigidBodyComponent:
+                        return RemoveNative<RigidBodyComponent>(e);
+                    case Scripting::ComponentType::BoxColliderComponent:
+                        return RemoveNative<BoxColliderComponent>(e);
+                    case Scripting::ComponentType::SphereColliderComponent:
+                        return RemoveNative<SphereColliderComponent>(e);
+                    case Scripting::ComponentType::CapsuleColliderComponent:
+                        return RemoveNative<CapsuleColliderComponent>(e);
+                    case Scripting::ComponentType::MeshColliderComponent:
+                        return RemoveNative<MeshColliderComponent>(e);
+                    case Scripting::ComponentType::WindZoneComponent:
+                        return RemoveNative<WindZoneComponent>(e);
+                    case Scripting::ComponentType::CharacterControllerComponent:
+                        return RemoveNative<CharacterControllerComponent>(e);
+                    case Scripting::ComponentType::JointComponent:
+                        return RemoveNative<JointComponent>(e);
+                    case Scripting::ComponentType::SpringBoneComponent:
+                        return RemoveNative<SpringBoneComponent>(e);
+                    case Scripting::ComponentType::MotionColliderComponent:
+                        return RemoveNative<MotionColliderComponent>(e);
+                    case Scripting::ComponentType::ClothComponent:
+                        return RemoveNative<ClothComponent>(e);
+                    case Scripting::ComponentType::RagdollComponent:
+                        return RemoveNative<RagdollComponent>(e);
+                    case Scripting::ComponentType::ForceFieldComponent:
+                        return RemoveNative<ForceFieldComponent>(e);
+                    case Scripting::ComponentType::VehicleComponent:
+                        return RemoveNative<VehicleComponent>(e);
+                    case Scripting::ComponentType::ParticleSystemComponent:
+                        return RemoveNative<ParticleSystemComponent>(e);
+                    case Scripting::ComponentType::AudioSourceComponent:
+                        return RemoveNative<AudioSourceComponent>(e);
+                    case Scripting::ComponentType::MusicSetPlayerComponent: return RemoveNative<MusicSetPlayerComponent>(e);
+                    default: return 0;
+                }
             case SceneOp::Valid:
                 return 1;
             case SceneOp::Pending:

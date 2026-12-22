@@ -341,6 +341,51 @@ namespace Kans
         }
     };
 
+    struct ScriptEntry
+    {
+        std::string ClassName;
+        bool Enabled = true;
+        uint64_t InstanceID = UUID();
+        bool operator==(const ScriptEntry& other) const
+        {
+            return InstanceID == other.InstanceID && Enabled == other.Enabled && ClassName == other.ClassName;
+        }
+    };
+
+    struct ScriptComponent
+    {
+        std::vector<ScriptEntry> Entries;
+        bool IsLoaded = false;
+
+        // Legacy single-script callers address the first slot.
+        struct FirstName
+        {
+            std::vector<ScriptEntry>& Entries;
+            void operator=(const std::string& name)
+            {
+                if (Entries.empty())
+                    Entries.emplace_back();
+                Entries.front().ClassName = name;
+            }
+            bool operator==(std::string_view name) const
+            {
+                return !Entries.empty() && Entries.front().ClassName == name;
+            }
+        } ClassName {Entries};
+
+        ScriptComponent() = default;
+        ScriptComponent(const std::string& name) { ClassName = name; }
+        ScriptComponent(const ScriptComponent& other) : Entries(other.Entries), IsLoaded(other.IsLoaded) {}
+        ScriptComponent& operator=(const ScriptComponent& other)
+        {
+            Entries = other.Entries;
+            IsLoaded = other.IsLoaded;
+            return *this;
+        }
+        bool operator!=(const ScriptComponent& other) const { return Entries != other.Entries; }
+        bool operator==(const ScriptComponent& other) const { return Entries == other.Entries; }
+    };
+
     struct PrefabNodeOverride
     {
         std::optional<RigidBodyComponent>           RigidBody;
@@ -357,6 +402,7 @@ namespace Kans
         std::optional<IrradianceVolumeComponent>     IrradianceVolume;
         std::optional<WindZoneComponent>            GlobalWind;
         std::optional<AudioSourceComponent>         AudioSource;
+        std::optional<ScriptComponent> Scripts;
         std::optional<MusicSetPlayerComponent>      MusicSet;
         std::optional<AudioReverbZoneComponent>     AudioReverbZone;
         std::optional<CharacterControllerComponent> CharacterController;
@@ -384,7 +430,7 @@ namespace Kans
             return !LocalTransform && Materials.empty() && !Removed && !RenderCustomDepth && !CustomStencil &&
                    !Deformation && !CullScreenSize && !UIScreen && !UIWorld && !RigidBody && !BoxCollider && !SphereCollider &&
                    !CapsuleCollider && !MeshCollider && !ForceField && !Ragdoll && !Particles && !Vehicle &&
-                   !ReflectionProbe && !Volume && !IrradianceVolume && !GlobalWind && !AudioSource && !MusicSet &&
+                   !ReflectionProbe && !Volume && !IrradianceVolume && !GlobalWind && !AudioSource && !MusicSet && !Scripts &&
                    !AudioReverbZone && !CharacterController && !PoseDrivers && !IK && !SurfaceAnchor &&
                    !MultiParentConstraint &&
                    !AimConstraint && !Joint && !GeometryCache && !Cloth && !SpringBone && !MotionCollider;
@@ -540,15 +586,6 @@ namespace Kans
         }
     };
 
-    struct ScriptComponent
-    {
-        ScriptComponent()                       = default;
-        ScriptComponent(const ScriptComponent&) = default;
-        ScriptComponent(const std::string& name) : ClassName(name) {}
-
-        std::string ClassName;
-        bool        IsLoaded = false;
-    };
 
     // Component Type Register
     template<typename... Component>

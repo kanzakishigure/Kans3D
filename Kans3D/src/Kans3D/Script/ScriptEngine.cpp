@@ -31,7 +31,10 @@ namespace Kans
         Scene*                                 s_Scene       = nullptr;
         bool                                   s_Initialized = false;
         ScriptBackend                          s_Backend     = ScriptBackend::Disabled;
-        std::unordered_map<uint64_t, uint64_t> s_Instances;
+        std::unordered_map<uint64_t, uint32_t> s_PhysicsMasks;
+        uint64_t s_Rebuilds = 0, s_PhysicsTransitions = 0;
+        bool                                   s_OrderDirty       = true;
+        uint64_t                               s_FixedTransitions = 0;
         std::vector<uint64_t>                  s_UpdateOrder;
         std::string                            s_Error;
         uint64_t                               s_UpdateTransitions = 0;
@@ -131,18 +134,19 @@ namespace Kans
 #endif
         void CollectUpdateTree(Scene* scene, Entity entity)
         {
-            if (!scene->IsEntityActive(entity))
-                return;
-            auto instance = s_Instances.find(entity.GetUUID());
-            if (instance != s_Instances.end())
-                s_UpdateOrder.push_back(instance->second);
+            auto instance = s_PhysicsMasks.find(entity.GetUUID());
+            if (instance != s_PhysicsMasks.end())
+                s_UpdateOrder.push_back(instance->first);
             for (auto child : scene->GetChildren(entity))
                 CollectUpdateTree(scene, child);
         }
         void CollectUpdateOrder(Scene* scene)
         {
+            if (!s_OrderDirty)
+                return;
+            s_OrderDirty = false;
             s_UpdateOrder.clear();
-            s_UpdateOrder.reserve(s_Instances.size());
+            s_UpdateOrder.reserve(s_PhysicsMasks.size());
             for (auto entity : scene->GetRootEntities())
                 CollectUpdateTree(scene, entity);
         }
@@ -246,7 +250,7 @@ namespace Kans
     {
         return s_Initialized && s_Api.ClassExists(name.c_str()) != 0;
     }
-    std::vector<std::string> ScriptEngine::GetEntityClasses()
+    std::vector<std::string> ScriptEngine::GetEntityClasses(bool includeComponents)
     {
         std::vector<std::string> result;
         if (!s_Initialized)
@@ -261,7 +265,8 @@ namespace Kans
             if (s_Api.ClassName(i, name.data(), size) == size)
             {
                 name.pop_back();
-                result.push_back(std::move(name));
+                if (includeComponents || s_Api.ClassExists(name.c_str()) == 1)
+                    result.push_back(std::move(name));
             }
         }
         return result;
@@ -279,6 +284,7 @@ namespace Kans
         s_Api.SetPlaying(1);
         for (auto entity : scene->GetRootEntities())
             CreateTree(scene, entity);
+        HierarchyChanged(*scene);
     }
     void ScriptEngine::OnRuntimeEnd()
     {
@@ -290,29 +296,66 @@ namespace Kans
         ScriptTimeline::Reset();
         if (s_Scene)
             s_Scene->UI().Reset();
-        s_Instances.clear();
-        s_Scene = nullptr;
+        s_PhysicsMasks.clear();
+        s_OrderDirty = true;
+        s_Scene      = nullptr;
     }
-    void ScriptEngine::OnCreateEntity(Entity entity)
+    void ScriptEngine::SetPhysicsMask(uint64_t id, uint32_t mask)
     {
-        if (!s_Initialized || !s_Scene || s_Instances.count(entity.GetUUID()))
+        auto it = s_PhysicsMasks.find(id);
+        if (it != s_PhysicsMasks.end())
+            it->second = mask;
+    }
+    void ScriptEngine::RecordRebuild() { ++s_Rebuilds; }
+    uint64_t ScriptEngine::GetRebuildCount() { return s_Rebuilds; }
+    uint64_t ScriptEngine::GetPhysicsTransitionCount() { return s_PhysicsTransitions; }
+
+    const std::vector<uint64_t>& ScriptEngine::ScriptOrder()
+    {
+        CollectUpdateOrder(s_Scene);
+        return s_UpdateOrder;
+    }
+
+    void ScriptEngine::HierarchyChanged(Scene& scene, uint64_t moved)
+    {
+        if (s_Scene != &scene || !s_Initialized)
             return;
-        auto handle = s_Api.Create(entity.GetUUID(), entity.GetComponent<ScriptComponent>().ClassName.c_str());
-        if (handle)
-            s_Instances.emplace(entity.GetUUID(), handle);
+        // A clone is parented before its script instances are bound.
+        auto live = [&](auto&& self, uint64_t id) -> bool {
+            if (s_PhysicsMasks.count(id))
+                return true;
+            auto entity = scene.GetEntityByUUID(id);
+            for (auto child : entity.GetComponent<RelationshipComponent>().Children)
+                if (self(self, child))
+                    return true;
+            return false;
+        };
+        if (moved && !live(live, moved))
+            return;
+        s_OrderDirty = true;
+        CollectUpdateOrder(&scene);
+        s_Api.Sync(s_UpdateOrder.data(), int32_t(s_UpdateOrder.size()));
+    }
+    uint64_t ScriptEngine::GetFixedTransitionCount() { return s_FixedTransitions; }
+    void     ScriptEngine::OnCreateEntity(Entity entity)
+    {
+        if (!s_Initialized || !s_Scene || s_PhysicsMasks.count(entity.GetUUID()))
+            return;
+        auto handle = uint64_t(entity.GetUUID());
+        for (const auto& entry : entity.GetComponent<ScriptComponent>().Entries)
+            s_Api.Create(handle, entry.ClassName.c_str(), entry.InstanceID, entry.Enabled);
+        s_PhysicsMasks.emplace(handle, 0);
+        s_OrderDirty = true;
     }
     void ScriptEngine::OnDestroyEntity(Entity entity)
     {
         if (!s_Initialized || !s_Scene)
             return;
-        auto found = s_Instances.find(entity.GetUUID());
-        if (found != s_Instances.end())
-        {
-            s_Api.Destroy(found->second, entity.GetUUID());
-            s_Instances.erase(found);
-        }
-        else
-            s_Api.Destroy(0, entity.GetUUID());
+        // Notify before tearing down children so the host can order the entire subtree.
+        auto id = uint64_t(entity.GetUUID());
+        if (s_PhysicsMasks.erase(id))
+            s_OrderDirty = true;
+        s_Api.Destroy(id, !entity.GetComponent<RelationshipComponent>().Children.empty());
     }
     static float s_PhysicsDeltaTime = 1.f / 60;
     float        ScriptEngine::GetPhysicsDeltaTime() { return s_PhysicsDeltaTime; }
@@ -350,6 +393,7 @@ namespace Kans
         s_PhysicsDeltaTime  = dt;
         {
             KANS_PROFILE_SCOPE("Managed fixed-update callbacks");
+            ++s_FixedTransitions;
             s_Api.FixedUpdate(s_UpdateOrder.data(), int32_t(s_UpdateOrder.size()), dt);
         }
         s_PhysicsDeltaTime = previous;
@@ -367,14 +411,13 @@ namespace Kans
             for (auto id : recipients)
             {
                 auto entity   = scene.GetEntityByUUID(id);
-                auto instance = s_Instances.find(id);
-                if (!entity || !scene.IsEntityActive(entity) || instance == s_Instances.end())
+                auto instance = s_PhysicsMasks.find(id);
+                const auto bit = 1u << (uint32_t(pair.Phase) + (trigger ? 4 : 1));
+                if (instance == s_PhysicsMasks.end() || !(instance->second & bit) ||
+                    !entity || !scene.IsEntityActive(entity))
                     continue;
                 if (!trigger && entity.HasComponent<RagdollComponent>() &&
                     glm::length(pair.TotalImpulse) < entity.GetComponent<RagdollComponent>().ImpactThreshold)
-                    continue;
-                uint32_t mask = 1u << (uint32_t(pair.Phase) + (trigger ? 4 : 1));
-                if (!(s_Api.PhysicsCallbacks(instance->second) & mask))
                     continue;
                 // One reusable native contact buffer. Borrowed only for this synchronous call, never retained by C#.
                 static thread_local std::vector<Scripting::PhysicsContactData> contacts;
@@ -416,7 +459,8 @@ namespace Kans
                 data.Phase            = int32_t(pair.Phase);
                 data.Trigger          = trigger;
                 data.Removed          = pair.Removed;
-                s_Api.PhysicsEvent(instance->second, &data);
+                ++s_PhysicsTransitions;
+                s_Api.PhysicsEvent(id, &data);
             }
         };
         dispatch(false);
@@ -427,9 +471,8 @@ namespace Kans
         if (!s_Initialized || s_Scene != &scene)
             return;
         auto e  = scene.GetEntityByUUID(id);
-        auto it = s_Instances.find(id);
-        if (!e || !scene.IsEntityActive(e) || it == s_Instances.end() ||
-            !(s_Api.PhysicsCallbacks(it->second) & (1u << 7)))
+        auto it = s_PhysicsMasks.find(id);
+        if (!e || !scene.IsEntityActive(e) || it == s_PhysicsMasks.end() || !(it->second & (1u << 7)))
             return;
         auto                         v = [](glm::vec3 p) { return Scripting::Vector3 {p.x, p.y, p.z}; };
         Scripting::ControllerHitData data {uint64_t(h.ColliderEntity),
@@ -438,18 +481,19 @@ namespace Kans
                                            v(h.Normal),
                                            v(h.MoveDirection),
                                            h.MoveLength};
-        s_Api.ControllerHit(it->second, &data);
+        ++s_PhysicsTransitions;
+        s_Api.ControllerHit(id, &data);
     }
     void ScriptEngine::OnJointBreak(Scene& scene, const JointBreakEvent& event)
     {
         if (!s_Initialized || s_Scene != &scene)
             return;
         auto e  = scene.GetEntityByUUID(event.Entity);
-        auto it = s_Instances.find(event.Entity);
-        if (!e || !scene.IsEntityActive(e) || it == s_Instances.end() ||
-            !(s_Api.PhysicsCallbacks(it->second) & (1u << 8)))
+        auto it = s_PhysicsMasks.find(event.Entity);
+        if (!e || !scene.IsEntityActive(e) || it == s_PhysicsMasks.end() || !(it->second & (1u << 8)))
             return;
-        s_Api.JointBreak(it->second, event.Entity);
+        ++s_PhysicsTransitions;
+        s_Api.JointBreak(it->first, event.Entity);
     }
     Scene*             ScriptEngine::GetSceneContext() { return s_Scene; }
     uint64_t           ScriptEngine::GetUpdateTransitionCount() { return s_UpdateTransitions; }

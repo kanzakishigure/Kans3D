@@ -155,6 +155,9 @@ namespace Kans
         m_Registry.on_construct<AudioSourceComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
         m_Registry.on_update<AudioSourceComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
         m_Registry.on_destroy<AudioSourceComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
+        m_Registry.on_construct<ScriptComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
+        m_Registry.on_update<ScriptComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
+        m_Registry.on_destroy<ScriptComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
         m_Registry.on_construct<MusicSetPlayerComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
         m_Registry.on_update<MusicSetPlayerComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
         m_Registry.on_destroy<MusicSetPlayerComponent>().connect<&Scene::OnPhysicsPrefabChanged>(this);
@@ -820,13 +823,13 @@ namespace Kans
         const bool reconciling = m_ReconcilingPrefab;
         if (entity.HasComponent<PrefabInstanceComponent>())
             m_ReconcilingPrefab = true;
+        if (ScriptEngine::GetSceneContext() == this)
+            ScriptEngine::OnDestroyEntity(entity);
         // Children go with their parent.
         const auto children = entity.GetComponent<RelationshipComponent>().Children;
         for (UUID child : children)
             if (Entity value = GetEntityByUUID(child))
                 DestroyEntity(value);
-        if (ScriptEngine::GetSceneContext() == this)
-            ScriptEngine::OnDestroyEntity(entity);
         if (auto* script = m_Registry.try_get<NativeScriptComponent>(handle))
             script->DestroyInstance();
         DirtyBounds(entity);
@@ -935,6 +938,8 @@ namespace Kans
         if (keepWorld)
             SetWorldTransform(entity, world);
         m_Registry.patch<RelationshipComponent>(entity);
+        if (!m_ReconcilingPrefab && ScriptEngine::GetSceneContext() == this)
+            ScriptEngine::HierarchyChanged(*this, entity.GetUUID());
         return true;
     }
 
@@ -1149,6 +1154,10 @@ namespace Kans
         {
             auto instance     = source.GetComponent<PrefabInstanceComponent>();
             instance.Expanded = false;
+            for (auto& [key, change] : instance.Overrides)
+                if (change.Scripts)
+                    for (auto& entry : change.Scripts->Entries)
+                        entry.InstanceID = UUID();
             instance.Nodes.clear();
             instance.SubmissionOrder = 0;
             copy.AddComponent<PrefabInstanceComponent>(std::move(instance));
@@ -1162,6 +1171,9 @@ namespace Kans
         CopyComponent<AreaLightComponent>(source, copy);
         CopyComponent<FogVolumeComponent>(source, copy);
         CopyComponent<ScriptComponent>(source, copy);
+        if (copy.HasComponent<ScriptComponent>())
+            for (auto& entry : copy.GetComponent<ScriptComponent>().Entries)
+                entry.InstanceID = UUID();
         for (const auto& entry : ComponentRegistry::Runtime().Entries())
             if (entry.Serialize && entry.Has(source))
                 entry.Deserialize(copy, entry.Serialize(source));

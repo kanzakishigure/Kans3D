@@ -14,6 +14,7 @@
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "UI/BloomSettingsWidget.h"
+#include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
 #include "UI/ShadowSettingsWidget.h"
 
@@ -742,33 +743,61 @@ namespace Kans::ComponentEditors
         if (!PropertyGrid::Begin("##Script"))
             return;
         entity.PatchComponent<ScriptComponent>([](ScriptComponent& c) {
-            const bool exists = ScriptEngine::EntityClassExists(c.ClassName);
-            // Classes come from the generated registry of the loaded script assemblies.
-            const auto classes = ScriptEngine::GetEntityClasses();
-            if (!classes.empty() && PropertyGrid::Row("Class", "C# entity class (Scripts > Build & Reload Scripts)"))
+            const auto classes = ScriptEngine::GetEntityClasses(true);
+            const float size = ImGui::GetFrameHeight();
+            const float gap = ImGui::GetStyle().ItemSpacing.x;
+            const auto action = [size](const char* icon, const char* tooltip, bool enabled) {
+                ImGui::SameLine();
+                ImGui::BeginDisabled(!enabled);
+                const bool clicked = ImGui::Button(icon, {size, size});
+                ImGui::EndDisabled();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s", tooltip);
+                return clicked;
+            };
+            size_t swapFrom = c.Entries.size(), swapTo = 0;
+            for (size_t i = 0; i < c.Entries.size(); ++i)
             {
-                if (ImGui::BeginCombo("##ClassList", c.ClassName.empty() ? "Select..." : c.ClassName.c_str()))
+                auto& entry = c.Entries[i];
+                const auto label = "Script " + std::to_string(i + 1);
+                if (!PropertyGrid::Row(label.c_str(), "C# script class"))
+                    continue;
+                ImGui::PushID(std::to_string(entry.InstanceID).c_str());
+                ImGui::Checkbox("##Enabled", &entry.Enabled);
+                if (ImGui::IsItemHovered())
+                    ImGui::SetTooltip("Enable this script");
+                ImGui::SameLine();
+                ImGui::SetNextItemWidth(-3.0f * (size + gap));
+                if (classes.empty())
+                {
+                    char buffer[512] {};
+                    entry.ClassName.copy(buffer, sizeof(buffer) - 1);
+                    if (ImGui::InputText("##Class", buffer, sizeof(buffer)))
+                        entry.ClassName = buffer;
+                }
+                else if (ImGui::BeginCombo("##ClassList", entry.ClassName.empty() ? "Select..." : entry.ClassName.c_str()))
                 {
                     for (const auto& name : classes)
-                        if (ImGui::Selectable(name.c_str(), name == c.ClassName))
-                            c.ClassName = name;
+                        if (ImGui::Selectable(name.c_str(), name == entry.ClassName))
+                            entry.ClassName = name;
                     ImGui::EndCombo();
                 }
+                if (action(ICON_FA_ARROW_UP "##up", "Move up", i > 0))
+                    swapFrom = i, swapTo = i - 1;
+                if (action(ICON_FA_ARROW_DOWN "##down", "Move down", i + 1 < c.Entries.size()))
+                    swapFrom = i, swapTo = i + 1;
+                const bool remove = action(ICON_FA_TRASH "##remove", "Remove script", true);
+                ImGui::PopID();
+                if (remove)
+                {
+                    c.Entries.erase(c.Entries.begin() + i);
+                    break;
+                }
             }
-            if (!PropertyGrid::Row(classes.empty() ? "Class" : "Name", "Name of a C# entity class"))
-                return;
-            char buffer[256] = {};
-            c.ClassName.copy(buffer, sizeof(buffer) - 1);
-            if (!exists)
-                ImGui::PushStyleColor(ImGuiCol_Text, ErrorColor);
-            if (ImGui::InputText("##Class", buffer, sizeof(buffer)))
-                c.ClassName = buffer;
-            if (!exists)
-                ImGui::PopStyleColor();
-            if (!exists)
-                PropertyGrid::Text("",
-                                   c.ClassName.empty() ? "Enter a class name." : "No entity class with this name.",
-                                   true);
+            if (swapFrom < c.Entries.size())
+                std::swap(c.Entries[swapFrom], c.Entries[swapTo]);
+            if (PropertyGrid::Row("Scripts", "Append a script") && ImGui::Button("Add Script"))
+                c.Entries.emplace_back();
         });
         PropertyGrid::End();
     }

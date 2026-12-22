@@ -43,9 +43,16 @@ namespace Kans
         static bool                     LoadAppAssembly(const std::filesystem::path& path);
         static bool                     ReloadAppAssembly();
         static bool                     EntityClassExists(const std::string& name);
-        static std::vector<std::string> GetEntityClasses();
+        static std::vector<std::string> GetEntityClasses(bool includeComponents = false);
         static void                     OnRuntimeStart(Scene* scene);
         static void                     OnRuntimeEnd();
+        static void                     HierarchyChanged(Scene& scene, uint64_t moved = 0);
+        static void                     SetPhysicsMask(uint64_t id, uint32_t mask);
+        static const std::vector<uint64_t>& ScriptOrder();
+        static void                     RecordRebuild();
+        static uint64_t                 GetRebuildCount();
+        static uint64_t                 GetPhysicsTransitionCount();
+        static uint64_t                 GetFixedTransitionCount();
         static void                     OnCreateEntity(Entity entity);
         static void                     OnDestroyEntity(Entity entity);
         static void                     OnUpdate(TimeStep ts);

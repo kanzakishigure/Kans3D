@@ -2,6 +2,8 @@ namespace Kans
 {
     public class Component
     {
+        internal uint NativeID;
+        public void Remove() => Interop.Host.Remove(this);
         public Entity Entity { get; internal set; } = null!;
     }
     public partial class TransformComponent : Component

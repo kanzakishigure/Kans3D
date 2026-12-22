@@ -44,7 +44,7 @@ namespace Kans.Generators
         private static bool InheritsEntity(INamedTypeSymbol? type)
         {
             for (var parent = type?.BaseType; parent != null; parent = parent.BaseType)
-                if (parent.ToDisplayString() == "Kans.Entity") return true;
+                if (parent.ToDisplayString() is "Kans.Entity" or "Kans.Script") return true;
             return false;
         }
 
@@ -54,27 +54,62 @@ namespace Kans.Generators
             var source = new StringBuilder("#nullable enable\nnamespace Kans.Generated { public sealed class ScriptRegistry : global::Kans.Interop.IScriptRegistry {\n");
             source.Append("public string[] Names { get; } = new string[] { ");
             foreach (string name in names) source.Append('"').Append(name).Append("\",");
-            source.Append("};\npublic global::Kans.Entity? Create(string name) => name switch {\n");
+            source.Append("};\npublic object? Create(string name) => name switch {\n");
             foreach (string name in names)
                 source.Append('"').Append(name).Append("\" => new global::").Append(name).Append("(),\n");
             source.Append("_ => null };\n");
-            source.Append("public uint PhysicsCallbacks(global::Kans.Entity target) {\n");
-            string[] callbacks = { "OnFixedUpdate", "OnCollisionEnter", "OnCollisionStay", "OnCollisionExit", "OnTriggerEnter", "OnTriggerStay", "OnTriggerExit", "OnControllerColliderHit", "OnJointBreak" };
-            foreach (var type in classes.Where(c => c != null).GroupBy(c => c!.ToDisplayString()).Select(g => g.First()!))
+            var types = classes.GroupBy(c => c!.ToDisplayString()).Select(g => g.First()!).ToArray();
+            source.Append("public bool IsLegacy(string name) => ");
+            foreach (var type in types)
+                for (var parent = type.BaseType; parent != null; parent = parent.BaseType)
+                    if (parent.ToDisplayString() == "Kans.Entity")
+                        source.Append($"name == \"{type.ToDisplayString()}\" || ");
+            source.Append("false;\n");
+            var known = new System.Collections.Generic.HashSet<string> { "Kans.Script" };
+            source.Append("public string? NameFor(global::System.Type type) {\n");
+            foreach (var type in types)
+            {
+                var name = type.ToDisplayString();
+                source.Append($"if (type == typeof(global::{name})) return \"{name}\";\n");
+                bool component = false;
+                for (var parent = type.BaseType; parent != null; parent = parent.BaseType)
+                    if (parent.ToDisplayString() == "Kans.Script") component = true;
+                if (!component) continue;
+                foreach (var contract in type.AllInterfaces)
+                    known.Add(contract.ToDisplayString());
+                for (var parent = type; parent != null && parent.ToDisplayString() != "Kans.Component"; parent = parent.BaseType)
+                    known.Add(parent.ToDisplayString());
+            }
+            source.Append("return null; }\npublic bool Known(global::System.Type type) => ");
+            foreach (var name in known.OrderBy(n => n, StringComparer.Ordinal))
+                source.Append($"type == typeof(global::{name}) || ");
+            source.Append("false;\npublic int Order(object target) {\n");
+            foreach (var type in types)
+            {
+                var attr = type.GetAttributes().FirstOrDefault(a => a.AttributeClass?.ToDisplayString() == "Kans.ExecutionOrderAttribute");
+                if (attr != null)
+                    source.Append($"if (target.GetType() == typeof(global::{type.ToDisplayString()})) return {attr.ConstructorArguments[0].Value};\n");
+            }
+            source.Append("return 0; }\n");
+            source.Append("public uint CallbackMask(object target) {\n");
+            string[] callbacks = { "OnFixedUpdate", "OnCollisionEnter", "OnCollisionStay", "OnCollisionExit", "OnTriggerEnter", "OnTriggerStay", "OnTriggerExit", "OnControllerColliderHit", "OnJointBreak", "Update", "LateUpdate", "Start", "OnUpdate", "FixedUpdate" };
+            foreach (var type in types)
             {
                 uint mask = 0;
                 for (int i = 0; i < callbacks.Length; ++i)
-                    for (var parent = type; parent != null && parent.ToDisplayString() != "Kans.Entity"; parent = parent.BaseType)
+                    for (var parent = type; parent != null && parent.ToDisplayString() != "Kans.Entity" && parent.ToDisplayString() != "Kans.Script"; parent = parent.BaseType)
                         if (parent.GetMembers(callbacks[i]).OfType<IMethodSymbol>().Any(m => m.IsOverride)) { mask |= 1u << i; break; }
                 source.Append("if (target.GetType() == typeof(global::").Append(type.ToDisplayString()).Append(")) return ").Append(mask).Append("u;\n");
             }
             source.Append("return 0; }\n");
-            source.Append("public bool InvokeTimeline(global::Kans.Entity target, string method, string payload) {\n");
+            source.Append("public bool InvokeTimeline(object target, string method, string payload) {\n");
             int dispatchIndex = 0;
-            foreach (var type in classes.Where(c => c != null).GroupBy(c => c!.ToDisplayString()).Select(g => g.First()!))
+            foreach (var type in types)
             {
 
-                foreach (var method in type.GetMembers().OfType<IMethodSymbol>().Where(m =>
+                for (var declaring = type; declaring != null && declaring.ToDisplayString() != "Kans.Script" &&
+                    declaring.ToDisplayString() != "Kans.Entity"; declaring = declaring.BaseType)
+                foreach (var method in declaring.GetMembers().OfType<IMethodSymbol>().Where(m =>
                     m.MethodKind == MethodKind.Ordinary && m.DeclaredAccessibility == Accessibility.Public && !m.IsStatic &&
                     !m.IsGenericMethod && m.ReturnsVoid && m.Parameters.Length == 1 &&
                     m.Parameters[0].Type.SpecialType == SpecialType.System_String && m.Parameters[0].RefKind == RefKind.None))

@@ -28,7 +28,18 @@ internal enum SceneOp : uint
     Speed,
     Draw,
     Pending,
-    Orientation
+    Orientation,
+    Clone,
+    BindScripts,
+    Prefab,
+    AppendScript,
+    EnableScript,
+    RemoveScript,
+    RemoveNative,
+    AnimatorEnabled,
+    PhysicsMask,
+    RecordRebuild,
+    ScriptOrder
 }
 
 public static unsafe class Scene
@@ -81,6 +92,9 @@ public static unsafe class Scene
     public static Entity CreateEntity(string name, Entity? parent = null) =>
         Resolve(Text(SceneOp.Create, name, parent?.ID ?? 0)) ??
         throw new InvalidOperationException("Cannot create entity.");
+    public static Entity? Instantiate(Entity source, Entity? parent = null, Vector3? position = null,
+                                      Quaternion? rotation = null) =>
+        Pose(Call(SceneOp.Clone, source.ID, parent?.ID ?? 0), position, rotation);
     public static Entity? Instantiate(AssetHandle prefabAsset, Entity? parent = null, Vector3? position = null,
                                       Quaternion? rotation = null)
     {
@@ -107,13 +121,25 @@ public static unsafe class Scene
             root.Transform.WorldPosition = position.Value;
         if (rotation.HasValue)
             root.Transform.WorldRotation = rotation.Value;
-        return root;
+        Call(SceneOp.BindScripts, id);
+        Interop.Host.ActivateTree(id);
+        return Resolve(id);
     }
 }
 
 public unsafe partial class Entity : IEquatable<Entity>
 {
     public Transform Transform => m_Transform;
+    public bool IsPrefabInstance => SourcePrefab.IsValid;
+    public AssetHandle SourcePrefab
+    {
+        get
+        {
+            ulong local = 0;
+            ulong source = Scene.Call(SceneOp.Prefab, ID, data: &local);
+            return new AssetHandle(source, local);
+        }
+    }
     public bool IsValid => ID != 0 && Scene.Call(SceneOp.Valid, ID) != 0;
     public bool Active
     {

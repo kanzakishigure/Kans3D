@@ -15,16 +15,31 @@ namespace Kans.Interop
     {
         private sealed class Instance
         {
-            internal GCHandle Root;
-            internal ulong Handle;
+            internal object Target = null!;
+            internal Entity Owner = null!;
+            internal Script? Script => Target as Script;
+            internal ulong Handle, ID;
             internal string Class = "";
-            internal bool Disabled;
-            internal uint PhysicsMask;
-            internal Entity? PhysicsOther, PhysicsCollider, PhysicsOtherCollider;
+            internal LinkedListNode<Instance> Node = null!;
+            internal bool Initializing, Awake, Active, Started, Removed, Failed, Released;
+            internal int Order, Rank;
+            internal uint Mask;
+            internal bool NeedsStart => (Mask & StartBit) != 0 && !Started;
             internal Joint? BrokenJoint;
         }
-        private static readonly List<Instance> s_Instances = new();
-        private static readonly Dictionary<ulong, Instance> s_Handles = new();
+        // Bit positions match the source generator's callback table.
+        private const uint FixedBits = 1 | (1u << 13);
+        private const uint UpdateBits = (1u << 9) | (1u << 12);
+        private const uint LateBit = 1u << 10;
+        private const uint StartBit = 1u << 11;
+        private static readonly LinkedList<Instance> s_Instances = new();
+        private static readonly Dictionary<ulong, List<Instance>> groups = new();
+        private static readonly List<Component> removals = new();
+        private static Instance[] ordered = Array.Empty<Instance>(), updates = Array.Empty<Instance>(),
+            late = Array.Empty<Instance>(), fixedSteps = Array.Empty<Instance>(), starts = Array.Empty<Instance>();
+        private static readonly Dictionary<(ulong, uint), List<Instance>> physics = new();
+        private static bool dirty, rankDirty, lateAdded;
+        private static int nextRank;
         private static ulong s_NextHandle;
         private static bool s_Playing;
         private static IScriptRegistry? s_Registry;
@@ -36,7 +51,10 @@ namespace Kans.Interop
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         public static int Initialize(NativeApi* native, int nativeSize, ManagedApi* managed, int managedSize)
-            => InitializeTables(native, nativeSize, managed, managedSize);
+        {
+            try { return InitializeTables(native, nativeSize, managed, managedSize); }
+            catch { return -1; }
+        }
 
         public static int InitializeTables(NativeApi* native, int nativeSize, ManagedApi* managed, int managedSize)
         {
@@ -52,7 +70,7 @@ namespace Kans.Interop
                 Version = NativeApi.ApiVersion, Size = (uint)sizeof(ManagedApi), Shutdown = &Shutdown, LoadAssembly = &LoadAssembly,
                 ReloadAssembly = &ReloadAssembly, ClassCount = &ClassCount, ClassName = &ClassName,
                 ClassExists = &ClassExists, Create = &Create, Destroy = &Destroy, Update = &Update,
-                SetPlaying = &SetPlaying, AllocatedBytes = &AllocatedBytes, LastUnloadCollected = &LastUnloadCollected, FixedUpdate = &FixedUpdate, PhysicsEvent = &PhysicsEvent, PhysicsCallbacks = &PhysicsCallbacks, ControllerHit = &ControllerHit, JointBreak = &JointBreak, CollectionCount = &CollectionCount
+                SetPlaying = &SetPlaying, AllocatedBytes = &AllocatedBytes, LastUnloadCollected = &LastUnloadCollected, FixedUpdate = &FixedUpdate, PhysicsEvent = &PhysicsEvent, ControllerHit = &ControllerHit, JointBreak = &JointBreak, Sync = &HierarchyChanged, CollectionCount = &CollectionCount
             };
             if (!RuntimeFeature.IsDynamicCodeSupported) s_Registry = ScriptRegistry.Pending;
             return 0;
@@ -65,12 +83,12 @@ namespace Kans.Interop
         }
         internal static void InvokeTimeline(ulong target, string method, string payload)
         {
-            foreach (var instance in s_Instances.ToArray())
+            foreach (var i in ordered)
             {
-                if (instance.Disabled || !instance.Root.IsAllocated || instance.Root.Target is not Entity e || e.ID != target) continue;
-                using var scope = new UI.ScriptScope(instance.Handle);
-                try { s_Registry?.InvokeTimeline(e, method, payload); }
-                catch (Exception ex) { Error(ex, e, instance.Class); }
+                if (!i.Active || i.Removed || i.Owner.ID != target) continue;
+                using var scope = new UI.ScriptScope(i.Handle);
+                try { s_Registry?.InvokeTimeline(i.Target, method, payload); }
+                catch (Exception ex) { Fail(i, ex); }
             }
         }
         private static string Read(byte* text) => Marshal.PtrToStringUTF8((nint)text) ?? "";
@@ -97,21 +115,290 @@ namespace Kans.Interop
             UI.SetPlaying(false);
             AnimationEvents.Reset();
             TimelineEvents.Reset();
-            foreach (var instance in s_Instances.ToArray()) Release(instance);
+            Rebuild();
+            foreach (var i in ordered) Disable(i);
+            // Legacy OnDestroy has always followed the original creation order.
+            foreach (var i in ordered)
+                if (i.Script != null) Release(i);
+            foreach (var i in s_Instances)
+                if (i.Script == null) Release(i);
             Audio.ResetDeviceEvents();
             MusicSetPlayer.ResetEvents();
             s_Instances.Clear();
-            s_Handles.Clear();
+            groups.Clear();
+            physics.Clear();
+            removals.Clear();
+            ordered = updates = late = fixedSteps = starts = Array.Empty<Instance>();
+            nextRank = 0;
+            rankDirty = false;
+            dirty = false;
             Scene.Clear();
         }
-        private static void Release(Instance instance)
+        private static void Cleanup(Instance i)
         {
-            if (!instance.Root.IsAllocated) return;
-            var entity = (Entity)instance.Root.Target!;
-            using var scope = new UI.ScriptScope(instance.Handle);
-            try { if (!instance.Disabled) entity.DestroyScript(); }
-            catch (Exception e) { Error(e, entity, instance.Class); }
-            finally { Scene.Forget(entity.ID); UI.RemoveOwner(instance.Handle); AnimationEvents.RemoveOwner(instance.Handle); TimelineEvents.RemoveOwner(instance.Handle); instance.Root.Free(); }
+            UI.RemoveOwner(i.Handle);
+            AnimationEvents.RemoveOwner(i.Handle);
+            TimelineEvents.RemoveOwner(i.Handle);
+        }
+
+        private static void Fail(Instance i, Exception error)
+        {
+            Error(error, i.Owner, i.Class);
+            i.Failed = true;
+            if (i.Script != null) Enable(i.Script, false);
+            Disable(i);
+            Cleanup(i);
+        }
+
+        private static void PublishMask(Instance i)
+        {
+            if ((i.Mask & 0x1fe) == 0 || !groups.TryGetValue(i.Owner.ID, out var group)) return;
+            uint mask = 0;
+            foreach (var sibling in group)
+                if (sibling.Active && !sibling.Removed) mask |= sibling.Mask;
+            Scene.Call(SceneOp.PhysicsMask, i.Owner.ID, mask & 0x1fe);
+        }
+
+        private static void Disable(Instance i)
+        {
+            if (!i.Active) return;
+            i.Active = false;
+            PublishMask(i);
+            dirty = true;
+            using var scope = new UI.ScriptScope(i.Handle);
+            try { i.Script?.InvokeOnDisable(); }
+            catch (Exception ex) { Fail(i, ex); }
+        }
+
+        private static void Release(Instance i)
+        {
+            if (i.Released) return;
+            i.Released = true;
+            Disable(i);
+            using var scope = new UI.ScriptScope(i.Handle);
+            try
+            {
+                if (i.Awake && i.Script != null) i.Script.InvokeOnDestroy();
+                else if (i.Awake && !i.Failed) i.Owner.DestroyScript();
+            }
+            catch (Exception ex) { Error(ex, i.Owner, i.Class); }
+            finally { Cleanup(i); }
+        }
+
+        private static int Compare(Instance a, Instance b)
+        {
+            int order = a.Order.CompareTo(b.Order);
+            if (order == 0) order = a.Rank.CompareTo(b.Rank);
+            return order == 0 ? a.Handle.CompareTo(b.Handle) : order;
+        }
+
+        private static void Rebuild()
+        {
+            if (!dirty) return;
+            if (rankDirty)
+            {
+                // A script spawned during a callback can participate in the next phase.
+                ulong* ids = null;
+                int count = (int)Scene.Call(SceneOp.ScriptOrder, data: &ids);
+                AssignRanks(ids, count);
+            }
+            Scene.Call(SceneOp.RecordRebuild);
+            dirty = lateAdded = false;
+            ordered = new Instance[s_Instances.Count];
+            s_Instances.CopyTo(ordered, 0);
+            Array.Sort(ordered, Compare);
+            physics.Clear();
+            foreach (var i in ordered)
+            {
+                if (!i.Active) continue;
+                for (uint bit = 2; bit <= 256; bit <<= 1)
+                {
+                    if ((i.Mask & bit) == 0) continue;
+                    var key = (i.Owner.ID, bit);
+                    if (!physics.TryGetValue(key, out var list)) physics[key] = list = new();
+                    list.Add(i);
+                }
+            }
+            starts = Array.FindAll(ordered, i => i.Active && i.NeedsStart);
+            updates = Array.FindAll(ordered, i => i.Active && (i.Mask & UpdateBits) != 0);
+            late = Array.FindAll(ordered, i => i.Active && (i.Mask & LateBit) != 0);
+            fixedSteps = Array.FindAll(ordered, i => i.Active && (i.Mask & FixedBits) != 0);
+        }
+
+        private static void Activate(Instance i)
+        {
+            if (i.Released || i.Removed || i.Failed || i.Initializing || !s_Playing) return;
+            using var scope = new UI.ScriptScope(i.Handle);
+            try
+            {
+                if (!i.Awake && (i.Script == null || i.Owner.ActiveInHierarchy))
+                {
+                    i.Awake = true;
+                    i.Initializing = true;
+                    try
+                    {
+                        if (i.Script != null) i.Script.InvokeAwake();
+                        else i.Owner.Create();
+                    }
+                    finally { i.Initializing = false; }
+                }
+                if (i.Removed || i.Failed || i.Released) return;
+                if (!i.Owner.ActiveInHierarchy || i.Script?.Enabled == false) Disable(i);
+                else if (!i.Active)
+                {
+                    dirty = i.Active = true;
+                    lateAdded |= (i.Mask & LateBit) != 0;
+                    PublishMask(i);
+                    i.Script?.InvokeOnEnable();
+                }
+            }
+            catch (Exception ex) { Fail(i, ex); }
+        }
+
+        // Use only the affected subtree for synchronous creation and teardown.
+        private static void CollectTree(ulong id, List<Instance> items)
+        {
+            if (groups.TryGetValue(id, out var group))
+            {
+                int rank = items.Count;
+                foreach (var i in group)
+                {
+                    i.Rank = rank;
+                    items.Add(i);
+                }
+            }
+            ulong count = Scene.Call(SceneOp.Count, id);
+            for (ulong n = 0; n < count; ++n)
+                CollectTree(Scene.Call(SceneOp.Child, id, n), items);
+        }
+
+        internal static void ActivateTree(ulong id)
+        {
+            var items = new List<Instance>();
+            CollectTree(id, items);
+            items.Sort(Compare);
+            foreach (var i in items) Activate(i);
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static void HierarchyChanged(ulong* ids, int count)
+        {
+            try
+            {
+                Sync(ids, count);
+                foreach (var i in ordered) Activate(i);
+            }
+            catch (Exception ex) { Error(ex); }
+        }
+
+        private static void Sync(ulong* ids, int count)
+        {
+            AssignRanks(ids, count);
+            Rebuild();
+        }
+
+        private static void AssignRanks(ulong* ids, int count)
+        {
+            rankDirty = false;
+            for (int n = 0; n < count; ++n)
+            {
+                if (!groups.TryGetValue(ids[n], out var group)) continue;
+                foreach (var i in group)
+                    if (i.Rank != n) { i.Rank = n; dirty = true; }
+            }
+        }
+
+        internal static void Enable(Script script, bool value)
+        {
+            if (script.Requested == value) return;
+            script.Requested = value;
+            if (script.Entity == null || !groups.TryGetValue(script.Entity.ID, out var group)) return;
+            foreach (var i in group)
+                if (i.Target == script)
+                {
+                    Scene.Call(SceneOp.EnableScript, script.Entity.ID, i.ID, size: value ? 1 : 0);
+                    if (value) i.Failed = false;
+                    Activate(i);
+                    return;
+                }
+        }
+
+        internal static T? Find<T>(ulong id, List<T>? results, bool known) where T : class
+        {
+            if (groups.TryGetValue(id, out var group))
+                foreach (var i in group)
+                    if (!i.Removed && i.Script is T match)
+                    {
+                        if (results == null) return match;
+                        results.Add(match);
+                        known = true;
+                    }
+            if (!known && s_Registry?.Known(typeof(T)) != true)
+                throw new ArgumentException($"Unknown component {typeof(T).FullName}");
+            return null;
+        }
+
+        internal static T Add<T>(Entity entity) where T : Component, new()
+        {
+            if (!s_Playing) throw new InvalidOperationException("Play has stopped");
+            string name = s_Registry?.NameFor(typeof(T)) ??
+                throw new ArgumentException($"Unknown component {typeof(T).FullName}");
+            ulong id = Scene.Text(SceneOp.AppendScript, name, entity.ID);
+            if (id == 0) throw new InvalidOperationException($"Cannot add {name}");
+            Instance i;
+            try { i = Attach(entity.ID, name, id, true); }
+            catch
+            {
+                Scene.Call(SceneOp.RemoveScript, entity.ID, id);
+                throw;
+            }
+            Activate(i);
+            return (T)i.Target;
+        }
+
+        internal static void Remove(Component component)
+        {
+            if (component is TransformComponent) throw new InvalidOperationException("Cannot remove Transform.");
+            if (removals.Contains(component)) return;
+            removals.Add(component);
+            if (groups.TryGetValue(component.Entity.ID, out var group))
+                for (int n = 0; n < group.Count; ++n)
+                    if (component is ScriptComponent || group[n].Target == component)
+                    {
+                        group[n].Removed = true;
+                        Disable(group[n]);
+                        Cleanup(group[n]);
+                    }
+        }
+
+        private static void Flush()
+        {
+            if (removals.Count == 0) return;
+            // Destruction follows phase order even if requests arrived in reverse.
+            int processed = 0;
+            while (processed < removals.Count)
+            {
+                int end = removals.Count;
+                Rebuild();
+                foreach (var i in ordered)
+                {
+                    if (!i.Removed || i.Released) continue;
+                    Release(i);
+                    var group = groups[i.Owner.ID];
+                    group.Remove(i);
+                    if (group.Count == 0) groups.Remove(i.Owner.ID);
+                    s_Instances.Remove(i.Node);
+                    dirty = true;
+                }
+                while (processed < end)
+                {
+                    var component = removals[processed++];
+                    ulong id = component.Entity.ID;
+                    if (component is Script script) Scene.Call(SceneOp.RemoveScript, id, script.InstanceID);
+                    else Scene.Call(SceneOp.RemoveNative, id, component.NativeID);
+                }
+            }
+            removals.Clear();
         }
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -234,139 +521,252 @@ namespace Kans.Interop
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static int ClassExists(byte* name)
         {
-            try { return Array.IndexOf(s_Registry?.Names ?? Array.Empty<string>(), Read(name)) >= 0 ? 1 : 0; }
+            try
+            {
+                var key = Read(name);
+                if (s_Registry == null || Array.IndexOf(s_Registry.Names, key) < 0) return 0;
+                return s_Registry.IsLegacy(key) ? 1 : 2;
+            }
             catch (Exception e) { Error(e); return 0; }
         }
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static ulong Create(ulong id, byte* name)
+        private static ulong Create(ulong id, byte* name, ulong instanceID, int enabled)
         {
-            Entity? entity = null;
-            string? className = null;
-            Instance? instance = null;
-            try
-            {
-                if (!s_Playing) return 0;
-                className = Read(name);
-                entity = s_Registry?.Create(className);
-                if (entity == null) return 0;
-                entity.Attach(id);
-                Scene.Register(entity);
-                instance = new Instance { Root = GCHandle.Alloc(entity), Handle = ++s_NextHandle, Class = className };
-                instance.PhysicsMask = s_Registry!.PhysicsCallbacks(entity);
-                if ((instance.PhysicsMask & ~1u) != 0)
-                { instance.PhysicsOther = new Entity(); instance.PhysicsCollider = new Entity(); instance.PhysicsOtherCollider = new Entity(); }
-                if ((instance.PhysicsMask & (1u << 8)) != 0) instance.BrokenJoint = new Joint { Entity = entity };
-                s_Instances.Add(instance);
-                s_Handles.Add(instance.Handle, instance);
-                using var scope = new UI.ScriptScope(instance.Handle);
-                entity.Create();
-                return instance.Handle;
-            }
-            catch (Exception e)
-            {
-                if (instance != null) { instance.Disabled = true; UI.RemoveOwner(instance.Handle); AnimationEvents.RemoveOwner(instance.Handle); TimelineEvents.RemoveOwner(instance.Handle); }
-                Error(e, entity, className, id);
-                return instance?.Handle ?? 0;
-            }
+            string? key = null;
+            try { key = Read(name); return Attach(id, key, instanceID, enabled != 0).Handle; }
+            catch (Exception ex) { Error(ex, null, key, id); return 0; }
         }
+
+        private static Instance Attach(ulong id, string name, ulong instanceID, bool enabled)
+        {
+            if (!s_Playing) throw new InvalidOperationException("Play has stopped");
+            if (id == 0) throw new ArgumentException("Invalid entity");
+            if (!groups.TryGetValue(id, out var group)) group = new();
+            if (s_Registry?.IsLegacy(name) == true)
+                foreach (var sibling in group)
+                    if (sibling.Target is Entity) throw new InvalidOperationException("Only one legacy Entity script is allowed");
+            var target = s_Registry?.Create(name) ?? throw new ArgumentException($"Unknown script {name}");
+            if (target is Entity legacy)
+            {
+                legacy.Attach(id);
+                Scene.Register(legacy);
+                foreach (var sibling in group)
+                {
+                    sibling.Owner = sibling.Script!.Entity = legacy;
+                    if (sibling.BrokenJoint != null) sibling.BrokenJoint.Entity = legacy;
+                }
+            }
+            var owner = Scene.Resolve(id)!;
+            if (target is Script script)
+            {
+                script.Entity = owner;
+                script.InstanceID = instanceID;
+                script.Requested = enabled;
+            }
+            var i = new Instance { Target = target, Owner = owner, ID = instanceID, Class = name,
+                Handle = ++s_NextHandle, Mask = s_Registry!.CallbackMask(target), Order = s_Registry.Order(target),
+                Rank = group.Count == 0 ? nextRank++ : group[0].Rank, Failed = target is Entity && !enabled };
+            if ((i.Mask & 256) != 0) i.BrokenJoint = new Joint { Entity = owner };
+            if (group.Count == 0) rankDirty = true;
+            group.Add(i);
+            groups[id] = group;
+            i.Node = s_Instances.AddLast(i);
+            dirty = true;
+            return i;
+        }
+
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static void Destroy(ulong handle, ulong id)
+        private static void Destroy(ulong id, int subtree)
         {
             try
             {
-                if (handle == 0) { Scene.Forget(id); return; }
-                if (!s_Handles.Remove(handle, out var instance)) return;
-                s_Instances.Remove(instance);
-                Release(instance);
+                if (subtree != 0 || groups.ContainsKey(id))
+                {
+                    var items = new List<Instance>();
+                    CollectTree(id, items);
+                    items.Sort(Compare);
+                    foreach (var i in items) i.Removed = true;
+                    foreach (var i in items) Disable(i);
+                    foreach (var i in items)
+                    {
+                        Release(i);
+                        groups.Remove(i.Owner.ID);
+                        s_Instances.Remove(i.Node);
+                        dirty = true;
+                    }
+                }
+                Scene.Forget(id);
             }
             catch (Exception e) { Error(e); }
         }
+
+        private static bool Ready(Instance i) => i.Active && !i.Removed && !i.Owner.PendingDestroy;
+
+        private static void RunStarts(IReadOnlyList<Instance> phase)
+        {
+            for (int n = 0; n < phase.Count; ++n)
+            {
+                var i = phase[n];
+                if (!i.NeedsStart || !Ready(i)) continue;
+                i.Started = true;
+                using var scope = new UI.ScriptScope(i.Handle);
+                try { i.Script!.InvokeStart(); }
+                catch (Exception ex) { Fail(i, ex); }
+            }
+        }
+
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static void Update(ulong* handles, int count, float ts)
         {
             try
             {
                 if (!s_Playing) return;
+                if (dirty || rankDirty) Sync(handles, count);
                 UI.Drain();
                 AnimationEvents.Drain();
                 TimelineEvents.Drain();
                 Audio.DispatchDeviceChange();
                 MusicSetPlayer.DispatchEvents();
-                if (!s_Playing) return;
-                // Native supplies handles in current scene order; dictionary lookups allocate nothing.
-                for (int i = 0; i < count; ++i)
+                Rebuild();
+                var frame = updates;
+                RunStarts(starts);
+                starts = Array.Empty<Instance>();
+                foreach (var i in frame)
                 {
-                    if (!s_Handles.TryGetValue(handles[i], out var instance)) continue;
-                    if (instance.Disabled) continue;
-                    var entity = (Entity)instance.Root.Target!;
-                    using var scope = new UI.ScriptScope(instance.Handle);
-                    try { entity.Update(ts); }
-                    catch (Exception e) { instance.Disabled = true; UI.RemoveOwner(instance.Handle); AnimationEvents.RemoveOwner(instance.Handle); TimelineEvents.RemoveOwner(instance.Handle); Error(e, entity, instance.Class); }
+                    if (i.NeedsStart) continue;
+                    if (!Ready(i)) continue;
+                    using var scope = new UI.ScriptScope(i.Handle);
+                    try
+                    {
+                        if (i.Script != null) i.Script.InvokeUpdate();
+                        else i.Owner.Update(ts);
+                    }
+                    catch (Exception ex) { Fail(i, ex); }
                 }
+                if (late.Length != 0 || lateAdded) Rebuild();
+                var end = late;
+                RunStarts(end);
+                foreach (var i in end)
+                {
+                    if (i.NeedsStart || !Ready(i)) continue;
+                    using var scope = new UI.ScriptScope(i.Handle);
+                    try { i.Script!.InvokeLateUpdate(); }
+                    catch (Exception ex) { Fail(i, ex); }
+                }
+                Flush();
             }
-            catch (Exception e) { Error(e); }
+            catch (Exception ex) { Error(ex); }
         }
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static uint PhysicsCallbacks(ulong handle)
-        { try { return s_Handles.TryGetValue(handle, out var i) && !i.Disabled ? i.PhysicsMask : 0; } catch { return 0; } }
+
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static void FixedUpdate(ulong* handles, int count, float dt)
         {
             try
             {
                 if (!s_Playing) return;
-                for (int n = 0; n < count && s_Playing; ++n)
+                if (dirty || rankDirty) Sync(handles, count);
+                var phase = fixedSteps;
+                RunStarts(phase);
+                foreach (var i in phase)
                 {
-                    if (!s_Handles.TryGetValue(handles[n], out var i) || i.Disabled || (i.PhysicsMask & 1) == 0) continue;
-                    var e = (Entity)i.Root.Target!;
+                    if (!Ready(i)) continue;
                     using var scope = new UI.ScriptScope(i.Handle);
-                    try { e.FixedUpdate(dt); } catch (Exception ex) { i.Disabled = true; Error(ex,e,i.Class); }
+                    Time.Step = dt;
+                    try
+                    {
+                        if (i.Script != null) i.Script.InvokeFixedUpdate();
+                        else i.Owner.FixedUpdate(dt);
+                    }
+                    catch (Exception ex) { Fail(i, ex); }
+                    finally { Time.Step = null; }
                 }
-            } catch (Exception ex) { Error(ex); }
+            }
+            catch (Exception ex) { Error(ex); }
         }
+
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static void PhysicsEvent(ulong handle, PhysicsEventData* data)
+        private static void PhysicsEvent(ulong id, PhysicsEventData* data)
         {
             try
             {
-                if (!s_Playing || data == null || !s_Handles.TryGetValue(handle,out var i) || i.Disabled) return;
                 uint bit = 1u << (data->Phase + (data->Trigger != 0 ? 4 : 1));
-                if ((i.PhysicsMask & bit) == 0) return;
-                var e = (Entity)i.Root.Target!;
-                using var scope = new UI.ScriptScope(i.Handle);
-                i.PhysicsOther!.Attach(data->Other); i.PhysicsCollider!.Attach(data->Collider); i.PhysicsOtherCollider!.Attach(data->OtherCollider);
-                try
+                Rebuild();
+                if (!physics.TryGetValue((id, bit), out var targets)) return;
+                RunStarts(targets);
+                foreach (var i in targets)
                 {
-                    if (data->Trigger != 0) e.TriggerEvent(data->Phase,i.PhysicsOther);
-                    else e.PhysicsEvent(data->Phase,new Collision(i.PhysicsOther,i.PhysicsCollider,i.PhysicsOtherCollider,
-                        new ReadOnlySpan<ContactPoint>(data->Contacts,data->Count),data->Impulse,data->RelativeVelocity,data->Removed!=0));
-                } catch (Exception ex) { i.Disabled = true; Error(ex,e,i.Class); }
-            } catch (Exception ex) { Error(ex); }
+                    if (!Ready(i)) continue;
+                    using var scope = new UI.ScriptScope(i.Handle);
+                    try
+                    {
+                        var other = Scene.Resolve(data->Other)!;
+                        if (data->Trigger != 0)
+                        {
+                            if (i.Script != null) i.Script.TriggerEvent(data->Phase, other);
+                            else i.Owner.TriggerEvent(data->Phase, other);
+                        }
+                        else
+                        {
+                            var collision = new Collision(other, Scene.Resolve(data->Collider)!, Scene.Resolve(data->OtherCollider)!,
+                                new ReadOnlySpan<ContactPoint>(data->Contacts, data->Count), data->Impulse, data->RelativeVelocity, data->Removed != 0);
+                            if (i.Script != null) i.Script.PhysicsEvent(data->Phase, collision);
+                            else i.Owner.PhysicsEvent(data->Phase, collision);
+                        }
+                    }
+                    catch (Exception ex) { Fail(i, ex); }
+                }
+            }
+            catch (Exception ex) { Error(ex); }
         }
+
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static void ControllerHit(ulong handle, ControllerHitData* data)
+        private static void ControllerHit(ulong id, ControllerHitData* data)
         {
             try
             {
-                if (!s_Playing || data == null || !s_Handles.TryGetValue(handle,out var i) || i.Disabled || (i.PhysicsMask & (1u << 7)) == 0) return;
-                var e = (Entity)i.Root.Target!;
-                using var scope = new UI.ScriptScope(i.Handle);
-                i.PhysicsOther!.Attach(data->Body); i.PhysicsCollider!.Attach(data->Collider);
-                try { e.ControllerHit(new ControllerColliderHit(i.PhysicsCollider,i.PhysicsOther,data->Point,data->Normal,data->MoveDirection,data->MoveLength)); }
-                catch (Exception ex) { i.Disabled = true; Error(ex,e,i.Class); }
-            } catch (Exception ex) { Error(ex); }
+                Rebuild();
+                if (!physics.TryGetValue((id, 128u), out var targets)) return;
+                RunStarts(targets);
+                foreach (var i in targets)
+                {
+                    if (!Ready(i)) continue;
+                    using var scope = new UI.ScriptScope(i.Handle);
+                    try
+                    {
+                        var hit = new ControllerColliderHit(Scene.Resolve(data->Collider)!, Scene.Resolve(data->Body)!,
+                            data->Point, data->Normal, data->MoveDirection, data->MoveLength);
+                        if (i.Script != null) i.Script.ControllerHit(hit);
+                        else i.Owner.ControllerHit(hit);
+                    }
+                    catch (Exception ex) { Fail(i, ex); }
+                }
+            }
+            catch (Exception ex) { Error(ex); }
         }
+
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static void JointBreak(ulong handle, ulong id)
         {
             try
             {
-                if (!s_Playing || !s_Handles.TryGetValue(handle,out var i) || i.Disabled || (i.PhysicsMask & (1u << 8)) == 0) return;
-                var e = (Entity)i.Root.Target!;
-                using var scope = new UI.ScriptScope(i.Handle);
-                try { e.JointBreak(i.BrokenJoint!); } catch (Exception ex) { i.Disabled = true; Error(ex,e,i.Class); }
-            } catch (Exception ex) { Error(ex); }
+                Rebuild();
+                if (!physics.TryGetValue((id, 256u), out var targets)) return;
+                RunStarts(targets);
+                foreach (var i in targets)
+                {
+                    if (!Ready(i)) continue;
+                    using var scope = new UI.ScriptScope(i.Handle);
+                    try
+                    {
+                        if (i.Script != null) i.Script.JointBreak(i.BrokenJoint!);
+                        else i.Owner.JointBreak(i.BrokenJoint!);
+                    }
+                    catch (Exception ex) { Fail(i, ex); }
+                }
+            }
+            catch (Exception ex) { Error(ex); }
         }
+
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static void SetPlaying(int playing)
         {
@@ -379,10 +779,13 @@ namespace Kans.Interop
             catch (Exception e) { Error(e); }
         }
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static long AllocatedBytes() => GC.GetAllocatedBytesForCurrentThread();
+        private static long AllocatedBytes()
+        { try { return GC.GetAllocatedBytesForCurrentThread(); } catch { return -1; } }
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static int CollectionCount(int generation) => GC.CollectionCount(generation);
+        private static int CollectionCount(int generation)
+        { try { return GC.CollectionCount(generation); } catch { return -1; } }
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static int LastUnloadCollected() => s_Unloaded == null ? -1 : s_Unloaded.IsAlive ? 0 : 1;
+        private static int LastUnloadCollected()
+        { try { return s_Unloaded == null ? -1 : s_Unloaded.IsAlive ? 0 : 1; } catch { return -1; } }
     }
 }

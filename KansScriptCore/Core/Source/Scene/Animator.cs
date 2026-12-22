@@ -12,6 +12,11 @@ namespace Kans
 
     public class Animator : Component
     {
+        public unsafe bool Enabled
+        {
+            get => Scene.Call(SceneOp.AnimatorEnabled, Entity.ID) != 0;
+            set => Scene.Call(SceneOp.AnimatorEnabled, Entity.ID, value ? 2UL : 1UL);
+        }
         private unsafe bool Call(int operation, string? asset = null, string? slot = null,
             string? from = null, string? to = null, float blendIn = 0, float blendOut = 0, float speed = 1)
         {

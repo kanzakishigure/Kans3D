@@ -61,6 +61,7 @@ namespace Kans
                     x->second.IrradianceVolume != y->second.IrradianceVolume ||
                     x->second.ReflectionProbe != y->second.ReflectionProbe ||
                     x->second.GlobalWind != y->second.GlobalWind || !(x->second.AudioSource == y->second.AudioSource) ||
+                    x->second.Scripts != y->second.Scripts ||
                     x->second.MusicSet != y->second.MusicSet ||
                     x->second.AudioReverbZone != y->second.AudioReverbZone ||
                     x->second.ForceField != y->second.ForceField || x->second.Ragdoll != y->second.Ragdoll ||
@@ -232,6 +233,9 @@ namespace Kans
             change.AudioSource = part.HasComponent<AudioSourceComponent>() ?
                                      std::optional<AudioSourceComponent>(part.GetComponent<AudioSourceComponent>()) :
                                      std::nullopt;
+            change.Scripts        = part.HasComponent<ScriptComponent>() ?
+                                         std::optional(part.GetComponent<ScriptComponent>()) :
+                                         std::nullopt;
             change.MusicSet        = part.HasComponent<MusicSetPlayerComponent>() ?
                                          std::optional(part.GetComponent<MusicSetPlayerComponent>()) :
                                          std::nullopt;
@@ -639,6 +643,15 @@ namespace Kans
             }
             else if (entity.HasComponent<AudioSourceComponent>())
                 entity.RemoveComponent<AudioSourceComponent>();
+            if (change != instance.Overrides.end() && change->second.Scripts)
+            {
+                if (!entity.HasComponent<ScriptComponent>())
+                    entity.AddComponent<ScriptComponent>(*change->second.Scripts);
+                else if (entity.GetComponent<ScriptComponent>() != *change->second.Scripts)
+                    entity.SetComponent<ScriptComponent>(*change->second.Scripts);
+            }
+            else if (entity.HasComponent<ScriptComponent>())
+                entity.RemoveComponent<ScriptComponent>();
             if (change != instance.Overrides.end() && change->second.MusicSet)
             {
                 if (!entity.HasComponent<MusicSetPlayerComponent>())

@@ -67,7 +67,7 @@ namespace Kans.Interop
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct NativeApi
     {
-        public const uint ApiVersion = 15;
+        public const uint ApiVersion = 17;
         public uint Version, Size;
         public delegate* unmanaged[Cdecl]<int, byte*, void> Log;
         public delegate* unmanaged[Cdecl]<ulong, uint, int> HasComponent;
@@ -107,8 +107,8 @@ namespace Kans.Interop
         public delegate* unmanaged[Cdecl]<int> ClassCount;
         public delegate* unmanaged[Cdecl]<int, byte*, int, int> ClassName;
         public delegate* unmanaged[Cdecl]<byte*, int> ClassExists;
-        public delegate* unmanaged[Cdecl]<ulong, byte*, ulong> Create;
-        public delegate* unmanaged[Cdecl]<ulong, ulong, void> Destroy;
+        public delegate* unmanaged[Cdecl]<ulong, byte*, ulong, int, ulong> Create;
+        public delegate* unmanaged[Cdecl]<ulong, int, void> Destroy;
         public delegate* unmanaged[Cdecl]<ulong*, int, float, void> Update;
         public delegate* unmanaged[Cdecl]<int, void> SetPlaying;
         // Diagnostic hooks, also useful for validating packaged builds.
@@ -116,18 +116,22 @@ namespace Kans.Interop
         public delegate* unmanaged[Cdecl]<int> LastUnloadCollected;
         public delegate* unmanaged[Cdecl]<ulong*, int, float, void> FixedUpdate;
         public delegate* unmanaged[Cdecl]<ulong, PhysicsEventData*, void> PhysicsEvent;
-        public delegate* unmanaged[Cdecl]<ulong, uint> PhysicsCallbacks;
         public delegate* unmanaged[Cdecl]<ulong, ControllerHitData*, void> ControllerHit;
         public delegate* unmanaged[Cdecl]<ulong, ulong, void> JointBreak;
+        public delegate* unmanaged[Cdecl]<ulong*, int, void> Sync;
         public delegate* unmanaged[Cdecl]<int, int> CollectionCount;
     }
 
     public interface IScriptRegistry
     {
         string[] Names { get; }
-        Entity? Create(string name);
-        bool InvokeTimeline(Entity target, string method, string payload) => false;
-        uint PhysicsCallbacks(Entity target) => 0;
+        object? Create(string name);
+        string? NameFor(System.Type type);
+        bool IsLegacy(string name);
+        bool Known(System.Type type);
+        int Order(object target);
+        bool InvokeTimeline(object target, string method, string payload) => false;
+        uint CallbackMask(object target) => 0;
     }
     public static class ScriptRegistry
     {

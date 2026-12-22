@@ -71,7 +71,15 @@ namespace Kans
                     // Reset the decoded scratch copy before AddComponent issues the destination serial.
                     if (entity.HasComponent<PrefabInstanceComponent>())
                         entity.GetComponent<PrefabInstanceComponent>().SubmissionOrder = 0;
+                    if (entity.HasComponent<PrefabInstanceComponent>())
+                        for (auto& [key, change] : entity.GetComponent<PrefabInstanceComponent>().Overrides)
+                            if (change.Scripts)
+                                for (auto& entry : change.Scripts->Entries)
+                                    entry.InstanceID = UUID();
                     Clone(entity, copy, AllComponents {});
+                    if (copy.HasComponent<ScriptComponent>())
+                        for (auto& entry : copy.GetComponent<ScriptComponent>().Entries)
+                            entry.InstanceID = UUID();
                 }
                 for (auto entity : ordered)
                 {
