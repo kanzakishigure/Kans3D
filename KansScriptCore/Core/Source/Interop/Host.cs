@@ -46,7 +46,7 @@ namespace Kans.Interop
             if (native->Log == null || native->HasComponent == null || native->GetTranslation == null ||
                 native->SetTranslation == null || native->GetRotation == null || native->SetRotation == null || native->IsKeyPressed == null ||
                 native->SetMaterialParameter == null || native->ClearMaterialParameter == null || native->GetMaterialParameter == null || native->AddComponent == null || native->DestroyEntity == null ||
-                native->ComponentProperty == null || native->WidgetProperty == null || native->ReadUIEvent == null || native->UIUtility == null || native->AnimationCommand == null || native->ReadAnimationEvent == null || native->TimelineCommand == null || native->ReadTimelineEvent == null || native->PhysicsCommand == null || native->PhysicsQuery == null || native->VfxCommand == null || native->MouseState == null || native->LoadScene == null || native->AudioCommand == null) return -1;
+                native->ComponentProperty == null || native->WidgetProperty == null || native->ReadUIEvent == null || native->UIUtility == null || native->AnimationCommand == null || native->ReadAnimationEvent == null || native->TimelineCommand == null || native->ReadTimelineEvent == null || native->PhysicsCommand == null || native->PhysicsQuery == null || native->VfxCommand == null || native->MouseState == null || native->LoadScene == null || native->AudioCommand == null || native->SceneCall == null) return -1;
             InternalCalls.Api = *native;
             *managed = new ManagedApi {
                 Version = NativeApi.ApiVersion, Size = (uint)sizeof(ManagedApi), Shutdown = &Shutdown, LoadAssembly = &LoadAssembly,
@@ -102,6 +102,7 @@ namespace Kans.Interop
             MusicSetPlayer.ResetEvents();
             s_Instances.Clear();
             s_Handles.Clear();
+            Scene.Clear();
         }
         private static void Release(Instance instance)
         {
@@ -110,7 +111,7 @@ namespace Kans.Interop
             using var scope = new UI.ScriptScope(instance.Handle);
             try { if (!instance.Disabled) entity.DestroyScript(); }
             catch (Exception e) { Error(e, entity, instance.Class); }
-            finally { UI.RemoveOwner(instance.Handle); AnimationEvents.RemoveOwner(instance.Handle); TimelineEvents.RemoveOwner(instance.Handle); instance.Root.Free(); }
+            finally { Scene.Forget(entity.ID); UI.RemoveOwner(instance.Handle); AnimationEvents.RemoveOwner(instance.Handle); TimelineEvents.RemoveOwner(instance.Handle); instance.Root.Free(); }
         }
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
@@ -249,6 +250,7 @@ namespace Kans.Interop
                 entity = s_Registry?.Create(className);
                 if (entity == null) return 0;
                 entity.Attach(id);
+                Scene.Register(entity);
                 instance = new Instance { Root = GCHandle.Alloc(entity), Handle = ++s_NextHandle, Class = className };
                 instance.PhysicsMask = s_Registry!.PhysicsCallbacks(entity);
                 if ((instance.PhysicsMask & ~1u) != 0)
@@ -268,10 +270,11 @@ namespace Kans.Interop
             }
         }
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static void Destroy(ulong handle)
+        private static void Destroy(ulong handle, ulong id)
         {
             try
             {
+                if (handle == 0) { Scene.Forget(id); return; }
                 if (!s_Handles.Remove(handle, out var instance)) return;
                 s_Instances.Remove(instance);
                 Release(instance);

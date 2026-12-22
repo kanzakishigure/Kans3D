@@ -31,12 +31,12 @@ namespace Kans
         {
             if (!IsValid) throw new InvalidOperationException($"UI widget '{HandlePath}' on entity {EntityID} no longer exists or belongs to an ended Play session.");
         }
-        internal bool IsCurrentEventTarget
+        internal unsafe bool IsCurrentEventTarget
         {
             get
             {
                 PropertyValue v = default;
-                return IsValid && Properties.Call(0, 0, this, "EventValid", false, ref v, null) > 0 && v.Integer != 0;
+                return IsValid && Scene.Call(SceneOp.Pending,EntityID)==0 && Properties.Call(0, 0, this, "EventValid", false, ref v, null) > 0 && v.Integer != 0;
             }
         }
         public bool IsValid

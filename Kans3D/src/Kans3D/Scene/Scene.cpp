@@ -640,6 +640,12 @@ namespace Kans
         if (m_PhysicsWorld && !m_PhysicsSingleStep)
             ts = TimeStep(ts.GetSeconds() * m_TimeScale);
         m_FrameTimeDelta = ts;
+        Clock.Delta = float(ts);
+        Clock.RealDelta = float(realSeconds);
+        Clock.Seconds += Clock.Delta;
+        Clock.Unscaled += realSeconds;
+        ++Clock.Frame;
+
 
         BeginTransformConstraintFrame();
         RestoreSpringBoneTransforms();
@@ -720,6 +726,15 @@ namespace Kans
         auto vfxCamera = GetCameraEntity();
         m_VfxWorld->Tick(float(ts), false, vfxCamera ? glm::vec3(GetWorldTransform(vfxCamera)[3]) : glm::vec3(0));
         UpdateAudio(realSeconds);
+        for (const auto& line : ScriptLines)
+            GetDebugDraw().Line(line.Start, line.End, line.Color, DebugDepth::Overlay);
+        ScriptLines.erase(std::remove_if(ScriptLines.begin(), ScriptLines.end(),
+                                         [&](auto& line) { return (line.Duration -= Clock.Delta) <= 0; }),
+                          ScriptLines.end());
+        for (size_t i = 0; i < m_PendingDestroy.size(); ++i)
+            if (auto dying = GetEntityByUUID(m_PendingDestroy[i]))
+                DestroyEntity(dying);
+        m_PendingDestroy.clear();
     }
 
     void Scene::OnViewportResize(uint32_t width, uint32_t height)
@@ -1330,6 +1345,9 @@ namespace Kans
         auto loadRequests = TrackLoadRequests();
         if (m_PhysicsWorld)
             return;
+        Clock = {};
+        m_PendingDestroy.clear();
+        ScriptLines.clear();
         RestoreSpringBoneTransforms();
         ResetSecondaryMotion();
         m_RuntimeOptions = options;
@@ -1391,6 +1409,7 @@ namespace Kans
         m_PhysicsWorld.reset();
         m_PhysicsAccumulator = 0;
         m_PhysicsPaused = m_PhysicsSingleStep = false;
+        ScriptLines.clear();
         GetDebugDraw().BeginFrame();
         std::vector<Ref<TimelinePlayer>> players;
         for (auto h : m_Registry.view<TimelinePlayerComponent>())

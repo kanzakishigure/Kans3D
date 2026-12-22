@@ -308,9 +308,11 @@ namespace Kans
         auto found = s_Instances.find(entity.GetUUID());
         if (found != s_Instances.end())
         {
-            s_Api.Destroy(found->second);
+            s_Api.Destroy(found->second, entity.GetUUID());
             s_Instances.erase(found);
         }
+        else
+            s_Api.Destroy(0, entity.GetUUID());
     }
     static float s_PhysicsDeltaTime = 1.f / 60;
     float        ScriptEngine::GetPhysicsDeltaTime() { return s_PhysicsDeltaTime; }

@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 using System.Text;
 using System.Buffers;
 using Kans.Interop;
@@ -36,8 +37,76 @@ namespace Kans
     }
     public static class Log
     {
-        public static void Info(string message) => InternalCalls.WriteLog(0, message);
-        public static void Warn(string message) => InternalCalls.WriteLog(1, message);
-        public static void Error(string message) => InternalCalls.WriteLog(2, message);
+        public enum Level { Info, Warn, Error, Off }
+        public static Level MinimumLevel { get; set; }
+        public static void Info(string message)
+        {
+            if (MinimumLevel <= Level.Info) InternalCalls.WriteLog(0, message);
+        }
+        public static void Info(ref InfoHandler message) => message.Write();
+        [InterpolatedStringHandler]
+        public ref struct InfoHandler
+        {
+            private DefaultInterpolatedStringHandler builder;
+            private readonly bool enabled;
+            public InfoHandler(int literalLength, int formattedCount, out bool shouldAppend)
+            {
+                shouldAppend = enabled = MinimumLevel <= Level.Info;
+                builder = enabled ? new(literalLength, formattedCount) : default;
+            }
+            public void AppendLiteral(string value) => builder.AppendLiteral(value);
+            public void AppendFormatted<T>(T value, int alignment = 0, string? format = null)
+                => builder.AppendFormatted(value, alignment, format);
+            internal void Write()
+            {
+                if (enabled) InternalCalls.WriteLog(0, builder.ToStringAndClear());
+            }
+        }
+        public static void Warn(string message)
+        {
+            if (MinimumLevel <= Level.Warn) InternalCalls.WriteLog(1, message);
+        }
+        public static void Warn(ref WarnHandler message) => message.Write();
+        [InterpolatedStringHandler]
+        public ref struct WarnHandler
+        {
+            private DefaultInterpolatedStringHandler builder;
+            private readonly bool enabled;
+            public WarnHandler(int literalLength, int formattedCount, out bool shouldAppend)
+            {
+                shouldAppend = enabled = MinimumLevel <= Level.Warn;
+                builder = enabled ? new(literalLength, formattedCount) : default;
+            }
+            public void AppendLiteral(string value) => builder.AppendLiteral(value);
+            public void AppendFormatted<T>(T value, int alignment = 0, string? format = null)
+                => builder.AppendFormatted(value, alignment, format);
+            internal void Write()
+            {
+                if (enabled) InternalCalls.WriteLog(1, builder.ToStringAndClear());
+            }
+        }
+        public static void Error(string message)
+        {
+            if (MinimumLevel <= Level.Error) InternalCalls.WriteLog(2, message);
+        }
+        public static void Error(ref ErrorHandler message) => message.Write();
+        [InterpolatedStringHandler]
+        public ref struct ErrorHandler
+        {
+            private DefaultInterpolatedStringHandler builder;
+            private readonly bool enabled;
+            public ErrorHandler(int literalLength, int formattedCount, out bool shouldAppend)
+            {
+                shouldAppend = enabled = MinimumLevel <= Level.Error;
+                builder = enabled ? new(literalLength, formattedCount) : default;
+            }
+            public void AppendLiteral(string value) => builder.AppendLiteral(value);
+            public void AppendFormatted<T>(T value, int alignment = 0, string? format = null)
+                => builder.AppendFormatted(value, alignment, format);
+            internal void Write()
+            {
+                if (enabled) InternalCalls.WriteLog(2, builder.ToStringAndClear());
+            }
+        }
     }
 }

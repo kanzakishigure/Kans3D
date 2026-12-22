@@ -11,7 +11,7 @@
 namespace Kans::Scripting
 {
     // Native and managed tables must change together.
-    constexpr uint32_t ApiVersion = 14;
+    constexpr uint32_t ApiVersion = 15;
     enum class ComponentType : uint32_t
     {
 #define KANS_COMPONENT(id, name) name = id,
@@ -151,6 +151,7 @@ namespace Kans::Scripting
         // Queues a scene switch at the end of the frame: 1 queued, 0 not playing, -1 invalid path.
         int32_t(KANS_SCRIPT_CALL* LoadScene)(const char*) = nullptr;
         int32_t(KANS_SCRIPT_CALL* AudioCommand)(uint64_t, int32_t, AudioCommandData*) = nullptr;
+        uint64_t(KANS_SCRIPT_CALL* SceneCall)(uint32_t, uint64_t, uint64_t, const char*, void*, int32_t) = nullptr;
     };
     struct ManagedApi
     {
@@ -162,7 +163,7 @@ namespace Kans::Scripting
         int32_t(KANS_SCRIPT_CALL* ClassName)(int32_t, char*, int32_t)             = nullptr;
         int32_t(KANS_SCRIPT_CALL* ClassExists)(const char*)                       = nullptr;
         uint64_t(KANS_SCRIPT_CALL* Create)(uint64_t, const char*)                 = nullptr;
-        void(KANS_SCRIPT_CALL* Destroy)(uint64_t)                                 = nullptr;
+        void(KANS_SCRIPT_CALL* Destroy)(uint64_t, uint64_t)                                 = nullptr;
         void(KANS_SCRIPT_CALL* Update)(const uint64_t*, int32_t, float)           = nullptr;
         void(KANS_SCRIPT_CALL* SetPlaying)(int32_t)                               = nullptr;
         int64_t(KANS_SCRIPT_CALL* AllocatedBytes)()                               = nullptr;
@@ -178,6 +179,6 @@ namespace Kans::Scripting
     static_assert(sizeof(Vector3) == 12);
     static_assert(sizeof(Value) == 24);
     static_assert(sizeof(UIEventData) == 64);
-    static_assert(sizeof(NativeApi) == 8 + 26 * sizeof(void*));
+    static_assert(sizeof(NativeApi) == 8 + 27 * sizeof(void*));
     static_assert(sizeof(ManagedApi) == 8 + 18 * sizeof(void*));
 } // namespace Kans::Scripting

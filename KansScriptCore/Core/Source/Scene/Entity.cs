@@ -3,10 +3,10 @@ using System.Text;
 
 namespace Kans
 {
-    public class Entity
+    public partial class Entity
     {
         public ulong ID { get; private set; }
-        private TransformComponent m_Transform;
+        private Transform m_Transform;
         private MaterialComponent m_Material;
         private CameraComponent m_Camera;
         private ScriptComponent m_Script;
@@ -28,7 +28,7 @@ namespace Kans
         {
             ID = id;
             // Wrappers are created before callbacks, including for absent components.
-            m_Transform = new TransformComponent { Entity = this };
+            m_Transform = new Transform { Entity = this };
             m_Material = new MaterialComponent { Entity = this };
             m_Camera = new CameraComponent { Entity = this };
             m_Script = new ScriptComponent { Entity = this };
@@ -64,7 +64,12 @@ namespace Kans
         protected virtual void OnJointBreak(Joint joint) { }
         internal void ControllerHit(ControllerColliderHit hit) => OnControllerColliderHit(hit);
         internal void JointBreak(Joint joint) => OnJointBreak(joint);
-        internal void FixedUpdate(float dt) => OnFixedUpdate(dt);
+        internal void FixedUpdate(float dt)
+        {
+            Time.Step = dt;
+            try { OnFixedUpdate(dt); }
+            finally { Time.Step = null; }
+        }
         internal void PhysicsEvent(int phase, Collision collision)
         { if (phase == 0) OnCollisionEnter(collision); else if (phase == 1) OnCollisionStay(collision); else OnCollisionExit(collision); }
         internal void TriggerEvent(int phase, Entity other)

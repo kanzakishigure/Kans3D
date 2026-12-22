@@ -194,7 +194,7 @@ namespace Kans::ScriptUI
                 auto e = Resolve(id);
                 if (!e)
                     return 0;
-                SceneContext()->DestroyEntity(e);
+                SceneContext()->QueueDestroy(id);
                 return 1;
             }
             catch (...)

@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <chrono>
 #include <map>
 #include <memory>
@@ -115,6 +116,26 @@ namespace Kans
         Entity CreateEntity(const std::string name = std::string());
         Entity CreateEntityWithID(UUID uuid, const std::string& name, bool runtimeMap);
         void   DestroyEntity(Entity entity);
+        void QueueDestroy(UUID id) { m_PendingDestroy.push_back(id); }
+        bool PendingDestroy(UUID id) const
+        {
+            return std::find(m_PendingDestroy.begin(), m_PendingDestroy.end(), id) != m_PendingDestroy.end();
+        }
+        struct ScriptClock
+        {
+            double Seconds = 0, Unscaled = 0;
+            uint64_t Frame = 0;
+            float Delta = 0, RealDelta = 0, Fixed = 0, Scale = 1;
+        };
+        struct ScriptLine
+        {
+            glm::vec3 Start, End;
+            glm::vec4 Color;
+            float Duration;
+        };
+        ScriptClock Clock;
+        std::vector<ScriptLine> ScriptLines;
+        const std::vector<UUID>& RootOrder() const { return m_RootOrder; }
         Entity GetEntityByUUID(UUID uuid) const;
 
         // ---- hierarchy ----
@@ -529,6 +550,7 @@ namespace Kans
         friend class Vfx::VfxWorld;
         std::unique_ptr<Vfx::VfxWorld> m_VfxWorld;
         entt::registry                 m_Registry;
+        std::vector<UUID> m_PendingDestroy;
         std::unordered_set<entt::entity> m_DestroyingEntities;
         TimeStep                       m_FrameTimeDelta {1.f / 60.f};
         uint32_t                       m_ViewportWidth = 0, m_ViewportHeight = 0;

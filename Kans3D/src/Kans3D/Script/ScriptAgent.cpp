@@ -22,6 +22,7 @@ namespace Kans
             auto* scene = ScriptEngine::GetSceneContext();
             return scene ? scene->GetEntityByUUID(id) : Entity {};
         }
+#include "ScriptScene.inl"
         void KANS_SCRIPT_CALL NativeLog(int32_t level, const char* message) noexcept
         {
             try
@@ -255,6 +256,7 @@ namespace Kans
                                   &SetMaterialParameter,
                                   &ClearMaterialParameter,
                                   &GetMaterialParameter};
+        api.SceneCall = &SceneCall;
         ScriptUI::Install(api);
         ScriptAnimation::Install(api);
         ScriptTimeline::Install(api);

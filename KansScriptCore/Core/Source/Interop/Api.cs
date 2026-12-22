@@ -67,7 +67,7 @@ namespace Kans.Interop
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct NativeApi
     {
-        public const uint ApiVersion = 14;
+        public const uint ApiVersion = 15;
         public uint Version, Size;
         public delegate* unmanaged[Cdecl]<int, byte*, void> Log;
         public delegate* unmanaged[Cdecl]<ulong, uint, int> HasComponent;
@@ -95,6 +95,7 @@ namespace Kans.Interop
         internal delegate* unmanaged[Cdecl]<int, int, PropertyValue*, int> MouseState;
         internal delegate* unmanaged[Cdecl]<byte*, int> LoadScene;
         internal delegate* unmanaged[Cdecl]<ulong, int, AudioCommandData*, int> AudioCommand;
+        internal delegate* unmanaged[Cdecl]<uint, ulong, ulong, byte*, void*, int, ulong> SceneCall;
     }
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct ManagedApi
@@ -107,7 +108,7 @@ namespace Kans.Interop
         public delegate* unmanaged[Cdecl]<int, byte*, int, int> ClassName;
         public delegate* unmanaged[Cdecl]<byte*, int> ClassExists;
         public delegate* unmanaged[Cdecl]<ulong, byte*, ulong> Create;
-        public delegate* unmanaged[Cdecl]<ulong, void> Destroy;
+        public delegate* unmanaged[Cdecl]<ulong, ulong, void> Destroy;
         public delegate* unmanaged[Cdecl]<ulong*, int, float, void> Update;
         public delegate* unmanaged[Cdecl]<int, void> SetPlaying;
         // Diagnostic hooks, also useful for validating packaged builds.
