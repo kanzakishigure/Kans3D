@@ -42,6 +42,9 @@ namespace Kans
     // Per-user editor settings (Edit > Editor Preferences), never written into a project.
     struct EditorPreferences
     {
+        bool AutoBuildScripts = true;
+        std::string ScriptEditor = "VS Code";
+        std::string ScriptCommand;
         // Play.
         PlayMode   Mode = PlayMode::SelectedViewport;
         glm::uvec2 NewWindowResolution {1280, 720}; // 0 x 0: the desktop's resolution.

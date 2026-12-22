@@ -18,7 +18,7 @@
 
 #include "Kans3D/Renderer/MaterialPreviewRenderer.h"
 #include "Kans3D/Scene/ScenePlaySession.h"
-#include "Kans3D/Script/ScriptBuild.h"
+#include "KansEditorCore/ScriptSession.h"
 #include "KansEditorCore/EditorCamera.h"
 #include "KansEditorCore/EditorResources.h"
 #include "KansEditorCore/EditorPreferences.h"
@@ -432,8 +432,8 @@ namespace Kans
         ScriptBuildProgress              m_ScriptBuildProgress;
         ImportProgressReporter           m_ImportProgress;
         ProgressPopup                    m_ProgressPopup;
-        std::future<ScriptBuild::Result> m_ScriptBuild;
-        bool                             m_ScriptsLoaded = false;
+        ScriptSession m_Scripts;
+        void OpenScript(const std::filesystem::path& file, int line=1, int column=1);
         std::string                      m_ScriptStatus;
         bool         m_EditPending = false;
 

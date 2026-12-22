@@ -526,6 +526,8 @@ namespace Kans
             ImGui::PopID();
             ImGui::SameLine(0.0f, Px(2.0f));
         }
+        if (!ScriptStatus.empty() && Widgets::TextButton(ICON_FA_GEAR, ScriptStatus.c_str(), nullptr, false))
+            ShowDrawer(ScriptConsole);
         ImGui::NewLine();
     }
 

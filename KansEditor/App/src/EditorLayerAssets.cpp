@@ -153,6 +153,7 @@ namespace Kans
         ComponentEditors::SetMotionPresetDirectories(SecondaryMotionEditing::BuiltInPresetDirectory(),
                                                      SecondaryMotionEditing::ProjectPresetDirectory(config.RootDirectory));
         m_ContentBrowserPanel.SetOpenFileCallback([this](const std::filesystem::path& path) {
+            if (path.extension() == ".cs") return OpenScript(path);
             if (path.extension() == ".kans")
                 ConfirmDiscard("opening " + path.filename().u8string(), [this, path] { Record(OpenScene(path)); });
             else if (path.extension() == ".material")

@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -33,8 +34,8 @@ namespace Kans
         };
         struct Result
         {
-            bool                    Success  = false;
-            int                     ExitCode = -1;
+            bool                    Success    = false;
+            int                     ExitCode   = -1;
             unsigned                ErrorCount = 0;
             std::string             Output;
             std::vector<Diagnostic> Diagnostics;
@@ -45,9 +46,28 @@ namespace Kans
         // Executes Arguments directly, with combined stdout/stderr capture.
         // Optional callback runs on the calling/build thread, once per line (without
         // CR/LF), including a final unterminated line. It must not throw; views are transient.
+        class Cancellation
+        {
+        public:
+            void Cancel()
+            {
+                std::lock_guard<std::mutex> guard(Lock);
+                Requested = true;
+                if (Kill)
+                    Kill();
+            }
+
+        private:
+            friend class ScriptBuild;
+            std::mutex            Lock;
+            bool                  Requested = false;
+            std::function<void()> Kill;
+        };
+        static bool   LaunchEditor(std::vector<std::string> args);
         static Result Build(const std::filesystem::path& csproj,
                             Config                       config,
                             const std::filesystem::path& scriptCoreDir = {},
-                            LineCallback                 onLine        = {});
+                            LineCallback                 onLine        = {},
+                            Cancellation*                cancel        = nullptr);
     };
 } // namespace Kans

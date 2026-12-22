@@ -123,7 +123,8 @@ namespace Kans
     bool operator==(const EditorPreferences& a, const EditorPreferences& b)
     {
         return a.Mode == b.Mode && a.NewWindowResolution == b.NewWindowResolution &&
-               a.CentreNewWindow == b.CentreNewWindow && a.NewWindowPosition == b.NewWindowPosition &&
+               a.AutoBuildScripts == b.AutoBuildScripts && a.ScriptEditor == b.ScriptEditor &&
+               a.ScriptCommand == b.ScriptCommand && a.CentreNewWindow == b.CentreNewWindow && a.NewWindowPosition == b.NewWindowPosition &&
                SameGrid(a.Grid, b.Grid) && a.DrawerHeights == b.DrawerHeights && a.AssetEditorOpen == b.AssetEditorOpen &&
                a.AssetEditorLastHosts == b.AssetEditorLastHosts;
     }
@@ -178,6 +179,9 @@ namespace Kans
             if (!root.IsMap())
                 return;
             auto& p = m_Preferences;
+            Read(root,"AutoBuildScripts",p.AutoBuildScripts);
+            Read(root,"ScriptEditor",p.ScriptEditor);
+            Read(root,"ScriptCommand",p.ScriptCommand);
             if (const auto play = root["Play"]; play && play.IsMap())
             {
                 std::string mode;
@@ -267,6 +271,9 @@ namespace Kans
             YAML::Emitter out;
             out.SetFloatPrecision(9); // Floats read back bit-exact.
             out << YAML::BeginMap << YAML::Key << "Version" << YAML::Value << Version;
+            out << YAML::Key << "AutoBuildScripts" << YAML::Value << p.AutoBuildScripts;
+            out << YAML::Key << "ScriptEditor" << YAML::Value << p.ScriptEditor;
+            out << YAML::Key << "ScriptCommand" << YAML::Value << p.ScriptCommand;
             out << YAML::Key << "Play" << YAML::Value << YAML::BeginMap;
             out << YAML::Key << "Mode" << YAML::Value
                 << (p.Mode == PlayMode::NewEditorWindow ? "NewEditorWindow" : "SelectedViewport");

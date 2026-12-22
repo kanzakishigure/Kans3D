@@ -4,6 +4,7 @@
 #include <mutex>
 #include <string>
 #include <spdlog/sinks/base_sink.h>
+#include "Kans3D/Script/ScriptBuild.h"
 
 namespace Kans
 {
@@ -20,10 +21,11 @@ namespace Kans
         };
         struct Message
         {
-            Severity    Level;
-            std::string Time;
-            std::string Logger;
-            std::string Text;
+            Severity                                       Level;
+            std::string                                    Time;
+            std::string                                    Logger;
+            std::string                                    Text;
+            std::shared_ptr<const ScriptBuild::Diagnostic> Source {};
         };
         static constexpr size_t Capacity = 5000;
 
@@ -35,6 +37,7 @@ namespace Kans
             visit(m_Messages, m_Counts);
         }
         void Clear();
+        void ReplaceDiagnostics(const ScriptBuild::Result& result);
 
     protected:
         void sink_it_(const spdlog::details::log_msg& message) override;
@@ -50,9 +53,15 @@ namespace Kans
     {
     public:
         // Adds the console sink to the engine and client loggers.
-        void Attach();
-        void Detach();
-        void Draw();
+        void                                                Attach();
+        void                                                Detach();
+        void                                                Draw();
+        std::function<void(const ScriptBuild::Diagnostic&)> OpenSource;
+        void                                                ReplaceDiagnostics(const ScriptBuild::Result& result)
+        {
+            if (m_Sink)
+                m_Sink->ReplaceDiagnostics(result);
+        }
         // Errors logged since the console was last cleared.
         size_t ErrorCount();
 

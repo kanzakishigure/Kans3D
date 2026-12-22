@@ -4,9 +4,11 @@
 #if defined(_WIN32)
 #include <Windows.h>
 #else
+#include <signal.h>
 #include <spawn.h>
 #include <unistd.h>
 #include <cerrno>
+#include <thread>
 #include <sys/wait.h>
 extern char** environ;
 #endif
@@ -36,9 +38,11 @@ namespace Kans
                     for (const auto& [name, value] : DotnetEnvironment)
                     {
                         const auto prefix = std::filesystem::u8path(std::string(name) + "=").wstring();
-                        overridden |= variable.size() >= prefix.size() &&
-                                      CompareStringOrdinal(variable.data(), int(prefix.size()), prefix.data(),
-                                                           int(prefix.size()), TRUE) == CSTR_EQUAL;
+                        overridden |= variable.size() >= prefix.size() && CompareStringOrdinal(variable.data(),
+                                                                                               int(prefix.size()),
+                                                                                               prefix.data(),
+                                                                                               int(prefix.size()),
+                                                                                               TRUE) == CSTR_EQUAL;
                     }
                     if (!overridden)
                         block.append(variable).push_back(L'\0');
@@ -91,6 +95,99 @@ namespace Kans
         }
 #endif
     } // namespace
+    bool ScriptBuild::LaunchEditor(std::vector<std::string> args)
+    {
+        if (args.empty() || args.front().empty())
+            return false;
+#if defined(_WIN32)
+        auto exe = std::filesystem::u8path(args.front());
+        if (!exe.has_extension())
+            exe += L".exe";
+        if (!exe.has_parent_path())
+        {
+            std::vector<std::filesystem::path> dirs;
+            if (auto path = _wgetenv(L"PATH"))
+            {
+                std::wistringstream paths(path);
+                std::wstring        part;
+                while (std::getline(paths, part, L';'))
+                    if (!part.empty())
+                    {
+                        dirs.emplace_back(part);
+                        if (args.front() == "code")
+                            dirs.push_back(dirs.back().parent_path());
+                    }
+            }
+            for (auto name : {L"LOCALAPPDATA", L"ProgramFiles", L"ProgramFiles(x86)"})
+                if (auto base = _wgetenv(name))
+                {
+                    dirs.push_back(std::filesystem::path(base) / "Programs/Microsoft VS Code");
+                    dirs.push_back(std::filesystem::path(base) / "Microsoft VS Code");
+                    dirs.push_back(std::filesystem::path(base) / "JetBrains/Toolbox/scripts");
+                    for (auto year : {"18", "2022", "2026"})
+                        for (auto edition : {"Community", "Professional", "Enterprise"})
+                            dirs.push_back(std::filesystem::path(base) / "Microsoft Visual Studio" / year / edition /
+                                           "Common7/IDE");
+                }
+            for (auto& dir : dirs)
+            {
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(dir / exe, ec))
+                {
+                    exe = dir / exe;
+                    break;
+                }
+            }
+            if (!exe.has_parent_path())
+                return false;
+        }
+        args.front() = exe.u8string();
+        std::wstring command;
+        for (auto& arg : args)
+            command += (command.empty() ? L"" : L" ") + Quote(std::filesystem::u8path(arg).wstring());
+        STARTUPINFOW start {};
+        start.cb = sizeof(start);
+        PROCESS_INFORMATION info {};
+        if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &start, &info))
+            return false;
+        CloseHandle(info.hProcess);
+        CloseHandle(info.hThread);
+#else
+        std::vector<char*> argv;
+        for (auto& arg : args)
+            argv.push_back(arg.data());
+        argv.push_back(nullptr);
+        pid_t pid;
+        if (posix_spawnp(&pid, argv.front(), nullptr, nullptr, argv.data(), environ))
+        {
+            if (args.front() != "code")
+                return false;
+            bool started = false;
+            for (auto file : {"/usr/bin/code",
+                              "/usr/local/bin/code",
+                              "/snap/bin/code",
+                              "/usr/share/code/bin/code",
+                              "/opt/visual-studio-code/bin/code"})
+            {
+                argv.front() = const_cast<char*>(file);
+                if (!posix_spawn(&pid, file, nullptr, nullptr, argv.data(), environ))
+                {
+                    started = true;
+                    break;
+                }
+            }
+            if (!started)
+                return false;
+        }
+        std::thread([pid] {
+            while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR)
+            {
+            }
+        }).detach();
+#endif
+        return true;
+    }
+
     std::vector<std::string> ScriptBuild::Arguments(const std::filesystem::path& csproj,
                                                     Config                       config,
                                                     const std::filesystem::path& scriptCoreDir)
@@ -130,10 +227,21 @@ namespace Kans
     ScriptBuild::Result ScriptBuild::Build(const std::filesystem::path& csproj,
                                            Config                       config,
                                            const std::filesystem::path& scriptCoreDir,
-                                           LineCallback                 onLine)
+                                           LineCallback                 onLine,
+                                           Cancellation*                cancel)
     {
         Result result;
         auto   args = Arguments(csproj, config, scriptCoreDir);
+        if (cancel)
+            args.push_back("--no-incremental");
+        auto arm = [&](std::function<void()> kill) {
+            if (!cancel)
+                return;
+            std::lock_guard<std::mutex> guard(cancel->Lock);
+            cancel->Kill = std::move(kill);
+            if (cancel->Requested && cancel->Kill)
+                cancel->Kill();
+        };
         std::string pending;
         const auto  capture = [&](const char* data, size_t size) {
             result.Output.append(data, size);
@@ -171,24 +279,33 @@ namespace Kans
         startup.hStdError  = write;
         startup.hStdInput  = GetStdHandle(STD_INPUT_HANDLE);
         PROCESS_INFORMATION process {};
-        auto                executable = std::filesystem::u8path(args[0]).wstring();
+        auto                executable  = std::filesystem::u8path(args[0]).wstring();
         auto                environment = ChildEnvironment();
-        bool                started    = CreateProcessW(executable.c_str(),
-                                                        command.data(),
-                                                        nullptr,
-                                                        nullptr,
-                                                        TRUE,
-                                                        CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
-                                                        environment.data(),
-                                                        nullptr,
-                                                        &startup,
-                                                        &process);
+        bool                started = CreateProcessW(executable.c_str(),
+                                                     command.data(),
+                                                     nullptr,
+                                                     nullptr,
+                                                     TRUE,
+                                                     CREATE_SUSPENDED | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT,
+                                                     environment.data(),
+                                                     nullptr,
+                                                     &startup,
+                                                     &process);
         CloseHandle(write);
         if (!started)
         {
             CloseHandle(read);
             result.Output = "CreateProcessW failed: " + std::to_string(GetLastError());
             return result;
+        }
+        HANDLE job = CreateJobObjectW(nullptr, nullptr);
+        if (!job || !AssignProcessToJobObject(job, process.hProcess))
+            TerminateProcess(process.hProcess, 1);
+        else
+        {
+            arm([job] { TerminateJobObject(job, 1); });
+            if (ResumeThread(process.hThread) == DWORD(-1))
+                TerminateJobObject(job, 1);
         }
         char  buffer[4096];
         DWORD count;
@@ -199,6 +316,9 @@ namespace Kans
         DWORD code;
         GetExitCodeProcess(process.hProcess, &code);
         result.ExitCode = int(code);
+        arm({});
+        if (job)
+            CloseHandle(job);
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
 #else
@@ -220,8 +340,13 @@ namespace Kans
         for (auto& variable : variables)
             envp.push_back(variable.data());
         envp.push_back(nullptr);
-        pid_t process;
-        int   status = posix_spawnp(&process, argv[0], &actions, nullptr, argv.data(), envp.data());
+        pid_t             process;
+        posix_spawnattr_t attr;
+        posix_spawnattr_init(&attr);
+        posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETPGROUP);
+        posix_spawnattr_setpgroup(&attr, 0);
+        int status = posix_spawnp(&process, argv[0], &actions, &attr, argv.data(), envp.data());
+        posix_spawnattr_destroy(&attr);
         posix_spawn_file_actions_destroy(&actions);
         close(pipeFD[1]);
         if (status != 0)
@@ -230,6 +355,7 @@ namespace Kans
             result.Output = std::strerror(status);
             return result;
         }
+        arm([process] { kill(-process, SIGKILL); });
         char buffer[4096];
         for (;;)
         {
@@ -246,8 +372,12 @@ namespace Kans
         while (waitpid(process, &code, 0) < 0)
         {
             if (errno != EINTR)
+            {
+                arm({});
                 return result;
+            }
         }
+        arm({});
         result.ExitCode = WIFEXITED(code) ? WEXITSTATUS(code) : -1;
 #endif
         if (onLine && !pending.empty())
@@ -257,6 +387,7 @@ namespace Kans
             onLine(pending);
         }
         result.Success = result.ExitCode == 0;
+        const std::regex   general(R"(^\s*(.+?)\s*:\s*(error|warning) ([A-Z]+\d+): (.*)$)");
         const std::regex   pattern(R"(^(.+)\((\d+),(\d+)(?:,\d+,\d+)?\): (error|warning) ([A-Z]+\d+): (.*)$)");
         std::istringstream lines(result.Output);
         std::string        line;
@@ -272,9 +403,28 @@ namespace Kans
             static const std::regex errorSummary(R"(^\s*(\d+) Error\(s\)\s*$)");
             if (std::regex_match(line, match, errorSummary))
                 result.ErrorCount = unsigned(std::stoul(match[1]));
-            if (!std::regex_match(line, match, pattern) || !seen.insert(line).second)
+            if (line.find("error ") == line.npos && line.find("warning ") == line.npos)
                 continue;
-            result.Diagnostics.push_back({std::filesystem::u8path(match[1].str()),
+            line.erase(0, line.find_first_not_of(" \t"));
+            if (!seen.insert(line).second)
+                continue;
+            if (!std::regex_match(line, match, pattern))
+            {
+                if (std::regex_match(line, match, general))
+                {
+                    auto file = std::filesystem::u8path(match[1].str());
+                    if (!file.has_extension())
+                        file = std::filesystem::absolute(csproj);
+                    else if (file.is_relative())
+                        file = std::filesystem::absolute(csproj).parent_path() / file;
+                    result.Diagnostics.push_back({file, 1, 1, match[2], match[3], match[4]});
+                }
+                continue;
+            }
+            auto file = std::filesystem::u8path(match[1].str());
+            if (file.is_relative())
+                file = std::filesystem::absolute(csproj).parent_path() / file;
+            result.Diagnostics.push_back({file,
                                           std::stoi(match[2]),
                                           std::stoi(match[3]),
                                           match[4],

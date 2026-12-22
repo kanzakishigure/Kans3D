@@ -630,6 +630,15 @@ namespace Kans
 
     void EditorLayer::StartPlay()
     {
+        if (!m_Play.IsActive() && !m_Scripts.RequestPlay())
+        {
+            if (!m_Scripts.WaitingForPlay() && !m_Scripts.Building() && !m_Scripts.FirstError.empty())
+            {
+                CORE_ERROR("Play blocked by {}", m_Scripts.FirstError);
+                m_Panels.ShowDrawer(PanelID::Console);
+            }
+            return;
+        }
         if (!m_ActiveScene)
             return;
         m_TimelinePanel.StopPreview(); // Play starts from the scene as saved, not a previewed frame.

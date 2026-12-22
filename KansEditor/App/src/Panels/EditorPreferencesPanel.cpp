@@ -36,7 +36,12 @@ namespace Kans
             ImGui::TextDisabled("Saved for this user in %s, not in the project.",
                                 m_Store->File().filename().u8string().c_str());
             if (m_Page == Page::General)
+            {
+                const float width = ImGui::GetContentRegionAvail().x;
+                PropertyGrid::Begin("General", width >= EditorTheme::Px(440.0f) ? 205.0f : 0.0f);
                 DrawGeneral(preferences);
+                PropertyGrid::End();
+            }
             else if (m_Page == Page::Play)
                 DrawPlay(preferences);
             else
@@ -52,6 +57,23 @@ namespace Kans
     void EditorPreferencesPanel::DrawGeneral(EditorPreferences& p)
     {
         const EditorPreferences defaults;
+        if (PropertyGrid::BeginGroup("Scripts"))
+        {
+            PropertyGrid::Checkbox("Build scripts automatically", p.AutoBuildScripts, &defaults.AutoBuildScripts);
+            const char* choices[] = {"VS Code", "Visual Studio", "Rider", "Custom"};
+            int selected = 0;
+            const int initial = 0;
+            for (int i = 0; i < 4; ++i)
+                if (p.ScriptEditor == choices[i]) selected = i;
+            if (PropertyGrid::Combo("Script editor", choices, 4, selected, &initial))
+                p.ScriptEditor = choices[selected];
+            if (p.ScriptEditor == "Custom")
+            {
+                PropertyGrid::InputText("Command template", p.ScriptCommand);
+                PropertyGrid::Text("Placeholders", "{file} {line} {column} {project}");
+            }
+            PropertyGrid::EndGroup();
+        }
         if (!PropertyGrid::BeginGroup("Asset Editors"))
             return;
         // Where an opened asset (a material, ...) shows: a major tab of the main window or the editor's own window.

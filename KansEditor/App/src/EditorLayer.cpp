@@ -90,6 +90,7 @@ namespace Kans
         // Weights roughly follow how long each stage takes on a typical project.
         m_Startup.Add("Opening the project", 3.0f, [this] { return OpenProject(); });
         m_Startup.Add("Loading project scripts", 1.0f, [this] {
+            m_Preferences.Load();
             LoadProjectScripts();
             return std::nullopt;
         });
@@ -185,8 +186,6 @@ namespace Kans
                                                         "Editor/ViewState.yaml");
         m_ViewState->Load();
         m_ViewportPanel.ApplyViewOptions(m_ViewState->Options());
-        // Per-user editor preferences (Play options, grid look), not in the project.
-        m_Preferences.Load();
         m_ViewportPanel.SetFileDropCallback(
             [this](const std::filesystem::path& file, std::optional<glm::vec3> position) {
                 if (file.extension() == ".kans")
@@ -234,6 +233,7 @@ namespace Kans
 
     void EditorLayer::OnDetach()
     {
+        m_Scripts.Close();
         CancelSceneOpen();
         Application::Get().SetCloseRequestHandler({});
         if (!OffscreenSession::Current) SaveViewState(); // Before play mode is discarded and the viewport unbound.

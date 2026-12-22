@@ -1,5 +1,6 @@
 #include "EditorLayer.h"
 #include <fstream>
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include <imgui.h>
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Script/ScriptEngine.h"
@@ -72,89 +73,97 @@ namespace Game
 
     void EditorLayer::CreateScriptProject()
     {
-        const auto project = ScriptProjectPath();
+        if (OffscreenSession::Current)
+            return;
+        const auto      project = ScriptProjectPath();
         std::error_code ec;
         if (std::filesystem::exists(project, ec))
             return;
         std::filesystem::create_directories(project.parent_path(), ec);
         std::ofstream file(project, std::ios::binary);
         file << ProjectFile(KansFileSystem::GetScriptAssemblyPath().parent_path());
+        file.close();
         const auto example = project.parent_path() / "Rotator.cs";
         if (!std::filesystem::exists(example, ec))
             std::ofstream(example, std::ios::binary) << ExampleScript;
         if (!file)
         {
-            Record(AssetError {AssetErrorCode::IoError, "Cannot write " + project.string()});
+            Record(AssetError {AssetErrorCode::IoError, "Cannot write " + project.u8string()});
             return;
         }
-        CORE_INFO("Created script project {}", project.string());
+        CORE_INFO("Created script project {}", project.u8string());
+        LoadProjectScripts();
         BuildScripts();
     }
 
     void EditorLayer::BuildScripts()
     {
-        if (m_ScriptBuild.valid() || !ScriptEngine::IsInitialized())
-            return;
-        m_ScriptStatus = "Building scripts...";
-        m_ScriptBuildProgress.Begin(m_Progress);
-        m_ScriptBuild =
-            std::async(std::launch::async,
-                       [this,
-                        project       = ScriptProjectPath(),
-                        scriptCoreDir = KansFileSystem::GetScriptAssemblyPath().parent_path()] {
-                           return ScriptBuild::Build(
-                               project, ScriptBuild::Config::Debug, scriptCoreDir, [this](std::string_view line) {
-                                   m_ScriptBuildProgress.OutputLine(line);
-                               });
-                       });
+        if (!OffscreenSession::Current && !m_Scripts.Enabled())
+            LoadProjectScripts();
+        m_Scripts.Rebuild();
+    }
+
+    void EditorLayer::OpenScript(const std::filesystem::path& file, int line, int column)
+    {
+        const auto& p = m_Preferences.Get();
+        if (!ScriptBuild::LaunchEditor(ScriptSession::Command(
+                p.ScriptEditor, p.ScriptCommand, file, line, column, m_ProjectConfig.RootDirectory)))
+        {
+            CORE_ERROR("Cannot start {}. Check Editor Preferences > General > Script editor.", p.ScriptEditor);
+            m_Panels.ShowDrawer(PanelID::Console);
+        }
     }
 
     void EditorLayer::PollScriptBuild()
     {
         m_Progress.Prune();
         m_ScriptBuildProgress.Poll(m_Progress);
-        if (!m_ScriptBuild.valid() || m_ScriptBuild.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
-            return;
-        const auto result = m_ScriptBuild.get();
-        m_ScriptBuildProgress.Finish(m_Progress, result);
-        for (const auto& d : result.Diagnostics)
-        {
-            const auto text = fmt::format("{}({},{}): {} {}: {}", d.File.string(), d.Line, d.Column, d.Severity, d.Code, d.Message);
-            if (d.Severity == "error")
-                CORE_ERROR("{}", text);
-            else
-                CORE_WARN("{}", text);
-        }
-        if (!result.Success)
-        {
-            if (result.Diagnostics.empty())
-                CORE_ERROR("Script build failed:\n{}", result.Output);
-            m_ScriptStatus = "Script build failed (see Console)";
-            return;
-        }
-        // Play may have started while building; the new assembly loads after Stop.
-        if (m_Play.IsActive())
-        {
-            m_ScriptStatus = "Built; stop Play and reload to use the new scripts";
-            return;
-        }
-        const bool loaded = m_ScriptsLoaded ? ScriptEngine::ReloadAppAssembly() :
-                                              ScriptEngine::LoadAppAssembly(ScriptAssemblyPath());
-        m_ScriptsLoaded |= loaded;
-        m_ScriptStatus = loaded ? fmt::format("Scripts loaded ({} classes)", ScriptEngine::GetEntityClasses().size()) :
-                                  "Script load failed: " + ScriptEngine::GetLastError();
-        if (!loaded)
-            CORE_ERROR("{}", m_ScriptStatus);
+        if (m_Scripts.Tick(m_Play.IsActive(), m_Preferences.Get().AutoBuildScripts))
+            StartPlay();
+        m_Panels.ScriptStatus = m_ScriptStatus = m_Scripts.Status();
     }
 
     void EditorLayer::LoadProjectScripts()
     {
-        std::error_code ec;
-        if (!ScriptEngine::IsInitialized() || !std::filesystem::exists(ScriptAssemblyPath(), ec))
+        if (!ScriptEngine::IsInitialized())
             return;
-        m_ScriptsLoaded = ScriptEngine::LoadAppAssembly(ScriptAssemblyPath());
-        if (!m_ScriptsLoaded)
-            CORE_WARN("Project scripts not loaded: {}", ScriptEngine::GetLastError());
+        ScriptBuild::Result clear;
+        clear.Success = true;
+        m_Console.ReplaceDiagnostics(clear);
+        const auto project     = ScriptProjectPath();
+        const auto core        = KansFileSystem::GetScriptAssemblyPath().parent_path();
+        m_Panels.ScriptConsole = PanelID::Console;
+        m_Console.OpenSource   = [this](const auto& d) { OpenScript(d.File, d.Line, d.Column); };
+        ScriptSession::Hooks hooks;
+        hooks.Build = [this, project, core](auto& cancel) {
+            m_ScriptBuildProgress.Begin(m_Progress);
+            return std::async(std::launch::async, [this, project, core, &cancel] {
+                return ScriptBuild::Build(
+                    project,
+                    ScriptBuild::Config::Debug,
+                    core,
+                    [this](std::string_view line) { m_ScriptBuildProgress.OutputLine(line); },
+                    &cancel);
+            });
+        };
+        hooks.Load = [this]() -> std::string {
+            if (ScriptEngine::LoadAppAssembly(ScriptAssemblyPath()))
+                return {};
+            return "Script load failed: " + ScriptEngine::GetLastError();
+        };
+        hooks.Report = [this](const auto& result) {
+            m_ScriptBuildProgress.Finish(m_Progress, result);
+            m_Console.ReplaceDiagnostics(result);
+            if (!result.Success && m_Scripts.WaitingForPlay())
+                m_Panels.ShowDrawer(PanelID::Console);
+        };
+        m_Scripts.Open({project,
+                        ScriptAssemblyPath(),
+                        core,
+                        m_ProjectConfig.RootDirectory / m_ProjectConfig.CacheDirectory / "Editor/ScriptInputs"},
+                       std::move(hooks),
+                       m_Preferences.Get().AutoBuildScripts,
+                       OffscreenSession::Current != nullptr);
     }
 
     void EditorLayer::DrawScriptsMenuItem(const EditorMenus::Entry& entry)
@@ -162,7 +171,7 @@ namespace Game
         std::error_code ec;
         const bool      available = ScriptEngine::IsInitialized();
         const bool      exists    = std::filesystem::exists(ScriptProjectPath(), ec);
-        const bool      building  = m_ScriptBuild.valid();
+        const bool      building  = m_Scripts.Building();
         switch (entry.Id)
         {
             case EditorMenus::Item::CreateScriptProject:
@@ -170,7 +179,7 @@ namespace Game
                     CreateScriptProject();
                 break;
             case EditorMenus::Item::BuildScripts:
-                if (EditorMenus::DrawItem(entry, false, available && exists && !building && !m_Play.IsActive()))
+                if (EditorMenus::DrawItem(entry, false, available && exists && !building))
                     BuildScripts();
                 break;
             case EditorMenus::Item::ScriptStatus:
@@ -180,7 +189,7 @@ namespace Game
                 else if (!m_ScriptStatus.empty())
                     ImGui::TextDisabled("%s", m_ScriptStatus.c_str());
                 else
-                    ImGui::TextDisabled("%s", ScriptProjectPath().string().c_str());
+                    ImGui::TextDisabled("%s", ScriptProjectPath().u8string().c_str());
                 break;
             default:
                 break;

@@ -155,6 +155,7 @@ namespace Kans
         // in the space left below it (inside the dock host window).
         static float StatusBarHeight();
         void         DrawStatusBar();
+        std::string ScriptStatus, ScriptConsole;
         // Opens the panel's drawer (one at a time: another drawer closes), or closes it when it is open.
         void               ToggleDrawer(const std::string& id);
         void               CloseDrawer();

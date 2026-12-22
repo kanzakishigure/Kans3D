@@ -1,8 +1,8 @@
 #include "ConsolePanel.h"
+#include <imgui.h>
 #include <algorithm>
 #include <cstring>
 #include <ctime>
-#include <imgui.h>
 #include "Kans3D/Core/Log/Log.h"
 #include "EditorIcons.h"
 
@@ -86,7 +86,46 @@ namespace Kans
                               std::string(message.payload.begin(), message.payload.end())});
         ++m_Counts[size_t(severity)];
         if (m_Messages.size() > Capacity)
+        {
+            if (m_Messages.front().Source)
+                --m_Counts[size_t(m_Messages.front().Level)];
             m_Messages.pop_front();
+        }
+    }
+
+    void ConsoleSink::ReplaceDiagnostics(const ScriptBuild::Result& result)
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (auto it = m_Messages.begin(); it != m_Messages.end();)
+        {
+            if (it->Source)
+            {
+                --m_Counts[size_t(it->Level)];
+                it = m_Messages.erase(it);
+            }
+            else
+                ++it;
+        }
+        bool errors = false;
+        auto append = [&](const ScriptBuild::Diagnostic& d, std::string text) {
+            auto level = d.Severity == "error" ? Severity::Error : Severity::Warning;
+            errors |= level == Severity::Error;
+            ++m_Counts[size_t(level)];
+            m_Messages.push_back(
+                {level, "Scripts", "Scripts", std::move(text), std::make_shared<ScriptBuild::Diagnostic>(d)});
+        };
+        for (auto& d : result.Diagnostics)
+            append(d,
+                   d.File.u8string() + "(" + std::to_string(d.Line) + "," + std::to_string(d.Column) +
+                       "): " + d.Severity + " " + d.Code + ": " + d.Message);
+        if (!result.Success && !errors)
+        {
+            ScriptBuild::Diagnostic d;
+            d.Severity = "error";
+            auto text  = result.Output.empty() ? "Script build failed" : result.Output;
+            std::replace(text.begin(), text.end(), '\n', ' ');
+            append(d, text);
+        }
     }
 
     void ConsoleSink::Clear()
@@ -123,7 +162,8 @@ namespace Kans
     {
         size_t errors = 0;
         if (m_Sink)
-            m_Sink->Read([&](const auto&, const size_t* counts) { errors = counts[size_t(ConsoleSink::Severity::Error)]; });
+            m_Sink->Read(
+                [&](const auto&, const size_t* counts) { errors = counts[size_t(ConsoleSink::Severity::Error)]; });
         return errors;
     }
 
@@ -166,8 +206,9 @@ namespace Kans
 
         ImGui::BeginChild("ConsoleMessages", {0, 0}, ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
         // Follow new messages only while the view is already at the bottom.
-        const bool atBottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f;
-        size_t     total    = 0;
+        const bool                                     atBottom = ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 1.0f;
+        std::shared_ptr<const ScriptBuild::Diagnostic> open;
+        size_t                                         total = 0;
         m_Sink->Read([&](const std::deque<ConsoleSink::Message>& messages, const size_t* received) {
             std::vector<const ConsoleSink::Message*> visible;
             visible.reserve(messages.size());
@@ -199,10 +240,14 @@ namespace Kans
                     ImGui::PopStyleColor();
                     if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s - right-click to copy", message.Logger.c_str());
+                    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+                        open = message.Source;
                     if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
                         ImGui::SetClipboardText(message.Text.c_str());
                 }
         });
+        if (open && !open->File.empty() && OpenSource)
+            OpenSource(*open);
         if (m_AutoScroll && atBottom && total != m_LastCount)
             ImGui::SetScrollHereY(1.0f);
         m_LastCount = total;
