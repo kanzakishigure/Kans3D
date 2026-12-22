@@ -136,7 +136,8 @@ namespace Kans
         mouse.Scroll   = m_UIInput.Scroll;
         mouse.Buttons  = m_UIInput.Buttons;
         m_LastPointer  = mouse.Position;
-        ScriptInput::SetMouse(mouse);
+        ScriptInput::Frame(m_UIInput, mouse, m_Scene->UI().IsPointerOverUI());
+        if (!m_UIInput.GameFocused) m_LastPointer.reset();
     }
 
     void ScenePlaySession::LoadRequestedScene(Scene& scene)

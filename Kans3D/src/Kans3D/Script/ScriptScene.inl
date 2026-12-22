@@ -1,3 +1,4 @@
+#include "ScriptRendering.inl"
 // Mirrors Kans.SceneOp. All pointers are borrowed for this call only.
 enum class SceneOp : uint32_t
 {
@@ -34,7 +35,7 @@ enum class SceneOp : uint32_t
     AnimatorEnabled,
     PhysicsMask,
     RecordRebuild,
-    ScriptOrder
+    ScriptOrder, Render, MainCamera
 };
 
 template<class T>
@@ -73,6 +74,13 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
         auto& scene = *context;
         auto  e     = Resolve(id);
         auto  op    = SceneOp(command);
+        if (op == SceneOp::Render)
+            return RenderProperty(scene,e,arg,data,capacity);
+        if (op == SceneOp::MainCamera)
+        {
+            auto camera = scene.GetCameraEntity();
+            return camera ? uint64_t(camera.GetUUID()) : 0;
+        }
         if (op == SceneOp::ScriptOrder)
         {
             const auto& order = ScriptEngine::ScriptOrder();
@@ -242,6 +250,24 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
             case SceneOp::RemoveNative:
                 switch (Scripting::ComponentType(arg))
                 {
+                    case Scripting::ComponentType::DirLightComponent:
+                        return RemoveNative<DirLightComponent>(e);
+                    case Scripting::ComponentType::PointLightComponent:
+                        return RemoveNative<PointLightComponent>(e);
+                    case Scripting::ComponentType::SpotLightComponent:
+                        return RemoveNative<SpotLightComponent>(e);
+                    case Scripting::ComponentType::AreaLightComponent:
+                        return RemoveNative<AreaLightComponent>(e);
+                    case Scripting::ComponentType::MeshComponent:
+                        return RemoveNative<EditableMeshComponent>(e) ? 1 : RemoveNative<MeshComponent>(e);
+                    case Scripting::ComponentType::VideoPlayerComponent:
+                        return RemoveNative<VideoPlayerComponent>(e);
+                    case Scripting::ComponentType::VolumeComponent:
+                        return RemoveNative<VolumeComponent>(e);
+                    case Scripting::ComponentType::ReflectionProbeComponent:
+                        return RemoveNative<ReflectionProbeComponent>(e);
+                    case Scripting::ComponentType::IrradianceVolumeComponent:
+                        return RemoveNative<IrradianceVolumeComponent>(e);
                     case Scripting::ComponentType::CameraComponent:
                         return RemoveNative<CameraComponent>(e);
                     case Scripting::ComponentType::ScriptComponent:

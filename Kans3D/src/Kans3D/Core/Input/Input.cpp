@@ -14,6 +14,7 @@ namespace Kans
         }
     } // namespace
 
+    void* Input::GameNativeWindow() { return GameWindow || Application::TryGet() ? Polled() : nullptr; }
     void Input::SetGameWindow(void* nativeWindow) { GameWindow = nativeWindow; }
 
     void Input::Update() {}

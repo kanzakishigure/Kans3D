@@ -14,6 +14,7 @@
 #include "Kans3D/ImGui/ImGuiRecovery.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Script/ScriptEngine.h"
+#include "Kans3D/Script/ScriptInput.h"
 
 #include <cstdlib>
 #include <filesystem>
@@ -250,6 +251,7 @@ namespace Kans
             if (e.Handled)
                 break;
         }
+        if (!e.Handled && ScriptEngine::GetSceneContext()) ScriptInput::WindowEvent(e);
     }
     void Application::PushLayer(Layer* layer)
     {

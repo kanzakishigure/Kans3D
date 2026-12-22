@@ -37,7 +37,7 @@ namespace Kans
                 float aspect       = (float)width / (float)height;
                 float width        = m_OrthographicSize * aspect;
                 float height       = m_OrthographicSize;
-                m_ProjectionMatrix = glm::ortho(-width * 0.5f, width * 0.5f, -height * 0.5f, height * 0.5f);
+                m_ProjectionMatrix = glm::ortho(-width * 0.5f, width * 0.5f, -height * 0.5f, height * 0.5f, m_OrthographicNear, m_OrthographicFar);
                 break;
         }
     }
@@ -55,7 +55,7 @@ namespace Kans
             case ProjectionType::Orthographic:
                 float width        = m_OrthographicSize * m_AspectRatio;
                 float height       = m_OrthographicSize;
-                m_ProjectionMatrix = glm::ortho(-width * 0.5f, width * 0.5f, -height * 0.5f, height * 0.5f);
+                m_ProjectionMatrix = glm::ortho(-width * 0.5f, width * 0.5f, -height * 0.5f, height * 0.5f, m_OrthographicNear, m_OrthographicFar);
                 break;
         }
     }

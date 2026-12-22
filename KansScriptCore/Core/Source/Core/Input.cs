@@ -1,8 +1,5 @@
 using System;
-using System.Collections.Generic;
-using System.Linq;
 using System.Text;
-using System.Threading.Tasks;
 
 namespace Kans
 {
@@ -151,8 +148,73 @@ namespace Kans
         Button6 = 6,
         Button7 = 7
     }
+    public enum CursorMode { Visible, Hidden, Locked }
+    public enum GamepadButton { A, B, X, Y, LeftBumper, RightBumper, Back, Start, Guide, LeftStick, RightStick, Up, Right, Down, Left }
+    /// <summary>Index 0 through 3. Sticks have a radial dead zone of 0.15 and positive Y points up. Triggers run from zero to one.</summary>
+    public readonly struct Gamepad
+    {
+        public int Index { get; }
+        public Gamepad(int index)
+        {
+            if ((uint)index >= 4) throw new ArgumentOutOfRangeException(nameof(index));
+            Index = index;
+        }
+        private bool State(int query, int button) => Input.Query(query, 358 + Index * 16 + button) != 0;
+        public bool Connected => State(6, 15);
+        public bool ConnectedThisFrame => State(7, 15);
+        public bool DisconnectedThisFrame => State(8, 15);
+        public bool Held(GamepadButton button) => State(6, (int)button);
+        public bool Pressed(GamepadButton button) => State(7, (int)button);
+        public bool Released(GamepadButton button) => State(8, (int)button);
+        public Vector2 LeftStick => Input.Mouse(11, Index);
+        public Vector2 RightStick => Input.Mouse(12, Index);
+        public Vector2 Triggers => Input.Mouse(13, Index);
+    }
     static public class Input
     {
+        public static event Action<Gamepad>? GamepadConnected;
+        public static event Action<Gamepad>? GamepadDisconnected;
+        internal static void ClearEvents() { GamepadConnected = GamepadDisconnected = null; }
+        private static void Notify(Action<Gamepad>? handlers, Gamepad pad)
+        {
+            if (handlers == null) return;
+            foreach (Action<Gamepad> subscriber in handlers.GetInvocationList())
+            {
+                try { subscriber(pad); }
+                catch (Exception error) { Log.Error(error.ToString()); }
+            }
+        }
+        internal static void DispatchConnections()
+        {
+            if (GamepadConnected == null && GamepadDisconnected == null) return;
+            for (int i=0;i<4;i++)
+            {
+                var pad = new Gamepad(i);
+                if (pad.ConnectedThisFrame) Notify(GamepadConnected,pad);
+                if (pad.DisconnectedThisFrame) Notify(GamepadDisconnected,pad);
+            }
+        }
+        internal static unsafe int Query(int query, int button)
+        {
+            Interop.PropertyValue v = default;
+            return InternalCalls.Api.MouseState(query, button, &v) > 0 ? (int)v.Integer : 0;
+        }
+        public static CursorMode Cursor { get => (CursorMode)Query(10,-1); set => Query(10,(int)value); }
+        public static bool WasKeyPressed(KeyCode key) => Query(7,(int)key) != 0;
+        public static bool WasKeyReleased(KeyCode key) => Query(8,(int)key) != 0;
+        public static bool WasMouseButtonPressed(MouseButton button) => Query(4,(int)button) != 0;
+        public static bool WasMouseButtonReleased(MouseButton button) => Query(5,(int)button) != 0;
+        public static string Text
+        {
+            get
+            {
+                int count = Query(9,-1);
+                if (count == 0) return string.Empty;
+                var result = new StringBuilder(count);
+                for (int i=0;i<count;i++) result.Append(char.ConvertFromUtf32(Query(9,i)));
+                return result.ToString();
+            }
+        }
         public static bool IsKeyPressed(KeyCode keycode) => InternalCalls.Input_IsKeyPressed(keycode);
 
         // The mouse over the game view this frame: position in game-view pixels (origin top-left,
@@ -166,10 +228,10 @@ namespace Kans
             Interop.PropertyValue value = default;
             return InternalCalls.Api.MouseState(3, (int)button, &value) > 0 && value.Integer != 0;
         }
-        private static unsafe Vector2 Mouse(int query)
+        internal static unsafe Vector2 Mouse(int query, int index = 0)
         {
             Interop.PropertyValue value = default;
-            return InternalCalls.Api.MouseState(query, 0, &value) > 0 ? new Vector2(value.X, value.Y) : new Vector2(0, 0);
+            return InternalCalls.Api.MouseState(query, index, &value) > 0 ? new Vector2(value.X, value.Y) : new Vector2(0, 0);
         }
     }
 }

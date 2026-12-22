@@ -20,6 +20,19 @@ namespace Kans
             m_VideoPlayers.erase(id->ID);
     }
 
+    Scene::VideoState Scene::GetVideoState(Entity entity) const
+    {
+        if (!entity || entity.m_Scene != this || !m_Registry.valid(entity.m_EntityHandle))
+            return {};
+        const auto found = m_VideoPlayers.find(entity.GetUUID());
+        if (found == m_VideoPlayers.end())
+            return {};
+        const auto& player = found->second;
+        return {player.Playing && !player.Preview,
+                player.HasTime && !player.Seek ? player.Time : player.GameTime,
+                player.Clip ? player.Clip->GetData().Info.Duration : 0.0};
+    }
+
     bool Scene::PlayVideo(Entity entity)
     {
         if (!m_PhysicsWorld || !entity || entity.m_Scene != this || !entity.HasComponent<VideoPlayerComponent>())

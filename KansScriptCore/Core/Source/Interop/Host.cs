@@ -114,6 +114,7 @@ namespace Kans.Interop
         private static void EndInstances(bool reload = false)
         {
             UI.SetPlaying(false);
+            Input.ClearEvents();
             AnimationEvents.Reset();
             TimelineEvents.Reset();
             Rebuild();
@@ -637,7 +638,9 @@ namespace Kans.Interop
             {
                 if (!s_Playing) return;
                 if (dirty || rankDirty) Sync(handles, count);
+                InputAction.Advance(false);
                 UI.Drain();
+                Input.DispatchConnections();
                 AnimationEvents.Drain();
                 TimelineEvents.Drain();
                 Audio.DispatchDeviceChange();
@@ -680,6 +683,7 @@ namespace Kans.Interop
             {
                 if (!s_Playing) return;
                 if (dirty || rankDirty) Sync(handles, count);
+                InputAction.Advance(true);
                 var phase = fixedSteps;
                 RunStarts(phase);
                 foreach (var i in phase)

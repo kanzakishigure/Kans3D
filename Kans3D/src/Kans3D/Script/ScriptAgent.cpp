@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "ScriptAgent.h"
+#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Core/Input/Input.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Entity.h"
@@ -94,6 +96,24 @@ namespace Kans
                         return entity.HasComponent<TransformComponent>();
                     case Scripting::ComponentType::MaterialComponent:
                         return 0; // Retired native component.
+                    case Scripting::ComponentType::DirLightComponent:
+                        return entity.HasComponent<DirLightComponent>();
+                    case Scripting::ComponentType::PointLightComponent:
+                        return entity.HasComponent<PointLightComponent>();
+                    case Scripting::ComponentType::SpotLightComponent:
+                        return entity.HasComponent<SpotLightComponent>();
+                    case Scripting::ComponentType::AreaLightComponent:
+                        return entity.HasComponent<AreaLightComponent>();
+                    case Scripting::ComponentType::MeshComponent:
+                        return entity.HasComponent<EditableMeshComponent>() || entity.HasComponent<MeshComponent>();
+                    case Scripting::ComponentType::VideoPlayerComponent:
+                        return entity.HasComponent<VideoPlayerComponent>();
+                    case Scripting::ComponentType::VolumeComponent:
+                        return entity.HasComponent<VolumeComponent>();
+                    case Scripting::ComponentType::ReflectionProbeComponent:
+                        return entity.HasComponent<ReflectionProbeComponent>();
+                    case Scripting::ComponentType::IrradianceVolumeComponent:
+                        return entity.HasComponent<IrradianceVolumeComponent>();
                     case Scripting::ComponentType::CameraComponent:
                         return entity.HasComponent<CameraComponent>();
                     case Scripting::ComponentType::TextComponent:
@@ -226,7 +246,7 @@ namespace Kans
         {
             try
             {
-                return Input::IsKeyPressed(KeyCode(key));
+                return ScriptInput::Held(key);
             }
             catch (...)
             {

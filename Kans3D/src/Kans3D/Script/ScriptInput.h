@@ -7,6 +7,9 @@
 
 namespace Kans
 {
+    class Event;
+    class Scene;
+    struct UIInputState;
     // The mouse as scripts see it this frame. Positions are game-view pixels (Y down, origin at the
     // view's top-left); Delta is the change since the previous frame; Scroll is this frame's wheel
     // (Y: vertical, X: horizontal); Buttons follow MouseButton (0 left, 1 right, 2 middle).
@@ -20,6 +23,20 @@ namespace Kans
     // feeds one mouse frame per update before scripts run.
     namespace ScriptInput
     {
+        struct Pad
+        {
+            bool      Connected = false;
+            uint16_t  Buttons   = 0;
+            glm::vec2 Left {}, Right {}, Triggers {};
+        };
+        using Provider = Pad (*)(int);
+        void                    SetProvider(Provider);
+        void                    WindowEvent(Event&);
+        void                    EditorCursor(bool escape);
+        void                    BeginUpdate(Scene&, float seconds);
+        void                    Frame(const UIInputState&, ScriptMouseFrame, bool overUI);
+        bool                    Held(int key);
+        void                    Fixed(bool active);
         void                    SetMouse(const ScriptMouseFrame&);
         const ScriptMouseFrame& Mouse();
         // Clears the mouse frame and a pending scene load (play starts and stops).

@@ -5,6 +5,7 @@
 #include <glm/gtc/type_ptr.hpp>
 #include "Kans3D/Audio/AudioSystem.h"
 #include "Kans3D/Core/Input/Input.h"
+#include "Kans3D/Script/ScriptInput.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Project/RecentProjects.h"
 #include "Components/ComponentEditors.h"
@@ -257,6 +258,8 @@ namespace Kans
             DrawStartupSplash();
             return;
         }
+        if (m_Play.IsActive())
+            ScriptInput::EditorCursor(ImGui::IsKeyPressed(ImGuiKey_Escape, false));
         PollProjectThumbnail();
         // The major tabs follow the opened and closed asset documents; Play shows the scene.
         m_MajorTabs.SetScene({m_ScenePath.empty() ? std::string("Untitled scene") : m_ScenePath.stem().u8string(),

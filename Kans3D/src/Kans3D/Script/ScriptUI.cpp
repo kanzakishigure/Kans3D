@@ -164,6 +164,24 @@ namespace Kans::ScriptUI
                         return Add<AnimatorComponent>(e);
                     case Scripting::ComponentType::TransformComponent:
                         return Add<TransformComponent>(e);
+                    case Scripting::ComponentType::DirLightComponent:
+                        return Add<DirLightComponent>(e);
+                    case Scripting::ComponentType::PointLightComponent:
+                        return Add<PointLightComponent>(e);
+                    case Scripting::ComponentType::SpotLightComponent:
+                        return Add<SpotLightComponent>(e);
+                    case Scripting::ComponentType::AreaLightComponent:
+                        return Add<AreaLightComponent>(e);
+                    case Scripting::ComponentType::MeshComponent:
+                        return e.HasComponent<EditableMeshComponent>() ? 1 : Add<MeshComponent>(e);
+                    case Scripting::ComponentType::VideoPlayerComponent:
+                        return Add<VideoPlayerComponent>(e);
+                    case Scripting::ComponentType::VolumeComponent:
+                        return Add<VolumeComponent>(e);
+                    case Scripting::ComponentType::ReflectionProbeComponent:
+                        return Add<ReflectionProbeComponent>(e);
+                    case Scripting::ComponentType::IrradianceVolumeComponent:
+                        return Add<IrradianceVolumeComponent>(e);
                     case Scripting::ComponentType::CameraComponent:
                         return Add<CameraComponent>(e);
                     case Scripting::ComponentType::ScriptComponent:
@@ -260,6 +278,12 @@ namespace Kans::ScriptUI
                 };
                 if (type == uint32_t(Scripting::ComponentType::TextComponent))
                     return Component<TextComponent>(e, write, [&](auto& c) {
+                        if (p == "Language")
+                        {
+                            if (!write) return Copy(c.Language, text, capacity);
+                            c.Language = text ? text : "";
+                            return 1;
+                        }
                         if (p == "Text")
                         {
                             if (write)

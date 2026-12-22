@@ -461,6 +461,8 @@ namespace Kans
             else
             {
                 m_ViewportPanel.GameInput(input);
+                input.GameFocused = m_ViewportPanel.IsFocused();
+                if (!input.GameFocused) m_UIInput.Keys.clear();
                 m_Play.FeedUIInput(input, m_ViewportPanel.GameViewport());
             }
             m_UIInput.Buttons = input.Buttons; // Held buttons carry over to the next frame.

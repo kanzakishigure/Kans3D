@@ -18,6 +18,15 @@ namespace Kans
             wrappers = new Component[]
             {
                 m_Transform = new Transform { Entity = this, NativeID = ComponentIds.TransformComponent },
+                new DirectionalLight { Entity = this, NativeID = ComponentIds.DirLightComponent },
+                new PointLight { Entity = this, NativeID = ComponentIds.PointLightComponent },
+                new SpotLight { Entity = this, NativeID = ComponentIds.SpotLightComponent },
+                new AreaLight { Entity = this, NativeID = ComponentIds.AreaLightComponent },
+                new MeshRenderer { Entity = this, NativeID = ComponentIds.MeshComponent },
+                new VideoPlayer { Entity = this, NativeID = ComponentIds.VideoPlayerComponent },
+                new Volume { Entity = this, NativeID = ComponentIds.VolumeComponent },
+                new ReflectionProbe { Entity = this, NativeID = ComponentIds.ReflectionProbeComponent },
+                new IrradianceVolume { Entity = this, NativeID = ComponentIds.IrradianceVolumeComponent },
                 new MaterialComponent { Entity = this, NativeID = ComponentIds.MaterialComponent },
                 new CameraComponent { Entity = this, NativeID = ComponentIds.CameraComponent },
                 new ScriptComponent { Entity = this, NativeID = ComponentIds.ScriptComponent },
@@ -40,8 +49,8 @@ namespace Kans
                 new MotionColliderComponent { Entity = this, NativeID = ComponentIds.MotionColliderComponent },
                 new AudioSource { Entity = this, NativeID = ComponentIds.AudioSourceComponent },
                 new MusicSetPlayer { Entity = this, NativeID = ComponentIds.MusicSetPlayerComponent },
-                new TextComponent { Entity = this, NativeID = ComponentIds.TextComponent },
-                new SpriteRendererComponent { Entity = this, NativeID = ComponentIds.SpriteRendererComponent },
+                new TextRenderer { Entity = this, NativeID = ComponentIds.TextComponent },
+                new SpriteRenderer { Entity = this, NativeID = ComponentIds.SpriteRendererComponent },
                 new UIScreenComponent { Entity = this, NativeID = ComponentIds.UIScreenComponent },
                 new UIWorldComponent { Entity = this, NativeID = ComponentIds.UIWorldComponent },
             };
@@ -191,8 +200,17 @@ namespace Kans
     internal static class ComponentType<T>
     {
         internal static readonly uint ID = (typeof(T) == typeof(Transform) || typeof(T) == typeof(TransformComponent)) ? ComponentIds.TransformComponent :
+            typeof(T) == typeof(DirectionalLight) ? ComponentIds.DirLightComponent :
+            typeof(T) == typeof(PointLight) ? ComponentIds.PointLightComponent :
+            typeof(T) == typeof(SpotLight) ? ComponentIds.SpotLightComponent :
+            typeof(T) == typeof(AreaLight) ? ComponentIds.AreaLightComponent :
+            typeof(T) == typeof(MeshRenderer) ? ComponentIds.MeshComponent :
+            typeof(T) == typeof(VideoPlayer) ? ComponentIds.VideoPlayerComponent :
+            typeof(T) == typeof(Volume) ? ComponentIds.VolumeComponent :
+            typeof(T) == typeof(ReflectionProbe) ? ComponentIds.ReflectionProbeComponent :
+            typeof(T) == typeof(IrradianceVolume) ? ComponentIds.IrradianceVolumeComponent :
             typeof(T) == typeof(MaterialComponent) ? ComponentIds.MaterialComponent :
-            typeof(T) == typeof(CameraComponent) ? ComponentIds.CameraComponent :
+            (typeof(T) == typeof(Camera) || typeof(T) == typeof(CameraComponent)) ? ComponentIds.CameraComponent :
             typeof(T) == typeof(ScriptComponent) ? ComponentIds.ScriptComponent :
             (typeof(T) == typeof(Animator) || typeof(T) == typeof(AnimatorComponent)) ? ComponentIds.AnimatorComponent :
             (typeof(T) == typeof(TimelinePlayer) || typeof(T) == typeof(TimelinePlayerComponent)) ? ComponentIds.TimelinePlayerComponent :
@@ -213,8 +231,8 @@ namespace Kans
             (typeof(T) == typeof(MotionCollider) || typeof(T) == typeof(MotionColliderComponent)) ? ComponentIds.MotionColliderComponent :
             typeof(T) == typeof(AudioSource) ? ComponentIds.AudioSourceComponent :
             typeof(T) == typeof(MusicSetPlayer) ? ComponentIds.MusicSetPlayerComponent :
-            typeof(T) == typeof(TextComponent) ? ComponentIds.TextComponent :
-            typeof(T) == typeof(SpriteRendererComponent) ? ComponentIds.SpriteRendererComponent :
+            (typeof(T) == typeof(TextRenderer) || typeof(T) == typeof(TextComponent)) ? ComponentIds.TextComponent :
+            (typeof(T) == typeof(SpriteRenderer) || typeof(T) == typeof(SpriteRendererComponent)) ? ComponentIds.SpriteRendererComponent :
             typeof(T) == typeof(UIScreenComponent) ? ComponentIds.UIScreenComponent :
             typeof(T) == typeof(UIWorldComponent) ? ComponentIds.UIWorldComponent :
             0;

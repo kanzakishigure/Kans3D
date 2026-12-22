@@ -355,6 +355,12 @@ namespace Kans
         AudioVoiceHandle PlayOneShot(AssetID clip, const AudioOneShotParams& params = {});
         AudioVoiceHandle PlayOneShot(Entity entity, AssetID clip, AudioOneShotParams params = {});
         AudioVoiceHandle PlayOneShot(glm::vec3 position, AssetID clip, AudioOneShotParams params = {});
+        struct VideoState
+        {
+            bool Playing = false;
+            double Time = 0, Duration = 0;
+        };
+        VideoState GetVideoState(Entity) const;
         bool PlayVideo(Entity);
         void PauseVideo(Entity);
         void StopVideo(Entity);

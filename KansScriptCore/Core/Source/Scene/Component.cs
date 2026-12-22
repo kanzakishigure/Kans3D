@@ -22,6 +22,6 @@ namespace Kans
         }
     }
     public class MaterialComponent : Component { }
-    public class CameraComponent : Component { }
+    public class CameraComponent : Camera { }
     public class ScriptComponent : Component { }
 }

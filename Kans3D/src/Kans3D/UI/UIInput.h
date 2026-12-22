@@ -24,6 +24,7 @@ namespace Kans
     {
         glm::vec2 Pointer {0}, Scroll {0}; // Pointer is already in game-view pixels unless Process gets a viewport.
         bool      PointerInside = true;
+        bool      GameFocused = true;
         std::array<bool, 8> ButtonDown {}, ButtonUp {}, Buttons {};
         std::set<KeyCode>   KeyDown, KeyUp, Keys;
         std::u32string      Typed;

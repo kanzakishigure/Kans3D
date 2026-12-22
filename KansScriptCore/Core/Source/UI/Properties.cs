@@ -69,7 +69,7 @@ namespace Kans
             Properties.Check(Properties.Call(Entity.ID, TypeID, null, name, true, ref v, Properties.Utf8(text)), name);
         }
     }
-    public sealed class TextComponent : VisualComponent
+    public class TextComponent : VisualComponent
     {
         internal override uint TypeID => ComponentIds.TextComponent;
         public string Text { get => ReadText("Text"); set => WriteText("Text", value); }
@@ -85,7 +85,7 @@ namespace Kans
         public Vector4 ShadowColor { get => Properties.V4(Read("ShadowColor")); set => Write("ShadowColor", Properties.Value(value)); }
         public TextBillboard Billboard { get => (TextBillboard)Read("Billboard").Integer; set => Write("Billboard", new() { Integer = (int)value }); }
     }
-    public sealed class SpriteRendererComponent : VisualComponent
+    public class SpriteRendererComponent : VisualComponent
     {
         internal override uint TypeID => ComponentIds.SpriteRendererComponent;
         /// <summary>Canonical engine AssetID string; empty selects the white texture.</summary>

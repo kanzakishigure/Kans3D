@@ -160,6 +160,7 @@ namespace Kans
         std::vector<AssetID>    Materials;
         std::optional<uint32_t> Section; // Empty renders all sections, in mesh order.
         bool                    CastShadows = true, ReceiveShadows = true;
+        bool                    Visible = true; // Runtime mesh visibility.
         bool                    RenderCustomDepth = false;
         uint8_t                 CustomStencil     = 0;
         float                   CullScreenSize    = 0;
@@ -169,7 +170,7 @@ namespace Kans
 
     inline bool operator==(const MeshComponent& a, const MeshComponent& b)
     {
-        return a.Mesh == b.Mesh && a.Materials == b.Materials && a.Section == b.Section &&
+        return a.Visible == b.Visible && a.Mesh == b.Mesh && a.Materials == b.Materials && a.Section == b.Section &&
                a.CastShadows == b.CastShadows && a.ReceiveShadows == b.ReceiveShadows &&
                a.RenderCustomDepth == b.RenderCustomDepth && a.CustomStencil == b.CustomStencil &&
                a.CullScreenSize == b.CullScreenSize && a.Deformation == b.Deformation;
@@ -183,6 +184,7 @@ namespace Kans
         std::optional<ShapeDesc> Shape;
         std::vector<AssetID>     Materials;
         bool                     CastShadows = true, ReceiveShadows = true;
+        bool                     Visible = true; // Runtime mesh visibility.
         bool                     RenderCustomDepth = false;
         uint8_t                  CustomStencil     = 0;
     };

@@ -199,7 +199,8 @@ namespace Kans
         const auto root = m_Scene->GetPrefabInstanceRoot(entity);
         record.Sort     = MeshSubmissionKey::From(entity, root);
         const auto world = m_Scene->GetSpringBoneRenderTransform(entity);
-        if (entity.HasComponent<MeshComponent>() || entity.HasComponent<EditableMeshComponent>())
+        if ((entity.HasComponent<MeshComponent>() && entity.GetComponent<MeshComponent>().Visible) ||
+            (entity.HasComponent<EditableMeshComponent>() && entity.GetComponent<EditableMeshComponent>().Visible))
         {
             CORE_ASSERT(!(entity.HasComponent<MeshComponent>() && entity.HasComponent<EditableMeshComponent>()),
                         "Mesh components are mutually exclusive");

@@ -255,6 +255,7 @@ namespace Kans
     void PlayWindow::GameInput(UIInputState& input)
     {
         GameImageInput(m_Hovered, input);
+        input.GameFocused = m_Focused;
         input.KeyDown.insert(m_Keyboard.KeyDown.begin(), m_Keyboard.KeyDown.end());
         input.KeyUp.insert(m_Keyboard.KeyUp.begin(), m_Keyboard.KeyUp.end());
         for (const KeyCode key : m_Keyboard.KeyUp)

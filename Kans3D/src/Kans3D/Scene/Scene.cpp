@@ -24,6 +24,7 @@
 
 #include "Kans3D/Scene/ScriptableEntity.h"
 #include "Kans3D/Script/ScriptEngine.h"
+#include "Kans3D/Script/ScriptInput.h"
 
 namespace Kans
 {
@@ -639,6 +640,8 @@ namespace Kans
     void Scene::OnUpdate(TimeStep ts)
     {
         KANS_PROFILE_SCOPE("Scene update");
+        if (ScriptEngine::GetSceneContext() == this)
+            ScriptInput::BeginUpdate(*this,ts.GetSeconds());
         auto         loadRequests = TrackLoadRequests();
         const double realSeconds = ts.GetSeconds();
         if (m_PhysicsWorld && !m_PhysicsSingleStep)

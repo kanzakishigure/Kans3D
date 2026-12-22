@@ -39,10 +39,10 @@ internal enum SceneOp : uint
     AnimatorEnabled,
     PhysicsMask,
     RecordRebuild,
-    ScriptOrder
+    ScriptOrder, Render, MainCamera
 }
 
-public static unsafe class Scene
+public static unsafe partial class Scene
 {
     private static readonly Dictionary<ulong, Entity> cache = new();
     internal static void Register(Entity entity) => cache[entity.ID] = entity;

@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ScriptEngine.h"
+#include "ScriptInput.h"
 #include "ScriptReferences.h"
 #include "../../../vendor/json/single_include/nlohmann/json.hpp"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
@@ -351,6 +352,7 @@ namespace Kans
         ScriptTimeline::Reset();
         if (s_Scene)
             s_Scene->UI().Reset();
+        ScriptInput::Reset();
         s_PhysicsMasks.clear();
         s_OrderDirty = true;
         s_Scene      = nullptr;
@@ -452,7 +454,9 @@ namespace Kans
         {
             KANS_PROFILE_SCOPE("Managed fixed-update callbacks");
             ++s_FixedTransitions;
+            ScriptInput::Fixed(true);
             s_Api.FixedUpdate(s_UpdateOrder.data(), int32_t(s_UpdateOrder.size()), dt);
+            ScriptInput::Fixed(false);
         }
         s_PhysicsDeltaTime = previous;
     }
