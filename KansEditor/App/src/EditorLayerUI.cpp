@@ -1026,6 +1026,8 @@ namespace Kans
                 break;
             // Tools.
             case Item::CreateScriptProject:
+            case Item::OpenScriptProject:
+            case Item::CopyEditorPID:
             case Item::BuildScripts:
             case Item::ScriptStatus:
                 DrawScriptsMenuItem(entry);

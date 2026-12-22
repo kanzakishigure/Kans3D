@@ -10,6 +10,10 @@ namespace Kans
         public int Order { get; }
     }
 
+    /// <summary>Serialized fields are applied before Awake. During a Play reload the host
+    /// saves fields and enabled state, calls OnDisable on active scripts, unloads the old
+    /// assembly, recreates instances with their original IDs, restores fields and calls
+    /// OnEnable on active enabled scripts. Awake and Start are not repeated.</summary>
     public abstract class Script : Component
     {
         public Transform Transform => Entity.Transform;

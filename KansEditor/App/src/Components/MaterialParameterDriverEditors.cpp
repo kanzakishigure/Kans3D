@@ -59,7 +59,8 @@ namespace Kans::ComponentEditors
         std::string current = !id ? none : target ? target.GetComponent<TagComponent>().Tag : "(missing)";
         bool        changed = false;
         ImGui::PushID(label);
-        ImGui::SetNextItemWidth(reserve > 0 ? -reserve : -FLT_MIN);
+        // Keep the grid's width when it already reserved space for row controls.
+        if (reserve > 0) ImGui::SetNextItemWidth(-reserve);
         if (ImGui::BeginCombo("##entity", current.c_str(), ImGuiComboFlags_HeightLarge))
         {
             if (search)

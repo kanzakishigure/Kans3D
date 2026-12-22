@@ -1,8 +1,13 @@
-#include "EditorLayer.h"
 #include <fstream>
-#include "Kans3D/ImGui/OffscreenSession.h"
+#include "EditorLayer.h"
+#ifdef _WIN32
+#include <process.h>
+#else
+#include <unistd.h>
+#endif
 #include <imgui.h>
 #include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "UI/EditorIcons.h"
 #include "UI/Widgets.h"
@@ -13,31 +18,10 @@ namespace Kans
     {
         constexpr const char* ScriptAssemblyName = "GameScripts";
 
-        // References the engine API and its class-registry generator next to this editor build.
-        // KansScriptCoreDir can be overridden on the command line (dotnet build -p:KansScriptCoreDir=...).
-        std::string ProjectFile(const std::filesystem::path& engineScripts)
+        void ConfigureDebugger(const std::filesystem::path& root)
         {
-            const auto dir = engineScripts.generic_u8string();
-            return "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
-                   "  <PropertyGroup>\n"
-                   "    <TargetFramework>net10.0</TargetFramework>\n"
-                   "    <Nullable>enable</Nullable>\n"
-                   "    <IsAotCompatible>true</IsAotCompatible>\n"
-                   "    <AssemblyName>" +
-                   std::string(ScriptAssemblyName) +
-                   "</AssemblyName>\n"
-                   "    <KansScriptCoreDir Condition=\"'$(KansScriptCoreDir)' == ''\">" +
-                   dir +
-                   "</KansScriptCoreDir>\n"
-                   "  </PropertyGroup>\n"
-                   "  <ItemGroup>\n"
-                   "    <Reference Include=\"ScriptCore\">\n"
-                   "      <HintPath>$(KansScriptCoreDir)/ScriptCore.dll</HintPath>\n"
-                   "      <Private>false</Private>\n"
-                   "    </Reference>\n"
-                   "    <Analyzer Include=\"$(KansScriptCoreDir)/KansScriptCore.Generators.dll\" />\n"
-                   "  </ItemGroup>\n"
-                   "</Project>\n";
+            for (const auto& error : ScriptTools::ConfigureCode(root))
+                CORE_WARN("{}", error);
         }
 
         constexpr const char* ExampleScript = R"(using Kans;
@@ -61,14 +45,16 @@ namespace Game
     std::filesystem::path EditorLayer::ScriptProjectPath() const
     {
         std::error_code ec;
-        const auto      root = m_AssetImports ? m_AssetImports->GetConfig().RootDirectory : std::filesystem::current_path(ec);
+        const auto      root =
+            m_AssetImports ? m_AssetImports->GetConfig().RootDirectory : std::filesystem::current_path(ec);
         return root / "Scripts" / (std::string(ScriptAssemblyName) + ".csproj");
     }
 
     std::filesystem::path EditorLayer::ScriptAssemblyPath() const
     {
         // SDK default output for a project without a runtime identifier.
-        return ScriptProjectPath().parent_path() / "bin" / "Debug" / "net10.0" / (std::string(ScriptAssemblyName) + ".dll");
+        return ScriptProjectPath().parent_path() / "bin" / "Debug" / "net10.0" /
+               (std::string(ScriptAssemblyName) + ".dll");
     }
 
     void EditorLayer::CreateScriptProject()
@@ -79,10 +65,7 @@ namespace Game
         std::error_code ec;
         if (std::filesystem::exists(project, ec))
             return;
-        std::filesystem::create_directories(project.parent_path(), ec);
-        std::ofstream file(project, std::ios::binary);
-        file << ProjectFile(KansFileSystem::GetScriptAssemblyPath().parent_path());
-        file.close();
+        auto       file    = ScriptTools::EnsureProject(project, KansFileSystem::GetScriptAssemblyPath().parent_path());
         const auto example = project.parent_path() / "Rotator.cs";
         if (!std::filesystem::exists(example, ec))
             std::ofstream(example, std::ios::binary) << ExampleScript;
@@ -91,9 +74,120 @@ namespace Game
             Record(AssetError {AssetErrorCode::IoError, "Cannot write " + project.u8string()});
             return;
         }
+        if (m_Preferences.Get().ScriptEditor == "VS Code")
+            ConfigureDebugger(m_ProjectConfig.RootDirectory);
         CORE_INFO("Created script project {}", project.u8string());
         LoadProjectScripts();
         BuildScripts();
+    }
+
+    void EditorLayer::BindScriptActions()
+    {
+        m_ScriptSources.clear();
+        auto selected = [this] {
+            std::vector<UUID> ids;
+            for (auto entity : m_HierarchyPanel.GetSelection())
+                ids.push_back(entity.GetUUID());
+            return ids;
+        };
+        auto create = [this](const auto& folder, const std::string& name, std::string& qualified) -> std::string {
+            if (OffscreenSession::Current || !ScriptEngine::IsInitialized())
+                return "Scripting unavailable";
+            auto names = ScriptEngine::GetEntityClasses(true);
+            for (auto& source : m_ScriptSources)
+                names.push_back(source.Name);
+            auto error = ScriptTools::Create(ScriptProjectPath(),
+                                             KansFileSystem::GetScriptAssemblyPath().parent_path(),
+                                             KansFileSystem::GetAssetFolder(),
+                                             folder,
+                                             name,
+                                             names,
+                                             qualified);
+            if (error.empty())
+            {
+                if (m_Preferences.Get().ScriptEditor == "VS Code")
+                    ConfigureDebugger(m_ProjectConfig.RootDirectory);
+                m_ContentBrowserPanel.Refresh();
+                // An automatic build needs the scan that observes the new file as its baseline.
+                if (!m_Scripts.Enabled())
+                    LoadProjectScripts();
+                if (!m_Preferences.Get().AutoBuildScripts)
+                    m_Scripts.Rebuild();
+            }
+            return error;
+        };
+        m_ContentBrowserPanel.CreateScript = [create](const auto& folder, const auto& name) {
+            std::string qualified;
+            return create(folder, name, qualified);
+        };
+        m_PropertiesPanel.ScriptClasses = [] { return ScriptEngine::GetEntityClasses(true); };
+        m_PropertiesPanel.AddScript     = [this, selected](const auto& name) {
+            ScriptTools::Attach(*m_ActiveScene, m_History, selected(), name, m_Play.IsActive());
+        };
+        m_PropertiesPanel.NewScript = [this, selected, create](const auto& name, uint64_t slot) {
+            std::string qualified;
+            auto        error = create(KansFileSystem::GetAssetFolder(), name, qualified);
+            if (error.empty())
+            {
+                std::weak_ptr<Scene> owner = m_ActiveScene;
+                m_Scripts.AfterLoad([this, owner, ids = selected(), qualified, slot] {
+                    if (!m_ActiveScene || owner.lock() != m_ActiveScene)
+                    {
+                        CORE_WARN("Dropped pending {} attachment after scene change", qualified);
+                        return true;
+                    }
+                    auto classes = ScriptEngine::GetEntityClasses(true);
+                    if (std::find(classes.begin(), classes.end(), qualified) == classes.end())
+                        return false;
+                    if (slot && !ids.empty())
+                    {
+                        auto entity = m_ActiveScene->GetEntityByUUID(ids.back());
+                        if (entity && entity.HasComponent<ScriptComponent>())
+                        {
+                            entity.PatchComponent<ScriptComponent>([&](auto& scripts) {
+                                for (auto& entry : scripts.Entries)
+                                    if (entry.InstanceID == slot)
+                                        ScriptTools::ChangeClass(entry, qualified);
+                            });
+                            if (!m_Play.IsActive())
+                                m_History.Record(*m_ActiveScene);
+                        }
+                    }
+                    else
+                        ScriptTools::Attach(*m_ActiveScene, m_History, ids, qualified, m_Play.IsActive());
+                    return true;
+                });
+            }
+            return error;
+        };
+        m_PropertiesPanel.EditScript = [this](const auto& name) {
+            if (const auto* source = ScriptTools::FindSource(m_ScriptSources, name))
+                return OpenScript(source->File, source->Line);
+            CORE_WARN("No source for {}. Rebuild scripts to update the source index.", name);
+        };
+        m_PropertiesPanel.DropScript = [this](const auto& path) { DropScript(path, {}, true); };
+    }
+
+    void EditorLayer::DropScript(const std::filesystem::path& path, Entity target, bool inspector)
+    {
+        std::vector<UUID> selection;
+        if (inspector)
+            for (auto entity : m_HierarchyPanel.GetSelection())
+                selection.push_back(entity.GetUUID());
+        auto ids = ScriptTools::DropTargets(target, selection, inspector);
+        if (ids.empty())
+            return;
+        auto classes = ScriptEngine::GetEntityClasses(true);
+        for (auto& source : m_ScriptSources)
+        {
+            std::error_code ec;
+            if (!std::filesystem::equivalent(path, source.File, ec) ||
+                std::find(classes.begin(), classes.end(), source.Name) == classes.end())
+                continue;
+            ScriptTools::Attach(*m_ActiveScene, m_History, ids, source.Name, m_Play.IsActive());
+            return;
+        }
+        CORE_WARN("No compiled script in {}", path.u8string());
     }
 
     void EditorLayer::BuildScripts()
@@ -106,11 +200,32 @@ namespace Game
     void EditorLayer::OpenScript(const std::filesystem::path& file, int line, int column)
     {
         const auto& p = m_Preferences.Get();
-        if (!ScriptBuild::LaunchEditor(ScriptSession::Command(
-                p.ScriptEditor, p.ScriptCommand, file, line, column, m_ProjectConfig.RootDirectory)))
+        if (OffscreenSession::Current)
+            return;
+        if (p.ScriptEditor == "VS Code")
+            ConfigureDebugger(m_ProjectConfig.RootDirectory);
+        else if (!m_AttachHint && (p.ScriptEditor == "Visual Studio" || p.ScriptEditor == "Rider"))
         {
-            CORE_ERROR("Cannot start {}. Check Editor Preferences > General > Script editor.", p.ScriptEditor);
+            CORE_INFO(
+                "In {}, choose Attach to Process and select KansEditor. Copy the process ID from the Script menu.",
+                p.ScriptEditor);
+            m_AttachHint = true;
+        }
+        if (!ScriptSession::Launch(p.ScriptEditor,
+                                   p.ScriptCommand,
+                                   file,
+                                   line,
+                                   column,
+                                   m_ProjectConfig.RootDirectory,
+                                   ScriptBuild::LaunchEditor))
+        {
+            auto command = ScriptSession::Command(
+                p.ScriptEditor, p.ScriptCommand, file, line, column, m_ProjectConfig.RootDirectory);
+            CORE_ERROR("Cannot start {} ({}). Check installation and Editor Preferences > General > Script editor.",
+                       p.ScriptEditor,
+                       command.empty() ? "missing command" : command.front());
             m_Panels.ShowDrawer(PanelID::Console);
+            OpenEditorPreferences(EditorPreferencesPanel::Page::General);
         }
     }
 
@@ -147,9 +262,7 @@ namespace Game
             });
         };
         hooks.Load = [this]() -> std::string {
-            if (ScriptEngine::LoadAppAssembly(ScriptAssemblyPath()))
-                return {};
-            return "Script load failed: " + ScriptEngine::GetLastError();
+            return ScriptTools::LoadProject(ScriptProjectPath(), ScriptAssemblyPath(), m_Play.IsActive(), m_ScriptSources);
         };
         hooks.Report = [this](const auto& result) {
             m_ScriptBuildProgress.Finish(m_Progress, result);
@@ -157,10 +270,21 @@ namespace Game
             if (!result.Success && m_Scripts.WaitingForPlay())
                 m_Panels.ShowDrawer(PanelID::Console);
         };
+        hooks.AssetGeneration = [this] { return m_ContentBrowserPanel.GetAssetListingGeneration(); };
+        hooks.Dropped         = [](size_t count) {
+            CORE_WARN("Project closed. Dropped {} pending script attachments.", count);
+        };
+        hooks.Paused = [] {
+            // Crossing into CoreCLR waits at the runtime suspension barrier during a managed break.
+            const auto before = std::chrono::steady_clock::now();
+            (void)ScriptEngine::GetEntityClasses();
+            return std::chrono::steady_clock::now() - before > std::chrono::milliseconds(250);
+        };
         m_Scripts.Open({project,
                         ScriptAssemblyPath(),
                         core,
-                        m_ProjectConfig.RootDirectory / m_ProjectConfig.CacheDirectory / "Editor/ScriptInputs"},
+                        m_ProjectConfig.RootDirectory / m_ProjectConfig.CacheDirectory / "Editor/ScriptInputs",
+                        KansFileSystem::GetAssetFolder()},
                        std::move(hooks),
                        m_Preferences.Get().AutoBuildScripts,
                        OffscreenSession::Current != nullptr);
@@ -177,6 +301,21 @@ namespace Game
             case EditorMenus::Item::CreateScriptProject:
                 if (EditorMenus::DrawItem(entry, false, available && !exists))
                     CreateScriptProject();
+                break;
+            case EditorMenus::Item::OpenScriptProject:
+                if (EditorMenus::DrawItem(entry, false, exists))
+                    OpenScript(ScriptProjectPath(), 0, 0);
+                break;
+            case EditorMenus::Item::CopyEditorPID:
+                if (EditorMenus::DrawItem(entry))
+                {
+#ifdef _WIN32
+                    auto pid = _getpid();
+#else
+                    auto pid = getpid();
+#endif
+                    ImGui::SetClipboardText(std::to_string(pid).c_str());
+                }
                 break;
             case EditorMenus::Item::BuildScripts:
                 if (EditorMenus::DrawItem(entry, false, available && exists && !building))

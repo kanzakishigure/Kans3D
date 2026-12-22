@@ -49,14 +49,11 @@ namespace Kans
             return change && change->LocalTransform.has_value();
         };
         transform.Revert = [](Entity e, Scene& scene) {
-            // Clear the part's override, then restore its material replacements.
-            const auto* change    = PartOverride(e, scene);
-            const auto  materials = change ? change->Materials : std::map<uint32_t, AssetID> {};
-            const auto& owned     = e.GetComponent<PrefabOwnedComponent>();
-            Entity      root      = scene.GetEntityByUUID(owned.Instance);
-            scene.ClearPrefabOverride(root, owned.NodeKey);
-            for (const auto& [slot, material] : materials)
-                scene.SetPrefabMaterialOverride(root, owned.NodeKey, slot, material);
+            const auto& owned = e.GetComponent<PrefabOwnedComponent>();
+            auto root = scene.GetEntityByUUID(owned.Instance);
+            const auto& nodes = root.GetComponent<PrefabInstanceComponent>().Nodes;
+            if (auto it = nodes.find(owned.NodeKey); it != nodes.end())
+                scene.SetPrefabTransformOverride(root, owned.NodeKey, it->second.BaseTransform);
         };
 
         auto& text    = registry.Register<TextComponent>("Text", ICON_FA_FONT, "Rendering");
@@ -376,6 +373,22 @@ namespace Kans
         auto& script    = registry.Register<ScriptComponent>("Script", ICON_FA_CODE, "Scripting");
         script.IconRank = 7;
         script.Reset    = {};
+        script.Overridden = [](Entity e, Scene& scene) {
+            const auto* change = PartOverride(e,scene);
+            return change && change->Scripts.has_value();
+        };
+        script.Revert = [](Entity e, Scene& scene) {
+            const auto& owned = e.GetComponent<PrefabOwnedComponent>();
+            auto root = scene.GetEntityByUUID(owned.Instance);
+            const auto& nodes = root.GetComponent<PrefabInstanceComponent>().Nodes;
+            auto it = nodes.find(owned.NodeKey);
+            if (it == nodes.end()) return;
+            if (it->second.BaseScripts.Entries.empty())
+                e.RemoveComponent<ScriptComponent>();
+            else
+                e.SetComponent<ScriptComponent>(it->second.BaseScripts);
+            scene.CapturePrefabOverrides();
+        };
         script.Draw     = DrawScript;
     }
 } // namespace Kans

@@ -95,6 +95,66 @@ namespace Kans
             result.ImportedScale    = result.Scale;
             return result;
         }
+        std::optional<ScriptComponent> ScriptOverrides(const ScriptComponent& base, const ScriptComponent& current)
+        {
+            if (current == base)
+                return {};
+            ScriptComponent result;
+            for (const auto& entry : current.Entries)
+            {
+                auto it = std::find_if(base.Entries.begin(), base.Entries.end(), [&](const ScriptEntry& original) {
+                    return original.InstanceID == entry.InstanceID && original.ClassName == entry.ClassName;
+                });
+                if (it == base.Entries.end())
+                {
+                    result.Entries.push_back(entry);
+                    continue;
+                }
+                ScriptEntry patch {entry.ClassName, entry.Enabled, entry.InstanceID};
+                patch.Patch = true;
+                patch.OverrideEnabled = entry.Enabled != it->Enabled;
+                for (const auto& [name, value] : entry.Fields)
+                {
+                    auto old = it->Fields.find(name);
+                    if (old == it->Fields.end() || old->second != value)
+                        patch.Fields[name] = value;
+                }
+                for (const auto& [name, value] : it->Fields)
+                    if (!entry.Fields.count(name))
+                        patch.Fields[name] = {};
+                result.Entries.push_back(std::move(patch));
+            }
+            return result;
+        }
+
+        ScriptComponent ResolveScripts(const ScriptComponent& base, const ScriptComponent& changes)
+        {
+            ScriptComponent result;
+            for (const auto& entry : changes.Entries)
+            {
+                if (!entry.Patch)
+                {
+                    result.Entries.push_back(entry);
+                    continue;
+                }
+                auto it = std::find_if(base.Entries.begin(), base.Entries.end(), [&](const ScriptEntry& original) {
+                    return original.InstanceID == entry.InstanceID && original.ClassName == entry.ClassName;
+                });
+                if (it == base.Entries.end())
+                    continue;
+                result.Entries.push_back(*it);
+                auto& merged = result.Entries.back();
+                if (entry.OverrideEnabled)
+                    merged.Enabled = entry.Enabled;
+                for (const auto& [name, value] : entry.Fields)
+                    if (value.empty())
+                        merged.Fields.erase(name);
+                    else
+                        merged.Fields[name] = value;
+            }
+            return result;
+        }
+
         AssetID Material(const std::vector<AssetID>& materials, size_t slot)
         {
             return slot < materials.size() ? materials[slot] : AssetID {};
@@ -233,9 +293,8 @@ namespace Kans
             change.AudioSource = part.HasComponent<AudioSourceComponent>() ?
                                      std::optional<AudioSourceComponent>(part.GetComponent<AudioSourceComponent>()) :
                                      std::nullopt;
-            change.Scripts        = part.HasComponent<ScriptComponent>() ?
-                                         std::optional(part.GetComponent<ScriptComponent>()) :
-                                         std::nullopt;
+            change.Scripts = ScriptOverrides(state.BaseScripts, part.HasComponent<ScriptComponent>() ?
+                part.GetComponent<ScriptComponent>() : ScriptComponent{});
             change.MusicSet        = part.HasComponent<MusicSetPlayerComponent>() ?
                                          std::optional(part.GetComponent<MusicSetPlayerComponent>()) :
                                          std::nullopt;
@@ -371,6 +430,10 @@ namespace Kans
                 desired.insert(ids[i]);
             }
         }
+        std::map<uint64_t, uint64_t> scriptTargets;
+        for (size_t i = 0; i < nodes.size(); ++i)
+            if (nodes[i].SourceEntity)
+                scriptTargets[nodes[i].SourceEntity] = ids[i];
         // Check collisions before mutating anything. Never adopt an ordinary entity.
         for (auto id : desired)
             if (auto existing = GetEntityByUUID(id))
@@ -643,12 +706,19 @@ namespace Kans
             }
             else if (entity.HasComponent<AudioSourceComponent>())
                 entity.RemoveComponent<AudioSourceComponent>();
-            if (change != instance.Overrides.end() && change->second.Scripts)
+            state.BaseScripts.Entries = node.Scripts;
+            state.BaseScripts.RemapEntities([&](uint64_t target) {
+                auto found = scriptTargets.find(target);
+                return found == scriptTargets.end() ? target : found->second;
+            });
+            auto scripts = change != instance.Overrides.end() && change->second.Scripts ?
+                ResolveScripts(state.BaseScripts, *change->second.Scripts) : state.BaseScripts;
+            if (!scripts.Entries.empty())
             {
                 if (!entity.HasComponent<ScriptComponent>())
-                    entity.AddComponent<ScriptComponent>(*change->second.Scripts);
-                else if (entity.GetComponent<ScriptComponent>() != *change->second.Scripts)
-                    entity.SetComponent<ScriptComponent>(*change->second.Scripts);
+                    entity.AddComponent<ScriptComponent>(scripts);
+                else if (entity.GetComponent<ScriptComponent>() != scripts)
+                    entity.SetComponent<ScriptComponent>(scripts);
             }
             else if (entity.HasComponent<ScriptComponent>())
                 entity.RemoveComponent<ScriptComponent>();
@@ -1072,6 +1142,16 @@ namespace Kans
         if (auto part = GetEntityByUUID(PrefabEntityUUID(root.GetUUID(), key));
             part && state != instance.Nodes.end() && !structural)
         {
+            const auto& scripts = state->second.BaseScripts;
+            if (scripts.Entries.empty())
+            {
+                if (part.HasComponent<ScriptComponent>())
+                    part.RemoveComponent<ScriptComponent>();
+            }
+            else if (part.HasComponent<ScriptComponent>())
+                part.SetComponent<ScriptComponent>(scripts);
+            else
+                part.AddComponent<ScriptComponent>(scripts);
             part.SetComponent<TransformComponent>(state->second.BaseTransform);
             if (part.HasComponent<MeshComponent>())
                 part.SetComponent<MeshComponent>(state->second.BaseMesh);

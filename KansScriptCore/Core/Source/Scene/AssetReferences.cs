@@ -1,0 +1,38 @@
+namespace Kans;
+
+public interface IAssetReference { AssetHandle Handle { get; } }
+public readonly record struct SceneAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct TextureAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct MaterialAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct StaticMeshAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct MeshAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct MeshSourceAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct EnvMapAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct ModelAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct ShaderAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct SkeletonAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct AnimationClipAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct AnimationControllerAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct AudioClipAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct FontAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct UIAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct ExpressionAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct ActionAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct TimelineAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct PhysicsMaterialAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct ClothAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct RagdollAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct VfxSystemAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct VfxEmitterAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct VfxModuleAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct VectorFieldAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct MaterialParameterCollectionAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct AudioBusLayoutAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct VideoClipAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct AudioEventAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct AudioAttenuationAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct AudioHRTFAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct MusicSetAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct VolumeProfileAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct RetargetProfileAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct GeometryCacheAsset(AssetHandle Handle) : IAssetReference;

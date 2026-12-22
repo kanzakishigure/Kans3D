@@ -2,6 +2,7 @@
 #include "Kans3D/Renderer/Shading/Deformer.h"
 #include <string.h>
 #include <map>
+#include <functional>
 #include <optional>
 #include <type_traits>
 #include <glm/glm.hpp>
@@ -341,17 +342,6 @@ namespace Kans
         }
     };
 
-    struct ScriptEntry
-    {
-        std::string ClassName;
-        bool Enabled = true;
-        uint64_t InstanceID = UUID();
-        bool operator==(const ScriptEntry& other) const
-        {
-            return InstanceID == other.InstanceID && Enabled == other.Enabled && ClassName == other.ClassName;
-        }
-    };
-
     struct ScriptComponent
     {
         std::vector<ScriptEntry> Entries;
@@ -383,6 +373,7 @@ namespace Kans
             return *this;
         }
         bool operator!=(const ScriptComponent& other) const { return Entries != other.Entries; }
+        void RemapEntities(const std::function<uint64_t(uint64_t)>& remap);
         bool operator==(const ScriptComponent& other) const { return Entries == other.Entries; }
     };
 
@@ -440,6 +431,7 @@ namespace Kans
     {
         TransformComponent BaseTransform, AppliedTransform;
         MeshComponent      BaseMesh, AppliedMesh;
+        ScriptComponent    BaseScripts;
     };
     struct PrefabInstanceComponent
     {

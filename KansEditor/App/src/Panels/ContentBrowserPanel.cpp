@@ -558,6 +558,8 @@ namespace Kans
         if (changed || sort)
             Browser::SortEntries(m_Library, m_SortKey, m_Ascending);
         m_Visible.clear();
+        if (m_NewScript)
+            m_Visible.push_back({m_Renaming, m_Renaming.filename().u8string(), ".cs"});
         for (const auto& entry : m_Library)
             if (m_Filter.Matches(entry))
                 m_Visible.push_back(entry);
@@ -729,6 +731,7 @@ namespace Kans
             if (ImGui::MenuItem(
                     Label(ICON_FA_IMAGE, "Render Texture").c_str(), nullptr, false, bool(m_CreateRenderTexture)))
                 m_CreateRenderTexture(m_Current), Refresh();
+            ScriptMenu(m_Current);
             if (ImGui::MenuItem(Label(ICON_FA_PALETTE, "Material").c_str(), nullptr, false, bool(m_CreateMaterial)))
                 m_CreateMaterial(m_Current);
             if (ImGui::MenuItem(Label(ICON_FA_SLIDERS, "Material Parameter Collection").c_str(),
@@ -745,7 +748,7 @@ namespace Kans
                 m_CreateAudioEvent(m_Current);
             if (ImGui::MenuItem(Label(ICON_FA_PERSON_RUNNING, "Animation Controller").c_str(), nullptr, false, bool(m_CreateController)))
                 m_CreateController(m_Current);
-            if (ImGui::MenuItem("New retarget profile") && m_CreateRetarget)
+            if (ImGui::MenuItem(Label(ICON_FA_BONE, "Retarget Profile").c_str(), nullptr, false, bool(m_CreateRetarget)))
                 m_CreateRetarget(m_Current), Refresh();
             if (ImGui::MenuItem(Label(ICON_FA_CUBE, "Volume Profile").c_str(),
                                 nullptr,
@@ -1475,8 +1478,17 @@ namespace Kans
                                                 ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways,
                                                 select,
                                                 &m_RenameSelection);
-        if (ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_Escape))
+        if (m_NewScript && ImGui::IsItemEdited())
+            m_ScriptError.clear();
+        if (m_NewScript && !m_ScriptError.empty() && (ImGui::IsItemActive() || ImGui::IsItemHovered()))
+            ImGui::SetTooltip("%s", m_ScriptError.c_str());
+        if ((ImGui::IsItemActive() || ImGui::IsItemDeactivated()) && ImGui::IsKeyPressed(ImGuiKey_Escape))
         {
+            if (m_NewScript)
+            {
+                m_NewScript = false;
+                Refresh();
+            }
             m_Renaming.clear();
             return;
         }
@@ -1972,6 +1984,7 @@ namespace Kans
                     NewFolder(folder);
                 if (ImGui::MenuItem(Label(ICON_FA_IMAGE, "Render Texture").c_str()) && m_CreateRenderTexture)
                     m_CreateRenderTexture(folder), Refresh();
+                ScriptMenu(folder);
                 if (ImGui::MenuItem(Label(ICON_FA_PALETTE, "Material").c_str()) && m_CreateMaterial)
                 {
                     m_CreateMaterial(folder);
@@ -1990,7 +2003,7 @@ namespace Kans
                     m_CreateAudioEvent(folder);
                 if (ImGui::MenuItem(Label(ICON_FA_PERSON_RUNNING, "Animation Controller").c_str()) && m_CreateController)
                     m_CreateController(folder);
-                if (ImGui::MenuItem("New retarget profile") && m_CreateRetarget)
+                if (ImGui::MenuItem(Label(ICON_FA_BONE, "Retarget Profile").c_str(), nullptr, false, bool(m_CreateRetarget)))
                     m_CreateRetarget(folder), Refresh();
                 if (ImGui::MenuItem(Label(ICON_FA_CUBE, "Volume Profile").c_str()) && m_CreateVolumeProfile)
                     m_CreateVolumeProfile(folder), Refresh();
@@ -2124,6 +2137,22 @@ namespace Kans
             m_OpenFile(entry.Path);
     }
 
+    void ContentBrowserPanel::ScriptMenu(const fs::path& folder)
+    {
+        if (!ImGui::MenuItem(Label(ICON_FA_CODE, "C# Script").c_str(), nullptr, false, bool(CreateScript)))
+            return;
+        Navigate(folder);
+        auto            draft = folder / "NewScript.cs";
+        std::error_code ec;
+        for (unsigned i = 1; fs::exists(draft, ec); ++i)
+            draft = folder / ("NewScript" + std::to_string(i) + ".cs");
+        StartRename(draft);
+        m_NewScript = true;
+        m_ScriptError.clear();
+        m_ScrollTo = m_Renaming;
+        Refresh();
+    }
+
     void ContentBrowserPanel::StartRename(const fs::path& item)
     {
         m_Renaming = item;
@@ -2144,6 +2173,22 @@ namespace Kans
     {
         if (m_Renaming.empty())
             return;
+        if (m_NewScript)
+        {
+            std::string name = m_RenameBuffer.data();
+            if (name.size() >= 3 && name.substr(name.size() - 3) == ".cs")
+                name.resize(name.size() - 3);
+            m_ScriptError = CreateScript(m_Renaming.parent_path(), name);
+            if (!m_ScriptError.empty())
+            {
+                m_RenameFocus = true;
+                return;
+            }
+            m_NewScript = false;
+            m_Renaming.clear();
+            Refresh();
+            return;
+        }
         const auto item = m_Renaming;
         m_Renaming.clear();
         const std::string name = m_RenameBuffer.data();

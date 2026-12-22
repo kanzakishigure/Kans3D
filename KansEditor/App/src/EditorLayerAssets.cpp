@@ -152,6 +152,7 @@ namespace Kans
         m_UIDesigner.Bind(m_AssetImports.get());
         ComponentEditors::SetMotionPresetDirectories(SecondaryMotionEditing::BuiltInPresetDirectory(),
                                                      SecondaryMotionEditing::ProjectPresetDirectory(config.RootDirectory));
+        BindScriptActions();
         m_ContentBrowserPanel.SetOpenFileCallback([this](const std::filesystem::path& path) {
             if (path.extension() == ".cs") return OpenScript(path);
             if (path.extension() == ".kans")
@@ -433,8 +434,12 @@ namespace Kans
             });
         m_ProductImportPanel.SetPlaceCallback([this](const std::filesystem::path& file) { PlaceAsset(file); });
         m_ProductImportPanel.SetOpenMaterialCallback([this](const std::filesystem::path& file) { OpenMaterial(file); });
-        m_HierarchyPanel.SetFileDropCallback(
-            [this](const std::filesystem::path& file, Entity parent) { PlaceAsset(file, parent); });
+        m_HierarchyPanel.SetFileDropCallback([this](const std::filesystem::path& file, Entity parent) {
+            if (file.extension() == ".cs")
+                DropScript(file, parent);
+            else
+                PlaceAsset(file, parent);
+        });
         CORE_INFO("Opened project '{}'", m_AssetImports->GetConfig().Name);
         // Re-import products built by older importers (up-to-date sources are only
         // checked). Models appear once the sweep's registry is applied in Poll.

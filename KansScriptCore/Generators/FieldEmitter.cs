@@ -1,0 +1,115 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using System.Linq;
+using System.Text;
+using System.Collections.Generic;
+
+namespace Kans.Generators
+{
+    public sealed partial class ScriptGenerator
+    {
+        private sealed class FieldEmitter(SourceProductionContext output, StringBuilder source)
+        {
+#pragma warning disable RS2008
+            private static readonly DiagnosticDescriptor Unsupported = new("KANS003", "Unsupported script field",
+                "Skipping {0} of unsupported type {1}", "Serialization", DiagnosticSeverity.Warning, true);
+#pragma warning restore RS2008
+            private int index;
+            private static string Quote(string s) => Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(s, true);
+            private static string Full(ITypeSymbol t) => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
+            private static IEnumerable<AttributeData> Attr(ISymbol s, string name) =>
+                s.GetAttributes().Where(a => a.AttributeClass?.Name == name + "Attribute");
+            private static string Arg(ISymbol s, string name, int i = 0, string fallback = "\"\"") =>
+                Attr(s,name).FirstOrDefault()?.ConstructorArguments[i].ToCSharpString() ?? fallback;
+
+            public void Emit(INamedTypeSymbol[] types)
+            {
+                source.Append("#nullable disable\n");
+                var table = new StringBuilder("public ScriptField[] Fields(string name) => name switch {\n");
+                foreach (var type in types)
+                    table.Append(Quote(type.ToDisplayString())).Append(" => ").Append(Members(type,0)).Append(",\n");
+                source.Append(table).Append("_ => new ScriptField[0] };\n#nullable enable\n");
+            }
+
+            private string Members(INamedTypeSymbol type, int depth)
+            {
+                var hierarchy = new Stack<INamedTypeSymbol>();
+                for (var t = type; t != null && t.ToDisplayString() is not ("Kans.Script" or "Kans.Entity" or "object" or "System.ValueType"); t = t.BaseType)
+                    hierarchy.Push(t);
+                var list = new StringBuilder("new ScriptField[]{");
+                foreach (var owner in hierarchy)
+                foreach (var member in owner.GetMembers())
+                {
+                    if (member.IsStatic || member.IsImplicitlyDeclared || Attr(member,"NonSerialized").Any()) continue;
+                    bool marked = Attr(member,"Serialize").Any();
+                    ITypeSymbol value;
+                    if (member is IFieldSymbol field && !field.IsReadOnly && !field.IsConst &&
+                        (marked || member.DeclaredAccessibility == Accessibility.Public)) value = field.Type;
+                    else if (marked && member is IPropertySymbol { IsIndexer:false, GetMethod:not null, SetMethod:{ IsInitOnly:false } } prop)
+                        value = prop.Type;
+                    else continue;
+                    var codec = Codec(value,depth);
+                    if (codec == null)
+                    {
+                        output.ReportDiagnostic(Diagnostic.Create(Unsupported,member.Locations.FirstOrDefault(),member.Name,value));
+                        continue;
+                    }
+                    string id = "Access" + index++, vt = Full(value), ot = Full(owner);
+                    string receiver = owner.IsValueType ? "ref Unsafe.Unbox<" + ot + ">(o)" : "(" + ot + ")o";
+                    string parameter = (owner.IsValueType ? "ref " : "") + ot + " item";
+                    string get = id + "(" + receiver + ")", set = get + "=v";
+                    if (member is IFieldSymbol)
+                        source.Append($"[UnsafeAccessor(UnsafeAccessorKind.Field, Name={Quote(member.Name)})] static extern ref {vt} {id}({parameter});\n");
+                    else
+                    {
+                        source.Append($"[UnsafeAccessor(UnsafeAccessorKind.Method, Name=\"get_{member.Name}\")] static extern {vt} {id}({parameter});\n");
+                        source.Append($"[UnsafeAccessor(UnsafeAccessorKind.Method, Name=\"set_{member.Name}\")] static extern void Set{id}({parameter},{vt} value);\n");
+                        set = $"Set{id}({receiver},v)";
+                    }
+                    string aliases = string.Join(",",Attr(member,"FormerlySerializedAs").Select(a => a.ConstructorArguments[0].ToCSharpString()));
+                    string hidden = Attr(member,"HideInInspector").Any() ? "true" : "false";
+                    list.Append($"ScriptField.Make({Quote(member.Name)},new string[]{{{aliases}}},{hidden},{Arg(member,"Header")},{Arg(member,"Tooltip")}," +
+                        $"{Arg(member,"Range",0,"null")},{Arg(member,"Range",1,"null")},{codec},o=>{get},(o,v)=>{set}),\n");
+                }
+                return list.Append("}").ToString();
+            }
+
+            private string? Codec(ITypeSymbol t, int depth)
+            {
+                if (depth > 8 || t.DeclaredAccessibility == Accessibility.Private) return null;
+                string vt = Full(t), type = t.ToDisplayString().TrimEnd('?');
+                string prefix = $"new FieldCodec<{vt}>({Quote(type)},";
+                if (type is "bool" or "int" or "uint" or "long" or "ulong" or "float" or "double" or "string")
+                    return prefix + $"v=>JsonValue.Create(v),n=>n.GetValue<{vt}>())";
+                if (t is IArrayTypeSymbol a && a.Rank == 1 && Codec(a.ElementType,depth+1) is string element)
+                    return $"ScriptField.ArrayOf({element})";
+                if (!(t is INamedTypeSymbol named)) return null;
+                if (named.OriginalDefinition.ToDisplayString() == "System.Collections.Generic.List<T>" &&
+                    Codec(named.TypeArguments[0],depth+1) is string item) return $"ScriptField.ListOf({item})";
+                if (named.IsGenericType || named.IsRefLikeType) return null;
+                if (t.TypeKind == TypeKind.Enum)
+                {
+                    string names = string.Join(",",named.GetMembers().OfType<IFieldSymbol>().Where(f=>f.HasConstantValue).Select(f=>Quote(f.Name)));
+                    string values = string.Join(",",named.GetMembers().OfType<IFieldSymbol>().Where(f=>f.HasConstantValue)
+                        .Select(f => $"unchecked((ulong){vt}.@{f.Name})"));
+                    return $"ScriptField.Enumeration<{vt}>(\"enum:{type}\",{(Attr(t,"Flags").Any() ? "true":"false")},new string[]{{{names}}},new ulong[]{{{values}}},e=>unchecked((ulong)e),b=>unchecked(({vt})b))";
+                }
+                string axes = type switch { "Kans.Vector2"=>"XY","Kans.Vector3"=>"XYZ","Kans.Vector4" or "Kans.Quaternion"=>"XYZW","Kans.Color"=>"RGBA",_=>"" };
+                if (axes.Length != 0)
+                    return prefix + "v=>new JsonArray(" + string.Join(",",axes.Select(x=>"v."+x)) + "),n=>new " + vt + "(" +
+                        string.Join(",",axes.Select((x,i)=>$"n[{i}].GetValue<float>()")) + "))";
+                if (type == "Kans.AssetHandle" || named.AllInterfaces.Any(i=>i.ToDisplayString()=="Kans.IAssetReference"))
+                {
+                    string read = "global::Kans.AssetHandle.Parse(n[\"$asset\"].GetValue<string>())";
+                    return prefix + "v=>new JsonObject{[\"$asset\"]=v" + (type=="Kans.AssetHandle"?"":".Handle") +
+                        ".ToString()},n=>" + (type=="Kans.AssetHandle"?read:$"new {vt}({read})") + ")";
+                }
+                for (var b = named; b != null; b = b.BaseType)
+                    if (b.ToDisplayString().TrimEnd('?') is "Kans.Entity" or "Kans.Component") return $"ScriptField.Reference<{vt}>(\"ref:{type}\")";
+                if (Attr(t,"Serializable").Any() && !named.IsAbstract && named.InstanceConstructors.Any(c=>c.Parameters.Length==0 && c.DeclaredAccessibility==Accessibility.Public))
+                    return $"ScriptField.Record<{vt}>({Quote(type)},{Members(named,depth+1)})";
+                return null;
+            }
+        }
+    }
+}

@@ -2,6 +2,7 @@
 #include <chrono>
 #include <future>
 #include <map>
+#include <optional>
 #include "Kans3D/Script/ScriptBuild.h"
 namespace Kans
 {
@@ -15,22 +16,28 @@ namespace Kans
         using Cancellation = ScriptBuild::Cancellation;
         struct Project
         {
-            Path File, Assembly, Core, Record;
+            Path                             File, Assembly, Core, Record, Assets;
+            std::optional<std::vector<Path>> KnownAssets;
         };
         struct Hooks
         {
-            std::function<std::future<Result>(Cancellation&)> Build;
-            std::function<std::string()>                      Load;
-            std::function<void(const Result&)>                Report;
-            std::function<Time()>                             Now = std::chrono::steady_clock::now;
+            std::function<std::future<Result>(Cancellation&)>  Build;
+            std::function<std::string()>                       Load;
+            std::function<void(const Result&)>                 Report;
+            std::function<Time()>                              Now       = std::chrono::steady_clock::now;
             std::function<std::future<Inputs>(const Project&)> StartScan = [](const Project& project) {
                 return std::async(std::launch::async, ScriptSession::Scan, project);
             };
+            std::function<bool()>       Paused = [] { return false; };
+            std::function<void(size_t)> Dropped;
+            std::function<uint64_t()>   AssetGeneration = [] { return uint64_t(0); };
         };
+        void AfterLoad(std::function<bool()> attach) { m_Pending.push_back(std::move(attach)); }
+        void OnAssemblyLoaded() { m_AttachReady = !m_Pending.empty(); }
         ~ScriptSession() { Close(); }
-        void                            Open(Project project, Hooks hooks, bool automatic = true, bool capture = false);
-        void                            Close();
-        void                            Rebuild();
+        void Open(Project project, Hooks hooks, bool automatic = true, bool capture = false);
+        void Close();
+        void Rebuild();
         // True when a pending Play request can start on this frame.
         bool                            Tick(bool playing, bool automatic);
         bool                            RequestPlay();
@@ -41,6 +48,13 @@ namespace Kans
         std::string                     FirstError;
         static Inputs                   Scan(const Project& project);
         static bool                     Outdated(const Project& project, const Inputs& inputs);
+        static bool                     Launch(const std::string&                                   editor,
+                                               const std::string&                                   custom,
+                                               const Path&                                          file,
+                                               int                                                  line,
+                                               int                                                  column,
+                                               const Path&                                          root,
+                                               const std::function<bool(std::vector<std::string>)>& launcher);
         static std::vector<std::string> Command(const std::string& editor,
                                                 const std::string& custom,
                                                 const Path&        file,
@@ -49,17 +63,21 @@ namespace Kans
                                                 const Path&        root);
 
     private:
-        void                          Load();
-        bool                          CollectScan(Time now);
-        Project                       m_Project;
-        Hooks                         m_Hooks;
-        Inputs                        m_Inputs;
-        std::unique_ptr<Cancellation> m_Cancel;
-        std::future<Result>           m_Work;
-        std::future<Inputs>           m_Scan;
-        bool                          m_FinalScan = false;
-        Time                          m_NextScan {}, m_Due {};
+        std::vector<std::function<bool()>> m_Pending;
+        void                               Load();
+        bool                               CollectScan(Time now);
+        Project                            m_Project;
+        Hooks                              m_Hooks;
+        Inputs                             m_Inputs;
+        std::unique_ptr<Cancellation>      m_Cancel;
+        std::future<Result>                m_Work;
+        std::future<Inputs>                m_Scan;
+        bool                               m_FinalScan = false;
+        Time                               m_NextScan {}, m_Due {};
         bool     m_Enabled = false, m_Auto = false, m_Dirty = false, m_Wait = false, m_Reload = false;
+        bool     m_AttachReady = false, m_DebugWait = false;
+        uint64_t m_AssetGeneration = 0;
+        void     RememberAssets(const Inputs& inputs);
         unsigned m_Errors = 0;
     };
 } // namespace Kans

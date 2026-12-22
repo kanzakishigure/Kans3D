@@ -47,6 +47,7 @@ namespace Kans
 
         // Double-clicked or opened file.
         void SetOpenFileCallback(PathCallback callback) { m_OpenFile = std::move(callback); }
+        std::function<std::string(const std::filesystem::path&, const std::string&)> CreateScript;
         // "Create > Material" in a folder.
         void SetCreateMaterialCallback(PathCallback callback) { m_CreateMaterial = std::move(callback); }
         // "Create > UI" and "Create > Timeline" in a folder.
@@ -230,6 +231,9 @@ namespace Kans
         // Index of m_ScrollTo in the listing, or -1; ScrolledTo scrolls to the last item and clears it.
         int  ScrollTarget() const;
         void ScrolledTo();
+        void        ScriptMenu(const std::filesystem::path& folder);
+        bool        m_NewScript = false;
+        std::string m_ScriptError;
         void StartRename(const std::filesystem::path& item);
         void CommitRename();
         void RequestDelete(std::vector<std::filesystem::path> items);

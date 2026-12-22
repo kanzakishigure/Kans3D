@@ -1,4 +1,6 @@
 #include "../CaptureControls.h"
+#include "../../../../Kans3D/vendor/json/single_include/nlohmann/json.hpp"
+#include <glm/gtc/quaternion.hpp>
 #include "Kans3D/Scene/VolumeProfile.h"
 #include "Kans3D/Renderer/OcclusionMap.h"
 #include "Kans3D/Renderer/RenderWorld.h"
@@ -11,11 +13,16 @@
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
+#include "ScriptFieldWidgets.h"
+#include "UI/PropertyRow.h"
+#include <misc/cpp/imgui_stdlib.h>
+#include "../Panels/PropertiesPanel.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "UI/BloomSettingsWidget.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
+#include "ScriptList.h"
 #include "UI/ShadowSettingsWidget.h"
 
 namespace Kans::ComponentEditors
@@ -738,11 +745,19 @@ namespace Kans::ComponentEditors
         });
     }
 
-    void DrawScript(Entity entity, ComponentUI&)
+#include "ScriptFields.inl"
+
+    void DrawScript(Entity entity, ComponentUI& ui)
+    {
+        auto* panel = dynamic_cast<PropertiesPanel*>(&ui);
+        DrawScriptSelection(entity, ui, panel ? panel->GetSelection() : std::vector<Entity>{});
+    }
+
+    void DrawScriptSelection(Entity entity, ComponentUI& ui, const std::vector<Entity>& selection)
     {
         if (!PropertyGrid::Begin("##Script"))
             return;
-        entity.PatchComponent<ScriptComponent>([](ScriptComponent& c) {
+        entity.PatchComponent<ScriptComponent>([&](ScriptComponent& c) {
             const auto classes = ScriptEngine::GetEntityClasses(true);
             const float size = ImGui::GetFrameHeight();
             const float gap = ImGui::GetStyle().ItemSpacing.x;
@@ -761,25 +776,39 @@ namespace Kans::ComponentEditors
                 auto& entry = c.Entries[i];
                 const auto label = "Script " + std::to_string(i + 1);
                 if (!PropertyGrid::Row(label.c_str(), "C# script class"))
+                {
+                    ImGui::PushID(std::to_string(entry.InstanceID).c_str());
+                    DrawFields(entity, entry, ui, i, selection);
+                    ImGui::PopID();
                     continue;
+                }
                 ImGui::PushID(std::to_string(entry.InstanceID).c_str());
-                ImGui::Checkbox("##Enabled", &entry.Enabled);
+                const auto openId = ImGui::GetID("Expanded");
+                auto* storage = ImGui::GetStateStorage();
+                bool open = storage->GetBool(openId, true);
+                if (ImGui::IsItemClicked())
+                    storage->SetBool(openId, open = !open);
+                const auto corner = ImGui::GetItemRectMax();
+                const auto top = ImGui::GetItemRectMin();
+                auto* draw = ImGui::GetWindowDrawList();
+                draw->AddRectFilled({top.x,top.y}, {corner.x,corner.y}, ImGui::GetColorU32(ImGuiCol_Text,0.05f));
+                draw->AddText({corner.x - size,top.y + ImGui::GetStyle().FramePadding.y},
+                              ImGui::GetColorU32(ImGuiCol_TextDisabled),
+                              open ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT);
+                if (ImGui::Checkbox("##Enabled", &entry.Enabled) && ScriptEngine::GetSceneContext())
+                    ScriptEngine::Fields(entity.GetUUID(), entry.InstanceID, entry.ClassName,
+                                         entry.Enabled ? R"({"$enabled":true})" : R"({"$enabled":false})");
                 if (ImGui::IsItemHovered())
                     ImGui::SetTooltip("Enable this script");
                 ImGui::SameLine();
                 ImGui::SetNextItemWidth(-3.0f * (size + gap));
-                if (classes.empty())
+                if (ImGui::BeginCombo("##ClassList",
+                                      entry.ClassName.empty() ? "Select..." : entry.ClassName.c_str(),
+                                      ImGuiComboFlags_HeightLarge))
                 {
-                    char buffer[512] {};
-                    entry.ClassName.copy(buffer, sizeof(buffer) - 1);
-                    if (ImGui::InputText("##Class", buffer, sizeof(buffer)))
-                        entry.ClassName = buffer;
-                }
-                else if (ImGui::BeginCombo("##ClassList", entry.ClassName.empty() ? "Select..." : entry.ClassName.c_str()))
-                {
-                    for (const auto& name : classes)
-                        if (ImGui::Selectable(name.c_str(), name == entry.ClassName))
-                            entry.ClassName = name;
+                    auto name = PickScript(ui, classes, entry.ClassName, entry.InstanceID);
+                    if (!name.empty())
+                        ScriptTools::ChangeClass(entry, name);
                     ImGui::EndCombo();
                 }
                 if (action(ICON_FA_ARROW_UP "##up", "Move up", i > 0))
@@ -787,6 +816,8 @@ namespace Kans::ComponentEditors
                 if (action(ICON_FA_ARROW_DOWN "##down", "Move down", i + 1 < c.Entries.size()))
                     swapFrom = i, swapTo = i + 1;
                 const bool remove = action(ICON_FA_TRASH "##remove", "Remove script", true);
+                if (open && !remove)
+                    DrawFields(entity, entry, ui, i, selection);
                 ImGui::PopID();
                 if (remove)
                 {
@@ -797,7 +828,15 @@ namespace Kans::ComponentEditors
             if (swapFrom < c.Entries.size())
                 std::swap(c.Entries[swapFrom], c.Entries[swapTo]);
             if (PropertyGrid::Row("Scripts", "Append a script") && ImGui::Button("Add Script"))
-                c.Entries.emplace_back();
+                ImGui::OpenPopup("##AddScript");
+            ImGui::SetNextWindowSizeConstraints({240,0},{FLT_MAX,400});
+            if (ImGui::BeginPopup("##AddScript"))
+            {
+                auto name = PickScript(ui, classes, {});
+                if (!name.empty())
+                    c.Entries.push_back({name});
+                ImGui::EndPopup();
+            }
         });
         PropertyGrid::End();
     }

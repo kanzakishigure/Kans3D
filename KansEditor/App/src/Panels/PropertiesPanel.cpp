@@ -15,6 +15,7 @@
 #include "UI/BloomSettingsWidget.h"
 #include "UI/EditorIcons.h"
 #include "UI/MaterialSlotRow.h"
+#include "Components/ScriptList.h"
 #include "UI/PropertyGrid.h"
 
 namespace Kans
@@ -94,6 +95,19 @@ namespace Kans
         if (ImGui::BeginChild("##Cards", {0, 0}, ImGuiChildFlags_None))
             DrawContents(assetListingGeneration);
         ImGui::EndChild();
+        auto payload = ImGui::GetDragDropPayload();
+        if (selected && DropScript && payload && payload->IsDataType("asset_payload"))
+        {
+            auto file = std::filesystem::u8path(
+                std::string(static_cast<const char*>(payload->Data), size_t(payload->DataSize)));
+            if (file.extension() == ".cs" &&
+                ImGui::BeginDragDropTargetCustom(ImGui::GetCurrentWindow()->InnerRect, ImGui::GetID("##ScriptDrop")))
+            {
+                if (ImGui::AcceptDragDropPayload("asset_payload"))
+                    DropScript(file);
+                ImGui::EndDragDropTarget();
+            }
+        }
         PropertyGrid::ClearFilter();
     }
 
@@ -553,6 +567,19 @@ namespace Kans
         options.Note       = overridden ? "Overridden" : nullptr;
         options.Menu       = [&] {
             bool any = false;
+            if (component.Type == typeid(ScriptComponent) && EditScript)
+            {
+                const auto& entries = entity.GetComponent<ScriptComponent>().Entries;
+                for (const auto& script : entries)
+                {
+                    ImGui::PushID(&script);
+                    if (ImGui::MenuItem(
+                            ("Edit script  " + script.ClassName).c_str(), nullptr, false, !script.ClassName.empty()))
+                        EditScript(script.ClassName);
+                    ImGui::PopID();
+                    any = true;
+                }
+            }
             if (component.Reset && ImGui::MenuItem(ICON_FA_ROTATE_RIGHT "  Reset"))
                 component.Reset(entity);
             any |= bool(component.Reset);
@@ -595,7 +622,7 @@ namespace Kans
         const auto  addable    = [&](const ComponentEntry& c) {
             return c.Add && !c.Has(entity) && (!c.CanAdd || c.CanAdd(entity));
         };
-        const bool  available  = std::any_of(components.begin(), components.end(), addable);
+        const bool available = NewScript || AddScript || std::any_of(components.begin(), components.end(), addable);
         ImGui::BeginDisabled(!available);
         if (ImGui::Button(ICON_FA_PLUS "  Add Component", {-FLT_MIN, 0.0f}))
             ImGui::OpenPopup("##AddComponent");
@@ -604,6 +631,8 @@ namespace Kans
         if (!ImGui::BeginPopup("##AddComponent"))
             return;
         FilterBox(m_ComponentFilter);
+        if (ImGui::IsWindowAppearing() || ImGui::IsItemEdited())
+            ScriptError.clear();
         // Grouped by category, in the order the categories first appear.
         std::vector<std::string> categories;
         for (const auto& c : components)
@@ -629,6 +658,14 @@ namespace Kans
                 }
             }
         }
+        if (AddScript && ScriptClasses)
+        {
+            ImGui::Separator();
+            ImGui::TextDisabled("Scripts");
+            if (auto name = ScriptList(ScriptClasses(), m_ComponentFilter.data(), {}); !name.empty())
+                AddScript(name);
+        }
+        if(NewScript)NewScriptItem(*this,m_ComponentFilter.data());
         ImGui::EndPopup();
     }
 
@@ -692,7 +729,7 @@ namespace Kans
             FilterBox(m_AssetFilter);
             for (const auto& choice : m_AssetChoices)
             {
-                if (choice.Type != type || !ContainsIgnoreCase(choice.Name, m_AssetFilter.data()) ||
+                if ((type != AssetType::None && choice.Type != type) || !ContainsIgnoreCase(choice.Name, m_AssetFilter.data()) ||
                     (accept && !accept(choice.SourcePath)))
                     continue;
                 const bool selected = choice.ID == id;
@@ -750,7 +787,7 @@ namespace Kans
         if (error)
             return {};
         for (const auto& choice : m_AssetChoices)
-            if (choice.Type == type && choice.SourcePath == path)
+            if ((type == AssetType::None || choice.Type == type) && choice.SourcePath == path)
                 return choice.ID;
         return {};
     }

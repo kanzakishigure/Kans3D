@@ -19,6 +19,7 @@
 #include "Kans3D/Renderer/MaterialPreviewRenderer.h"
 #include "Kans3D/Scene/ScenePlaySession.h"
 #include "KansEditorCore/ScriptSession.h"
+#include "KansEditorCore/ScriptTools.h"
 #include "KansEditorCore/EditorCamera.h"
 #include "KansEditorCore/EditorResources.h"
 #include "KansEditorCore/EditorPreferences.h"
@@ -433,6 +434,10 @@ namespace Kans
         ImportProgressReporter           m_ImportProgress;
         ProgressPopup                    m_ProgressPopup;
         ScriptSession m_Scripts;
+        ScriptTools::Index m_ScriptSources;
+        bool m_AttachHint=false;
+        void BindScriptActions();
+        void DropScript(const std::filesystem::path& path,Entity target,bool inspector=false);
         void OpenScript(const std::filesystem::path& file, int line=1, int column=1);
         std::string                      m_ScriptStatus;
         bool         m_EditPending = false;

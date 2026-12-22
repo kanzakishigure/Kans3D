@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include "Kans3D/Script/ScriptEntry.h"
 #include <optional>
 #include <variant>
 #include <vector>
@@ -147,6 +148,8 @@ namespace Kans
         std::vector<AssetID>    Materials; // Empty entries use mesh defaults.
         AssetID                 Prefab;    // Optional nested Model product.
         std::optional<ModelComponent> Component;
+        uint64_t SourceEntity = 0;
+        std::vector<ScriptEntry> Scripts;
     };
 
     struct ModelData

@@ -281,7 +281,9 @@ namespace Kans
             data.Entities.begin(), data.Entities.end(), [](const auto& node) { return node.Prefab.IsValid(); });
         const bool animated = data.Skeleton.IsValid() || !data.AnimationClips.empty();
         out << YAML::BeginMap << YAML::Key << "magic" << YAML::Value << "KMOD" << YAML::Key << "version" << YAML::Value
-            << (components ? 7 :
+            << (std::any_of(data.Entities.begin(), data.Entities.end(), [](const auto& n) {
+                    return n.SourceEntity || !n.Scripts.empty();
+                }) ? 8 : components ? 7 :
                 nested     ? 6 :
                 animated   ? 5 :
                              3)
@@ -322,6 +324,18 @@ namespace Kans
             for (auto material : node.Materials)
                 out << (material.IsValid() ? material.ToString() : "");
             out << YAML::EndSeq;
+            if (node.SourceEntity)
+                out << YAML::Key << "sourceEntity" << YAML::Value << node.SourceEntity;
+            if (!node.Scripts.empty())
+            {
+                out << YAML::Key << "scripts" << YAML::Value << YAML::BeginSeq;
+                for (const auto& entry : node.Scripts)
+                    out << YAML::BeginMap << YAML::Key << "InstanceID" << YAML::Value << entry.InstanceID
+                        << YAML::Key << "ClassName" << YAML::Value << entry.ClassName
+                        << YAML::Key << "Enabled" << YAML::Value << entry.Enabled
+                        << YAML::Key << "Fields" << YAML::Value << YAML::Node(entry.Fields) << YAML::EndMap;
+                out << YAML::EndSeq;
+            }
             if (node.Component)
             {
                 const auto& c = *node.Component;
@@ -357,12 +371,12 @@ namespace Kans
     {
         try
         {
-            auto loaded = ReadRoot(bytes, size, "KMOD", 7);
+            auto loaded = ReadRoot(bytes, size, "KMOD", 8);
             if (const auto* error = std::get_if<AssetError>(&loaded))
                 return *error;
             const auto& root = std::get<YAML::Node>(loaded);
             const auto  version = root["version"].as<uint32_t>();
-            if (version != 2 && version != 3 && version != 5 && version != 6 && version != 7)
+            if (version != 2 && version != 3 && version != 5 && version != 6 && version != 7 && version != 8)
                 return AssetError {AssetErrorCode::UnsupportedVersion, "Unsupported Model Product version"};
             const bool animated = version == 5 || (version >= 6 && root["skeleton"]);
             if (root.size() != (animated     ? 7u :
@@ -422,10 +436,26 @@ namespace Kans
                 {
                     if (!input.IsMap() ||
                         input.size() !=
-                            7 + size_t(version >= 6 && input["prefab"]) + size_t(version == 7 && input["component"]) ||
+                            7 + size_t(version >= 8 && input["scripts"]) + size_t(version >= 8 && input["sourceEntity"]) +
+                            size_t(version >= 6 && input["prefab"]) + size_t(version >= 7 && input["component"]) ||
                         !input["materials"].IsSequence() || input["materials"].size() > kMaximumItems)
                         return AssetError {AssetErrorCode::InvalidData, "Invalid prefab entity fields"};
                     PrefabNodeData node;
+                    if (version >= 8)
+                    {
+                        node.SourceEntity = input["sourceEntity"].as<uint64_t>(0);
+                        std::set<uint64_t> slots;
+                        if (input["scripts"] && (!input["scripts"].IsSequence() || input["scripts"].size() > kMaximumItems))
+                            return AssetError {AssetErrorCode::InvalidData, "Invalid prefab scripts"};
+                        for (auto script : input["scripts"] ? input["scripts"] : YAML::Node(YAML::NodeType::Sequence))
+                        {
+                            auto id = script["InstanceID"].as<uint64_t>();
+                            if (!id || !slots.insert(id).second)
+                                return AssetError {AssetErrorCode::InvalidData, "Invalid prefab script slot"};
+                            node.Scripts.push_back({script["ClassName"].as<std::string>(), script["Enabled"].as<bool>(),
+                                id, script["Fields"].as<std::map<std::string, std::string>>()});
+                        }
+                    }
                     node.Key        = input["key"].as<std::string>();
                     node.Name       = input["name"].as<std::string>();
                     node.Parent     = input["parent"].as<int64_t>();
@@ -455,7 +485,7 @@ namespace Kans
                         if (!node.Prefab.IsValid())
                             return AssetError {AssetErrorCode::InvalidData, "Invalid nested prefab reference"};
                     }
-                    if (version == 7 && input["component"])
+                    if (version >= 7 && input["component"])
                     {
                         const auto           value = input["component"];
                         const int            kind  = value["kind"].as<int>();

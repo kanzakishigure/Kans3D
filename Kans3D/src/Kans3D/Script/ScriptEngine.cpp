@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "ScriptEngine.h"
+#include "ScriptReferences.h"
+#include "../../../vendor/json/single_include/nlohmann/json.hpp"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
 #include "Kans3D/Scene/Components.h"
@@ -242,10 +244,63 @@ namespace Kans
             return Fail("backend is not initialized");
         if (s_Backend == ScriptBackend::NativeAot)
             return Fail("NativeAOT reload is unsupported");
-        if (s_Scene)
-            return Fail("reload is forbidden during Play");
         return s_Api.ReloadAssembly() == 0 || Fail("reload failed; previous assembly retained");
     }
+    static void VisitScriptReferences(ScriptComponent& scripts, const std::function<void(nlohmann::json&)>& update)
+    {
+        auto visit = [&](auto&& self, nlohmann::json& node) -> void {
+            if (node.is_object() && node.contains("$entity") && node["$entity"].is_number_unsigned())
+                update(node);
+            else if (node.is_structured())
+                for (auto& child : node)
+                    self(self, child);
+        };
+        for (auto& entry : scripts.Entries)
+            for (auto& [key, value] : entry.Fields)
+            {
+                if (value.find("$entity") == std::string::npos)
+                    continue;
+                auto node = nlohmann::json::parse(value, nullptr, false);
+                if (!node.is_discarded())
+                {
+                    visit(visit, node);
+                    value = node.dump();
+                }
+            }
+    }
+
+    void ScriptComponent::RemapEntities(const std::function<uint64_t(uint64_t)>& remap)
+    {
+        VisitScriptReferences(*this, [&](auto& node) { node["$entity"] = remap(node["$entity"].template get<uint64_t>()); });
+    }
+
+    void RemapScriptSlots(ScriptComponent& scripts, const ScriptSlotMap& slots)
+    {
+        VisitScriptReferences(scripts, [&](nlohmann::json& node) {
+            if (!node.contains("slot") || !node["slot"].is_number_unsigned()) return;
+            auto found = slots.find({node["$entity"].get<uint64_t>(),node["slot"].get<uint64_t>()});
+            if (found != slots.end()) node["slot"] = found->second;
+        });
+    }
+
+    std::string ScriptEngine::Fields(uint64_t owner, uint64_t slot, const std::string& name, const char* values)
+    {
+        if (!s_Initialized || !s_Api.Fields)
+            return {};
+        std::string buffer(values ? 0 : 4096, '\0');
+        auto read = [&] { return s_Api.Fields(owner, slot, name.c_str(), values, buffer.data(), int32_t(buffer.size())); };
+        int size = read();
+        if (size > int(buffer.size()))
+        {
+            buffer.resize(size);
+            size = read();
+        }
+        if (size <= 0 || size > int(buffer.size()))
+            return {};
+        buffer.resize(size);
+        return buffer;
+    }
+
     bool ScriptEngine::EntityClassExists(const std::string& name)
     {
         return s_Initialized && s_Api.ClassExists(name.c_str()) != 0;
@@ -343,7 +398,10 @@ namespace Kans
             return;
         auto handle = uint64_t(entity.GetUUID());
         for (const auto& entry : entity.GetComponent<ScriptComponent>().Entries)
-            s_Api.Create(handle, entry.ClassName.c_str(), entry.InstanceID, entry.Enabled);
+        {
+            if (s_Api.Create(handle, entry.ClassName.c_str(), entry.InstanceID, entry.Enabled) && !entry.Fields.empty())
+                Fields(handle, entry.InstanceID, entry.ClassName, nlohmann::json(entry.Fields).dump().c_str());
+        }
         s_PhysicsMasks.emplace(handle, 0);
         s_OrderDirty = true;
     }

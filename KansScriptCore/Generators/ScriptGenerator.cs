@@ -9,7 +9,7 @@ using Microsoft.CodeAnalysis.Text;
 namespace Kans.Generators
 {
     [Generator]
-    public sealed class ScriptGenerator : IIncrementalGenerator
+    public sealed partial class ScriptGenerator : IIncrementalGenerator
     {
         public void Initialize(IncrementalGeneratorInitializationContext context)
         {
@@ -51,7 +51,7 @@ namespace Kans.Generators
         private static void EmitRegistry(SourceProductionContext output, ImmutableArray<INamedTypeSymbol?> classes)
         {
             var names = classes.Select(c => c!.ToDisplayString()).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToArray();
-            var source = new StringBuilder("#nullable enable\nnamespace Kans.Generated { public sealed class ScriptRegistry : global::Kans.Interop.IScriptRegistry {\n");
+            var source = new StringBuilder("#nullable enable\nusing global::Kans.Interop;\nusing global::System.Text.Json.Nodes;\nusing global::System.Runtime.CompilerServices;\nnamespace Kans.Generated { public sealed class ScriptRegistry : global::Kans.Interop.IScriptRegistry {\n");
             source.Append("public string[] Names { get; } = new string[] { ");
             foreach (string name in names) source.Append('"').Append(name).Append("\",");
             source.Append("};\npublic object? Create(string name) => name switch {\n");
@@ -59,6 +59,7 @@ namespace Kans.Generators
                 source.Append('"').Append(name).Append("\" => new global::").Append(name).Append("(),\n");
             source.Append("_ => null };\n");
             var types = classes.GroupBy(c => c!.ToDisplayString()).Select(g => g.First()!).ToArray();
+            new FieldEmitter(output, source).Emit(types);
             source.Append("public bool IsLegacy(string name) => ");
             foreach (var type in types)
                 for (var parent = type.BaseType; parent != null; parent = parent.BaseType)

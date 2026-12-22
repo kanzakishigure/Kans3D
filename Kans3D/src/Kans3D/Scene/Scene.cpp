@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Script/ScriptReferences.h"
 #include <thread>
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
 #include "Kans3D/Physics/ClothSolver.h"
@@ -1157,7 +1158,7 @@ namespace Kans
             for (auto& [key, change] : instance.Overrides)
                 if (change.Scripts)
                     for (auto& entry : change.Scripts->Entries)
-                        entry.InstanceID = UUID();
+                        if (!entry.Patch) entry.InstanceID = UUID();
             instance.Nodes.clear();
             instance.SubmissionOrder = 0;
             copy.AddComponent<PrefabInstanceComponent>(std::move(instance));
@@ -1291,6 +1292,17 @@ namespace Kans
                         camera.SetPostProcessOverride(post);
                     }
             }
+        ScriptSlotMap slots;
+        for (const auto& [source,target] : remap)
+        {
+            auto original = GetEntityByUUID(source);
+            auto clone = GetEntityByUUID(target);
+            if (!original.HasComponent<ScriptComponent>() || !clone.HasComponent<ScriptComponent>()) continue;
+            const auto& oldEntries = original.GetComponent<ScriptComponent>().Entries;
+            const auto& newEntries = clone.GetComponent<ScriptComponent>().Entries;
+            for (size_t j = 0; j < oldEntries.size() && j < newEntries.size(); ++j)
+                slots[{target,oldEntries[j].InstanceID}] = newEntries[j].InstanceID;
+        }
         const auto springRemap = [&](uint64_t id) {
             const auto found = remap.find(UUID(id));
             return found == remap.end() ? id : uint64_t(found->second);
@@ -1298,6 +1310,11 @@ namespace Kans
         for (const auto& [source, target] : remap)
         {
             auto e = GetEntityByUUID(target);
+            if (e.HasComponent<ScriptComponent>())
+            {
+                e.GetComponent<ScriptComponent>().RemapEntities(springRemap);
+                RemapScriptSlots(e.GetComponent<ScriptComponent>(),slots);
+            }
             if (e.HasComponent<AimConstraintComponent>())
                 e.PatchComponent<AimConstraintComponent>([&](auto& c) { c.RemapEntities(springRemap); });
             if (e.HasComponent<MultiParentConstraintComponent>())
@@ -1329,6 +1346,8 @@ namespace Kans
                         change.Cloth->RemapEntities(springRemap);
                     if (change.SpringBone)
                         change.SpringBone->RemapEntities(springRemap);
+                    if (change.Scripts)
+                        change.Scripts->RemapEntities(springRemap);
                 }
         }
         return copy;

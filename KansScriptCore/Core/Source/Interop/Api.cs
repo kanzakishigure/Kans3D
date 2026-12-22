@@ -67,7 +67,7 @@ namespace Kans.Interop
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct NativeApi
     {
-        public const uint ApiVersion = 17;
+        public const uint ApiVersion = 18;
         public uint Version, Size;
         public delegate* unmanaged[Cdecl]<int, byte*, void> Log;
         public delegate* unmanaged[Cdecl]<ulong, uint, int> HasComponent;
@@ -119,11 +119,13 @@ namespace Kans.Interop
         public delegate* unmanaged[Cdecl]<ulong, ControllerHitData*, void> ControllerHit;
         public delegate* unmanaged[Cdecl]<ulong, ulong, void> JointBreak;
         public delegate* unmanaged[Cdecl]<ulong*, int, void> Sync;
+        public delegate* unmanaged[Cdecl]<ulong, ulong, byte*, byte*, byte*, int, int> Fields;
         public delegate* unmanaged[Cdecl]<int, int> CollectionCount;
     }
 
     public interface IScriptRegistry
     {
+        ScriptField[] Fields(string name);
         string[] Names { get; }
         object? Create(string name);
         string? NameFor(System.Type type);

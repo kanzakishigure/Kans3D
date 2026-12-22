@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "ScriptBuild.h"
 #include <regex>
+#include <fstream>
 #if defined(_WIN32)
 #include <Windows.h>
 #else
@@ -232,6 +233,36 @@ namespace Kans
     {
         Result result;
         auto   args = Arguments(csproj, config, scriptCoreDir);
+        if (config == Config::Debug)
+        {
+            // Command-line properties flow through ProjectReference. Scope compiler settings
+            // to the entry point and remove stale emissions even with a custom intermediate path.
+            const auto project = std::filesystem::absolute(csproj).lexically_normal();
+            const auto folder = project.parent_path() / "obj/KansSources";
+            std::error_code ec;
+            std::filesystem::create_directories(folder, ec);
+            const auto targets = folder / "Kans.Debug.targets";
+            constexpr auto settings = R"xml(<Project>
+  <PropertyGroup Condition="'$(MSBuildProjectFullPath)' == '$(KansScriptEntry)'">
+    <DebugType>embedded</DebugType>
+    <EmitCompilerGeneratedFiles>true</EmitCompilerGeneratedFiles>
+    <CompilerGeneratedFilesOutputPath>obj/KansSources</CompilerGeneratedFilesOutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="$(MSBuildProjectDirectory)/obj/KansSources/**/*.cs" />
+  </ItemGroup>
+</Project>)xml";
+            std::ofstream output(targets, std::ios::binary);
+            output << settings;
+            output.close();
+            if (!output)
+            {
+                result.Output = "Cannot write " + targets.u8string();
+                return result;
+            }
+            args.push_back("-p:KansScriptEntry=" + project.u8string());
+            args.push_back("-p:CustomBeforeMicrosoftCommonTargets=" + targets.u8string());
+        }
         if (cancel)
             args.push_back("--no-incremental");
         auto arm = [&](std::function<void()> kill) {

@@ -382,7 +382,6 @@ namespace Kans
         if (!m_Startup.Finished())
             return;
         PumpSceneOpen();
-        PollScriptBuild();
         if (m_AssetImports)
         {
             m_Controllers.Service = m_AssetImports.get();
@@ -486,6 +485,7 @@ namespace Kans
             m_HierarchyPanel.SetSelected({});
             QueueMissingSceneAssets();
         }
+        PollScriptBuild();
         // End the video preview on deselection or Play even when its tab is hidden.
         m_VideoPreview.Sync(m_ActiveScene.get(), m_HierarchyPanel.GetSelected(), m_Play.IsActive());
     }

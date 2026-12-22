@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "SceneClipboard.h"
+#include "Kans3D/Script/ScriptReferences.h"
 #include <functional>
 #include <set>
 #include <yaml-cpp/yaml.h>
@@ -63,6 +64,7 @@ namespace Kans
             std::vector<Entity> created, roots;
             try
             {
+                ScriptSlotMap slots;
                 created.reserve(ordered.size());
                 for (auto entity : ordered)
                 {
@@ -75,15 +77,21 @@ namespace Kans
                         for (auto& [key, change] : entity.GetComponent<PrefabInstanceComponent>().Overrides)
                             if (change.Scripts)
                                 for (auto& entry : change.Scripts->Entries)
-                                    entry.InstanceID = UUID();
+                                    if (!entry.Patch) entry.InstanceID = UUID();
                     Clone(entity, copy, AllComponents {});
                     if (copy.HasComponent<ScriptComponent>())
                         for (auto& entry : copy.GetComponent<ScriptComponent>().Entries)
+                        {
+                            auto old = entry.InstanceID;
                             entry.InstanceID = UUID();
+                            slots[{copy.GetUUID(),old}] = entry.InstanceID;
+                        }
                 }
                 for (auto entity : ordered)
                 {
                     auto copy  = destination.GetEntityByUUID(entity.GetUUID());
+                    if (copy.HasComponent<ScriptComponent>())
+                        RemapScriptSlots(copy.GetComponent<ScriptComponent>(),slots);
                     auto owner = source.GetParent(entity);
                     destination.SetParent(
                         copy, owner ? destination.GetEntityByUUID(owner.GetUUID()) : parent, {}, false);
@@ -460,6 +468,18 @@ namespace Kans::SceneClipboard
                 return *error;
             auto candidate = std::get<Ref<Scene>>(decoded);
             auto ordered   = Ordered(*candidate);
+            const auto scriptTarget = [&](uint64_t id) {
+                return remap.count(id) ? remap.at(id) : (scene.GetEntityByUUID(UUID(id)) ? id : uint64_t(0));
+            };
+            for (auto entity : ordered)
+            {
+                if (entity.HasComponent<ScriptComponent>())
+                    entity.GetComponent<ScriptComponent>().RemapEntities(scriptTarget);
+                if (entity.HasComponent<PrefabInstanceComponent>())
+                    for (auto& [key, change] : entity.GetComponent<PrefabInstanceComponent>().Overrides)
+                        if (change.Scripts)
+                            change.Scripts->RemapEntities(scriptTarget);
+            }
             return SceneClipboardAccess::Insert(scene, *candidate, ordered, parent);
         }
         catch (const std::exception& error)

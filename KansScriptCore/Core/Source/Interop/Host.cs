@@ -11,7 +11,7 @@ using System.Threading;
 
 namespace Kans.Interop
 {
-    public static unsafe class Host
+    public static unsafe partial class Host
     {
         private sealed class Instance
         {
@@ -19,6 +19,7 @@ namespace Kans.Interop
             internal Entity Owner = null!;
             internal Script? Script => Target as Script;
             internal ulong Handle, ID;
+            internal System.Text.Json.Nodes.JsonObject? Pending;
             internal string Class = "";
             internal LinkedListNode<Instance> Node = null!;
             internal bool Initializing, Awake, Active, Started, Removed, Failed, Released;
@@ -70,7 +71,7 @@ namespace Kans.Interop
                 Version = NativeApi.ApiVersion, Size = (uint)sizeof(ManagedApi), Shutdown = &Shutdown, LoadAssembly = &LoadAssembly,
                 ReloadAssembly = &ReloadAssembly, ClassCount = &ClassCount, ClassName = &ClassName,
                 ClassExists = &ClassExists, Create = &Create, Destroy = &Destroy, Update = &Update,
-                SetPlaying = &SetPlaying, AllocatedBytes = &AllocatedBytes, LastUnloadCollected = &LastUnloadCollected, FixedUpdate = &FixedUpdate, PhysicsEvent = &PhysicsEvent, ControllerHit = &ControllerHit, JointBreak = &JointBreak, Sync = &HierarchyChanged, CollectionCount = &CollectionCount
+                SetPlaying = &SetPlaying, AllocatedBytes = &AllocatedBytes, LastUnloadCollected = &LastUnloadCollected, FixedUpdate = &FixedUpdate, PhysicsEvent = &PhysicsEvent, ControllerHit = &ControllerHit, JointBreak = &JointBreak, Sync = &HierarchyChanged, Fields = &Fields, CollectionCount = &CollectionCount
             };
             if (!RuntimeFeature.IsDynamicCodeSupported) s_Registry = ScriptRegistry.Pending;
             return 0;
@@ -110,13 +111,15 @@ namespace Kans.Interop
             catch (Exception e) { Error(e); }
         }
 
-        private static void EndInstances()
+        private static void EndInstances(bool reload = false)
         {
             UI.SetPlaying(false);
             AnimationEvents.Reset();
             TimelineEvents.Reset();
             Rebuild();
             foreach (var i in ordered) Disable(i);
+            if (reload)
+                foreach (var i in ordered) { i.Released = true; Cleanup(i); }
             // Legacy OnDestroy has always followed the original creation order.
             foreach (var i in ordered)
                 if (i.Script != null) Release(i);
@@ -231,6 +234,7 @@ namespace Kans.Interop
             using var scope = new UI.ScriptScope(i.Handle);
             try
             {
+                ApplyPending(i);
                 if (!i.Awake && (i.Script == null || i.Owner.ActiveInHierarchy))
                 {
                     i.Awake = true;
@@ -277,6 +281,9 @@ namespace Kans.Interop
             var items = new List<Instance>();
             CollectTree(id, items);
             items.Sort(Compare);
+            foreach (var i in items)
+                if (i.Pending != null)
+                    try { ApplyPending(i); } catch (Exception ex) { Fail(i,ex); }
             foreach (var i in items) Activate(i);
         }
 
@@ -286,6 +293,9 @@ namespace Kans.Interop
             try
             {
                 Sync(ids, count);
+                foreach (var i in ordered)
+                    if (i.Pending != null)
+                        try { ApplyPending(i); } catch (Exception ex) { Fail(i,ex); }
                 foreach (var i in ordered) Activate(i);
             }
             catch (Exception ex) { Error(ex); }
@@ -416,7 +426,7 @@ namespace Kans.Interop
         {
             try
             {
-                if (s_Playing || !RuntimeFeature.IsDynamicCodeSupported || s_Path == null) return -1;
+                if (!RuntimeFeature.IsDynamicCodeSupported || s_Path == null) return -1;
                 return LoadHosted(s_Path);
             }
             catch (Exception e) { Error(e); return -1; }
@@ -439,12 +449,15 @@ namespace Kans.Interop
                 RuntimeHelpers.RunModuleConstructor(assembly.ManifestModule.ModuleHandle);
                 var registry = ScriptRegistry.Pending ?? throw new InvalidOperationException("No generated script registry. Reference KansScriptCore.Generators as an analyzer.");
                 ScriptRegistry.Pending = null;
-                EndInstances();
+                Flush();
+                var saved = SaveInstances();
+                EndInstances(s_Playing);
                 DetachContext();
                 s_Context = candidate;
                 s_Assembly = assembly;
                 s_Registry = registry;
                 s_Path = path;
+                if (s_Playing) ResumeInstances(saved);
             }
             catch
             {
@@ -480,6 +493,8 @@ namespace Kans.Interop
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void DetachContext()
         {
+            tables.Clear();
+            warnings.Clear();
             s_Registry = null;
             ScriptRegistry.Pending = null;
             if (s_Context == null) return;

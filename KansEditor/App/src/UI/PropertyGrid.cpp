@@ -1,4 +1,5 @@
 #include "PropertyGrid.h"
+#include "PropertyRow.h"
 #include "../CaptureControls.h"
 #include <imgui_internal.h>
 #include <algorithm>
@@ -462,11 +463,17 @@ namespace Kans::PropertyGrid
 
     bool Row(const char* label, const char* tooltip, bool modified)
     {
+        const auto options = NextRow;
+        NextRow = {};
+        if (options.Tooltip) tooltip = options.Tooltip;
         // Continuation rows (empty label) follow the row they belong to.
         bool shown = true;
         if (IsFiltering())
             shown = !label[0] ? g.LastRowShown :
-                                (g.Filter.empty() || Contains(label, g.Filter)) && (!g.ModifiedOnly || modified);
+                                (g.Filter.empty() || Contains(label, g.Filter) ||
+                                 (options.SearchName && Contains(options.SearchName, g.Filter)) || options.Expanded) &&
+                                (!g.ModifiedOnly || modified || options.Expanded);
+        if (options.Visible) *options.Visible = shown;
         g.LastRowShown = shown;
         if (!shown)
             return false;
@@ -498,10 +505,18 @@ namespace Kans::PropertyGrid
         const float textY      = start.y + ImGui::GetStyle().FramePadding.y;
         const ImVec2 size      = ImGui::CalcTextSize(label);
         ImGui::PushStyleColor(ImGuiCol_Text, modified ? p.Text : p.TextDim);
-        ImGui::RenderTextEllipsis(draw, {start.x, textY}, {start.x + labelWidth, textY + size.y}, start.x + labelWidth,
+        float labelX = start.x;
+        if (options.Expanded)
+        {
+            draw->AddText({labelX, textY}, ImGui::GetColorU32(ImGuiCol_Text),
+                          *options.Expanded ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT);
+            labelX += height;
+        }
+        ImGui::RenderTextEllipsis(draw, {labelX, textY}, {start.x + labelWidth, textY + size.y}, start.x + labelWidth,
                                   label, nullptr, &size);
         ImGui::PopStyleColor();
         ImGui::Dummy({labelWidth, height});
+        if (options.Expanded && ImGui::IsItemClicked()) *options.Expanded = !*options.Expanded;
         if (ImGui::IsItemHovered() && (tooltip || size.x > labelWidth))
             ImGui::SetTooltip("%s", tooltip ? tooltip : label);
         ImGui::SameLine();
@@ -509,7 +524,8 @@ namespace Kans::PropertyGrid
         if (g.Recording)
             g.Recorded.push_back({false, label, int(g.Groups.size()), start, {start.x + width, start.y + height},
                                   ImGui::GetCursorScreenPos().x});
-        ImGui::SetNextItemWidth(modified ? ImGui::GetContentRegionAvail().x - ResetReserve(true) : -FLT_MIN);
+        ImGui::SetNextItemWidth(modified || options.Trailer > 0 ?
+            ImGui::GetContentRegionAvail().x - ResetReserve(modified) - options.Trailer : -FLT_MIN);
         return true;
     }
 

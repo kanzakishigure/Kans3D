@@ -46,6 +46,7 @@ namespace Kans::ComponentEditors
     void DrawAreaLight(Entity entity, ComponentUI& ui);
     void DrawFogVolume(Entity entity, ComponentUI& ui);
     void DrawScript(Entity entity, ComponentUI& ui);
+    void DrawScriptSelection(Entity entity, ComponentUI& ui, const std::vector<Entity>& selection);
     void DrawPrefabInstance(Entity root, ComponentUI& ui);
     void DrawMesh(Entity entity, ComponentUI& ui);
     void DrawEditableMesh(Entity entity, ComponentUI& ui);

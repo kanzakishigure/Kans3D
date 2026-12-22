@@ -11,7 +11,7 @@
 namespace Kans::Scripting
 {
     // Native and managed tables must change together.
-    constexpr uint32_t ApiVersion = 17;
+    constexpr uint32_t ApiVersion = 18;
     enum class ComponentType : uint32_t
     {
 #define KANS_COMPONENT(id, name) name = id,
@@ -173,6 +173,7 @@ namespace Kans::Scripting
         void(KANS_SCRIPT_CALL* ControllerHit)(uint64_t, const ControllerHitData*)    = nullptr;
         void(KANS_SCRIPT_CALL* JointBreak)(uint64_t, uint64_t)                       = nullptr;
         void(KANS_SCRIPT_CALL* Sync)(const uint64_t*, int32_t)                       = nullptr;
+        int32_t(KANS_SCRIPT_CALL* Fields)(uint64_t, uint64_t, const char*, const char*, char*, int32_t) = nullptr;
         int32_t(KANS_SCRIPT_CALL* CollectionCount)(int32_t)                          = nullptr;
     };
     using InitializeFn = int32_t(KANS_SCRIPT_CALL*)(const NativeApi*, int32_t, ManagedApi*, int32_t);
@@ -180,5 +181,5 @@ namespace Kans::Scripting
     static_assert(sizeof(Value) == 24);
     static_assert(sizeof(UIEventData) == 64);
     static_assert(sizeof(NativeApi) == 8 + 27 * sizeof(void*));
-    static_assert(sizeof(ManagedApi) == 8 + 18 * sizeof(void*));
+    static_assert(sizeof(ManagedApi) == 8 + 19 * sizeof(void*));
 } // namespace Kans::Scripting

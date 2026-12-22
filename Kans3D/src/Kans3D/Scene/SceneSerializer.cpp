@@ -143,6 +143,29 @@ namespace Kans
                 item["InstanceID"] = entry.InstanceID;
                 item["ClassName"] = entry.ClassName;
                 item["Enabled"] = entry.Enabled;
+                if (entry.Patch) item["Patch"] = true;
+                if (entry.OverrideEnabled) item["OverrideEnabled"] = true;
+                for (const auto& [key, value] : entry.Fields)
+                {
+                    item["Fields"][key] = value;
+                    if (value.find("$asset") == std::string::npos)
+                        continue;
+                    // Asset collectors walk scalar IDs in the scene document, including prefab overrides.
+                    const auto collect = [&](auto&& self, const YAML::Node& node) -> void {
+                        if (node.IsMap())
+                        {
+                            if (auto asset = node["$asset"]; asset && asset.IsScalar() &&
+                                AssetID::FromString(asset.Scalar()).IsValid())
+                                item["Assets"].push_back(asset.Scalar());
+                            for (const auto& pair : node)
+                                self(self, pair.second);
+                        }
+                        else if (node.IsSequence())
+                            for (const auto& child : node)
+                                self(self, child);
+                    };
+                    collect(collect, YAML::Load(value));
+                }
                 list.push_back(item);
             }
             return node;
@@ -165,10 +188,14 @@ namespace Kans
             std::set<uint64_t> ids;
             for (auto item : list)
             {
-                Keys(item, {"InstanceID", "ClassName", "Enabled"});
+                Keys(item, {"InstanceID", "ClassName", "Enabled", "Fields", "Assets", "Patch", "OverrideEnabled"});
                 auto id = item["InstanceID"].as<uint64_t>();
                 Require(id && ids.insert(id).second, "Invalid script ID");
                 result.Entries.push_back({Text(item["ClassName"]), item["Enabled"].as<bool>(), id});
+                result.Entries.back().Patch = item["Patch"].as<bool>(false);
+                result.Entries.back().OverrideEnabled = item["OverrideEnabled"].as<bool>(false);
+                if (item["Fields"])
+                    result.Entries.back().Fields = item["Fields"].as<std::map<std::string, std::string>>();
             }
             return result;
         }

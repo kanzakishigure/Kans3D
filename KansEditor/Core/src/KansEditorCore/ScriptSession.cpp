@@ -7,9 +7,9 @@ namespace Kans
 {
     namespace
     {
-        namespace fs = std::filesystem;
+        namespace fs                = std::filesystem;
         constexpr auto ScanInterval = std::chrono::milliseconds(250);
-        std::string Manifest(const ScriptSession::Inputs& inputs)
+        std::string    Manifest(const ScriptSession::Inputs& inputs)
         {
             std::ostringstream out;
             for (auto& entry : inputs)
@@ -32,21 +32,41 @@ namespace Kans
             if (!ec)
                 inputs[path] = stamp;
         };
-        for (fs::recursive_directory_iterator it(p.File.parent_path(), ec), end; !ec && it != end; it.increment(ec))
+        if (p.KnownAssets)
+            for (const auto& file : *p.KnownAssets)
+                add(file);
+        for (const auto& root : {p.File.parent_path(), p.KnownAssets ? Path {} : p.Assets})
         {
-            auto path = it->path();
-            auto name = path.filename().u8string();
-            if (name == "bin" || name == "obj")
-            {
-                it.disable_recursion_pending();
+            if (root.empty())
                 continue;
+            for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+            {
+                auto path = it->path();
+                auto name = path.filename().u8string();
+                if (name == "bin" || name == "obj")
+                {
+                    it.disable_recursion_pending();
+                    continue;
+                }
+                if (path == p.File || path.extension() == ".cs" || name.rfind("Directory.Build.", 0) == 0)
+                    add(path);
             }
-            if (path == p.File || path.extension() == ".cs" || name.rfind("Directory.Build.", 0) == 0)
-                add(path);
         }
         add(p.Core / "ScriptCore.dll");
         add(p.Core / "KansScriptCore.Generators.dll");
         return inputs;
+    }
+    void ScriptSession::RememberAssets(const Inputs& inputs)
+    {
+        if (m_Project.Assets.empty())
+            return;
+        auto& files = m_Project.KnownAssets.emplace();
+        for (const auto& [path, stamp] : inputs)
+        {
+            auto relative = path.lexically_relative(m_Project.Assets);
+            if (!relative.empty() && *relative.begin() != ".." && path.extension() == ".cs")
+                files.push_back(path);
+        }
     }
     bool ScriptSession::Outdated(const Project& p, const Inputs& inputs)
     {
@@ -66,6 +86,10 @@ namespace Kans
     }
     void ScriptSession::Close()
     {
+        if (!m_Pending.empty() && m_Hooks.Dropped)
+            m_Hooks.Dropped(m_Pending.size());
+        m_Pending.clear();
+        m_DebugWait = m_AttachReady = false;
         if (Building())
         {
             m_Cancel->Cancel();
@@ -89,11 +113,13 @@ namespace Kans
         std::error_code ec;
         if (!fs::is_regular_file(p.File, ec))
             return;
-        m_Project  = std::move(p);
-        m_Hooks    = std::move(hooks);
-        m_Enabled  = !capture;
-        m_Auto     = automatic;
-        m_Inputs   = Scan(m_Project);
+        m_Project         = std::move(p);
+        m_Hooks           = std::move(hooks);
+        m_Enabled         = !capture;
+        m_Auto            = automatic;
+        m_AssetGeneration = m_Hooks.AssetGeneration();
+        m_Inputs          = Scan(m_Project);
+        RememberAssets(m_Inputs);
         m_NextScan = m_Hooks.Now() + ScanInterval;
         m_Dirty    = Outdated(m_Project, m_Inputs);
         if (!m_Dirty)
@@ -118,11 +144,19 @@ namespace Kans
             failure.Output     = FirstError;
             m_Hooks.Report(failure);
         }
+        else
+            OnAssemblyLoaded();
     }
     void ScriptSession::Rebuild()
     {
         if (!m_Enabled || Building())
             return;
+        m_DebugWait = m_Hooks.Paused();
+        if (m_DebugWait)
+        {
+            m_Dirty = true;
+            return;
+        }
         m_Dirty = m_Reload = false;
         m_Cancel           = std::make_unique<Cancellation>();
         m_Work             = m_Hooks.Build(*m_Cancel);
@@ -131,7 +165,7 @@ namespace Kans
     {
         if (!m_Enabled)
             return true;
-        if (Building() || (m_Auto && m_Dirty) || m_Reload)
+        if (m_DebugWait || Building() || (m_Auto && m_Dirty) || m_Reload)
         {
             m_Wait = !m_Wait;
             return false;
@@ -143,6 +177,8 @@ namespace Kans
         if (m_Scan.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
             return false;
         auto inputs = m_Scan.get();
+        if (!m_Project.KnownAssets)
+            RememberAssets(inputs);
         if (inputs != m_Inputs)
         {
             m_Inputs = std::move(inputs);
@@ -162,9 +198,15 @@ namespace Kans
             CollectScan(now);
         if (!m_Scan.valid() && (done || now >= m_NextScan))
         {
-            m_FinalScan = done;
-            m_NextScan  = now + ScanInterval;
-            m_Scan      = m_Hooks.StartScan(m_Project);
+            m_FinalScan     = done;
+            m_NextScan      = now + ScanInterval;
+            auto generation = m_Hooks.AssetGeneration();
+            if (generation != m_AssetGeneration)
+            {
+                m_Project.KnownAssets.reset();
+                m_AssetGeneration = generation;
+            }
+            m_Scan = m_Hooks.StartScan(m_Project);
         }
         if (m_Scan.valid() && CollectScan(now) && m_FinalScan)
         {
@@ -202,12 +244,18 @@ namespace Kans
             }
             m_Hooks.Report(result);
         }
-        if (!Building() && automatic && m_Dirty && (!m_Auto || now >= m_Due))
+        if (m_DebugWait || (!Building() && automatic && m_Dirty && (!m_Auto || now >= m_Due)))
             Rebuild();
         m_Auto = automatic;
-        if (m_Reload && !playing)
+        if (m_Reload)
             Load();
-        if (m_Wait && !Building() && !(automatic && m_Dirty) && !playing)
+        if (m_AttachReady && !playing)
+        {
+            m_AttachReady = false;
+            m_Pending.erase(std::remove_if(m_Pending.begin(), m_Pending.end(), [](auto& attach) { return attach(); }),
+                            m_Pending.end());
+        }
+        if (m_Wait && !m_DebugWait && !Building() && !(automatic && m_Dirty) && !playing)
         {
             m_Wait = false;
             return !m_Errors;
@@ -218,6 +266,8 @@ namespace Kans
     {
         if (!m_Enabled)
             return {};
+        if (m_DebugWait)
+            return "Waiting for debugger to resume before building scripts";
         if (m_Wait)
             return "Compiling scripts (Play waiting)";
         if (Building() || (m_Dirty && m_Auto))
@@ -225,8 +275,27 @@ namespace Kans
         if (m_Errors)
             return std::to_string(m_Errors) + (m_Errors == 1 ? " script error" : " script errors");
         if (m_Reload)
-            return "Scripts built - reload after Stop";
+            return "Scripts built - reload pending";
         return m_Dirty ? "Scripts out of date" : "Scripts up to date";
+    }
+    bool ScriptSession::Launch(const std::string&                                   editor,
+                               const std::string&                                   custom,
+                               const Path&                                          file,
+                               int                                                  line,
+                               int                                                  column,
+                               const Path&                                          root,
+                               const std::function<bool(std::vector<std::string>)>& launcher)
+    {
+        if (line == 0)
+        {
+            if (editor == "VS Code")
+                return launcher({"code", "-r", root.u8string()});
+            if (editor == "Visual Studio")
+                return launcher({"devenv", file.u8string()});
+            if (editor == "Rider")
+                return launcher({"rider", file.u8string()});
+        }
+        return launcher(Command(editor, custom, file, line, column, root));
     }
     std::vector<std::string> ScriptSession::Command(const std::string& editor,
                                                     const std::string& custom,

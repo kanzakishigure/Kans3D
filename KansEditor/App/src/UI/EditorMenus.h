@@ -31,6 +31,8 @@ namespace Kans::EditorMenus
         PluginCommands, // The enabled plugins' own commands.
         // Tools.
         CreateScriptProject,
+        OpenScriptProject,
+        CopyEditorPID,
         BuildScripts,
         ScriptStatus,
         MaterialEditor,

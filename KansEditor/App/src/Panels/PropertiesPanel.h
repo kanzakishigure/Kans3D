@@ -26,6 +26,11 @@ namespace Kans
     public:
         explicit PropertiesPanel(HierarchyPanel& hierarchy) : m_Hierarchy(hierarchy) {}
 
+        std::string                                       ScriptError;
+        std::function<void(const std::string&)>           AddScript, EditScript;
+        std::function<std::string(const std::string&, uint64_t)> NewScript;
+        std::function<void(const std::filesystem::path&)> DropScript;
+        std::function<std::vector<std::string>()>         ScriptClasses;
         void Draw(uint64_t assetListingGeneration = 0);
         void InvalidateEnvironmentMaps() { m_EnvironmentMaps.Invalidate(); }
         // Project-relative map the editor lights scenes without environment settings with.
@@ -89,6 +94,7 @@ namespace Kans
         bool BakeProbe(UUID id,bool start) override { return ProbeBake && ProbeBake(id,start); }
 
         // ComponentUI
+        std::vector<Entity> GetSelection() const { return m_Hierarchy.GetSelection(); }
         Scene*        GetScene() override { return m_Hierarchy.GetScene(); }
         AssetManager* GetAssets() override { return m_Assets; }
         void          Select(Entity entity) override { m_Hierarchy.SetSelected(entity); }
