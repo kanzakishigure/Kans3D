@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "VulkanPresentation.h"
 #include <GLFW/glfw3.h>
 #include <backends/imgui_impl_glfw.h>
@@ -574,11 +575,11 @@ namespace Kans::RenderHardware
                 create.subpassCount    = 1;
                 create.pSubpasses      = &subpass;
                 Check(vkCreateRenderPass(C.Logical, &create, nullptr, &Pass));
-                VkDescriptorPoolSize       sizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 16},
+                VkDescriptorPoolSize       sizes[] = {{VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2048},
                                                       {VK_DESCRIPTOR_TYPE_SAMPLER, 16}};
                 VkDescriptorPoolCreateInfo pool {VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
                 pool.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-                pool.maxSets       = 32;
+                pool.maxSets       = 2064;
                 pool.poolSizeCount = 2;
                 pool.pPoolSizes    = sizes;
                 Check(vkCreateDescriptorPool(C.Logical, &pool, nullptr, &Pool));
@@ -790,6 +791,8 @@ namespace Kans::RenderHardware
     } // namespace
     void* CreateVulkanWindow(const WindowSpecification& specification)
     {
+        if (OffscreenSession::Current)
+            glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
         auto* monitor = specification.Fullscreen ? glfwGetPrimaryMonitor() : nullptr;
         auto* mode    = monitor ? glfwGetVideoMode(monitor) : nullptr;

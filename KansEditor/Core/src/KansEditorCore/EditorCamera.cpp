@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "KansEditorCore/EditorCamera.h"
 #include <cmath>
 #include <tuple>
@@ -148,7 +149,11 @@ namespace Kans
         m_Pitch                  = glm::clamp(std::asin(glm::clamp(forward.y, -1.0f, 1.0f)), -PitchLimit, PitchLimit);
         m_Yaw                    = std::atan2(-forward.x, -forward.z);
         m_Focus                  = position + Forward() * m_Distance;
-        UpdateView();
+        // Script transforms can include roll, which interactive orbit navigation normally removes.
+        if (OffscreenSession::Current)
+            m_View = view;
+        else
+            UpdateView();
     }
 
     bool EditorCamera::SetState(const State& state)

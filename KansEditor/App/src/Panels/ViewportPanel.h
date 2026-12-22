@@ -43,6 +43,7 @@ namespace Kans
     // (Gizmo/Handles) that share one hover resolution with the transform gizmo.
     class ViewportPanel
     {
+        friend struct CaptureRunner;
     public:
         enum class Tool : uint8_t
         {

@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include <imgui.h>
 #include <atomic>
 #include <chrono>
@@ -2952,6 +2953,7 @@ namespace Kans::RenderHardware
                     PipelineQueue.pop_front();
                     lock.unlock();
                     job();
+                    if (OffscreenSession::Current) --OffscreenSession::Current->Compiling;
                     job = {};
                     lock.lock();
                 }
@@ -3368,6 +3370,7 @@ namespace Kans::RenderHardware
                     while (PipelineWorkers.size() < 2)
                         PipelineWorkers.emplace_back([this] { CompilePipelines(); });
                     PipelineQueue.push_back(std::move(job));
+                    if (OffscreenSession::Current) ++OffscreenSession::Current->Compiling;
                 }
                 PipelineQueued.notify_one();
             }
@@ -4172,7 +4175,8 @@ namespace Kans::RenderHardware
         options.Validation = true;
 #endif
         const char* allow        = std::getenv("KANS_VULKAN_ALLOW_NON_CPU");
-        options.RequireCpuDevice = !allow || std::strcmp(allow, "1") != 0;
+        // A scripted editor uses the same hardware policy as the interactive editor.
+        options.RequireCpuDevice = !OffscreenSession::Current && (!allow || std::strcmp(allow, "1") != 0);
         const char* force        = std::getenv("KANS_VULKAN_REQUIRE_CPU");
         if (force && std::strcmp(force, "1") == 0)
             options.RequireCpuDevice = true;

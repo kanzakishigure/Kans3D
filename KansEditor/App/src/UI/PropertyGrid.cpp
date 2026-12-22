@@ -1,4 +1,5 @@
 #include "PropertyGrid.h"
+#include "../CaptureControls.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cctype>
@@ -151,6 +152,12 @@ namespace Kans::PropertyGrid
         const ImGuiID openID    = ImGui::GetID("##open");
         const ImGuiID shownID   = ImGui::GetID("##shown");
         bool          open      = storage->GetBool(openID, options.DefaultOpen);
+        if (!CaptureControls::Group.empty() && ImGui::GetCurrentWindow()->RootWindow->ID == ImHashStr("###Properties") &&
+            CaptureControls::Group == std::string(title, ImGui::FindRenderedTextEnd(title)))
+        {
+            CaptureControls::Found = true;
+            storage->SetBool(openID, open = CaptureControls::Expand);
+        }
         // While filtering, a card whose rows all failed the filter last frame keeps only its header.
         const bool    empty     = IsFiltering() && storage->GetInt(shownID, 1) == 0;
         g.CardID                = shownID;
@@ -258,6 +265,12 @@ namespace Kans::PropertyGrid
         const ImGuiID modifiedID = ImGui::GetID("##modified");
         const ImGuiID shownID    = ImGui::GetID("##shown");
         bool          open       = storage->GetBool(openID, defaultOpen);
+        if (!CaptureControls::Group.empty() && ImGui::GetCurrentWindow()->RootWindow->ID == ImHashStr("###Properties") &&
+            CaptureControls::Group == std::string(title, ImGui::FindRenderedTextEnd(title)))
+        {
+            CaptureControls::Found = true;
+            storage->SetBool(openID, open = CaptureControls::Expand);
+        }
         if (toggled)
             *toggled = false;
         // While filtering every group opens, and one that matched nothing last frame keeps

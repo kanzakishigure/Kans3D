@@ -1,4 +1,5 @@
 #include "ViewportPanel.h"
+#include "../CaptureControls.h"
 #include "Components/ComponentEditors.h"
 #include "VolumeShell.h"
 #include <glm/gtc/packing.hpp>
@@ -213,6 +214,7 @@ namespace Kans
             // A colored frame marks play mode; changes made now are discarded on stop.
             ImGui::GetWindowDrawList()->AddRect(m_Min, m_Max, IM_COL32(60, 170, 255, 255), 0.0f, 0, 3.0f);
         }
+        if (CaptureControls::HideOverlays) return;
         AcceptDrop();
         DrawSceneOverlays();
         m_ModalThisFrame = m_Modal.IsActive();
@@ -285,7 +287,8 @@ namespace Kans
 
     void ViewportPanel::Resize(ImVec2 size)
     {
-        const glm::uvec2 pixels(std::max(1.0f, size.x), std::max(1.0f, size.y));
+        const glm::uvec2 pixels = CaptureControls::Width ? glm::uvec2(CaptureControls::Width, CaptureControls::Height) :
+            glm::uvec2(std::max(1.0f, size.x), std::max(1.0f, size.y));
         if (pixels == m_Size)
             return;
         m_Size = pixels;
@@ -322,6 +325,18 @@ namespace Kans
     void ViewportPanel::Render()
     {
         // The game camera shows what the game renders: no editor grid or outlines.
+        if (CaptureControls::CameraID)
+        {
+            auto entity = m_Scene->GetEntityByUUID(CaptureControls::CameraID);
+            if (entity && entity.HasComponent<CameraComponent>())
+            {
+                auto lens = entity.GetComponent<CameraComponent>().SceneCamera;
+                if (!entity.GetComponent<CameraComponent>().FixedAspectRatio)
+                    lens.SetViewportSize(m_Size.x, m_Size.y);
+                static_cast<Camera&>(m_Camera) = lens;
+                m_Camera.SetViewMatrix(glm::inverse(m_Scene->GetWorldTransform(entity)));
+            }
+        }
         m_Client->SetViewMode(m_ViewMode);
         m_Client->SetReflectionDebug(m_ReflectionDebug);
         m_Client->SetAmbientOcclusionDebug(m_AmbientOcclusionDebug);

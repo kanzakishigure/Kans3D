@@ -23,6 +23,7 @@
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "EditorLayer.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "KansEditorCore/Audio/AudioAttenuationEditing.h"
 #include "KansEditorCore/Audio/AudioEditing.h"
 #include "KansEditorCore/Audio/AudioEventEditing.h"
@@ -72,12 +73,15 @@ namespace Kans
         m_ProjectName = file.Name;
         m_LayoutFile  = Launcher::LayoutFile(config.RootDirectory, config.CacheDirectory);
         Application::Get().GetWindow().SetTitle(file.Name + " - Kans3D Editor");
-        RecentProjects recent(RecentProjects::DefaultStorageFile());
-        if (auto error = recent.Load())
-            CORE_WARN("Recent projects: {}", error->Message);
-        recent.Touch(m_ProjectFile, file.Name, static_cast<int64_t>(std::time(nullptr)));
-        if (auto error = recent.Save())
-            CORE_WARN("Cannot save recent projects: {}", error->Message);
+        if (!OffscreenSession::Current)
+        {
+            RecentProjects recent(RecentProjects::DefaultStorageFile());
+            if (auto error = recent.Load())
+                CORE_WARN("Recent projects: {}", error->Message);
+            recent.Touch(m_ProjectFile, file.Name, static_cast<int64_t>(std::time(nullptr)));
+            if (auto error = recent.Save())
+                CORE_WARN("Cannot save recent projects: {}", error->Message);
+        }
         ProjectOpenOptions pluginOptions;
         pluginOptions.Editor        = true;
         pluginOptions.EditorModules = CompiledEditorPluginModules();
@@ -476,7 +480,7 @@ namespace Kans
             return *error;
         AssetManagerSpecification spec;
         spec.Target = EditorAssetTarget;
-        if (AsyncSceneOpenEnabled())
+        if (!OffscreenSession::Current && AsyncSceneOpenEnabled())
             spec.WorkerCount = 4;
         m_Assets    = CreateScope<AssetManager>(
             std::get<Ref<LooseFileAssetProvider>>(std::move(provider)), std::move(snapshot), std::move(spec));
@@ -1374,7 +1378,7 @@ namespace Kans
         const auto filename = fullPath.filename().u8string();
         KANS_PROFILE_TEXT(filename.data(), filename.size());
         CancelSceneOpen();
-        if (AsyncSceneOpenEnabled())
+        if (!OffscreenSession::Current && AsyncSceneOpenEnabled())
         {
             m_SceneOpenVersion = m_History.Version();
             m_SceneOpen.Open(std::move(fullPath));
@@ -1464,7 +1468,7 @@ namespace Kans
         auto activated = ActivateScene(std::move(scene), std::move(path));
         if (!std::holds_alternative<std::monostate>(activated))
             return activated;
-        if (AsyncSceneOpenEnabled())
+        if (!OffscreenSession::Current && AsyncSceneOpenEnabled())
             m_Viewport->BeginSceneRenderPreparation();
         // Post-processing comes from the scene settings; the editor view starts with the scene
         // camera's anti-aliasing, which the viewport's camera menu can still change.

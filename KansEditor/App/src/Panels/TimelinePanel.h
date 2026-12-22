@@ -141,6 +141,7 @@ namespace Kans
         double VisibleSeconds() const;
 
     private:
+        friend struct CaptureRunner;
         enum class RowKind
         {
             Binding,

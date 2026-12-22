@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
 
 #include <unordered_map>
@@ -55,12 +56,16 @@ namespace Kans
         m_Window->SetEventCallback([this](Event& e) { OnEvent(e); });
 
         //-------------Init the Renderer----------------------------//
-        Renderer::Init(m_Window);
+        if (OffscreenSession::Current)
+            Renderer::Init();
+        else
+            Renderer::Init(m_Window);
         AudioEngineConfig audioConfig;
         audioConfig.MaxListeners  = MaxAudioListeners;
-        audioConfig.UserSettingsFile = AudioUserSettings::DefaultPath();
+        if (!OffscreenSession::Current)
+            audioConfig.UserSettingsFile = AudioUserSettings::DefaultPath();
         const char* nullAudio = std::getenv("KANS_AUDIO_NULL");
-        const bool forceSilent = nullAudio && std::string_view(nullAudio) == "1";
+        const bool forceSilent = OffscreenSession::Current || (nullAudio && std::string_view(nullAudio) == "1");
         audioConfig.UseNullDevice = forceSilent;
         auto audioError = AudioSystem::Init(audioConfig);
         if (audioError && !forceSilent)
@@ -102,6 +107,26 @@ namespace Kans
     void Application::run()
     {
         KANS_PROFILE_FUNCTION();
+        if (auto* session = OffscreenSession::Current)
+        {
+            session->Run([&](float dt) {
+                ++m_FrameNumber;
+                session->Delta = dt;
+                session->Time += dt;
+                m_TimeStep = m_Frametime = TimeStep(dt);
+                for (auto* layer : m_LayerStack)
+                    layer->OnUpdate(m_TimeStep);
+                m_ImGuiLayer->Begin();
+                for (auto* layer : m_LayerStack)
+                    layer->OnImGuiRender();
+                m_ImGuiLayer->End();
+                auto tasks = std::move(m_PostFrame);
+                m_PostFrame.clear();
+                for (auto& task : tasks)
+                    task();
+            });
+            return;
+        }
         while (m_Running)
         {
             KANS_PROFILE_SCOPE("Application frame");
@@ -247,7 +272,10 @@ namespace Kans
         overlay->OnAttach();
     }
 
-    float Application::GetTime() const { return (float)glfwGetTime(); }
+    float Application::GetTime() const
+    {
+        return OffscreenSession::Current ? OffscreenSession::Current->Time : (float)glfwGetTime();
+    }
 
     void Application::SetEventWait(std::optional<EventWait> wait)
     {

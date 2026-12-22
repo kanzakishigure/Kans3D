@@ -63,6 +63,7 @@ namespace Kans
     // panels in the Window menu.
     class PanelManager
     {
+        friend struct CaptureRunner;
     public:
         void Register(PanelSpec spec, std::function<void()> draw);
         // A second layout (an asset editor window's): its panels' dock class (they dock only into this layout and

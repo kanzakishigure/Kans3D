@@ -1,4 +1,5 @@
 #include "KansEditorCore/ViewportClient.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/Renderer/Features/BloomFeature.h"
 #include "Kans3D/Renderer/Features/DepthOfFieldFeature.h"
 #include "Kans3D/Renderer/Features/MaterialPassFeature.h"
@@ -257,7 +258,13 @@ namespace Kans
             view.DebugBuffer = RenderView::DebugBuffer::AmbientOcclusion;
         if (editorFeatures && m_BentNormalsDebug)
             view.DebugBuffer = RenderView::DebugBuffer::BentNormals;
-        view.Time                = std::chrono::duration<float>(std::chrono::steady_clock::now() - m_StartTime).count();
+        view.Time                = OffscreenSession::Current ? OffscreenSession::Current->Time :
+                                   std::chrono::duration<float>(std::chrono::steady_clock::now() - m_StartTime).count();
+        // The reference renderer includes shader time in its accumulation key. Hold it
+        // while sampling a shot. Changes in geometry, camera or lighting still reset it.
+        if (OffscreenSession::Current && view.DebugMode == SceneViewMode::PathTraced &&
+            m_Last.View.DebugMode == SceneViewMode::PathTraced)
+            view.Time = m_Last.View.Time;
         view.ExtractWorld        = true;
         view.DrawEnvironment     = true;
         // The scene's environment settings apply; the editor's maps are reused when the scene

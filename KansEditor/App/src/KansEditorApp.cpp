@@ -17,6 +17,7 @@
 #include "KansEditorCore/Profiling/BenchmarkProgress.h"
 #include "KansEditorCore/Profiling/BenchmarkRun.h"
 #include "Launcher/LauncherLayer.h"
+#include "CaptureRunner.inl"
 
 namespace
 {
@@ -25,6 +26,8 @@ namespace
         using namespace Kans;
         namespace fs    = std::filesystem;
         const auto utf8 = EditorProcess::Arguments(argc, argv);
+        if (std::find(utf8.begin(), utf8.end(), "--capture-script") != utf8.end())
+            return CaptureRunner::Run(utf8);
         if (std::none_of(
                 utf8.begin() + 1, utf8.end(), [](const auto& arg) { return arg.rfind("--benchmark", 0) == 0; }))
             return std::nullopt;

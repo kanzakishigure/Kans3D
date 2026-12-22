@@ -1,4 +1,5 @@
 #include "EditorLayer.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "UI/MainWindowCommands.h"
 #include <imgui.h>
 #include <filesystem>
@@ -225,7 +226,7 @@ namespace Kans
         std::error_code ec;
         std::filesystem::create_directories(m_LayoutFile.parent_path(), ec);
         auto& io       = ImGui::GetIO();
-        io.IniFilename = layout.c_str();
+        io.IniFilename = OffscreenSession::Current ? nullptr : layout.c_str();
         // Explicit, now that every settings handler is installed and the content browser is bound.
         if (std::filesystem::exists(m_LayoutFile, ec))
             ImGui::LoadIniSettingsFromDisk(layout.c_str());
@@ -235,7 +236,7 @@ namespace Kans
     {
         CancelSceneOpen();
         Application::Get().SetCloseRequestHandler({});
-        SaveViewState(); // Before play mode is discarded and the viewport unbound.
+        if (!OffscreenSession::Current) SaveViewState(); // Before play mode is discarded and the viewport unbound.
         m_Titlebar.Detach();
         PlatformWindowFrames::Uninstall();
         if (m_Placements)
@@ -330,7 +331,7 @@ namespace Kans
         m_UIDesigner.SetScene({}, {});
         m_UIDesigner.SetResolvers({}, {});
         m_UIDesignerScene.reset();
-        (void)m_Preferences.Flush();
+        if (!OffscreenSession::Current) (void)m_Preferences.Flush();
         if (m_Viewport)
         {
             m_ViewportPanel.SetContext({}, nullptr);

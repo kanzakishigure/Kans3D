@@ -97,6 +97,7 @@ namespace Kans
     class EditorLayer : public Kans::Layer
     {
 
+        friend struct CaptureRunner;
     public:
         // Replaces `editor` with the project Hub in this process; called after the frame.
         using InProcessHubOpener = std::function<void(Layer* editor)>;

@@ -9,6 +9,7 @@
 #include "Kans3D/Project/RecentProjects.h"
 #include "Components/ComponentEditors.h"
 #include "EditorLayer.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "KansEditorCore/Launcher/ProjectGrid.h"
 #include "UI/BloomSettingsWidget.h"
@@ -321,7 +322,7 @@ namespace Kans
         m_AudioEvents.Draw();
         m_Controllers.Window().Draw();
         // The camera and View menu as this frame left them; written a second after they settle.
-        if (m_ViewState)
+        if (m_ViewState && !OffscreenSession::Current)
             m_ViewState->Track(m_ViewportPanel.GetCameraState(),
                                m_ViewportPanel.GetViewOptions(),
                                m_Play.IsActive(),
@@ -358,11 +359,20 @@ namespace Kans
         DrawClothInfo();
         DrawVfxDialogs();
         // Bottom right of the editor window, above every panel, wherever the panels are docked.
-        m_ProgressPopup.Draw(m_Progress, std::nullopt);
+        if (!OffscreenSession::Current)
+            m_ProgressPopup.Draw(m_Progress, std::nullopt);
         // The floating windows' titlebars over their tabs, then the drop zones over every window.
         m_Panels.DrawFloatingTitlebars();
         // After every window: the drop zones go over all of them, and the dragged panel is drawn.
         m_Panels.DrawDockDropOverlay();
+        // Keep input disabled even when the script asks for a cursor in the image.
+        if (OffscreenSession::Current && ImGui::GetIO().MouseDrawCursor)
+        {
+            auto size = ImGui::GetIO().DisplaySize;
+            ImGui::RenderMouseCursor({size.x * .5f, size.y * .5f}, EditorTheme::Scale(), ImGuiMouseCursor_Arrow,
+                                     IM_COL32_WHITE, IM_COL32_BLACK, IM_COL32(0, 0, 0, 48));
+            ImGui::GetIO().MouseDrawCursor = false;
+        }
         Application::Get().GetImGuiLayer()->BlockEvents(m_MajorTabs.SceneActive() &&
                                                         (m_ViewportPanel.IsFocused() || m_ViewportPanel.IsHovered()));
         UpdateMaterialThumbnails();

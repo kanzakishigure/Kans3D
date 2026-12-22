@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "ImGuiLayer.h"
 #include "EditorFonts.h"
 #include "ImGuiRecovery.h"
@@ -37,6 +38,16 @@ namespace Kans
 
         EditorTheme::Apply();
 
+        if (auto* session = OffscreenSession::Current)
+        {
+            io.ConfigFlags &= ~ImGuiConfigFlags_ViewportsEnable;
+            io.ConfigFlags |= ImGuiConfigFlags_NoMouse;
+            io.ConfigInputTextCursorBlink = false;
+            io.IniFilename = nullptr;
+            m_Renderer = RenderHardware::CreateImGuiRenderer(RenderHardware::GetBackend(), nullptr);
+            session->UI = m_Renderer.get();
+            return;
+        }
         m_Renderer = RenderHardware::CreateImGuiRenderer(RenderHardware::GetBackend(), &Application::Get().GetWindow());
     }
 
@@ -53,6 +64,11 @@ namespace Kans
         KANS_PROFILE_SCOPE("ImGui begin frame");
 
         m_Renderer->NewFrame();
+        if (auto* session = OffscreenSession::Current)
+        {
+            ImGui::GetIO().DisplaySize = {float(session->Width), float(session->Height)};
+            ImGui::GetIO().DeltaTime = session->Delta;
+        }
         ImGui::NewFrame();
     }
 
@@ -62,7 +78,8 @@ namespace Kans
 
         ImGuiIO&     io  = ImGui::GetIO();
         Application& app = Application::Get();
-        io.DisplaySize   = ImVec2((float)app.GetWindow().GetWidth(), (float)app.GetWindow().GetHeight());
+        if (!OffscreenSession::Current)
+            io.DisplaySize   = ImVec2((float)app.GetWindow().GetWidth(), (float)app.GetWindow().GetHeight());
 
         const ImGuiRecovery recovery;
         try
