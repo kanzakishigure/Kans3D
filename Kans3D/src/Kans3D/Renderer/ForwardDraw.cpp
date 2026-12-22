@@ -1740,6 +1740,9 @@ void main() {
     }
     const GpuMaterialBindings* RenderFrame::GetBindings(AssetID id, bool debug) const
     {
+        if (!PendingDepthMaterials.empty())
+            if (const auto saved = PendingDepthMaterials.find(id); saved != PendingDepthMaterials.end())
+                return saved->second.get();
         auto it = View.MaterialResources.find(id);
         return it != View.MaterialResources.end() ? it->second.Bindings.get() :
                Assets()                           ? Assets()->GetMaterialBindings(id, debug) :

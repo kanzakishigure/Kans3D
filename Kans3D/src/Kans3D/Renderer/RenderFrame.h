@@ -119,6 +119,7 @@ namespace Kans
             const GpuMaterialBindings* Bindings = nullptr;
             const GpuShader*           Shader   = nullptr;
         };
+        std::map<AssetID, std::shared_ptr<const GpuMaterialBindings>> PendingDepthMaterials;
         std::vector<DrawAssets> PreparedDrawAssets;
         uint64_t                DrawAssetRevision = 0;
         DrawAssets              GetDrawAssets(const RenderView&, size_t index, size_t& hits) const;

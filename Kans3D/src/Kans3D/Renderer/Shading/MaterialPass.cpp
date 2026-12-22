@@ -640,7 +640,7 @@ namespace Kans
             // and attachment rewrites). The owning shader retains the original pipeline.
             const auto bit = 1u << data.StandardMask;
             cache.StandardVariants.Requested |= bit;
-            auto& variant = shader.StandardVariants[{pipeline.get(), data.StandardMask}];
+            auto& variant = shader.StandardVariants[{pipeline, data.StandardMask}];
             if (!variant.Ready)
             {
                 if (!variant.Pending.valid())

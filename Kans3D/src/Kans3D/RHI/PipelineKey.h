@@ -48,6 +48,8 @@ namespace Kans::RenderHardware::Detail
             {
                 add(e.Slot);
                 add(e.Type);
+                add(e.PartiallyBound);
+                add(e.BindlessCount);
             }
         }
         add(d.VertexBindings.size());

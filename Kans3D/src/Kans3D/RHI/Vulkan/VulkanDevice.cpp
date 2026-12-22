@@ -2164,13 +2164,28 @@ namespace Kans::RenderHardware
                     const auto& expected = layout->GetDesc();
                     Require(Groups.count(expected.Group), "Missing bind group");
                     const auto& actual = Groups.at(expected.Group)->Desc.Layout->GetDesc();
-                    Require(actual.Entries.size() == expected.Entries.size(), "Bind group layout mismatch");
-                    for (size_t i = 0; i < expected.Entries.size(); ++i)
-                        Require(actual.Entries[i].Slot == expected.Entries[i].Slot &&
-                                    actual.Entries[i].Type == expected.Entries[i].Type &&
-                                    actual.Entries[i].PartiallyBound == expected.Entries[i].PartiallyBound &&
-                                    actual.Entries[i].BindlessCount == expected.Entries[i].BindlessCount,
-                                "Bind group layout mismatch");
+                    for (size_t i = 0; i < expected.Entries.size() || i < actual.Entries.size(); ++i)
+                    {
+                        const auto* wanted = i < expected.Entries.size() ? &expected.Entries[i] : nullptr;
+                        const auto* bound  = i < actual.Entries.size() ? &actual.Entries[i] : nullptr;
+                        if (wanted && bound && wanted->Slot == bound->Slot && wanted->Type == bound->Type &&
+                            wanted->PartiallyBound == bound->PartiallyBound && wanted->BindlessCount == bound->BindlessCount)
+                            continue;
+                        const auto describe = [](const auto* entry) -> std::string {
+                            if (!entry)
+                                return "missing";
+                            static constexpr const char* names[] = {
+                                "UniformBuffer", "SampledTexture", "Sampler", "CombinedTextureSampler",
+                                "StorageBuffer", "ReadOnlyStorageBuffer", "StorageTexture", "AccelerationStructure"};
+                            return "slot " + std::to_string(entry->Slot) + " " + names[size_t(entry->Type)] +
+                                   " count=" + std::to_string(entry->BindlessCount) +
+                                   " partial=" + std::to_string(entry->PartiallyBound);
+                        };
+                        throw std::invalid_argument("Bind group layout mismatch in " +
+                            (d.DebugName.empty() ? d.Program->DebugName : d.DebugName) +
+                            " group " + std::to_string(expected.Group) + " expected " + describe(wanted) +
+                            ", actual " + describe(bound));
+                    }
                 }
                 auto       shader        = Cast<VKShader>(d.Program, Owner);
                 const auto stencilWrites = [](const StencilFaceState& face) {

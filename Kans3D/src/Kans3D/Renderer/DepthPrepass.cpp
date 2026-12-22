@@ -158,6 +158,9 @@ namespace Kans
                     if ((occlusionSeed && !material.IsReady()) ||
                         (material.IsReady() && !IsStandardShader(material.Asset->GetData().Shader)))
                         continue;
+                    // Keep the fallback ABI through Main and velocity if publication races depth.
+                    if (!material.IsReady() && !PendingDepthMaterials.count(draw.Material))
+                        PendingDepthMaterials.emplace(draw.Material, std::make_shared<GpuMaterialBindings>(bindings->Snapshot()));
                 }
                 size_t selected = SIZE_MAX;
                 for (size_t i = 0; i < shader->Passes.size(); ++i)
