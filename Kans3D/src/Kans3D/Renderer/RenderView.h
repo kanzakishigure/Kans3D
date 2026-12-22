@@ -51,6 +51,12 @@ namespace Kans
         uint32_t VelocityDrawCalls  = 0;
         uint64_t PrepassTriangles   = 0;
         ClusterStatistics Clusters;
+        struct ShadowWork
+        {
+            ClusterStatistics Counts;
+            uint32_t Dispatches = 0, Runs = 0;
+            uint32_t Policy = 0, Cached = 0, Deferred = 0, Sparse = 0, LowRejection = 0, Unsupported = 0;
+        } Cascades, Spots, PointFaces;
         uint64_t VisibleMeshlets = 0;
         std::array<uint64_t, MeshLodLimit> TrianglesByLod {};
         uint64_t SimulatedParticles = 0, ParticleDraws = 0;

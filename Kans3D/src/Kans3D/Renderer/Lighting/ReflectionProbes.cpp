@@ -145,7 +145,7 @@ void main(){
 
     } // namespace
 
-    void Renderer::CaptureProbeFace(RenderWorld&      world,
+    bool Renderer::CaptureProbeFace(RenderWorld&      world,
                                     UUID              id,
                                     glm::vec3         position,
                                     float             nearClip,
@@ -163,6 +163,8 @@ void main(){
         view.PreviousIrradiance = std::move(previous);
         if (parent)
         {
+            view.ClusterCulling      = parent->ClusterCulling;
+            view.ClusterThreshold    = parent->ClusterThreshold;
             view.Assets              = parent->Assets;
             view.MeshResources       = parent->MeshResources;
             view.MaterialResources   = parent->MaterialResources;
@@ -216,6 +218,7 @@ void main(){
             RenderHardware::QueueGraphCommands(*device, commands, "Irradiance volume capture");
         else
             device->Submit(commands);
+        return bool(target.Clusters);
     }
 
     void Renderer::FilterReflectionProbe(const Image& source, const Image& atlas, uint32_t slice, bool prefiltered)
@@ -432,7 +435,7 @@ void main(){
                         continue;
                     do
                     {
-                        CaptureProbeFace(world,
+                        stats.ClusterFaces += CaptureProbeFace(world,
                                          probe.Id,
                                          glm::vec3(Pack(probe, 0).CaptureIntensity),
                                          p.CaptureNearClip,

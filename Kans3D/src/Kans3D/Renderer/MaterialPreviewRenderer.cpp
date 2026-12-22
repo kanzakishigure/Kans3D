@@ -306,6 +306,7 @@ void main() {
         }
         using namespace RenderHardware;
         RenderView view;
+        view.ClusterCulling             = options.ClusterCulling;
         view.Assets                     = m_Assets;
         view.Viewport                   = options.Size;
         view.Features                   = &m_Features;

@@ -1958,6 +1958,7 @@ namespace Kans::RenderHardware
             {
                 Mutable();
                 Require(Rendering, "No active rendering scope");
+                KANS_FRAME_STAT(if (Category == DrawCategory::Shadow) ++Statistics.ShadowRenderingEnds;)
                 Recorded.push_back([](Execution& e) { vkCmdEndRendering(e.Native); });
                 Rendering = false;
             }
@@ -2215,6 +2216,7 @@ namespace Kans::RenderHardware
                     auto width = RenderingWidth, height = RenderingHeight;
                     auto viewport = CurrentViewport;
                     auto scissor  = CurrentScissor;
+                    KANS_FRAME_STAT(if (Category == DrawCategory::Shadow) ++Statistics.ShadowRenderingEnds;)
                     Recorded.push_back([](Execution& e) { vkCmdEndRendering(e.Native); });
                     Rendering = false;
                     BeginRendering(info);

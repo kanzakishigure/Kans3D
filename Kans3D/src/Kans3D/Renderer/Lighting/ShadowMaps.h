@@ -79,6 +79,14 @@ namespace Kans
         std::vector<uint8_t>                                                    StaticCasterLods;
         std::vector<std::shared_ptr<const void>>                                StaticCasterResources;
         uint64_t                                                                StaticRevision = 0;
+        struct FaceFeedback
+        {
+            StaticShadowKey Key;
+            std::shared_ptr<uint32_t> LowSamples;
+        };
+        // Separate direct, static and movable submissions for each light and cube face.
+        std::map<std::tuple<ShadowLightId, uint32_t, unsigned>, FaceFeedback> Feedback;
+        std::shared_ptr<struct ShadowClusterStorage>                           Clusters;
         std::shared_ptr<ShadowDrawCache>                                        DrawPreparation;
         void                                                                    InvalidateStaticCaches()
         {

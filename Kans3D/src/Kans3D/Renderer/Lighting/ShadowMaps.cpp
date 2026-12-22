@@ -1033,7 +1033,11 @@ void main() {
             storage->Spots = fallback->Spots;
         if (!cookies)
             storage->Cookies = fallback->Cookies;
-        auto shadows               = storage;
+        auto shadows = storage;
+        PollShadowClusters(frame, shadows->Clusters);
+        for (auto it = shadows->Feedback.begin(); it != shadows->Feedback.end();)
+            it = shadows->PointMotion.count(std::get<0>(it->first)) ?
+                     std::next(it) : shadows->Feedback.erase(it);
         if (frame.DrawCache)
         {
             if (!shadows->DrawPreparation)
@@ -1497,6 +1501,8 @@ void main() {
             }
         struct CasterList
         {
+            uint64_t SceneKey = 0;
+            uint32_t LargestSection = 0;
             std::shared_ptr<const ShadowDrawCache::CasterTopology> Topology;
             Handle<RenderHardware::Buffer> BatchData;
             std::optional<uint32_t>        BatchTableOffset;
@@ -1680,7 +1686,34 @@ void main() {
                 }
                 list.BoundsRevision = bounds.Revision;
             }
-            if (list.Topology->Instances && !gpuSource)
+            // Compute one density estimate and scene fingerprint for all faces sharing this list.
+            if (view.ClusterCulling == ClusterMode::Auto && !selected.empty() && list.Topology->Instances)
+            {
+                list.SceneKey = shadows->StaticRevision;
+                const auto mix = [&](uint64_t word) {
+                    list.SceneKey = (list.SceneKey ^ word) * 1099511628211ull;
+                };
+                for (const auto& input : list.Topology->Inputs)
+                {
+                    if (!input.Gpu)
+                        continue;
+                    const auto i = input.Index;
+                    const auto& proxy = proxies[i];
+                    const auto* mesh = prepared[i].Mesh;
+                    if (!mesh->MeshletCount && mesh->DeferredSource)
+                        mesh->UploadMeshlets(BuildMeshlets(mesh->DeferredSource->GetGeometry()));
+                    list.LargestSection = (std::max)(list.LargestSection, mesh->SectionMeshlets(proxy.Section, lodOf(i)));
+                    mix(reinterpret_cast<uintptr_t>(mesh));
+                    mix(reinterpret_cast<uintptr_t>(mesh->Meshlets.get()));
+                    mix(proxy.Section);
+                    mix(lodOf(i));
+                    mix(input.GpuKey.State);
+                    for (unsigned col = 0; col < 4; ++col)
+                        for (unsigned row = 0; row < 4; ++row)
+                            mix(glm::floatBitsToUint(proxy.Transform[col][row]));
+                }
+            }
+            if ((list.Topology->Instances || (gpuShadows && view.ClusterCulling == ClusterMode::On)) && !gpuSource)
             {
                 KANS_PROFILE_SCOPE("Upload shadow cull source");
                 auto&                        source = frame.GpuCulling->Shadows;
@@ -1718,7 +1751,70 @@ void main() {
                                             ShadowLightId                          light,
                                             const Scissor*                         border = nullptr) {
             auto& list = prepareList(indices);
-            if (list.Topology->Instances && !triedShadowBatch)
+            std::vector<ShadowClusterInput> candidates;
+            std::vector<size_t> ends;
+            auto& work = point ? frame.Stats.PointFaces : spot ? frame.Stats.Spots : frame.Stats.Cascades;
+            const bool eligible = list.Topology->Instances && poolGeometry;
+            bool clustered = eligible && view.ClusterCulling == ClusterMode::On;
+            std::shared_ptr<uint32_t> lowSamples;
+            if (view.ClusterCulling == ClusterMode::Auto)
+            {
+                if (!point)
+                    ++work.Policy;
+                else if (!eligible)
+                    ++work.Unsupported;
+                else if (list.LargestSection < (std::max)(128u, view.ClusterThreshold))
+                    ++work.Sparse;
+                else
+                {
+                    const unsigned kind = staticOnly ? 1u : preserveDepth ? 2u : 0u;
+                    auto& feedback = shadows->Feedback[{light, face, kind}];
+                    auto key = viewKey;
+                    key.Casters = list.SceneKey;
+                    if (!feedback.LowSamples || !(feedback.Key == key))
+                    {
+                        feedback.Key = key;
+                        feedback.LowSamples = std::make_shared<uint32_t>(0);
+                    }
+                    lowSamples = feedback.LowSamples;
+                    clustered = *lowSamples < ClusterFeedbackSamples;
+                    if (!clustered)
+                        ++work.LowRejection;
+                }
+            }
+            if (clustered)
+            {
+                candidates.reserve(list.Topology->Instances);
+                const auto append = [&](size_t i) {
+                    const auto& entry = prepared[i];
+                    auto& mesh = *entry.Mesh;
+                    if (!mesh.MeshletCount && mesh.DeferredSource)
+                        mesh.UploadMeshlets(BuildMeshlets(mesh.DeferredSource->GetGeometry()));
+                    const auto section = proxies[i].Section;
+                    const auto lod = lodOf(i);
+                    if (!mesh.Meshlets || !mesh.SectionMeshlets(section, lod))
+                    {
+                        if (clustered)
+                            ++work.Unsupported;
+                        clustered = false;
+                    }
+                    candidates.push_back({&mesh, uint32_t(i), section, lod,
+                                          entry.Geometry ? uint32_t(entry.Geometry->VertexOffset) : 0u,
+                                          !entry.Bindings->Render.DoubleSided});
+                };
+                for (auto& submission : list.Topology->Submissions)
+                {
+                    for (auto index : submission)
+                    {
+                        auto& batch = list.Topology->Gpu.Groups[index];
+                        append(batch.First);
+                        for (auto instance : batch.Rest)
+                            append(instance);
+                    }
+                    ends.push_back(candidates.size());
+                }
+            }
+            if (!clustered && list.Topology->Instances && !triedShadowBatch)
             {
                 const auto views = (dirEnabled ? directional.Cascades * 2u : 0u) + spots.size() + selected.size() * 6;
                 shadowBatch = frame.GpuCulling->BeginShadowBatch(
@@ -1794,7 +1890,8 @@ void main() {
                     uses.push_back({graph.ImportTexture("ShadowCasterMaterial", image), GraphAccess::SampledRead});
             };
             GpuMeshCullPass cull;
-            if (list.Topology->Instances)
+            ShadowClusterDraw expanded;
+            if (!clustered && list.Topology->Instances)
                 cull = shadowBatch ?
                            frame.GpuCulling->PrepareShadowView(
                                *device, list.Topology->Instances, *shadowBatch, list.BatchTableOffset.has_value()) :
@@ -1872,6 +1969,33 @@ void main() {
                     ++frame.DrawPreparation.ShadowViewHits;
                 visible.LastUsed = shadows->Frame;
             }
+            std::unordered_map<size_t, size_t> skinnedCommands;
+            if (gpuSource && shareSkinning && view.ClusterCulling == ClusterMode::On &&
+                (clustered || !list.Topology->Instances))
+            {
+                for (auto i : visible.Visible)
+                {
+                    const auto& entry = prepared[i];
+                    const auto* mesh = entry.Mesh;
+                    const auto& proxy = proxies[i];
+                    if (!mesh || !entry.Palette || entry.Caster || !mesh->Meshlets ||
+                        !IsStandardShader(entry.Bindings->Shader) || !mesh->SectionMeshlets(proxy.Section, lodOf(i)))
+                        continue;
+                    const auto stream = skinning.Get(*mesh, entry.Palette, proxy.SkinPose, authoredDeformation.count(mesh) != 0);
+                    if (!stream.Vertices)
+                        continue;
+                    skinnedCommands[i] = candidates.size();
+                    candidates.push_back({mesh, uint32_t(i), proxy.Section, lodOf(i), 0u, false, stream.Vertices, stream.Stride});
+                }
+            }
+            if (clustered || !skinnedCommands.empty())
+            {
+                const glm::vec4 eye = point ? glm::vec4(glm::vec3(position), 1) :
+                                      spot ? glm::vec4(view.Scene.spotLights[spot->Light].Position, 1) :
+                                             glm::vec4(view.Scene.dirLight.Dirction, 0);
+                expanded = CullShadowClusters(graph, frame, shadows->Clusters, *gpuSource, candidates,
+                                              cullMatrix, eye, point ? 2 : spot ? 1 : 0, uses, lowSamples);
+            }
             const auto trackMaterial = [&](size_t index) {
                 const auto& slot = prepared[index].Bindless;
                 if (!slot || !trackedMaterials.insert(slot.get()).second)
@@ -1923,6 +2047,7 @@ void main() {
                 if (gpu)
                 {
                     pass.SetCullDraw(*indirectDraw);
+                    pass.ClusterIndices = expanded.Indices;
                     pass.Geometry = entry.Geometry;
                 }
                 else if (!batch.Rest.empty())
@@ -1933,6 +2058,17 @@ void main() {
                         });
                     pass.InstanceData   = &shadowMatrices;
                     pass.InstanceRender = render;
+                }
+                // GD2's fourth command range uses local vertices and firstInstance zero.
+                // Keep the ordinary skinned vertex bindings and object uniforms.
+                if (auto it = skinnedCommands.find(batch.First); it != skinnedCommands.end() && batch.Rest.empty())
+                {
+                    pass.ClusterIndices = expanded.Indices;
+                    pass.IndirectArguments = expanded.Draw.Arguments;
+                    pass.IndirectOffset = (3 * candidates.size() + it->second) * expanded.Draw.Stride;
+                    pass.IndirectCount = pass.IndirectOffset + 20;
+                    pass.IndirectCommands = 1;
+                    pass.IndirectStride = expanded.Draw.Stride;
                 }
                 pass.MaterialParameters = frame.View.MaterialParameters;
                 pass.UniformStorage     = frame.UniformStorage;
@@ -2104,12 +2240,35 @@ void main() {
                                        mesh.BindVertices ? mesh.BindVertices :
                                                            mesh.Vertices;
                 commands->BindVertexBuffers({{0, vertices, 0}, {3, draw.Instances.Buffer, draw.Instances.Offset}});
-                commands->BindIndexBuffer(entry.Geometry ? entry.Geometry->Indices : entry.Mesh->Indices,
+                commands->BindIndexBuffer(expanded.Indices ? expanded.Indices : entry.Geometry ? entry.Geometry->Indices : entry.Mesh->Indices,
                                           IndexType::Uint32);
                 commands->DrawIndexedIndirectCount(
                     draw.Arguments, draw.ArgumentOffset, draw.Arguments, draw.CountOffset, draw.Commands, draw.Stride);
             };
-            for (const auto& submission : list.Topology->Submissions)
+            if (clustered)
+            {
+                size_t first = 0;
+                for (auto end : ends)
+                    while (first < end)
+                    {
+                        auto draw = expanded.Draw;
+                        draw.Commands = uint32_t((std::min)(end - first, size_t(indirect.MaxDrawCount)));
+                        draw.ArgumentOffset = first * draw.Stride;
+                        draw.CountOffset = draw.ArgumentOffset + 20;
+                        auto slot = candidates[first].Slot;
+                        if (opaque(prepared[slot]))
+                            drawOpaque(prepared[slot], draw);
+                        else
+                        {
+                            for (size_t k = first; k < first + draw.Commands; ++k)
+                                if (prepared[candidates[k].Slot].Bindless)
+                                    trackMaterial(candidates[k].Slot);
+                            drawBatch(MeshInstanceBatches::Batch {slot, {}}, &draw);
+                        }
+                        first += draw.Commands;
+                    }
+            }
+            else for (const auto& submission : list.Topology->Submissions)
             {
                 std::optional<size_t>             first;
                 auto                              draw  = cull.BeginDraw();
@@ -2362,6 +2521,7 @@ void main() {
                 key.Casters = shadows->StaticRevision;
                 if (!cache.Matches(key) && point && remainingPointFaces == 0)
                 {
+                    ++frame.Stats.PointFaces.Deferred;
                     // Copy the previous face (or its initialized clear depth) below.
                     // Do not publish the new key until the face has actually rendered.
                     ++view.ShadowStats.CacheMisses;
@@ -2457,6 +2617,8 @@ void main() {
                 }
                 else
                 {
+                    auto& work = point ? frame.Stats.PointFaces : spot ? frame.Stats.Spots : frame.Stats.Cascades;
+                    ++work.Cached;
                     stats.CacheHit      = true;
                     stats.CachedCasters = cache.Casters;
                     ++view.ShadowStats.CacheHits;

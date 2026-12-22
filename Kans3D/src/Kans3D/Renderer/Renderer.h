@@ -127,7 +127,7 @@ namespace Kans
         ScenePipeline(const char* name, const char* vertex, const char* fragment, bool sampled);
 
     private:
-        void CaptureProbeFace(RenderWorld&, UUID, glm::vec3, float, RenderHardware::Handle<RenderHardware::Texture>,
+        bool CaptureProbeFace(RenderWorld&, UUID, glm::vec3, float, RenderHardware::Handle<RenderHardware::Texture>,
                               uint32_t, const RenderView*, bool irradiance = false, Ref<const TextureAsset> previous = {});
         void PrepareIrradianceVolumes(struct RenderFrame&, ViewTarget&, FrameStatistics::VolumeStats&);
         RenderHardware::Handle<RenderHardware::ComputePipeline> m_ProjectSH;

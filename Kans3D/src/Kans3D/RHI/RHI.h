@@ -664,6 +664,7 @@ namespace Kans::RenderHardware
         uint64_t DrawCalls = 0, Triangles = 0,
                  IndirectDraws = 0; // Indirect arguments are GPU data; triangles cover direct draws only.
 #ifndef KS_DIST
+        uint64_t ShadowRenderingEnds = 0;
         DrawCategoryTotals Categories {};
 #endif
     };

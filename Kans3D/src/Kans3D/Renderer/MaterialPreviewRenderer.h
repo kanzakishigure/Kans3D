@@ -21,6 +21,7 @@ namespace Kans
         // Object rotation in radians: yaw about +Y, then pitch about +X.
         glm::vec2 Rotation {0.0f};
         float     Exposure = 0.8f;
+        std::optional<ClusterMode> ClusterCulling;
     };
     struct MaterialPreviewResult
     {

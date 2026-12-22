@@ -1320,6 +1320,7 @@ namespace Kans
         if (PropertyGrid::BeginCard("Render", ICON_FA_LAYER_GROUP, "Render"))
         {
             DrawClusterStatistics(result.Stats.Clusters);
+            DrawShadowClusterStatistics(result.Stats);
             if (PropertyGrid::BeginGroup("CPU"))
             {
                 PropertyGrid::Text("Sync / extract", ms(stats.WorldSyncExtractMilliseconds));

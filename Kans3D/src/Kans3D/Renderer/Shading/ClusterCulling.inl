@@ -68,7 +68,10 @@ void main(){
     commands[jobs*2+id]=cmd;
     commands[jobs*3+id]=Command(0,1,j.range.w,0,0,1);
     mat4 m=vp*inst.world;
-    if(j.section.w>=0 && clipped(m,j.section))return;
+    if(j.section.w>=0 && clipped(m,j.section)){
+        if((flags&4u)!=0){atomicAdd(tested,j.range.y);atomicAdd(frustum,j.range.y);}
+        return;
+    }
     vec4 eye=vec4(0);
     float det=determinant(mat3(inst.world));
     if(j.draw.w!=0 && abs(det)>1e-9){
@@ -326,6 +329,65 @@ void main(){
         ClusterDetail::Params Params {};
         GraphBuffer Table, State, Draws, Matrices, Transforms, Indices, Positions, Spheres, Args, Atlas, Source;
     };
+    static void AllocateWork(RenderGraph& graph, ClusterHistory& history, ClusterFrame& f,
+                             const std::shared_ptr<RenderHardware::Device>& device, bool reset,
+                             uint32_t samples, uint32_t capacity, size_t streamBytes, bool shadow = false)
+    {
+        using namespace RenderHardware;
+        using namespace ClusterDetail;
+        constexpr size_t header = 72;
+        auto& p = f.Params;
+        auto allocate  = [&](BufferRef& buffer, size_t size, BufferUsage usage, const char* name) {
+            if (!buffer || buffer->GetDesc().Bytes < size)
+                buffer = device->CreateBuffer({size, usage, MemoryUsage::DeviceLocal, name});
+            return graph.ImportBuffer(name, buffer);
+        };
+        p.Jobs = uint32_t(history.Items.size());
+        if (!history.Capacity)
+            history.Capacity = capacity ? capacity : history.Count;
+        p.Capacity   = (std::min)(history.Count, history.Capacity);
+        p.Pages      = history.Count;
+        p.Early      = p.Pages + 2 * history.Pages;
+        p.Late       = p.Early + 2 * p.Capacity;
+        p.Spill      = p.Late + 2 * p.Capacity;
+        size_t bytes = header + 4ull * (p.Spill + 2ull * (history.Count - p.Capacity));
+        if (!history.State || history.State->GetDesc().Bytes < bytes)
+            reset = true;
+        p.Flags = shadow ? 4 : !reset && samples == 1 ? 2 : 0;
+        f.State = allocate(history.State,
+                           bytes,
+                           BufferUsage::Storage | BufferUsage::CopySource | BufferUsage::CopyDestination,
+                           "Cluster work");
+        f.Args  = allocate(history.Args, 48, BufferUsage::Indirect | BufferUsage::CopyDestination, "Cluster dispatch");
+        f.Draws =
+            allocate(history.Draws, 96ull * p.Jobs, BufferUsage::Storage | BufferUsage::Indirect | BufferUsage::CopySource, "Cluster draws");
+        f.Matrices =
+            allocate(history.Matrices, 128ull * p.Jobs, BufferUsage::Storage | BufferUsage::Vertex, "Cluster matrices");
+        f.Transforms = allocate(history.Transforms, 80ull * p.Jobs, BufferUsage::Storage, "Cluster transforms");
+        f.Spheres =
+            allocate(history.Spheres, streamBytes ? 16ull * history.Count : 16, BufferUsage::Storage, "Cluster refit");
+        f.Indices = allocate(
+            history.Indices, 4ull * history.IndexCount, BufferUsage::Storage | BufferUsage::Index | BufferUsage::CopySource, "Cluster indices");
+        if (!history.Zero)
+        {
+            uint32_t init[18] = {0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1};
+            history.Zero      = device->CreateBuffer({header, BufferUsage::CopySource, MemoryUsage::Upload});
+            history.Zero->Write(0, init, header);
+        }
+        Upload(graph, shadow ? "Shadow reset cluster counters" : "Reset cluster counters", history.State, {{history.Zero, 0}});
+    }
+
+    // Main and shadow views consume the same GD2 counters without waiting for the GPU.
+    static ClusterStatistics ReadClusterCounters(const ClusterDetail::BufferRef& buffer, uint32_t* capacity = nullptr)
+    {
+        uint32_t w[18];
+        auto raw = buffer->Read(0, sizeof(w));
+        std::memcpy(w, raw.data(), sizeof(w));
+        if (capacity && w[17])
+            *capacity = (std::max)({*capacity, w[7], w[11]});
+        return {w[12], w[13], w[14], w[15], uint64_t(w[7]) + w[11], w[16], w[17]};
+    }
+
     void RenderFrame::PrepareClusters(RenderGraph& graph)
     {
         using namespace RenderHardware;
@@ -361,23 +423,17 @@ void main(){
         history.Size            = View.Viewport;
         history.Camera          = camera;
         history.Frame           = frame;
-        constexpr size_t header = 18 * sizeof(uint32_t);
         while (!history.Pending.empty() && history.Pending.front()->IsReadbackReady())
         {
-            auto     raw = history.Pending.front()->Read(0, header);
-            uint32_t w[18];
-            std::memcpy(w, raw.data(), header);
-            history.Latest = {w[12], w[13], w[14], w[15], uint64_t(w[7]) + w[11], w[16], w[17]};
-            if (View.ClusterCulling == ClusterMode::Auto && history.Samples < 3)
+            history.Latest = ReadClusterCounters(history.Pending.front(), &history.Capacity);
+            if (View.ClusterCulling == ClusterMode::Auto && history.Samples < ClusterFeedbackSamples)
                 ++history.Samples;
-            if (w[17])
-                history.Capacity = (std::max)({history.Capacity, w[7], w[11]});
             history.Pending.erase(history.Pending.begin());
         }
         // The first pyramid starts empty. Sample only after both phases have warmed up.
         // In pooled views the existing instance path already removes whole objects.
         // Recheck low-occlusion views periodically, or immediately on cuts/topology changes.
-        if (GpuCulling && history.Samples >= 3 && !history.Cooldown &&
+        if (GpuCulling && history.Samples >= ClusterFeedbackSamples && !history.Cooldown &&
             history.Latest.Occluded * 4 < history.Latest.Drawn)
         {
             history.Cooldown = 60;
@@ -516,54 +572,18 @@ void main(){
         p.Camera         = glm::vec4(camera, 1);
         if (View.Scene.sceneCamera.camera.GetProjectionMatrix()[3][3] != 0)
             p.Camera = glm::inverse(View.Scene.sceneCamera.viewMatrix) * glm::vec4(0, 0, -1, 0);
-        p.Jobs = uint32_t(items.size());
-        if (!history.Capacity)
-            history.Capacity = View.ClusterCapacity ? View.ClusterCapacity : history.Count;
-        p.Capacity   = (std::min)(history.Count, history.Capacity);
-        p.Pages      = history.Count;
-        p.Early      = p.Pages + 2 * history.Pages;
-        p.Late       = p.Early + 2 * p.Capacity;
-        p.Spill      = p.Late + 2 * p.Capacity;
-        size_t bytes = header + 4ull * (p.Spill + 2ull * (history.Count - p.Capacity));
-        if (!history.State || history.State->GetDesc().Bytes < bytes)
-            reset = true;
-        p.Flags = !reset && Samples == 1 ? 2 : 0;
-        f.State = allocate(history.State,
-                           bytes,
-                           BufferUsage::Storage | BufferUsage::CopySource | BufferUsage::CopyDestination,
-                           "Cluster work");
-        f.Args  = allocate(history.Args, 48, BufferUsage::Indirect | BufferUsage::CopyDestination, "Cluster dispatch");
-        f.Draws =
-            allocate(history.Draws, 96ull * p.Jobs, BufferUsage::Storage | BufferUsage::Indirect | BufferUsage::CopySource, "Cluster draws");
-        f.Matrices =
-            allocate(history.Matrices, 128ull * p.Jobs, BufferUsage::Storage | BufferUsage::Vertex, "Cluster matrices");
-        f.Transforms = allocate(history.Transforms, 80ull * p.Jobs, BufferUsage::Storage, "Cluster transforms");
-        f.Spheres =
-            allocate(history.Spheres, streamBytes ? 16ull * history.Count : 16, BufferUsage::Storage, "Cluster refit");
-        f.Indices = allocate(
-            history.Indices, 4ull * history.IndexCount, BufferUsage::Storage | BufferUsage::Index | BufferUsage::CopySource, "Cluster indices");
-        if (!history.Zero)
-        {
-            uint32_t init[18] = {0, 1, 1, 0, 0, 1, 1, 0, 0, 1, 1};
-            history.Zero      = device->CreateBuffer({header, BufferUsage::CopySource, MemoryUsage::Upload});
-            history.Zero->Write(0, init, header);
-        }
-        Upload(graph, "Reset cluster counters", history.State, {{history.Zero, 0}});
+        AllocateWork(graph, history, f, device, reset, Samples, View.ClusterCapacity, streamBytes);
     }
 
-    void RenderFrame::CullClusters(RenderGraph& graph, bool early)
+    static void DispatchClusters(RenderGraph& graph, ClusterHistory& history, ClusterFrame f,
+                                 std::shared_ptr<RenderHardware::Device> device, bool early, bool initialize,
+                                 GraphTexture pyramid, bool shadow = false)
     {
-        if (!Clusters)
-            return;
         using namespace ClusterDetail;
         using namespace RenderHardware;
-        auto  device  = GetDevice();
-        auto& history = *Output.Clusters;
-        auto  f       = *Clusters;
         auto  p       = f.Params;
         if (early)
             p.Flags |= 1;
-        const auto pyramid  = CameraCullDepth;
         const auto dispatch = [&](unsigned kind, const char* name, std::vector<GraphBuffer> buffers, size_t arg = 0) {
             const bool            hiz      = kind == 1;
             auto&                 pipeline = history.Pipelines[kind];
@@ -607,7 +627,7 @@ void main(){
                                                           sizeof(Params),
                                                           name});
             }
-            graph.AddPass(name, GraphPassKind::Compute, std::move(uses), [=, point = history.Point](auto& c) {
+            graph.AddPass(shadow ? std::string("Shadow ") + name : name, GraphPassKind::Compute, std::move(uses), [=, point = history.Point](auto& c) {
                 BindGroupDesc group {pipeline->GetDesc().GroupLayouts.front()};
                 for (uint32_t j = 0; j < buffers.size(); ++j)
                 {
@@ -630,12 +650,12 @@ void main(){
         };
         const auto publish = [&](size_t offset) {
             graph.AddPass(
-                "Cluster dispatch counts",
+                shadow ? "Shadow cluster dispatch counts" : "Cluster dispatch counts",
                 GraphPassKind::Transfer,
                 {{f.State, GraphAccess::TransferRead}, {f.Args, GraphAccess::TransferWrite}},
                 [=](auto& c) { c.Commands.CopyBuffer(c.Buffer(f.State), offset, c.Buffer(f.Args), offset, 12); });
         };
-        if (early || Samples > 1)
+        if (initialize)
         {
             dispatch(4, "Cluster instances", {f.Table, f.State, f.Draws, f.Transforms, f.Source, f.Matrices});
             publish(0);
@@ -657,13 +677,151 @@ void main(){
                 device->CreateBuffer({72, BufferUsage::CopyDestination, MemoryUsage::Readback, "Cluster counters"});
             history.Pending.push_back(readback);
             graph.AddPass(
-                "Read cluster counters",
+                shadow ? "Shadow read cluster counters" : "Read cluster counters",
                 GraphPassKind::Transfer,
                 {{f.State, GraphAccess::TransferRead},
                  {graph.ImportBuffer("Cluster counters", readback), GraphAccess::TransferWrite}},
                 [=](auto& c) { c.Commands.CopyBuffer(c.Buffer(f.State), 0, readback, 0, 72); },
                 true);
         }
+    }
+    void RenderFrame::CullClusters(RenderGraph& graph, bool early)
+    {
+        if (Clusters)
+            DispatchClusters(graph, *Output.Clusters, *Clusters, GetDevice(), early, early || Samples > 1, CameraCullDepth);
+    }
+
+    struct ShadowClusterStorage
+    {
+        ClusterHistory Work;
+        struct Sample
+        {
+            uint64_t Frame;
+            unsigned Kind;
+            ClusterDetail::BufferRef Buffer;
+            std::weak_ptr<uint32_t> LowSamples;
+        };
+        std::vector<Sample> Samples;
+    };
+
+    static auto& ShadowCounters(RenderFrame& frame, unsigned type)
+    {
+        auto& stats = frame.Stats;
+        return type == 0 ? stats.Cascades : type == 1 ? stats.Spots : stats.PointFaces;
+    }
+
+    void PollShadowClusters(RenderFrame& frame, const std::shared_ptr<ShadowClusterStorage>& storage)
+    {
+        if (!storage)
+            return;
+        auto& queue = storage->Samples;
+        uint64_t latest = 0;
+        size_t consumed = 0;
+        for (const auto& sample : queue)
+        {
+            if (!sample.Buffer->IsReadbackReady())
+                break;
+            if (sample.Frame != latest)
+            {
+                latest = sample.Frame;
+                for (unsigned type = 0; type < 3; ++type)
+                    ShadowCounters(frame, type).Counts = {};
+            }
+            const auto result = ReadClusterCounters(sample.Buffer);
+            auto& counts = ShadowCounters(frame, sample.Kind).Counts;
+            counts.Tested += result.Tested;
+            counts.Frustum += result.Frustum;
+            counts.Backface += result.Backface;
+            counts.Drawn += result.Drawn;
+            counts.Triangles += result.Triangles;
+            // Old readbacks lose their owner when a light or caster changes.
+            if (auto low = sample.LowSamples.lock(); low && *low < ClusterFeedbackSamples && result.Tested)
+                *low = result.Frustum * 4 < result.Tested ? *low + 1 : 0;
+            ++consumed;
+        }
+        queue.erase(queue.begin(), queue.begin() + consumed);
+    }
+
+    ShadowClusterDraw CullShadowClusters(RenderGraph& graph, RenderFrame& frame,
+                                         std::shared_ptr<ShadowClusterStorage>& storage, GraphBuffer source,
+                                         const std::vector<ShadowClusterInput>& inputs, glm::mat4 matrix, glm::vec4 eye,
+                                         unsigned kind, std::vector<GraphUse>& uses, const std::shared_ptr<uint32_t>& lowSamples)
+    {
+        using namespace ClusterDetail;
+        using namespace RenderHardware;
+        if (!storage)
+            storage = std::make_shared<ShadowClusterStorage>();
+        auto& h = storage->Work;
+        auto device = frame.GetDevice();
+        auto serial = frame.Output.GetFrameNumber();
+        // The graph orders each index/vertex/indirect consumer before reuse of the same scratch buffers.
+        // Tables are immutable per submission since recording precedes execution.
+        h.Items.clear();
+        h.Pages = h.Count = h.Capacity = 0;
+        h.IndexCount = 0;
+        auto& atlas = h.Geometry;
+        std::vector<Copy> positions;
+        size_t positionBytes = 0;
+        for (auto& input : inputs)
+        {
+            auto& mesh = *input.Mesh;
+            auto range = mesh.MeshletRanges[input.Lod * mesh.Sections.size() + input.Section];
+            Item item {};
+            item.Streams = atlas.Add(mesh);
+            item.Range = {range.FirstIndex, range.IndexCount, h.Count, uint32_t(h.IndexCount)};
+            item.Draw = {input.Slot, input.VertexOffset, uint32_t(h.Items.size()), uint32_t(input.Cone && !mesh.Deformed)};
+            item.Section = glm::vec4(0, 0, 0, -1);
+            const auto& bounds = mesh.Sections[input.Section].LocalBounds;
+            if (!mesh.Deformed && !input.Positions && bounds.IsValid())
+                item.Section = glm::vec4(bounds.Center(), glm::distance(bounds.Min, bounds.Max) * .50001f);
+            item.Skin.z = mesh.Deformed ? 1u : 0u;
+            if (input.Positions)
+            {
+                item.Skin = {uint32_t(positionBytes / 4), input.Stride / 4, 0, 0};
+                positions.push_back({input.Positions, positionBytes});
+                positionBytes += input.Positions->GetDesc().Bytes;
+            }
+            h.Items.push_back(item);
+            h.Count += range.IndexCount;
+            h.Pages += (range.IndexCount + 63) / 64;
+            h.IndexCount += mesh.IndexRange(input.Section, input.Lod).IndexCount;
+        }
+        if (!atlas.Buffer || atlas.Buffer->GetDesc().Bytes < atlas.Bytes)
+        {
+            if (atlas.Buffer)
+                atlas.Uploads.insert(atlas.Uploads.begin(), {atlas.Buffer, 0});
+            atlas.Buffer = device->CreateBuffer({atlas.Bytes, BufferUsage::Storage | BufferUsage::CopyDestination |
+                                                  BufferUsage::CopySource, MemoryUsage::DeviceLocal, "Shadow cluster geometry"});
+        }
+        Upload(graph, "Upload shadow cluster geometry", atlas.Buffer, std::move(atlas.Uploads));
+        atlas.Uploads.clear();
+        auto size = h.Items.size() * sizeof(Item);
+        h.Table = device->CreateBuffer({size, BufferUsage::Storage, MemoryUsage::Upload, "Shadow cluster table"});
+        h.Table->Write(0, h.Items.data(), size);
+        ClusterFrame f;
+        f.Table = graph.ImportBuffer("Shadow cluster table", h.Table);
+        f.Atlas = graph.ImportBuffer("Shadow cluster geometry", atlas.Buffer);
+        f.Source = source;
+        f.Params.ViewProjection = matrix;
+        f.Params.Camera = eye;
+        if (positionBytes)
+        {
+            if (!h.Positions || h.Positions->GetDesc().Bytes < positionBytes)
+                h.Positions = device->CreateBuffer({positionBytes, BufferUsage::Storage | BufferUsage::CopyDestination,
+                                                    MemoryUsage::DeviceLocal, "Shadow cluster positions"});
+            f.Positions = graph.ImportBuffer("Shadow cluster positions", h.Positions);
+            Upload(graph, "Shadow gather positions", h.Positions, std::move(positions));
+        }
+        AllocateWork(graph, h, f, device, true, 1, 0, positionBytes, true);
+        DispatchClusters(graph, h, f, device, false, true, GraphTexture(-1), true);
+        storage->Samples.push_back({serial, kind, std::move(h.Pending.back()), lowSamples});
+        h.Pending.pop_back();
+        ++ShadowCounters(frame, kind).Runs;
+        ShadowCounters(frame, kind).Dispatches += positionBytes ? 4 : 3;
+        uses.push_back({f.Draws, GraphAccess::IndirectRead});
+        uses.push_back({f.Indices, GraphAccess::IndexRead});
+        uses.push_back({f.Matrices, GraphAccess::VertexRead});
+        return {{{h.Matrices, 0}, h.Draws, 0, 20, uint32_t(inputs.size()), 24}, h.Indices};
     }
     void RenderFrame::BindClusters(size_t index, MaterialPassData& data, bool velocity)
     {

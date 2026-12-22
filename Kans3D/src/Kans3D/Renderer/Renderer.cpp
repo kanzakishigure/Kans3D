@@ -816,7 +816,8 @@ namespace Kans
                 const auto* gpuCulling    = std::getenv("KANS_GPU_MESH_CULLING");
                 const auto  cullingSwitch = gpuCulling ? std::string_view(gpuCulling) : std::string_view();
                 const bool  useGpuCulling =
-                    view.GpuCulling.value_or(cullingSwitch == "1" || rendering->View.Draws.size() >= 128);
+                    view.GpuCulling.value_or(cullingSwitch == "1" || view.ClusterCulling == ClusterMode::On ||
+                                             rendering->View.Draws.size() >= 128);
                 if (useGpuCulling && view.Pipeline == "Forward" && frame.Samples == 1 && cullingSwitch != "0" &&
                     m_Device->GetIndirectCapabilities().DrawCount)
                 {

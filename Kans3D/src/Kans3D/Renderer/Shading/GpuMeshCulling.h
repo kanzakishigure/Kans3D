@@ -7,6 +7,14 @@
 namespace Kans
 {
     struct Bounds;
+    struct ShadowClusterInput
+    {
+        const struct GpuMesh* Mesh;
+        uint32_t Slot, Section, Lod, VertexOffset;
+        bool Cone;
+        RenderHardware::Handle<RenderHardware::Buffer> Positions;
+        uint32_t Stride = 0;
+    };
 
     struct GpuMeshInstance
     {
@@ -156,6 +164,17 @@ namespace Kans
         bool                                           m_ReusesBatchTable = false;
         friend class GpuMeshCulling;
     };
+
+    struct ShadowClusterDraw
+    {
+        GpuMeshCullPass::Draw Draw;
+        RenderHardware::Handle<RenderHardware::Buffer> Indices;
+    };
+    inline constexpr uint32_t ClusterFeedbackSamples = 3;
+    void PollShadowClusters(struct RenderFrame&, const std::shared_ptr<struct ShadowClusterStorage>&);
+    ShadowClusterDraw CullShadowClusters(RenderGraph&, struct RenderFrame&, std::shared_ptr<struct ShadowClusterStorage>&,
+                                         GraphBuffer, const std::vector<ShadowClusterInput>&, glm::mat4, glm::vec4,
+                                         unsigned, std::vector<GraphUse>&, const std::shared_ptr<uint32_t>&);
 
     class GpuMeshCulling
     {
