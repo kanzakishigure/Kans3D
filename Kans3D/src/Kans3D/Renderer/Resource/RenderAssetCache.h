@@ -98,6 +98,7 @@ namespace Kans
 
     struct BindlessMaterial
     {
+        uint8_t Features = 15;
         bool UsesSurfaceMaps = true, Transmission = false;
         uint32_t BaseColorTexture = 0, EmissionTexture = 0;
         float AlphaFactor = 1;
@@ -153,6 +154,7 @@ namespace Kans
         };
         std::vector<MaterialUniformBlock>                  Defaults;
         std::vector<ParameterSlot>                         ParameterSlots;
+        uint8_t StandardFeatures(const InstanceMaterialParameters* drivers = nullptr) const;
         bool UsesSurfaceMaps() const;
         bool UsesTransmission() const;
         GpuMaterialBindings                                Snapshot() const
@@ -250,6 +252,11 @@ namespace Kans
         void BeginFrame(uint64_t unusedFrames = 600);
         void BeginTextureStreaming(bool lowQuality);
         bool IsStreamingTextures() const { return m_TextureStreaming.Active(); }
+        bool ForceStandardUber = false;
+        struct StandardUsage
+        {
+            uint32_t Requested = 0, Specialized = 0, Fallback = 0;
+        } StandardVariants;
         bool                  AsyncMaterialPipelines() const { return m_AsyncMaterialPipelines; }
         void                  SetAsyncMaterialPipelines(bool value) { m_AsyncMaterialPipelines = value; }
         void                  SetHeadlessTextureWarmup(bool value) { m_HeadlessTextureWarmup = value; }

@@ -634,6 +634,36 @@ namespace Kans
             return false;
         if (!data.Geometry && (!data.VertexSource || data.ParticleMesh))
             mesh.EnsureBuffers();
+        if (data.StandardMask < 15 && !cache.ForceStandardUber)
+        {
+            // Clone the complete, already transformed pipeline state (including fog, skinning
+            // and attachment rewrites). The owning shader retains the original pipeline.
+            const auto bit = 1u << data.StandardMask;
+            cache.StandardVariants.Requested |= bit;
+            auto& variant = shader.StandardVariants[{pipeline.get(), data.StandardMask}];
+            if (!variant.Ready)
+            {
+                if (!variant.Pending.valid())
+                {
+                    auto desc = pipeline->GetDesc();
+                    desc.FragmentConstant = data.StandardMask;
+                    desc.DebugName += "/Features/" + std::to_string(data.StandardMask);
+                    variant.Pending = device->CompilePipeline(desc);
+                }
+                else if (variant.Pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+                {
+                    variant.Ready = variant.Pending.get();
+                    variant.Pending = {};
+                }
+            }
+            if (variant.Ready)
+            {
+                pipeline = variant.Ready;
+                cache.StandardVariants.Specialized |= bit;
+            }
+            else
+                cache.StandardVariants.Fallback |= bit;
+        }
         commands->BindPipeline(pipeline);
         if (data.UniformStorage)
         {

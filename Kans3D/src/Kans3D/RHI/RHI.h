@@ -514,6 +514,8 @@ namespace Kans::RenderHardware
         Format DepthStencilFormat = Format::Depth32Float;
         uint32_t Samples            = 1;
         bool     AlphaToCoverage    = false;
+        // Optional fragment specialization constant 0. UINT32_MAX uses the module default.
+        uint32_t FragmentConstant = UINT32_MAX;
         std::string DebugName {};
     };
     class Pipeline : public Resource

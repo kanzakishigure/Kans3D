@@ -612,6 +612,7 @@ namespace Kans
             (data.ClusterIndices && (m_Data.IndirectOffset + m_Data.IndirectCommands * m_Data.IndirectStride != data.IndirectOffset ||
              uint64_t(m_Data.IndirectCommands) + data.IndirectCommands > m_Cull->MaxDrawCount())) ||
             m_Draw.Commands == m_Cull->MaxDrawCount() || m_Data.BindlessGroup != data.BindlessGroup ||
+            m_Data.StandardMask != data.StandardMask ||
             (!bindless && m_Data.MaterialGroup != data.MaterialGroup) || m_ObjectRender != render ||
             m_Data.Render.TemporalResponse != data.Render.TemporalResponse || m_Data.FrameOffset != data.FrameOffset ||
             m_Data.DepthProgram != data.DepthProgram || m_Data.PrepassCovered != data.PrepassCovered ||
@@ -653,6 +654,7 @@ namespace Kans
 #ifdef TRACY_ENABLE
         ZoneNamedN(grouping, "Group scene instances", true);
 #endif
+        const bool specialize = bindless && Assets() && !Assets()->ForceStandardUber;
         // Moving a draw across different bindings can change the winner at equal depth.
         // Find overlapping bounds once and preserve their original submission order.
         using Box                = DrawPreparationCache::Box;
@@ -797,7 +799,9 @@ namespace Kans
                                    uint32_t(bindless && CameraMaterial(item.DrawIndex)) << 7 |
                                    uint32_t(draw.ViewMode) << 8 | uint32_t(draw.Stencil) << 16 |
                                    uint32_t(draw.ReceiveShadows) << 20 | uint32_t(velocityVisible(draw)) << 21 |
-                                   uint32_t(draw.Ready) << 22;
+                                   uint32_t(draw.Ready) << 22 |
+                                   (specialize && CameraMaterial(item.DrawIndex) ?
+                                        uint32_t(CameraMaterial(item.DrawIndex)->Features) << 23 : 0u);
                     input.Render |= renderFlags(draw.Render) << 16;
                 }
                 inputs.push_back(input);
@@ -863,7 +867,8 @@ namespace Kans
                 uint32_t(surface != nullptr) << 17 | uint32_t(draw.GpuCull) << 18 | uint32_t(bool(material)) << 19 |
                 (material ?
                      uint32_t(draw.Render.AlphaMode) << 20 | uint32_t(draw.Render.DoubleSided) << 24 |
-                         uint32_t(draw.Render.ReceiveShadows) << 25 | uint32_t(draw.Render.TemporalResponse) << 26 :
+                         uint32_t(draw.Render.ReceiveShadows) << 25 | uint32_t(draw.Render.TemporalResponse) << 26 |
+                         (specialize ? uint32_t(material->Features) << 28 : 0u) :
                      0);
             groupByOrder[i] = batches.Add(i,
                                           {draw.InstanceMesh,
@@ -912,8 +917,9 @@ namespace Kans
                 continue;
             }
             const auto*    material      = bindless ? CameraMaterial(item.DrawIndex) : nullptr;
-            const uint32_t variant       = uint32_t(draw->GpuCull) | uint32_t(bool(material)) << 1 |
-                                           uint32_t(surfaces && surfaces->Get(item.DrawIndex)) << 2;
+            const uint32_t variant       = MaterialVariant(draw->GpuCull, bool(material),
+                                                           surfaces && surfaces->Get(item.DrawIndex),
+                                                           specialize && material ? material->Features : 0);
             const uint32_t pipelineState = uint32_t(item.Render.DoubleSided) | uint32_t(item.Render.AlphaMode) << 1 |
                                            uint32_t(item.Render.TemporalResponse) << 5 | uint32_t(draw->Stencil) << 8;
             const auto pipeline =
@@ -1234,6 +1240,8 @@ namespace Kans
                 objects->Write(objectUniform.Offset, &object, sizeof(object));
             }
             MaterialPassData pass;
+            if (primary && !Assets()->ForceStandardUber && IsStandardShader(bindings->Shader))
+                pass.StandardMask = bindless ? bindless->Features : bindings->StandardFeatures(draw.Parameters.get());
             if (!gpu && !batch.Rest.empty())
             {
                 pass.Instances = UploadInstanceMatrices(*UniformStorage, *GetDevice(), batch, matrices, [&](size_t i) {

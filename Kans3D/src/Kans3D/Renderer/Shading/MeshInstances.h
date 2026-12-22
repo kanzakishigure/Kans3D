@@ -112,6 +112,11 @@ namespace Kans
         }
     }
 
+    constexpr uint32_t MaterialVariant(bool culled, bool bindless, bool surface, uint8_t features)
+    {
+        return uint32_t(culled) | uint32_t(bindless) << 1 | uint32_t(surface) << 2 | uint32_t(features) << 3;
+    }
+
     constexpr uint64_t MaterialSortKey(uint32_t variant, uint32_t pipeline, uint32_t material, uint32_t mesh)
     {
         return uint64_t((std::min)(variant, 0xffu)) << 56 | uint64_t((std::min)(pipeline, 0xffffu)) << 40 |

@@ -905,6 +905,8 @@ struct VKPipeline final : Pipeline
         Check(vkCreatePipelineLayout(device, &layout, nullptr, &Layout));
         try
         {
+            const VkSpecializationMapEntry entry {0, 0, sizeof(uint32_t)};
+            const VkSpecializationInfo specialization {1, &entry, sizeof(uint32_t), &Desc.FragmentConstant};
             std::vector<VkPipelineShaderStageCreateInfo> stages;
             for (size_t i = 0; i < shader->Modules.size(); ++i)
             {
@@ -912,6 +914,8 @@ struct VKPipeline final : Pipeline
                 stage.stage  = shader->Stages[i];
                 stage.module = shader->Modules[i];
                 stage.pName  = shader->EntryPoints[i].c_str();
+                if (stage.stage == VK_SHADER_STAGE_FRAGMENT_BIT && Desc.FragmentConstant != UINT32_MAX)
+                    stage.pSpecializationInfo = &specialization;
                 stages.push_back(stage);
             }
             std::vector<VkVertexInputBindingDescription> bindings;
@@ -1034,6 +1038,10 @@ struct VKPipeline final : Pipeline
             create.layout              = Layout;
             if (Desc.DebugName.empty())
                 Desc.DebugName = shader->DebugName;
+            const bool capture = Memory.Owner->Native.CaptureRayStats &&
+                                 Desc.DebugName.find("Standard") != std::string::npos;
+            if (capture)
+                create.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
             const auto result = InjectPipelineFailure(*Memory.Owner, Desc.DebugName) ? VK_ERROR_UNKNOWN : [&] {
                 KANS_PROFILE_SCOPE("Compile graphics pipeline");
                 KANS_PROFILE_TEXT(shader->DebugName.data(), shader->DebugName.size());
@@ -1044,6 +1052,31 @@ struct VKPipeline final : Pipeline
                 return vkCreateGraphicsPipelines(device, Memory.Owner->PipelineCache, 1, &create, nullptr, &Native);
             }();
             CheckPipeline(result, Desc.DebugName, *shader);
+            if (capture)
+            {
+                VkPipelineInfoKHR request {VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, nullptr, Native};
+                uint32_t count = 0;
+                const auto query = KANS_RT(*Memory.Owner, vkGetPipelineExecutablePropertiesKHR);
+                const auto stats = KANS_RT(*Memory.Owner, vkGetPipelineExecutableStatisticsKHR);
+                if (query(device, &request, &count, nullptr) == VK_SUCCESS && count)
+                {
+                    std::vector<VkPipelineExecutablePropertiesKHR> props(count, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR});
+                    if (query(device, &request, &count, props.data()) == VK_SUCCESS)
+                        for (uint32_t i = 0; i < count; ++i)
+                        {
+                            if (!(props[i].stages & VK_SHADER_STAGE_FRAGMENT_BIT)) continue;
+                            VkPipelineExecutableInfoKHR item {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, nullptr, Native, i};
+                            uint32_t n = 0;
+                            if (stats(device, &item, &n, nullptr) != VK_SUCCESS || !n) continue;
+                            std::vector<VkPipelineExecutableStatisticKHR> values(n, {VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR});
+                            if (stats(device, &item, &n, values.data()) == VK_SUCCESS)
+                                for (const auto& value : values)
+                                    if (value.format == VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR)
+                                        std::printf("Fragment %s %s %llu\n", Desc.DebugName.c_str(), value.name,
+                                                    static_cast<unsigned long long>(value.value.u64));
+                        }
+                }
+            }
             NameObject(*Memory.Owner, VK_OBJECT_TYPE_PIPELINE, (uint64_t)Native, Desc.DebugName);
             ++Memory.Owner->PipelineCreations;
             Memory.Delete = [device, pipeline = Native, nativeLayout = Layout] {

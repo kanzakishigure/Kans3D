@@ -650,6 +650,21 @@ namespace Kans
             material, std::get<std::vector<ShaderStageReflection>>(reflection), shader.Domain, std::move(device));
     }
 
+    uint8_t GpuMaterialBindings::StandardFeatures(const InstanceMaterialParameters* drivers) const
+    {
+        uint8_t features = 0;
+        for (const auto& slot : ParameterSlots)
+        {
+            float value[4] {};
+            std::memcpy(value, Defaults[slot.Block].Bytes.data() + slot.Offset, slot.Components * sizeof(float));
+            features |= StandardParameterFeature(slot.Name, value);
+        }
+        if (drivers)
+            for (const auto& driver : *drivers)
+                features |= StandardParameterFeature(driver.Parameter);
+        return features;
+    }
+
     bool GpuMaterialBindings::UsesTransmission() const
     {
         for (const auto& slot : ParameterSlots)
@@ -1787,6 +1802,7 @@ namespace Kans
                 return {};
             auto material          = std::make_shared<BindlessMaterial>();
             material->Index        = next->Slot.Index;
+            material->Features = bindings.StandardFeatures();
             material->UsesSurfaceMaps = bindings.UsesSurfaceMaps();
             material->Transmission = bindings.UsesTransmission();
             material->BaseColorTexture = row.Textures[0];

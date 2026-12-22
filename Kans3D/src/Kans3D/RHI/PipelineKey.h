@@ -14,6 +14,7 @@ namespace Kans::RenderHardware::Detail
         add(d.PushConstantBytes);
         add(d.Samples);
         add(d.AlphaToCoverage);
+        add(d.FragmentConstant);
         add(d.Primitive);
         add(d.Rasterizer.Cull);
         add(d.Rasterizer.Front);

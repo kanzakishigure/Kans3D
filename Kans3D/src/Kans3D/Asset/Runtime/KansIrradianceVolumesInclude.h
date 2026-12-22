@@ -54,37 +54,46 @@ vec3 KansAtlas(int id,vec3 d,bool moments) {
     return mix(mix(KansTexel(b,moments),KansTexel(b+stepSize,moments),f.x),
                mix(KansTexel(row,moments),KansTexel(row+stepSize,moments),f.x),f.y);
 }
+vec4 KansCorner(KansVolume v,vec3 local,vec3 normal,vec3 offset,vec3 last,vec3 q,vec3 f,int first,ivec3 stride,int j) {
+    ivec3 bit=ivec3(j,j>>1,j>>2)&1;
+    vec3 tri=mix(1.-f,f,vec3(bit));
+    float w=tri.x*tri.y*tri.z;
+    ivec3 p=ivec3(q)+bit;
+    int id=first+bit.x*stride.x+bit.y*stride.y+bit.z*stride.z;
+    vec4 state=KansState(id);
+    vec3 delta=mat3(v.basis)*((vec3(p)-.5*last)*v.extentSpacing.w-local)+state.xyz;
+    float wrap=.5+.5*dot(normal,delta/max(length(delta),1e-6));
+    vec3 toPoint=offset-delta;
+    vec2 m=KansAtlas(id,toPoint,true).xy;
+    // Cap grazing-ray uncertainty and retain the unbiased receiver distance
+    // to suppress probes across thin walls.
+    float sigma=.05*v.extentSpacing.w;
+    float variance=max(1e-5,min(sigma*sigma,m.y-m.x*m.x));
+    float excess=max(0.,max(length(delta),length(toPoint))-m.x);
+    float visibility=variance/(variance+excess*excess);
+    float confidence=(.05+wrap*wrap)*visibility*visibility*visibility;
+    float attenuation=min(1.,confidence/.2);
+    w*=max(1e-8,confidence*attenuation*attenuation);
+    vec4 contribution=w*vec4(KansAtlas(id,normal,false),1);
+    return state.w>0. && w>0.?contribution:vec4(0);
+}
 vec4 KansDynamic(KansVolume v,vec3 local,vec3 normal,vec3 offset) {
     vec3 last=vec3(v.gridOrder.xyz-1);
     vec3 q=clamp((local+mat3(v.inverseBasis)*offset)/v.extentSpacing.w+.5*last,vec3(0),last);
     vec3 f=fract(q);
+    // The physical grid wraps independently on each axis. A stride can
+    // be negative at a wrap or zero at the clamped outer boundary.
+    ivec3 origin=ivec3(q);
+    ivec3 upper=min(origin+1,v.gridOrder.xyz-1);
+    int first=KansProbeIndex(v,origin);
+    ivec3 stride=ivec3(KansProbeIndex(v,ivec3(upper.x,origin.yz)),
+                       KansProbeIndex(v,ivec3(origin.x,upper.y,origin.z)),
+                       KansProbeIndex(v,ivec3(origin.xy,upper.z)))-first;
     vec4 sum=vec4(0);
-    for(int j=0;j<8;++j) {
-        ivec3 bit=ivec3(j,j>>1,j>>2)&1;
-        vec3 tri=mix(1.-f,f,vec3(bit));
-        float w=tri.x*tri.y*tri.z;
-        if(w<=0.) continue;
-        ivec3 p=ivec3(q)+bit;
-        int id=KansProbeIndex(v,p);
-        vec4 state=KansState(id);
-        if(state.w<=0.) continue;
-        vec3 delta=mat3(v.basis)*((vec3(p)-.5*last)*v.extentSpacing.w-local)+state.xyz;
-        float wrap=.5+.5*dot(normal,delta/max(length(delta),1e-6));
-        vec3 toPoint=offset-delta;
-        vec2 m=KansAtlas(id,toPoint,true).xy;
-        // A grazing footprint can mix a nearby partition with much longer
-        // rays. Bound uncertainty in cell units and keep the receiver bias
-        // from shortening the visibility ray towards a light across the wall.
-        float sigma=.05*v.extentSpacing.w;
-        float variance=max(1e-5,min(sigma*sigma,m.y-m.x*m.x));
-        float excess=max(0.,max(length(delta),length(toPoint))-m.x);
-        float visibility=variance/(variance+excess*excess);
-        // Suppress uncertain, grazing probes before trilinear interpolation. Applying
-        // the threshold to w would also sharpen the cell boundaries.
-        float confidence=(.05+wrap*wrap)*visibility*visibility*visibility;
-        float attenuation=min(1.,confidence/.2);
-        w*=max(1e-8,confidence*attenuation*attenuation);
-        sum+=w*vec4(KansAtlas(id,normal,false),1);
+    // Issue independent fetches in pairs, retaining the original summation order.
+    for(int j=0;j<8;j+=2) {
+        sum+=KansCorner(v,local,normal,offset,last,q,f,first,stride,j+0);
+        sum+=KansCorner(v,local,normal,offset,last,q,f,first,stride,j+1);
     }
     return sum;
 }

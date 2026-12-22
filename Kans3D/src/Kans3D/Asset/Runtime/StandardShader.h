@@ -4,6 +4,29 @@
 
 namespace Kans
 {
+    enum StandardFeature : uint8_t
+    {
+        StandardCoat = 1, StandardSheen = 2, StandardTransmission = 4, StandardDetail = 8,
+        StandardAll = 15
+    };
+
+    // Maps modulate these weights. A texture alone cannot activate a zero weight.
+    inline uint8_t StandardParameterFeature(std::string_view name, const float* value = nullptr)
+    {
+        if (!value)
+        {
+            if (name.substr(0, 9) == "Clearcoat") return StandardCoat;
+            if (name.substr(0, 5) == "Sheen") return StandardSheen;
+            if (name.substr(0, 12) == "Transmission") return StandardTransmission;
+            if (name.substr(0, 6) == "Detail") return StandardDetail;
+        }
+        else if (name == "ClearcoatStrength" && value[0] > 0) return StandardCoat;
+        else if (name == "SheenColor" && (value[0] > 0 || value[1] > 0 || value[2] > 0)) return StandardSheen;
+        else if (name == "TransmissionEnabled" && value[0] >= .5f) return StandardTransmission;
+        else if (name == "DetailNormalStrength" && value[0] > 0) return StandardDetail;
+        return 0;
+    }
+
     // Reserved engine identity, never a project dependency or file.
     [[nodiscard]] AssetID                      StandardShaderID();
     [[nodiscard]] AssetID                      SixWaySmokeShaderID();

@@ -1321,6 +1321,30 @@ namespace Kans
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Shaders appear here once imported. Import a .shaderprog (surface or vertex + fragment)\n"
                               "that follows the material contract, e.g. assets/shaders/Toon/Toon.shaderprog.");
+        if (IsStandardShader(shownShader) && PropertyGrid::Row("Shader variant"))
+        {
+            uint8_t mask = 0;
+            const auto* parent = IsInstance() ? ParentEffective() : nullptr;
+            const auto collect = [&](const MaterialSource& source) {
+                for (const auto& [key, values] : source.Parameters)
+                {
+                    if (&source == parent && m_Source.Parameters.count(key))
+                        continue;
+                    float value[4] {};
+                    for (size_t i = 0; i < values.size() && i < 4; ++i)
+                        value[i] = static_cast<float>(values[i]);
+                    mask |= StandardParameterFeature(key, value);
+                }
+            };
+            if (parent) collect(*parent);
+            collect(m_Source);
+            std::string label = "Base";
+            if (mask & StandardCoat) label += ", Clear coat";
+            if (mask & StandardSheen) label += ", Sheen";
+            if (mask & StandardTransmission) label += ", Transmission";
+            if (mask & StandardDetail) label += ", Detail";
+            ImGui::TextWrapped("%s", label.c_str());
+        }
     }
 
     void MaterialEditorPanel::DrawStatus()

@@ -80,6 +80,12 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Shader> PrepareStandardDepthNormals(bool skinned,
                                                                                    bool reflections = false) const;
         RenderHardware::Handle<RenderHardware::Shader> PrepareBindlessStandard(bool depth, bool reflections) const;
+        struct StandardVariant
+        {
+            RenderHardware::Handle<RenderHardware::Pipeline> Ready;
+            std::shared_future<RenderHardware::Handle<RenderHardware::Pipeline>> Pending;
+        };
+        mutable std::map<std::pair<const RenderHardware::Pipeline*, uint8_t>, StandardVariant> StandardVariants;
         mutable std::map<uint64_t, RenderHardware::Handle<RenderHardware::Pipeline>> BindlessPipelines;
         RenderHardware::Handle<RenderHardware::Shader>
         PrepareDepthOnlyPrepass(size_t pass, bool skinned, bool smoothNormalFallback = false) const;

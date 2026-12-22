@@ -127,6 +127,12 @@ layout(location = 0) out vec4 o_Color;
 #include <Kans3D/SurfaceFrame.glsl>
 #endif
 #include <Kans3D/SurfaceDetail.glsl>
+#ifdef KANS_RAY_TRACING
+#define KANS_STANDARD_FEATURE(bit) true
+#else
+layout(constant_id = 0) const uint kans_StandardFeatures = 15u;
+#define KANS_STANDARD_FEATURE(bit) ((kans_StandardFeatures & bit) != 0u)
+#endif
 vec3 StandardDecode(vec3 mapped, float strength)
 {
     // BC5 supplies zero for the missing blue channel.
@@ -152,7 +158,7 @@ vec3 StandardNormal(vec2 uv)
     if (basis[0] == vec3(0)) return basis[2];
     vec3 mapped = StandardDecode(STANDARD_SAMPLE(NormalMap).xyz*2-1,KANS_STANDARD_PARAMETERS.NormalStrength);
     float strength = KANS_STANDARD_PARAMETERS.DetailNormalStrength;
-    if (strength > 0) {
+    if (KANS_STANDARD_FEATURE(8u) && strength > 0) {
         vec2 tile = KANS_STANDARD_PARAMETERS.DetailUVTiling;
         vec3 detail = textureGrad(DetailNormalMap,uv*tile,dx*tile,dy*tile).xyz*2-1;
         mapped = KansBlendDetailNormal(mapped,StandardDecode(detail,strength));
@@ -248,17 +254,17 @@ KansSurface Surface(KansSurfaceInput i)
     s.AO = ao;
     s.Wetness = surfaceWetness;
     s.Puddle = puddle;
-    if (KANS_STANDARD_PARAMETERS.TransmissionEnabled >= .5)
+    if (KANS_STANDARD_FEATURE(4u) && KANS_STANDARD_PARAMETERS.TransmissionEnabled >= .5)
         s.Transmission = KANS_STANDARD_PARAMETERS.TransmissionColor *
                            KANS_STANDARD_PARAMETERS.TransmissionStrength * STANDARD_SAMPLE(TransmissionMap).rgb;
 #ifndef KANS_PARTICLE_DIFFUSE_ONLY
-    if (KANS_STANDARD_PARAMETERS.ClearcoatStrength > 0) {
+    if (KANS_STANDARD_FEATURE(1u) && KANS_STANDARD_PARAMETERS.ClearcoatStrength > 0) {
         vec2 coat = STANDARD_SAMPLE(ClearcoatMap).rg;
         s.Coat = KANS_STANDARD_PARAMETERS.ClearcoatStrength * coat.r;
         s.CoatRoughness = KANS_STANDARD_PARAMETERS.ClearcoatRoughness * coat.g;
         s.CoatNormal = StandardCoatNormal(uv);
     }
-    if (any(greaterThan(KANS_STANDARD_PARAMETERS.SheenColor,vec3(0)))) {
+    if (KANS_STANDARD_FEATURE(2u) && any(greaterThan(KANS_STANDARD_PARAMETERS.SheenColor,vec3(0)))) {
         vec4 sheen = STANDARD_SAMPLE(SheenMap);
         s.Sheen = KANS_STANDARD_PARAMETERS.SheenColor * sheen.rgb;
         s.SheenRoughness = KANS_STANDARD_PARAMETERS.SheenRoughness * sheen.a;
