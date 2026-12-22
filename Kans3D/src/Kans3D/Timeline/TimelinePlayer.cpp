@@ -238,6 +238,7 @@ namespace Kans
                 {
                     instance->TimelineDesiredAge = state.WasDesiredAge;
                     instance->Deactivate();
+                    scene.GetVfxWorld().ReleaseTimelinePreview(state.Entity);
                 }
         }
         struct Entry
@@ -444,11 +445,8 @@ namespace Kans
             if (b.Kind == TimelineBindingKind::Possessable)
             {
                 auto found = Component()->Bindings.find(b.ID);
-                if (found == Component()->Bindings.end() || !CaptureEntity(found->second))
-                {
-                    m_State.reset();
-                    return Fail("unresolved binding " + b.ID);
-                }
+                if (found != Component()->Bindings.end() && m_Scene.GetEntityByUUID(found->second))
+                    CaptureEntity(found->second);
             }
         for (const auto& track : m_Source->GetData().Properties)
             if (const auto names = MaterialParameterPath(track.Path))
@@ -457,10 +455,7 @@ namespace Kans
                 const auto* parameter = m_Scene.FindMaterialParameter(names->first, names->second);
                 if (!parameter || (track.UseTimelineTime && parameter->Type != MaterialParameterType::Scalar) ||
                     !TimelineProperty(m_Scene, {}, track.Path, base, false))
-                {
-                    m_State.reset();
-                    return Fail("invalid collection property " + track.Path);
-                }
+                    continue;
                 m_State->MaterialParameters.emplace(track.Path, base);
             }
         auto cameras = [&](auto&& self, Entity e) -> void {
@@ -550,6 +545,7 @@ namespace Kans
                     instance->Set(name, value);
                 if (state.WasActive)
                     instance->Activate();
+                m_Scene.GetVfxWorld().ReleaseTimelinePreview(state.Entity);
             }
         for (const auto& [id, s] : m_State->Entities)
             if (auto e = m_Scene.GetEntityByUUID(id))
@@ -1035,15 +1031,31 @@ namespace Kans
         {
             auto system = entity.GetComponent<ParticleSystemComponent>().System;
             auto found  = ParticleSystems.find(system);
-            auto source = found == ParticleSystems.end() ? Load<VfxSystemAsset>(m_Scene, system) : found->second;
-            if (!source || !world.Bind(entity, source))
-                return Fail("particle track " + track.Binding + " missing particle system");
+            Ref<const VfxSystemAsset> source;
+            if (found != ParticleSystems.end())
+                source = found->second;
+            else if (auto manager = m_Scene.GetAssetManager(); manager && system.IsValid())
+            {
+                auto result = manager->Request<VfxSystemAsset>(system);
+                if (result.State == AssetLoadState::Loading)
+                {
+                    m_WaitingForAssets = true;
+                    return true;
+                }
+                if (result.IsReady())
+                    source = result.Asset;
+            }
+            if (!source)
+                return Fail("particle track " + track.Binding + " asset missing");
+            if (!world.Bind(entity, source, true))
+                return Fail("particle track " + track.Binding + " cannot start");
             instance = world.Find(id);
         }
         if (auto validation = ValidateTimelineParticleParameters(track, *instance->Asset());
             auto error      = std::get_if<AssetError>(&validation))
         {
             m_Error = *error;
+            world.ReleaseTimelinePreview(id);
             return false;
         }
         auto& state = m_State->Particles[track.Binding];
@@ -1133,6 +1145,7 @@ namespace Kans
         if (!CaptureBoundState())
             return false;
         m_Error.reset();
+        m_WaitingForAssets = false;
         const auto& data = m_Source->GetData();
         RestoreChildren();
         t                = std::clamp(TimelineMap(data.Warp, std::clamp(t, 0.0, data.Length)), 0.0, data.Length);
@@ -1218,6 +1231,13 @@ namespace Kans
             return found != bindings.end() && found->first == b ? m_Scene.GetEntityByUUID(found->second) : Entity {};
         };
         for (const auto& b : data.Bindings)
+            if (b.Kind == TimelineBindingKind::Possessable)
+            {
+                auto bound = entity(b.ID);
+                if (!bound || !CaptureEntity(bound.GetUUID()))
+                    Fail("unresolved binding " + b.ID);
+            }
+        for (const auto& b : data.Bindings)
             if (auto e = entity(b.ID); e && e.HasComponent<PrefabInstanceComponent>())
             {
                 auto& prefab = e.GetComponent<PrefabInstanceComponent>();
@@ -1243,7 +1263,10 @@ namespace Kans
             if (auto e = entity(b.ID))
                 for (const auto& c : b.ExpectedComponents)
                     if (!TimelineHasComponent(e, c))
-                        return Fail("binding " + b.ID + " expected " + c);
+                    {
+                        Fail("binding " + b.ID + " expected " + c);
+                        continue;
+                    }
         for (const auto& tr : data.Transforms)
             if (auto e = entity(tr.Binding))
             {
@@ -1383,7 +1406,10 @@ namespace Kans
                         {
                             glm::vec4 base;
                             if (!TimelineProperty(m_Scene, e, tr.Path, base, false))
-                                return Fail("unknown property " + tr.Path);
+                            {
+                                Fail("unknown property " + tr.Path);
+                                continue;
+                            }
                             m_State->Properties.emplace(key, base);
                         }
                     }
@@ -1391,10 +1417,18 @@ namespace Kans
             {
                 if (tr.Binding.empty())
                 {
+                    if (!m_State->MaterialParameters.count(tr.Path))
+                    {
+                        Fail("invalid collection property " + tr.Path);
+                        continue;
+                    }
                     auto value = tr.UseTimelineTime ? glm::vec4(float(t), 0, 0, 0) :
                                                       tr.Curve.Sample(t, m_State->MaterialParameters.at(tr.Path));
                     if (!TimelineProperty(m_Scene, {}, tr.Path, value, true))
-                        return Fail("cannot write property " + tr.Path);
+                    {
+                        Fail("cannot write property " + tr.Path);
+                        continue;
+                    }
                 }
                 else if (auto e = entity(tr.Binding))
                 {
@@ -1404,12 +1438,18 @@ namespace Kans
                     {
                         glm::vec4 base;
                         if (!TimelineProperty(m_Scene, e, tr.Path, base, false))
-                            return Fail("unknown property " + tr.Path);
+                        {
+                            Fail("unknown property " + tr.Path);
+                            continue;
+                        }
                         baseline = m_State->Properties.emplace(key, base).first;
                     }
                     auto value = tr.Curve.Sample(t, baseline->second);
                     if (!TimelineProperty(m_Scene, e, tr.Path, value, true))
-                        return Fail("cannot write property " + tr.Path);
+                    {
+                        Fail("cannot write property " + tr.Path);
+                        continue;
+                    }
                 }
             }
         }
@@ -1418,8 +1458,7 @@ namespace Kans
             KANS_PROFILE_SCOPE("Evaluate timeline animations");
             for (const auto& tr : data.Animations)
                 if (auto e = entity(tr.Binding))
-                    if (!EvaluateAnimation(tr, e.GetUUID(), t))
-                        return false;
+                    EvaluateAnimation(tr, e.GetUUID(), t);
         }
         if (!m_Scene.m_DeferIK)
         {
@@ -1443,15 +1482,17 @@ namespace Kans
         }
         for (const auto& tr : data.Particles)
             if (auto e = entity(tr.Binding))
-                if (!EvaluateParticles(tr, e.GetUUID(), t))
-                    return false;
+                EvaluateParticles(tr, e.GetUUID(), t);
         RestoreCameras();
         for (const auto& cut : data.CameraCuts)
             if (TimelineRange {cut.Start, cut.End}.Contains(t))
             {
                 auto target = entity(cut.Binding);
                 if (!target || !target.HasComponent<CameraComponent>())
-                    return Fail("camera cut target is not a camera");
+                {
+                    Fail("camera cut target is not a camera");
+                    continue;
+                }
                 for (const auto& [id, primary] : m_State->Cameras)
                     if (auto e = m_Scene.GetEntityByUUID(id); e && e.HasComponent<CameraComponent>())
                         e.GetComponent<CameraComponent>().Primary = false;
@@ -1478,14 +1519,19 @@ namespace Kans
                 else if (auto entry = component->Bindings.find(host); entry != component->Bindings.end())
                     map[key] = entry->second;
                 else if (local)
-                    return Fail("unresolved host binding " + host);
+                {
+                    Fail("unresolved host binding " + host);
+                    local.reset();
+                    break;
+                }
             }
             for (auto& [key, id] : section.Entities)
                 map[key] = id;
             if (local)
             {
                 if (!child.Evaluate(*local))
-                    return Fail(child.Error() ? child.Error()->Message : "subsequence evaluation failed");
+                    Fail(child.Error() ? child.Error()->Message : "subsequence evaluation failed");
+                m_WaitingForAssets |= child.WaitingForAssets();
             }
         }
         if (inputScene != &m_Scene)
@@ -1520,18 +1566,23 @@ namespace Kans
                     catch (const std::exception& ex)
                     {
                         sim.reset();
-                        return Fail(ex.what());
+                        Fail(ex.what());
+                        continue;
                     }
                 }
                 const double frame = std::floor(t * data.FrameRate + 1e-7);
                 try
                 {
                     if (frame > UINT32_MAX || !sim->Seek(uint32_t(frame)))
-                        return Fail("Cloth replay budget exceeded. Bake simulation or seek closer.");
+                    {
+                        Fail("Cloth replay budget exceeded. Bake simulation or seek closer.");
+                        continue;
+                    }
                 }
                 catch (const std::exception& ex)
                 {
-                    return Fail(ex.what());
+                    Fail(ex.what());
+                    continue;
                 }
                 *r                = sim->Current;
                 r->TimelineDriven = true;
@@ -1564,7 +1615,7 @@ namespace Kans
         if (!m_Scene.m_DeferIK && (!m_State->LiveAdvance || !data.Spaces.empty()))
             m_Scene.UpdateTransformConstraints(0);
         m_Scene.UpdateBounds();
-        return true;
+        return !m_Error;
     }
     bool TimelinePlayer::Play()
     {

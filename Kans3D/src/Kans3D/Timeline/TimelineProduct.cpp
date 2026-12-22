@@ -7,6 +7,102 @@
 #include "TimelineProperty.h"
 namespace Kans
 {
+    namespace
+    {
+        double CleanBeat(double value)
+        {
+            return std::abs(value - std::round(value)) < 1e-10 ? std::round(value) : value;
+        }
+        int64_t BarsBetween(const TempoMarker& a, const TempoMarker& b)
+        {
+            return std::max<int64_t>(1, int64_t(std::ceil(CleanBeat((b.Time - a.Time) * a.BPM / 60) / a.BeatsPerBar)));
+        }
+    } // namespace
+    std::optional<BeatPosition> TimelineBeat(const TempoMap& map, double time)
+    {
+        if (map.empty() || !std::isfinite(time))
+            return {};
+        size_t  i   = 0;
+        int64_t bar = 1;
+        while (i + 1 < map.size() && time >= map[i + 1].Time)
+        {
+            bar += BarsBetween(map[i], map[i + 1]);
+            ++i;
+        }
+        const auto& m     = map[i];
+        double      beats = CleanBeat((time - m.Time) * m.BPM / 60);
+        if (!(std::abs(beats) < 9e18) || m.BeatsPerBar <= 0)
+            return {};
+        auto bars = int64_t(std::floor(beats / m.BeatsPerBar));
+        return BeatPosition {bar + bars, 1 + int(std::floor(beats) - bars * m.BeatsPerBar), beats - std::floor(beats)};
+    }
+    std::optional<double> TimelineSeconds(const TempoMap& map, BeatPosition pos)
+    {
+        int64_t bar = 1;
+        for (size_t i = 0; i < map.size(); ++i)
+        {
+            const auto& m = map[i];
+            if (i + 1 < map.size() && pos.Bar >= bar + BarsBetween(m, map[i + 1]))
+            {
+                bar += BarsBetween(m, map[i + 1]);
+                continue;
+            }
+            if (pos.Beat < 1 || pos.Beat > m.BeatsPerBar || !(pos.Fraction >= 0 && pos.Fraction < 1))
+                return {};
+            double time = m.Time + ((double(pos.Bar) - bar) * m.BeatsPerBar + pos.Beat - 1 + pos.Fraction) * 60 / m.BPM;
+            if (i + 1 < map.size() && time >= map[i + 1].Time)
+                return {};
+            return time;
+        }
+        return {};
+    }
+    double SnapBeat(const TempoMap& map, double time, int divisions)
+    {
+        if (map.empty())
+            return time;
+        size_t i = 0;
+        while (i + 1 < map.size() && map[i + 1].Time <= time)
+            ++i;
+        const auto& m    = map[i];
+        double      step = 60 / m.BPM * (divisions > 0 ? 1.0 / divisions : m.BeatsPerBar);
+        double      tick = m.Time + std::round((time - m.Time) / step) * step;
+        if (i + 1 < map.size() && std::abs(map[i + 1].Time - time) < std::abs(tick - time))
+            return map[i + 1].Time;
+        return tick;
+    }
+    std::vector<double> TimelineGrid(const TempoMap& map, double from, double to, int divisions, double spacing)
+    {
+        std::vector<double> ticks;
+        if (divisions < 0 || !(from <= to) || !std::isfinite(spacing))
+            return ticks;
+        for (size_t i = 0; i < map.size(); ++i)
+        {
+            const auto&  m    = map[i];
+            const double beat = 60 / m.BPM;
+            if (!(beat > 0) || !std::isfinite(beat) || m.BeatsPerBar < 1)
+                continue;
+            int parts = divisions;
+            while (parts > 0 && beat / parts < spacing)
+                parts /= 2;
+            double step = parts ? beat / parts : beat * m.BeatsPerBar;
+            while (step < spacing)
+                step *= 2;
+            double first = std::ceil(CleanBeat((from - m.Time) / step));
+            if (i)
+                first = std::max(0.0, first);
+            for (double k = first; k + 1 > k; ++k)
+            {
+                double time = m.Time + k * step;
+                if (time > to + 1e-10 || (i + 1 < map.size() && time >= map[i + 1].Time - 1e-10))
+                    break;
+                if (ticks.size() >= 1000000)
+                    throw std::length_error("Too many grid keys");
+                ticks.push_back(time);
+            }
+        }
+        return ticks;
+    }
+
     glm::vec4 TimelineCurve::Sample(double t, glm::vec4 fallback) const
     {
         if (Keys.empty())
@@ -93,6 +189,13 @@ namespace Kans
             return error("invalid simulation snapshot interval or replay budget");
         if (!std::isfinite(d.Length) || d.Length < 0 || !std::isfinite(d.FrameRate) || d.FrameRate <= 0)
             return error("invalid length or frame rate");
+        for (size_t i = 0; i < d.Tempo.size(); ++i)
+        {
+            const auto& m = d.Tempo[i];
+            if (!(std::abs(m.Time) <= 1e10 && m.BPM > 0 && m.BPM <= 1e6 && m.BeatsPerBar > 0) ||
+                (i && m.Time <= d.Tempo[i - 1].Time))
+                return error("Invalid tempo marker or marker order");
+        }
         if (d.Bindings.size() > 4096 || d.Geometry.size() + d.Spaces.size() + d.Transforms.size() +
                                                 d.Properties.size() + d.Activations.size() + d.Animations.size() +
                                                 d.Particles.size() + d.Events.size() + d.CameraCuts.size() +
@@ -447,6 +550,14 @@ namespace Kans
         }
         n["Length"]    = d.Length;
         n["FrameRate"] = d.FrameRate;
+        for (const auto& m : d.Tempo)
+        {
+            YAML::Node marker;
+            marker["Time"]        = m.Time;
+            marker["BPM"]         = m.BPM;
+            marker["BeatsPerBar"] = m.BeatsPerBar;
+            n["Tempo"].push_back(marker);
+        }
         if (d.SnapshotInterval != 15)
             n["SnapshotInterval"] = d.SnapshotInterval;
         if (d.ReplayBudget != 120)
@@ -695,6 +806,9 @@ namespace Kans
         }
         d.Length    = n["Length"].as<double>();
         d.FrameRate = Get(n, "FrameRate", 30.0);
+        Sequence(n["Tempo"]);
+        for (const auto& m : n["Tempo"])
+            d.Tempo.push_back({m["Time"].as<double>(), m["BPM"].as<double>(), m["BeatsPerBar"].as<int>()});
         d.SnapshotInterval = Get(n, "SnapshotInterval", 15u);
         d.ReplayBudget     = Get(n, "ReplayBudget", 120u);
         for (auto key : {"Bindings",

@@ -126,6 +126,11 @@ namespace Kans
         {
             ImRect             Toolbar, AssetName, List, Divider, TimeArea, Transport, RangeBar, RangeTrack, RangeThumb, Inspector;
             std::vector<float> ListRows, TimeRows;
+            ImRect             BatchValue, TimingButton, Magnet;
+            double             DragDelta = 0;
+            std::string        Readout;
+            bool               MissingTempo = false;
+            bool               MixedValue   = false;
         };
         const Layout& GetLayout() const { return m_Layout; }
         // The toolbar's, the list header's and the transport's actions as the last frame drew them, with whether each
@@ -140,7 +145,6 @@ namespace Kans
         double VisibleStart() const { return m_Scroll; }
         double VisibleSeconds() const;
 
-    private:
         friend struct CaptureRunner;
         enum class RowKind
         {
@@ -168,13 +172,83 @@ namespace Kans
         {
             RowKind Kind  = RowKind::Binding;
             size_t  Track = SIZE_MAX, Item = SIZE_MAX;
-            double  Time = 0;
+            double  Time = 0, End = 0;
             bool    Valid() const { return Track != SIZE_MAX; }
         };
+        enum class Operation
+        {
+            Move,
+            Scale,
+            Duplicate,
+            Copy,
+            Paste,
+            Delete
+        };
+        enum class SnapMode
+        {
+            Frame,
+            Bar,
+            Beat,
+            Half,
+            Quarter,
+            Off
+        };
+        void   SetGrid(int ruler, SnapMode mode, float zoom);
+        void   SelectTrack(RowKind kind, size_t track, bool add = false, bool all = false);
+        bool   EditSelection(Operation op, double value = 0);
+        bool   KeyGrid(double from, double to, int divisions);
+        double Snap(double time, bool invert = false) const;
+        void   TapTempo(double now);
+        size_t TapCount() const { return m_Taps.size(); }
+        bool   Selected(Selection s) const;
+        int    PropertyWidth(const TimelinePropertyTrack&) const;
+        void   SelectRange(RowKind kind, size_t track, double from, double to);
+
+    private:
+        using TrackID = std::pair<RowKind, size_t>;
+        struct Batch
+        {
+            TimelineData           Data;
+            std::vector<Selection> Items;
+            std::vector<TrackID>   Tracks;
+            std::vector<int>       Widths;
+        };
+        Batch                  m_Clipboard;
+        std::vector<Selection> m_Items;
+        std::set<TrackID>      m_Tracks;
+        std::vector<Selection> ItemsOn(TrackID id) const;
+        struct ItemLess
+        {
+            bool operator()(const Selection& a, const Selection& b) const
+            {
+                if (a.Kind != b.Kind)
+                    return a.Kind < b.Kind;
+                if (a.Track != b.Track)
+                    return a.Track < b.Track;
+                return a.Kind == RowKind::Transform ? a.Time < b.Time : a.Item < b.Item;
+            }
+        };
+        std::set<Selection, ItemLess> m_Index;
+        void                          Single(Selection s);
+        void                          Toggle(Selection s, bool toggle);
+        void                          DrawTiming();
+        void                          DrawBatch();
+        std::vector<double>           m_Taps;
+        bool                          m_SnapEnabled = true;
+        double                        m_GroupFirst = 0, m_GroupLast = 0;
+        double                        MoveDelta(double first, double last, double delta) const;
+        std::string                   m_PreviewError;
+        int                           m_Ruler = 0, m_GridIndex = 1;
+        SnapMode                      m_SnapMode = SnapMode::Frame;
+        double                        m_From = 0, m_To = 1, m_MoveBy = 0;
+        float                         m_ScaleBy = 1;
+        ImVec2                        m_BoxStart;
         enum class DragKind
         {
             None,
             Playhead,
+            Box,
+            Group,
             Move,
             Start,
             End,
@@ -196,7 +270,7 @@ namespace Kans
         // The time the playhead shows: the followed player's during Play.
         double                   DisplayTime() const;
         std::vector<Row>         Rows() const;
-        double                   Snap(double time) const;
+
         float                    ToX(double time) const;
         double                   ToTime(float x) const;
 
@@ -280,7 +354,7 @@ namespace Kans
         double    m_Time = 0, m_Scroll = 0;
         float     m_Zoom = 120; // Pixels per second.
         float     m_RowScroll = 0; // Vertical scroll of the track rows, shared by the names and the canvas.
-        bool      m_Snap = true, m_Playing = false;
+        bool      m_Playing   = false;
         float     m_CanvasX = 0, m_CanvasWidth = 0;
         float     m_ListWidth = 220.0f, m_DividerGrab = 0.0f; // List width at scale 1.
         enum class RangeDrag

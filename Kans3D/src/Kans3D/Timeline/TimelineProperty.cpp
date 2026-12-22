@@ -10,13 +10,14 @@
 #include "Kans3D/Scene/Entity.h"
 namespace Kans
 {
-    static bool MaterialToggle(Scene& scene, Entity entity, uint32_t slot, const std::string& name)
+    static bool
+    MaterialToggle(Scene& scene, Entity entity, uint32_t slot, const std::string& name, int* width = nullptr)
     {
         auto toggle = [&](const ShaderParameterHints& hints) {
             const auto hint = hints.find(name);
             return hint != hints.end() && hint->second.Type == ShaderParameterHint::Kind::Toggle;
         };
-        if (auto* assets = scene.GetAssetManager())
+        if (auto* assets = scene.GetAssetManager(); entity && assets)
         {
             AssetID id;
             auto overrideAt = [&](const auto& mesh) {
@@ -42,11 +43,28 @@ namespace Kans
                 if (!IsStandardShader(shaderID))
                 {
                     const auto shader = assets->Request<ShaderDataAsset>(shaderID);
-                    return shader.IsReady() && toggle(shader.Asset->GetData().ParameterHints);
+                    if (!shader.IsReady())
+                        return false;
+                    const auto& data = shader.Asset->GetData();
+                    if (width)
+                        for (const auto& stage : data.Reflection)
+                            for (const auto& block : stage.Bindings)
+                                if (block.Set == 1)
+                                    for (const auto& member : block.Members)
+                                        if (member.Name == name)
+                                            *width = int(member.Components);
+                    return toggle(data.ParameterHints);
                 }
             }
         }
         // Timeline evaluation can run without a renderer. Read the metadata without compiling Standard.
+        if (width)
+        {
+            static const auto defaults =
+                std::get<ShaderParameterDefaults>(ParseShaderProgramDefaults(ShaderText::StandardManifest));
+            if (auto it = defaults.find(name); it != defaults.end())
+                *width = int(it->second.size());
+        }
         static const auto hints = std::get<ShaderParameterHints>(ParseShaderProgramHints(ShaderText::StandardManifest));
         return toggle(hints);
     }
@@ -110,10 +128,18 @@ namespace Kans
         return std::make_pair(path.substr(0, dot), path.substr(dot + 1));
     }
 
-    bool TimelineProperty(Scene& scene, Entity e, const std::string& path, glm::vec4& value, bool write)
+    bool TimelineProperty(Scene& scene, Entity e, const std::string& path, glm::vec4& value, bool write, int* width)
     {
+        if (width)
+            *width = 1;
         if (const auto names = MaterialParameterPath(path))
         {
+            if (width)
+            {
+                auto parameter = scene.FindMaterialParameter(names->first, names->second);
+                *width         = !parameter ? 0 : parameter->Type == MaterialParameterType::Scalar ? 1 : 4;
+                return parameter != nullptr;
+            }
             if (write)
             {
                 const auto* parameter = scene.FindMaterialParameter(names->first, names->second);
@@ -127,9 +153,9 @@ namespace Kans
             value = *current;
             return true;
         }
-        if (!e)
+        if (!e && !width)
             return false;
-        if (ApplyPluginTimelineProperty(scene, e, path, value, write))
+        if (e && ApplyPluginTimelineProperty(scene, e, path, value, write))
             return true;
         std::string_view field   = path;
         int         channel = -1;
@@ -144,7 +170,7 @@ namespace Kans
                 field.remove_suffix(2);
             }
         }
-        if (field.rfind("Deformer.", 0) == 0 && e.HasComponent<MeshComponent>())
+        if (field.rfind("Deformer.", 0) == 0 && e && e.HasComponent<MeshComponent>())
         {
             auto dot = field.find('.', 9);
             if (dot == std::string_view::npos)
@@ -180,7 +206,7 @@ namespace Kans
                 value = glm::vec4(*scalar, 0, 0, 0);
             return true;
         }
-        if (field == "Wind.Strength" && e.HasComponent<WindZoneComponent>())
+        if (field == "Wind.Strength" && e && e.HasComponent<WindZoneComponent>())
         {
             auto& strength = e.GetComponent<WindZoneComponent>().Strength;
             if (write)
@@ -189,7 +215,7 @@ namespace Kans
                 value = glm::vec4(strength, 0, 0, 0);
             return true;
         }
-        if (field == "ForceField.Strength" && e.HasComponent<ForceFieldComponent>())
+        if (field == "ForceField.Strength" && e && e.HasComponent<ForceFieldComponent>())
         {
             auto& strength = e.GetComponent<ForceFieldComponent>().Strength;
             if (write)
@@ -208,6 +234,13 @@ namespace Kans
             if (result.ec != std::errc() || result.ptr != field.data() + dot)
                 return false;
             const auto name = field.substr(dot + 1);
+            if (width)
+            {
+                *width = 0;
+                if (channel >= 0 || MaterialToggle(scene, e, slot, std::string(name), width))
+                    *width = 1;
+                return true;
+            }
             if (!e.HasComponent<MaterialParameterDriversComponent>())
             {
                 if (!write)
@@ -259,6 +292,11 @@ namespace Kans
                                                                  4;
             if (channel >= count)
                 return false;
+            if (width)
+            {
+                *width = channel < 0 ? count : 1;
+                return true;
+            }
             auto get = [&](int i) -> float& {
                 if constexpr (std::is_same_v<T, float>)
                     return v;
@@ -288,6 +326,13 @@ namespace Kans
         };
         auto component = [&](auto type, auto member) {
             using T = decltype(type);
+            if (width)
+            {
+                if constexpr (std::is_same_v<std::decay_t<decltype(type.*member)>, bool>)
+                    return true;
+                else
+                    return access(type.*member);
+            }
             if (!e.HasComponent<T>())
                 return false;
             bool ok = false;
@@ -308,7 +353,7 @@ namespace Kans
                 apply(e.GetComponent<T>());
             return ok;
         };
-        if (field.rfind("IK.", 0) == 0 && e.HasComponent<IKComponent>())
+        if (field.rfind("IK.", 0) == 0 && e && e.HasComponent<IKComponent>())
         {
             auto& constraints = e.GetComponent<IKComponent>().Constraints;
             for (auto& c : constraints)
@@ -401,6 +446,8 @@ namespace Kans
             return component(SpriteRendererComponent {}, &SpriteRendererComponent::Color);
         if (field == "Volume.Weight")
         {
+            if (width)
+                return true;
             if (!e.HasComponent<VolumeComponent>())
                 return false;
             float weight = e.GetComponent<VolumeComponent>().Weight;
@@ -417,6 +464,11 @@ namespace Kans
         // Published Light.Intensity is vector radiance; typed PointLight/DirLight.Intensity paths use physical units.
         auto legacyLight = [&](auto type, bool specular, bool ambient) {
             using T = decltype(type);
+            if (width)
+            {
+                glm::vec3 radiance {};
+                return access(radiance);
+            }
             if (!e.HasComponent<T>())
                 return false;
             auto apply = [&](auto& light) {
@@ -468,7 +520,7 @@ namespace Kans
             return legacyLight(DirLightComponent {}, false, true);
         if (field == "Light.Intensity" || field == "Light.DiffuseIntensity")
         {
-            if (e.HasComponent<PointLightComponent>())
+            if (width || e.HasComponent<PointLightComponent>())
                 return legacyLight(PointLightComponent {}, false, false);
             if (e.HasComponent<DirLightComponent>())
                 return legacyLight(DirLightComponent {}, false, false);
@@ -495,6 +547,8 @@ namespace Kans
         if (field == "SpotLight.Beam.Intensity" || field == "SpotLight.Beam.Length" ||
             field == "SpotLight.Beam.Enabled")
         {
+            if (width)
+                return true;
             if (!e.HasComponent<SpotLightComponent>())
                 return false;
             bool ok    = false;
@@ -529,7 +583,7 @@ namespace Kans
         LIGHT_PROPERTY(DirLightComponent, "DirLight", Direction)
 #undef EMISSION_PROPERTIES
 #undef LIGHT_PROPERTY
-        if (field.rfind("Camera.", 0) == 0 && e.HasComponent<CameraComponent>())
+        if (field.rfind("Camera.", 0) == 0 && e && e.HasComponent<CameraComponent>())
         {
             auto& c = e.GetComponent<CameraComponent>().SceneCamera;
 #define CAMERA(N) \
@@ -631,7 +685,7 @@ namespace Kans
             }
 #undef CAMERA
         }
-        if (e.HasComponent<TextComponent>())
+        if (e && e.HasComponent<TextComponent>())
         {
             bool ok    = false;
             auto apply = [&](TextComponent& c) {

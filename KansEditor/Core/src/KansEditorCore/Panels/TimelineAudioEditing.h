@@ -83,6 +83,8 @@ namespace Kans::TimelineAudioEditing
         // Starts over from `data` (a timeline loaded or replaced).
         void Reset(const TimelineData& data);
         void MarkChanged() { m_Pending = true; }
+        // Subsequent taps refine the last settled tempo edit.
+        void AmendTempo(const TempoMap& tempo) { m_Base.Tempo = tempo; }
         bool HasPending() const { return m_Pending; }
         // True when a step was recorded.
         bool Settle(const TimelineData& current, bool gestureActive);

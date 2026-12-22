@@ -1,6 +1,7 @@
 #pragma once
 #include <filesystem>
 #include <memory>
+#include <set>
 #include "Kans3D/Core/UUID.h"
 #include "ParticleSystemComponent.h"
 #include "VfxSystemAsset.h"
@@ -157,10 +158,15 @@ namespace Kans::Vfx
         void                                    Tick(float delta, bool preview = false, glm::vec3 camera = {});
         std::shared_ptr<CollisionDepthSnapshot> Depth;
         std::function<void(const std::string&)> RuntimeWarning;
-        bool                                    Bind(Entity, Ref<const VfxSystemAsset>);
+        bool                                    Bind(Entity, Ref<const VfxSystemAsset>, bool timeline = false);
         SystemInstance*                         Find(UUID);
         const std::map<UUID, std::unique_ptr<SystemInstance>>& Instances() const { return m_Instances; }
         void                                                   Remove(UUID);
+        void                                                   ReleaseTimelinePreview(UUID id)
+        {
+            if (m_TimelinePreview.count(id))
+                Remove(id);
+        }
         void                                                   Clear();
         void                                                   Reset(UUID);
         void                                                   NotifyAssetChanged(AssetID);
@@ -186,6 +192,7 @@ namespace Kans::Vfx
         std::map<UUID, std::unique_ptr<SystemInstance>> m_Instances;
         std::map<UUID, ParticleSystemComponent>         m_Configurations;
         std::map<UUID, Ref<const VfxSystemAsset>>       m_Overrides;
+        std::set<UUID>                                        m_TimelinePreview;
         std::set<UUID>                                  m_AutoDestroy;
         bool                                            m_Playing = false;
         std::weak_ptr<RenderHardware::Device>                 m_PrewarmDevice;

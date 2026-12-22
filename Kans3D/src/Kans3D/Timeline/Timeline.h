@@ -169,6 +169,25 @@ namespace Kans
         double Start=0, End=1, Offset=0, Rate=1;
         bool Loop=false;
     };
+    struct TempoMarker
+    {
+        double Time = 0, BPM = 120;
+        int BeatsPerBar = 4;
+    };
+    using TempoMap = std::vector<TempoMarker>;
+    struct BeatPosition
+    {
+        int64_t Bar = 1;
+        int Beat = 1;
+        double Fraction = 0;
+    };
+    // Each marker starts a new bar. The first meter extends backwards.
+    std::optional<BeatPosition> TimelineBeat(const TempoMap&, double time);
+    std::optional<double> TimelineSeconds(const TempoMap&, BeatPosition);
+    // Zero divisions means whole bars.
+    double SnapBeat(const TempoMap&, double time, int divisions);
+    std::vector<double> TimelineGrid(const TempoMap&, double from, double to, int divisions, double spacing = 0);
+
     struct TimelineData
     {
         double                               Length = 0, FrameRate = 30;
@@ -186,6 +205,7 @@ namespace Kans
         std::vector<TimelineSubsequence> Subsequences;
         std::vector<TimelineGeometrySection> Geometry;
         uint32_t SnapshotInterval = 15, ReplayBudget = 120;
+        TempoMap Tempo;
     };
     struct TimelineActiveSections
     {
@@ -266,6 +286,7 @@ namespace Kans
         double Time() const { return m_Time; }
         bool   IsPlaying() const { return m_Playing; }
         const std::set<size_t>&          FiredEventIndices() const { return m_Fired; }
+        bool WaitingForAssets() const { return m_WaitingForAssets; }
         const std::optional<AssetError>& Error() const { return m_Error; }
         using EventSink = std::function<void(const TimelineEvent&)>;
         uint64_t Subscribe(EventSink);
@@ -305,6 +326,7 @@ namespace Kans
         uint64_t                                  m_NextToken = 1;
         std::map<uint64_t, EventSink>             m_Events;
         std::map<uint64_t, std::function<void()>> m_Finished;
+        bool m_WaitingForAssets = false;
         std::optional<AssetError>                 m_Error;
     };
 } // namespace Kans

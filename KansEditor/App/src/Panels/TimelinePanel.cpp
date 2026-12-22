@@ -88,19 +88,18 @@ namespace Kans
             std::vector<double> times;
             for (const auto* curve : {&track.Position, &track.Rotation, &track.Scale})
                 for (const auto& key : curve->Keys)
-                    if (std::none_of(
-                            times.begin(), times.end(), [&](double t) { return std::abs(t - key.Time) < 1e-6; }))
-                        times.push_back(key.Time);
+                    times.push_back(key.Time);
             std::sort(times.begin(), times.end());
+            times.erase(std::unique(times.begin(), times.end(), [](double a, double b) { return b - a < 1e-6; }),
+                        times.end());
             return times;
         }
 
         TimelineKey* KeyAt(TimelineCurve& curve, double time)
         {
-            for (auto& key : curve.Keys)
-                if (std::abs(key.Time - time) < 1e-6)
-                    return &key;
-            return nullptr;
+            auto it = std::lower_bound(
+                curve.Keys.begin(), curve.Keys.end(), time - 1e-6, [](auto& k, double t) { return k.Time < t; });
+            return it != curve.Keys.end() && std::abs(it->Time - time) < 1e-6 ? &*it : nullptr;
         }
 
         ImU32 Color(const ImVec4& color, float alpha = 1.0f)
@@ -166,7 +165,8 @@ namespace Kans
     {
         if (m_Follow.ReadOnly() || !m_History.Undo(m_Data))
             return false;
-        m_Selected    = {};
+        m_Taps.clear();
+        Single({});
         m_Drag        = DragKind::None;
         m_Dirty       = true;
         m_PlayerDirty = m_NeedsEvaluate = m_AudioDirty = true;
@@ -178,7 +178,8 @@ namespace Kans
     {
         if (m_Follow.ReadOnly() || !m_History.Redo(m_Data))
             return false;
-        m_Selected    = {};
+        m_Taps.clear();
+        Single({});
         m_Drag        = DragKind::None;
         m_Dirty       = true;
         m_PlayerDirty = m_NeedsEvaluate = m_AudioDirty = true;
@@ -189,7 +190,7 @@ namespace Kans
     size_t TimelinePanel::AddAudioTrack(const std::string& binding)
     {
         const size_t track = TimelineAudioEditing::AddTrack(m_Data, binding);
-        m_Selected         = {RowKind::Audio, track, SIZE_MAX, 0};
+        Single({RowKind::Audio, track, SIZE_MAX, 0});
         Changed();
         return track;
     }
@@ -203,7 +204,7 @@ namespace Kans
             m_Status     = "Not added: " + *error;
             return *error;
         }
-        m_Selected = {RowKind::Audio, track, std::get<size_t>(added), start};
+        Single({RowKind::Audio, track, std::get<size_t>(added), start});
         m_AudioError.clear();
         Changed();
         return std::nullopt;
@@ -212,7 +213,7 @@ namespace Kans
     void TimelinePanel::SelectAudioClip(size_t track, size_t clip)
     {
         if (track < m_Data.Audio.size())
-            m_Selected = {RowKind::Audio, track, clip < m_Data.Audio[track].Clips.size() ? clip : SIZE_MAX, 0};
+            Single({RowKind::Audio, track, clip < m_Data.Audio[track].Clips.size() ? clip : SIZE_MAX, 0});
     }
 
     void TimelinePanel::SetPlaying(bool playing)
@@ -427,7 +428,7 @@ namespace Kans
         m_Scene    = GetScene();
         m_Asset    = owner.GetComponent<TimelinePlayerComponent>().Timeline;
         m_Loaded   = false;
-        m_Selected = {};
+        Single({});
         m_Time = m_Scroll = 0;
         Load();
     }
@@ -476,7 +477,7 @@ namespace Kans
             m_Data.Subsequences.pop_back();
             return false;
         }
-        m_Selected = {RowKind::Subsequence, m_Data.Subsequences.size() - 1, 0};
+        Single({RowKind::Subsequence, m_Data.Subsequences.size() - 1, 0});
         m_Status.clear();
         Changed();
         return true;
@@ -496,7 +497,7 @@ namespace Kans
         m_Parents.push_back({m_Asset, index, std::move(m_Data), m_Time, m_Dirty, m_File, std::move(m_History)});
         m_Asset = id;
         m_Time = m_Scroll = 0;
-        m_Selected        = {};
+        Single({});
         m_Loaded          = false;
         Load();
         return m_Loaded;
@@ -520,18 +521,18 @@ namespace Kans
         m_Parents.pop_back();
         m_Status.clear();
         m_Loaded = m_PlayerDirty = m_AudioDirty = true;
-        m_Selected                              = {};
+        Single({});
         m_Scroll                                = 0;
     }
     void TimelinePanel::SelectAnimation(size_t track, size_t item)
     {
         if (track < m_Data.Animations.size() && item < m_Data.Animations[track].Clips.size())
-            m_Selected = {RowKind::Animation, track, item};
+            Single({RowKind::Animation, track, item});
     }
     void TimelinePanel::SelectWarp(size_t key)
     {
         if (key < m_Data.Warp.Keys.size())
-            m_Selected = {RowKind::Warp, 0, key};
+            Single({RowKind::Warp, 0, key});
     }
     void TimelinePanel::Load()
     {
@@ -543,6 +544,7 @@ namespace Kans
         m_AudioDirty = true;
         m_AudioError.clear();
         m_Waveforms.clear();
+        m_Taps.clear();
         m_History.Reset(m_Data);
         for (const auto& choice : m_Choices)
             if (choice.ID == m_Asset && choice.Type == AssetType::Timeline)
@@ -555,6 +557,7 @@ namespace Kans
             m_Loaded = true;
             if (auto check = CheckTree(); check.index())
                 m_Status = std::get<AssetError>(check).Message;
+            m_Taps.clear();
             m_History.Reset(m_Data);
         }
         catch (const std::exception& e)
@@ -614,12 +617,14 @@ namespace Kans
         m_Data        = data;
         m_Loaded      = true;
         m_Dirty       = false;
+        m_Taps.clear();
         m_History.Reset(m_Data);
         Save(); // Builds it; the asset is assigned once the build publishes it.
     }
 
     void TimelinePanel::Changed()
     {
+        m_Taps.clear();
         m_Dirty       = true;
         m_PlayerDirty = true;
         m_AudioDirty  = true;
@@ -728,7 +733,7 @@ namespace Kans
             });
             if (auto error = std::get_if<AssetError>(&check))
             {
-                m_Status = error->Message;
+                m_Status = m_PreviewError = error->Message;
                 m_Player.reset();
                 return;
             }
@@ -737,11 +742,16 @@ namespace Kans
         }
         if (m_NeedsEvaluate)
         {
-            m_NeedsEvaluate = false;
-            if (!m_Player->Evaluate(m_Time))
-                m_Status = m_Player->Error() ? m_Player->Error()->Message : "Preview failed.";
-            else if (m_Status.rfind("Preview", 0) == 0)
-                m_Status.clear();
+            bool ok         = m_Player->Evaluate(m_Time);
+            m_NeedsEvaluate = m_Player->WaitingForAssets();
+            if (!ok)
+                m_Status = m_PreviewError = m_Player->Error() ? m_Player->Error()->Message : "Preview failed.";
+            else
+            {
+                if (m_Status == m_PreviewError)
+                    m_Status.clear();
+                m_PreviewError.clear();
+            }
         }
     }
 
@@ -799,7 +809,7 @@ namespace Kans
         if (it == dest.end() || it->Time != time)
             it = dest.insert(it, SpaceSwitchKey {time});
         *it        = {time, v.ID, v.Offset, v.Rotation, it->Transition};
-        m_Selected = {RowKind::Space, track, size_t(it - dest.begin()), time};
+        Single({RowKind::Space, track, size_t(it - dest.begin()), time});
         Changed();
     }
     bool TimelinePanel::KeyTransform(Entity entity)
@@ -836,7 +846,7 @@ namespace Kans
         SetKey(track->Position, t, glm::vec4(position, 0));
         SetKey(track->Rotation, t, glm::vec4(rotation, 0));
         SetKey(track->Scale, t, glm::vec4(scale, 0));
-        m_Selected = {RowKind::Transform, size_t(track - m_Data.Transforms.begin()), 0, t};
+        Single({RowKind::Transform, size_t(track - m_Data.Transforms.begin()), 0, t});
         Changed();
         return true;
     }
@@ -889,10 +899,752 @@ namespace Kans
         return rows;
     }
 
-    double TimelinePanel::Snap(double time) const
+    namespace
     {
+        template<class T>
+        double& ItemTime(T& item)
+        {
+            if constexpr (std::is_same_v<T, TimelineKey> || std::is_same_v<T, SpaceSwitchKey> ||
+                          std::is_same_v<T, TimelineEvent>)
+                return item.Time;
+            else
+                return item.Start;
+        }
+        template<class T>
+        double ItemEnd(T& item)
+        {
+            if constexpr (std::is_same_v<T, TimelineKey> || std::is_same_v<T, SpaceSwitchKey> ||
+                          std::is_same_v<T, TimelineEvent>)
+                return item.Time;
+            else
+                return item.End;
+        }
+        template<class T>
+        void Retime(T& item, double start, double factor)
+        {
+            if constexpr (std::is_same_v<T, TimelineKey> || std::is_same_v<T, SpaceSwitchKey> ||
+                          std::is_same_v<T, TimelineEvent>)
+                item.Time = start;
+            else
+            {
+                item.End   = start + (item.End - item.Start) * factor;
+                item.Start = start;
+                if constexpr (std::is_same_v<T, TimelineAnimationSection>)
+                {
+                    item.Speed /= factor;
+                    item.BlendIn *= factor;
+                    item.BlendOut *= factor;
+                }
+                if constexpr (std::is_same_v<T, TimelineAudioClip>)
+                {
+                    item.FadeIn.Length *= factor;
+                    item.FadeOut.Length *= factor;
+                }
+            }
+        }
+        bool SameItem(TimelinePanel::Selection a, TimelinePanel::Selection b)
+        {
+            return a.Kind == b.Kind && a.Track == b.Track &&
+                   (a.Kind == TimelinePanel::RowKind::Transform ? std::abs(a.Time - b.Time) < 1e-6 : a.Item == b.Item);
+        }
+    } // namespace
+
+    void TimelinePanel::Single(Selection s)
+    {
+        m_Items.clear();
+        m_Index.clear();
+        m_Tracks.clear();
+        m_Selected = s;
+    }
+    bool TimelinePanel::Selected(Selection s) const { return SameItem(s, m_Selected) || m_Index.count(s); }
+    void TimelinePanel::Toggle(Selection s, bool toggle)
+    {
+        if (m_Items.empty() && m_Selected.Valid() && m_Selected.Item != SIZE_MAX && m_Selected.Kind != RowKind::Warp &&
+            m_Selected.Kind != RowKind::Subsequence)
+        {
+            m_Index.insert(m_Selected);
+            m_Items.push_back(m_Selected);
+        }
+        if (m_Index.insert(s).second)
+            m_Items.push_back(s);
+        else if (toggle)
+        {
+            m_Index.erase(s);
+            m_Items.assign(m_Index.begin(), m_Index.end());
+        }
+        m_Selected = m_Items.empty() ? Selection {} : m_Items.back();
+        if (m_Items.size() <= 1)
+            Single(m_Selected);
+        m_Tracks.clear();
+    }
+
+    void TimelinePanel::SelectRange(RowKind kind, size_t track, double from, double to)
+    {
+        for (auto s : ItemsOn({kind, track}))
+            if (s.Time <= to && s.End >= from)
+                Toggle(s, false);
+    }
+
+    std::vector<TimelinePanel::Selection> TimelinePanel::ItemsOn(TrackID id) const
+    {
+        auto [kind, index] = id;
+        std::vector<Selection> result;
+        auto                   collect = [&](const auto& list) {
+            for (size_t i = 0; i < list.size(); ++i)
+            {
+                auto item = list[i];
+                result.push_back({id.first, id.second, i, ItemTime(item), ItemEnd(item)});
+            }
+        };
+        switch (kind)
+        {
+            case RowKind::Property:
+                collect(m_Data.Properties[index].Curve.Keys);
+                break;
+            case RowKind::Transform:
+                for (double t : KeyTimes(m_Data.Transforms[index]))
+                    result.push_back({kind, index, 0, t, t});
+                break;
+            case RowKind::Audio:
+                collect(m_Data.Audio[index].Clips);
+                break;
+            case RowKind::Animation:
+                collect(m_Data.Animations[index].Clips);
+                break;
+            case RowKind::Particle:
+                collect(m_Data.Particles[index].Sections);
+                break;
+            case RowKind::Activation:
+                collect(m_Data.Activations[index].Ranges);
+                break;
+            case RowKind::Space:
+                collect(m_Data.Spaces[index].Keys);
+                break;
+            case RowKind::Cuts:
+                collect(m_Data.CameraCuts);
+                break;
+            case RowKind::Events:
+                collect(m_Data.Events);
+                break;
+            default:
+                break;
+        }
+        return result;
+    }
+
+    void TimelinePanel::SelectTrack(RowKind kind, size_t track, bool add, bool all)
+    {
+        if (!add)
+            Single({});
+        TrackID id {kind, track};
+        if (all)
+        {
+            for (auto s : ItemsOn(id))
+                Toggle(s, false);
+        }
+        else
+        {
+            m_Items.clear();
+            m_Index.clear();
+            m_Selected = {};
+            if (!m_Tracks.insert(id).second)
+                m_Tracks.erase(id);
+            if (kind == RowKind::Audio && m_Tracks.size() == 1 && m_Tracks.count(id))
+                m_Selected = {kind, track};
+        }
+    }
+
+    int TimelinePanel::PropertyWidth(const TimelinePropertyTrack& track) const
+    {
+        if (track.UseTimelineTime)
+            return 0;
+        int       width = 0;
+        glm::vec4 value {};
+        if (auto scene = GetScene())
+            TimelineProperty(*scene, BoundEntity(track.Binding), track.Path, value, false, &width);
+        return width;
+    }
+
+    double TimelinePanel::MoveDelta(double first, double last, double delta) const
+    {
+        return std::clamp(Snap(first + delta) - first, -first, m_Data.Length - last);
+    }
+
+    bool TimelinePanel::EditSelection(Operation op, double value)
+    {
+        if (m_Follow.ReadOnly())
+            return false;
+        const bool paste = op == Operation::Paste;
+        auto       items = paste ? m_Clipboard.Items : m_Items;
+        if (!paste && items.empty() && m_Selected.Valid() && m_Selected.Item != SIZE_MAX)
+            items.push_back(m_Selected);
+        std::sort(items.begin(), items.end(), ItemLess {});
+        auto                 rows = Rows();
+        std::vector<TrackID> sources, targets;
+        for (auto& row : rows)
+        {
+            TrackID id {row.Kind, row.Track};
+            if (m_Tracks.count(id))
+                targets.push_back(id);
+            if (paste)
+                continue;
+            auto item = std::lower_bound(items.begin(), items.end(), Selection{row.Kind, row.Track, 0}, ItemLess{});
+            if (item == items.end() || item->Kind != row.Kind || item->Track != row.Track)
+                continue;
+            sources.push_back(id);
+            auto list = ItemsOn(id);
+            for (; item != items.end() && item->Kind == row.Kind && item->Track == row.Track; ++item)
+            {
+                auto it = std::lower_bound(list.begin(), list.end(), *item, ItemLess {});
+                if (it == list.end() || !SameItem(*item, *it))
+                    return false;
+                *item = *it;
+            }
+        }
+        if (paste)
+            sources = m_Clipboard.Tracks;
+        if (items.empty() || sources.empty())
+            return false;
+        if (op == Operation::Copy)
+        {
+            m_Clipboard = {m_Data, items, sources, {}};
+            for (auto [kind, index] : sources)
+                m_Clipboard.Widths.push_back(kind == RowKind::Property ? PropertyWidth(m_Data.Properties[index]) : 0);
+            return true;
+        }
+        if (!paste)
+            targets = sources;
+        auto refuse = [&](std::string reason) {
+            m_Status = "Refused: " + reason;
+            return false;
+        };
+        if (paste && targets.empty())
+        {
+            auto identity = [](const TimelineData& data, TrackID id) -> std::pair<std::string, std::string> {
+                auto [kind, i] = id;
+                switch (kind)
+                {
+                    case RowKind::Property:
+                        return {data.Properties[i].Binding, data.Properties[i].Path};
+                    case RowKind::Transform:
+                        return {data.Transforms[i].Binding, {}};
+                    case RowKind::Particle:
+                        return {data.Particles[i].Binding, {}};
+                    case RowKind::Space:
+                        return {data.Spaces[i].Binding, {}};
+                    case RowKind::Activation:
+                        return {data.Activations[i].Binding, {}};
+                    case RowKind::Animation:
+                        return {data.Animations[i].Binding, data.Animations[i].Slot};
+                    case RowKind::Audio:
+                        return {data.Audio[i].Binding, data.Audio[i].Bus};
+                    default:
+                        return {};
+                }
+            };
+            for (auto source : sources)
+            {
+                auto                   key = identity(m_Clipboard.Data, source);
+                std::optional<TrackID> match;
+                for (auto& row : rows)
+                {
+                    TrackID candidate {row.Kind, row.Track};
+                    if (row.Kind != source.first || identity(m_Data, candidate) != key)
+                        continue;
+                    if (match)
+                        return refuse("Ambiguous track. Select a destination.");
+                    match = candidate;
+                }
+                if (!match || std::find(targets.begin(), targets.end(), *match) != targets.end())
+                    return refuse("Copied track missing. Select a destination.");
+                targets.push_back(*match);
+            }
+        }
+        if (targets.size() != sources.size())
+            return refuse("Select one destination per copied track");
+        auto&        src   = paste ? m_Clipboard.Data : m_Data;
+        TimelineData next  = m_Data;
+        double       first = items.front().Time, last = first;
+        for (auto s : items)
+        {
+            first = std::min(first, s.Time);
+            last  = std::max(last, s.End);
+        }
+        double factor = op == Operation::Scale ? value : 1;
+        if (!(factor > 0))
+            return refuse("Scale must be positive");
+        double duplicate = (std::floor(last * m_Data.FrameRate + 1e-9) + 1) / m_Data.FrameRate;
+        if (op == Operation::Duplicate && m_SnapEnabled && m_SnapMode != SnapMode::Frame)
+        {
+            if (m_Data.Tempo.empty())
+                return refuse("Add a tempo marker first");
+            auto nextMarker    = std::upper_bound(m_Data.Tempo.begin(),
+                                                  m_Data.Tempo.end(),
+                                                  last + 1e-10,
+                                                  [](double time, const auto& marker) { return time < marker.Time; });
+            const auto& marker = nextMarker == m_Data.Tempo.begin() ? *nextMarker : *std::prev(nextMarker);
+            double      step =
+                60 / marker.BPM *
+                (m_SnapMode == SnapMode::Bar ? double(marker.BeatsPerBar) : 1.0 / (1 << (int(m_SnapMode) - 2)));
+            duplicate = marker.Time + (std::floor((last - marker.Time) / step + 1e-9) + 1) * step;
+            if (nextMarker != m_Data.Tempo.end())
+                duplicate = std::min(duplicate, nextMarker->Time);
+        }
+        std::set<Selection, ItemLess> emitted;
+        double                        offset = paste                      ? m_Time - first :
+                                               op == Operation::Duplicate ? duplicate - first :
+                                               op == Operation::Move      ? MoveDelta(first, last, value) :
+                                                                            0;
+        const bool             remove = op == Operation::Delete || op == Operation::Move || op == Operation::Scale;
+        std::vector<Selection> result;
+        for (size_t n = 0; n < sources.size(); ++n)
+        {
+            auto a = sources[n].second, b = targets[n].second;
+            auto kind = sources[n].first;
+            if (targets[n].first != kind ||
+                std::none_of(rows.begin(), rows.end(), [&](auto& r) { return r.Kind == kind && r.Track == b; }) ||
+                (kind == RowKind::Property && (!PropertyWidth(next.Properties[b]) ||
+                                               (paste && m_Clipboard.Widths[n] != PropertyWidth(next.Properties[b])))))
+                return refuse("Destination track has an incompatible value type");
+            auto transfer = [&](auto& input, auto& output) {
+                using List = std::decay_t<decltype(output)>;
+                List retained, added;
+                for (size_t i = 0; i < input.size(); ++i)
+                {
+                    auto      item = input[i];
+                    Selection key {sources[n].first, sources[n].second, i, ItemTime(item)};
+                    auto      probe = key;
+                    if (probe.Kind == RowKind::Transform)
+                        probe.Time -= 1e-6;
+                    auto hit = std::lower_bound(items.begin(), items.end(), probe, ItemLess {});
+                    if (hit != items.end() && SameItem(*hit, key))
+                    {
+                        if (op != Operation::Delete)
+                        {
+                            double start = first + offset + (ItemTime(item) - first) * factor;
+                            Retime(item, start, factor);
+                            added.push_back(item);
+                        }
+                    }
+                    else if (remove)
+                        retained.push_back(item);
+                }
+                if (remove)
+                    output = std::move(retained);
+                if constexpr (std::is_same_v<typename List::value_type, TimelineKey>)
+                {
+                    auto replaced = [&](const auto& old) {
+                        auto it = std::lower_bound(added.begin(),
+                                                   added.end(),
+                                                   old.Time - 1e-6,
+                                                   [](const auto& key, double time) { return key.Time < time; });
+                        return it != added.end() && std::abs(it->Time - old.Time) < 1e-6;
+                    };
+                    output.erase(std::remove_if(output.begin(), output.end(), replaced), output.end());
+                }
+                output.insert(output.end(), added.begin(), added.end());
+                std::vector<size_t> order(output.size());
+                for (size_t i = 0; i < order.size(); ++i)
+                    order[i] = i;
+                std::stable_sort(order.begin(), order.end(), [&](size_t x, size_t y) {
+                    return ItemTime(output[x]) < ItemTime(output[y]);
+                });
+                List sorted;
+                for (auto i : order)
+                {
+                    Selection s {
+                        sources[n].first, targets[n].second, sorted.size(), ItemTime(output[i]), ItemEnd(output[i])};
+                    if (i >= output.size() - added.size() && (s.Kind != RowKind::Transform || emitted.insert(s).second))
+                        result.push_back(s);
+                    sorted.push_back(std::move(output[i]));
+                }
+                output = std::move(sorted);
+            };
+            switch (kind)
+            {
+                case RowKind::Property:
+                    transfer(src.Properties[a].Curve.Keys, next.Properties[b].Curve.Keys);
+                    break;
+                case RowKind::Transform:
+                    for (auto member : {&TimelineTransformTrack::Position,
+                                        &TimelineTransformTrack::Rotation,
+                                        &TimelineTransformTrack::Scale})
+                        transfer((src.Transforms[a].*member).Keys, (next.Transforms[b].*member).Keys);
+                    break;
+                case RowKind::Animation:
+                    transfer(src.Animations[a].Clips, next.Animations[b].Clips);
+                    break;
+                case RowKind::Activation:
+                    transfer(src.Activations[a].Ranges, next.Activations[b].Ranges);
+                    break;
+                case RowKind::Particle:
+                    transfer(src.Particles[a].Sections, next.Particles[b].Sections);
+                    break;
+                case RowKind::Space:
+                    transfer(src.Spaces[a].Keys, next.Spaces[b].Keys);
+                    break;
+                case RowKind::Audio:
+                    transfer(src.Audio[a].Clips, next.Audio[b].Clips);
+                    break;
+                case RowKind::Events:
+                    transfer(src.Events, next.Events);
+                    break;
+                case RowKind::Cuts:
+                    transfer(src.CameraCuts, next.CameraCuts);
+                    break;
+                default:
+                    return false;
+            }
+        }
+        auto check = ValidateTimeline(next);
+        if (check.index())
+            return refuse(std::get<AssetError>(check).Message);
+        m_Data = std::move(next);
+        Single(result.empty() ? Selection {} : result.front());
+        if (result.size() > 1)
+        {
+            m_Items = std::move(result);
+            m_Index.insert(m_Items.begin(), m_Items.end());
+        }
+        m_Status.clear();
+        Changed();
+        m_History.Settle(m_Data, false);
+        return true;
+    }
+
+    bool TimelinePanel::KeyGrid(double from, double to, int divisions)
+    {
+        if (m_Follow.ReadOnly() || divisions < 0 || from > to || from < 0 || to > m_Data.Length)
+            return false;
+        auto tracks = m_Tracks;
+        for (auto s : m_Items)
+            tracks.emplace(s.Kind, s.Track);
+        if (m_Selected.Valid())
+            tracks.emplace(m_Selected.Kind, m_Selected.Track);
+        if (tracks.empty() || m_Data.Tempo.empty())
+        {
+            m_Status = "Select curve tracks and add a tempo marker";
+            return false;
+        }
+        for (auto id : tracks)
+            if (id.first != RowKind::Transform &&
+                (id.first != RowKind::Property || id.second >= m_Data.Properties.size() ||
+                 m_Data.Properties[id.second].UseTimelineTime))
+            {
+                m_Status = "Select transform or keyed property tracks";
+                return false;
+            }
+        std::vector<double> ticks;
+        try
+        {
+            ticks = TimelineGrid(m_Data.Tempo, from, to, divisions);
+        }
+        catch (const std::length_error& e)
+        {
+            m_Status = e.what();
+            return false;
+        }
+        if (ticks.empty())
+            return false;
+        bool changed = false;
+        auto fill    = [&](TimelineCurve& curve) {
+            if (curve.Keys.empty())
+                return;
+            auto keys = curve.Keys;
+            for (double t : ticks)
+            {
+                t = std::clamp(t, from, to);
+                if (KeyAt(curve, t))
+                    continue;
+                TimelineKey key {t, curve.Sample(t)};
+                auto        upper = std::upper_bound(
+                    curve.Keys.begin(), curve.Keys.end(), t, [](double time, auto& k) { return time < k.Time; });
+                if (upper != curve.Keys.begin() && upper != curve.Keys.end())
+                {
+                    const auto& a     = *std::prev(upper);
+                    const auto& b     = *upper;
+                    key.Interpolation = a.Interpolation;
+                    if (a.Interpolation == TimelineInterpolation::Bezier)
+                    {
+                        // Tangents are derivatives per second, unchanged at the original endpoints.
+                        float dt = float(b.Time - a.Time), u = float((t - a.Time) / dt);
+                        key.InTangent = key.OutTangent = (6 * u * (1 - u) / dt) * (b.Value - a.Value) +
+                                                         ((1 - u) * (1 - 3 * u)) * a.OutTangent +
+                                                         (u * (3 * u - 2)) * b.InTangent;
+                    }
+                }
+                else if (upper == curve.Keys.end())
+                    keys[curve.Keys.size() - 1].Interpolation = TimelineInterpolation::Constant;
+                keys.push_back(key);
+                changed = true;
+            }
+            curve.Keys = std::move(keys);
+            SortKeys(curve);
+        };
+        for (auto id : tracks)
+            if (id.first == RowKind::Property)
+                fill(m_Data.Properties[id.second].Curve);
+            else if (id.second < m_Data.Transforms.size())
+            {
+                auto& track = m_Data.Transforms[id.second];
+                fill(track.Position);
+                fill(track.Rotation);
+                fill(track.Scale);
+            }
+        if (!changed)
+        {
+            m_Status = "No new keys on populated curves";
+            return false;
+        }
+        Single({});
+        m_Tracks = tracks;
+        m_Status.clear();
+        Changed();
+        m_History.Settle(m_Data, false);
+        return true;
+    }
+
+    void TimelinePanel::SetGrid(int ruler, SnapMode mode, float zoom)
+    {
+        m_Ruler       = ruler;
+        m_SnapEnabled = mode != SnapMode::Off;
+        if (m_SnapEnabled)
+            m_SnapMode = mode;
+        m_Zoom = std::clamp(zoom, 10.f, 2000.f);
+    }
+    void TimelinePanel::TapTempo(double now)
+    {
+        if (m_Follow.ReadOnly())
+            return;
+        double dt = m_Taps.empty() ? 0 : now - m_Taps.back();
+        if (!m_Taps.empty() && dt < .08)
+            return;
+        if (dt >= 2 || (m_Taps.size() >= 2 && std::abs(dt * m_Data.Tempo.front().BPM / 60 - 1) > .25))
+            m_Taps.clear();
+        if (m_Taps.empty())
+        {
+            m_History.Settle(m_Data, false);
+            m_Taps.push_back(now);
+            return;
+        }
+        auto taps = std::move(m_Taps);
+        taps.push_back(now);
+        double middle = (taps.size() - 1) * .5, xy = 0, xx = 0;
+        for (size_t i = 0; i < taps.size(); ++i)
+        {
+            double x = double(i) - middle;
+            xy += x * (taps[i] - taps.front());
+            xx += x * x;
+        }
+        double bpm = 60 * xx / xy;
+        if (m_Data.Tempo.empty())
+            m_Data.Tempo.emplace_back();
+        m_Data.Tempo.front().BPM = taps.size() < 8 ? std::round(bpm * 10) / 10 : bpm;
+        if (taps.size() == 2)
+        {
+            Changed();
+            m_History.Settle(m_Data, false);
+        }
+        else
+        {
+            m_PlayerDirty = m_Dirty = true;
+            m_History.AmendTempo(m_Data.Tempo);
+        }
+        m_Taps = std::move(taps);
+    }
+
+    void TimelinePanel::DrawTiming()
+    {
+        const char* modes[] = {"Seconds", "Frames", "Bars and beats"};
+        const char* snaps[] = {"Frame", "Bar", "Beat", "Half beat", "Quarter beat"};
+        int         snap    = int(m_SnapMode);
+        if (PropertyGrid::BeginGroup("Time"))
+        {
+            PropertyGrid::Combo("Ruler", modes, 3, m_Ruler);
+            if (PropertyGrid::Combo("Snap unit", snaps, 5, snap))
+                m_SnapMode = SnapMode(snap);
+            auto& map    = m_Data.Tempo;
+            auto  marker = [&](double time) -> TempoMarker& {
+                auto it = std::lower_bound(map.begin(), map.end(), time, [](auto& m, double t) { return m.Time < t; });
+                if (it == map.end() || it->Time != time)
+                {
+                    TempoMarker m = it == map.begin() ? TempoMarker {} : *std::prev(it);
+                    m.Time        = time;
+                    it            = map.insert(it, m);
+                    Changed();
+                }
+                return *it;
+            };
+            if (map.empty() && m_SnapMode != SnapMode::Frame && PropertyGrid::Row("No tempo marker") &&
+                ImGui::Button("Add tempo marker"))
+                marker(0);
+            if (PropertyGrid::Row("Tempo"))
+            {
+                if (ImGui::Button("Tap tempo"))
+                    TapTempo(ImGui::GetTime());
+                ImGui::SameLine();
+                ImGui::Text("%zu taps", m_Taps.size());
+                if (!map.empty())
+                {
+                    ImGui::SameLine();
+                    ImGui::Text("%.1f BPM", map.front().BPM);
+                }
+            }
+            if (PropertyGrid::Row("Offset") && ImGui::Button("Set first beat at playhead"))
+            {
+                if (map.size() > 1 && m_Time >= map[1].Time)
+                    m_Status = "First beat must precede the next marker";
+                else
+                {
+                    if (map.empty())
+                        map.emplace_back();
+                    map.front().Time = m_Time;
+                    Changed();
+                }
+            }
+            if (PropertyGrid::Row("Changes") && ImGui::Button("Add at playhead"))
+                marker(m_Time);
+            PropertyGrid::EndGroup();
+            for (size_t i = 0; i < map.size(); ++i)
+            {
+                ImGui::PushID(int(i));
+                bool  erase = false;
+                auto& m     = map[i];
+                if (PropertyGrid::BeginGroup(("Marker " + std::to_string(i + 1)).c_str()))
+                {
+                    double time = m.Time, bpm = m.BPM;
+                    if (PropertyGrid::Row("Time") && ImGui::InputDouble("##time", &time, 0, 0, "%.6f") &&
+                        std::isfinite(time) && (!i || time > map[i - 1].Time) &&
+                        (i + 1 == map.size() || time < map[i + 1].Time))
+                        m.Time = time, Changed();
+                    if (PropertyGrid::Row("BPM") && ImGui::InputDouble("##bpm", &bpm, 0, 0, "%.5f") && bpm > 0 &&
+                        bpm <= 1e6)
+                        m.BPM = bpm, Changed();
+                    if (PropertyGrid::Row("Beats per bar") &&
+                        ImGui::DragInt("##meter", &m.BeatsPerBar, 1, 1, 128, "%d", ImGuiSliderFlags_AlwaysClamp))
+                        Changed();
+                    erase = PropertyGrid::Row("") && ImGui::Button("Remove marker");
+                    PropertyGrid::EndGroup();
+                }
+                ImGui::PopID();
+                if (erase)
+                {
+                    map.erase(map.begin() + i);
+                    Changed();
+                    break;
+                }
+            }
+        }
+        if (PropertyGrid::BeginGroup("Key on grid"))
+        {
+            if (PropertyGrid::Row("From"))
+                ImGui::InputDouble("##from", &m_From);
+            if (PropertyGrid::Row("To"))
+                ImGui::InputDouble("##to", &m_To);
+            PropertyGrid::Combo("Interval", snaps + 1, 4, m_GridIndex);
+            if (PropertyGrid::Row("") && ImGui::Button("Key selected tracks"))
+                KeyGrid(m_From, m_To, (1 << m_GridIndex) >> 1);
+            PropertyGrid::EndGroup();
+        }
+        if (!m_Status.empty())
+            ImGui::TextWrapped("%s", m_Status.c_str());
+    }
+    void TimelinePanel::DrawBatch()
+    {
+        if (!PropertyGrid::BeginGroup("Selection"))
+            return;
+        PropertyGrid::Text("Items", std::to_string(m_Items.size()), true);
+        auto fields = [&](const char* label, const std::vector<TimelineKey*>& keys, int count) {
+            if (keys.empty() || !count || !PropertyGrid::Row(label))
+                return;
+            ImGui::PushID(label);
+            const float spacing  = EditorTheme::Px(4);
+            const float field    = (ImGui::GetContentRegionAvail().x - (count - 1) * spacing) / count;
+            const ImU32 colors[] = {
+                IM_COL32(222, 82, 74, 255), IM_COL32(104, 186, 92, 255), IM_COL32(72, 132, 232, 255), IM_COL32_WHITE};
+            for (int c = 0; c < count; ++c)
+            {
+                float v     = keys.front()->Value[c];
+                bool  mixed = std::any_of(keys.begin(), keys.end(), [&](auto k) { return k->Value[c] != v; });
+                if (c)
+                    ImGui::SameLine(0, spacing);
+                ImGui::SetNextItemWidth(field);
+                {
+                    ImGui::PushID(c);
+                    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed);
+                    if (ImGui::DragFloat("##value", &v, .01f, 0, 0, mixed ? "---" : "%.3f"))
+                    {
+                        for (auto k : keys)
+                            k->Value[c] = v;
+                        Changed();
+                    }
+                    if (count > 1)
+                    {
+                        auto a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+                        ImGui::GetWindowDrawList()->AddRectFilled({a.x, a.y + 3}, {a.x + 2, b.y - 3}, colors[c]);
+                    }
+                    if (!c && m_Layout.BatchValue.GetWidth() <= 0)
+                    {
+                        m_Layout.BatchValue = ImRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax());
+                        m_Layout.MixedValue = mixed;
+                    }
+                    ImGui::PopItemFlag();
+                    ImGui::PopID();
+                }
+            }
+            ImGui::PopID();
+        };
+        std::vector<TimelineKey*> values, position, rotation, scale;
+        int                       count = 4;
+        std::map<size_t, int>     widths;
+        for (auto s : m_Items)
+            if (s.Kind == RowKind::Property)
+            {
+                auto& track            = m_Data.Properties[s.Track];
+                auto [entry, inserted] = widths.emplace(s.Track, 0);
+                if (inserted)
+                    entry->second = PropertyWidth(track);
+                count = std::min(count, entry->second);
+                values.push_back(&track.Curve.Keys[s.Item]);
+            }
+            else if (s.Kind == RowKind::Transform)
+            {
+                auto& track = m_Data.Transforms[s.Track];
+                if (auto k = KeyAt(track.Position, s.Time))
+                    position.push_back(k);
+                if (auto k = KeyAt(track.Rotation, s.Time))
+                    rotation.push_back(k);
+                if (auto k = KeyAt(track.Scale, s.Time))
+                    scale.push_back(k);
+            }
+        fields("Value", values, count);
+        fields("Position", position, 3);
+        fields("Rotation", rotation, 3);
+        fields("Scale", scale, 3);
+        PropertyGrid::Float("Scale", m_ScaleBy, .01f, .01f, 100.f, "%.3fx");
+        if (PropertyGrid::Row("") && ImGui::Button("Apply scale"))
+            EditSelection(Operation::Scale, m_ScaleBy);
+        if (PropertyGrid::Row("Clipboard"))
+        {
+            if (ImGui::Button("Copy"))
+                EditSelection(Operation::Copy);
+            ImGui::SameLine();
+            if (ImGui::Button("Duplicate"))
+                EditSelection(Operation::Duplicate);
+        }
+        PropertyGrid::EndGroup();
+    }
+
+    double TimelinePanel::Snap(double time, bool invert) const
+    {
+        if (m_SnapEnabled == (invert || (m_Drag != DragKind::None && ImGui::GetIO().KeyAlt)))
+            return time;
         const double fps = m_Data.FrameRate > 0 ? m_Data.FrameRate : 30;
-        return m_Snap ? std::round(time * fps) / fps : time;
+        if (m_SnapMode == SnapMode::Frame)
+            return std::round(time * fps) / fps;
+        if (m_SnapMode == SnapMode::Off)
+            return time;
+        return SnapBeat(m_Data.Tempo, time, (1 << (int(m_SnapMode) - 1)) >> 1);
     }
     float  TimelinePanel::ToX(double time) const { return m_CanvasX + float((time - m_Scroll) * m_Zoom); }
     double TimelinePanel::ToTime(float x) const { return m_Scroll + (x - m_CanvasX) / m_Zoom; }
@@ -1175,6 +1927,15 @@ namespace Kans
             return;
         if (!readOnly && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive())
         {
+            if (ImGui::GetIO().KeyCtrl)
+            {
+                if (ImGui::IsKeyPressed(ImGuiKey_C))
+                    EditSelection(Operation::Copy);
+                if (ImGui::IsKeyPressed(ImGuiKey_V))
+                    EditSelection(Operation::Paste);
+                if (ImGui::IsKeyPressed(ImGuiKey_D))
+                    EditSelection(Operation::Duplicate);
+            }
             if (ImGui::IsKeyPressed(ImGuiKey_Delete))
                 DeleteSelection();
             if (ImGui::IsKeyPressed(ImGuiKey_Space))
@@ -1347,12 +2108,27 @@ namespace Kans
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(!open || locked);
-        ImGui::Checkbox(ICON_FA_MAGNET, &m_Snap);
+        ImGui::Checkbox(ICON_FA_MAGNET, &m_SnapEnabled);
+        m_Layout.Magnet = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
         RecordToolbarItem("Snap");
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Snap (hold Alt to invert)");
+        ImGui::SameLine();
+        m_Layout.MissingTempo = open && m_SnapMode != SnapMode::Frame && m_Data.Tempo.empty();
+        if (ImGui::Button(m_Layout.MissingTempo ? "No tempo - add marker" : "Time"))
+            ImGui::OpenPopup("Timing");
+        m_Layout.TimingButton = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
+        ImGui::SetNextWindowSizeConstraints({Px(380), 0}, {Px(500), Px(580)});
+        if (ImGui::BeginPopup("Timing"))
+        {
+            DrawTiming();
+            ImGui::EndPopup();
+        }
+        RecordToolbarItem("Time");
         if (locked)
             LockedTooltip(locked);
         else if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Snap to frames");
+            ImGui::SetTooltip("Ruler, tempo, snapping and key on grid");
         ImGui::SameLine();
         float length = float(m_Data.Length), rate = float(m_Data.FrameRate);
         ImGui::SetNextItemWidth(Px(70.0f));
@@ -1425,7 +2201,10 @@ namespace Kans
         const double fps  = m_Data.FrameRate > 0 ? m_Data.FrameRate : 30;
         const double time = DisplayTime();
         ImGui::AlignTextToFramePadding();
-        ImGui::Text("%s  " ICON_FA_FILM " %d", Seconds(time).c_str(), int(std::lround(time * fps)));
+        m_Layout.Readout = Seconds(time) + "  " ICON_FA_FILM " " + std::to_string(std::lround(time * fps));
+        if (auto beat = TimelineBeat(m_Data.Tempo, time))
+            m_Layout.Readout += "  " + std::to_string(beat->Bar) + "." + std::to_string(beat->Beat);
+        ImGui::TextUnformatted(m_Layout.Readout.c_str());
     }
 
     void TimelinePanel::DrawRangeBar(bool open)
@@ -1692,10 +2471,22 @@ namespace Kans
             }
             ImGui::SetCursorScreenPos(min);
             ImGui::InvisibleButton("##row", {w, rowHeight}, ImGuiButtonFlags_MouseButtonRight);
-            if (row.Kind == RowKind::Audio && !locked && !overButton && ImGui::IsItemClicked(ImGuiMouseButton_Left))
-                m_Selected = {RowKind::Audio, row.Track, SIZE_MAX, 0};
+            const bool editable =
+                row.Kind != RowKind::Binding && row.Kind != RowKind::Warp && row.Kind != RowKind::Subsequence;
+            if (m_Tracks.count({row.Kind, row.Track}))
+                draw->AddRectFilled(min, {min.x + w, min.y + rowHeight}, Color(p.Accent, .25f));
+            if (editable && !locked && !overButton && ImGui::IsItemClicked(ImGuiMouseButton_Left))
+                SelectTrack(row.Kind, row.Track, ImGui::GetIO().KeyCtrl || ImGui::GetIO().KeyShift);
             if (!locked && ImGui::BeginPopupContextItem("##rowmenu"))
             {
+                if (editable && ImGui::MenuItem("Select all in track"))
+                    SelectTrack(row.Kind, row.Track, ImGui::GetIO().KeyCtrl, true);
+                if (editable && ImGui::MenuItem("Paste at playhead", nullptr, false, !m_Clipboard.Items.empty()))
+                {
+                    if (!m_Tracks.count({row.Kind, row.Track}))
+                        SelectTrack(row.Kind, row.Track);
+                    EditSelection(Operation::Paste);
+                }
                 if (row.Kind == RowKind::Binding)
                 {
                     DrawAddTrackMenu(row.Binding);
@@ -1718,7 +2509,7 @@ namespace Kans
                             erase(m_Data.Spaces), erase(m_Data.Activations), erase(m_Data.Properties),
                             erase(m_Data.Particles), erase(m_Data.Audio);
                         m_Data.Bindings.erase(m_Data.Bindings.begin() + long(row.Track));
-                        m_Selected = {};
+                        Single({});
                         Changed();
                     }
                 }
@@ -1757,7 +2548,7 @@ namespace Kans
                         default:
                             break;
                     }
-                    m_Selected = {};
+                    Single({});
                     Changed();
                 }
                 ImGui::EndPopup();
@@ -2002,39 +2793,68 @@ namespace Kans
         auto*       draw   = ImGui::GetWindowDrawList();
         const float height = HeaderHeight();
         draw->AddRectFilled(origin, {origin.x + width, origin.y + height}, Color(p.Raised));
-        // A tick every frame when zoomed in, otherwise every 1, 5, 10... frames, labelled in seconds.
-        const double fps  = m_Data.FrameRate > 0 ? m_Data.FrameRate : 30;
-        double       step = 1.0 / fps;
-        const double steps[] {1, 2, 5, 10, 15, 30, 60, 120, 300, 600};
-        for (double s : steps)
+        if (m_Ruler == 2 && !m_Data.Tempo.empty())
         {
-            step = s / fps;
-            if (step * m_Zoom >= EditorTheme::Px(8.0f))
-                break;
+            float nextLabel = origin.x;
+            for (double time : TimelineGrid(
+                     m_Data.Tempo, std::max(0., m_Scroll), ToTime(origin.x + width), 4, EditorTheme::Px(9.f) / m_Zoom))
+            {
+                auto  pos   = *TimelineBeat(m_Data.Tempo, time);
+                bool  whole = pos.Fraction < 1e-8, bar = whole && pos.Beat == 1;
+                float x = ToX(time);
+                draw->AddLine({x,
+                               origin.y + height * (bar   ? .25f :
+                                                    whole ? .6f :
+                                                            .8f)},
+                              {x, origin.y + ImGui::GetContentRegionAvail().y},
+                              Color(p.TextDim,
+                                    bar   ? .57f :
+                                    whole ? .3f :
+                                            .13f));
+                if (whole && x >= nextLabel && (bar || m_Zoom > 120))
+                {
+                    auto label = std::to_string(pos.Bar) + "." + std::to_string(pos.Beat);
+                    draw->AddText({x + 3, origin.y + 1}, Color(p.TextDim), label.c_str());
+                    nextLabel = x + ImGui::CalcTextSize(label.c_str()).x + 12;
+                }
+            }
         }
-        // Labels at the first whole number of frames (1, 2, 5, 10...) at least 64 px apart.
-        double label = step;
-        for (double s : steps)
+        else
         {
-            label = s / fps;
-            if (label * m_Zoom >= EditorTheme::Px(64.0f))
-                break;
+            const double fps  = m_Data.FrameRate > 0 ? m_Data.FrameRate : 30;
+            double       step = 1.0 / fps;
+            const double steps[] {1, 2, 5, 10, 15, 30, 60, 120, 300, 600};
+            for (double s : steps)
+            {
+                step = s / fps;
+                if (step * m_Zoom >= EditorTheme::Px(8.0f))
+                    break;
+            }
+            // Labels at the first whole number of frames (1, 2, 5, 10...) at least 64 px apart.
+            double label = step;
+            for (double s : steps)
+            {
+                label = s / fps;
+                if (label * m_Zoom >= EditorTheme::Px(64.0f))
+                    break;
+            }
+            label = std::max(label, step);
+            for (double t = std::floor(m_Scroll / step) * step; ToX(t) < origin.x + width; t += step)
+            {
+                if (t < 0)
+                    continue;
+                const float  x      = ToX(t);
+                const double frames = std::round(t * fps), every = std::round(label * fps);
+                const bool   major = std::fmod(frames, every) == 0;
+                draw->AddLine({x, origin.y + height * (major ? 0.35f : 0.7f)},
+                              {x, origin.y + height},
+                              Color(p.TextDim, major ? 0.8f : 0.4f));
+                if (major)
+                    draw->AddText({x + 3, origin.y + 1},
+                                  Color(p.TextDim),
+                                  (m_Ruler == 1 ? std::to_string(std::llround(frames)) : Seconds(t)).c_str());
+            }
         }
-        label = std::max(label, step);
-        for (double t = std::floor(m_Scroll / step) * step; ToX(t) < origin.x + width; t += step)
-        {
-            if (t < 0)
-                continue;
-            const float  x      = ToX(t);
-            const double frames = std::round(t * fps), every = std::round(label * fps);
-            const bool   major = std::fmod(frames, every) == 0;
-            draw->AddLine({x, origin.y + height * (major ? 0.35f : 0.7f)},
-                          {x, origin.y + height},
-                          Color(p.TextDim, major ? 0.8f : 0.4f));
-            if (major)
-                draw->AddText({x + 3, origin.y + 1}, Color(p.TextDim), Seconds(t).c_str());
-        }
-        // The end of the timeline.
         const float end = ToX(m_Data.Length);
         draw->AddLine({end, origin.y}, {end, origin.y + height}, Color(p.Danger, 0.7f), 2.0f);
     }
@@ -2090,8 +2910,37 @@ namespace Kans
         {
             ImGui::SetCursorScreenPos(origin);
             ImGui::InvisibleButton("##ruler", {width, rulerHeight});
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip("Drag to scrub, Shift-drag for a key range");
             if (ImGui::IsItemActive() && ImGui::IsMouseClicked(ImGuiMouseButton_Left))
-                m_Drag = DragKind::Playhead;
+            {
+                if (io.KeyShift)
+                    m_BoxStart = io.MousePos;
+                else
+                    m_Drag = DragKind::Playhead;
+            }
+            if (ImGui::IsItemActive() && m_Drag == DragKind::None)
+            {
+                m_From = std::clamp(Snap(ToTime(std::min(io.MousePos.x, m_BoxStart.x))), 0., m_Data.Length);
+                m_To   = std::clamp(Snap(ToTime(std::max(io.MousePos.x, m_BoxStart.x))), 0., m_Data.Length);
+            }
+            if (!m_Tracks.empty() && m_To > m_From)
+                draw->AddRectFilled({ToX(m_From), origin.y}, {ToX(m_To), origin.y + height}, Color(p.Accent, .08f));
+        }
+        if (m_Drag == DragKind::Group)
+        {
+            if (ImGui::IsKeyPressed(ImGuiKey_Escape) || m_Items.empty())
+                m_Drag = DragKind::None;
+            else
+            {
+                m_MoveBy           = ToTime(io.MousePos.x) - m_DragOffset;
+                m_Layout.DragDelta = MoveDelta(m_GroupFirst, m_GroupLast, m_MoveBy);
+                double at          = m_GroupFirst + m_Layout.DragDelta;
+                if (auto beat = TimelineBeat(m_Data.Tempo, at))
+                    ImGui::SetTooltip("%.3f s   %lld.%d", at, static_cast<long long>(beat->Bar), beat->Beat);
+                else
+                    ImGui::SetTooltip("%.3f s", at);
+            }
         }
         m_RowScroll = ClampRowScroll(m_RowScroll, rows.size(), rowHeight, height - rulerHeight);
         ImGui::PushClipRect({origin.x, origin.y + rulerHeight}, {origin.x + width, origin.y + height}, true);
@@ -2109,8 +2958,36 @@ namespace Kans
             ImGui::PopID();
         }
         ImGui::PopClipRect();
-        // Dragging, with snapping to frames.
-        if (m_Drag != DragKind::None)
+        if (m_Drag == DragKind::Box)
+        {
+            ImRect rect(m_BoxStart, m_BoxStart);
+            rect.Add(io.MousePos);
+            m_From = std::clamp(ToTime(rect.Min.x), 0., m_Data.Length);
+            m_To   = std::clamp(ToTime(rect.Max.x), 0., m_Data.Length);
+            draw->AddRectFilled(rect.Min, rect.Max, Color(p.Accent, .2f));
+            draw->AddRect(rect.Min, rect.Max, Color(p.Accent));
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            {
+                for (size_t i = 0; i < rows.size(); ++i)
+                {
+                    float y = m_Layout.TimeRows[i];
+                    if (y + rowHeight < rect.Min.y || y > rect.Max.y)
+                        continue;
+                    SelectRange(rows[i].Kind, rows[i].Track, m_From, m_To);
+                }
+                m_Drag = DragKind::None;
+            }
+        }
+        else if (m_Drag == DragKind::Group)
+        {
+            if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            {
+                if (std::abs(m_MoveBy * m_Zoom) > 1 && m_Layout.DragDelta != 0)
+                    EditSelection(Operation::Move, m_MoveBy);
+                m_Drag = DragKind::None;
+            }
+        }
+        else if (m_Drag != DragKind::None)
         {
             if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
             {
@@ -2274,16 +3151,54 @@ namespace Kans
                    std::find(tracks[track].begin(), tracks[track].end(), item) != tracks[track].end();
         };
         draw->PushClipRect(min, max, true);
-        // Starts dragging `target` when the item under the mouse was pressed.
-        const auto press = [&](Selection target, DragKind kind, double anchor) {
-            m_Selected   = target;
+        bool       pressed = false;
+        const auto press   = [&](Selection target, DragKind kind, double anchor) {
+            if (pressed)
+                return;
+            pressed = true;
+            if (target.Kind != RowKind::Warp && target.Kind != RowKind::Subsequence)
+            {
+                if (io.KeyCtrl || io.KeyShift)
+                {
+                    auto list = ItemsOn({target.Kind, target.Track});
+                    if (target.Kind == RowKind::Transform)
+                        target.End = target.Time;
+                    else if (target.Item < list.size())
+                        target = list[target.Item];
+                    Toggle(target, io.KeyCtrl);
+                    return;
+                }
+                if (!m_Items.empty() && Selected(target))
+                {
+                    m_GroupFirst = m_Data.Length;
+                    m_GroupLast  = 0;
+                    for (auto s : m_Items)
+                    {
+                        m_GroupFirst = std::min(m_GroupFirst, s.Time);
+                        m_GroupLast  = std::max(m_GroupLast, std::max(s.Time, s.End));
+                    }
+                    m_Drag       = DragKind::Group;
+                    m_DragOffset = ToTime(io.MousePos.x);
+                    return;
+                }
+            }
+            if (target.Kind == RowKind::Transform)
+                target.End = target.Time;
+            else if (target.Kind != RowKind::Warp && target.Kind != RowKind::Subsequence)
+            {
+                auto list = ItemsOn({target.Kind, target.Track});
+                if (target.Item < list.size())
+                    target = list[target.Item];
+            }
+            Single(target);
             m_DragTarget = target;
             m_Drag       = kind;
             m_DragOffset = ToTime(io.MousePos.x) - anchor;
         };
+        auto shift = [&](bool selected) { return selected && m_Drag == DragKind::Group ? m_Layout.DragDelta : 0.; };
         const auto diamond = [&](double time, bool selected, bool missing = false, float offset = 0.f) {
             const float y = mid + offset;
-            const float x = ToX(time), r = half * (row.Kind == RowKind::Warp ? .65f : .9f);
+            const float x = ToX(time + shift(selected)), r = half * (row.Kind == RowKind::Warp ? .65f : .9f);
             draw->AddQuadFilled({x, y - r},
                                 {x + r, y},
                                 {x, y + r},
@@ -2294,31 +3209,33 @@ namespace Kans
                                       0.9f));
             return std::abs(io.MousePos.x - x) <= r + 2 && std::abs(io.MousePos.y - y) <= r + 2;
         };
-        const auto bar = [&](double start, double end, const ImVec4& color, bool selected, const char* text,
-                             bool live = false) {
-            const ImVec2 a {ToX(start), mid - half * 1.4f}, b {ToX(end), mid + half * 1.4f};
-            // Following: what runs now is bright and outlined, the rest recedes.
-            const float alpha = live ? 0.9f : selected ? 0.75f : following ? 0.25f : 0.45f;
-            draw->AddRectFilled(a, b, Color(color, alpha), EditorTheme::Px(3.0f));
-            if (live)
-                draw->AddRect(a, b, Color(p.Text, 0.95f), EditorTheme::Px(3.0f), 0, EditorTheme::Px(1.5f));
-            else if (selected)
-                draw->AddRect(a, b, Color(p.Text, 0.8f), EditorTheme::Px(3.0f));
-            if (text)
-            {
-                draw->PushClipRect(a, b, true);
-                draw->AddText({a.x + 4, mid - ImGui::GetFontSize() * 0.5f}, Color(p.Text), text);
-                draw->PopClipRect();
-            }
-            // Which part the mouse is over: an edge (5 px) or the body.
-            if (!hovered || io.MousePos.x < a.x - 3 || io.MousePos.x > b.x + 3)
-                return DragKind::None;
-            if (io.MousePos.x < a.x + 5)
-                return DragKind::Start;
-            if (io.MousePos.x > b.x - 5)
-                return DragKind::End;
-            return DragKind::Move;
-        };
+        const auto bar =
+            [&](double start, double end, const ImVec4& color, bool selected, const char* text, bool live = false) {
+                start += shift(selected);
+                end += shift(selected);
+                const ImVec2 a {ToX(start), mid - half * 1.4f}, b {ToX(end), mid + half * 1.4f};
+                // Following: what runs now is bright and outlined, the rest recedes.
+                const float alpha = live ? 0.9f : selected ? 0.75f : following ? 0.25f : 0.45f;
+                draw->AddRectFilled(a, b, Color(color, alpha), EditorTheme::Px(3.0f));
+                if (live)
+                    draw->AddRect(a, b, Color(p.Text, 0.95f), EditorTheme::Px(3.0f), 0, EditorTheme::Px(1.5f));
+                else if (selected)
+                    draw->AddRect(a, b, Color(p.Text, 0.8f), EditorTheme::Px(3.0f));
+                if (text)
+                {
+                    draw->PushClipRect(a, b, true);
+                    draw->AddText({a.x + 4, mid - ImGui::GetFontSize() * 0.5f}, Color(p.Text), text);
+                    draw->PopClipRect();
+                }
+                // Which part the mouse is over: an edge (5 px) or the body.
+                if (!hovered || io.MousePos.x < a.x - 3 || io.MousePos.x > b.x + 3)
+                    return DragKind::None;
+                if (io.MousePos.x < a.x + 5)
+                    return DragKind::Start;
+                if (io.MousePos.x > b.x - 5)
+                    return DragKind::End;
+                return DragKind::Move;
+            };
         const bool clicked = hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && m_Drag == DragKind::None;
         switch (row.Kind)
         {
@@ -2326,8 +3243,7 @@ namespace Kans
                 const auto& track = m_Data.Transforms[row.Track];
                 for (double t : KeyTimes(track))
                 {
-                    const bool selected = m_Selected.Kind == RowKind::Transform && m_Selected.Track == row.Track &&
-                                          std::abs(m_Selected.Time - t) < 1e-6;
+                    const bool selected = Selected({row.Kind, row.Track, 0, t});
                     if (diamond(t, selected) && clicked)
                         press({RowKind::Transform, row.Track, 0, t}, DragKind::Move, t);
                 }
@@ -2431,8 +3347,7 @@ namespace Kans
                 const auto& keys = m_Data.Properties[row.Track].Curve.Keys;
                 for (size_t i = 0; i < keys.size(); ++i)
                 {
-                    const bool selected =
-                        m_Selected.Kind == RowKind::Property && m_Selected.Track == row.Track && m_Selected.Item == i;
+                    const bool selected = Selected({row.Kind, row.Track, i});
                     if (diamond(keys[i].Time, selected) && clicked)
                         press({RowKind::Property, row.Track, i, keys[i].Time}, DragKind::Move, keys[i].Time);
                 }
@@ -2443,26 +3358,28 @@ namespace Kans
                 for (size_t i = 0; i < clips.size(); ++i)
                 {
                     const auto& clip = clips[i];
-                    const bool  selected =
-                        m_Selected.Kind == RowKind::Animation && m_Selected.Track == row.Track && m_Selected.Item == i;
+                    const bool  selected = Selected({row.Kind, row.Track, i});
                     std::string name = "Clip";
                     for (const auto& choice : m_Choices)
                         if (choice.ID == clip.Clip)
                             name = choice.Name;
                     auto part = bar(clip.Start, clip.End, p.TypeModel, selected, name.c_str(), active(m_Active.Animations, row.Track, i));
                     // Blend handles: triangles at the start and end, dragged inwards.
-                    const float in = ToX(clip.Start + clip.BlendIn), out = ToX(clip.End - clip.BlendOut);
-                    draw->AddTriangleFilled({ToX(clip.Start), mid + half * 1.4f},
+                    const float in  = ToX(shift(selected) + clip.Start + clip.BlendIn),
+                                out = ToX(shift(selected) + clip.End - clip.BlendOut);
+                    draw->AddTriangleFilled({ToX(shift(selected) + clip.Start), mid + half * 1.4f},
                                             {in, mid - half * 1.4f},
                                             {in, mid + half * 1.4f},
                                             Color(p.Text, 0.25f));
                     draw->AddTriangleFilled({out, mid - half * 1.4f},
-                                            {ToX(clip.End), mid + half * 1.4f},
+                                            {ToX(shift(selected) + clip.End), mid + half * 1.4f},
                                             {out, mid + half * 1.4f},
                                             Color(p.Text, 0.25f));
                     if (hovered && io.KeyAlt && part != DragKind::None)
-                        part = io.MousePos.x < (ToX(clip.Start) + ToX(clip.End)) * 0.5f ? DragKind::BlendIn :
-                                                                                          DragKind::BlendOut;
+                        part = io.MousePos.x <
+                                       (ToX(shift(selected) + clip.Start) + ToX(shift(selected) + clip.End)) * 0.5f ?
+                                   DragKind::BlendIn :
+                                   DragKind::BlendOut;
                     if (part != DragKind::None && clicked)
                         press({RowKind::Animation, row.Track, i, clip.Start},
                               part,
@@ -2479,12 +3396,10 @@ namespace Kans
                 {
                     auto& key = track.Keys[i];
                     auto index = SpaceIndex(bound, key.SourceID);
-                    if (diamond(key.Time,
-                                m_Selected.Kind == RowKind::Space && m_Selected.Track == row.Track &&
-                                    m_Selected.Item == i, !index) &&
-                        hovered && clicked)
+                    if (diamond(key.Time, Selected({row.Kind, row.Track, i}), !index) && hovered && clicked)
                         press({RowKind::Space, row.Track, i, key.Time}, DragKind::None, key.Time);
-                    draw->AddText({ToX(key.Time) + half + 3, mid - ImGui::GetFontSize() * .5f},
+                    draw->AddText({ToX(key.Time + shift(Selected({row.Kind, row.Track, i}))) + half + 3,
+                                   mid - ImGui::GetFontSize() * .5f},
                                   Color(index ? p.Text : p.Warning),
                                   index ? SpaceLabel(GetScene(), bound, *index).c_str() : "Missing source");
                 }
@@ -2494,8 +3409,7 @@ namespace Kans
                 const auto& ranges = m_Data.Activations[row.Track].Ranges;
                 for (size_t i = 0; i < ranges.size(); ++i)
                 {
-                    const bool selected =
-                        m_Selected.Kind == RowKind::Activation && m_Selected.Track == row.Track && m_Selected.Item == i;
+                    const bool selected = Selected({row.Kind, row.Track, i});
                     auto part = bar(ranges[i].Start, ranges[i].End, p.Success, selected, "Active",
                                     active(m_Active.Activations, row.Track, i));
                     if (part != DragKind::None && clicked)
@@ -2510,11 +3424,11 @@ namespace Kans
                 std::vector<std::pair<float, float>> spans;
                 for (size_t i = 0; i < sections.size(); ++i)
                 {
-                    const bool selected =
-                        m_Selected.Kind == RowKind::Particle && m_Selected.Track == row.Track && m_Selected.Item == i;
+                    const bool selected = Selected({row.Kind, row.Track, i});
                     bar(sections[i].Start, sections[i].End, p.TypeShader, selected, "Particles",
                         active(m_Active.Particles, row.Track, i));
-                    spans.emplace_back(ToX(sections[i].Start), ToX(sections[i].End));
+                    spans.emplace_back(ToX(sections[i].Start + shift(selected)),
+                                       ToX(sections[i].End + shift(selected)));
                     m_ParticleBoxes.push_back(
                         {row.Track, i, ImRect({spans.back().first, mid - half * 1.4f}, {spans.back().second, mid + half * 1.4f})});
                 }
@@ -2541,8 +3455,8 @@ namespace Kans
                 for (size_t i = 0; i < m_Data.Events.size(); ++i)
                 {
                     const auto& e        = m_Data.Events[i];
-                    const bool  selected = m_Selected.Kind == RowKind::Events && m_Selected.Item == i;
-                    const float x        = ToX(e.Time);
+                    const bool  selected = Selected({row.Kind, row.Track, i});
+                    const float x        = ToX(e.Time + shift(selected));
                     if (!following)
                     {
                         draw->AddLine({x, min.y + 2}, {x, max.y - 2}, Color(p.Warning), 2.0f);
@@ -2578,7 +3492,7 @@ namespace Kans
                 for (size_t i = 0; i < m_Data.CameraCuts.size(); ++i)
                 {
                     const auto& cut      = m_Data.CameraCuts[i];
-                    const bool  selected = m_Selected.Kind == RowKind::Cuts && m_Selected.Item == i;
+                    const bool  selected = Selected({row.Kind, row.Track, i});
                     std::string name     = ICON_FA_VIDEO " ";
                     for (const auto& b : m_Data.Bindings)
                         if (b.ID == cut.Binding)
@@ -2596,8 +3510,7 @@ namespace Kans
                 for (size_t i = 0; i < track.Clips.size(); ++i)
                 {
                     const auto& clip = track.Clips[i];
-                    const bool  selected =
-                        m_Selected.Kind == RowKind::Audio && m_Selected.Track == row.Track && m_Selected.Item == i;
+                    const bool  selected = Selected({row.Kind, row.Track, i});
                     std::string name = "Audio";
                     for (const auto& choice : m_Choices)
                         if (choice.ID == clip.Clip)
@@ -2606,7 +3519,7 @@ namespace Kans
                         name += "  (muted)";
                     auto part =
                         bar(clip.Start, clip.End, p.TypeAudio, selected, nullptr, active(m_Active.Audio, row.Track, i));
-                    const float  a = ToX(clip.Start), b = ToX(clip.End);
+                    const float  a = ToX(shift(selected) + clip.Start), b = ToX(shift(selected) + clip.End);
                     AudioClipBox box;
                     box.Track = row.Track;
                     box.Clip  = i;
@@ -2616,8 +3529,8 @@ namespace Kans
                     if (right - left >= 1.0f)
                     {
                         const size_t columns = size_t(right - left);
-                        const double from    = clip.ClipIn + (ToTime(left) - clip.Start);
-                        const double to      = clip.ClipIn + (ToTime(left + float(columns)) - clip.Start);
+                        const double from    = clip.ClipIn + (ToTime(left) - clip.Start - shift(selected));
+                        const double to = clip.ClipIn + (ToTime(left + float(columns)) - clip.Start - shift(selected));
                         const auto&  peaks   = WaveformColumns(clip, from, to, columns);
                         const float  centre = (top + bottom) * 0.5f, reach = (bottom - top) * 0.5f - 2.0f;
                         const ImU32  wave = Color(p.Text, track.Mute ? 0.2f : 0.5f);
@@ -2638,7 +3551,8 @@ namespace Kans
                         {
                             const float  f = float(k) / steps;
                             const float  g = FadeGain(curve, in ? f : 1.0f - f);
-                            const ImVec2 at {ToX(from + (to - from) * f), bottom - (bottom - top) * g};
+                            const ImVec2 at {ToX(shift(selected) + from + (to - from) * f),
+                                             bottom - (bottom - top) * g};
                             if (k)
                             {
                                 draw->AddQuadFilled(
@@ -2652,8 +3566,8 @@ namespace Kans
                     ramp(clip.End - clip.FadeOut.Length, clip.End, clip.FadeOut.Curve, false);
                     // Fade handles at the top of the bar, dragged inwards.
                     const float handle = EditorTheme::Px(3.5f);
-                    box.FadeIn         = {ToX(clip.Start + clip.FadeIn.Length), top + handle + 1.0f};
-                    box.FadeOut        = {ToX(clip.End - clip.FadeOut.Length), top + handle + 1.0f};
+                    box.FadeIn         = {ToX(shift(selected) + clip.Start + clip.FadeIn.Length), top + handle + 1.0f};
+                    box.FadeOut        = {ToX(shift(selected) + clip.End - clip.FadeOut.Length), top + handle + 1.0f};
                     for (const ImVec2 at : {box.FadeIn, box.FadeOut})
                         draw->AddRectFilled({at.x - handle, at.y - handle},
                                             {at.x + handle, at.y + handle},
@@ -2723,10 +3637,13 @@ namespace Kans
         // A click on empty space moves the playhead; a right-click adds at the playhead.
         ImGui::SetCursorScreenPos(min);
         ImGui::InvisibleButton("##rowcanvas", {max.x - min.x, max.y - min.y}, ImGuiButtonFlags_MouseButtonRight);
-        if (clicked && m_Drag == DragKind::None)
+        if (clicked && !pressed && m_Drag == DragKind::None)
         {
-            m_Selected = {};
-            m_Drag     = DragKind::Playhead;
+            if (!io.KeyCtrl && !io.KeyShift)
+                Single({});
+            m_BoxStart = io.MousePos;
+            SetPlayhead(Snap(ToTime(io.MousePos.x)));
+            m_Drag = DragKind::Box;
         }
         // An audio clip dropped from the Content Browser lands where it is dropped.
         if (row.Kind == RowKind::Audio && ImGui::BeginDragDropTarget())
@@ -2755,7 +3672,7 @@ namespace Kans
                     if (ImGui::MenuItem("Add time warp key"))
                     {
                         SetKey(m_Data.Warp, t, glm::vec4(float(TimelineMap(m_Data.Warp, t))));
-                        m_Selected = {};
+                        Single({});
                         Changed();
                     }
                     break;
@@ -2768,6 +3685,7 @@ namespace Kans
                         auto&     track = m_Data.Properties[row.Track];
                         glm::vec4 value = track.Curve.Sample(t);
                         SetKey(track.Curve, t, value);
+                        Single({});
                         Changed();
                     }
                     break;
@@ -2836,7 +3754,7 @@ namespace Kans
                         if (const auto added = TimelineParticleEditing::AddSection(m_Data, row.Track, m_MenuTime))
                         {
                             // Select the new section: the indices after it moved up by one.
-                            m_Selected = {RowKind::Particle, row.Track, *added, m_MenuTime};
+                            Single({RowKind::Particle, row.Track, *added, m_MenuTime});
                             Changed();
                         }
                         else
@@ -3035,6 +3953,11 @@ namespace Kans
     void TimelinePanel::DrawInspector()
     {
         bool       changed = false;
+        if (!m_Items.empty())
+        {
+            DrawBatch();
+            return;
+        }
         auto&      s       = m_Selected;
         const auto time    = [&](const char* label, double& value) {
             float v = float(value);
@@ -3445,6 +4368,11 @@ namespace Kans
 
     void TimelinePanel::DeleteSelection()
     {
+        if (!m_Items.empty())
+        {
+            EditSelection(Operation::Delete);
+            return;
+        }
         auto& s = m_Selected;
         if (!s.Valid())
             return;

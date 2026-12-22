@@ -956,6 +956,7 @@ namespace Kans::Vfx
         m_Instances.erase(id);
         m_Configurations.erase(id);
         m_Overrides.erase(id);
+        m_TimelinePreview.erase(id);
         m_AutoDestroy.erase(id);
     }
     void VfxWorld::Clear()
@@ -966,6 +967,7 @@ namespace Kans::Vfx
         m_PreviousColliderCenters.clear();
         m_ColliderCenterScratch.clear();
         Depth.reset();
+        m_TimelinePreview.clear();
         m_Playing = false;
     }
     void VfxWorld::Start()
@@ -990,16 +992,24 @@ namespace Kans::Vfx
             else
                 ++i;
     }
-    bool VfxWorld::Bind(Entity entity, Ref<const VfxSystemAsset> asset)
+    bool VfxWorld::Bind(Entity entity, Ref<const VfxSystemAsset> asset, bool timeline)
     {
         if (!entity || !entity.HasComponent<ParticleSystemComponent>() || !asset ||
             asset->assetID != entity.GetComponent<ParticleSystemComponent>().System)
             return false;
-        m_Overrides[entity.GetUUID()] = asset;
+        const auto id = entity.GetUUID();
+        if (timeline && !m_Playing && !entity.GetComponent<ParticleSystemComponent>().PreviewInEditMode)
+            m_TimelinePreview.insert(id);
+        else
+            m_TimelinePreview.erase(id);
+        m_Overrides[id] = asset;
         m_Configurations.erase(entity.GetUUID());
         m_Instances.erase(entity.GetUUID());
         Tick(0, !m_Playing);
-        return Find(entity.GetUUID()) != nullptr;
+        if (Find(id))
+            return true;
+        Remove(id);
+        return false;
     }
     void VfxWorld::GatherColliders(CollisionSnapshot& snapshot, float delta)
     {
@@ -1122,7 +1132,7 @@ namespace Kans::Vfx
             Entity entity {handle, &m_Scene};
             auto   id = entity.GetUUID();
             live.push_back(id);
-            if ((preview && !c.PreviewInEditMode) || !m_Scene.IsEntityActive(entity))
+            if ((preview && !c.PreviewInEditMode && !m_TimelinePreview.count(id)) || !m_Scene.IsEntityActive(entity))
             {
                 m_Instances.erase(id);
                 m_Configurations.erase(id);
@@ -1288,6 +1298,7 @@ namespace Kans::Vfx
             if (!std::binary_search(live.begin(), live.end(), i->first))
             {
                 m_Configurations.erase(i->first);
+                m_TimelinePreview.erase(i->first);
                 m_Overrides.erase(i->first);
                 i = m_Instances.erase(i);
             }
