@@ -119,14 +119,41 @@ namespace Kans
         public bool IsFocused => Read("IsFocused").Integer != 0;
         internal void Subscribe(UIEventType type, Delegate? handler) { Check(); if (handler != null) UI.Subscribe(this, type, handler); }
         internal void Unsubscribe(UIEventType type, Delegate? handler) { if (handler != null) UI.Unsubscribe(this, type, handler); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task PointerEnterAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen(h => PointerEnter += h, h => PointerEnter -= h, token);
         public event Action PointerEnter { add => Subscribe(UIEventType.PointerEnter, value); remove => Unsubscribe(UIEventType.PointerEnter, value); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task PointerExitAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen(h => PointerExit += h, h => PointerExit -= h, token);
         public event Action PointerExit { add => Subscribe(UIEventType.PointerExit, value); remove => Unsubscribe(UIEventType.PointerExit, value); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task PointerDownAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen(h => PointerDown += h, h => PointerDown -= h, token);
         public event Action PointerDown { add => Subscribe(UIEventType.PointerDown, value); remove => Unsubscribe(UIEventType.PointerDown, value); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task PointerUpAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen(h => PointerUp += h, h => PointerUp -= h, token);
         public event Action PointerUp { add => Subscribe(UIEventType.PointerUp, value); remove => Unsubscribe(UIEventType.PointerUp, value); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task FocusedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen(h => Focused += h, h => Focused -= h, token);
         public event Action Focused { add => Subscribe(UIEventType.Focused, value); remove => Unsubscribe(UIEventType.Focused, value); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task BlurredAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen(h => Blurred += h, h => Blurred -= h, token);
         public event Action Blurred { add => Subscribe(UIEventType.Blurred, value); remove => Unsubscribe(UIEventType.Blurred, value); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task DragBeginAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen(h => DragBegin += h, h => DragBegin -= h, token);
         public event Action DragBegin { add => Subscribe(UIEventType.DragBegin, value); remove => Unsubscribe(UIEventType.DragBegin, value); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task<Vector2> DragAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<Vector2>(h => Drag += h, h => Drag -= h, token);
         public event Action<Vector2> Drag { add => Subscribe(UIEventType.Drag, value); remove => Unsubscribe(UIEventType.Drag, value); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task DragEndAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen(h => DragEnd += h, h => DragEnd -= h, token);
         public event Action DragEnd { add => Subscribe(UIEventType.DragEnd, value); remove => Unsubscribe(UIEventType.DragEnd, value); }
     }
     public sealed class UIText : UIWidget
@@ -146,12 +173,18 @@ namespace Kans
     public sealed class UIButton : UIWidget
     {
         internal override int ExpectedType => 4;
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task ClickedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen(h => Clicked += h, h => Clicked -= h, token);
         public event Action Clicked { add => Subscribe(UIEventType.Clicked, value); remove => Unsubscribe(UIEventType.Clicked, value); }
     }
     public sealed class UIToggle : UIWidget
     {
         internal override int ExpectedType => 5;
         public bool IsOn { get => Read("IsOn").Integer != 0; set => Write("IsOn", new() { Integer = value ? 1 : 0 }); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task<bool> ChangedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<bool>(h => Changed += h, h => Changed -= h, token);
         public event Action<bool> Changed { add => Subscribe(UIEventType.Changed, value); remove => Unsubscribe(UIEventType.Changed, value); }
     }
     public sealed class UISlider : UIWidget
@@ -160,12 +193,18 @@ namespace Kans
         public float Value { get => Read("Value").X; set => Write("Value", new() { X = value }); }
         public float Min { get => Read("Min").X; set => Write("Min", new() { X = value }); }
         public float Max { get => Read("Max").X; set => Write("Max", new() { X = value }); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task<float> ValueChangedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<float>(h => ValueChanged += h, h => ValueChanged -= h, token);
         public event Action<float> ValueChanged { add => Subscribe(UIEventType.Changed, value); remove => Unsubscribe(UIEventType.Changed, value); }
     }
     public sealed class UIScrollView : UIWidget
     {
         internal override int ExpectedType => 7;
         public Vector2 ScrollPosition { get => Properties.V2(Read("ScrollPosition")); set => Write("ScrollPosition", Properties.Value(value)); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task<Vector2> ScrolledAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<Vector2>(h => Scrolled += h, h => Scrolled -= h, token);
         public event Action<Vector2> Scrolled { add => Subscribe(UIEventType.Changed, value); remove => Unsubscribe(UIEventType.Changed, value); }
     }
     public sealed class UIInputField : UIWidget
@@ -174,8 +213,17 @@ namespace Kans
         public string Text { get => ReadText("Text"); set => WriteText("Text", value); }
         public string Placeholder { get => ReadText("Placeholder"); set => WriteText("Placeholder", value); }
         public int CharacterLimit { get => (int)Read("CharacterLimit").Integer; set => Write("CharacterLimit", new() { Integer = value }); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task<string> ChangedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<string>(h => Changed += h, h => Changed -= h, token);
         public event Action<string> Changed { add => Subscribe(UIEventType.Changed, value); remove => Unsubscribe(UIEventType.Changed, value); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task<string> SubmittedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<string>(h => Submitted += h, h => Submitted -= h, token);
         public event Action<string> Submitted { add => Subscribe(UIEventType.Submitted, value); remove => Unsubscribe(UIEventType.Submitted, value); }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task CancelledAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen(h => Cancelled += h, h => Cancelled -= h, token);
         public event Action Cancelled { add => Subscribe(UIEventType.Cancelled, value); remove => Unsubscribe(UIEventType.Cancelled, value); }
     }
 }

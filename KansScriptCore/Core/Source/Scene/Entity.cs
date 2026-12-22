@@ -73,7 +73,7 @@ namespace Kans
         protected virtual void OnControllerColliderHit(ControllerColliderHit hit) { }
         protected virtual void OnJointBreak(Joint joint) { }
         internal void ControllerHit(ControllerColliderHit hit) => OnControllerColliderHit(hit);
-        internal void JointBreak(Joint joint) => OnJointBreak(joint);
+        internal void InvokeJointBreak(Joint joint) => OnJointBreak(joint);
         internal void FixedUpdate(float dt)
         {
             Time.Step = dt;

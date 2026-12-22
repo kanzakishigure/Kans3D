@@ -19,11 +19,17 @@ namespace Kans
         public bool SetBinding(string name, Entity entity) => Call(4, binding: name, target: entity.ID);
         public unsafe double Time { get { double t = 0; InternalCalls.Api.TimelineCommand(Entity.ID, 5, null, 0, &t); return t; } }
         public bool IsPlaying => Call(6);
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task FinishedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen(h => Finished += h, h => Finished -= h, token);
         public event System.Action Finished
         {
             add => TimelineEvents.Add(Entity.ID, value);
             remove => TimelineEvents.Remove(Entity.ID, value);
         }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task<(string, string)> EventAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Pair(h => Event += h, h => Event -= h, token);
         public event System.Action<string, string> Event
         {
             add => TimelineEvents.Add(Entity.ID, value);
@@ -33,6 +39,9 @@ namespace Kans
     public class TimelinePlayerComponent : TimelinePlayer { }
     public static class Timeline
     {
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public static System.Threading.Tasks.Task<(string, string)> EventAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Pair(h => Event += h, h => Event -= h, token);
         public static event System.Action<string, string> Event
         {
             add => TimelineEvents.Add(0, value);
@@ -42,27 +51,17 @@ namespace Kans
     internal static unsafe class TimelineEvents
     {
         private sealed record Subscription(ulong Entity, ulong Owner, Delegate Handler);
-        private static readonly List<Subscription> s_Subscriptions = new();
+        private static readonly Subscriptions<Subscription> s_Subscriptions = new();
         internal static void Reset() => s_Subscriptions.Clear();
-        internal static void RemoveOwner(ulong owner) => s_Subscriptions.RemoveAll(s => s.Owner == owner);
         internal static void Add(ulong entity, Delegate handler)
         {
+            Scheduler.RequireMainThread();
             foreach (var callback in handler.GetInvocationList()) s_Subscriptions.Add(new(entity, UI.Owner, callback));
         }
         internal static void Remove(ulong entity, Delegate handler)
         {
-            var callbacks = handler.GetInvocationList();
-            var indices = new List<int>();
-            for (int i = 0; i < s_Subscriptions.Count; ++i)
-                if (s_Subscriptions[i].Entity == entity && s_Subscriptions[i].Handler.GetType() == handler.GetType()) indices.Add(i);
-            for (int end = indices.Count; end >= callbacks.Length; --end)
-            {
-                int first = end - callbacks.Length; bool match = true;
-                for (int i = 0; i < callbacks.Length; ++i) match &= s_Subscriptions[indices[first + i]].Handler == callbacks[i];
-                if (!match) continue;
-                for (int i = callbacks.Length - 1; i >= 0; --i) s_Subscriptions.RemoveAt(indices[first + i]);
-                return;
-            }
+            Scheduler.RequireMainThread();
+            s_Subscriptions.Remove(handler, s => s.Entity == entity && s.Handler.GetType() == handler.GetType(), s => s.Handler);
         }
         private static string Read(int index, int field, ref TimelineEventData data)
         {
@@ -90,7 +89,8 @@ namespace Kans
                     try {
                         if (data.Finished != 0 && s.Handler is System.Action done) done();
                         if (data.Finished == 0 && s.Handler is System.Action<string, string> callback) callback(name, payload);
-                    } catch (Exception ex) { Log.Error($"Timeline handler exception entity={data.Player}: {ex}"); }
+                    } catch (OperationCanceledException) { }
+                    catch (Exception ex) { Log.Error($"Timeline handler exception entity={data.Player}: {ex}"); }
                 }
                 if (UI.Playing && data.Finished == 0 && data.Target != 0 && method.Length != 0) Host.InvokeTimeline(data.Target, method, payload);
             }

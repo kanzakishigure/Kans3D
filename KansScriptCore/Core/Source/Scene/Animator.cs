@@ -37,11 +37,17 @@ namespace Kans
         public bool JumpToSection(string slot, string name) => Call(3, slot: slot, from: name);
         public bool IsActionPlaying(string slot) => Call(4, slot: slot);
         public bool SetNextSection(string slot, string from, string to) => Call(5, slot: slot, from: from, to: to);
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task<AnimationEvent> EventAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<AnimationEvent>(h => Event += h, h => Event -= h, token);
         public event System.Action<AnimationEvent> Event
         {
             add => AnimationEvents.Subscribe(Entity.ID, false, value);
             remove => AnimationEvents.Unsubscribe(Entity.ID, false, value);
         }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task<AnimationEvent> ActionEndedAsync(string? action = null, System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<AnimationEvent>(h => ActionEnded += h, h => ActionEnded -= h, token, e => action == null || e.Action == action);
         public event System.Action<AnimationEvent> ActionEnded
         {
             add => AnimationEvents.Subscribe(Entity.ID, true, value);
@@ -59,29 +65,18 @@ namespace Kans
             internal Subscription(ulong entity, ulong owner, bool endOnly, System.Action<AnimationEvent> handler)
             { Entity = entity; Owner = owner; EndOnly = endOnly; Handler = handler; }
         }
-        private static readonly List<Subscription> s_Subscriptions = new();
+        private static readonly Subscriptions<Subscription> s_Subscriptions = new();
         internal static void Reset() => s_Subscriptions.Clear();
-        internal static void RemoveOwner(ulong owner) => s_Subscriptions.RemoveAll(s => s.Owner == owner);
         internal static void Subscribe(ulong entity, bool endOnly, System.Action<AnimationEvent> handler)
         {
+            Scheduler.RequireMainThread();
             foreach (System.Action<AnimationEvent> callback in handler.GetInvocationList())
                 s_Subscriptions.Add(new(entity, UI.Owner, endOnly, callback));
         }
         internal static void Unsubscribe(ulong entity, bool endOnly, System.Action<AnimationEvent> handler)
         {
-            var callbacks = handler.GetInvocationList();
-            var indices = new List<int>();
-            for (int i = 0; i < s_Subscriptions.Count; ++i)
-                if (s_Subscriptions[i].Entity == entity && s_Subscriptions[i].EndOnly == endOnly) indices.Add(i);
-            for (int end = indices.Count; end >= callbacks.Length; --end)
-            {
-                int first = end - callbacks.Length;
-                bool match = true;
-                for (int i = 0; i < callbacks.Length; ++i) match &= (Delegate)s_Subscriptions[indices[first + i]].Handler == callbacks[i];
-                if (!match) continue;
-                for (int i = callbacks.Length - 1; i >= 0; --i) s_Subscriptions.RemoveAt(indices[first + i]);
-                return;
-            }
+            Scheduler.RequireMainThread();
+            s_Subscriptions.Remove(handler, s => s.Entity == entity && s.EndOnly == endOnly, s => s.Handler);
         }
         private static string Read(int index, int field, ref AnimationEventData data)
         {
@@ -111,6 +106,7 @@ namespace Kans
                         !s_Subscriptions.Contains(s)) continue;
                     using var scope = new UI.ScriptScope(s.Owner);
                     try { s.Handler(e); }
+                    catch (OperationCanceledException) { }
                     catch (Exception ex) { Log.Error($"Animation handler exception entity={e.EntityID}: {ex}"); }
                 }
             }

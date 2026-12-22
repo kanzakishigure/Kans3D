@@ -15,6 +15,7 @@ namespace Kans.Interop
     {
         private sealed class Instance
         {
+            internal PlayContext Context = null!;
             internal object Target = null!;
             internal Entity Owner = null!;
             internal Script? Script => Target as Script;
@@ -66,6 +67,7 @@ namespace Kans.Interop
                 native->SetTranslation == null || native->GetRotation == null || native->SetRotation == null || native->IsKeyPressed == null ||
                 native->SetMaterialParameter == null || native->ClearMaterialParameter == null || native->GetMaterialParameter == null || native->AddComponent == null || native->DestroyEntity == null ||
                 native->ComponentProperty == null || native->WidgetProperty == null || native->ReadUIEvent == null || native->UIUtility == null || native->AnimationCommand == null || native->ReadAnimationEvent == null || native->TimelineCommand == null || native->ReadTimelineEvent == null || native->PhysicsCommand == null || native->PhysicsQuery == null || native->VfxCommand == null || native->MouseState == null || native->LoadScene == null || native->AudioCommand == null || native->SceneCall == null) return -1;
+            Scheduler.Initialize();
             InternalCalls.Api = *native;
             *managed = new ManagedApi {
                 Version = NativeApi.ApiVersion, Size = (uint)sizeof(ManagedApi), Shutdown = &Shutdown, LoadAssembly = &LoadAssembly,
@@ -87,7 +89,7 @@ namespace Kans.Interop
             foreach (var i in ordered)
             {
                 if (!i.Active || i.Removed || i.Owner.ID != target) continue;
-                using var scope = new UI.ScriptScope(i.Handle);
+                using var scope = new UI.ScriptScope(i.Context);
                 try { s_Registry?.InvokeTimeline(i.Target, method, payload); }
                 catch (Exception ex) { Fail(i, ex); }
             }
@@ -113,19 +115,23 @@ namespace Kans.Interop
 
         private static void EndInstances(bool reload = false)
         {
-            UI.SetPlaying(false);
+            UI.Playing = false;
             Input.ClearEvents();
-            AnimationEvents.Reset();
-            TimelineEvents.Reset();
             Rebuild();
             foreach (var i in ordered) Disable(i);
             if (reload)
-                foreach (var i in ordered) { i.Released = true; Cleanup(i); }
+                foreach (var i in ordered) { i.Released = true; Close(i); }
             // Legacy OnDestroy has always followed the original creation order.
             foreach (var i in ordered)
                 if (i.Script != null) Release(i);
             foreach (var i in s_Instances)
                 if (i.Script == null) Release(i);
+            Scheduler.Session.Close();
+            EntitySignals.All.Clear();
+            Scheduler.Reset();
+            UI.SetPlaying(false);
+            TimelineEvents.Reset();
+            AnimationEvents.Reset();
             Audio.ResetDeviceEvents();
             MusicSetPlayer.ResetEvents();
             s_Instances.Clear();
@@ -138,20 +144,29 @@ namespace Kans.Interop
             dirty = false;
             Scene.Clear();
         }
-        private static void Cleanup(Instance i)
+        private static readonly Dictionary<ulong, Instance> live = new();
+        internal static PlayContext Context(ulong handle) => live.TryGetValue(handle, out var i) ? i.Context : Scheduler.Session;
+        internal static bool Ending(ulong handle) => live.TryGetValue(handle, out var i) &&
+            (i.Removed || i.Owner.PendingDestroy);
+        internal static void Report(ulong handle, Exception error, bool disable = true)
         {
-            UI.RemoveOwner(i.Handle);
-            AnimationEvents.RemoveOwner(i.Handle);
-            TimelineEvents.RemoveOwner(i.Handle);
+            if (error is OperationCanceledException) return;
+            if (!live.TryGetValue(handle, out var i)) Error(error);
+            else if (disable && !i.Released) Fail(i, error);
+            else Error(error, i.Owner, i.Class);
         }
-
+        private static void Close(Instance i)
+        {
+            i.Context.Close();
+            live.Remove(i.Handle);
+        }
         private static void Fail(Instance i, Exception error)
         {
             Error(error, i.Owner, i.Class);
             i.Failed = true;
             if (i.Script != null) Enable(i.Script, false);
             Disable(i);
-            Cleanup(i);
+            i.Context.Close();
         }
 
         private static void PublishMask(Instance i)
@@ -169,7 +184,7 @@ namespace Kans.Interop
             i.Active = false;
             PublishMask(i);
             dirty = true;
-            using var scope = new UI.ScriptScope(i.Handle);
+            using var scope = new UI.ScriptScope(i.Context);
             try { i.Script?.InvokeOnDisable(); }
             catch (Exception ex) { Fail(i, ex); }
         }
@@ -179,14 +194,14 @@ namespace Kans.Interop
             if (i.Released) return;
             i.Released = true;
             Disable(i);
-            using var scope = new UI.ScriptScope(i.Handle);
+            using var scope = new UI.ScriptScope(i.Context);
             try
             {
                 if (i.Awake && i.Script != null) i.Script.InvokeOnDestroy();
                 else if (i.Awake && !i.Failed) i.Owner.DestroyScript();
             }
             catch (Exception ex) { Error(ex, i.Owner, i.Class); }
-            finally { Cleanup(i); }
+            finally { Close(i); }
         }
 
         private static int Compare(Instance a, Instance b)
@@ -232,7 +247,7 @@ namespace Kans.Interop
         private static void Activate(Instance i)
         {
             if (i.Released || i.Removed || i.Failed || i.Initializing || !s_Playing) return;
-            using var scope = new UI.ScriptScope(i.Handle);
+            using var scope = new UI.ScriptScope(i.Context);
             try
             {
                 ApplyPending(i);
@@ -378,7 +393,7 @@ namespace Kans.Interop
                     {
                         group[n].Removed = true;
                         Disable(group[n]);
-                        Cleanup(group[n]);
+                        group[n].Context.Unsubscribe();
                     }
         }
 
@@ -445,7 +460,9 @@ namespace Kans.Interop
             {
                 ScriptRegistry.Pending = null;
                 using var bytes = new MemoryStream(File.ReadAllBytes(path));
-                Assembly assembly = candidate.LoadFromStream(bytes);
+                string symbols = Path.ChangeExtension(path, ".pdb");
+                using var pdb = File.Exists(symbols) ? new MemoryStream(File.ReadAllBytes(symbols)) : null;
+                Assembly assembly = pdb == null ? candidate.LoadFromStream(bytes) : candidate.LoadFromStream(bytes, pdb);
                 // Forces the generated module initializer, without scanning types or methods.
                 RuntimeHelpers.RunModuleConstructor(assembly.ManifestModule.ModuleHandle);
                 var registry = ScriptRegistry.Pending ?? throw new InvalidOperationException("No generated script registry. Reference KansScriptCore.Generators as an analyzer.");
@@ -582,6 +599,10 @@ namespace Kans.Interop
             var i = new Instance { Target = target, Owner = owner, ID = instanceID, Class = name,
                 Handle = ++s_NextHandle, Mask = s_Registry!.CallbackMask(target), Order = s_Registry.Order(target),
                 Rank = group.Count == 0 ? nextRank++ : group[0].Rank, Failed = target is Entity && !enabled };
+            i.Context = new(i.Handle, i.Order);
+            live.Add(i.Handle, i);
+            i.Context.Label = $"entity={i.Owner.ID} class={i.Class}";
+            if (i.Script != null) i.Script.Lifetime = i.Context;
             if ((i.Mask & 256) != 0) i.BrokenJoint = new Joint { Entity = owner };
             if (group.Count == 0) rankDirty = true;
             group.Add(i);
@@ -611,6 +632,11 @@ namespace Kans.Interop
                         dirty = true;
                     }
                 }
+                if (EntitySignals.All.Remove(id, out var signals))
+                {
+                    signals.Destroy.Invoke(Scene.Resolve(id)!);
+                    signals.Clear();
+                }
                 Scene.Forget(id);
             }
             catch (Exception e) { Error(e); }
@@ -625,7 +651,7 @@ namespace Kans.Interop
                 var i = phase[n];
                 if (!i.NeedsStart || !Ready(i)) continue;
                 i.Started = true;
-                using var scope = new UI.ScriptScope(i.Handle);
+                using var scope = new UI.ScriptScope(i.Context);
                 try { i.Script!.InvokeStart(); }
                 catch (Exception ex) { Fail(i, ex); }
             }
@@ -653,7 +679,7 @@ namespace Kans.Interop
                 {
                     if (i.NeedsStart) continue;
                     if (!Ready(i)) continue;
-                    using var scope = new UI.ScriptScope(i.Handle);
+                    using var scope = new UI.ScriptScope(i.Context);
                     try
                     {
                         if (i.Script != null) i.Script.InvokeUpdate();
@@ -661,16 +687,18 @@ namespace Kans.Interop
                     }
                     catch (Exception ex) { Fail(i, ex); }
                 }
+                Scheduler.Pump(Wait.Phase.Update);
                 if (late.Length != 0 || lateAdded) Rebuild();
                 var end = late;
                 RunStarts(end);
                 foreach (var i in end)
                 {
                     if (i.NeedsStart || !Ready(i)) continue;
-                    using var scope = new UI.ScriptScope(i.Handle);
+                    using var scope = new UI.ScriptScope(i.Context);
                     try { i.Script!.InvokeLateUpdate(); }
                     catch (Exception ex) { Fail(i, ex); }
                 }
+                Scheduler.Pump(Wait.Phase.End);
                 Flush();
             }
             catch (Exception ex) { Error(ex); }
@@ -684,12 +712,13 @@ namespace Kans.Interop
                 if (!s_Playing) return;
                 if (dirty || rankDirty) Sync(handles, count);
                 InputAction.Advance(true);
+                ++Scheduler.FixedStep;
                 var phase = fixedSteps;
                 RunStarts(phase);
                 foreach (var i in phase)
                 {
                     if (!Ready(i)) continue;
-                    using var scope = new UI.ScriptScope(i.Handle);
+                    using var scope = new UI.ScriptScope(i.Context);
                     Time.Step = dt;
                     try
                     {
@@ -699,6 +728,7 @@ namespace Kans.Interop
                     catch (Exception ex) { Fail(i, ex); }
                     finally { Time.Step = null; }
                 }
+                Scheduler.Pump(Wait.Phase.Fixed);
             }
             catch (Exception ex) { Error(ex); }
         }
@@ -710,12 +740,21 @@ namespace Kans.Interop
             {
                 uint bit = 1u << (data->Phase + (data->Trigger != 0 ? 4 : 1));
                 Rebuild();
+                if (EntitySignals.All.TryGetValue(id, out var signals))
+                {
+                    var other = Scene.Resolve(data->Other)!;
+                    if (data->Trigger != 0) signals.Trigger[data->Phase].Invoke(other);
+                    else if (signals.Collision[data->Phase].Any)
+                        signals.Collision[data->Phase].Invoke(new(other, Scene.Resolve(data->Collider)!,
+                            Scene.Resolve(data->OtherCollider)!, new ReadOnlySpan<ContactPoint>(data->Contacts, data->Count).ToArray(),
+                            data->Impulse, data->RelativeVelocity, data->Removed != 0));
+                }
                 if (!physics.TryGetValue((id, bit), out var targets)) return;
                 RunStarts(targets);
                 foreach (var i in targets)
                 {
                     if (!Ready(i)) continue;
-                    using var scope = new UI.ScriptScope(i.Handle);
+                    using var scope = new UI.ScriptScope(i.Context);
                     try
                     {
                         var other = Scene.Resolve(data->Other)!;
@@ -744,12 +783,15 @@ namespace Kans.Interop
             try
             {
                 Rebuild();
+                if (EntitySignals.All.TryGetValue(id, out var signals))
+                    signals.Hit.Invoke(new(Scene.Resolve(data->Collider)!, Scene.Resolve(data->Body)!,
+                        data->Point, data->Normal, data->MoveDirection, data->MoveLength));
                 if (!physics.TryGetValue((id, 128u), out var targets)) return;
                 RunStarts(targets);
                 foreach (var i in targets)
                 {
                     if (!Ready(i)) continue;
-                    using var scope = new UI.ScriptScope(i.Handle);
+                    using var scope = new UI.ScriptScope(i.Context);
                     try
                     {
                         var hit = new ControllerColliderHit(Scene.Resolve(data->Collider)!, Scene.Resolve(data->Body)!,
@@ -769,16 +811,18 @@ namespace Kans.Interop
             try
             {
                 Rebuild();
+                if (EntitySignals.All.TryGetValue(id, out var signals))
+                    signals.Break.Invoke(new Joint { Entity = Scene.Resolve(id)! });
                 if (!physics.TryGetValue((id, 256u), out var targets)) return;
                 RunStarts(targets);
                 foreach (var i in targets)
                 {
                     if (!Ready(i)) continue;
-                    using var scope = new UI.ScriptScope(i.Handle);
+                    using var scope = new UI.ScriptScope(i.Context);
                     try
                     {
                         if (i.Script != null) i.Script.JointBreak(i.BrokenJoint!);
-                        else i.Owner.JointBreak(i.BrokenJoint!);
+                        else i.Owner.InvokeJointBreak(i.BrokenJoint!);
                     }
                     catch (Exception ex) { Fail(i, ex); }
                 }

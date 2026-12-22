@@ -647,11 +647,15 @@ namespace Kans
         if (m_PhysicsWorld && !m_PhysicsSingleStep)
             ts = TimeStep(ts.GetSeconds() * m_TimeScale);
         m_FrameTimeDelta = ts;
-        Clock.Delta = float(ts);
-        Clock.RealDelta = float(realSeconds);
-        Clock.Seconds += Clock.Delta;
-        Clock.Unscaled += realSeconds;
-        ++Clock.Frame;
+        // Explicit paused updates still run legacy callbacks. Only a step advances waits.
+        if (!m_PhysicsPaused || m_PhysicsSingleStep)
+        {
+            Clock.Delta = float(ts);
+            Clock.RealDelta = float(realSeconds);
+            Clock.Seconds += Clock.Delta;
+            Clock.Unscaled += realSeconds;
+            ++Clock.Frame;
+        }
 
 
         BeginTransformConstraintFrame();

@@ -93,7 +93,15 @@ namespace Kans
             }
         }
 
-        public static event Action<AudioDeviceChange>? DeviceChanged;
+        private static readonly Signal<AudioDeviceChange> device = new();
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public static System.Threading.Tasks.Task<AudioDeviceChange> DeviceChangedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<AudioDeviceChange>(h => DeviceChanged += h, h => DeviceChanged -= h, token);
+        public static event Action<AudioDeviceChange> DeviceChanged
+        {
+            add => device.Add(value);
+            remove => device.Remove(value);
+        }
 
         /// <summary>The active SOFA asset. An empty handle selects the built-in HRTF.</summary>
         public static AssetHandle ActiveHRTF
@@ -130,19 +138,14 @@ namespace Kans
 
         internal static void DispatchDeviceChange()
         {
-            var callback = DeviceChanged;
-            if (callback == null || !AudioCalls.ReadDeviceChange(ref s_OutputEngine, ref s_DeviceRevision, out var change))
+            if (!device.Any || !AudioCalls.ReadDeviceChange(ref s_OutputEngine, ref s_DeviceRevision, out var change))
                 return;
-            foreach (Action<AudioDeviceChange> subscriber in callback.GetInvocationList())
-            {
-                try { subscriber(change); }
-                catch (Exception error) { Log.Error(error.ToString()); }
-            }
+            device.Invoke(change);
         }
 
         internal static void ResetDeviceEvents()
         {
-            DeviceChanged = null;
+            device.Clear();
             s_DeviceRevision = s_OutputEngine = 0;
         }
 
@@ -266,8 +269,8 @@ namespace Kans
     public sealed class MusicSetPlayer : Component
     {
         private static MusicSetPlayer[] s_Listeners = Array.Empty<MusicSetPlayer>();
-        private Action<MusicSetBeat>? m_Beat, m_Bar;
-        private Action<MusicSetCue>? m_Cue, m_State;
+        private readonly Signal<MusicSetBeat> m_Beat = new(), m_Bar = new();
+        private readonly Signal<MusicSetCue> m_Cue = new(), m_State = new();
         private bool m_Listening;
         private List<(byte[] Bytes, string Text)>? m_Names;
         private List<(byte[] Bytes, string Text)> Names => m_Names ??= new();
@@ -286,30 +289,42 @@ namespace Kans
         public ulong Bar => Position?.Bar ?? 0;
         public float BeatInBar => Position?.Beat ?? 0;
 
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task<MusicSetBeat> BeatAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<MusicSetBeat>(h => Beat += h, h => Beat -= h, token);
         public event Action<MusicSetBeat> Beat
         {
-            add { m_Beat += value; SyncListener(); }
-            remove { m_Beat -= value; SyncListener(); }
+            add { m_Beat.Add(value, SyncListener); SyncListener(); }
+            remove { m_Beat.Remove(value); SyncListener(); }
         }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task<MusicSetBeat> BarStartedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<MusicSetBeat>(h => BarStarted += h, h => BarStarted -= h, token);
         public event Action<MusicSetBeat> BarStarted
         {
-            add { m_Bar += value; SyncListener(); }
-            remove { m_Bar -= value; SyncListener(); }
+            add { m_Bar.Add(value, SyncListener); SyncListener(); }
+            remove { m_Bar.Remove(value); SyncListener(); }
         }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task<MusicSetCue> CueAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<MusicSetCue>(h => Cue += h, h => Cue -= h, token);
         public event Action<MusicSetCue> Cue
         {
-            add { m_Cue += value; SyncListener(); }
-            remove { m_Cue -= value; SyncListener(); }
+            add { m_Cue.Add(value, SyncListener); SyncListener(); }
+            remove { m_Cue.Remove(value); SyncListener(); }
         }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task<MusicSetCue> StateChangedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<MusicSetCue>(h => StateChanged += h, h => StateChanged -= h, token);
         public event Action<MusicSetCue> StateChanged
         {
-            add { m_State += value; SyncListener(); }
-            remove { m_State -= value; SyncListener(); }
+            add { m_State.Add(value, SyncListener); SyncListener(); }
+            remove { m_State.Remove(value); SyncListener(); }
         }
 
         private void SyncListener()
         {
-            bool listen = m_Beat != null || m_Bar != null || m_Cue != null || m_State != null;
+            bool listen = m_Beat.Any || m_Bar.Any || m_Cue.Any || m_State.Any;
             if (listen == m_Listening) return;
             m_Listening = listen;
             AudioCalls.Send(Entity.ID, AudioOperation.MusicListen, new AudioCommandData { Flags = listen ? 1 : 0 });
@@ -340,10 +355,10 @@ namespace Kans
                     {
                         switch (data.Priority)
                         {
-                            case 0: listener.m_Beat?.Invoke(new MusicSetBeat(data.Source, data.Local, data.VoiceIndex)); break;
-                            case 1: listener.m_Bar?.Invoke(new MusicSetBeat(data.Source, data.Local, data.VoiceIndex)); break;
-                            case 2: listener.m_Cue?.Invoke(new MusicSetCue(data.Source, AudioCalls.ReadMusicName(data, listener.Names))); break;
-                            case 3: listener.m_State?.Invoke(new MusicSetCue(data.Source, AudioCalls.ReadMusicName(data, listener.Names))); break;
+                            case 0: listener.m_Beat.Invoke(new MusicSetBeat(data.Source, data.Local, data.VoiceIndex)); break;
+                            case 1: listener.m_Bar.Invoke(new MusicSetBeat(data.Source, data.Local, data.VoiceIndex)); break;
+                            case 2: listener.m_Cue.Invoke(new MusicSetCue(data.Source, AudioCalls.ReadMusicName(data, listener.Names))); break;
+                            case 3: listener.m_State.Invoke(new MusicSetCue(data.Source, AudioCalls.ReadMusicName(data, listener.Names))); break;
                         }
                     }
                     catch (Exception error) { Log.Error(error.ToString()); }
@@ -355,8 +370,8 @@ namespace Kans
             foreach (var listener in s_Listeners)
             {
                 listener.m_Listening = false;
-                listener.m_Beat = listener.m_Bar = null;
-                listener.m_Cue = listener.m_State = null;
+                listener.m_Beat.Clear(); listener.m_Bar.Clear();
+                listener.m_Cue.Clear(); listener.m_State.Clear();
             }
             s_Listeners = Array.Empty<MusicSetPlayer>();
         }

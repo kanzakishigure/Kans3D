@@ -34,7 +34,7 @@ namespace Kans
         Scene*                                 s_Scene       = nullptr;
         bool                                   s_Initialized = false;
         ScriptBackend                          s_Backend     = ScriptBackend::Disabled;
-        std::unordered_map<uint64_t, uint32_t> s_PhysicsMasks;
+        std::unordered_map<uint64_t, uint32_t> s_PhysicsMasks, s_EventMasks;
         uint64_t s_Rebuilds = 0, s_PhysicsTransitions = 0;
         bool                                   s_OrderDirty       = true;
         uint64_t                               s_FixedTransitions = 0;
@@ -354,11 +354,22 @@ namespace Kans
             s_Scene->UI().Reset();
         ScriptInput::Reset();
         s_PhysicsMasks.clear();
+        s_EventMasks.clear();
         s_OrderDirty = true;
         s_Scene      = nullptr;
     }
     void ScriptEngine::SetPhysicsMask(uint64_t id, uint32_t mask)
     {
+        // Event subscriptions can target entities without script components.
+        if (mask & (1u << 31))
+        {
+            mask &= 0x1fe;
+            if (mask)
+                s_EventMasks[id] = mask;
+            else
+                s_EventMasks.erase(id);
+            return;
+        }
         auto it = s_PhysicsMasks.find(id);
         if (it != s_PhysicsMasks.end())
             it->second = mask;
@@ -416,6 +427,15 @@ namespace Kans
         if (s_PhysicsMasks.erase(id))
             s_OrderDirty = true;
         s_Api.Destroy(id, !entity.GetComponent<RelationshipComponent>().Children.empty());
+        s_EventMasks.erase(id);
+    }
+    static bool WantsSignal(uint64_t id, uint32_t bit)
+    {
+        auto script = s_PhysicsMasks.find(id);
+        if (script != s_PhysicsMasks.end() && (script->second & bit))
+            return true;
+        auto event = s_EventMasks.find(id);
+        return event != s_EventMasks.end() && (event->second & bit);
     }
     static float s_PhysicsDeltaTime = 1.f / 60;
     float        ScriptEngine::GetPhysicsDeltaTime() { return s_PhysicsDeltaTime; }
@@ -473,9 +493,8 @@ namespace Kans
             for (auto id : recipients)
             {
                 auto entity   = scene.GetEntityByUUID(id);
-                auto instance = s_PhysicsMasks.find(id);
                 const auto bit = 1u << (uint32_t(pair.Phase) + (trigger ? 4 : 1));
-                if (instance == s_PhysicsMasks.end() || !(instance->second & bit) ||
+                if (!WantsSignal(id, bit) ||
                     !entity || !scene.IsEntityActive(entity))
                     continue;
                 if (!trigger && entity.HasComponent<RagdollComponent>() &&
@@ -533,8 +552,7 @@ namespace Kans
         if (!s_Initialized || s_Scene != &scene)
             return;
         auto e  = scene.GetEntityByUUID(id);
-        auto it = s_PhysicsMasks.find(id);
-        if (!e || !scene.IsEntityActive(e) || it == s_PhysicsMasks.end() || !(it->second & (1u << 7)))
+        if (!e || !scene.IsEntityActive(e) || !WantsSignal(id, 1u << 7))
             return;
         auto                         v = [](glm::vec3 p) { return Scripting::Vector3 {p.x, p.y, p.z}; };
         Scripting::ControllerHitData data {uint64_t(h.ColliderEntity),
@@ -551,11 +569,10 @@ namespace Kans
         if (!s_Initialized || s_Scene != &scene)
             return;
         auto e  = scene.GetEntityByUUID(event.Entity);
-        auto it = s_PhysicsMasks.find(event.Entity);
-        if (!e || !scene.IsEntityActive(e) || it == s_PhysicsMasks.end() || !(it->second & (1u << 8)))
+        if (!e || !scene.IsEntityActive(e) || !WantsSignal(event.Entity, 1u << 8))
             return;
         ++s_PhysicsTransitions;
-        s_Api.JointBreak(it->first, event.Entity);
+        s_Api.JointBreak(event.Entity, event.Entity);
     }
     Scene*             ScriptEngine::GetSceneContext() { return s_Scene; }
     uint64_t           ScriptEngine::GetUpdateTransitionCount() { return s_UpdateTransitions; }

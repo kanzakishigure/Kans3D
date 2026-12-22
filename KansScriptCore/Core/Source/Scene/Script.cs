@@ -16,6 +16,10 @@ namespace Kans
     /// OnEnable on active enabled scripts. Awake and Start are not repeated.</summary>
     public abstract class Script : Component
     {
+        internal PlayContext Lifetime = null!;
+        public System.Threading.CancellationToken DestroyToken => Lifetime.Token;
+        public TimerHandle After(double seconds, Action action, bool unscaled = false) => Timer.After(seconds, action, unscaled, this);
+        public TimerHandle Every(double seconds, Action action, bool unscaled = false) => Timer.Every(seconds, action, unscaled, this);
         public Transform Transform => Entity.Transform;
         public string Name { get => Entity.Name; set => Entity.Name = value; }
         public ulong InstanceID { get; internal set; }

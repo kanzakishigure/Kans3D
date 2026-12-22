@@ -34,46 +34,43 @@ namespace Kans
             internal required Delegate Handler;
             internal ulong Owner;
         }
-        private static readonly List<Subscription> s_Subscriptions = new();
+        private static readonly Subscriptions<Subscription> s_Subscriptions = new();
         private static IReadOnlyList<UIEvent> s_Events = Array.Empty<UIEvent>();
         /// <summary>Immutable snapshot of the frame drained before script OnUpdate. Handler mutations are delivered on the next drain.</summary>
         public static IReadOnlyList<UIEvent> Events => s_Events;
         internal readonly struct ScriptScope : IDisposable
         {
             private readonly ulong m_Previous;
-            internal ScriptScope(ulong owner) { m_Previous = Owner; Owner = owner; }
-            public void Dispose() { Owner = m_Previous; }
+            private readonly System.Threading.SynchronizationContext? previousContext;
+            internal ScriptScope(ulong owner) : this(Host.Context(owner)) { }
+            internal ScriptScope(PlayContext context)
+            {
+                m_Previous = Owner;
+                Owner = context.Handle;
+                previousContext = System.Threading.SynchronizationContext.Current;
+                System.Threading.SynchronizationContext.SetSynchronizationContext(context);
+            }
+            public void Dispose()
+            {
+                Owner = m_Previous;
+                System.Threading.SynchronizationContext.SetSynchronizationContext(previousContext);
+            }
         }
         internal static void SetPlaying(bool playing)
         {
             Playing = playing; ++Generation;
             s_Subscriptions.Clear(); s_Events = Array.Empty<UIEvent>();
         }
-        internal static void RemoveOwner(ulong owner) => s_Subscriptions.RemoveAll(s => s.Owner == owner);
         internal static void Subscribe(UIWidget widget, UIEventType type, Delegate handler)
         {
+            Scheduler.RequireMainThread();
             foreach (var callback in handler.GetInvocationList())
                 s_Subscriptions.Add(new() { Widget = widget, Type = type, Handler = callback, Owner = Owner });
         }
         internal static void Unsubscribe(UIWidget widget, UIEventType type, Delegate handler)
         {
-            var callbacks = handler.GetInvocationList();
-            var indices = new List<int>();
-            for (int i = 0; i < s_Subscriptions.Count; ++i)
-                if (Same(s_Subscriptions[i].Widget, widget) && s_Subscriptions[i].Type == type) indices.Add(i);
-            // Match the target event's invocation list even when other widgets' subscriptions interleave it.
-            for (int end = indices.Count; end >= callbacks.Length; --end)
-            {
-                int first = end - callbacks.Length;
-                bool match = true;
-                for (int j = 0; j < callbacks.Length; ++j)
-                    match &= s_Subscriptions[indices[first + j]].Handler == callbacks[j];
-                if (match)
-                {
-                    for (int j = callbacks.Length - 1; j >= 0; --j) s_Subscriptions.RemoveAt(indices[first + j]);
-                    return;
-                }
-            }
+            Scheduler.RequireMainThread();
+            s_Subscriptions.Remove(handler, s => Same(s.Widget, widget) && s.Type == type, s => s.Handler);
         }
         private static bool Same(UIWidget a, UIWidget b) => a.EntityID == b.EntityID && a.Screen == b.Screen && a.HandlePath == b.HandlePath && a.Generation == b.Generation;
         private static string ReadEventString(int index, int field, ref UIEventData data)
@@ -119,6 +116,7 @@ namespace Kans
                         else if (s.Handler is Action<string> text) text((string)e.Value!);
                         else if (s.Handler is Action<Vector2> vector) vector(e.Type == UIEventType.Drag ? e.Delta : (Vector2)e.Value!);
                     }
+                    catch (OperationCanceledException) { }
                     catch (Exception ex) { Log.Error($"UI handler exception entity={s.Widget.EntityID} path={e.Path}: {ex}"); }
                 }
         }
