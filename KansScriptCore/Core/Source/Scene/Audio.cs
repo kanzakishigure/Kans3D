@@ -164,6 +164,44 @@ namespace Kans
 
     public sealed class AudioSource : Component
     {
+        /// <summary>Changing source kind stops the active voice.</summary>
+        public AudioSourceKind Kind { get => RenderAccess.Read<AudioSourceKind>(this, 50); set => RenderAccess.Write(this, 50, value); }
+        /// <summary>Changing the clip stops the active voice.</summary>
+        public AudioClipAsset ClipAsset { get => RenderAccess.Read<AudioClipAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
+        /// <summary>Changing the event stops the active voice.</summary>
+        public AudioEventAsset EventAsset { get => RenderAccess.Read<AudioEventAsset>(this, 2); set => RenderAccess.Write(this, 2, value); }
+        /// <summary>Changing the attenuation asset stops the active voice.</summary>
+        public AudioAttenuationAsset AttenuationAsset { get => RenderAccess.Read<AudioAttenuationAsset>(this, 3); set => RenderAccess.Write(this, 3, value); }
+        public byte Priority { get => RenderAccess.Read<byte>(this, 4); set => RenderAccess.Write(this, 4, value); }
+
+        public string ConcurrencyGroup { get => SettingText.Read(this, 5); set => SettingText.Send(this, 5, value); }
+        public bool PlayOnStart { get => RenderAccess.Read<bool>(this, 6); set => RenderAccess.Write(this, 6, value); }
+        public bool Spatial { get => RenderAccess.Read<bool>(this, 7); set => RenderAccess.Write(this, 7, value); }
+        public float Pan { get => RenderAccess.Read<float>(this, 8); set => RenderAccess.Write(this, 8, System.Math.Clamp(RenderAccess.Finite(value), -1f, 1f)); }
+        public bool ReverbZoneSend { get => RenderAccess.Read<bool>(this, 9); set => RenderAccess.Write(this, 9, value); }
+        public bool PinToCenter { get => RenderAccess.Read<bool>(this, 10); set => RenderAccess.Write(this, 10, value); }
+        /// <summary>Decibels.</summary>
+        public float LfeSendDb { get => RenderAccess.Read<float>(this, 11); set => RenderAccess.Write(this, 11, System.Math.Clamp(RenderAccess.Finite(value), -80f, 12f)); }
+        public AudioAttenuationModel Attenuation { get => RenderAccess.Read<AudioAttenuationModel>(this, 12); set => RenderAccess.Write(this, 12, value); }
+        /// <summary>Metres.</summary>
+        public float MinDistance { get => RenderAccess.Read<float>(this, 13); set => RenderAccess.Write(this, 13, System.Math.Max(0, RenderAccess.Finite(value))); }
+        /// <summary>Metres.</summary>
+        public float MaxDistance { get => RenderAccess.Read<float>(this, 14); set => RenderAccess.Write(this, 14, System.Math.Max(0, RenderAccess.Finite(value))); }
+        public float Rolloff { get => RenderAccess.Read<float>(this, 15); set => RenderAccess.Write(this, 15, System.Math.Max(0, RenderAccess.Finite(value))); }
+        public float DopplerFactor { get => RenderAccess.Read<float>(this, 16); set => RenderAccess.Write(this, 16, System.Math.Max(0, RenderAccess.Finite(value))); }
+        /// <summary>Degrees.</summary>
+        public float ConeInnerAngle { get => RenderAccess.Read<float>(this, 17); set => RenderAccess.Write(this, 17, System.Math.Clamp(RenderAccess.Finite(value), 0f, 360f)); }
+        /// <summary>Degrees.</summary>
+        public float ConeOuterAngle { get => RenderAccess.Read<float>(this, 18); set => RenderAccess.Write(this, 18, System.Math.Clamp(RenderAccess.Finite(value), 0f, 360f)); }
+        public float ConeOuterGain { get => RenderAccess.Read<float>(this, 19); set => RenderAccess.Write(this, 19, System.Math.Clamp(RenderAccess.Finite(value), 0f, 1f)); }
+        public AudioSourceShape ShapeType { get => RenderAccess.Read<AudioSourceShape>(this, 20); set => RenderAccess.Write(this, 20, value); }
+        /// <summary>Metres.</summary>
+        public float ShapeRadius { get => RenderAccess.Read<float>(this, 21); set => RenderAccess.Write(this, 21, System.Math.Max(0, RenderAccess.Finite(value))); }
+        public Vector3 ShapeHalfExtents { get => RenderAccess.Read<Vector3>(this, 22); set => RenderAccess.Write(this, 22, value); }
+        /// <summary>Metres.</summary>
+        public float ShapeLength { get => RenderAccess.Read<float>(this, 23); set => RenderAccess.Write(this, 23, System.Math.Max(0, RenderAccess.Finite(value))); }
+        public uint GeneratorChannels { get => RenderAccess.Read<uint>(this, 24); set => RenderAccess.Write(this, 24, System.Math.Clamp(RenderAccess.Finite(value), 1u, 8u)); }
+        public uint GeneratorSampleRate { get => RenderAccess.Read<uint>(this, 25); set => RenderAccess.Write(this, 25, System.Math.Clamp(RenderAccess.Finite(value), 8000u, 192000u)); }
         public unsafe int PushGeneratorFrames(ReadOnlySpan<float> interleaved)
         {
             fixed (float* pcm = interleaved)
@@ -268,6 +306,14 @@ namespace Kans
 
     public sealed class MusicSetPlayer : Component
     {
+        public SettingsList<MusicSetPlayerInitialParameterView> InitialParameters => new(this, 80, static (o, i) => new(o, i));
+        /// <summary>Changing the music set stops playback.</summary>
+        public MusicSetAsset Asset { get => RenderAccess.Read<MusicSetAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
+
+        public string BusOverride { get => SettingText.Read(this, 2); set => SettingText.Send(this, 2, value); }
+
+        public string InitialState { get => SettingText.Read(this, 3); set => SettingText.Send(this, 3, value); }
+        public bool PlayOnStart { get => RenderAccess.Read<bool>(this, 4); set => RenderAccess.Write(this, 4, value); }
         private static MusicSetPlayer[] s_Listeners = Array.Empty<MusicSetPlayer>();
         private readonly Signal<MusicSetBeat> m_Beat = new(), m_Bar = new();
         private readonly Signal<MusicSetCue> m_Cue = new(), m_State = new();

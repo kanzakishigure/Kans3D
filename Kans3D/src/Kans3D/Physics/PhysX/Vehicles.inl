@@ -170,7 +170,7 @@ void                                            CreateVehicle(VehicleRuntime& v,
     auto& ep                                   = engine.engineParams;
     ep.moi                                     = c.EngineMomentOfInertia;
     ep.peakTorque                              = c.MaxTorque;
-    ep.idleOmega                               = c.IdleRpm * glm::two_pi<float>() / 60;
+    ep.idleOmega                               = std::min(c.IdleRpm, c.MaxRpm - 1.f) * glm::two_pi<float>() / 60;
     ep.maxOmega                                = c.MaxRpm * glm::two_pi<float>() / 60;
     ep.dampingRateFullThrottle                 = c.EngineDamping;
     ep.dampingRateZeroThrottleClutchEngaged    = c.EngineDamping * 2;
@@ -195,7 +195,7 @@ void                                            CreateVehicle(VehicleRuntime& v,
     for (uint32_t j = 0; j < engine.gearBoxParams.nbRatios; ++j)
     {
         engine.autoboxParams.upRatios[j]   = c.UpShiftRatio;
-        engine.autoboxParams.downRatios[j] = c.DownShiftRatio;
+        engine.autoboxParams.downRatios[j] = std::min(c.DownShiftRatio, c.UpShiftRatio - .001f);
     }
     engine.autoboxParams.latency                                   = c.SwitchTime;
     auto& diff                                                     = engine.fourWheelDifferentialParams;

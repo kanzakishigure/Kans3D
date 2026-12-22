@@ -268,6 +268,28 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
                         return RemoveNative<ReflectionProbeComponent>(e);
                     case Scripting::ComponentType::IrradianceVolumeComponent:
                         return RemoveNative<IrradianceVolumeComponent>(e);
+                    case Scripting::ComponentType::FogVolumeComponent:
+                        return RemoveNative<FogVolumeComponent>(e);
+                    case Scripting::ComponentType::IKComponent:
+                        return RemoveNative<IKComponent>(e);
+                    case Scripting::ComponentType::ShapeKeysComponent:
+                        return RemoveNative<ShapeKeysComponent>(e);
+                    case Scripting::ComponentType::AimConstraintComponent:
+                        return RemoveNative<AimConstraintComponent>(e);
+                    case Scripting::ComponentType::MultiParentConstraintComponent:
+                        return RemoveNative<MultiParentConstraintComponent>(e);
+                    case Scripting::ComponentType::PoseDriverComponent:
+                        return RemoveNative<PoseDriverComponent>(e);
+                    case Scripting::ComponentType::SurfaceAnchorComponent:
+                        return RemoveNative<SurfaceAnchorComponent>(e);
+                    case Scripting::ComponentType::AudioListenerComponent:
+                        return RemoveNative<AudioListenerComponent>(e);
+                    case Scripting::ComponentType::AudioReverbZoneComponent:
+                        return RemoveNative<AudioReverbZoneComponent>(e);
+                    case Scripting::ComponentType::GeometryCacheComponent:
+                        return RemoveNative<GeometryCacheComponent>(e);
+                    case Scripting::ComponentType::MaterialParameterDriversComponent:
+                        return RemoveNative<MaterialParameterDriversComponent>(e);
                     case Scripting::ComponentType::CameraComponent:
                         return RemoveNative<CameraComponent>(e);
                     case Scripting::ComponentType::ScriptComponent:

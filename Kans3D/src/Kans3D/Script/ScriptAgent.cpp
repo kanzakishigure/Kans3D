@@ -114,6 +114,28 @@ namespace Kans
                         return entity.HasComponent<ReflectionProbeComponent>();
                     case Scripting::ComponentType::IrradianceVolumeComponent:
                         return entity.HasComponent<IrradianceVolumeComponent>();
+                    case Scripting::ComponentType::FogVolumeComponent:
+                        return entity.HasComponent<FogVolumeComponent>();
+                    case Scripting::ComponentType::IKComponent:
+                        return entity.HasComponent<IKComponent>();
+                    case Scripting::ComponentType::ShapeKeysComponent:
+                        return entity.HasComponent<ShapeKeysComponent>();
+                    case Scripting::ComponentType::AimConstraintComponent:
+                        return entity.HasComponent<AimConstraintComponent>();
+                    case Scripting::ComponentType::MultiParentConstraintComponent:
+                        return entity.HasComponent<MultiParentConstraintComponent>();
+                    case Scripting::ComponentType::PoseDriverComponent:
+                        return entity.HasComponent<PoseDriverComponent>();
+                    case Scripting::ComponentType::SurfaceAnchorComponent:
+                        return entity.HasComponent<SurfaceAnchorComponent>();
+                    case Scripting::ComponentType::AudioListenerComponent:
+                        return entity.HasComponent<AudioListenerComponent>();
+                    case Scripting::ComponentType::AudioReverbZoneComponent:
+                        return entity.HasComponent<AudioReverbZoneComponent>();
+                    case Scripting::ComponentType::GeometryCacheComponent:
+                        return entity.HasComponent<GeometryCacheComponent>();
+                    case Scripting::ComponentType::MaterialParameterDriversComponent:
+                        return entity.HasComponent<MaterialParameterDriversComponent>();
                     case Scripting::ComponentType::CameraComponent:
                         return entity.HasComponent<CameraComponent>();
                     case Scripting::ComponentType::TextComponent:

@@ -23,6 +23,8 @@ bool TransferRenderValue(T& current, void* data, bool write)
             return false;
         }
         std::memcpy(&value, data, sizeof(value));
+        if (value.Source == uint64_t(current.GetSourceID().GetUUID()) && value.Local == current.GetLocalID())
+            return false;
         auto next = AssetID(SourceAssetID::FromString(fmt::format("{:016x}", value.Source)), value.Local);
         if (next == current)
             return false;
@@ -171,6 +173,8 @@ bool LightField(Entity e, uint32_t field, void* data, bool write)
     }
 }
 
+#include "ScriptSettings.inl"
+
 bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
 {
     const bool write = index < 0;
@@ -182,6 +186,7 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
 
     switch (key >> 32)
     {
+#include "ScriptSettingRows.inl"
         case uint32_t(Scripting::ComponentType::DirLightComponent): {
             using Native = DirLightComponent;
             if (!e.HasComponent<Native>())

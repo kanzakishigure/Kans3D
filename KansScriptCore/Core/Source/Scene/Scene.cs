@@ -46,8 +46,8 @@ public static unsafe partial class Scene
 {
     private static readonly Dictionary<ulong, Entity> cache = new();
     internal static void Register(Entity entity) => cache[entity.ID] = entity;
-    internal static void Clear() => cache.Clear();
-    internal static void Forget(ulong id) => cache.Remove(id);
+    internal static void Clear() { cache.Clear(); SettingText.Clear(); InputAction.ResetState(); }
+    internal static void Forget(ulong id) { cache.Remove(id); SettingText.Forget(id); }
     internal static Entity? Resolve(ulong id)
     {
         if (id == 0)

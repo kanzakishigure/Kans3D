@@ -23,32 +23,32 @@ namespace Kans
     public unsafe class CharacterController : Component
     {
         private PropertyValue Read(int p) => PhysicsCalls.Read(Entity.ID,50,p);
-        private void Write(int p,PropertyValue v) => PhysicsCalls.Write(Entity.ID,50,v,p|1024);
+        private void Write(int p,PropertyValue v, [System.Runtime.CompilerServices.CallerMemberName] string name = "") => PhysicsCalls.Write(Entity.ID,50,v,p|1024,property:name);
         private Vector3 m_GravityVelocity;
         public ControllerShape Shape { get => (ControllerShape)Read(0).Integer; set => Write(0,new(){Integer=(long)value}); }
-        public float Radius { get => Read(1).X; set => Write(1,new(){X=value}); }
-        public float Height { get => Read(2).X; set => Write(2,new(){X=value}); }
+        public float Radius { get => Read(1).X; set => Write(1,new(){X=System.Math.Clamp(RenderAccess.Finite(value), .001f, 1000f)}); }
+        public float Height { get => Read(2).X; set => Write(2,new(){X=System.Math.Clamp(RenderAccess.Finite(value), .001f, 1000f)}); }
         public Vector3 HalfExtents { get => PhysicsCalls.V(Read(3)); set => Write(3,PhysicsCalls.V(value)); }
         public Vector3 Center { get => PhysicsCalls.V(Read(4)); set => Write(4,PhysicsCalls.V(value)); }
         public uint Layer { get => (uint)Read(5).Integer; set => Write(5,new(){Integer=(long)value}); }
         public uint CollisionMask { get => (uint)Read(6).Integer; set => Write(6,new(){Integer=(long)value}); }
-        public float SlopeLimit { get => Read(7).X; set => Write(7,new(){X=value}); }
+        public float SlopeLimit { get => Read(7).X; set => Write(7,new(){X=System.Math.Clamp(RenderAccess.Finite(value), 0f, 90f)}); }
         public NonWalkableMode NonWalkable { get => (NonWalkableMode)Read(8).Integer; set => Write(8,new(){Integer=(long)value}); }
-        public float StepOffset { get => Read(9).X; set => Write(9,new(){X=value}); }
-        public float SkinWidth { get => Read(10).X; set => Write(10,new(){X=value}); }
-        public float MinMoveDistance { get => Read(11).X; set => Write(11,new(){X=value}); }
+        public float StepOffset { get => Read(9).X; set => Write(9,new(){X=System.Math.Clamp(RenderAccess.Finite(value), 0f, 100f)}); }
+        public float SkinWidth { get => Read(10).X; set => Write(10,new(){X=System.Math.Clamp(RenderAccess.Finite(value), .0001f, 10f)}); }
+        public float MinMoveDistance { get => Read(11).X; set => Write(11,new(){X=System.Math.Clamp(RenderAccess.Finite(value), 0f, 10f)}); }
         public Vector3 UpDirection { get => PhysicsCalls.V(Read(12)); set => Write(12,PhysicsCalls.V(value)); }
         public bool PushRigidBodies { get => Read(13).Integer!=0; set => Write(13,new(){Integer=value?1:0}); }
-        public float Mass { get => Read(14).X; set => Write(14,new(){X=value}); }
-        public float PushForceScale { get => Read(15).X; set => Write(15,new(){X=value}); }
-        public float SnapDistance { get => Read(16).X; set => Write(16,new(){X=value}); }
+        public float Mass { get => Read(14).X; set => Write(14,new(){X=System.Math.Clamp(RenderAccess.Finite(value), .001f, 1e6f)}); }
+        public float PushForceScale { get => Read(15).X; set => Write(15,new(){X=System.Math.Clamp(RenderAccess.Finite(value), 0f, 100f)}); }
+        public float SnapDistance { get => Read(16).X; set => Write(16,new(){X=System.Math.Clamp(RenderAccess.Finite(value), 0f, 10f)}); }
         public bool FollowPlatforms { get => Read(17).Integer!=0; set => Write(17,new(){Integer=value?1:0}); }
         private PropertyValue State(int op) => PhysicsCalls.Read(Entity.ID,op);
         public bool IsGrounded => State(56).Integer!=0;
         public Vector3 Velocity => PhysicsCalls.V(State(55));
         public Vector3 GroundNormal => PhysicsCalls.V(State(56));
         public Vector3 GroundPoint => PhysicsCalls.V(State(57));
-        public Entity? GroundCollider => State(57).Integer==0?null:new Entity(unchecked((ulong)State(57).Integer));
+        public Entity? GroundCollider => Scene.Resolve(unchecked((ulong)State(57).Integer));
         public CollisionFlags CollisionFlags => (CollisionFlags)State(55).Integer;
         public CollisionFlags Move(Vector3 displacement)
         { var v=PhysicsCalls.V(displacement); PhysicsCalls.Check(InternalCalls.Api.PhysicsCommand(Entity.ID,51,0,&v,null,null));return (CollisionFlags)v.Integer; }
@@ -72,20 +72,21 @@ namespace Kans
     public class Joint : Component
     {
         private PropertyValue Read(int p) => PhysicsCalls.Read(Entity.ID,60,p);
-        private void Write(int p,PropertyValue v) => PhysicsCalls.Write(Entity.ID,60,v,p|1024);
+        private void Write(int p,PropertyValue v, [System.Runtime.CompilerServices.CallerMemberName] string name = "") => PhysicsCalls.Write(Entity.ID,60,v,p|1024,property:name);
         public JointType Type { get => (JointType)Read(0).Integer; set => Write(0,new(){Integer=(long)value}); }
-        public Entity? BodyA { get => Read(1).Integer==0?null:new Entity(unchecked((ulong)Read(1).Integer)); set => Write(1,new(){Integer=unchecked((long)(value?.ID??0))}); }
-        public Entity? BodyB { get => Read(2).Integer==0?null:new Entity(unchecked((ulong)Read(2).Integer)); set => Write(2,new(){Integer=unchecked((long)(value?.ID??0))}); }
+        public Entity? BodyA { get => Scene.Resolve(unchecked((ulong)Read(1).Integer)); set => Write(1,new(){Integer=unchecked((long)(value?.ID??0))}); }
+        public Entity? BodyB { get => Scene.Resolve(unchecked((ulong)Read(2).Integer)); set => Write(2,new(){Integer=unchecked((long)(value?.ID??0))}); }
         public bool EnableCollision { get => Read(3).Integer!=0; set => Write(3,new(){Integer=value?1:0}); }
         public float BreakForce { get => Read(4).X; set => Write(4,new(){X=value}); }
         public float BreakTorque { get => Read(5).X; set => Write(5,new(){X=value}); }
-        public float InvMassScaleA { get => Read(6).X; set => Write(6,new(){X=value}); }
-        public float InvMassScaleB { get => Read(7).X; set => Write(7,new(){X=value}); }
-        public float InvInertiaScaleA { get => Read(8).X; set => Write(8,new(){X=value}); }
-        public float InvInertiaScaleB { get => Read(9).X; set => Write(9,new(){X=value}); }
+        public float InvMassScaleA { get => Read(6).X; set => Write(6,new(){X=System.Math.Clamp(RenderAccess.Finite(value), 0f, 100f)}); }
+        public float InvMassScaleB { get => Read(7).X; set => Write(7,new(){X=System.Math.Clamp(RenderAccess.Finite(value), 0f, 100f)}); }
+        public float InvInertiaScaleA { get => Read(8).X; set => Write(8,new(){X=System.Math.Clamp(RenderAccess.Finite(value), 0f, 100f)}); }
+        public float InvInertiaScaleB { get => Read(9).X; set => Write(9,new(){X=System.Math.Clamp(RenderAccess.Finite(value), 0f, 100f)}); }
         public bool HingeLimitEnabled { get => Read(10).Integer!=0; set => Write(10,new(){Integer=value?1:0}); }
-        public float HingeLowerAngle { get => Read(11).X; set => Write(11,new(){X=value}); }
-        public float HingeUpperAngle { get => Read(12).X; set => Write(12,new(){X=value}); }
+        /// <summary>Degrees. The solver uses the smaller endpoint as the lower bound while limits are inverted.</summary>
+        public float HingeLowerAngle { get => Read(11).X; set => Write(11,new(){X=System.Math.Clamp(RenderAccess.Finite(value), -359.999f, 359.999f)}); }
+        public float HingeUpperAngle { get => Read(12).X; set => Write(12,new(){X=System.Math.Clamp(RenderAccess.Finite(value), -359.999f, 359.999f)}); }
         public float HingeLimitStiffness { get => Read(13).X; set => Write(13,new(){X=value}); }
         public float HingeLimitDamping { get => Read(14).X; set => Write(14,new(){X=value}); }
         public bool HingeMotorEnabled { get => Read(15).Integer!=0; set => Write(15,new(){Integer=value?1:0}); }
@@ -97,6 +98,7 @@ namespace Kans
         public float HingeSpringStiffness { get => Read(21).X; set => Write(21,new(){X=value}); }
         public float HingeSpringDamping { get => Read(22).X; set => Write(22,new(){X=value}); }
         public bool SliderLimitEnabled { get => Read(23).Integer!=0; set => Write(23,new(){Integer=value?1:0}); }
+        /// <summary>Metres. The solver orders the endpoints when inverted.</summary>
         public float SliderLowerLimit { get => Read(24).X; set => Write(24,new(){X=value}); }
         public float SliderUpperLimit { get => Read(25).X; set => Write(25,new(){X=value}); }
         public float SliderLimitStiffness { get => Read(26).X; set => Write(26,new(){X=value}); }
@@ -108,25 +110,28 @@ namespace Kans
         public float SliderDriveDamping { get => Read(32).X; set => Write(32,new(){X=value}); }
         public float SliderDriveMaxForce { get => Read(33).X; set => Write(33,new(){X=value}); }
         public bool SphericalLimitEnabled { get => Read(34).Integer!=0; set => Write(34,new(){Integer=value?1:0}); }
-        public float SphericalYAngle { get => Read(35).X; set => Write(35,new(){X=value}); }
-        public float SphericalZAngle { get => Read(36).X; set => Write(36,new(){X=value}); }
+        public float SphericalYAngle { get => Read(35).X; set => Write(35,new(){X=System.Math.Clamp(RenderAccess.Finite(value), .001f, 179f)}); }
+        public float SphericalZAngle { get => Read(36).X; set => Write(36,new(){X=System.Math.Clamp(RenderAccess.Finite(value), .001f, 179f)}); }
         public float SphericalLimitStiffness { get => Read(37).X; set => Write(37,new(){X=value}); }
         public float SphericalLimitDamping { get => Read(38).X; set => Write(38,new(){X=value}); }
         public bool DistanceMinEnabled { get => Read(39).Integer!=0; set => Write(39,new(){Integer=value?1:0}); }
         public bool DistanceMaxEnabled { get => Read(40).Integer!=0; set => Write(40,new(){Integer=value?1:0}); }
-        public float DistanceMin { get => Read(41).X; set => Write(41,new(){X=value}); }
-        public float DistanceMax { get => Read(42).X; set => Write(42,new(){X=value}); }
+        /// <summary>Metres. The solver orders the endpoints when inverted.</summary>
+        public float DistanceMin { get => Read(41).X; set => Write(41,new(){X=System.Math.Max(0f, RenderAccess.Finite(value))}); }
+        public float DistanceMax { get => Read(42).X; set => Write(42,new(){X=System.Math.Max(0f, RenderAccess.Finite(value))}); }
         public float DistanceStiffness { get => Read(43).X; set => Write(43,new(){X=value}); }
         public float DistanceDamping { get => Read(44).X; set => Write(44,new(){X=value}); }
-        public float DistanceTolerance { get => Read(45).X; set => Write(45,new(){X=value}); }
+        public float DistanceTolerance { get => Read(45).X; set => Write(45,new(){X=System.Math.Clamp(RenderAccess.Finite(value), 0f, 10f)}); }
+        /// <summary>Metres. The solver orders the endpoints independently on each axis.</summary>
         public Vector3 D6LinearLower { get => PhysicsCalls.V(Read(47)); set => Write(47,PhysicsCalls.V(value)); }
         public Vector3 D6LinearUpper { get => PhysicsCalls.V(Read(48)); set => Write(48,PhysicsCalls.V(value)); }
         public float D6LinearStiffness { get => Read(49).X; set => Write(49,new(){X=value}); }
         public float D6LinearDamping { get => Read(50).X; set => Write(50,new(){X=value}); }
-        public float D6TwistLower { get => Read(51).X; set => Write(51,new(){X=value}); }
-        public float D6TwistUpper { get => Read(52).X; set => Write(52,new(){X=value}); }
-        public float D6SwingY { get => Read(53).X; set => Write(53,new(){X=value}); }
-        public float D6SwingZ { get => Read(54).X; set => Write(54,new(){X=value}); }
+        /// <summary>Degrees. The solver uses the smaller endpoint as the lower bound while limits are inverted.</summary>
+        public float D6TwistLower { get => Read(51).X; set => Write(51,new(){X=System.Math.Clamp(RenderAccess.Finite(value), -359.999f, 359.999f)}); }
+        public float D6TwistUpper { get => Read(52).X; set => Write(52,new(){X=System.Math.Clamp(RenderAccess.Finite(value), -359.999f, 359.999f)}); }
+        public float D6SwingY { get => Read(53).X; set => Write(53,new(){X=System.Math.Clamp(RenderAccess.Finite(value), .001f, 179f)}); }
+        public float D6SwingZ { get => Read(54).X; set => Write(54,new(){X=System.Math.Clamp(RenderAccess.Finite(value), .001f, 179f)}); }
         public float D6AngularStiffness { get => Read(55).X; set => Write(55,new(){X=value}); }
         public float D6AngularDamping { get => Read(56).X; set => Write(56,new(){X=value}); }
         public Vector3 DrivePosition { get => PhysicsCalls.V(Read(57)); set => Write(57,PhysicsCalls.V(value)); }

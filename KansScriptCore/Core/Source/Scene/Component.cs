@@ -3,6 +3,7 @@ namespace Kans
     public class Component
     {
         internal uint NativeID;
+        internal System.Collections.Generic.Dictionary<System.Type, object>? Views;
         public void Remove() => Interop.Host.Remove(this);
         public Entity Entity { get; internal set; } = null!;
     }

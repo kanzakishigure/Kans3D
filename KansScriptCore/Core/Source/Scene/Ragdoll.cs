@@ -6,8 +6,11 @@ namespace Kans
     public enum RagdollRootFollowing { None, FollowPelvis }
     public class Ragdoll : Component
     {
+        public SettingsList<RagdollBodyView> Bodies => new(this, 100, static (o, i) => new(o, i));
+        public RagdollAsset Asset { get => RenderAccess.Read<RagdollAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
+        public float ImpactThreshold { get => RenderAccess.Read<float>(this, 2); set => RenderAccess.Write(this, 2, System.Math.Max(0, RenderAccess.Finite(value))); }
         private PropertyValue Read(int p) => PhysicsCalls.Read(Entity.ID,80,p);
-        private void Write(int p,PropertyValue v) => PhysicsCalls.Write(Entity.ID,80,v,p|1024);
+        private void Write(int p,PropertyValue v, [System.Runtime.CompilerServices.CallerMemberName] string name = "") => PhysicsCalls.Write(Entity.ID,80,v,p|1024,property:name);
         public RagdollMode Mode { get => (RagdollMode)Read(0).Integer; set => Write(0,new(){Integer=(long)value}); }
         public float DriveStrength { get => Read(1).X; set => Write(1,new(){X=value}); }
         public bool Enabled { get => Read(2).Integer!=0; set => Write(2,new(){Integer=value?1:0}); }

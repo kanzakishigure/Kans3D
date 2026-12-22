@@ -56,8 +56,11 @@ namespace Kans
     {
         internal static PropertyValue Read(ulong id, int op, int mode=0)
         { PropertyValue v=default; Check(InternalCalls.Api.PhysicsCommand(id,op,mode,&v,null,null)); return v; }
-        internal static void Write(ulong id, int op, PropertyValue v, int mode=1024, Vector3 second=default, string? text=null)
+        internal static void Write(ulong id, int op, PropertyValue v, int mode=1024, Vector3 second=default, string? text=null,
+                                   [System.Runtime.CompilerServices.CallerMemberName] string property = "")
         {
+            RenderAccess.Finite(v, property);
+            RenderAccess.Finite(second, property);
             if (text?.Contains('\0') == true) throw new ArgumentException("Asset reference cannot contain NUL.");
             byte[]? bytes=text==null ? null : Encoding.UTF8.GetBytes(text+"\0");
             fixed(byte* p=bytes) Check(InternalCalls.Api.PhysicsCommand(id,op,mode,&v,&second,p));
@@ -74,6 +77,21 @@ namespace Kans
     }
     public class Rigidbody : Component
     {
+        public bool AutoMass { get => RenderAccess.Read<bool>(this, 1); set => RenderAccess.Write(this, 1, value); }
+        /// <summary>Metres.</summary>
+        public Vector3 CenterOfMassOffset { get => RenderAccess.Read<Vector3>(this, 2); set => RenderAccess.Write(this, 2, value); }
+        public ContinuousDetectionMode ContinuousDetection { get => RenderAccess.Read<ContinuousDetectionMode>(this, 3); set => RenderAccess.Write(this, 3, value); }
+        public PhysicsInterpolation Interpolation { get => RenderAccess.Read<PhysicsInterpolation>(this, 4); set => RenderAccess.Write(this, 4, value); }
+        public Vector3 InitialLinearVelocity { get => RenderAccess.Read<Vector3>(this, 5); set => RenderAccess.Write(this, 5, value); }
+        public Vector3 InitialAngularVelocity { get => RenderAccess.Read<Vector3>(this, 6); set => RenderAccess.Write(this, 6, value); }
+        public bool StartAwake { get => RenderAccess.Read<bool>(this, 7); set => RenderAccess.Write(this, 7, value); }
+        public bool AffectedByWind { get => RenderAccess.Read<bool>(this, 8); set => RenderAccess.Write(this, 8, value); }
+        /// <summary>Square metres.</summary>
+        public float WindArea { get => RenderAccess.Read<float>(this, 9); set => RenderAccess.Write(this, 9, System.Math.Clamp(RenderAccess.Finite(value), 0f, 10000f)); }
+        public float DragCoefficient { get => RenderAccess.Read<float>(this, 10); set => RenderAccess.Write(this, 10, System.Math.Clamp(RenderAccess.Finite(value), 0f, 100f)); }
+        /// <summary>Kilograms per cubic metre.</summary>
+        public float AirDensity { get => RenderAccess.Read<float>(this, 11); set => RenderAccess.Write(this, 11, System.Math.Clamp(RenderAccess.Finite(value), 0f, 100f)); }
+        public uint Layer { get => RenderAccess.Read<uint>(this, 12); set => RenderAccess.Write(this, 12, System.Math.Clamp(RenderAccess.Finite(value), 0u, 31u)); }
         public bool AffectedByFields { get=>PhysicsCalls.Read(Entity.ID,97).Integer!=0;set=>PhysicsCalls.Write(Entity.ID,97,new(){Integer=value?1:0}); }
         public RigidBodyType Type { get => (RigidBodyType)PhysicsCalls.Read(Entity.ID,10).Integer; set => PhysicsCalls.Write(Entity.ID,10,new(){Integer=(long)value}); }
         public float Mass { get => PhysicsCalls.Read(Entity.ID,11).X; set => PhysicsCalls.Write(Entity.ID,11,new(){X=value}); }
@@ -99,9 +117,22 @@ namespace Kans
     public class RigidBodyComponent : Rigidbody { }
     public abstract class Collider : Component
     {
+        /// <summary>Inline acoustic material, bands 0 to 2. Edits rebuild the collider.</summary>
+        public SettingsList<AcousticBandView> AcousticBands => new(this, 0, static (o, i) => new(o, i), fixedCount: 3);
+        public float Scattering { get => RenderAccess.Read<float>(this, 53); set => RenderAccess.Write(this, 53, System.Math.Clamp(RenderAccess.Finite(value), 0f, 1f)); }
+
+        /// <summary>Kilograms per cubic metre.</summary>
+        public float Density { get => RenderAccess.Read<float>(this, 1); set => RenderAccess.Write(this, 1, System.Math.Clamp(RenderAccess.Finite(value), 0.001f, 1000000f)); }
+        public PhysicsMaterialAsset MaterialAsset { get => RenderAccess.Read<PhysicsMaterialAsset>(this, 2); set => RenderAccess.Write(this, 2, value); }
+        public bool UseDefaultMaterial { get => RenderAccess.Read<bool>(this, 3); set => RenderAccess.Write(this, 3, value); }
+        public float StaticFriction { get => RenderAccess.Read<float>(this, 4); set => RenderAccess.Write(this, 4, value); }
+        public float DynamicFriction { get => RenderAccess.Read<float>(this, 5); set => RenderAccess.Write(this, 5, value); }
+        public float Restitution { get => RenderAccess.Read<float>(this, 6); set => RenderAccess.Write(this, 6, System.Math.Clamp(RenderAccess.Finite(value), 0f, 1f)); }
+        public PhysicsCombineMode FrictionCombine { get => RenderAccess.Read<PhysicsCombineMode>(this, 7); set => RenderAccess.Write(this, 7, value); }
+        public PhysicsCombineMode RestitutionCombine { get => RenderAccess.Read<PhysicsCombineMode>(this, 8); set => RenderAccess.Write(this, 8, value); }
         internal abstract int Operation { get; }
         private protected PropertyValue Read(int p) => PhysicsCalls.Read(Entity.ID,Operation,p);
-        private protected void Write(int p, PropertyValue v, string? text=null) => PhysicsCalls.Write(Entity.ID,Operation,v,p|1024,text:text);
+        private protected void Write(int p, PropertyValue v, string? text=null, [System.Runtime.CompilerServices.CallerMemberName] string name = "") => PhysicsCalls.Write(Entity.ID,Operation,v,p|1024,text:text,property:name);
         public bool IsTrigger { get => Read(10).Integer!=0; set => Write(10,new(){Integer=value?1:0}); }
         /// <summary>-1 inherits the owning body's layer.</summary>
         public int Layer { get => (int)Read(11).Integer; set => Write(11,new(){Integer=value}); }
@@ -112,9 +143,11 @@ namespace Kans
         public Vector3 Scale { get => PhysicsCalls.V(Read(5)); set => Write(5,PhysicsCalls.V(value)); }
     }
     public class BoxCollider : Collider
-    { internal override int Operation=>40; public Vector3 HalfExtents { get=>PhysicsCalls.V(Read(0)); set=>Write(0,PhysicsCalls.V(value)); } }
+    {
+        internal override int Operation=>40; public Vector3 HalfExtents { get=>PhysicsCalls.V(Read(0)); set=>Write(0,PhysicsCalls.V(value)); } }
     public class SphereCollider : Collider
-    { internal override int Operation=>41; public float Radius { get=>Read(0).X; set=>Write(0,new(){X=value}); } }
+    {
+        internal override int Operation=>41; public float Radius { get=>Read(0).X; set=>Write(0,new(){X=value}); } }
     public class CapsuleCollider : Collider
     {
         internal override int Operation=>42;
@@ -124,6 +157,10 @@ namespace Kans
     }
     public class MeshCollider : Collider
     {
+        /// <summary>Convex hull points in local metres. Editing points rebuilds the collider.</summary>
+        public SettingsList<MeshColliderPointView> Points => new(this, 100, static (o, i) => new(o, i));
+        public void ClearPoints() => RenderAccess.Write(this, 105, 0);
+        public MeshAsset MeshAsset { get => RenderAccess.Read<MeshAsset>(this, 9); set => RenderAccess.Write(this, 9, value); }
         internal override int Operation=>43;
         public bool Convex { get=>Read(13).Integer!=0; set=>Write(13,new(){Integer=value?1:0}); }
         public string Mesh { get=>PhysicsCalls.Asset(Read(14)); set=>Write(14,default,value); }

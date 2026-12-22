@@ -182,6 +182,28 @@ namespace Kans::ScriptUI
                         return Add<ReflectionProbeComponent>(e);
                     case Scripting::ComponentType::IrradianceVolumeComponent:
                         return Add<IrradianceVolumeComponent>(e);
+                    case Scripting::ComponentType::FogVolumeComponent:
+                        return Add<FogVolumeComponent>(e);
+                    case Scripting::ComponentType::IKComponent:
+                        return Add<IKComponent>(e);
+                    case Scripting::ComponentType::ShapeKeysComponent:
+                        return Add<ShapeKeysComponent>(e);
+                    case Scripting::ComponentType::AimConstraintComponent:
+                        return Add<AimConstraintComponent>(e);
+                    case Scripting::ComponentType::MultiParentConstraintComponent:
+                        return Add<MultiParentConstraintComponent>(e);
+                    case Scripting::ComponentType::PoseDriverComponent:
+                        return Add<PoseDriverComponent>(e);
+                    case Scripting::ComponentType::SurfaceAnchorComponent:
+                        return Add<SurfaceAnchorComponent>(e);
+                    case Scripting::ComponentType::AudioListenerComponent:
+                        return Add<AudioListenerComponent>(e);
+                    case Scripting::ComponentType::AudioReverbZoneComponent:
+                        return Add<AudioReverbZoneComponent>(e);
+                    case Scripting::ComponentType::GeometryCacheComponent:
+                        return Add<GeometryCacheComponent>(e);
+                    case Scripting::ComponentType::MaterialParameterDriversComponent:
+                        return Add<MaterialParameterDriversComponent>(e);
                     case Scripting::ComponentType::CameraComponent:
                         return Add<CameraComponent>(e);
                     case Scripting::ComponentType::ScriptComponent:

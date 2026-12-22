@@ -463,21 +463,25 @@ void UpdateJoint(JointRecord& r)
     j->setConstraintFlag(PxConstraintFlag::eCOLLISION_ENABLED, c.EnableCollision);
     j->setConstraintFlag(PxConstraintFlag::eDRIVE_LIMITS_ARE_FORCES, true);
     const bool extended = c.Type == JointType::Hinge ?
-                              c.HingeLimitEnabled && (c.HingeLowerAngle < -180 || c.HingeUpperAngle > 180) :
+                              c.HingeLimitEnabled && (std::abs(c.HingeLowerAngle) > 180 || std::abs(c.HingeUpperAngle) > 180) :
                               c.Type == JointType::D6 && c.D6Motion[3] == JointMotion::Limited &&
-                                  (c.D6TwistLower < -180 || c.D6TwistUpper > 180);
+                                  (std::abs(c.D6TwistLower) > 180 || std::abs(c.D6TwistUpper) > 180);
     j->setConstraintFlag(PxConstraintFlag::eENABLE_EXTENDED_LIMITS, extended);
     j->setInvMassScale0(c.InvMassScaleA);
     j->setInvMassScale1(c.InvMassScaleB);
     j->setInvInertiaScale0(c.InvInertiaScaleA);
     j->setInvInertiaScale1(c.InvInertiaScaleB);
     auto angular = [](float low, float high, float stiffness, float damping) {
+        if (low > high)
+            std::swap(low, high);
         PxJointAngularLimitPair l(glm::radians(low), glm::radians(high));
         l.stiffness = stiffness;
         l.damping   = damping;
         return l;
     };
     auto linear = [&](float low, float high, float stiffness, float damping) {
+        if (low > high)
+            std::swap(low, high);
         PxJointLinearLimitPair l(Sdk().Physics->getTolerancesScale(), low, high);
         l.stiffness = stiffness;
         l.damping   = damping;
@@ -576,8 +580,8 @@ void UpdateJoint(JointRecord& r)
     }
     else if (auto* distance = j->is<PxDistanceJoint>())
     {
-        distance->setMinDistance(c.DistanceMin);
-        distance->setMaxDistance(c.DistanceMax);
+        distance->setMinDistance(std::min(c.DistanceMin, c.DistanceMax));
+        distance->setMaxDistance(std::max(c.DistanceMin, c.DistanceMax));
         distance->setStiffness(c.DistanceStiffness);
         distance->setDamping(c.DistanceDamping);
         distance->setTolerance(c.DistanceTolerance);

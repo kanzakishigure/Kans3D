@@ -6,8 +6,9 @@ namespace Kans {
     public enum FieldType { Wind, Radial, Directional, Vortex, Noise, Drag }
     [Flags] public enum FieldSystems { RigidBodies=1,Cloth=2,SpringBones=4,Particles=8,All=15 }
 public class ForceField : Component {
+ public SettingsList<FalloffSampleView> FalloffSamples => new(this, 0, static (o, i) => new(o, i), fixedCount: 8);
  private PropertyValue Read(int p)=>PhysicsCalls.Read(Entity.ID,95,p);
- private void Write(int p,PropertyValue v)=>PhysicsCalls.Write(Entity.ID,95,v,p|1024);
+ private void Write(int p,PropertyValue v, [System.Runtime.CompilerServices.CallerMemberName] string name = "")=>PhysicsCalls.Write(Entity.ID,95,v,p|1024,property:name);
 public FieldType Type {get=>(FieldType)Read(0).Integer;set=>Write(0,new(){Integer=(long)value});}
 public FieldShape Shape {get=>(FieldShape)Read(1).Integer;set=>Write(1,new(){Integer=(long)value});}
 public FieldFalloff Falloff {get=>(FieldFalloff)Read(2).Integer;set=>Write(2,new(){Integer=(long)value});}
@@ -27,7 +28,7 @@ public uint Seed {get=>(uint)Read(14).Integer;set=>Write(14,new(){Integer=(long)
 public class ForceFieldComponent : ForceField { }
 public class WindZone : Component {
  private PropertyValue Read(int p)=>PhysicsCalls.Read(Entity.ID,96,p);
- private void Write(int p,PropertyValue v)=>PhysicsCalls.Write(Entity.ID,96,v,p|1024);
+ private void Write(int p,PropertyValue v, [System.Runtime.CompilerServices.CallerMemberName] string name = "")=>PhysicsCalls.Write(Entity.ID,96,v,p|1024,property:name);
 public FieldShape Shape {get=>(FieldShape)Read(0).Integer;set=>Write(0,new(){Integer=(long)value});}
 public Vector3 Direction {get=>PhysicsCalls.V(Read(1));set=>Write(1,PhysicsCalls.V(value));}
 public float Strength {get=>Read(2).X;set=>Write(2,new(){X=value});}

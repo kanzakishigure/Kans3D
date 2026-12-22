@@ -290,10 +290,10 @@ if (op == 95 || op == 96)
             ForceFieldFields(next, field);
         else
             WindZoneFields(next, field);
-        if (write && result > 0)
+        if (write && result > 0 && next != c)
         {
             PhysicsYaml::Encode(next);
-            c = std::move(next);
+            e.SetComponent<C>(next);
         }
         return result;
     };
@@ -308,7 +308,10 @@ if (op == 97)
         return 0;
     auto& c = e.GetComponent<RigidBodyComponent>();
     if (mode & 1024)
-        c.AffectedByFields = v->Integer != 0;
+    {
+        if (c.AffectedByFields != (v->Integer != 0))
+            e.PatchComponent<RigidBodyComponent>([&](auto& body) { body.AffectedByFields = v->Integer != 0; });
+    }
     else
         v->Integer = c.AffectedByFields;
     return 1;

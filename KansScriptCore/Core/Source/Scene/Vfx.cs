@@ -5,6 +5,29 @@ namespace Kans
 {
     public class ParticleSystem : Component
     {
+        public uint? SeedOverride
+        {
+            get { long value = RenderAccess.Read<long>(this, 50); return value < 0 ? null : (uint)value; }
+            set => RenderAccess.Write(this, 50, value.HasValue ? (long)value.Value : -1L);
+        }
+        public Bounds? FixedBounds
+        {
+            get => RenderAccess.Read<bool>(this, 51) ? RenderAccess.Read<Bounds>(this, 52) : null;
+            set
+            {
+                if (value.HasValue) RenderAccess.Write(this, 52, value.Value);
+                else RenderAccess.Write(this, 51, false);
+            }
+        }
+        public VfxSystemAsset System { get => RenderAccess.Read<VfxSystemAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
+        public bool AutoActivate { get => RenderAccess.Read<bool>(this, 2); set => RenderAccess.Write(this, 2, value); }
+        public bool Loop { get => RenderAccess.Read<bool>(this, 3); set => RenderAccess.Write(this, 3, value); }
+        public bool Prewarm { get => RenderAccess.Read<bool>(this, 4); set => RenderAccess.Write(this, 4, value); }
+        public bool RandomSeed { get => RenderAccess.Read<bool>(this, 5); set => RenderAccess.Write(this, 5, value); }
+        public float TimeScale { get => RenderAccess.Read<float>(this, 6); set => RenderAccess.Write(this, 6, global::System.Math.Max(0, RenderAccess.Finite(value))); }
+        public uint FieldLayer { get => RenderAccess.Read<uint>(this, 7); set => RenderAccess.Write(this, 7, global::System.Math.Clamp(RenderAccess.Finite(value), 0u, 31u)); }
+        public bool KillUnderCover { get => RenderAccess.Read<bool>(this, 8); set => RenderAccess.Write(this, 8, value); }
+        public uint CollisionMask { get => RenderAccess.Read<uint>(this, 9); set => RenderAccess.Write(this, 9, value); }
         internal static unsafe PropertyValue Call(ulong entity,int op,PropertyValue value=default,string? name=null,int type=0)
         {
             if(name?.Contains('\0')==true)throw new ArgumentException("VFX name cannot contain NUL.",nameof(name));

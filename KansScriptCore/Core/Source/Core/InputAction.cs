@@ -60,7 +60,25 @@ public sealed class InputAction
     private static readonly List<WeakReference<InputAction>> actions = new();
     private readonly List<bool> active = new();
     private int sampledFrame;
+    // The host advances this generation on every Play transition, even before the first update.
+    private int generation;
     private bool sampled, held, pressed, released, fixedPressed, fixedReleased, delivered;
+
+    private void ResetSample()
+    {
+        generation = UI.Generation;
+        sampled = held = pressed = released = fixedPressed = fixedReleased = delivered = false;
+        for (int i = 0; i < active.Count; ++i) active[i] = false;
+    }
+
+    internal static void ResetState()
+    {
+        foreach (var reference in actions)
+        {
+            if (!reference.TryGetTarget(out var action)) continue;
+            action.ResetSample();
+        }
+    }
 
     internal static void Advance(bool fixedStep)
     {
@@ -80,6 +98,10 @@ public sealed class InputAction
 
     private void SampleFrame(int frame, bool fixedStep)
     {
+        if (generation != UI.Generation)
+        {
+            ResetSample();
+        }
         if (!sampled || frame != sampledFrame)
         {
             if (delivered) fixedPressed = fixedReleased = false;

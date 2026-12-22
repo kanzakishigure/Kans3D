@@ -107,11 +107,15 @@ namespace Kans
     }
     public sealed class UIScreenComponent : UISurfaceComponent
     {
+        public UIAsset UI { get => RenderAccess.Read<UIAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
         internal override uint TypeID => ComponentIds.UIScreenComponent;
         internal override bool Screen => true;
     }
     public sealed class UIWorldComponent : UISurfaceComponent
     {
+        public UIAsset UI { get => RenderAccess.Read<UIAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
+        public Vector2 WorldSize { get => RenderAccess.Read<Vector2>(this, 2); set => RenderAccess.Write(this, 2, value); }
+        public bool DoubleSided { get => RenderAccess.Read<bool>(this, 3); set => RenderAccess.Write(this, 3, value); }
         internal override uint TypeID => ComponentIds.UIWorldComponent;
         internal override bool Screen => false;
         public TextBillboard Billboard { get => (TextBillboard)Read("Billboard").Integer; set => Write("Billboard", new() { Integer = (int)value }); }

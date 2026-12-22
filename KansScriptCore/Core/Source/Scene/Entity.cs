@@ -27,6 +27,17 @@ namespace Kans
                 new Volume { Entity = this, NativeID = ComponentIds.VolumeComponent },
                 new ReflectionProbe { Entity = this, NativeID = ComponentIds.ReflectionProbeComponent },
                 new IrradianceVolume { Entity = this, NativeID = ComponentIds.IrradianceVolumeComponent },
+                new FogVolume { Entity = this, NativeID = ComponentIds.FogVolumeComponent },
+                new IK { Entity = this, NativeID = ComponentIds.IKComponent },
+                new ShapeKeys { Entity = this, NativeID = ComponentIds.ShapeKeysComponent },
+                new AimConstraint { Entity = this, NativeID = ComponentIds.AimConstraintComponent },
+                new MultiParentConstraint { Entity = this, NativeID = ComponentIds.MultiParentConstraintComponent },
+                new PoseDriver { Entity = this, NativeID = ComponentIds.PoseDriverComponent },
+                new SurfaceAnchor { Entity = this, NativeID = ComponentIds.SurfaceAnchorComponent },
+                new AudioListener { Entity = this, NativeID = ComponentIds.AudioListenerComponent },
+                new AudioReverbZone { Entity = this, NativeID = ComponentIds.AudioReverbZoneComponent },
+                new GeometryCache { Entity = this, NativeID = ComponentIds.GeometryCacheComponent },
+                new MaterialParameterDrivers { Entity = this, NativeID = ComponentIds.MaterialParameterDriversComponent },
                 new MaterialComponent { Entity = this, NativeID = ComponentIds.MaterialComponent },
                 new CameraComponent { Entity = this, NativeID = ComponentIds.CameraComponent },
                 new ScriptComponent { Entity = this, NativeID = ComponentIds.ScriptComponent },
@@ -209,6 +220,17 @@ namespace Kans
             typeof(T) == typeof(Volume) ? ComponentIds.VolumeComponent :
             typeof(T) == typeof(ReflectionProbe) ? ComponentIds.ReflectionProbeComponent :
             typeof(T) == typeof(IrradianceVolume) ? ComponentIds.IrradianceVolumeComponent :
+            typeof(T) == typeof(FogVolume) ? ComponentIds.FogVolumeComponent :
+            typeof(T) == typeof(IK) ? ComponentIds.IKComponent :
+            typeof(T) == typeof(ShapeKeys) ? ComponentIds.ShapeKeysComponent :
+            typeof(T) == typeof(AimConstraint) ? ComponentIds.AimConstraintComponent :
+            typeof(T) == typeof(MultiParentConstraint) ? ComponentIds.MultiParentConstraintComponent :
+            typeof(T) == typeof(PoseDriver) ? ComponentIds.PoseDriverComponent :
+            typeof(T) == typeof(SurfaceAnchor) ? ComponentIds.SurfaceAnchorComponent :
+            typeof(T) == typeof(AudioListener) ? ComponentIds.AudioListenerComponent :
+            typeof(T) == typeof(AudioReverbZone) ? ComponentIds.AudioReverbZoneComponent :
+            typeof(T) == typeof(GeometryCache) ? ComponentIds.GeometryCacheComponent :
+            typeof(T) == typeof(MaterialParameterDrivers) ? ComponentIds.MaterialParameterDriversComponent :
             typeof(T) == typeof(MaterialComponent) ? ComponentIds.MaterialComponent :
             (typeof(T) == typeof(Camera) || typeof(T) == typeof(CameraComponent)) ? ComponentIds.CameraComponent :
             typeof(T) == typeof(ScriptComponent) ? ComponentIds.ScriptComponent :

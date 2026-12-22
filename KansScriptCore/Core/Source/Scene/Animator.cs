@@ -12,6 +12,29 @@ namespace Kans
 
     public class Animator : Component
     {
+        public SettingsList<AnimatorLayerView> Layers => new(this, 61, static (o, i) => new(o, i));
+        public SettingsList<AnimatorInitialParameterView> InitialParameters => new(this, 80, static (o, i) => new(o, i));
+        public SettingsList<AnimatorRetargetView> Retargets => new(this, 100, static (o, i) => new(o, i));
+
+        public void SetFloat(string name, float value) => SettingText.Send(this, 66, name, weight: value);
+        public void SetBool(string name, bool value) => SettingText.Send(this, 67, name, weight: value ? 1 : 0);
+        public void SetTrigger(string name) => SettingText.Send(this, 68, name);
+        public void ResetTrigger(string name) => SettingText.Send(this, 69, name);
+        public double GetParameter(string name) => SettingText.Number(this, 70, name);
+        public void SetInt(string name, int value) => SettingText.Number(this, 71, name, value);
+        public void SetShapeKeyWeight(string name, float weight) => SettingText.Send(this, 72, name, weight: weight);
+        public void AddShapeKeyWeight(string name, float weight) => SettingText.Send(this, 73, name, weight: weight);
+        public void ClearShapeKeyOverride(string name) => SettingText.Send(this, 74, name);
+        /// <summary>Changing the skeleton discards the current animation player and state.</summary>
+        public SkeletonAsset Skeleton { get => RenderAccess.Read<SkeletonAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
+        /// <summary>Changing the controller discards the current animation player and state.</summary>
+        public AnimationControllerAsset Controller { get => RenderAccess.Read<AnimationControllerAsset>(this, 2); set => RenderAccess.Write(this, 2, value); }
+        public bool ApplyRootMotion { get => RenderAccess.Read<bool>(this, 3); set => RenderAccess.Write(this, 3, value); }
+        public double Speed { get => RenderAccess.Read<double>(this, 4); set => RenderAccess.Write(this, 4, value); }
+        public AnimatorClockSource ClockSource { get => RenderAccess.Read<AnimatorClockSource>(this, 5); set => RenderAccess.Write(this, 5, value); }
+        public Entity? ClockEntity { get => Scene.Resolve(RenderAccess.Read<ulong>(this, 6)); set => RenderAccess.Write(this, 6, value?.ID ?? 0); }
+        /// <summary>Changing the profile discards the current animation player and state.</summary>
+        public RetargetProfileAsset RetargetProfile { get => RenderAccess.Read<RetargetProfileAsset>(this, 7); set => RenderAccess.Write(this, 7, value); }
         public unsafe bool Enabled
         {
             get => Scene.Call(SceneOp.AnimatorEnabled, Entity.ID) != 0;

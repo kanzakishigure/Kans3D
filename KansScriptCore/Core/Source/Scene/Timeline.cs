@@ -6,6 +6,17 @@ namespace Kans
 {
     public class TimelinePlayer : Component
     {
+        public SettingsList<TimelinePlayerBindingView> Bindings => new(this, 80, static (o, i) => new(o, i));
+        /// <summary>Changing the timeline stops playback and discards the current player.</summary>
+        public TimelineAsset Timeline { get => RenderAccess.Read<TimelineAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
+        public bool PlayOnStart { get => RenderAccess.Read<bool>(this, 2); set => RenderAccess.Write(this, 2, value); }
+        public bool Loop { get => RenderAccess.Read<bool>(this, 3); set => RenderAccess.Write(this, 3, value); }
+        public double Speed { get => RenderAccess.Read<double>(this, 4); set => RenderAccess.Write(this, 4, value); }
+        public TimelineWrapMode WrapMode { get => RenderAccess.Read<TimelineWrapMode>(this, 5); set => RenderAccess.Write(this, 5, value); }
+        public TimelineClockSource ClockSource { get => RenderAccess.Read<TimelineClockSource>(this, 6); set => RenderAccess.Write(this, 6, value); }
+        public ulong AudioClockTrack { get => RenderAccess.Read<ulong>(this, 7); set => RenderAccess.Write(this, 7, value); }
+        /// <summary>Seconds.</summary>
+        public double AudioOffset { get => RenderAccess.Read<double>(this, 8); set => RenderAccess.Write(this, 8, value); }
         private unsafe bool Call(int operation, double time = 0, string? binding = null, ulong target = 0)
         {
             if (binding?.Contains('\0') == true) throw new ArgumentException("Binding name cannot contain NUL.");

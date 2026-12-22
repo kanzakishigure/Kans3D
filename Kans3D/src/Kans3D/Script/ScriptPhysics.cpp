@@ -1,7 +1,7 @@
 #include "kspch.h"
 #include "ScriptPhysics.h"
 #include <cstring>
-#include "Kans3D/Physics/PhysicsMechanismFields.h"
+#include "Kans3D/Physics/PhysicsEquality.h"
 #include "Kans3D/Physics/PhysicsSerialization.h"
 #include "Kans3D/Scene/Entity.h"
 #include "ScriptEngine.h"
@@ -22,6 +22,17 @@ namespace Kans::ScriptPhysics
         {
             if (!e.HasComponent<T>())
                 return 0;
+            if (write)
+            {
+                if (property == 0)
+                {
+                    if constexpr (std::is_same_v<T, BoxColliderComponent>)
+                        Vector(v, glm::clamp(Vector(v), glm::vec3(.001f), glm::vec3(1.e5f)));
+                    else
+                        v.X = std::clamp(v.X, .001f, 1.e5f);
+                }
+                if (property == 1) v.X = (std::max)(0.f, v.X);
+            }
             auto c      = e.GetComponent<T>();
             auto number = [&](float& x) {
                 if (write)
@@ -163,7 +174,7 @@ namespace Kans::ScriptPhysics
                 default:
                     return -1;
             }
-            if (write)
+            if (write && c != e.GetComponent<T>())
             {
                 PhysicsYaml::Encode(c);
                 e.SetComponent<T>(c);
@@ -252,9 +263,26 @@ namespace Kans::ScriptPhysics
                 PhysicsFields::JointComponentFields(c, property);
             if (!found)
                 return -1;
-            if (write)
+            if (write && c != e.GetComponent<T>())
             {
-                PhysicsYaml::Encode(c);
+                if constexpr (std::is_same_v<T, JointComponent>)
+                {
+                    // Validate the effective limits without losing either authored endpoint.
+                    auto effective = c;
+                    auto order = [](float& low, float& high) {
+                        if (low > high)
+                            std::swap(low, high);
+                    };
+                    order(effective.HingeLowerAngle, effective.HingeUpperAngle);
+                    order(effective.SliderLowerLimit, effective.SliderUpperLimit);
+                    order(effective.DistanceMin, effective.DistanceMax);
+                    order(effective.D6TwistLower, effective.D6TwistUpper);
+                    for (int axis = 0; axis < 3; ++axis)
+                        order(effective.D6LinearLower[axis], effective.D6LinearUpper[axis]);
+                    PhysicsYaml::Encode(effective);
+                }
+                else
+                    PhysicsYaml::Encode(c);
                 e.SetComponent<T>(c);
             }
             return 1;
@@ -558,7 +586,7 @@ namespace Kans::ScriptPhysics
                         if (!found)
                             return -1;
                     }
-                    if (write)
+                    if (write && !(c == e.GetComponent<MotionColliderComponent>()))
                     {
                         PhysicsYaml::Encode(c);
                         e.SetComponent<MotionColliderComponent>(c);
@@ -726,6 +754,7 @@ namespace Kans::ScriptPhysics
                     }
                     if (write)
                     {
+                        if (c == e.GetComponent<RigidBodyComponent>()) return 1;
                         PhysicsYaml::Encode(c);
                         e.SetComponent<RigidBodyComponent>(c);
                     }

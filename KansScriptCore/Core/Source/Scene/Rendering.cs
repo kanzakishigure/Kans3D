@@ -22,14 +22,45 @@ public readonly record struct Bounds(Vector3 Min, Vector3 Max);
 
 internal static unsafe class RenderAccess
 {
+    internal static int PathIndex(int parent, int child, int index = 0)
+    {
+        if ((uint)parent >= 1024 || (uint)child >= 1024 || (uint)index >= 2048)
+            throw new ArgumentOutOfRangeException();
+        return (parent << 21) | (child << 11) | index;
+    }
+    // Nested collections use two checked indices within the non-negative slot argument.
+    internal static int Slot(int parent, int index = 0)
+    {
+        if ((uint)parent > 32767 || (uint)index > 65535) throw new ArgumentOutOfRangeException();
+        return (parent << 16) | index;
+    }
     // High word selects the component. Low word selects its property.
     internal static T Read<T>(Component? owner, uint field, T value = default, int index = 0) where T : unmanaged
     {
+        if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
         Transfer(owner, field, &value, index);
         return value;
     }
-    internal static void Write<T>(Component? owner, uint field, T value, int index = 0) where T : unmanaged =>
+    internal static T Finite<T>(T value, [System.Runtime.CompilerServices.CallerMemberName] string property = "") where T : unmanaged
+    {
+        if (typeof(T) == typeof(double) && !double.IsFinite(*(double*)&value))
+            throw new ArgumentOutOfRangeException(property, "Expected a finite number.");
+        int count = typeof(T) == typeof(float) ? 1 : typeof(T) == typeof(Vector2) ? 2 :
+                    typeof(T) == typeof(Vector3) ? 3 : typeof(T) == typeof(Vector4) || typeof(T) == typeof(Quaternion) ||
+                    typeof(T) == typeof(Interop.PropertyValue) ? 4 : 0;
+        for (int i = 0; i < count; ++i)
+            if (!float.IsFinite(((float*)&value)[i]))
+                throw new ArgumentOutOfRangeException(property, "Expected finite components.");
+        return value;
+    }
+
+    internal static void Write<T>(Component? owner, uint field, T value, int index = 0,
+        [System.Runtime.CompilerServices.CallerMemberName] string property = "") where T : unmanaged
+    {
+        if (index < 0) throw new ArgumentOutOfRangeException(nameof(index));
+        Finite(value, property);
         Transfer(owner, field, &value, ~index);
+    }
     private static void Transfer(Component? owner, uint field, void* data, int index)
     {
         ulong key = ((ulong)(owner?.NativeID ?? 0) << 32) | field;
@@ -57,7 +88,6 @@ public abstract class Light : Component
         if (value is not (LightUnit.Candela or LightUnit.Lumens)) throw new ArgumentOutOfRangeException(nameof(value));
         RenderAccess.Write(this, field, value);
     }
-
     public Vector3 Color { get => RenderAccess.Read<Vector3>(this, 1); set => RenderAccess.Write(this, 1, value); }
     public float Intensity { get => RenderAccess.Read<float>(this, 2); set => RenderAccess.Write(this, 2, value); }
     public bool UseTemperature { get => RenderAccess.Read<bool>(this, 3); set => RenderAccess.Write(this, 3, value); }
@@ -103,7 +133,7 @@ public sealed class PointLight : Light
 public sealed class SpotLight : Light
 {
     public float InnerConeAngle { get => RenderAccess.Read<float>(this, 40); set => RenderAccess.Write(this, 40, value); }
-    public float OuterConeAngle { get => RenderAccess.Read<float>(this, 41); set => RenderAccess.Write(this, 41, Math.Clamp(value, 0.01f, 89f)); }
+    public float OuterConeAngle { get => RenderAccess.Read<float>(this, 41); set => RenderAccess.Write(this, 41, Math.Clamp(RenderAccess.Finite(value), 0.01f, 89f)); }
     public TextureAsset Cookie { get => RenderAccess.Read<TextureAsset>(this, 42); set => RenderAccess.Write(this, 42, value); }
     public float CookieRotation { get => RenderAccess.Read<float>(this, 43); set => RenderAccess.Write(this, 43, value); }
     public Vector2 CookieScale { get => RenderAccess.Read<Vector2>(this, 44); set => RenderAccess.Write(this, 44, value); }
@@ -151,10 +181,10 @@ public unsafe class Camera : Component
     public bool FixedAspectRatio { get => RenderAccess.Read<bool>(this, 2); set => RenderAccess.Write(this, 2, value); }
     public CameraProjection ProjectionType { get => RenderAccess.Read<CameraProjection>(this, 3); set => RenderAccess.Write(this, 3, value); }
     /// <summary>Vertical perspective field of view in degrees.</summary>
-    public float PerspectiveVerticalFOV { get => RenderAccess.Read<float>(this, 4); set => RenderAccess.Write(this, 4, Math.Clamp(value, 1f, 179f)); }
-    public float OrthographicSize { get => RenderAccess.Read<float>(this, 5); set => RenderAccess.Write(this, 5, Math.Clamp(value, 0.01f, 10000f)); }
-    public float PerspectiveNearClip { get => RenderAccess.Read<float>(this, 6); set => RenderAccess.Write(this, 6, Math.Clamp(value, 0.001f, 1000f)); }
-    public float PerspectiveFarClip { get => RenderAccess.Read<float>(this, 7); set => RenderAccess.Write(this, 7, Math.Clamp(value, 0.01f, 100000f)); }
+    public float PerspectiveVerticalFOV { get => RenderAccess.Read<float>(this, 4); set => RenderAccess.Write(this, 4, Math.Clamp(RenderAccess.Finite(value), 1f, 179f)); }
+    public float OrthographicSize { get => RenderAccess.Read<float>(this, 5); set => RenderAccess.Write(this, 5, Math.Clamp(RenderAccess.Finite(value), 0.01f, 10000f)); }
+    public float PerspectiveNearClip { get => RenderAccess.Read<float>(this, 6); set => RenderAccess.Write(this, 6, Math.Clamp(RenderAccess.Finite(value), 0.001f, 1000f)); }
+    public float PerspectiveFarClip { get => RenderAccess.Read<float>(this, 7); set => RenderAccess.Write(this, 7, Math.Clamp(RenderAccess.Finite(value), 0.01f, 100000f)); }
     public float OrthographicNearClip { get => RenderAccess.Read<float>(this, 8); set => RenderAccess.Write(this, 8, value); }
     public float OrthographicFarClip { get => RenderAccess.Read<float>(this, 9); set => RenderAccess.Write(this, 9, value); }
     public float AspectRatio { get => RenderAccess.Read<float>(this, 10); set => RenderAccess.Write(this, 10, value); }
@@ -229,7 +259,6 @@ public sealed class VideoPlayer : Component
     public double Time => RenderAccess.Read<double>(this, 95);
     /// <summary>Duration in seconds, or zero until the clip is available.</summary>
     public double Duration => RenderAccess.Read<double>(this, 96);
-
     public VideoClipAsset Clip { get => RenderAccess.Read<VideoClipAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
     public TextureAsset Target { get => RenderAccess.Read<TextureAsset>(this, 2); set => RenderAccess.Write(this, 2, value); }
     public bool Loop { get => RenderAccess.Read<bool>(this, 3); set => RenderAccess.Write(this, 3, value); }
@@ -250,10 +279,10 @@ public sealed class Volume : Component
     public float Radius { get => RenderAccess.Read<float>(this, 4); set => RenderAccess.Write(this, 4, value); }
     public float BlendDistance { get => RenderAccess.Read<float>(this, 5); set => RenderAccess.Write(this, 5, value); }
     public float Priority { get => RenderAccess.Read<float>(this, 6); set => RenderAccess.Write(this, 6, value); }
-    public float Weight { get => RenderAccess.Read<float>(this, 7); set => RenderAccess.Write(this, 7, Math.Clamp(value, 0f, 1f)); }
+    public float Weight { get => RenderAccess.Read<float>(this, 7); set => RenderAccess.Write(this, 7, Math.Clamp(RenderAccess.Finite(value), 0f, 1f)); }
     public bool Enabled { get => RenderAccess.Read<bool>(this, 8); set => RenderAccess.Write(this, 8, value); }
     public bool CaptureOcclusion { get => RenderAccess.Read<bool>(this, 9); set => RenderAccess.Write(this, 9, value); }
-    public int CaptureResolution { get => RenderAccess.Read<int>(this, 10); set => RenderAccess.Write(this, 10, Math.Clamp(value, 16, 2048)); }
+    public int CaptureResolution { get => RenderAccess.Read<int>(this, 10); set => RenderAccess.Write(this, 10, Math.Clamp(RenderAccess.Finite(value), 16, 2048)); }
     public Vector3 CaptureDirection { get => RenderAccess.Read<Vector3>(this, 11); set => RenderAccess.Write(this, 11, value); }
 }
 
@@ -277,7 +306,7 @@ public sealed class ReflectionProbe : Component
         get => RenderAccess.Read<uint>(this, 13);
         set => RenderAccess.Write(this, 13, value is 64 or 128 or 256 or 512 ? value : throw new ArgumentOutOfRangeException(nameof(value)));
     }
-    public float CaptureNearClip { get => RenderAccess.Read<float>(this, 14); set => RenderAccess.Write(this, 14, Math.Clamp(value, 0.001f, 1000f)); }
+    public float CaptureNearClip { get => RenderAccess.Read<float>(this, 14); set => RenderAccess.Write(this, 14, Math.Clamp(RenderAccess.Finite(value), 0.001f, 1000f)); }
     public ProbeRefreshMode RefreshMode { get => RenderAccess.Read<ProbeRefreshMode>(this, 15); set => RenderAccess.Write(this, 15, value); }
     public bool TimeSlicing { get => RenderAccess.Read<bool>(this, 16); set => RenderAccess.Write(this, 16, value); }
     public EnvMapAsset Custom { get => RenderAccess.Read<EnvMapAsset>(this, 17); set => RenderAccess.Write(this, 17, value); }
@@ -289,7 +318,7 @@ public sealed class IrradianceVolume : Component
 {
     public IrradianceVolumeMode Mode { get => RenderAccess.Read<IrradianceVolumeMode>(this, 1); set => RenderAccess.Write(this, 1, value); }
     public Vector3 Extents { get => RenderAccess.Read<Vector3>(this, 2); set => RenderAccess.Write(this, 2, value); }
-    public float ProbeSpacing { get => RenderAccess.Read<float>(this, 3); set => RenderAccess.Write(this, 3, Math.Clamp(value, 0.001f, 100000f)); }
+    public float ProbeSpacing { get => RenderAccess.Read<float>(this, 3); set => RenderAccess.Write(this, 3, Math.Clamp(RenderAccess.Finite(value), 0.001f, 100000f)); }
     public float BlendDistance { get => RenderAccess.Read<float>(this, 4); set => RenderAccess.Write(this, 4, value); }
     public int Importance { get => RenderAccess.Read<int>(this, 5); set => RenderAccess.Write(this, 5, value); }
     public float Intensity { get => RenderAccess.Read<float>(this, 6); set => RenderAccess.Write(this, 6, value); }
@@ -301,7 +330,7 @@ public sealed class IrradianceVolume : Component
         get => RenderAccess.Read<uint>(this, 10);
         set => RenderAccess.Write(this, 10, value is 16 or 32 or 64 ? value : throw new ArgumentOutOfRangeException(nameof(value)));
     }
-    public float ValidityThreshold { get => RenderAccess.Read<float>(this, 11); set => RenderAccess.Write(this, 11, Math.Clamp(value, 0f, 1f)); }
+    public float ValidityThreshold { get => RenderAccess.Read<float>(this, 11); set => RenderAccess.Write(this, 11, Math.Clamp(RenderAccess.Finite(value), 0f, 1f)); }
 }
 
 /// <summary>Environment rotation is in degrees. Fog distances are in metres and exposure compensation is in stops.</summary>
