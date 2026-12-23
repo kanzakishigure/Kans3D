@@ -524,12 +524,20 @@ namespace Kans::CLI
     {
         std::vector<SourceAssetID> selected;
         Json                       missing = Json::array();
-        const auto&                project = m_Session.GetProject();
+        auto&                      project = m_Session.GetProject();
         const auto                 sources = Sources(project);
+        const auto                 importers = project.GetPluginHost().CreateImporters();
+        if (const auto* error = std::get_if<AssetError>(&importers))
+            return Error("import_failed", error->Message);
+        const auto canImport = [&](const auto& source) {
+            return !source.Import.Importer.empty() ||
+                   std::get<ImporterRegistry>(importers).Supports(source.Path.GetPath());
+        };
         if (arguments.value("all", false))
         {
             for (const auto& source : sources)
-                selected.push_back(source.sourceAssetID);
+                if (canImport(source))
+                    selected.push_back(source.sourceAssetID);
         }
         else
         {
@@ -547,6 +555,16 @@ namespace Kans::CLI
                         {{"source_path", path.generic_u8string()},
                          {"state", "failed"},
                          {"error", Error("asset_not_found", "Source is not registered", path).at("error")}});
+                else if (!canImport(*found))
+                {
+                    const auto message = path.extension() == ".kans"
+                        ? "Scenes are loaded directly. Use KansCLI scene validate to check this scene."
+                        : "This source format has no registered importer.";
+                    missing.push_back(
+                        {{"source_path", path.generic_u8string()},
+                         {"state", "failed"},
+                         {"error", Error("not_importable", message, path).at("error")}});
+                }
                 else if (std::find(selected.begin(), selected.end(), found->sourceAssetID) == selected.end())
                     selected.push_back(found->sourceAssetID);
             }

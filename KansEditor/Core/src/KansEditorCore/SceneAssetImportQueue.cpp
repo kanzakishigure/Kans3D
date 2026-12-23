@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "SceneAssetImportQueue.h"
+#include "Kans3D/Scene/Entity.h"
+#include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Scene/SceneAssetReferences.h"
 
 namespace Kans
@@ -12,6 +14,23 @@ namespace Kans
             std::set<SourceAssetID> referenced;
             for (auto id : CollectSceneAssetReferences(scene))
                 referenced.insert(id.GetSourceID());
+            m_LightTextures.clear();
+            auto entities = scene.GetRootEntities();
+            while (!entities.empty())
+            {
+                auto entity = entities.back();
+                entities.pop_back();
+                auto children = scene.GetChildren(entity);
+                entities.insert(entities.end(), children.begin(), children.end());
+                auto remember = [&](AssetID id) {
+                    if (id.IsValid())
+                        m_LightTextures.emplace(id, entity.GetComponent<TagComponent>().Tag);
+                };
+                if (entity.HasComponent<SpotLightComponent>())
+                    remember(entity.GetComponent<SpotLightComponent>().Cookie);
+                if (entity.HasComponent<AreaLightComponent>())
+                    remember(entity.GetComponent<AreaLightComponent>().SourceTexture);
+            }
             m_Referenced     = std::move(referenced);
             m_CollectPending = true;
             return CollectSources(service);
@@ -61,6 +80,18 @@ namespace Kans
                         m_AutoImports.end())
                         m_AutoImports.push_back(source.sourceAssetID);
             }
+
+            // GetSources defers this pass while a worker owns the project. A sweep
+            // can also discover new dependencies that still need their own build.
+            auto snapshot = service.GetSnapshot();
+            if (auto error = std::get_if<AssetError>(&snapshot))
+                return *error;
+            auto state = std::get<EditorAssetImportSnapshot>(snapshot).State;
+            if (Empty() && (state == EditorAssetImportState::Succeeded || state == EditorAssetImportState::Failed))
+                for (const auto& [id, name] : m_LightTextures)
+                    if (!service.GetRuntimeAssetRegistry()->Find(id, EditorAssetTarget) &&
+                        m_ReportedTextures.insert(id).second)
+                        CORE_WARN("Missing light texture {} on entity '{}'", id.ToString(), name);
             return std::monostate {};
         }
         catch (const std::exception& error)

@@ -25,6 +25,8 @@ namespace Kans
         // owns Project. Only source matching is deferred until the worker finishes.
         std::set<SourceAssetID> m_Referenced;
         bool                    m_CollectPending = false;
+        std::map<AssetID, std::string> m_LightTextures;
+        std::set<AssetID>              m_ReportedTextures;
         struct Revision
         {
             uint64_t                        Size;
