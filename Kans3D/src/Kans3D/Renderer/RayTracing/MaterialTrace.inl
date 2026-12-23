@@ -581,7 +581,8 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
         ReplaceRayText(body, "layout(local_size_x=8,local_size_y=8) in;", "");
         ReplaceRayText(body, "gl_GlobalInvocationID", "gl_LaunchIDEXT");
         auto header = base;
-        if (path && body.find("#define PATH_SUBSURFACE") != std::string::npos)
+        if ((path && body.find("#define PATH_SUBSURFACE") != std::string::npos) ||
+            body.find("#define WALL_QUERY") != std::string::npos)
             header.insert(header.find("#extension"), "#extension GL_EXT_ray_query : require\n");
         if ((path || probe) && m_Device->GetRayTracingCapabilities().InvocationReorderNV)
             header.insert(header.find("#extension"),

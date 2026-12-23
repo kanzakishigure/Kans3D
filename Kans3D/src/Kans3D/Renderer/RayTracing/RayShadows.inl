@@ -26,12 +26,13 @@ namespace Kans
         glm::mat4                          Previous {1};
         glm::vec2 PreviousJitter {0};
         RH::Handle<RH::Texture>            Raw, Width, History[2], Surface[2];
+        RH::Handle<RH::Texture>            Thickness, TransmissionHistory[2];
         RH::Handle<RH::Sampler>            Sampler;
         RH::Handle<RH::ComputePipeline>    Pipelines[5];
         struct Buffers
         {
             uint64_t               Serial = 0;
-            RH::Handle<RH::Buffer> Slices, Lights, Counter, Readback, Previous;
+            RH::Handle<RH::Buffer> Slices, Lights, Counter, Readback, Previous, Transport;
         };
         std::deque<Buffers>  Pending;
         std::vector<Buffers> Available;
@@ -65,6 +66,11 @@ namespace Kans
             return buffers;
         }
     };
+
+    RH::Handle<RH::Texture> RayThickness(const std::shared_ptr<RayShadowState>& state)
+    {
+        return state ? state->Thickness : nullptr;
+    }
 
     void RenderFrame::SelectRayShadows()
     {
@@ -299,11 +305,22 @@ namespace Kans
         desc.Width       = size.x;
         desc.Height      = size.y;
         desc.Dimension   = TextureDimension::Texture2DArray;
-        desc.ArrayLayers = stats.Selected;
+        const bool thickness = HasSubsurface && !scene->Records().empty() && device->GetRayTracingCapabilities().RayQuery;
+        const auto layers = stats.Selected;
+        desc.ArrayLayers = layers;
         desc.PixelFormat = Format::R16Float;
         desc.Usage       = RH::TextureUsage::Sampled | RH::TextureUsage::Storage | RH::TextureUsage::CopySource;
         const bool reset = !s.Raw || s.Raw->GetDesc().Width != size.x || s.Raw->GetDesc().Height != size.y ||
-                           s.Raw->GetDesc().ArrayLayers != stats.Selected || cfg.Denoise != bool(s.History[0]);
+                           s.Raw->GetDesc().ArrayLayers != layers || cfg.Denoise != bool(s.History[0]);
+        const bool newThickness = thickness && (!s.Thickness || reset);
+        if (newThickness || (!thickness && s.Thickness))
+        {
+            s.Thickness = thickness ? device->CreateTexture(desc) : nullptr;
+            auto history = desc;
+            history.PixelFormat = Format::R32Uint;
+            for (auto& image : s.TransmissionHistory)
+                image = thickness && cfg.Denoise ? device->CreateTexture(history) : nullptr;
+        }
         if (reset)
         {
             s.Raw            = device->CreateTexture(desc);
@@ -318,8 +335,8 @@ namespace Kans
                 image = cfg.Denoise ? device->CreateTexture(desc) : nullptr;
         }
         const uint64_t pixels = uint64_t(size.x) * size.y;
-        stats.MaskBytes       = pixels * stats.Selected * 4;
-        stats.HistoryBytes    = cfg.Denoise ? pixels * (16 + 8 * stats.Selected) : 0;
+        stats.MaskBytes       = pixels * layers * (thickness ? 6 : 4);
+        stats.HistoryBytes    = cfg.Denoise ? pixels * (16 + (thickness ? 16 : 8) * layers) : 0;
         if (!s.Sampler)
         {
             SamplerDesc sd;
@@ -330,7 +347,7 @@ namespace Kans
         std::vector<RayShadowLight> rows;
         // Header followed by the sun, points, spots and area lights in forward order.
         static_assert(EnginePointLightLimit == 256 && EngineSpotLightLimit == 64 && EngineAreaLightLimit == 16);
-        std::vector<int> indices(338, -1);
+        std::vector<int> indices(2 + EnginePointLightLimit + EngineSpotLightLimit + EngineAreaLightLimit, -1);
         indices[0] = int(stats.Selected);
         for (auto c : s.Selected)
         {
@@ -346,7 +363,8 @@ namespace Kans
             buffer->Write(0, data, bytes);
             return buffer;
         };
-        ShadowSlices = upload(buffers.Slices, BufferUsage::Storage, indices.data(), indices.size() * sizeof(int));
+        ShadowSlices = upload(buffers.Slices, BufferUsage::Storage | BufferUsage::CopySource,
+                              indices.data(), indices.size() * sizeof(int));
         auto lights  = upload(buffers.Lights, BufferUsage::Storage, rows.data(), rows.size() * sizeof(RayShadowLight));
         const uint32_t zero = 0;
         auto counter  = upload(buffers.Counter, BufferUsage::Storage | BufferUsage::CopySource, &zero, sizeof(zero));
@@ -361,7 +379,59 @@ namespace Kans
         const auto& camera = View.Scene.sceneCamera;
         Constants   pc {glm::inverse(SceneProjection() * camera.viewMatrix),
                         {camera.Position, 1},
-                        {int(s.Frame % 4096), int(std::clamp(cfg.SamplesPerPixel, 1u, 4u)), 0, int(cfg.Denoise)}};
+                        {int(s.Frame % 4096), int(std::clamp(cfg.SamplesPerPixel, 1u, 4u)), int(thickness), int(cfg.Denoise)}};
+        auto transport = ShadowSlices;
+        if (thickness)
+        {
+            // The surface query returns a TLAS index. Translate that directly
+            // to the widest scattering channel on this receiver, including
+            // material overrides. Sections of a shared entity use its maximum.
+            std::unordered_map<uint64_t, float> widths;
+            for (const auto& draw : View.Draws)
+            {
+                if (!draw.Scatter)
+                    continue;
+                const auto* bindings = GetBindings(draw.Material, false);
+                if (!bindings)
+                    continue;
+                float scale = .001f, anisotropy = 0;
+                glm::vec3 radius(1.f);
+                for (const auto& slot : bindings->ParameterSlots)
+                {
+                    const auto* src = bindings->Defaults[slot.Block].Bytes.data() + slot.Offset;
+                    if (slot.Name == "SubsurfaceRadius")
+                        std::memcpy(&radius.x, src, 3 * sizeof(float));
+                    if (slot.Name == "SubsurfaceScale")
+                        std::memcpy(&scale, src, sizeof(float));
+                    if (slot.Name == "SubsurfaceAnisotropy")
+                        std::memcpy(&anisotropy, src, sizeof(float));
+                }
+                if (draw.Parameters)
+                    for (const auto& parameter : *draw.Parameters)
+                        if (parameter.Resolved && parameter.RuntimeOverride)
+                        {
+                            if (parameter.Parameter == "SubsurfaceRadius")
+                                radius = glm::vec3(parameter.Value[0], parameter.Value[1], parameter.Value[2]);
+                            if (parameter.Parameter == "SubsurfaceScale")
+                                scale = float(parameter.Value[0]);
+                            if (parameter.Parameter == "SubsurfaceAnisotropy")
+                                anisotropy = float(parameter.Value[0]);
+                        }
+                const float length = std::clamp(std::max({radius.x, radius.y, radius.z}), 0.f, 1.f) *
+                                     std::clamp(scale, .0001f, 1.f) / (1.f - std::clamp(anisotropy, -.9f, .9f));
+                auto& width = widths[uint64_t(draw.EntityID)];
+                width = std::max(width, length);
+            }
+            std::vector<float> byInstance;
+            byInstance.reserve(scene->Records().size());
+            for (const auto& record : scene->Records())
+            {
+                auto it = widths.find((uint64_t(record.EntityHigh) << 32) | record.EntityLow);
+                byInstance.push_back(it == widths.end() ? 0.f : it->second);
+            }
+            if (!byInstance.empty())
+                transport = upload(buffers.Transport, BufferUsage::Storage, byInstance.data(), byInstance.size()*sizeof(float));
+        }
         auto        depth  = RayDepth ? RayDepth : Output.GetDepth();
         auto        normal = RayNormals ? RayNormals : Output.GetNormalRoughness();
         auto        run    = [&](int                         index,
@@ -432,9 +502,9 @@ namespace Kans
             auto     group  = device->CreateBindGroup({pipeline->GetDesc().GroupLayouts.front(), entries});
             auto     rt     = trace ? scene->Trace(pipeline,
                                                    RayTracingScene::TraceKind::Shadow,
-                                                   [&] { return std::string(Common) + body; }) :
+                                                   [&] { return std::string(device->GetRayTracingCapabilities().RayQuery ? "#define WALL_QUERY\n" : "") + Common + body; }) :
                                       RayTracingScene::TraceState {};
-            uint32_t slices = stats.Selected;
+            uint32_t slices = layers;
             graph.AddPass(name, GraphPassKind::Compute, std::move(uses), [=](RenderGraphContext& c) {
                 if (rt.Pipeline)
                     c.Commands.BindRayTracingPipeline(rt.Pipeline);
@@ -464,8 +534,11 @@ namespace Kans
              {2, scene->m_Table},
              {3, scene->m_Sections},
              {7, {}, 0, 0, s.Width},
-             {8, counter}},
-            {1, 7});
+             {8, counter},
+             // The disabled branch never accesses this descriptor.
+             {9, {}, 0, 0, thickness ? s.Thickness : s.Width},
+             {11, transport}},
+            {1, 7, 9});
         graph.AddPass(
             "Shadow ray count",
             GraphPassKind::Transfer,
@@ -487,6 +560,7 @@ namespace Kans
             auto previous = upload(buffers.Previous, BufferUsage::Uniform, &data, sizeof(data));
             s.PreviousJitter = jitter;
             auto k = s.Frame % 2;
+            pc.Params.z = 0;
             run(2,
                 "Shadow denoise temporal",
                 RayShadowShaders::Temporal,
@@ -499,10 +573,31 @@ namespace Kans
                  {9, {}, 0, 0, s.Surface[k]},
                  {10, previous}},
                 {8, 9});
+            if (thickness)
+            {
+                // Reuse the shadow reprojection and rejection logic, keeping
+                // visibility history intact when a receiver enters the view.
+                pc.Params.z = newThickness ? 2 : 1;
+                run(2, "Transmission temporal", RayShadowShaders::Temporal,
+                    {{0, {}, 0, 0, s.Thickness},
+                     {1, {}, 0, 0, s.Width},
+                     {2, {}, 0, 0, Output.GetVelocity()},
+                     {3, {}, 0, 0, s.TransmissionHistory[1-k]},
+                     {7, {}, 0, 0, s.Surface[1-k]},
+                     {8, {}, 0, 0, s.TransmissionHistory[k]},
+                     {9, {}, 0, 0, s.Surface[k]},
+                     {10, previous}}, {8, 9});
+                pc.Params.y = pc.Params.z = 0;
+                run(3, "Transmission spatial", Spatial,
+                    {{0, {}, 0, 0, s.Raw},
+                     {1, {}, 0, 0, s.TransmissionHistory[k]},
+                     {2, {}, 0, 0, s.Thickness}}, {2});
+            }
             // Temporal has consumed both trace outputs. Spatial reads history
             // first, then the intermediate in Width, leaving the final mask in Raw.
             for (int i = 0; i < 2; ++i)
             {
+                pc.Params.y = int(stats.Selected);
                 pc.Params.z = i;
                 run(3,
                     "Shadow denoise spatial",

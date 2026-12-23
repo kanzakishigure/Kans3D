@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "RenderPipeline.h"
+#include "Shading/MaterialPass.h"
 #include <map>
 #include <stdexcept>
 #include "Kans3D/Renderer/2D/SpriteBatch.h"
@@ -378,7 +379,9 @@ namespace Kans
                                               std::min(view.Scene.spotLights.size(), size_t(EngineSpotLightLimit)),
                                           contactEnabled));
         const bool ssr         = renderer.HasReflections();
-        const bool reconstruct = ssr || view.CapturingProbe || renderer.ReconstructsHDR() || renderer.View.Environment.Fog.Enabled ||
+        if (!renderer.HasSubsurface)
+            renderer.Output.DiffusionTargets = {};
+        const bool reconstruct = renderer.HasSubsurface || ssr || view.CapturingProbe || renderer.ReconstructsHDR() || renderer.View.Environment.Fog.Enabled ||
                                  view.Environment.AmbientOcclusion.Enabled || contact;
         if (reconstruct)
             renderer.DeferToneMapping = true;
@@ -390,7 +393,7 @@ namespace Kans
             BuildMSAA(graph, renderer);
             return;
         }
-        if (!renderer.ClusterMeshes.empty() || renderer.TraceShadows || ssr || contact || HasSpotBeams(renderer) || view.HalfResolutionEffects || view.DepthPrepass ||
+        if (renderer.HasSubsurface || !renderer.ClusterMeshes.empty() || renderer.TraceShadows || ssr || contact || HasSpotBeams(renderer) || view.HalfResolutionEffects || view.DepthPrepass ||
             view.Environment.AmbientOcclusion.Enabled || renderer.VelocityActive ||
             view.DebugBuffer == RenderView::DebugBuffer::NormalRoughness)
             renderer.Output.EnsureSampledDepth();
@@ -689,7 +692,7 @@ namespace Kans
                                               &renderer.CameraCullTable,
                                               renderer.UniformStorage);
         };
-        if (view.EffectiveAA == AntiAliasing::TAA || HasSpotBeams(renderer) || renderer.AmbientOcclusion || contact ||
+        if (renderer.HasSubsurface || view.EffectiveAA == AntiAliasing::TAA || HasSpotBeams(renderer) || renderer.AmbientOcclusion || contact ||
             renderer.TraceShadows || ssr || (renderer.Fog && view.HalfResolutionEffects))
         {
             auto       materialUses = target;
@@ -697,6 +700,9 @@ namespace Kans
             if (renderer.ShadowMask)
             {
                 sampled(materialUses, renderer.ShadowMask, "Ray shadow mask");
+                if (renderer.HasSubsurface)
+                    if (auto thickness = RayThickness(renderer.Output.RayShadows))
+                        sampled(materialUses, thickness, "Ray transmission");
                 materialUses.emplace_back(graph.ImportBuffer("Shadow slices", renderer.ShadowSlices), GraphAccess::StorageRead);
             }
             if (renderer.ContactDepth)
@@ -731,9 +737,36 @@ namespace Kans
                 for (const auto& image : view.Shadows->Points)
                     sampled(materialUses, image, "PointShadowCube");
             }
+            std::array<GraphTexture, 3> scatterTargets {};
+            if (renderer.HasSubsurface)
+            {
+                auto desc = renderer.Output.GetHDR()->GetDesc();
+                desc.Usage = RenderHardware::TextureUsage::RenderTarget | RenderHardware::TextureUsage::Sampled;
+                auto& images = renderer.Output.DiffusionTargets;
+                std::vector<GraphUse> clearUses;
+                for (size_t i = 0; i < images.size(); ++i)
+                {
+                    desc.PixelFormat = i == 2 ? Format::RGBA8Unorm : Format::RGBA16Float;
+                    if (!images[i] || images[i]->GetDesc().Width != desc.Width || images[i]->GetDesc().Height != desc.Height)
+                        images[i] = renderer.GetDevice()->CreateTexture(desc);
+                    scatterTargets[i] = graph.ImportTexture("Subsurface " + std::to_string(i), images[i]);
+                    clearUses.emplace_back(scatterTargets[i], GraphAccess::ColorWrite);
+                }
+                renderer.Scattering = images;
+                append("Clear subsurface", std::move(clearUses), [scatterTargets](auto& c) {
+                    RenderingDesc clear;
+                    for (auto id : scatterTargets)
+                        clear.Colors.push_back({c.Texture(id), {}, LoadOp::Clear});
+                    c.Commands.BeginRendering(clear);
+                    c.Commands.EndRendering();
+                });
+            }
             // Prepare Main before planning velocity so only drawn surfaces and retained descriptors contribute.
             const auto recordMaterials = [&](const char* name, bool transparent) {
                 auto       uses     = materialUses;
+                if (!transparent && renderer.HasSubsurface)
+                    for (auto id : scatterTargets)
+                        uses.emplace_back(id, GraphAccess::ColorReadWrite);
                 const auto start    = RenderClockMilliseconds();
                 PreparedGraphicsCommands commands;
                 // Carry the actual HDR state across opaque and blend. Resolving here clips
@@ -757,6 +790,16 @@ namespace Kans
                 recordMaterials("Materials (opaque/mask)", false);
             if (earlyVelocity)
                 renderer.BuildVelocity(graph, RenderFrame::VelocityPass::Uncovered);
+            if (renderer.HasSubsurface)
+            {
+                std::vector<GraphUse> uses {{hdr, GraphAccess::ColorReadWrite}, {depth, GraphAccess::SampledRead}};
+                for (auto id : scatterTargets)
+                    uses.emplace_back(id, GraphAccess::SampledRead);
+                append("Subsurface diffusion", std::move(uses), [&renderer, depth, hdr](auto& c) {
+                    renderer.Output.Diffusion.Record(c.Device, c.Commands, renderer.Scattering,
+                                                     c.Texture(depth), c.Texture(hdr));
+                });
+            }
             Inject(RenderExtensionPoint::AfterOpaque, featureContext);
             AddHalfResolutionFog(graph, renderer);
             BuildSpotBeamPasses(graph, renderer);

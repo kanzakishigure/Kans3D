@@ -265,6 +265,55 @@ namespace Kans
         return *cached;
     }
 
+    ShaderData MakeScatteringShader(const ShaderProgramCode& code, bool instanced, bool bindless)
+    {
+        static std::mutex mutex;
+        const std::lock_guard<std::mutex> lock(mutex);
+        static std::array<ShaderData, 3> variants;
+        auto& cached = variants[bindless ? 2 : instanced ? 1 : 0];
+        if (cached.Code.Modules.empty())
+        {
+            ShaderData result;
+            result.DebugName = "Standard diffusion";
+            for (auto stage : {ShaderProductStage::Vertex, ShaderProductStage::Fragment})
+            {
+                const bool vertex = stage == ShaderProductStage::Vertex;
+                if (vertex && !instanced)
+                    continue;
+                auto text = GetStandardShader().DebugSources.at(stage);
+                std::string defines = "#define KANS_SCATTER\n";
+                if (instanced)
+                    defines += "#define KANS_SCATTER_INSTANCE\n";
+                if (bindless || vertex)
+                    defines += "#define KANS_BINDLESS_STANDARD\n";
+                if (!vertex)
+                    defines += "#define KANS_FRAGMENT_STAGE\n";
+                text.insert(text.find('#', 1), defines);
+                shaderc::CompileOptions options;
+                options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
+                options.SetIncluder(std::make_unique<EngineIncludes>());
+                auto product = CompileRuntimeShader(text, vertex ? shaderc_vertex_shader : shaderc_fragment_shader,
+                                                    vertex ? "Scatter.vert" : "Scatter.frag", {}, options,
+                                                    "vulkan1.2;scatter", {});
+                if (product.Words.empty())
+                    throw std::runtime_error(product.Error);
+                result.Code.Modules.push_back({stage, ShaderText::Main, std::move(product.Words)});
+            }
+            if (instanced)
+                MakeSurfacePositionInvariant(result);
+            cached = std::move(result);
+        }
+        if (instanced)
+            return cached;
+        // Retain the actual skinning and deformation vertex product.
+        ShaderData result = cached;
+        result.Code = code;
+        for (auto& module : result.Code.Modules)
+            if (module.Stage == ShaderProductStage::Fragment)
+                module = cached.Code.Modules.front();
+        return result;
+    }
+
     static std::variant<ShaderData, AssetError>
     MakeFlagShader(const ShaderProgramCode& code, bool replace, uint32_t location)
     {

@@ -430,6 +430,7 @@ namespace Kans
                 // Object space and independent sort order are observable for custom and transparent materials.
                 material->second = shader && shader->Domain == ShaderDomain::Surface &&
                                    IsStandardShader(bindings->Shader) &&
+                                   !(bindings->StandardFeatures() & StandardSubsurface) &&
                                    !IsTransparentMaterial(bindings->Render.AlphaMode);
             }
             if (!material->second)

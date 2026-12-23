@@ -41,12 +41,15 @@ float footprint(ivec2 p,float d,vec3 P) {
 layout(set=0,binding=0) uniform accelerationStructureEXT scene;
 layout(set=0,binding=1,r16f) uniform writeonly image2DArray Mask;
 layout(set=0,binding=7,r16f) uniform writeonly image2DArray Width;
+layout(set=0,binding=9,r16f) uniform writeonly image2DArray Thickness;
+layout(set=0,binding=11,std430) readonly buffer Transport { float widths[]; };
 layout(set=0,binding=8,std430) buffer Counter { uint rays; };
 const float tau=6.283185307;
 vec2 disk(vec2 u) { return sqrt(u.x)*vec2(cos(tau*u.y),sin(tau*u.y)); }
 void tracePixel() {
     ivec3 p=ivec3(gl_GlobalInvocationID);
     if(any(greaterThanEqual(p,imageSize(Mask)))) return;
+    if(params.z!=0) imageStore(Thickness,p,vec4(-1));
     vec4 nr=texelFetch(Normal,p.xy,0);
     float d=texelFetch(Depth,p.xy,0).r;
     Light l=lights[p.z];
@@ -69,6 +72,54 @@ void tracePixel() {
     precise vec2 seed=fract(vec2(dot(vec3(p),vec3(.06711056,.00583715,.413)),
                          dot(vec3(p),vec3(.75487766,.56984029,.317))));
     seed=fract(52.9829189*seed);
+#ifdef WALL_QUERY
+    if(params.z!=0 && dot(N,axis)<0. && (params.w==0 || ((p.x+p.y+params.x)&1)==0)){
+        // Recover the receiver instance at the raster surface. Do not
+        // infer ownership from the first hit towards the light.
+        float bias=max(1e-5,pixel*.06);
+        vec3 start=P-N*bias;
+        rayQueryEXT query;
+        rayQueryInitializeEXT(query,scene,gl_RayFlagsOpaqueEXT,0x03u,start,0.,N,2.*bias);
+        while(rayQueryProceedEXT(query)) {}
+        if(rayQueryGetIntersectionTypeEXT(query,true)!=gl_RayQueryCommittedIntersectionNoneEXT){
+            uint owner=rayQueryGetIntersectionInstanceCustomIndexEXT(query,true);
+            float transport=widths[owner];
+            float reach=16.*transport;
+            // Decorrelate the checkerboard from the ordinary shadow sample.
+            uint h=uint(p.x)+uint(p.y)*65537u+uint(p.z)*0x9e3779b9u;
+            h=(h^(h>>16))*0x7feb352du;
+            h=(h^(h>>15))*0x846ca68bu;
+            h^=h>>16;
+            vec2 shift=vec2(h&65535u,h>>16)/65536.;
+            vec2 q=disk(fract(shift+vec2(.754877666,.569840296)*float(params.x)));
+            float source=kind==0 ? l.settings.y : l.settings.y/max(dist,1e-5);
+            float spread=min(.32,transport/max(pixel,1e-6));
+            // Keep the scattering lobe inside the receiving surface. A ray
+            // escaping immediately at grazing incidence produces a firefly.
+            spread=min(spread,-.75*dot(axis,N));
+            vec3 dir=normalize(axis+length(vec2(source,spread))*(T*q.x+B*q.y));
+            float endT=kind==0 ? l.settings.w : min(dist,l.settings.w);
+            float cursor=0., wall=0., transmission=0.;
+            bool inside=true;
+            for(int hit=0;hit<8 && cursor<endT && wall<reach;hit++){
+                float stop=inside ? min(endT,cursor+reach-wall) : endT;
+                rayQueryInitializeEXT(query,scene,gl_RayFlagsOpaqueEXT,0x03u,start,cursor,dir,stop);
+                while(rayQueryProceedEXT(query)) {}
+                if(rayQueryGetIntersectionTypeEXT(query,true)==gl_RayQueryCommittedIntersectionNoneEXT){
+                    if(!inside && wall>0.) transmission=.005/(.005+wall);
+                    break;
+                }
+                if(rayQueryGetIntersectionInstanceCustomIndexEXT(query,true)!=owner) break;
+                float t=rayQueryGetIntersectionTEXT(query,true);
+                if(inside) wall+=t-cursor;
+                if(wall>=reach) break;
+                cursor=t+1e-6;
+                inside=!inside;
+            }
+            imageStore(Thickness,p,vec4(transmission));
+        }
+    }
+#endif
     float blocked=0, width=0;
     for(int i=0;i<params.y;++i) {
         vec2 u=fract(seed+vec2(.754877666,.569840296)*float(params.x*params.y+i));
@@ -128,16 +179,39 @@ void main() {
     vec3 P=position(p.xy,d);
     vec2 n=texelFetch(Normal,p.xy,0).rg;
     // Split depth so distant surfaces retain full reprojection precision.
-    if(p.z==0) {
+    // The shadow dispatch already stored the shared surface for transmission.
+    if(p.z==0 && params.z==0) {
         float high=unpackHalf2x16(packHalf2x16(vec2(d,0))).x;
         imageStore(Surface,p.xy,vec4(n,high,(d-high)*2048.));
     }
     float value=texelFetch(Raw,p,0).r;
-    float width=texelFetch(Width,p,0).r;
+    bool transmission=params.z!=0;
+    float width=transmission ? (value<0.?-1.:1.) : texelFetch(Width,p,0).r;
+    if(transmission) value=max(value,0.);
     float age=1.;
-    int slice=lights[p.z].history.x;
+    int slice=params.z==2 ? -1 : lights[p.z].history.x;
+    if(transmission && ((p.x+p.y+params.x)&1)!=0 && d<1.){
+        float pixel=footprint(p.xy,d,P);
+        vec3 normal=decode(n);
+        // Fill the other half of the checkerboard before reprojection.
+        float count=0.;
+        bool horizontal=((p.x+params.x/2)&1)==0;
+        for(int i=0;i<2;i++){
+            ivec2 delta=(horizontal?ivec2(1,0):ivec2(0,1))*(1-2*i);
+            ivec3 q=ivec3(clamp(p.xy+delta,ivec2(0),extent-1),p.z);
+            float w=texelFetch(Raw,q,0).x;
+            if(w<0.) continue;
+            vec3 deltaP=position(q.xy,texelFetch(Depth,q.xy,0).x)-P;
+            if(abs(dot(normal,deltaP))>pixel || dot(normal,decode(texelFetch(Normal,q.xy,0).xy))<.8) continue;
+            value+=w;
+            width=1.;
+            count++;
+        }
+        value/=max(count,1.);
+    }
     if(width>=0 && slice>=0) {
-        vec2 uv=(vec2(p.xy)+.5)/extent+texelFetch(Velocity,p.xy,0).rg+jitter.xy;
+        vec2 motion=texelFetch(Velocity,p.xy,0).rg;
+        vec2 uv=(vec2(p.xy)+.5)/extent+motion+jitter.xy;
         ivec2 prev=ivec2(floor(uv*extent));
         if(all(greaterThanEqual(prev,ivec2(0))) && all(lessThan(prev,extent))) {
             vec4 old=texelFetch(OldSurface,prev,0);
@@ -146,15 +220,20 @@ void main() {
             vec3 h=vec3(unpackHalf2x16(data).x,1u+((data>>16)&31u),historyWidth(data));
             vec4 prevP=oldInverseVP*vec4((vec2(prev)+.5)/extent*2.-1.,old.z,1);
             if(old.z<1 && h.z>=0 && dot(decode(n),decode(old.xy))>.92 &&
-               length(prevP.xyz/prevP.w-P)<1.75*footprint(p.xy,d,P)) {
-                float mean=0.;
-                for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
-                    mean+=texelFetch(Raw,ivec3(clamp(p.xy+ivec2(x,y),ivec2(0),extent-1),p.z),0).x/9.;
-                float sigma=sqrt(max(0.,mean*(1.-mean)));
-                float span=2.*sigma+min(.35,.04*h.z);
-                age=min(32.,h.y+1.);
-                value=mix(clamp(h.x,mean-span,mean+span),value,1./age);
-                width=max(width,h.z*.9);
+               length(prevP.xyz/prevP.w-P)<(1.75+(transmission?min(4.,length(motion*extent)):0.))*footprint(p.xy,d,P)) {
+                if(transmission){
+                    age=min(8.,h.y+1.);
+                    value=mix(h.x,value,1./age);
+                }else{
+                    float mean=0.;
+                    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
+                        mean+=texelFetch(Raw,ivec3(clamp(p.xy+ivec2(x,y),ivec2(0),extent-1),p.z),0).x/9.;
+                    float sigma=sqrt(max(0.,mean*(1.-mean)));
+                    float span=2.*sigma+min(.35,.04*h.z);
+                    age=min(32.,h.y+1.);
+                    value=mix(clamp(h.x,mean-span,mean+span),value,1./age);
+                    width=max(width,h.z*.9);
+                }
             }
         }
     }
@@ -171,8 +250,32 @@ void main() {
     if(any(greaterThanEqual(p.xy,extent))) return;
     uint data=texelFetch(History,p,0).r;
     float radius=historyWidth(data);
-    if(radius<0.) { imageStore(Result,p,vec4(1)); return; }
+    if(radius<0.) { imageStore(Result,p,vec4(params.y==0?0.:1.)); return; }
     float v=params.z==0?unpackHalf2x16(data).x:texelFetch(InputMask,p,0).r;
+    if(params.y==0){
+        // Transmission is already diffused in screen space. Only suppress
+        // the residual ray noise here, with a small depth-aware stencil.
+        if(params.z==0){
+            float center=texelFetch(Depth,p.xy,0).r;
+            vec3 P=position(p.xy,center);
+            vec3 normal=decode(texelFetch(Normal,p.xy,0).xy);
+            float pixel=footprint(p.xy,center,P);
+            float sum=1.;
+            for(int i=0;i<4;i++){
+                ivec2 delta=ivec2(i<2?1:0,i<2?0:1)*(1-2*(i&1));
+                ivec3 q=ivec3(clamp(p.xy+delta,ivec2(0),extent-1),p.z);
+                uint h=texelFetch(History,q,0).r;
+                if(historyWidth(h)<0.) continue;
+                vec3 deltaP=position(q.xy,texelFetch(Depth,q.xy,0).r)-P;
+                if(abs(dot(normal,deltaP))>pixel) continue;
+                v+=unpackHalf2x16(h).x;
+                sum++;
+            }
+            v/=sum;
+        }
+        imageStore(Result,p,vec4(v));
+        return;
+    }
     for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
         radius=max(radius,historyWidth(texelFetch(History,ivec3(clamp(p.xy+ivec2(x,y),ivec2(0),extent-1),p.z),0).r));
     if(radius<.6) { imageStore(Result,p,vec4(v)); return; }

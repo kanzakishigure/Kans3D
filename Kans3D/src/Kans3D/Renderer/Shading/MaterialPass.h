@@ -7,6 +7,8 @@ namespace Kans
 {
     class FrameUniforms;
     struct FogState;
+    struct RayShadowState;
+    RenderHardware::Handle<RenderHardware::Texture> RayThickness(const std::shared_ptr<RayShadowState>&);
     struct MaterialPassData
     {
         std::shared_ptr<const MaterialParameterUniforms>               MaterialParameters;
@@ -23,7 +25,7 @@ namespace Kans
         size_t                                                         FrameOffset = 0, ObjectOffset = 0;
         RenderHardware::Handle<RenderHardware::Texture>                AmbientOcclusion;
         RenderHardware::Handle<RenderHardware::Texture>                ContactDepth;
-        RenderHardware::Handle<RenderHardware::Texture> ShadowMask;
+        RenderHardware::Handle<RenderHardware::Texture> ShadowMask, Thickness;
         RenderHardware::Handle<RenderHardware::Buffer> ShadowSlices;
         RenderHardware::Handle<RenderHardware::Texture>                Reflections;
         std::array<RenderHardware::Handle<RenderHardware::Texture>, 3> Environment;
@@ -68,6 +70,7 @@ namespace Kans
         uint8_t                                                        CustomStencil = 0;
         RenderHardware::Handle<RenderHardware::BindGroup>              MaterialGroup;
         RenderHardware::Handle<RenderHardware::BindGroup>              BindlessGroup;
+        bool Scatter = false;
         uint8_t StandardMask = 31;
         UniformRange                                                   Instances;
         const std::vector<InstanceMatrices>*                           InstanceData = nullptr;
@@ -119,7 +122,7 @@ namespace Kans
                             const GpuShaderPass*         extraPass = nullptr,
                             bool*                        recorded  = nullptr,
                             uint32_t*                    drawCalls = nullptr);
-    bool PrepareParticleMaterialPipeline(RenderAssetCache&, const GpuShader&, const GpuMesh&, const MaterialPassData&);
+    bool PrepareMaterialDrawPipeline(RenderAssetCache&, const GpuShader&, const GpuMesh&, const MaterialPassData&);
     bool RecordBoundMaterialDraw(RenderAssetCache&,
                                  RenderHardware::CommandList&,
                                  const GpuShader&,

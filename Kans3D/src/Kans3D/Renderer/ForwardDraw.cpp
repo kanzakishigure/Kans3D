@@ -180,6 +180,7 @@ namespace Kans
             const GpuMaterialBindings* Bindings = nullptr;
             const GpuShader*           Shader   = nullptr;
             bool                       Surface = true, Instances = false;
+            uint8_t Features = 0;
         };
         struct PreparedMesh
         {
@@ -222,6 +223,7 @@ namespace Kans
         const bool             streamTextures = Assets() && Assets()->IsStreamingTextures();
         glm::mat4              streamingViewProjection(1.f);
         float                  streamingProjectionScale = 0.f;
+        const Frustum scatterFrustum(CameraCullProjection(false));
         std::optional<Frustum> streamingFrustum;
         if (streamTextures)
         {
@@ -255,6 +257,8 @@ namespace Kans
             if (newMaterial)
             {
                 state.Bindings = GetBindings(draw.Material, debug);
+                if (!debug && state.Bindings && IsStandardShader(state.Bindings->Shader))
+                    state.Features = state.Bindings->StandardFeatures();
                 if (const auto assigned = View.MaterialResources.find(draw.Material);
                     assigned != View.MaterialResources.end())
                     state.Surface =
@@ -313,6 +317,56 @@ namespace Kans
             HasSelectedLods |= draw.Lod != 0;
             draw.LocalBounds = geometry->Sections[draw.Section].LocalBounds;
             draw.Render      = state.Bindings->Render;
+            auto features = state.Features;
+            if (draw.Parameters)
+                for (const auto& parameter : *draw.Parameters)
+                    if (parameter.Resolved && parameter.RuntimeOverride)
+                    {
+                        if (parameter.Parameter == "SubsurfaceWeight")
+                            features = (features & ~StandardSubsurface) | (parameter.Value[0] > 0 ? StandardSubsurface : 0);
+                        if (parameter.Parameter == "TransmissionEnabled")
+                            features = (features & ~StandardTransmission) | (parameter.Value[0] >= .5f ? StandardTransmission : 0);
+                    }
+            draw.Scatter = (features & StandardSubsurface) && !(features & StandardTransmission) &&
+                           Samples == 1 && !debug && !View.CapturingProbe && !View.CapturingIrradiance &&
+                           View.Pipeline == "Forward" && draw.Render.AlphaMode == MaterialAlphaMode::Opaque &&
+                           IsStandardShader(state.Bindings->Shader) && draw.ViewMode == SceneViewMode::Lit;
+            if (draw.Scatter && !scatterFrustum.Intersects(draw.HasWorldBounds ? draw.WorldBounds :
+                                                           draw.LocalBounds.Transformed(draw.Transform)))
+            {
+                draw.Scatter = false;
+                // Prepare the rigid Standard variants at material load. No attachments,
+                // draws or history are needed until the receiver is visible.
+                if (newMaterial && state.Shader && !geometry->Skin && !View.Environment.Fog.Enabled)
+                {
+                    using RenderHardware::Format;
+                    Output.Diffusion.Prepare(*GetDevice());
+                    const auto& sun = View.Scene.dirLight;
+                    const bool covered = View.DepthPrepass ||
+                        (View.Scene.HasDirectionalLight && sun.Shadows.Enabled &&
+                         sun.Shadows.Method == ShadowMethod::RayTraced && World.Settings.RayTracedShadows.Enabled);
+                    if (covered)
+                    {
+                        MaterialPassData depth;
+                        depth.Render = draw.Render;
+                        depth.DepthPrepass = true;
+                        depth.ColorFormats = {Format::RGBA16Float};
+                        depth.DepthProgram = state.Shader->PrepareStandardDepthNormals(false, false);
+                        if (depth.DepthProgram)
+                            PrepareMaterialDrawPipeline(*Assets(), *state.Shader, *geometry, depth);
+                    }
+                    MaterialPassData pass;
+                    pass.Render = draw.Render;
+                    pass.PrepassCovered = covered;
+                    pass.Scatter = true;
+                    pass.ColorFormats = {Format::RGBA16Float, Format::RGBA16Float,
+                                         Format::RGBA16Float, Format::RGBA8Unorm};
+                    for (size_t j = 1; j < Output.GetColors().size(); ++j)
+                        pass.ColorFormats.push_back(Output.GetColors()[j]->GetDesc().PixelFormat);
+                    PrepareMaterialDrawPipeline(*Assets(), *state.Shader, *geometry, pass);
+                }
+            }
+            HasSubsurface |= draw.Scatter;
             if (View.CapturingIrradiance)
                 draw.Render.DoubleSided = true;
             if (!PreparedDrawAssets.empty() && state.Shader && !draw.Mesh.Stream && !geometry->Skin &&
@@ -323,7 +377,7 @@ namespace Kans
                 IsStandardShader(state.Bindings->Shader) && !IsTransparentMaterial(draw.Render.AlphaMode))
                 geometry->UploadMeshlets(BuildMeshlets(geometry->DeferredSource->GetGeometry()));
             const auto count = mode == ClusterMode::Off ? 0u : geometry->SectionMeshlets(draw.Section, draw.Lod);
-            if (count &&
+            if (count && !draw.Scatter &&
                 View.Pipeline == "Forward" && !debug && state.Shader &&
                 IsStandardShader(state.Bindings->Shader) && draw.Stencil == ModelStencilMode::Disabled &&
                 (draw.Render.AlphaMode == MaterialAlphaMode::Opaque || draw.Render.AlphaMode == MaterialAlphaMode::Mask))
@@ -541,6 +595,8 @@ namespace Kans
                                                      draw.SectionCount,
                                                      source.Previous(i));
             // The affine inverse-transpose's final lane is unused by Standard's mat3 normal transform.
+            if (draw.Scatter && draw.GpuCull)
+                instances[i].Matrices.NormalMatrix[3][0] = float(i + 1);
             if (const auto* material = CameraMaterial(i))
                 instances[i].Matrices.NormalMatrix[3][3] = float(material->Index);
             else if (draw.GpuCull)
@@ -793,7 +849,7 @@ namespace Kans
                     input.Entity        = uint64_t(draw.EntityID);
                     input.InstanceRoot  = uint64_t(draw.InstanceRoot);
                     input.Section       = draw.Section;
-                    input.Flags |= uint32_t(draw.InstanceOrdered) << 3 | uint32_t(draw.GpuCull) << 4 |
+                    input.Flags |= uint32_t(draw.Scatter) << 29 | uint32_t(draw.InstanceOrdered) << 3 | uint32_t(draw.GpuCull) << 4 |
                                    uint32_t(surface != nullptr) << 5 |
                                    uint32_t(uncoveredOnly && PrepassDraws.Get(item.DrawIndex)) << 6 |
                                    uint32_t(bindless && CameraMaterial(item.DrawIndex)) << 7 |
@@ -863,7 +919,7 @@ namespace Kans
                 continue;
             const auto*    material = bindless ? CameraMaterial(item.DrawIndex) : nullptr;
             const uint32_t state =
-                uint32_t(draw.ViewMode) | uint32_t(draw.Stencil) << 8 | uint32_t(draw.ReceiveShadows) << 16 |
+                uint32_t(draw.ViewMode) | uint32_t(draw.Stencil) << 8 | uint32_t(draw.Scatter) << 15 | uint32_t(draw.ReceiveShadows) << 16 |
                 uint32_t(surface != nullptr) << 17 | uint32_t(draw.GpuCull) << 18 | uint32_t(bool(material)) << 19 |
                 (material ?
                      uint32_t(draw.Render.AlphaMode) << 20 | uint32_t(draw.Render.DoubleSided) << 24 |
@@ -1053,8 +1109,12 @@ namespace Kans
             objectSlots ? AllocateUniforms(commandList, objectStride * objectSlots) : UniformRange {};
         auto       frames = frameUpload.Buffer, objects = objectUpload.Buffer;
         const bool writeTemporalMasks = TemporalMasks != uint32_t(-1) && tag.empty() && !suppliedView;
+        bool scattering = false;
         const auto materialTarget     = [&](LoadOp load, bool hdr, bool invalidate = false) {
             auto target = SceneTarget(load, hdr);
+            if (scattering)
+                for (size_t i = 0; i < Scattering.size(); ++i)
+                    target.Colors.insert(target.Colors.begin() + 1 + i, {Scattering[i], {}, load});
             if (invalidate)
                 target.Colors.push_back({Output.GetNormalRoughness(), {}, load});
             if (writeTemporalMasks)
@@ -1083,8 +1143,8 @@ namespace Kans
                 View.GPUExposure);
         };
         CameraCullSubmission submissions(*this, *commands, cull);
-        auto beginTarget = [&](bool nextHDR, bool invalidate = false) {
-            if (rendering && nextHDR == hdr && invalidatingNormals == invalidate)
+        auto beginTarget = [&](bool nextHDR, bool invalidate = false, bool scatter = false) {
+            if (rendering && nextHDR == hdr && invalidatingNormals == invalidate && scattering == scatter)
                 return;
             submissions.Flush();
             if (rendering)
@@ -1110,6 +1170,7 @@ namespace Kans
             }
             hdr = nextHDR;
             invalidatingNormals = invalidate;
+            scattering = scatter;
             auto target         = materialTarget(LoadOp::Load, hdr, invalidate);
             commands->BeginRendering(target);
             bindlessTextures.clear();
@@ -1229,7 +1290,10 @@ namespace Kans
                 object.MaterialRender.x = 4.0f;
             if (Samples > 1 && !MSAAResolved && render.AlphaMode == MaterialAlphaMode::Dithered)
                 object.MaterialRender.x = 5.0f;
-            auto objectUniform = primary && mesh == draw.InstanceMesh && bindings == draw.InstanceBindings &&
+            const bool scatter = primary && draw.Scatter && Scattering[0] && draw.ViewMode == SceneViewMode::Lit;
+            if (scatter)
+                object.MaterialRender.y = float(item.DrawIndex + 1);
+            auto objectUniform = !scatter && primary && mesh == draw.InstanceMesh && bindings == draw.InstanceBindings &&
                                          shader == draw.InstanceShader ?
                                      CachedObjectUniforms(item.DrawIndex, gpu, objectStride, object.MaterialRender) :
                                      UniformRange {};
@@ -1246,7 +1310,10 @@ namespace Kans
             {
                 pass.Instances = UploadInstanceMatrices(*UniformStorage, *GetDevice(), batch, matrices, [&](size_t i) {
                     const auto& matrix = view.Draws[ready[i].DrawIndex].Transform;
-                    return InstanceMatrices {matrix, glm::transpose(glm::inverse(matrix))};
+                    InstanceMatrices value {matrix, glm::transpose(glm::inverse(matrix))};
+                    if (scatter)
+                        value.NormalMatrix[3][0] = float(ready[i].DrawIndex + 1);
+                    return value;
                 });
                 pass.InstanceData   = &matrices;
                 pass.InstanceRender = object.MaterialRender;
@@ -1283,6 +1350,7 @@ namespace Kans
             {
                 pass.ContactDepth = ContactDepth;
                 pass.ShadowMask = ShadowMask;
+                pass.Thickness = scatter && ShadowMask ? RayThickness(Output.RayShadows) : nullptr;
                 pass.ShadowSlices = ShadowSlices;
             }
             pass.EnvironmentSampler = Services.GetMaterialEnvironmentSampler();
@@ -1297,7 +1365,8 @@ namespace Kans
             // fragment/discard logic, without changing its color or depth state.
             const bool invalidate = Samples == 1 && Output.GetNormalRoughness() && tag.empty() && !suppliedView &&
                                     !IsTransparentMaterial(render.AlphaMode) && !prepass;
-            beginTarget(nextHDR, invalidate);
+            pass.Scatter = scatter;
+            beginTarget(nextHDR, invalidate, scatter);
             pass.ColorFormats.clear();
             for (const auto& color : materialTarget(LoadOp::Load, nextHDR, invalidate).Colors)
                 pass.ColorFormats.push_back(color.Target->GetDesc().PixelFormat);
@@ -1333,7 +1402,7 @@ namespace Kans
                     for (const auto& image : material->Images)
                     {
                         ++slot;
-                        if (slot == 13 || (slot == 12 ? !material->Transmission :
+                        if (slot == 13 ? !scatter : (slot == 12 ? !material->Transmission :
                             slot > 8 && !material->UsesSurfaceMaps && View.Environment.SurfaceWetness == 0))
                             continue;
                         commands->UseBindlessTexture(image);
@@ -1511,7 +1580,7 @@ namespace Kans
                                                                     SceneShaders::StencilFragment;
         if (!vertex)
             return;
-        const bool  reconstruct    = ReconstructsHDR();
+        const bool  reconstruct    = HasSubsurface || ReconstructsHDR();
         const bool  hdrGeometry    = (Samples > 1 && !MSAAResolved && PostProcessHDR) || (Samples == 1 && reconstruct);
         std::string fragmentSource = fragment;
         if (hdrGeometry)
@@ -1660,7 +1729,7 @@ void main() {
         using namespace RenderHardware;
         if (!skybox || !View.Environment.ShowSkybox)
             return;
-        const bool hdrSkybox = View.CapturingProbe || (Samples > 1 && !MSAAResolved) || ReconstructsHDR();
+        const bool hdrSkybox = HasSubsurface || View.CapturingProbe || (Samples > 1 && !MSAAResolved) || ReconstructsHDR();
         if (hdrSkybox && !PostProcessHDR)
         {
             Services.GetToneMapping().Record(

@@ -6,6 +6,7 @@ namespace Kans
 {
     std::variant<ShaderData, AssetError>
     MakeTemporalMaskShader(const ShaderProgramCode& code, uint32_t location, const MaterialRenderState& render);
+    ShaderData MakeScatteringShader(const ShaderProgramCode& code, bool instanced, bool bindless);
     // Decorate Surface position outputs in-place; retain every original instruction.
     void MakeSurfacePositionInvariant(ShaderData& data);
     // Only the fragment stage is replaced; the supplied vertex product is copied verbatim.

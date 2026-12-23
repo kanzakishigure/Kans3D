@@ -205,6 +205,7 @@ namespace Kans
         InvalidateTemporalHistory();
         m_NormalRoughnessValid = false;
         m_Pool     = {};
+        DiffusionTargets = {};
         m_ReconstructionFilter = {};
     }
     RenderHardware::RenderingDesc ViewTarget::Target(RenderHardware::LoadOp load, bool hdr) const

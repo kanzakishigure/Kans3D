@@ -1497,6 +1497,7 @@ void main() {
         {
             bool       bindless = false;
             const bool display = (alphaMode & 256) != 0;
+            const bool scatter = (alphaMode & 1024) != 0;
             const bool deferFog = (alphaMode & 512) != 0;
             alphaMode &= 255;
             ShaderData result;
@@ -1525,6 +1526,10 @@ void main() {
                         cross.set_name(r.id, "kans_FogSurface");
                         output = "kans_FogSurface";
                     }
+                if (scatter)
+                    for (const auto& r : resources.stage_outputs)
+                        if (cross.get_decoration(r.id, spv::DecorationLocation) == 3)
+                            cross.set_name(r.id, "kans_ScatterNormal");
                 if (output.empty())
                     throw std::runtime_error("Fog material has no vec4 colour output");
                 auto source = cross.compile();
@@ -1541,6 +1546,8 @@ void main() {
                 if (!deferFog)
                 {
                     source += "vec4 fog=KansFogAt(gl_FragCoord.z);kans_FogSurface.rgb*=fog.a;";
+                    if (scatter)
+                        source += "kans_ScatterNormal.w*=fog.a;";
                     if (alphaMode != 6)
                         source += std::string("kans_FogSurface.rgb+=fog.rgb*") +
                                   (alphaMode == 7 ? "kans_FogSurface.a;" : "1.0;");

@@ -156,6 +156,7 @@ namespace Kans
         const GpuMaterialBindings*            InstanceBindings  = nullptr;
         const GpuShader*                      InstanceShader    = nullptr;
         uintptr_t                             InstanceProgram   = 0;
+        bool Scatter = false;
         bool                                  InstanceOrdered   = true;
         bool                                  GpuCull           = false;
         uint64_t                              HistoryIdentity   = 0;

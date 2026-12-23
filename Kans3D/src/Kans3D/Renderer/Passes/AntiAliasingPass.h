@@ -3,6 +3,18 @@
 #include "Kans3D/RHI/RHI.h"
 namespace Kans
 {
+    class ScatteringFilter
+    {
+    public:
+        using Image = RenderHardware::Handle<RenderHardware::Texture>;
+        void Prepare(RenderHardware::Device&);
+        void Record(RenderHardware::Device&, RenderHardware::CommandList&, const std::array<Image, 3>&,
+                    const Image&, const Image&);
+    private:
+        RenderHardware::Handle<RenderHardware::Pipeline> Pipeline;
+        RenderHardware::Handle<RenderHardware::BindGroupLayout> Layout;
+        RenderHardware::Handle<RenderHardware::Sampler> Sampling;
+    };
     // Per-view immutable kernel/bindings. Recording unchanged frames performs no allocations here.
     class ReconstructionFilter
     {

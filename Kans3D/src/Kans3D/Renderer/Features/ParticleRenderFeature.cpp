@@ -186,12 +186,12 @@ namespace Kans
                             const bool hdr          = shader->OutputSpace == ShaderOutputSpace::LinearHDR || pass.Fog;
                             pass.ColorFormats       = {hdr ? Format::RGBA16Float : Format::RGBA8Unorm};
                             pass.WriteTemporalMasks = false;
-                            complete &= PrepareParticleMaterialPipeline(cache, *shader, mesh, pass);
+                            complete &= PrepareMaterialDrawPipeline(cache, *shader, mesh, pass);
                             if (samplesForView == 1)
                             {
                                 pass.WriteTemporalMasks = true;
                                 pass.ColorFormats.push_back(Format::RG8Unorm);
-                                complete &= PrepareParticleMaterialPipeline(cache, *shader, mesh, pass);
+                                complete &= PrepareMaterialDrawPipeline(cache, *shader, mesh, pass);
                             }
                             if (!fogLayout)
                                 break;

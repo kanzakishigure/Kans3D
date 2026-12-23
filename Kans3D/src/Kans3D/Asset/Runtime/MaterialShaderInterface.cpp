@@ -1655,10 +1655,95 @@ struct KansDirectLayers {
     vec3 coatCompensation;
     float sheenTransmission;
 };
+#ifdef KANS_SCATTER
+vec3 kans_Diffusion = vec3(0);
+vec3 kans_DirectDiffuse;
+vec3 kans_TransportRadius, kans_Escape;
+vec3 kans_Absorption;
+vec3 kans_Through = vec3(0);
+layout(set=0,binding=54) uniform sampler2DArray kans_Thickness;
+// Compare the visible receiver with the first surface facing the light.
+// A missing shadow projection gives no evidence of a thin wall.
+float KansWall(int kind, int i, vec3 p, vec3 L, float limit) {
+    if (u_Object.MaterialRender.w!=0.) return 0.;
+    int slice=KansMaskSlice(kind==0 ? 0 : kind==1 ? 1+i : kind==2 ? 257+i : 321+i);
+    if(slice>=0){
+        ivec2 pixel=ivec2(gl_FragCoord.xy);
+        ivec3 dimensions=textureSize(kans_Thickness,0);
+        if(slice>=dimensions.z || any(notEqual(dimensions.xy,textureSize(kans_ShadowMask,0).xy))) return 0.;
+        float transmission=texelFetch(kans_Thickness,ivec3(pixel,slice),0).r;
+        return transmission>0. ? .005*(1./transmission-1.) : 0.;
+    }
+    if(kind==3) return 0.;
+    if (kind==0) {
+        if (u_Frame.ShadowInfo.x==0.) return 0.;
+        int c=KansShadowCascade(p);
+        if(c<0) return 0.;
+        vec4 clip=u_Frame.CascadeViewProjection[c]*vec4(p,1);
+        vec3 q=clip.xyz/clip.w;
+        if(any(greaterThan(abs(q.xy),vec2(1)))) return 0.;
+        vec4 texel=u_Frame.CascadeTexel[c];
+        vec2 local=q.xy*.5+.5;
+        float sum=0.;
+        // Average transmittance, not depth, across the footprint of the slab.
+        float radius=clamp(limit/(16.*texel.x),.5,12.)/texel.z;
+        for(int j=0;j<8;++j){
+            vec2 uv=KansShadowUV(c,local+radius*KANS_POISSON[j]);
+            float z=texelFetch(u_DirectionalShadowRaw,ivec2(uv*textureSize(u_DirectionalShadowRaw,0)),0).r;
+            float t=(q.z-z)*texel.y;
+            if(t>0. && t<limit) sum+=.005/(.005+t);
+        }
+        return sum>0. ? .005*(8./sum-1.) : 0.;
+    }
+    if(kind==2) {
+        if(u_Frame.SpotShadowRect[i].z==0.) return 0.;
+        vec4 clip=u_Frame.SpotViewProjection[i]*vec4(p,1);
+        vec3 q=clip.xyz/clip.w;
+        if(clip.w<=0. || any(greaterThan(abs(q.xy),vec2(1)))) return 0.;
+        vec2 uv=KansSpotAtlasUV(i,q.xy*.5+.5);
+        float z=texelFetch(u_SpotShadowRaw,ivec2(uv*textureSize(u_SpotShadowRaw,0)),0).r;
+        return (clip.w-KansSpotLinearDepth(i,z))/max(.01,dot(-L,u_Frame.SpotDirectionOuter[i].xyz));
+    }
+    int slot=KansPointShadowSlot(i);
+    if(slot<0 || slot>=4) return 0.;
+    vec4 light=u_Frame.PointShadowPositionRange[slot];
+    float dist=length(p-light.xyz);
+    if(dist>=light.w || KansCubeCompare(slot,-L,dist/light.w)>.5) return 0.;
+    float a=0., b=min(limit,dist);
+    if(KansCubeCompare(slot,-L,(dist-b)/light.w)<.5) return 0.;
+    for(int j=0;j<7;++j){
+        float t=.5*(a+b);
+        if(KansCubeCompare(slot,-L,(dist-t)/light.w)>.5) b=t;
+        else a=t;
+    }
+    return b;
+}
+void KansBacklight(int kind,int i,vec3 p,vec3 N,KansLightSample light) {
+    float cosine=-dot(N,light.ToLight);
+    float limit=16.*max(kans_TransportRadius.x,max(kans_TransportRadius.y,kans_TransportRadius.z));
+    if(cosine<=0. || limit<1e-6) return;
+    float t=KansWall(kind,i,p,light.ToLight,limit);
+    if(t>1e-6 && t<limit){
+        // Conservative slab transmission falls approximately as 1 / (1 + d/2).
+        // Fit absorption separately, in transport mean free paths.
+        vec3 d=min(vec3(16),t/max(kans_TransportRadius,vec3(1e-7)));
+        vec3 attenuation=exp(-kans_Absorption*d*d/(d+2.))/(1.+.52*d);
+        // Long paths can escape a curved feature laterally. Preserve the
+        // thin slab response for paths shorter than two transport lengths.
+        attenuation*=1.-kans_Escape*smoothstep(2.,4.,16.*t/limit);
+        kans_Through+=light.Radiance*(cosine*light.DiffuseScale/KANS_PI)*attenuation*
+                      (1.-smoothstep(vec3(12),vec3(16),d));
+    }
+}
+#endif
 vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float roughness, vec3 N, vec3 V,
                     vec3 L, vec3 radiance, vec3 specularScale, float diffuseScale) {
     vec3 base = KansDirectPbr(albedo,metallic,roughness,N,V,L,radiance,specularScale*d.compensation,diffuseScale,d.layers.puddle);
     KansStandardLayers l = d.layers;
+#ifdef KANS_SCATTER
+    kans_DirectDiffuse = KansDirectPbr(albedo,metallic,roughness,N,V,L,radiance,vec3(0),diffuseScale,l.puddle)
+                         * d.sheenTransmission;
+#endif
     if (dot(N,L)<0. && any(greaterThan(l.backlight,vec3(0))))
         return l.backlight*radiance*(diffuseScale*max(0.,-dot(N,L))*.318309886);
     if (any(greaterThan(l.sheen,vec3(0))))
@@ -1666,6 +1751,9 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
     if (l.coat>0) {
         float fc = .04+.96*pow(clamp(1-dot(V,normalize(V+L)),0.0,1.0),5.0);
         vec3 coat = KansDirectPbr(vec3(0),0,l.coatRoughness,l.coatNormal,V,L,radiance,specularScale*d.coatCompensation,0);
+#ifdef KANS_SCATTER
+        kans_DirectDiffuse *= 1.0-fc*l.coat;
+#endif
         base = base*(1.0-fc*l.coat) + l.coat*coat;
     }
     return base;
@@ -1708,6 +1796,10 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
         sheenE = textureLod(u_BrdfLUT,vec2(NdotV,layers.sheenRoughness),0).b;
         d.sheenTransmission = 1-sheenPeak*sheenE;
     }
+#ifdef KANS_SCATTER
+    vec3 loss=1.-clamp(albedo,0.,1.);
+    kans_Absorption=1.18*loss*loss;
+#endif
     vec3 Lo = vec3(0.0);
     int cell = KansClusterCell(worldPos);
     KansLightList points = KansClusterList(cell, 0, KansPointLightCount());
@@ -1719,6 +1811,10 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
             thin && dot(N,KansPointLightPosition(i)-worldPos)<0. ? -N : N);
         Lo += KansLayerLight(d, albedo, metallic, roughness, N, V, light.ToLight,
                             light.Radiance, KansPointLightSpecular(i), light.DiffuseScale) * light.Visibility;
+#ifdef KANS_SCATTER
+        kans_Diffusion += kans_DirectDiffuse * light.Visibility;
+        KansBacklight(1,i,worldPos,N,light);
+#endif
     }
     if (u_Frame.DirectionalDirection.w != 0.0)
     {
@@ -1730,6 +1826,10 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
             * KANS_DIRECTIONAL_TRANSMITTANCE
 #endif
             ;
+#ifdef KANS_SCATTER
+        kans_Diffusion += kans_DirectDiffuse * light.Visibility;
+        KansBacklight(0,0,worldPos,N,light);
+#endif
     }
     KansLightList spots = KansClusterList(cell, 1, KansSpotLightCount());
     for (int entry = 0; entry < spots.Count; ++entry)
@@ -1740,6 +1840,11 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
         if (any(notEqual(light.Radiance, vec3(0))))
             Lo += KansLayerLight(d, albedo, metallic, roughness, N, V, light.ToLight,
                                 light.Radiance, vec3(u_Frame.SpotScales[i].y), light.DiffuseScale) * light.Visibility;
+#ifdef KANS_SCATTER
+        if (any(notEqual(light.Radiance, vec3(0))))
+            kans_Diffusion += kans_DirectDiffuse * light.Visibility;
+        KansBacklight(2,i,worldPos,N,light);
+#endif
     }
     KansLightList areas = KansClusterList(cell, 2, KansAreaLightCount());
     for (int entry=0; entry<areas.Count; ++entry) {
@@ -1763,6 +1868,12 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
         if (any(greaterThan(layers.backlight,vec3(0))))
             Lo += layers.backlight*KansAreaLightDiffuseIrradiance(i,worldPos,-N);
         Lo += KansMaskVisibility(KansMaskSlice(321+i))*area;
+#ifdef KANS_SCATTER
+        vec3 toArea=KansAreaLightToLight(i,worldPos);
+        KansBacklight(3,i,worldPos,N,KansLightSample(toArea,0.,KansAreaApproxRadiance(i,worldPos),1.,1.));
+        kans_Diffusion += (1.-F0)*(1.-metallic)*albedo*KansAreaLightDiffuseIrradiance(i,worldPos,N)
+                          *d.sheenTransmission*(1.-fc*layers.coat);
+#endif
 #endif
     }
     vec4 hit = vec4(0);
@@ -1793,6 +1904,10 @@ vec3 KansLayerLight(KansDirectLayers d, vec3 albedo, float metallic, float rough
 #endif
     vec3 kD = (1-energy.singleScatter-energy.multiScatter)*(1-metallic);
     vec3 ambient = (kD*irradiance+KansDirectionalAmbient())*albedo*screenAO*ao;
+#ifdef KANS_SCATTER
+    kans_Diffusion += ambient*d.sheenTransmission*(1.-fc*layers.coat);
+    kans_Through *= (1.-metallic)*d.sheenTransmission*(1.-fc*layers.coat)*(1.-F0);
+#endif
     // Thin sheets collect diffuse irradiance on the opposite hemisphere too.
     if (thin)
         ambient += layers.backlight * KansAmbientIrradiance(worldPos,-N,-V);

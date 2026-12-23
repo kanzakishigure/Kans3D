@@ -11,8 +11,13 @@
 
 namespace Kans
 {
-    RenderHardware::Handle<RenderHardware::BindGroup>
-    CreateMaterialEngineGroup(RenderAssetCache& cache, const GpuShader& shader, const MaterialPassData& data)
+    // Private to the Standard scattering variant, outside the published engine layout.
+    static constexpr uint32_t ThicknessSlot = EngineBindingCount;
+    static_assert(ThicknessSlot == 54, "Update the matching kans_Thickness shader binding");
+
+    static RenderHardware::Handle<RenderHardware::BindGroup>
+    MaterialEngineGroup(RenderAssetCache& cache, const GpuShader& shader, const MaterialPassData& data,
+                        const RenderHardware::Handle<RenderHardware::BindGroupLayout>& layout)
     {
         using namespace RenderHardware;
         auto          device = cache.GetDevice();
@@ -40,7 +45,9 @@ namespace Kans
                 std::memcpy(key.data() + keyBytes, &pointer, sizeof(pointer));
                 keyBytes += sizeof(pointer);
             };
-            add(shader.EngineLayout);
+            add(layout);
+            if (data.Scatter)
+                add(data.Thickness);
             add(data.ProbeList);
             add(data.VolumeList);
             add(data.ProbeAtlas);
@@ -82,7 +89,7 @@ namespace Kans
                 return group;
         }
         BindGroupDesc engine;
-        engine.Layout = shader.EngineLayout;
+        engine.Layout = layout;
         engine.Entries.reserve(shader.EngineResources.size());
         for (const auto& binding : shader.EngineResources)
         {
@@ -173,11 +180,25 @@ namespace Kans
             }
             engine.Entries.push_back(std::move(entry));
         }
+        if (data.Scatter)
+        {
+            BindGroupEntry entry {ThicknessSlot};
+            entry.TextureResource = data.Thickness ? data.Thickness : cache.GetWhiteAO();
+            entry.As2DArray = !data.Thickness;
+            entry.SamplerResource = data.EnvironmentSampler;
+            engine.Entries.push_back(std::move(entry));
+        }
         auto group = device->CreateBindGroup(engine);
         if (data.UniformStorage)
             data.UniformStorage->CacheGroup(std::string(key.data(), keyBytes), group);
         return group;
     }
+    RenderHardware::Handle<RenderHardware::BindGroup>
+    CreateMaterialEngineGroup(RenderAssetCache& cache, const GpuShader& shader, const MaterialPassData& data)
+    {
+        return MaterialEngineGroup(cache, shader, data, shader.EngineLayout);
+    }
+
     static RenderHardware::Handle<RenderHardware::Pipeline> PrepareMaterialPipeline(RenderAssetCache&       cache,
                                                                                     const GpuShader&        shader,
                                                                                     const GpuMesh&          mesh,
@@ -226,9 +247,11 @@ namespace Kans
         key |= uint64_t(data.Render.TemporalResponse) << 37;
         // Attachment formats sit above the state bits, exactly (6 bits each), so a format never
         // aliases a state bit: HDR, the prepass normal and the two temporal masks fit in four slots.
-        if (data.ColorFormats.size() > 4)
+        if (data.Scatter)
+            key |= uint64_t(1) << 11; // Fixed HDR and three diffusion attachments.
+        else if (data.ColorFormats.size() > 4)
             throw std::logic_error("Material pipeline key supports at most four colour attachments");
-        for (size_t i = 0; i < data.ColorFormats.size(); ++i)
+        for (size_t i = 0; !data.Scatter && i < data.ColorFormats.size(); ++i)
             key |= uint64_t(data.ColorFormats[i]) << (38 + i * 6);
         const bool fog = data.Fog && !data.ShadowDepth && !data.CustomDepth && !data.DepthPrepass;
         key |= uint64_t(fog) << 62;
@@ -306,9 +329,13 @@ namespace Kans
                 desc.Program = smoothFallback ? (extraPass ? extraPass->SkinnedNormalFallbackProgram :
                                                              shader.SkinnedNormalFallbackProgram) :
                                                 (extraPass ? extraPass->SkinnedProgram : shader.SkinnedProgram);
-            if (data.BindlessGroup && !data.ShadowDepth)
+            if (data.Scatter)
+                desc.Program = device->CreateShader(MakeScatteringShader(*desc.Program->GetProgramCode(),
+                                                                    bool(data.Instances.Buffer), bool(data.BindlessGroup)));
+            if ((data.BindlessGroup || data.Scatter) && !data.ShadowDepth)
             {
-                desc.Program = shader.PrepareBindlessStandard(data.DepthPrepass, data.ReflectionSurface);
+                if (!data.Scatter)
+                    desc.Program = shader.PrepareBindlessStandard(data.DepthPrepass, data.ReflectionSurface);
                 if (data.WriteTemporalMasks || data.InvalidatePrepassNormals)
                 {
                     const uint32_t location = uint32_t(data.ColorFormats.size() - 1);
@@ -334,10 +361,10 @@ namespace Kans
                     desc.Program      = device->CreateShader(variant);
                 }
             }
-            if (!data.BindlessGroup && data.InvalidatePrepassNormals && !extraPass && !data.WriteTemporalMasks)
+            if (!data.Scatter && !data.BindlessGroup && data.InvalidatePrepassNormals && !extraPass && !data.WriteTemporalMasks)
                 desc.Program =
                     shader.PreparePrepassInvalidation(uint32_t(data.ColorFormats.size() - 1), skinned, smoothFallback);
-            if (!data.BindlessGroup && data.WriteTemporalMasks)
+            if (!data.Scatter && !data.BindlessGroup && data.WriteTemporalMasks)
                 desc.Program = shader.PrepareTemporalMasks(
                     (key & ~(uint64_t(1) << 63)) ^
                         (uint64_t(extraPass ? size_t(extraPass - shader.Passes.data()) + 1 : 0) << 48),
@@ -348,11 +375,11 @@ namespace Kans
                     smoothFallback,
                     data.InvalidatePrepassNormals,
                     extraPass);
-            if (fog && data.BindlessGroup)
+            if (fog && (data.BindlessGroup || data.Scatter))
             {
                 const auto mode    = uint32_t(data.Render.AlphaMode) |
                                      (shader.OutputSpace == ShaderOutputSpace::Display ? 256u : 0u) |
-                                     (data.DeferFog ? 512u : 0u);
+                                     (data.DeferFog ? 512u : 0u) | (data.Scatter ? 1024u : 0u);
                 auto variant = MakeFogShader(*desc.Program->GetProgramCode(), mode);
                 if (const auto* error = std::get_if<AssetError>(&variant))
                     throw std::runtime_error(error->Message);
@@ -371,7 +398,7 @@ namespace Kans
                     data.WriteTemporalMasks,
                     extraPass,
                     data.DeferFog);
-            if (data.Instances.Buffer && !data.BindlessGroup)
+            if (data.Instances.Buffer && !data.BindlessGroup && !data.Scatter)
             {
                 const auto& instanced = cache.GetInstancedProgram(desc.Program);
                 if (!instanced)
@@ -381,6 +408,12 @@ namespace Kans
             desc.DebugName =
                 data.DebugName.empty() ? desc.Program->DebugName : data.DebugName + "/" + desc.Program->DebugName;
             desc.GroupLayouts = {shader.EngineLayout, shader.MaterialLayout};
+            if (data.Scatter)
+            {
+                auto layout = shader.EngineLayout->GetDesc();
+                layout.Entries.push_back({ThicknessSlot, BindingType::CombinedTextureSampler});
+                desc.GroupLayouts[0] = device->CreateBindGroupLayout(layout);
+            }
             if (data.BindlessGroup)
                 desc.GroupLayouts[1] = cache.GetBindlessMaterialLayout();
             if (skinned)
@@ -513,6 +546,9 @@ namespace Kans
                 desc.DepthStencil.DepthCompare = CompareOp::LessEqual;
             }
             desc.Blends.resize(data.ColorFormats.size(), blend);
+            if (data.Scatter)
+                for (size_t i = 1; i <= 3; ++i)
+                    desc.Blends[i].WriteMask = 15;
             if (data.DepthPrepass && data.ColorFormats.size() == 2 && !data.ReflectionSurface)
                 desc.Blends[1].WriteMask = 0;
             if (data.InvalidatePrepassNormals)
@@ -621,7 +657,8 @@ namespace Kans
         }
         if (!commands)
             return true;
-        auto        engine   = CreateMaterialEngineGroup(cache, shader, data);
+        const auto& layout = data.Scatter ? pipeline->GetDesc().GroupLayouts.front() : shader.EngineLayout;
+        auto        engine = MaterialEngineGroup(cache, shader, data, layout);
         bool        complete = true;
         auto        material = data.BindlessGroup ? data.BindlessGroup : data.MaterialGroup;
         if (!material && bindings)
@@ -763,7 +800,7 @@ namespace Kans
         return complete;
     }
 
-    bool PrepareParticleMaterialPipeline(RenderAssetCache&       cache,
+    bool PrepareMaterialDrawPipeline(RenderAssetCache&       cache,
                                          const GpuShader&        shader,
                                          const GpuMesh&          mesh,
                                          const MaterialPassData& data)

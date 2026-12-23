@@ -91,6 +91,8 @@ namespace Kans
         const RenderHardware::Handle<RenderHardware::Texture>&              GetDepth() const { return m_Depth; }
         std::shared_ptr<ShadowResources>&                                   GetShadowStorage() { return m_Shadows; }
         RenderFeatureSet& GetDefaultFeatures() { return m_DefaultFeatures; }
+        ScatteringFilter Diffusion;
+        std::array<ScatteringFilter::Image, 3> DiffusionTargets;
         ReconstructionFilter& GetReconstructionFilter() { return m_ReconstructionFilter; }
         TransientTexturePool&                                               GetTransientPool() { return m_Pool; }
         const TransientTexturePool&                                         GetTransientPool() const { return m_Pool; }

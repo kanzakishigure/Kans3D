@@ -86,6 +86,9 @@ KANS_SHADER_TEXT(StandardVertex, "Standard/Vertex", R"(#version 450
 #include <Kans3D/Engine.glsl>
 #include <Kans3D/VertexInput.glsl>
 #include <Kans3D/MaterialInstance.glsl>
+#ifdef KANS_SCATTER_INSTANCE
+layout(location=6) flat out float v_Owner;
+#endif
 layout(location = 0) out vec2 v_UV;
 layout(location = 1) out vec3 v_WorldPosition;
 layout(location = 2) out vec3 v_Normal;
@@ -99,6 +102,9 @@ void main()
 {
     v_UV = a_UV;
     KansSetMaterialIndex();
+#ifdef KANS_SCATTER_INSTANCE
+    v_Owner = KANS_MATERIAL_NORMAL_MATRIX[3][0];
+#endif
 #ifdef KANS_CUSTOM_SURFACE
     kans_ObjectToWorld = KANS_MATERIAL_TRANSFORM;
     kans_SurfaceInstance = uint(gl_InstanceIndex);
@@ -283,8 +289,21 @@ KansSurface Surface(KansSurfaceInput i)
     s.Emission = KANS_STANDARD_PARAMETERS.EmissiveColor * KANS_STANDARD_PARAMETERS.EmissiveIntensity * STANDARD_SAMPLE(EmissiveMap).rgb;
     return s;
 }
+#ifdef KANS_SCATTER
+#ifdef KANS_SCATTER_INSTANCE
+layout(location=6) flat in float v_Owner;
+#else
+#define v_Owner u_Object.MaterialRender.y
+#endif
+layout(location=1) out vec4 o_Diffuse;
+layout(location=2) out vec4 o_Radius;
+layout(location=3) out vec4 o_Normal;
+#endif
 void main()
 {
+#ifdef KANS_SCATTER
+    o_Diffuse = o_Radius = o_Normal = vec4(0);
+#endif
     KansSurface surface = Surface(KansRasterInput());
     float alpha = KansOutputAlpha(surface.Opacity);
     vec3 albedo = surface.BaseColor;
@@ -332,7 +351,42 @@ void main()
     float ao = surface.AO;
     KansStandardLayers layers = KansStandardLayers(surface.Coat, surface.CoatRoughness, surface.CoatNormal,
         surface.Sheen, surface.SheenRoughness, surface.Puddle, surface.Transmission);
+#ifdef KANS_SCATTER
+    vec3 radius = clamp(KANS_STANDARD_PARAMETERS.SubsurfaceRadius,0.,1.)*
+                  clamp(KANS_STANDARD_PARAMETERS.SubsurfaceScale,.0001,1.);
+    float g = clamp(KANS_STANDARD_PARAMETERS.SubsurfaceAnisotropy,-.9,.9);
+    kans_TransportRadius=radius/(1.-g);
+    vec3 c=clamp(albedo,0.,1.);
+    vec3 spread = kans_TransportRadius*(.42+2.45*c+.95*pow(c,vec3(6)));
+    // Compress the long tail when a projected mean free path spans
+    // appreciable curvature. A screen kernel cannot see around the bend.
+    float bend=max(length(dFdx(N)),length(dFdy(N)));
+    float footprint=max(length(dFdx(v_WorldPosition)),length(dFdy(v_WorldPosition)));
+    vec3 curvature=spread*bend/max(footprint,1e-7);
+    kans_Escape=.65*smoothstep(vec3(.42),vec3(1.2),curvature);
+    spread/=1.+.85*curvature;
+#endif
     vec3 color = KansShadePbr(albedo, metallic, roughness, ao, N, v_WorldPosition, layers);
+#ifdef KANS_SCATTER
+    vec2 uv = v_UV*KANS_STANDARD_PARAMETERS.UVTiling + KANS_STANDARD_PARAMETERS.UVOffset;
+    float weight = clamp(KANS_STANDARD_PARAMETERS.SubsurfaceWeight*texture(SubsurfaceMap,uv).r,0.,1.);
+    if (KANS_STANDARD_PARAMETERS.TransmissionEnabled>=.5 || metallic>=1.) weight=0.;
+    // Diffuse the incident and transmitted components together. The filter
+    // adds the weighted difference, leaving specular and emission untouched.
+    color += weight*kans_Through;
+    // Keep the receiver ID in the same fetch as its irradiance.
+    float owner=unpackHalf2x16(1024u+uint(v_Owner)%30719u).x;
+    o_Diffuse = vec4(kans_Diffusion+kans_Through,owner);
+    // Radii are non-negative, leaving the signs for the TAA jitter quadrant.
+    spread.xy*=mix(vec2(1),vec2(-1),lessThan(u_Frame.Jitter.xy,vec2(0)));
+    o_Radius = vec4(spread*abs(u_Frame.Projection[1][1])*gl_FragCoord.w*.5,gl_FragCoord.z);
+    vec3 oct = N / max(dot(abs(N),vec3(1)),1e-8);
+    if (oct.z<0.) oct.xy=(1.-abs(oct.yx))*mix(vec2(-1),vec2(1),greaterThanEqual(oct.xy,vec2(0)));
+    // Depth change for a displacement along view Z spanning one screen height.
+    mat4 proj=u_Frame.Projection;
+    float slope=2.*abs(proj[2][2]-gl_FragCoord.z*proj[2][3])/abs(proj[1][1]);
+    o_Normal = vec4(oct.xy*.5+.5,(log2(max(slope,1e-7))+24.)/32.,weight);
+#endif
     color += surface.Emission;
     o_Color = u_Frame.DebugView == 3 ? KansToneMap(color) : vec4(color, alpha);
     o_Color.a = alpha;

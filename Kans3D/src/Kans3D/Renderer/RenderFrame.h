@@ -68,6 +68,8 @@ namespace Kans
         std::vector<GraphTexture>                       MSColors;
         GraphTexture                                    MSHDR = 0, MSDepth = 0;
         bool                                            MSAAResolved = false;
+        bool HasSubsurface = false;
+        std::array<RenderHardware::Handle<RenderHardware::Texture>, 3> Scattering;
         GraphTexture                                    TemporalMasks = uint32_t(-1);
         struct PrepassDraw
         {
