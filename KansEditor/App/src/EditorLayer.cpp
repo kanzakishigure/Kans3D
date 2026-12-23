@@ -157,7 +157,7 @@ namespace Kans
         m_HierarchyPanel.SetVisibility(&m_Viewport->Visibility());
         // Scenes without environment settings show the editor's default map; a scene's own
         // map is relative to the project directory.
-        const auto defaultEnvironment = KansFileSystem::GetResoucesFolder() / "Environment/studio_country_hall_2k.hdr";
+        const auto defaultEnvironment = KansFileSystem::GetResoucesFolder() / "Environment/sea_of_clouds_2k.hdr";
         m_ActiveScene->GetRenderWorld().EnvironmentPath = defaultEnvironment;
         m_ActiveScene->GetRenderWorld().EnvironmentRoot = std::filesystem::current_path();
         m_PropertiesPanel.SetDefaultEnvironment(defaultEnvironment);

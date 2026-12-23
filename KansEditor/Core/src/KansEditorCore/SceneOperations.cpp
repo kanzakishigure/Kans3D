@@ -1,4 +1,5 @@
 #include "SceneOperations.h"
+#include "Physics/PhysicsEditing.h"
 #include "ScriptTools.h"
 #include "Kans3D/UI/UIAsset.h"
 #include "Kans3D/Core/Log/Log.h"
@@ -1695,7 +1696,7 @@ namespace Kans
                     type.Reset(e);
                 else if (op == "remove")
                     type.Remove(e);
-                else
+                else if (!PhysicsEditing::AddPrimitiveCollider(scene, e, type.Type))
                     type.Add(e);
             }
             else

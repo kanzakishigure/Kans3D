@@ -18,6 +18,64 @@
 
 namespace Kans::PhysicsEditing
 {
+    Bounds MeshBounds(Scene& scene, Entity entity)
+    {
+        auto mesh = scene.ResolveMesh(entity);
+        return mesh ? mesh->GetData().LocalBounds : Bounds {};
+    }
+
+    static glm::vec3 FitOffset(Physics::ShapeOffset& offset, const Bounds& bounds)
+    {
+        offset = {};
+        offset.Position = bounds.Center();
+        return glm::max(bounds.Max - bounds.Min, glm::vec3(0.01f)) * 0.5f;
+    }
+
+    void FitToMesh(Physics::Box& shape, const Bounds& bounds)
+    {
+        shape.HalfExtents = FitOffset(shape.Offset, bounds);
+    }
+
+    void FitToMesh(Physics::Sphere& shape, const Bounds& bounds)
+    {
+        const auto half = FitOffset(shape.Offset, bounds);
+        shape.Radius = std::max({half.x, half.y, half.z});
+    }
+
+    void FitToMesh(Physics::Capsule& shape, const Bounds& bounds)
+    {
+        const auto half = FitOffset(shape.Offset, bounds);
+        int axis = half.y > half.x ? 1 : 0;
+        if (half.z > half[axis])
+            axis = 2;
+        shape.Direction = Physics::Axis(axis);
+        shape.Radius = std::max(half[(axis + 1) % 3], half[(axis + 2) % 3]);
+        shape.HalfHeight = half[axis] - shape.Radius;
+    }
+
+    template<class T>
+    static void AddCollider(Scene& scene, Entity entity)
+    {
+        T collider;
+        const auto bounds = MeshBounds(scene, entity);
+        if (bounds.IsValid())
+            FitToMesh(collider.Shape, bounds);
+        entity.AddComponent<T>(collider);
+    }
+
+    bool AddPrimitiveCollider(Scene& scene, Entity entity, std::type_index type)
+    {
+        if (type == typeid(BoxColliderComponent))
+            AddCollider<BoxColliderComponent>(scene, entity);
+        else if (type == typeid(SphereColliderComponent))
+            AddCollider<SphereColliderComponent>(scene, entity);
+        else if (type == typeid(CapsuleColliderComponent))
+            AddCollider<CapsuleColliderComponent>(scene, entity);
+        else
+            return false;
+        return true;
+    }
+
     // ---------------------------------------------------------------- layers
 
     int ColliderLayerIndex(const std::optional<uint32_t>& layer) { return layer && *layer < 32 ? int(*layer) + 1 : 0; }

@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <typeindex>
 #include <variant>
 #include <vector>
 #include <glm/glm.hpp>
@@ -94,6 +95,12 @@ namespace Kans::PhysicsEditing
     // so the offset shifts); sphere and capsule radii grow from the centre. Sizes stay above
     // MinimumSize (and capsule half heights at or above zero).
     inline constexpr float MinimumSize = 0.001f;
+
+    Bounds MeshBounds(Scene& scene, Entity entity);
+    void   FitToMesh(Physics::Box& shape, const Bounds& bounds);
+    void   FitToMesh(Physics::Sphere& shape, const Bounds& bounds);
+    void   FitToMesh(Physics::Capsule& shape, const Bounds& bounds);
+    bool   AddPrimitiveCollider(Scene& scene, Entity entity, std::type_index type);
     Physics::Box           DragHandle(const Physics::Box& start, int id, float distance);
     Physics::Sphere        DragHandle(const Physics::Sphere& start, int id, float distance);
     Physics::Capsule       DragHandle(const Physics::Capsule& start, int id, float distance);

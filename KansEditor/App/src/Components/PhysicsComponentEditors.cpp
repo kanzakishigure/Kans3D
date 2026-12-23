@@ -314,6 +314,21 @@ namespace Kans::ComponentEditors
                 bool changed = false;
                 if (PropertyGrid::BeginGroup("Shape"))
                 {
+                    if constexpr (!std::is_same_v<T, MeshColliderComponent>)
+                    {
+                        if (PropertyGrid::Row("Bounds"))
+                        {
+                            auto* scene = ui.GetScene();
+                            const auto bounds = scene ? Edit::MeshBounds(*scene, entity) : Bounds {};
+                            ImGui::BeginDisabled(!bounds.IsValid());
+                            if (ImGui::SmallButton("Fit to mesh"))
+                            {
+                                Edit::FitToMesh(c.Shape, bounds);
+                                changed = true;
+                            }
+                            ImGui::EndDisabled();
+                        }
+                    }
                     changed |= shapeRows(c);
                     changed |= OffsetRows(c.Shape.Offset);
                     PropertyGrid::EndGroup();

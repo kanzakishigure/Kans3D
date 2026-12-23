@@ -1,4 +1,5 @@
 #include "KansEditorCore/SceneOperations.h"
+#include "KansEditorCore/Physics/PhysicsEditing.h"
 #include "PropertiesPanel.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -636,7 +637,18 @@ namespace Kans
         if (ImGui::Button(ICON_FA_PLUS "  Add Component", {-FLT_MIN, 0.0f}))
             ImGui::OpenPopup("##AddComponent");
         ImGui::EndDisabled();
-        ImGui::SetNextWindowSizeConstraints({ImGui::GetItemRectSize().x, 0.0f}, {FLT_MAX, 400.0f});
+        const ImVec2 top = ImGui::GetItemRectMin();
+        const ImVec2 bottom = ImGui::GetItemRectMax();
+        const auto* viewport = ImGui::GetWindowViewport();
+        const float width = std::min(bottom.x - top.x, viewport->Size.x);
+        const float x = std::clamp(top.x, viewport->Pos.x, viewport->Pos.x + viewport->Size.x - width);
+        const float below = viewport->Pos.y + viewport->Size.y - bottom.y;
+        const float above = top.y - viewport->Pos.y;
+        const bool flip = below < 400.0f && above > below;
+        const float height = std::min(400.0f, flip ? above : below);
+        ImGui::SetNextWindowViewport(viewport->ID);
+        ImGui::SetNextWindowPos({x, flip ? top.y : bottom.y}, ImGuiCond_Always, {0, flip ? 1.0f : 0.0f});
+        ImGui::SetNextWindowSizeConstraints({width, 0.0f}, {width, height});
         if (!ImGui::BeginPopup("##AddComponent"))
             return;
         FilterBox(m_ComponentFilter);
@@ -662,7 +674,8 @@ namespace Kans
                 }
                 if (ImGui::Selectable((std::string(c.Icon) + "  " + c.Name).c_str()))
                 {
-                    c.Add(entity);
+                    if (!PhysicsEditing::AddPrimitiveCollider(*GetScene(), entity, c.Type))
+                        c.Add(entity);
                     ImGui::CloseCurrentPopup();
                 }
             }
