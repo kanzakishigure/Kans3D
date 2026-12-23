@@ -41,6 +41,7 @@ namespace Kans
         {
             RenderHardware::Handle<RenderHardware::RayTracingPipeline> Pipeline;
             RenderHardware::Handle<RenderHardware::ShaderBindingTable> Table;
+            bool Provisional = false;
         };
         struct MaterialHit
         {
@@ -74,6 +75,7 @@ namespace Kans
         static std::string HitStatus(const ShaderData&);
         static std::string HitSummary();
         bool Compiling() const;
+        uint64_t MaterialHash() const { return m_MaterialHash; }
         uint64_t ShaderRowUpdates() const { return m_RowUpdates; }
         uint64_t CompileWaits() const { return m_CompileWaits; }
         struct CompilationStatistics
@@ -129,6 +131,8 @@ namespace Kans
         const auto&          TopLevel() const { return m_Top; }
 
     private:
+        uint64_t m_MaterialHash = 0;
+        bool m_RequireRayMaterials = false;
         uint64_t m_RowUpdates = 0, m_CompileWaits = 0;
         CompilationStatistics m_CompileStats;
         std::shared_ptr<RayMaterialPrewarm> m_Prepared;

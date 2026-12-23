@@ -193,10 +193,6 @@ void main() {
         auto                 device = GetDevice();
         auto&                state  = Output.GetTemporalState();
         auto                 cfg    = View.Environment.Reflections.Validated();
-        RayTracingStatistics tracing;
-        // Earlier consumers already queued the TLAS build and any pending BLAS compactions.
-        if (!DynamicGI.Grids && !TraceShadows)
-            RayTracingScene::Declare(graph, World, View, Output, device, tracing, true);
         auto  scene  = World.RayTracing;
         auto  lights = HitLights(View);
         auto  limit  = std::min(uint32_t(lights.size()), View.Environment.GlobalIllumination.Validated().MaxHitLights);
@@ -327,6 +323,8 @@ void main() {
         }
         auto rt = scene->Trace(
             pipeline, RayTracingScene::TraceKind::Reflection, [&] { return ReflectionShader(cubeArrays); });
+        if (rt.Provisional)
+            state.ReflectionMaterials = 0;
         graph.AddPass(
             name, GraphPassKind::Compute, uses, [=, nearest = state.ReflectionSampler](RenderGraphContext& c) mutable {
                 for (uint32_t i = 0; i < 3; ++i)

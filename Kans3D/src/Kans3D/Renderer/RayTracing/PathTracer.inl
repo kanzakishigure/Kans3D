@@ -35,6 +35,8 @@ namespace Kans
         RayTracingStatistics stats {};
         RayTracingScene::Declare(graph, frame.World, view, target, device, stats, true);
         auto scene = frame.World.ReferenceScene;
+        if (view.RequireRayMaterials && !scene->MaterialHash())
+            frame.Complete = false;
         if (!target.Path)
             target.Path = std::make_shared<PathHistory>();
         auto& state = *target.Path;
@@ -211,7 +213,8 @@ namespace Kans
                         mix(field.NoisePulse);
                     }
         }
-        bool reset = !state.Sum || state.Hash != hash || scene->Compiling();
+        mix(scene->MaterialHash());
+        bool reset = !state.Sum || state.Hash != hash || !target.PathSamples;
         if (reset)
         {
             state.FogTime      = view.Time;
@@ -405,7 +408,9 @@ namespace Kans
         graph.AddPass("Reference HDR resolve",
                       {{resolved, GraphAccess::TransferRead}, {hdr, GraphAccess::TransferWrite}},
                       [resolved, hdr](auto& c) { c.Commands.CopyTexture(c.Texture(resolved), {}, c.Texture(hdr)); });
-        target.PathSamples += batch;
+        // Display temporary shading, but never count it toward a sample cap
+        // or blend it into the next dispatch, even across views or kernels.
+        target.PathSamples = rt.Provisional || !scene->MaterialHash() ? 0 : target.PathSamples + batch;
         target.PathSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - state.Started).count();
         return true;
     }

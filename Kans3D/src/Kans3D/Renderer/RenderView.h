@@ -403,6 +403,8 @@ namespace Kans
         std::optional<PrefabPreview>                    Preview;
         // Editor transform handles, drawn last over the display image (TransformGizmo feature).
         std::vector<GizmoDraw> Gizmo;
+        // File output cannot use temporary ray hit groups.
+        bool RequireRayMaterials = false;
     };
     // Scene-camera game view: no editor features, highlights or previews.
     void ApplyProjectSpotShadows(RenderView& view);

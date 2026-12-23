@@ -74,6 +74,10 @@ namespace Kans
             if (!DynamicGI.Grids && !TraceShadows && !TraceReflections)
                 RayTracingScene::Declare(graph, World, View, Output, device, stats, true);
             auto       scene = World.RayTracing;
+            if (View.RequireRayMaterials && !scene->MaterialHash())
+                Complete = false;
+            if (std::exchange(state.AOMaterials, scene->MaterialHash()) != scene->MaterialHash())
+                state.AOValid = false;
             const bool alpha = bool(scene->MaterialGroup());
             if (alpha != state.AOAlpha)
             {
@@ -208,6 +212,8 @@ namespace Kans
                         return std::string(settings.BentNormals ? "#define BENT\n" : "") + RayAOShaders::Common +
                                RayAOShaders::Pass[0];
                     });
+                if (rt.Provisional)
+                    state.AOMaterials = 0;
                 auto pass = graph.AddPass(name, GraphPassKind::Compute, std::move(uses), [=](RenderGraphContext& c) {
                     if (rt.Pipeline)
                         c.Commands.BindRayTracingPipeline(rt.Pipeline);

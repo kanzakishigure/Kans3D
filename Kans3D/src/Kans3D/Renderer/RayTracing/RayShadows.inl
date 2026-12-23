@@ -20,7 +20,7 @@ namespace Kans
             float          Score;
             RayShadowLight Light;
         };
-        uint64_t                           World = 0;
+        uint64_t                           World = 0, MaterialHash = 0;
         uint32_t                           Frame = 0;
         std::vector<Choice>                Selected;
         glm::mat4                          Previous {1};
@@ -300,6 +300,9 @@ namespace Kans
         if (!DynamicGI.Grids)
             RayTracingScene::Declare(graph, World, View, Output, device, tracing, true);
         auto        scene = World.RayTracing;
+        if (View.RequireRayMaterials && !scene->MaterialHash())
+            Complete = false;
+        const bool materialsChanged = std::exchange(s.MaterialHash, scene->MaterialHash()) != scene->MaterialHash();
         const auto  size  = View.Viewport;
         TextureDesc desc;
         desc.Width       = size.x;
@@ -352,7 +355,7 @@ namespace Kans
         for (auto c : s.Selected)
         {
             indices[1 + c.Slot] = int(rows.size());
-            if (reset || !cfg.Denoise || Output.GetTemporalState().Reset)
+            if (reset || materialsChanged || !cfg.Denoise || Output.GetTemporalState().Reset)
                 c.Light.History.x = -1;
             rows.push_back(c.Light);
         }
@@ -504,6 +507,8 @@ namespace Kans
                                                    RayTracingScene::TraceKind::Shadow,
                                                    [&] { return std::string(device->GetRayTracingCapabilities().RayQuery ? "#define WALL_QUERY\n" : "") + Common + body; }) :
                                       RayTracingScene::TraceState {};
+            if (rt.Provisional)
+                s.MaterialHash = 0;
             uint32_t slices = layers;
             graph.AddPass(name, GraphPassKind::Compute, std::move(uses), [=](RenderGraphContext& c) {
                 if (rt.Pipeline)

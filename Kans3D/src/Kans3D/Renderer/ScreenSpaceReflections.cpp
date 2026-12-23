@@ -327,6 +327,17 @@ void main() {
                Format::RGBA16Float,
                RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::Storage |
                    RenderHardware::TextureUsage::CopySource);
+        if (TraceReflections)
+        {
+            RayTracingStatistics tracing;
+            if (!DynamicGI.Grids && !TraceShadows)
+                RayTracingScene::Declare(graph, World, View, Output, device, tracing, true);
+            const auto hash = World.RayTracing->MaterialHash();
+            if (View.RequireRayMaterials && !hash)
+                Complete = false;
+            if (std::exchange(state.ReflectionMaterials, hash) != hash)
+                state.ReflectionValid = false;
+        }
         const bool valid         = state.ReflectionValid && !state.Reset && state.ReflectionSettings == settings &&
                                    state.PreviousReflections == rt && bool(state.RayReflections) == TraceReflections;
         state.PreviousReflections = rt;

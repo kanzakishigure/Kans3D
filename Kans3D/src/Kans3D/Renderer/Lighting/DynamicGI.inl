@@ -27,6 +27,26 @@ namespace Kans
         stats.Grids          = uint32_t(s.Grids.size());
         stats.AtlasBytes     = s.AtlasBytes;
         auto& shared = *s.Shared;
+        const auto hash = scene->MaterialHash();
+        if (View.RequireRayMaterials && !hash)
+            Complete = false;
+        // All views in a world frame share one component update budget.
+        if (shared.Frame != s.WorldFrame && std::exchange(shared.MaterialHash, hash) != hash)
+        {
+            shared.Atlas.reset();
+            shared.Frame.reset();
+            shared.Cursor = 0;
+            std::fill(shared.Inactive.begin(), shared.Inactive.end(), 0);
+        }
+        if (std::exchange(s.MaterialHash, hash) != hash)
+        {
+            s.Reset = true;
+            s.Inactive.assign(count, 0);
+            s.DebugAtlas.clear();
+            s.Readbacks.clear();
+            s.Cursor = 0;
+            std::fill_n(s.CascadeCursor, 4, 0u);
+        }
         const auto componentCount = shared.Count;
         const bool updateComponents = shared.Frame != s.WorldFrame;
         if (s.Ring.empty())
@@ -367,6 +387,12 @@ namespace Kans
             }
             auto rt = trace ? scene->Trace(pipeline, RayTracingScene::TraceKind::Probe, makeSource) :
                               RayTracingScene::TraceState {};
+            if (rt.Provisional)
+            {
+                s.MaterialHash = 0;
+                if (updateComponents)
+                    shared.MaterialHash = 0;
+            }
             auto group  = device->CreateBindGroup({pipeline->GetDesc().GroupLayouts.front(), entries});
             auto groups = stats.Updated;
             graph.AddPass(

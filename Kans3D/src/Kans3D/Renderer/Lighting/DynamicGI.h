@@ -56,11 +56,13 @@ namespace Kans
                        Rotation != other.Rotation;
             }
         };
+        uint64_t MaterialHash = 0;
         bool AdaptingSky = false;
         SkyLighting Sky;
         // Component probes occupy the prefix of each of the three atlas planes.
         struct Components
         {
+            uint64_t MaterialHash = 0;
             SkyLighting Sky;
             Buffer Atlas;
             uint32_t Total = 0, Count = 0, Cursor = 0;

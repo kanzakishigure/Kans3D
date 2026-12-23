@@ -405,6 +405,7 @@ namespace Kans::CLI
             for (unsigned frame = 0; frame < frames;)
             {
                 RH::PrepareVulkanHeadlessFrame(*device);
+                view.RequireRayMaterials = true;
                 view.RenderTextureFrame = frame + 1;
                 const auto rendered     = renderer->Render(scene.GetRenderWorld(), view, *target);
                 upload += scene.GetVideoPlayerStats().UploadMilliseconds;

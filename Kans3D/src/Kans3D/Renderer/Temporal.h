@@ -21,6 +21,7 @@ namespace Kans
     struct TemporalState
     {
         std::shared_ptr<struct ReflectionStorage> RayReflections;
+        uint64_t ReflectionMaterials = 0, AOMaterials = 0;
         ReflectionSettings PreviousReflections;
         RenderHardware::Handle<RenderHardware::Texture> ReflectionSource;
         std::shared_ptr<struct DynamicGIStorage> DynamicGI;

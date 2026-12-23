@@ -498,6 +498,8 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
         if (timeout.count()) ++m_CompileWaits;
         return c.Pending.wait_for(timeout) == std::future_status::ready;
     };
+    if (m_RequireRayMaterials && c.Pending.valid() && !poll(std::chrono::seconds(30)))
+        throw std::runtime_error("Timed out compiling ray materials for file output");
     if (c.Pending.valid() && poll(std::chrono::milliseconds(0)))
     {
         try
@@ -525,7 +527,7 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
         c.Pending = {};
         c.Building.clear();
     }
-    if (c.State.Table && c.Rows == m_Hits)
+    if (c.State.Table && c.Rows == m_Hits && !(m_RequireRayMaterials && !c.Failed.empty()))
     {
         if (published)
         {
@@ -539,6 +541,7 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
                     ++m_RowUpdates;
                 }
             }
+            c.State.Provisional = false;
             c.State.Table = RH::RelinkShaderTable(c.State.Table, c.State.Pipeline, c.Records);
         }
         if (!published || std::none_of(c.Rows.begin(), c.Rows.end(), [&](const auto& row) {
@@ -645,6 +648,14 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
     {
         auto key = row.Program.get();
         auto identity = TraceCache::Identity(row, path);
+        if (m_RequireRayMaterials && !c.Groups.count(identity) &&
+            (row.Standard || (key && !key->RaySurfaceSource.empty())))
+        {
+            // Offline renders must resolve the actual hit group before recording
+            // any dispatch, including the first frame of a sequence.
+            add(c, row);
+            link = true;
+        }
         auto found = c.Groups.find(identity);
         if (found == c.Groups.end())
         {
@@ -697,6 +708,7 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
     c.State.Table = m_Device->CreateShaderBindingTable(c.State.Pipeline, table);
     ++m_TableBuilds;
     c.Records = std::move(table);
+    c.State.Provisional = !missing.empty();
     if (!missing.empty() && !c.Pending.valid())
     {
         auto next = std::make_shared<TraceCache>();

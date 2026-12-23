@@ -27,6 +27,9 @@ namespace Kans
         };
         std::map<std::vector<std::pair<uint32_t, AssetID>>, Entry> Rows;
         uint64_t                                                   Generation = 0;
+        bool                                                       Incomplete = false;
+        std::vector<uint64_t> InstanceMaterials;
+        uint64_t Revision = 1;
         std::shared_ptr<BindlessMaterial> Resolve(RenderAssetCache& assets, const GpuMaterialBindings& binding)
         {
             if (binding.Textures.empty())
@@ -84,6 +87,7 @@ namespace Kans
             std::vector<uint32_t>                          Layout;
             std::vector<RayTracingScene::GeometryRecord>   Records;
             std::vector<std::shared_ptr<BindlessMaterial>> Materials;
+            uint64_t                                       MaterialHash = 14695981039346656037ull;
             uint64_t                                       Triangles  = 0;
             uint8_t                                        Mask       = 0;
             bool                                           Attributes = false, CustomHit = false;
@@ -243,6 +247,11 @@ namespace Kans
                 hit.Index    = index != UINT32_MAX ? index : row.AlphaMaterial;
                 hit.NonCaster = reference && !draw.CastShadows;
                 hit.Standard = standard && hit.Index != UINT32_MAX;
+                if ((indirect && standard && !hit.Standard) ||
+                    (custom && binding && !binding->Textures.empty() && hit.Index == UINT32_MAX))
+                    textures.Incomplete = true;
+                if (view.RequireRayMaterials && program && (!program->HasSurface || !program->RayTracingWarning.empty()))
+                    throw std::runtime_error("Cannot export a ray material without a supported surface: " + program->DebugName);
                 hit.Dither   = reference && custom && IsTransparentMaterial(mode) ? 2u :
                                uint32_t(mode == MaterialAlphaMode::Dithered);
                 if (custom && binding && !binding->Defaults.empty() &&
@@ -251,6 +260,18 @@ namespace Kans
                     const auto& bytes = binding->Defaults.front().Bytes;
                     hit.Parameters.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
                 }
+                // Descriptor slots can move without changing the surface. Track the
+                // program, resolved values and residency independently of the slot.
+                auto mix = [&](uint64_t value) { build.MaterialHash = (build.MaterialHash ^ value) * 1099511628211ull; };
+                mix(reinterpret_cast<uintptr_t>(program.get()));
+                mix(hit.Standard);
+                mix(hit.Index != UINT32_MAX);
+                mix(hit.Dither);
+                mix(hit.NonCaster);
+                if (binding && !reference)
+                    for (const auto& block : binding->Defaults)
+                        for (auto byte : block.Bytes)
+                            mix(uint8_t(byte));
                 build.Mask |= opaque ? 1 : 2;
                 if (build.Records.empty())
                     build.FirstSlot = mesh.Sections[section].MaterialSlot;
@@ -332,6 +353,7 @@ namespace Kans
         }
         scene->m_Prepared = world.RayMaterials && world.RayMaterials->Device.lock() == device ?
                                 world.RayMaterials : nullptr;
+        scene->m_RequireRayMaterials = view.RequireRayMaterials;
         scene->m_Consumed = true;
         auto serial       = device->GetFrameSerials().first;
         if (!scene->m_Top || scene->m_Serial != serial)
@@ -355,11 +377,13 @@ namespace Kans
         if (!m_TextureRows)
             m_TextureRows = std::make_shared<TextureRows>();
         m_TextureRows->Generation = generation;
+        m_TextureRows->Incomplete = false;
         m_Records.clear();
         std::vector<std::shared_ptr<void>> leases;
         m_Geometries.clear();
         m_Materials.reset();
         m_Images.clear();
+        m_MaterialHash = 14695981039346656037ull;
         std::vector<glm::mat4> normals;
         std::vector<Bottom*>   builds, compactions;
         struct Update
@@ -594,6 +618,8 @@ namespace Kans
             for (auto& material : bottom.Materials)
             {
                 leases.push_back(material);
+                for (const auto& image : material->Images)
+                    build.MaterialHash = (build.MaterialHash ^ reinterpret_cast<uintptr_t>(image.get())) * 1099511628211ull;
                 if (reference || (!m_TextureRows->Rows.empty()))
                 {
                     for (size_t i = 0; i < material->Images.size(); ++i)
@@ -607,6 +633,19 @@ namespace Kans
                     if (indirect) m_Images.push_back(material->Images[4]);
                     if (indirect && material->Transmission) m_Images.push_back(material->Images[11]);
                 }
+            }
+            if (reference)
+                m_MaterialHash = (m_MaterialHash ^ build.MaterialHash) * 1099511628211ull;
+            else
+            {
+                // Newly appended geometry already has local probe invalidation.
+                // Only edits to existing materials require a global restart.
+                auto& previous = m_TextureRows->InstanceMaterials;
+                const auto slot = m_Instances.size();
+                if (slot == previous.size())
+                    previous.push_back(build.MaterialHash);
+                else if (std::exchange(previous[slot], build.MaterialHash) != build.MaterialHash)
+                    ++m_TextureRows->Revision;
             }
             leases.push_back(bottom.Original);
             leases.push_back(bottom.Indices);
@@ -692,6 +731,15 @@ namespace Kans
                 gi->Geometry.pop_back();
             }
         m_Hits.resize(hitCount);
+        if (!reference)
+        {
+            m_TextureRows->InstanceMaterials.resize(m_Instances.size());
+            m_MaterialHash = m_TextureRows->Revision;
+        }
+        // Zero denotes a temporary texture fallback, including a masked caster
+        // that could not obtain a bindless row yet.
+        if (m_TextureRows->Incomplete || m_Stats.AlphaTestFallbacks)
+            m_MaterialHash = 0;
         for (auto it = m_TextureRows->Rows.begin(); it != m_TextureRows->Rows.end();)
             if (it->second.LastUse != generation)
                 it = m_TextureRows->Rows.erase(it);
