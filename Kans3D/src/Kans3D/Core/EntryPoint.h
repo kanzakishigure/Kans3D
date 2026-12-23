@@ -4,6 +4,7 @@
 #include "Kans3D/Core/Debug/FatalError.h"
 #include "Kans3D/Core/Debug/Profiler.h"
 #include "Kans3D/RHI/Backend.h"
+#include "Kans3D/Scene/ScenePlaySession.h"
 
 extern Kans::Application* Kans::createApplication(int argc, char** argv);
 
@@ -40,6 +41,7 @@ namespace Kans
 #endif
             lifecycle();
 
+        ScenePlaySession::ShutdownReader();
         FatalError::Shutdown();
         Log::ShutDown();
         return exitCode;

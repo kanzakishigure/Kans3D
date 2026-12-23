@@ -226,6 +226,8 @@ namespace Kans
         {
             Entity e {h, this};
             auto&  c = e.GetComponent<ClothComponent>();
+            if (m_Continuing.count(h))
+                continue;
             if (c.Runtime && c.Runtime->TimelineDriven)
                 continue;
             if (!c.Runtime)

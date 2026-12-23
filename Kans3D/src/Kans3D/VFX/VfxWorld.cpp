@@ -1132,6 +1132,8 @@ namespace Kans::Vfx
             Entity entity {handle, &m_Scene};
             auto   id = entity.GetUUID();
             live.push_back(id);
+            if (m_Scene.m_Continuing.count(handle))
+                return;
             if ((preview && !c.PreviewInEditMode && !m_TimelinePreview.count(id)) || !m_Scene.IsEntityActive(entity))
             {
                 m_Instances.erase(id);

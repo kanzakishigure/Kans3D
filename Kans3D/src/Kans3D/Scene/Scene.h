@@ -162,7 +162,9 @@ namespace Kans
         // Scene-thread snapshot of outstanding Product loads, prefab expansion and VFX pipeline preparation.
         SceneLoadState GetLoadState() const;
         // Prime authored Product references and pump scene dependencies without advancing simulation.
-        void BeginLoad(std::shared_ptr<RenderHardware::Device> device = {}, bool prewarmVfx = true);
+        void BeginLoad(std::shared_ptr<RenderHardware::Device> device     = {},
+                       bool                                    prewarmVfx = true,
+                       const std::vector<AssetID>*             prepared   = nullptr);
         void PumpLoad(std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max());
         std::optional<AssetError> LoadAll(std::chrono::steady_clock::duration timeout = std::chrono::seconds(120));
         AssetRequestScope         TrackLoadRequests() const { return {m_PrefabAssets, m_LoadRequests}; }
@@ -320,6 +322,11 @@ namespace Kans
         SceneSnapshot Capture() const;
         // Replaces every entity with the snapshot's; UUIDs are preserved.
         void Restore(const SceneSnapshot& snapshot);
+        void        AppendSnapshot(const SceneSnapshot& snapshot);
+        bool        IsPersistent(Entity entity) const;
+        void        SetPersistent(Entity entity, bool value);
+        bool        AllowScriptCreation();
+        std::string RuntimePath;
 
         void OnRuntimeStart(const SceneRuntimeOptions& options = {});
         // The options of the running session (defaults outside one).
@@ -528,7 +535,7 @@ namespace Kans
         std::unique_ptr<RenderWorld>         m_RenderWorld;
         std::shared_ptr<AssetChangeObserver> m_AssetChanges;
         void                                         BeginRuntime(const SceneRuntimeOptions& options);
-        void                                         QueueReferencedProducts();
+        void QueueReferencedProducts(const std::vector<AssetID>* prepared = nullptr);
         bool                                         m_QueueRayMaterials = false;
         mutable AssetLoadRequests                    m_LoadRequests;
         std::unordered_set<entt::entity>             m_PendingPrefabs;
@@ -556,6 +563,13 @@ namespace Kans
         friend class Vfx::VfxWorld;
         std::unique_ptr<Vfx::VfxWorld> m_VfxWorld;
         entt::registry                 m_Registry;
+        std::unordered_set<UUID>         m_Persistent;
+        std::unordered_set<entt::entity> m_Continuing;
+        std::optional<unsigned>          m_UnloadCreations;
+        bool                             m_CreationReported = false;
+        void                             StartRuntimeEntities(bool switching);
+        void                             EndSceneEntities();
+        void                             AdoptRayMaterials(Scene& candidate);
         std::vector<UUID> m_PendingDestroy;
         std::unordered_set<entt::entity> m_DestroyingEntities;
         TimeStep                       m_FrameTimeDelta {1.f / 60.f};

@@ -348,6 +348,13 @@ namespace Kans
         m_PrefabAssetUsers.clear();
         m_ChildBounds.clear();
         m_RootOrder.clear();
+        m_Persistent.clear();
+        AppendSnapshot(snapshot);
+    }
+
+    void Scene::AppendSnapshot(const SceneSnapshot& snapshot)
+    {
+        auto roots = m_RootOrder;
         m_Name = snapshot.Name;
         SetPostProcessSettings(snapshot.PostProcess);
         SetMaterialParameterCollections(snapshot.MaterialParameterCollections);
@@ -421,7 +428,8 @@ namespace Kans
                         entry.Remove(entity);
                 }
         }
-        m_RootOrder         = snapshot.RootOrder;
+        roots.insert(roots.end(), snapshot.RootOrder.begin(), snapshot.RootOrder.end());
+        m_RootOrder         = std::move(roots);
         m_ReconcilingPrefab = true;
         for (auto handle : m_Registry.view<PrefabAttachmentComponent>())
         {

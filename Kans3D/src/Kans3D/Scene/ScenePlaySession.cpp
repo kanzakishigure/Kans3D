@@ -1,10 +1,25 @@
 #include "kspch.h"
 #include "ScenePlaySession.h"
+#include <algorithm>
+#include <condition_variable>
+#include <future>
+#include <mutex>
+#include <thread>
+#include <yaml-cpp/yaml.h>
+#include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Debug/ErrorBoundary.h"
 #include "Kans3D/Core/Debug/FatalError.h"
 #include "Kans3D/Physics/PhysicsSettings.h"
+#include "Kans3D/Physics/PhysicsWorld.h"
+#include "Kans3D/Renderer/DebugDraw.h"
+#include "Kans3D/Renderer/RayTracing/RayTracingScene.h"
+#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Script/ScriptEngine.h"
 #include "Kans3D/Script/ScriptInput.h"
 #include "Kans3D/VFX/VfxWorld.h"
+#include "ComponentRegistry.h"
+#include "Entity.h"
 #include "Scene.h"
 #include "SceneSerializer.h"
 
@@ -47,11 +62,15 @@ namespace Kans
         m_LoadedScene.clear();
         m_LoadError.clear();
         m_SceneLoads = 0;
+        m_Times      = {};
         m_LastPointer.reset();
         ScriptInput::Reset();
         scene.UI().Reset();
         SceneRuntimeOptions options;
         options.RunScripts = !simulate;
+        scene.RuntimePath =
+            (m_InitialScene.is_absolute() ? m_InitialScene.lexically_relative(m_ProjectRoot) : m_InitialScene)
+                .generic_u8string();
         scene.BeginRuntime(options);
     }
 
@@ -74,6 +93,7 @@ namespace Kans
     {
         if (!IsActive() || m_Scene != &scene)
             return;
+        m_Load.reset();
         scene.OnRuntimeStop();
         scene.Restore(*m_Snapshot);
         Reset();
@@ -122,7 +142,7 @@ namespace Kans
         else
             scene.OnUpdate(step);
         // The frame has ended: a scene a script asked for replaces the running one now.
-        LoadRequestedScene(scene);
+        LoadRequestedScene(scene, step.GetSeconds());
         m_PlayTime += step.GetSeconds();
         ++m_FrameCount;
         return true;
@@ -140,50 +160,457 @@ namespace Kans
         if (!m_UIInput.GameFocused) m_LastPointer.reset();
     }
 
-    void ScenePlaySession::LoadRequestedScene(Scene& scene)
+    namespace
     {
-        auto request = ScriptInput::TakeSceneLoad();
-        if (!request || m_Simulating)
-            return;
-        const auto file      = (m_ProjectRoot / std::filesystem::u8path(*request)).lexically_normal();
-        auto       candidate = SceneSerializer::DeserializeChecked(file);
-        const auto fail      = [&](const AssetError& error) {
-            m_LoadError = "SceneManager.Load(" + *request + "): " + error.Message;
-            if (Log::GetCoreLogger())
-                CORE_ERROR("{}", m_LoadError);
-        };
-        if (const auto* error = std::get_if<AssetError>(&candidate))
+        using Clock = std::chrono::steady_clock;
+        double Milliseconds(Clock::time_point begin, Clock::time_point end)
         {
-            fail(*error);
-            return;
-        }
-        auto next = std::get<Ref<Scene>>(std::move(candidate));
-        next->SetPrefabAssetManager(scene.GetAssetManager());
-        if (const auto error = next->LoadAll(m_LoadTimeout))
-        {
-            fail(*error);
-            return;
+            return std::chrono::duration<double, std::milli>(end - begin).count();
         }
 
-        const auto loaded = next->Capture();
-        scene.OnRuntimeStop();
-        scene.Restore(loaded);
-        scene.GetVfxWorld().TransferPrewarmFrom(next->GetVfxWorld());
+        struct Prepared
+        {
+            std::shared_ptr<const YAML::Node> PluginDocument;
+            Ref<Scene>                        Next;
+            std::vector<AssetID>              Roots;
+            std::optional<SceneSnapshot>      Snapshot;
+            std::string                       Error;
+        };
+
+        // The reader receives a path and a progress counter. No project, device or session
+        // references. Dropping a ticket never joins a running file read.
+        class Reader
+        {
+            std::mutex                     Mutex;
+            std::condition_variable        Wake;
+            std::packaged_task<Prepared()> Queued;
+            bool                           Closing = false;
+            std::thread                    Worker {[this] {
+                ComponentRegistry::IsolateReaderThread();
+                for (;;)
+                {
+                    std::unique_lock lock(Mutex);
+                    Wake.wait(lock, [this] { return Closing || Queued.valid(); });
+                    if (Closing)
+                        return;
+                    auto task = std::move(Queued);
+                    lock.unlock();
+                    task();
+                }
+            }};
+
+        public:
+            ~Reader()
+            {
+                {
+                    std::lock_guard lock(Mutex);
+                    Closing = true;
+                }
+                Wake.notify_one();
+                Worker.join();
+            }
+            std::future<Prepared> Submit(const std::filesystem::path& file, std::weak_ptr<std::atomic<unsigned>> owner)
+            {
+                std::lock_guard lock(Mutex);
+                Queued = std::packaged_task<Prepared()>([file, owner] {
+                    Prepared result;
+                    if (owner.expired())
+                        return result;
+                    auto document = SceneSerializer::ReadChecked(file);
+                    if (auto* error = std::get_if<AssetError>(&document))
+                    {
+                        result.Error = error->Message;
+                        return result;
+                    }
+                    if (owner.expired())
+                        return result;
+                    const auto& root = std::get<std::shared_ptr<const YAML::Node>>(document);
+                    if (auto progress = owner.lock())
+                        ++*progress;
+                    if (root->IsMap() && (*root)["Entities"].IsSequence())
+                        for (const auto& node : (*root)["Entities"])
+                            if (node.IsMap() && node["PluginComponents"])
+                            {
+                                result.PluginDocument = root;
+                                return result;
+                            }
+                    auto decoded = SceneSerializer::DeserializeNodeChecked(*root);
+                    if (auto* error = std::get_if<AssetError>(&decoded))
+                        result.Error = error->Message;
+                    else
+                    {
+                        result.Next = std::get<Ref<Scene>>(std::move(decoded));
+                        if (owner.expired())
+                            return result;
+                        if (auto progress = owner.lock())
+                            ++*progress;
+                        result.Roots = result.Next->GetReferencedAssets();
+                        if (auto progress = owner.lock())
+                            ++*progress;
+                        if (owner.expired())
+                            return result;
+                        auto snapshot = result.Next->Capture();
+                        if (std::none_of(snapshot.Entities.begin(), snapshot.Entities.end(), [](const auto& item) {
+                                return item.Prefab.has_value();
+                            }))
+                            result.Snapshot = std::move(snapshot);
+                    }
+                    return result;
+                });
+                Wake.notify_one();
+                return Queued.get_future();
+            }
+        };
+
+        std::unique_ptr<Reader> SceneReader;
+
+        void OmitSurvivors(Scene& scene, SceneSnapshot& data)
+        {
+            std::unordered_set<UUID> omitted;
+            auto                     omit = [&](auto&& self, UUID id) -> void {
+                if (!omitted.insert(id).second)
+                    return;
+                if (auto* item = data.Find(id))
+                    for (auto child : item->Relationship.Children)
+                        self(self, child);
+            };
+            for (auto& item : data.Entities)
+                if (scene.IsPersistent(scene.GetEntityByUUID(item.ID)))
+                    omit(omit, item.ID);
+            if (omitted.empty())
+                return;
+            // Authored attachments of generated prefab nodes are stored separately.
+            for (const auto& item : data.Entities)
+                if (item.PrefabParent && omitted.count(item.PrefabParent->Instance))
+                    omit(omit, item.ID);
+            auto prune = [&](auto& ids) {
+                ids.erase(std::remove_if(ids.begin(), ids.end(), [&](UUID id) { return omitted.count(id); }),
+                          ids.end());
+            };
+            prune(data.RootOrder);
+            for (auto& item : data.Entities)
+                prune(item.Relationship.Children);
+            data.Entities.erase(std::remove_if(data.Entities.begin(),
+                                               data.Entities.end(),
+                                               [&](const auto& item) { return omitted.count(item.ID); }),
+                                data.Entities.end());
+        }
+    } // namespace
+
+    // A cancelled read can outlive a project, but must finish before process logging stops.
+    void ScenePlaySession::ShutdownReader() { SceneReader.reset(); }
+
+    void Scene::AdoptRayMaterials(Scene& candidate)
+    {
+        auto& current  = GetRenderWorld().RayMaterials;
+        auto& prepared = candidate.GetRenderWorld().RayMaterials;
+        if (!prepared)
+            return;
+        // The previous snapshot can still be in use by rendering. Only extend the
+        // completed candidate, and only with materials reachable from survivors.
+        if (current && current->Device.lock() == prepared->Device.lock() && !current->Pending.load() &&
+            !current->Programs.empty() && !m_Continuing.empty())
+        {
+            auto                  ids = GetReferencedAssets();
+            std::set<AssetID>     visited;
+            std::set<std::string> sources;
+            auto                  registry = m_PrefabAssets ? m_PrefabAssets->GetRegistry() : nullptr;
+            while (!ids.empty())
+            {
+                auto id = ids.back();
+                ids.pop_back();
+                if (!visited.insert(id).second)
+                    continue;
+                if (registry)
+                {
+                    auto product = registry->Find(id, m_PrefabAssets->GetTarget());
+                    if (!product)
+                        product = registry->Find(id);
+                    if (product)
+                    {
+                        const auto& deps = product->Metadata.Dependencies;
+                        ids.insert(ids.end(), deps.begin(), deps.end());
+                    }
+                }
+                if (auto found = current->Programs.find(id); found != current->Programs.end())
+                {
+                    prepared->Programs.emplace(*found);
+                    sources.insert(found->second ? found->second->RaySurfaceSource : std::string());
+                }
+            }
+            for (const auto& entry : current->Groups)
+                if (sources.count(std::get<0>(entry.first)))
+                    prepared->Groups.emplace(entry);
+        }
+        current             = std::move(prepared);
+        m_QueueRayMaterials = false;
+    }
+
+    bool Scene::AllowScriptCreation()
+    {
+        if (!m_UnloadCreations || (*m_UnloadCreations)++ < 1024)
+            return true;
+        if (!m_CreationReported && Log::GetCoreLogger())
+            CORE_ERROR("Scene unloading exceeded 1024 entity creation requests. Further creations blocked.");
+        m_CreationReported = true;
+        return false;
+    }
+
+    void Scene::EndSceneEntities()
+    {
+        // Each callback can enqueue another destroy or introduce a new root.
+        // Finish both queues before a snapshot can reuse any UUID.
+        for (;;)
+        {
+            auto pending = std::move(m_PendingDestroy);
+            m_PendingDestroy.clear();
+            for (auto id : pending)
+                if (auto entity = GetEntityByUUID(id))
+                    DestroyEntity(entity);
+            const auto roots   = RootOrder();
+            bool       removed = false;
+            for (auto id : roots)
+                if (auto root = GetEntityByUUID(id); root && !IsPersistent(root))
+                {
+                    DestroyEntity(root);
+                    removed = true;
+                }
+            if (!removed && m_PendingDestroy.empty())
+                break;
+        }
+        m_UnloadCreations.reset();
+        for (auto handle : m_Registry.view<IDComponent>())
+            m_Continuing.insert(handle);
+    }
+
+    struct ScenePlaySession::Pending
+    {
+        Clock::time_point                      Started = Clock::now();
+        uint64_t                               Ticket  = 0;
+        std::string                            Path;
+        std::future<Prepared>                  Read;
+        std::shared_ptr<std::atomic<unsigned>> Stage     = std::make_shared<std::atomic<unsigned>>(0);
+        unsigned                               LastStage = 0;
+        Ref<Scene>                             Next;
+        bool                                   Ready     = false;
+        size_t                                 Peak      = 0;
+        float                                  Progress  = 0;
+        size_t                                 Remaining = 0;
+        std::chrono::duration<double>          Idle {};
+        std::optional<SceneSnapshot>           Snapshot;
+    };
+
+    void ScenePlaySession::LoadRequestedScene(Scene& scene, double seconds)
+    {
+        if (m_Simulating)
+            return;
+        auto request = ScriptInput::TakeSceneLoad();
+        if (m_Load && m_Load->Ticket != ScriptInput::Ticket())
+            m_Load.reset();
+        if (!request && !m_Load)
+            return;
+        auto fail = [&](const std::string& cause) {
+            m_LoadError = "SceneManager.Load(" + m_Load->Path + "): " + cause;
+            ScriptEngine::SceneEvent(4, m_Load->Ticket, 0, "", m_LoadError.c_str());
+            if (Log::GetCoreLogger())
+                CORE_ERROR("{}", m_LoadError);
+            m_Load.reset();
+        };
+        try
+        {
+            if (request)
+            {
+                m_Load         = std::make_shared<Pending>();
+                m_Load->Path   = std::move(*request);
+                m_Load->Ticket = ScriptInput::Ticket();
+                m_LoadError.clear();
+                auto file = (m_ProjectRoot / std::filesystem::u8path(m_Load->Path)).lexically_normal();
+                if (m_Load->Ticket)
+                {
+                    if (!SceneReader)
+                        SceneReader = std::make_unique<Reader>();
+                    m_Load->Read = SceneReader->Submit(file, m_Load->Stage);
+                    return;
+                }
+                auto decoded = SceneSerializer::DeserializeChecked(file);
+                if (auto* error = std::get_if<AssetError>(&decoded))
+                    return fail(error->Message);
+                m_Load->Next = std::get<Ref<Scene>>(std::move(decoded));
+            }
+            auto& job = *m_Load;
+            if (!job.Ready)
+            {
+                job.Idle += std::chrono::duration<double>(std::max(0.0, seconds));
+                if (!job.Next || !job.Ticket)
+                {
+                    std::vector<AssetID> roots;
+                    if (job.Ticket)
+                    {
+                        if (job.Read.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                        {
+                            auto stage = job.Stage->load();
+                            if (stage != job.LastStage)
+                            {
+                                job.LastStage = stage;
+                                job.Idle      = {};
+                                ScriptEngine::SceneEvent(1, job.Ticket, .05f * stage, "", "");
+                            }
+                            if (job.Idle >= m_LoadTimeout)
+                                return fail("Scene read timed out");
+                            return;
+                        }
+                        auto prepared = job.Read.get();
+                        if (!prepared.Error.empty())
+                            return fail(prepared.Error);
+                        if (prepared.PluginDocument)
+                        {
+                            auto decoded = SceneSerializer::DeserializeNodeChecked(*prepared.PluginDocument);
+                            if (auto* error = std::get_if<AssetError>(&decoded))
+                                return fail(error->Message);
+                            prepared.Next  = std::get<Ref<Scene>>(std::move(decoded));
+                            prepared.Roots = prepared.Next->GetReferencedAssets();
+                        }
+                        job.Next     = std::move(prepared.Next);
+                        job.Snapshot = std::move(prepared.Snapshot);
+                        roots        = std::move(prepared.Roots);
+                    }
+                    else
+                        roots = job.Next->GetReferencedAssets();
+                    auto* assets = scene.GetAssetManager();
+                    // An editor scene without a manager can introduce new import roots.
+                    // Its first activation is what queues the source import.
+                    if (assets)
+                    {
+                        auto registry = assets->GetRegistry();
+                        for (auto id : roots)
+                            if (!IsBuiltinAsset(id) && !registry->Find(id, assets->GetTarget()))
+                                return fail("Missing asset " + id.ToString());
+                    }
+                    job.Next->SetPrefabAssetManager(assets);
+                    auto& running                        = scene.GetRenderWorld();
+                    auto& incoming                       = job.Next->GetRenderWorld();
+                    incoming.Settings.RayTracing.Enabled = running.Settings.RayTracing.Enabled;
+                    auto device = running.RayMaterials ? running.RayMaterials->Device.lock() : nullptr;
+                    job.Next->BeginLoad(device, true, &roots);
+                    job.Peak = job.Remaining = job.Next->GetLoadState().PendingCount();
+                    job.Idle                 = {};
+                    job.Progress             = .2f;
+                    if (job.Ticket)
+                    {
+                        ScriptEngine::SceneEvent(1, job.Ticket, job.Progress, "", "");
+                        return;
+                    }
+                }
+                auto last = Clock::now();
+                for (;;)
+                {
+                    job.Next->PumpLoad(Clock::now() + std::chrono::milliseconds(2));
+                    auto state = job.Next->GetLoadState();
+                    if (state.HasFailures())
+                        return fail(state.Describe());
+                    if (state.IsReady())
+                        break;
+                    if (!scene.GetAssetManager())
+                        return fail("No asset manager " + state.Describe());
+                    auto remaining = state.PendingCount();
+                    if (remaining != job.Remaining)
+                    {
+                        job.Remaining = remaining;
+                        job.Idle      = {};
+                    }
+                    if (job.Idle >= m_LoadTimeout)
+                        return fail("Scene load timed out: " + state.Describe());
+                    if (job.Ticket)
+                    {
+                        job.Peak = std::max(job.Peak, remaining);
+                        if (job.Peak)
+                            job.Progress = std::max(job.Progress, .9f - .7f * float(remaining) / float(job.Peak));
+                        ScriptEngine::SceneEvent(1, job.Ticket, job.Progress, "", "");
+                        return;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    auto now = Clock::now();
+                    job.Idle += now - last;
+                    last = now;
+                }
+
+                if (!job.Snapshot)
+                    job.Snapshot = job.Next->Capture();
+                job.Ready = true;
+                if (job.Ticket)
+                    ScriptEngine::SceneEvent(1, job.Ticket, 1, "", "");
+            }
+            if (job.Ticket && !ScriptInput::Activated())
+                return;
+        }
+        catch (const std::exception& ex)
+        {
+            return fail(ex.what());
+        }
+
+        auto       job           = std::move(m_Load);
+        auto&      loaded        = *job->Snapshot;
+        const auto start         = Clock::now();
+        scene.m_CreationReported = false;
+        scene.m_UnloadCreations  = 0;
+        ScriptEngine::SceneEvent(2, job->Ticket, 1, "", "");
+        scene.EndSceneEntities();
+        OmitSurvivors(scene, loaded);
+        scene.SetTimeScale(1);
+        scene.OnRuntimeResume();
+        scene.m_PhysicsSingleStep = false;
+        scene.ScriptLines.clear();
+        scene.GetDebugDraw().BeginFrame();
+        // Flush removals before an incoming body can reuse the same UUID and
+        // inherit a retiring actor's cached velocities.
+        if (auto* world = scene.GetPhysicsWorld())
+            world->SynchronizeChanges();
+        scene.m_LoadRequests.Items.clear();
+        scene.m_QueuedPrefabProducts.clear();
+        const auto removed = Clock::now();
+        scene.AdoptRayMaterials(*job->Next);
+        scene.AppendSnapshot(loaded);
+        scene.GetVfxWorld().TransferPrewarmFrom(job->Next->GetVfxWorld());
         scene.UI().Reset();
-        scene.BeginRuntime({});
-        m_LoadedScene = std::move(*request);
-        m_LoadError.clear();
+        scene.RuntimePath = job->Path;
+        ScriptEngine::SceneEvent(0, job->Ticket, 1, job->Path.c_str(), loaded.Name.c_str());
+        const auto installed = Clock::now();
+        if (auto* world = scene.GetPhysicsWorld())
+            world->SynchronizeChanges();
+        const auto physics = Clock::now();
+        scene.StartRuntimeEntities(true);
+        scene.m_Continuing.clear();
+        m_LoadedScene = job->Path;
         ++m_SceneLoads;
+        ScriptEngine::SceneEvent(3, job->Ticket, 1, job->Path.c_str(), loaded.Name.c_str());
+        const auto end = Clock::now();
+        m_Times        = {Milliseconds(start, removed),
+                          Milliseconds(removed, installed),
+                          Milliseconds(installed, physics),
+                          Milliseconds(physics, end),
+                          Milliseconds(start, end)};
+        if (Log::GetCoreLogger())
+            CORE_INFO("Loaded {} in {:.2f} ms (switch {:.2f} ms, remove {:.2f}, install {:.2f}, physics {:.2f}, "
+                      "scripts/media {:.2f})",
+                      job->Path,
+                      Milliseconds(job->Started, end),
+                      m_Times.Total,
+                      m_Times.Remove,
+                      m_Times.Install,
+                      m_Times.Physics,
+                      m_Times.Scripts);
     }
 
     void ScenePlaySession::Reset()
     {
         if (m_Scene)
             m_Scene->UI().Reset();
+        m_Load.reset();
         m_UIInput = {};
         m_LoadedScene.clear();
         m_LoadError.clear();
         m_SceneLoads = 0;
+        m_Times      = {};
         m_LastPointer.reset();
         ScriptInput::Reset();
         m_State = State::Edit;

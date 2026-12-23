@@ -372,12 +372,15 @@ namespace Kans
         if ((!playing && !preview) ||
             (m_Registry.view<SpringBoneComponent>().empty() && m_Registry.view<ClothComponent>().empty()))
             return;
-        m_SpringRenderRotations.clear();
+        if (m_Continuing.empty())
+            m_SpringRenderRotations.clear();
         PrepareMotionSnapshot();
         auto&      snapshot = *m_SpringBoneUpdate;
         const bool paused   = playing && m_PhysicsPaused && !m_PhysicsSingleStep;
         for (auto h : m_Registry.view<SpringBoneComponent>())
         {
+            if (m_Continuing.count(h))
+                continue;
             Entity owner {h, this};
             auto&  c = owner.GetComponent<SpringBoneComponent>();
             if (!c.Runtime)

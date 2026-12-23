@@ -31,6 +31,7 @@ namespace Kans
 
         State GetState() const { return m_State; }
         bool IsActive() const { return m_State != State::Edit; }
+        static void ShutdownReader();
         void Play(Scene& scene);
         // Like Play, but without scripts: physics (with animation, timelines and audio) runs from
         // the edit state, and Stop restores it. Resumes a paused session of either kind.
@@ -54,15 +55,13 @@ namespace Kans
             return Update(scene, ts);
         }
 
-        // Runtime scene changes (SceneManager.Load). A script asks for a scene by its path relative
-        // to the project root; the session switches at the end of that frame, after every script's
-        // Update and the rest of the scene update, as Godot defers change_scene and Unity applies
-        // LoadScene on the next frame. The switch stops the running scene (OnRuntimeStop: scripts
-        // end, physics and audio stop) and starts the loaded one the way Play does, in the same Scene
-        // object and the same play session: play mode and the play clock continue, static C# state
-        // stays. The edit-time scene is never written: like Unity's play mode, Stop restores the
-        // snapshot taken when Play began, whichever scenes were loaded since. The replacement is
-        // loaded before stopping the current scene. A load failure keeps it running and records LastLoadError.
+        // Requests switch at frame end. Stop restores the snapshot taken before Play.
+        void SetInitialScene(std::filesystem::path path) { m_InitialScene = std::move(path); }
+        struct SwitchTimes
+        {
+            double Remove = 0, Install = 0, Physics = 0, Scripts = 0, Total = 0;
+        };
+        SwitchTimes                  GetSwitchTimes() const { return m_Times; }
         void SetProjectRoot(std::filesystem::path root) { m_ProjectRoot = std::move(root); }
         const std::filesystem::path& GetProjectRoot() const { return m_ProjectRoot; }
         // The scene loaded last during this session (project-relative; empty: still the edited one).
@@ -76,10 +75,14 @@ namespace Kans
         static constexpr float FixedStep = 1.0f / 60.0f;
 
     private:
+        struct Pending;
+        std::shared_ptr<Pending>            m_Load;
+        SwitchTimes                         m_Times;
+        std::filesystem::path               m_InitialScene;
         void Reset();
         bool         UpdateSession(Scene& scene, TimeStep ts);
         void FeedScriptMouse();
-        void LoadRequestedScene(Scene& scene);
+        void                                LoadRequestedScene(Scene& scene, double seconds);
         void                                Start(Scene& scene, bool simulate);
         std::chrono::steady_clock::duration m_LoadTimeout = std::chrono::seconds(120);
         UIInputState m_UIInput;

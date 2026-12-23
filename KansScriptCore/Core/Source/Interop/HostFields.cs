@@ -23,9 +23,9 @@ public static unsafe partial class Host
     private static Table Describe(string name)
     {
         if (tables.TryGetValue(name, out var table)) return table;
-        var fields = s_Registry!.Fields(name);
+        var fields = FieldsFor(name);
         object? sample = null;
-        try { if (fields.Length > 0) sample = s_Registry.Create(name); }
+        try { if (fields.Length > 0) sample = s_Registry!.Create(name); }
         catch (Exception ex) { Error(ex, null, name); }
         return tables[name] = new(fields, ScriptField.CaptureAll(sample, fields));
     }
@@ -110,6 +110,13 @@ public static unsafe partial class Host
             catch (Exception ex) { Error(ex,i.Owner,i.Class); enabled = false; }
             saved.Add(new(i.Owner.ID,i.ID,i.Class,enabled,i.Awake,i.Started,i.Rank,values));
         }
+        foreach (var i in services)
+        {
+            string values = "{}";
+            try { values = ScriptField.CaptureAll(i.Target, FieldsFor(i.Class)).ToJsonString(); }
+            catch (Exception ex) { Error(ex, null, i.Class); }
+            saved.Add(new(0,0,i.Class,!i.Failed,true,true,0,values));
+        }
         return saved;
     }
 
@@ -118,6 +125,7 @@ public static unsafe partial class Host
         UI.SetPlaying(true);
         foreach (var item in saved)
         {
+            if (item.Owner == 0) continue;
             try
             {
                 var i = Attach(item.Owner,item.Name,item.Slot,item.Enabled);
@@ -136,6 +144,7 @@ public static unsafe partial class Host
         foreach (var i in ordered)
             try { ApplyPending(i); }
             catch (Exception ex) { Fail(i,ex); }
+        StartServices(saved);
         foreach (var i in ordered) Activate(i);
     }
 }

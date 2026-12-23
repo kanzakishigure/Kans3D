@@ -66,7 +66,7 @@ namespace Kans
             {
                 // Roots can also be legacy part IDs. Their typed callers resolve these
                 // after the Model product has been loaded.
-                if (dependency && id != SixWaySmokeShaderID() && id != SixWaySmokeMaterialID())
+                if (dependency && !IsBuiltinAsset(id))
                     resources.emplace_back(id, AssetType::None);
                 return;
             }

@@ -1,4 +1,3 @@
-#include "../CaptureControls.h"
 #include "HierarchyPanel.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -8,10 +7,12 @@
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/SceneClipboard.h"
+#include "../CaptureControls.h"
 #include "Components/ComponentRegistry.h"
 #include "KansEditorCore/EditorVisibilityStore.h"
 #include "KansEditorCore/Panels/HierarchyVisibility.h"
 #include "UI/EditorIcons.h"
+#include "UI/PropertyGrid.h"
 #include "UI/Widgets.h"
 
 namespace Kans
@@ -236,8 +237,20 @@ namespace Kans
         if (!m_Order.empty())
             m_LastOrder = m_Order;
         m_Order.clear();
+        std::vector<Entity> persistent;
         for (Entity root : roots)
-            if (filtering ? m_Matches[uint64_t(root.GetUUID())] : m_Shown[uint64_t(root.GetUUID())])
+        {
+            if (!(filtering ? m_Matches[uint64_t(root.GetUUID())] : m_Shown[uint64_t(root.GetUUID())]))
+                continue;
+            if (m_Scene->IsPersistent(root))
+                persistent.push_back(root);
+            else
+                DrawEntity(root);
+        }
+        if (!persistent.empty() &&
+            PropertyGrid::GroupHeading(
+                "Persistent", filtering || (m_Reveal && m_Scene->IsPersistent(m_Scene->GetEntityByUUID(m_Reveal)))))
+            for (Entity root : persistent)
                 DrawEntity(root);
         m_Reveal = 0;
         if (roots.empty())

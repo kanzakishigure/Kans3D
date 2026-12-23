@@ -35,7 +35,12 @@ enum class SceneOp : uint32_t
     AnimatorEnabled,
     PhysicsMask,
     RecordRebuild,
-    ScriptOrder, Render, MainCamera
+    ScriptOrder,
+    Render,
+    MainCamera,
+    LoadAsync,
+    LoadControl,
+    Persistent
 };
 
 template<class T>
@@ -81,6 +86,19 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
             auto camera = scene.GetCameraEntity();
             return camera ? uint64_t(camera.GetUUID()) : 0;
         }
+        if (op == SceneOp::LoadAsync)
+            return ScriptInput::QueueAsync(text, arg, capacity != 0);
+        if (op == SceneOp::LoadControl)
+        {
+            ScriptInput::Control(arg, capacity != 0);
+            return 1;
+        }
+        if (op == SceneOp::Persistent)
+        {
+            if (capacity)
+                scene.SetPersistent(e, arg != 0);
+            return scene.IsPersistent(e);
+        }
         if (op == SceneOp::ScriptOrder)
         {
             const auto& order = ScriptEngine::ScriptOrder();
@@ -114,6 +132,9 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
             scene.ScriptLines.push_back(line);
             return 1;
         }
+        if ((op == SceneOp::Create || op == SceneOp::Instantiate || op == SceneOp::Clone) &&
+            !scene.AllowScriptCreation())
+            return 0;
         if (op == SceneOp::Create || op == SceneOp::Instantiate)
         {
             if (id && !e)

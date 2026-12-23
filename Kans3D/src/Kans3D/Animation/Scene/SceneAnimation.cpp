@@ -542,6 +542,8 @@ namespace Kans
         bool updatedPose = false;
         for (auto handle : m_Registry.view<AnimatorComponent>())
         {
+            if (m_Continuing.count(handle))
+                continue;
             Entity root {handle, this};
             auto&  a = root.GetComponent<AnimatorComponent>();
             const bool external = a.ClockSource != AnimatorClockSource::Game;

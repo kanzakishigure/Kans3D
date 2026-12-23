@@ -31,7 +31,8 @@ namespace Kans
         Scripting::ManagedApi                  s_Api;
         Scripting::NativeApi                   s_Native;
         Scripting::InitializeFn                s_Initialize  = nullptr;
-        Scene*                                 s_Scene       = nullptr;
+        // Only the Play thread owns managed callbacks. Detached reader scenes must see no context.
+        thread_local Scene*                    s_Scene       = nullptr;
         bool                                   s_Initialized = false;
         ScriptBackend                          s_Backend     = ScriptBackend::Disabled;
         std::unordered_map<uint64_t, uint32_t> s_PhysicsMasks, s_EventMasks;
@@ -337,7 +338,22 @@ namespace Kans
         ScriptTimeline::Reset();
         scene->UI().Reset();
         s_Scene = scene;
+        SceneEvent(0, 0, 0, scene->RuntimePath.c_str(), scene->GetName().c_str());
         s_Api.SetPlaying(1);
+        BindScene(scene);
+        SceneEvent(3, 0, 1, scene->RuntimePath.c_str(), scene->GetName().c_str());
+    }
+
+    void ScriptEngine::SceneEvent(int kind, uint64_t ticket, float progress, const char* path, const char* detail)
+    {
+        if (s_Scene && s_Api.SceneEvent)
+            s_Api.SceneEvent(kind, ticket, progress, path, detail);
+    }
+
+    void ScriptEngine::BindScene(Scene* scene)
+    {
+        if (s_Scene != scene)
+            return;
         for (auto entity : scene->GetRootEntities())
             CreateTree(scene, entity);
         HierarchyChanged(*scene);

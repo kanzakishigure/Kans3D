@@ -13,6 +13,8 @@ namespace Kans::ScriptInput
     {
         ScriptMouseFrame           s_Mouse;
         std::optional<std::string> s_SceneLoad;
+        uint64_t                   s_Ticket   = 0;
+        bool                       s_Activate = false;
 
         constexpr int MouseBase = 350, PadBase = 358, PadStride = 16;
         using Buttons = std::bitset<PadBase + 4 * PadStride>;
@@ -319,6 +321,7 @@ namespace Kans::ScriptInput
     const ScriptMouseFrame& Mouse() { return s_Mouse; }
     void                    Reset()
     {
+        s_Ticket              = 0;
         Cursor(0);
         supplied = false;
         previousPointer.reset();
@@ -331,7 +334,33 @@ namespace Kans::ScriptInput
         s_Mouse               = {};
         s_SceneLoad.reset();
     }
-    void                       RequestSceneLoad(std::string path) { s_SceneLoad = std::move(path); }
+    void RequestSceneLoad(std::string path)
+    {
+        s_Ticket    = 0;
+        s_SceneLoad = std::move(path);
+    }
+    int QueueAsync(const char* path, uint64_t ticket, bool activate)
+    {
+        if (LoadScene(path) != 1)
+            return 0;
+        s_Ticket   = ticket;
+        s_Activate = activate;
+        return 1;
+    }
+    uint64_t Ticket() { return s_Ticket; }
+    bool     Activated() { return s_Activate; }
+    void     Control(uint64_t ticket, bool activate)
+    {
+        if (!ticket || ticket != s_Ticket)
+            return;
+        if (activate)
+            s_Activate = true;
+        else
+        {
+            s_SceneLoad.reset();
+            s_Ticket = 0;
+        }
+    }
     std::optional<std::string> TakeSceneLoad()
     {
         auto r = std::move(s_SceneLoad);

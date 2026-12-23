@@ -4,8 +4,19 @@
 namespace Kans
 {
     const ComponentRegistry& ComponentRegistry::Get() { return Runtime(); }
-    ComponentRegistry&       ComponentRegistry::Runtime()
+    namespace
     {
+        thread_local ComponentRegistry* ReaderRegistry = nullptr;
+    }
+    void ComponentRegistry::IsolateReaderThread()
+    {
+        static thread_local ComponentRegistry empty;
+        ReaderRegistry = &empty;
+    }
+    ComponentRegistry& ComponentRegistry::Runtime()
+    {
+        if (ReaderRegistry)
+            return *ReaderRegistry;
         static ComponentRegistry registry;
         return registry;
     }

@@ -660,6 +660,7 @@ namespace Kans
             m_EditPending = false;
             // SceneManager.Load paths are relative to the project root.
             std::error_code error;
+            m_Play.SetInitialScene(m_ScenePath);
             m_Play.SetProjectRoot(m_AssetImports ? m_AssetImports->GetConfig().RootDirectory : std::filesystem::current_path(error));
         }
         const bool starting = !m_Play.IsActive();

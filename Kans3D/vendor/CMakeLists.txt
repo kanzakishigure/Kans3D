@@ -111,6 +111,7 @@ target_include_directories(VulkanMemoryAllocator SYSTEM INTERFACE
 # EnTT — Header-only INTERFACE library
 # ============================================================
 add_library(EnTT INTERFACE)
+target_compile_definitions(EnTT INTERFACE ENTT_USE_ATOMIC)
 target_include_directories(EnTT INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/entt/include)
 
 # ============================================================

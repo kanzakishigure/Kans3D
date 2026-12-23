@@ -261,6 +261,51 @@ namespace Kans::PropertyGrid
 
     // ---------------------------------------------------------------------- groups
 
+    static void DrawGroupBand(ImVec2 at, float width, float height, bool hovered, bool open, int level)
+    {
+        const auto& p    = EditorTheme::Colors();
+        auto*       draw = ImGui::GetWindowDrawList();
+        {
+            // A band one step lighter than the card; nested bands step back towards it.
+
+            const ImVec4 band = hovered ? p.Pressed : Mix(p.Hover, p.Raised, std::min(0.6f, 0.3f * level));
+            draw->AddRectFilled(
+                {at.x - Px(4.0f), at.y}, {at.x + width + Px(4.0f), at.y + height}, ImGui::GetColorU32(band), Px(3.0f));
+        }
+
+        float x = at.x + Px(2.0f);
+        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.75f);
+        draw->AddText({x, at.y + (height - ImGui::GetFontSize()) * 0.5f},
+                      ImGui::GetColorU32(p.TextDim),
+                      open ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT);
+        ImGui::PopFont();
+    }
+
+    bool GroupHeading(const char* title, bool reveal)
+    {
+        ImGui::PushID(title);
+        auto* storage = ImGui::GetStateStorage();
+        auto  key     = ImGui::GetID("##open");
+        bool  open    = storage->GetBool(key, true);
+        CaptureControls::Record(title, key);
+        auto  at     = ImGui::GetCursorScreenPos();
+        float width  = ImGui::GetContentRegionAvail().x;
+        float height = ImGui::GetFrameHeight();
+        if (ImGui::InvisibleButton("##heading", {width, height}))
+            open = !open;
+        if (reveal)
+            open = true;
+        storage->SetBool(key, open);
+        DrawGroupBand(at, width, height, ImGui::IsItemHovered(), open, 0);
+        ImGui::PushFont(Bold(), 0.f);
+        ImGui::GetWindowDrawList()->AddText({at.x + Px(18.f), at.y + (height - ImGui::GetFontSize()) * .5f},
+                                            ImGui::GetColorU32(EditorTheme::Colors().Text),
+                                            title);
+        ImGui::PopFont();
+        ImGui::PopID();
+        return open;
+    }
+
     bool BeginGroup(const char* title, bool* enabled, bool* toggled, bool defaultOpen)
     {
         ImGui::PushID(title);
@@ -317,20 +362,9 @@ namespace Kans::PropertyGrid
         if (g.Recording)
             g.Recorded.push_back({true, std::string(title, ImGui::FindRenderedTextEnd(title)), int(g.Groups.size()), g.HeadingMin, g.HeadingMax, 0.0f});
         auto*      draw    = ImGui::GetWindowDrawList();
-        {
-            // A band one step lighter than the card; nested bands step back towards it.
-            const int    level = int(g.Groups.size()) - 1;
-            const ImVec4 band  = hovered ? p.Pressed : Mix(p.Hover, p.Raised, std::min(0.6f, 0.3f * level));
-            draw->AddRectFilled(
-                {at.x - Px(4.0f), at.y}, {at.x + width + Px(4.0f), at.y + height}, ImGui::GetColorU32(band), Px(3.0f));
-        }
+        DrawGroupBand(at, width, height, hovered, open, int(g.Groups.size()) - 1);
         const float textY = at.y + (height - ImGui::GetFontSize()) * 0.5f;
-        float       x     = at.x + Px(2.0f);
-        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.75f);
-        draw->AddText({x, at.y + (height - ImGui::GetFontSize()) * 0.5f}, ImGui::GetColorU32(p.TextDim),
-                      open ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT);
-        ImGui::PopFont();
-        x += Px(16.0f);
+        float       x     = at.x + Px(18.f);
         if (enabled)
         {
             // The feature toggle sits on the heading, before the title.

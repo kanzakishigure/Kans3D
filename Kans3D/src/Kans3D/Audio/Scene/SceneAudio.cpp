@@ -306,7 +306,7 @@ namespace Kans
         m_AudioZones.reserve(m_Registry.view<AudioReverbZoneComponent>().size());
         UpdateAudioListeners(0);
         for (auto handle : m_Registry.view<AudioSourceComponent>())
-            if (m_Registry.get<AudioSourceComponent>(handle).PlayOnStart)
+            if (!m_Continuing.count(handle) && m_Registry.get<AudioSourceComponent>(handle).PlayOnStart)
                 PlayAudioSource({handle, this});
         UpdateMusicSets();
     }

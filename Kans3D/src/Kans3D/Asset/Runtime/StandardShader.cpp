@@ -31,6 +31,10 @@ namespace Kans
         }();
         return asset;
     }
+    bool IsBuiltinAsset(AssetID id)
+    {
+        return IsStandardShader(id) || id == SixWaySmokeShaderID() || id == SixWaySmokeMaterialID();
+    }
     bool IsStandardShader(AssetID id) { return !id.IsValid() || id == StandardShaderID(); }
 
     const ShaderData& GetStandardShader(bool particle, bool volume)

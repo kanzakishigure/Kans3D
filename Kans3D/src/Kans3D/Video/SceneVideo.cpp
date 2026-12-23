@@ -145,6 +145,8 @@ namespace Kans
                 continue;
             }
             auto& playback = (it++)->second;
+            if (m_Continuing.count(entt::entity(entity)))
+                continue;
             if (!IsEntityActive(entity))
                 continue;
             const auto& component = entity.GetComponent<VideoPlayerComponent>();

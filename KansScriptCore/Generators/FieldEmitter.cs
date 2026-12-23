@@ -34,7 +34,7 @@ namespace Kans.Generators
             private string Members(INamedTypeSymbol type, int depth)
             {
                 var hierarchy = new Stack<INamedTypeSymbol>();
-                for (var t = type; t != null && t.ToDisplayString() is not ("Kans.Script" or "Kans.Entity" or "object" or "System.ValueType"); t = t.BaseType)
+                for (var t = type; t != null && t.ToDisplayString() is not ("Kans.GameService" or "Kans.Script" or "Kans.Entity" or "object" or "System.ValueType"); t = t.BaseType)
                     hierarchy.Push(t);
                 var list = new StringBuilder("new ScriptField[]{");
                 foreach (var owner in hierarchy)

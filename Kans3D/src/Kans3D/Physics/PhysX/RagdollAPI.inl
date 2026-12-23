@@ -5,6 +5,8 @@ void PhysicsWorld::CaptureRagdollTargets(double frameSeconds)
     i.RagdollFrameDuration = frameSeconds;
     for (auto h : i.Owner.m_Registry.view<RagdollComponent, AnimatorComponent>())
     {
+        if (i.Owner.m_Continuing.count(h))
+            continue;
         Entity      e {h, &i.Owner};
         const auto& a = e.GetComponent<AnimatorComponent>();
         if (!a.Player)

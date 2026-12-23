@@ -42,6 +42,8 @@ namespace Kans.Interop
         internal JsonObject Info = new();
         internal Func<object?, JsonObject> Capture = null!;
         internal Action<object, JsonNode?> Apply = null!;
+        internal Action<object>? ClearDestroyed;
+        private static bool Destroyed(object? value) => value is Entity { ID: 0 } or Component { Entity.ID: 0 };
 
         public static ScriptField Make<T>(string name, string[] aliases, bool hidden, string header,
             string tooltip, double? from, double? to, FieldCodec<T> codec, Func<object,T> get, Action<object,T> set)
@@ -55,7 +57,15 @@ namespace Kans.Interop
             info["to"] = to;
             return new ScriptField { Name = name, Aliases = aliases, Info = info,
                 Capture = o => new JsonObject { ["type"] = codec.Type, ["value"] = codec.Write(o == null ? default! : get(o)) },
-                Apply = (o,n) => set(o,codec.Read(n)) };
+                Apply = (o,n) => set(o,codec.Read(n)),
+                ClearDestroyed = !codec.Type.Contains("ref:", StringComparison.Ordinal) ? null : o =>
+                {
+                    var value = get(o);
+                    if (Destroyed(value)) set(o, default!);
+                    else if (value is System.Collections.IList list)
+                        for (int n = 0; n < list.Count; ++n)
+                            if (Destroyed(list[n])) list[n] = null;
+                } };
         }
 
         internal JsonNode? Stored(JsonObject values)

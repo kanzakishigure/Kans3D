@@ -419,19 +419,21 @@ namespace Kans
         return state;
     }
 
-    void Scene::QueueReferencedProducts()
+    void Scene::QueueReferencedProducts(const std::vector<AssetID>* prepared)
     {
         if (!m_PrefabAssets)
             return;
         auto scope            = TrackLoadRequests();
         m_PrefabLoadExpansion = m_PrefabExpansion;
-        const auto roots      = GetReferencedAssets();
+        const auto roots      = prepared ? *prepared : GetReferencedAssets();
         m_PrefabAssets->RequestProducts(roots);
         m_VfxWorld->QueuePrewarm(roots);
         m_QueueRayMaterials = m_RenderWorld->RayMaterials && !roots.empty();
     }
 
-    void Scene::BeginLoad(std::shared_ptr<RenderHardware::Device> device, bool prewarmVfx)
+    void Scene::BeginLoad(std::shared_ptr<RenderHardware::Device> device,
+                          bool                                    prewarmVfx,
+                          const std::vector<AssetID>*             prepared)
     {
         auto& warm = m_RenderWorld->RayMaterials;
         if (!device && warm)
@@ -446,7 +448,7 @@ namespace Kans
         }
         if (prewarmVfx)
             m_VfxWorld->SetPrewarmDevice(device ? std::move(device) : RenderHardware::FindSharedDevice());
-        QueueReferencedProducts();
+        QueueReferencedProducts(prepared);
     }
 
     void Scene::PumpLoad(std::chrono::steady_clock::time_point deadline)
@@ -798,6 +800,27 @@ namespace Kans
         siblings.push_back(uuid);
         return entity;
     }
+    bool Scene::IsPersistent(Entity entity) const
+    {
+        if (!entity || m_Persistent.empty())
+            return false;
+        while (auto parent = GetParent(entity))
+            entity = parent;
+        return m_Persistent.count(entity.GetUUID()) != 0;
+    }
+
+    void Scene::SetPersistent(Entity entity, bool value)
+    {
+        if (!entity)
+            return;
+        while (auto parent = GetParent(entity))
+            entity = parent;
+        if (value)
+            m_Persistent.insert(entity.GetUUID());
+        else
+            m_Persistent.erase(entity.GetUUID());
+    }
+
     void Scene::DestroyEntity(Entity entity)
     {
         const auto handle = entt::entity(entity);
@@ -874,6 +897,7 @@ namespace Kans
                 m_PhysicsWorld->NotifyJointRemoved(id);
             m_PhysicsWorld->NotifyTopologyChanged(entity);
         }
+        m_Persistent.erase(id);
         m_EntityMap.erase(id);
         m_ChildBounds.erase(entt::entity(entity));
         m_Registry.destroy(entity);
@@ -1401,11 +1425,25 @@ namespace Kans
         m_PhysicsPaused = m_PhysicsSingleStep = false;
         m_IKPreviewPhysics.reset();
         m_PhysicsWorld                        = std::make_unique<PhysicsWorld>(*this, GetPhysicsSettings());
-        StartAudio();
         m_VideoPlayers.clear();
-        m_VfxWorld->Start();
+        StartRuntimeEntities(false);
+    }
+
+    void Scene::StartRuntimeEntities(bool switching)
+    {
+        auto requests = TrackLoadRequests();
+        StartAudio();
+        if (switching)
+            m_VfxWorld->Tick(0);
+        else
+            m_VfxWorld->Start();
         if (m_RuntimeOptions.RunScripts && ScriptEngine::IsInitialized())
-            ScriptEngine::OnRuntimeStart(this);
+        {
+            if (switching)
+                ScriptEngine::BindScene(this);
+            else
+                ScriptEngine::OnRuntimeStart(this);
+        }
         const bool springBones = !m_Registry.view<SpringBoneComponent>().empty() ||
                                  !m_Registry.view<ClothComponent>().empty() ||
                                  !m_Registry.view<RagdollComponent>().empty();
@@ -1414,7 +1452,8 @@ namespace Kans
         m_PhysicsWorld->CaptureRagdollTargets(0);
         std::vector<UUID> timelines;
         for (auto h : m_Registry.view<TimelinePlayerComponent>())
-            timelines.push_back(m_Registry.get<IDComponent>(h).ID);
+            if (!m_Continuing.count(h))
+                timelines.push_back(m_Registry.get<IDComponent>(h).ID);
         for (auto id : timelines)
             if (auto e = GetEntityByUUID(id);
                 e && e.GetComponent<TimelinePlayerComponent>().PlayOnStart && PrepareTimeline(e))
@@ -1423,7 +1462,7 @@ namespace Kans
                 player->Play();
             }
         for (auto handle : m_Registry.view<VideoPlayerComponent>())
-            if (m_Registry.get<VideoPlayerComponent>(handle).PlayOnStart)
+            if (!m_Continuing.count(handle) && m_Registry.get<VideoPlayerComponent>(handle).PlayOnStart)
                 PlayVideo(Entity {handle, this});
         UpdateVideoPlayers(0);
         if (springBones)
@@ -1445,6 +1484,8 @@ namespace Kans
 
     void Scene::OnRuntimeStop()
     {
+        m_Persistent.clear();
+        RuntimePath.clear();
         m_VideoPlayers.clear();
         ResetTransformConstraints();
         m_VfxWorld->Clear();

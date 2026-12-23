@@ -33,6 +33,7 @@ namespace Kans
     [[nodiscard]] AssetID                      SixWaySmokeMaterialID();
     [[nodiscard]] Ref<const MaterialDataAsset> GetSixWaySmokeMaterialAsset();
     [[nodiscard]] bool                         IsStandardShader(AssetID id);
+    [[nodiscard]] bool                         IsBuiltinAsset(AssetID id);
     // Compiled and reflected once on the CPU; requires no graphics context.
     [[nodiscard]] const ShaderData&          GetStandardShader(bool particle = false, bool volume = false);
     [[nodiscard]] Ref<const ShaderDataAsset> GetStandardShaderAsset();

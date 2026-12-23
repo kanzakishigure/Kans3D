@@ -39,15 +39,46 @@ internal enum SceneOp : uint
     AnimatorEnabled,
     PhysicsMask,
     RecordRebuild,
-    ScriptOrder, Render, MainCamera
+    ScriptOrder, Render, MainCamera, LoadAsync, LoadControl, Persistent
 }
 
 public static unsafe partial class Scene
 {
     private static readonly Dictionary<ulong, Entity> cache = new();
     internal static void Register(Entity entity) => cache[entity.ID] = entity;
-    internal static void Clear() { cache.Clear(); SettingText.Clear(); InputAction.ResetState(); }
-    internal static void Forget(ulong id) { cache.Remove(id); SettingText.Forget(id); }
+    internal sealed class Identity(ulong id)
+    {
+        internal ulong Value = id;
+        internal readonly int Hash = id.GetHashCode();
+        internal bool Unloaded;
+    }
+    internal static bool Unloading, LostReferences;
+    private static readonly Dictionary<ulong, Identity> identities = new();
+    internal static Identity IdentityFor(ulong id)
+    {
+        if (!identities.TryGetValue(id, out var key)) identities[id] = key = new(id);
+        return key;
+    }
+    internal static void Clear()
+    {
+        foreach (var key in identities.Values) key.Value = 0;
+        identities.Clear();
+        Unloading = LostReferences = false;
+        cache.Clear();
+        SettingText.Clear();
+        InputAction.ResetState();
+    }
+    internal static void Forget(ulong id)
+    {
+        cache.Remove(id);
+        SettingText.Forget(id);
+        if (identities.Remove(id, out var key))
+        {
+            key.Value = 0;
+            key.Unloaded = Unloading;
+            LostReferences = true;
+        }
+    }
     internal static Entity? Resolve(ulong id)
     {
         if (id == 0)
@@ -129,6 +160,12 @@ public static unsafe partial class Scene
 
 public unsafe partial class Entity : IEquatable<Entity>
 {
+    /// <summary>Preserves this root and its descendants across loads. Setting this on a child applies to its root.</summary>
+    public bool Persistent
+    {
+        get => Scene.Call(SceneOp.Persistent, ID) != 0;
+        set => Scene.Call(SceneOp.Persistent, ID, value ? 1UL : 0, size: 1);
+    }
     public Transform Transform => m_Transform;
     public bool IsPrefabInstance => SourcePrefab.IsValid;
     public AssetHandle SourcePrefab
@@ -169,10 +206,12 @@ public unsafe partial class Entity : IEquatable<Entity>
         set => Scene.Text(SceneOp.Rename, value, ID);
     }
     public Entity? FindChild(string name) => Scene.Resolve(Scene.Text(SceneOp.FindChild, name, ID));
-    public bool Equals(Entity? other) => other is not null && ID == other.ID;
+    public bool Equals(Entity? other) => other is not null && ReferenceEquals(identity, other.identity);
     public override bool Equals(object? other) => other is Entity e && Equals(e);
-    public override int GetHashCode() => ID.GetHashCode();
-    public static bool operator ==(Entity? a, Entity? b) => a is null ? b is null : a.Equals(b);
+    public override int GetHashCode() => identity?.Hash ?? 0;
+    public static bool operator ==(Entity? a, Entity? b) =>
+        a is null ? b is null || b.identity?.Unloaded == true :
+        b is null ? a.identity?.Unloaded == true : a.Equals(b);
     public static bool operator !=(Entity? a, Entity? b) => !(a == b);
 }
 

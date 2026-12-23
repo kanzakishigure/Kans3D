@@ -44,16 +44,25 @@ namespace Kans.Generators
         private static bool InheritsEntity(INamedTypeSymbol? type)
         {
             for (var parent = type?.BaseType; parent != null; parent = parent.BaseType)
-                if (parent.ToDisplayString() is "Kans.Entity" or "Kans.Script") return true;
+                if (parent.ToDisplayString() is "Kans.Entity" or "Kans.Script" or "Kans.GameService") return true;
             return false;
         }
 
         private static void EmitRegistry(SourceProductionContext output, ImmutableArray<INamedTypeSymbol?> classes)
         {
+            bool Service(INamedTypeSymbol? type)
+            {
+                for (var t = type?.BaseType; t != null; t = t.BaseType)
+                    if (t.ToDisplayString() == "Kans.GameService") return true;
+                return false;
+            }
+            var services = classes.Where(Service).Select(t => t!.ToDisplayString()).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToArray();
             var names = classes.Select(c => c!.ToDisplayString()).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToArray();
             var source = new StringBuilder("#nullable enable\nusing global::Kans.Interop;\nusing global::System.Text.Json.Nodes;\nusing global::System.Runtime.CompilerServices;\nnamespace Kans.Generated { public sealed class ScriptRegistry : global::Kans.Interop.IScriptRegistry {\n");
             source.Append("public string[] Names { get; } = new string[] { ");
-            foreach (string name in names) source.Append('"').Append(name).Append("\",");
+            foreach (string name in names.Except(services)) source.Append('"').Append(name).Append("\",");
+            source.Append("};\npublic string[] ServiceNames { get; } = new string[] { ");
+            foreach (string name in services) source.Append('"').Append(name).Append("\",");
             source.Append("};\npublic object? Create(string name) => name switch {\n");
             foreach (string name in names)
                 source.Append('"').Append(name).Append("\" => new global::").Append(name).Append("(),\n");

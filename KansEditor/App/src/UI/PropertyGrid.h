@@ -33,6 +33,8 @@ namespace Kans::PropertyGrid
     bool BeginCard(const char* id, const char* icon, const char* title, const CardOptions& options = {});
     void EndCard();
 
+    bool GroupHeading(const char* title, bool reveal);
+
     // ---- Groups inside a card ----
 
     // A heading band; rows inside are separated by hairlines, and a group opened inside another

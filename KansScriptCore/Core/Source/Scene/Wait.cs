@@ -97,11 +97,13 @@ public static class Timer
     public static TimerHandle Every(double seconds, Action action, bool unscaled = false, Script? owner = null)
         => Start(seconds, action, unscaled, owner, true);
     private static TimerHandle Start(double seconds, Action action, bool real, Script? owner, bool repeat)
+        => Start(seconds, action, real, owner?.Lifetime ?? Scheduler.Current, repeat);
+    internal static TimerHandle Start(double seconds, Action action, bool real, PlayContext context, bool repeat)
     {
         if (!double.IsFinite(seconds) || seconds < 0 || (repeat && seconds == 0))
             throw new ArgumentOutOfRangeException(nameof(seconds));
         var handle = new TimerHandle();
-        Scheduler.Schedule(new(default, delay: seconds, real: real), action, owner?.Lifetime ?? Scheduler.Current,
+        Scheduler.Schedule(new(default, delay: seconds, real: real), action, context,
             handle, repeat ? seconds : 0);
         return handle;
     }

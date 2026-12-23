@@ -73,7 +73,7 @@ namespace Kans.Interop
                 Version = NativeApi.ApiVersion, Size = (uint)sizeof(ManagedApi), Shutdown = &Shutdown, LoadAssembly = &LoadAssembly,
                 ReloadAssembly = &ReloadAssembly, ClassCount = &ClassCount, ClassName = &ClassName,
                 ClassExists = &ClassExists, Create = &Create, Destroy = &Destroy, Update = &Update,
-                SetPlaying = &SetPlaying, AllocatedBytes = &AllocatedBytes, LastUnloadCollected = &LastUnloadCollected, FixedUpdate = &FixedUpdate, PhysicsEvent = &PhysicsEvent, ControllerHit = &ControllerHit, JointBreak = &JointBreak, Sync = &HierarchyChanged, Fields = &Fields, CollectionCount = &CollectionCount
+                SetPlaying = &SetPlaying, AllocatedBytes = &AllocatedBytes, LastUnloadCollected = &LastUnloadCollected, FixedUpdate = &FixedUpdate, PhysicsEvent = &PhysicsEvent, ControllerHit = &ControllerHit, JointBreak = &JointBreak, Sync = &HierarchyChanged, Fields = &Fields, SceneEvent = &SceneEvent, CollectionCount = &CollectionCount
             };
             if (!RuntimeFeature.IsDynamicCodeSupported) s_Registry = ScriptRegistry.Pending;
             return 0;
@@ -126,6 +126,10 @@ namespace Kans.Interop
                 if (i.Script != null) Release(i);
             foreach (var i in s_Instances)
                 if (i.Script == null) Release(i);
+            if (!reload) RunServices(GameService.Phase.Destroy);
+            foreach (var service in services) Close(service);
+            services.Clear();
+            SceneManager.Reset(reload);
             Scheduler.Session.Close();
             EntitySignals.All.Clear();
             Scheduler.Reset();
@@ -147,7 +151,7 @@ namespace Kans.Interop
         private static readonly Dictionary<ulong, Instance> live = new();
         internal static PlayContext Context(ulong handle) => live.TryGetValue(handle, out var i) ? i.Context : Scheduler.Session;
         internal static bool Ending(ulong handle) => live.TryGetValue(handle, out var i) &&
-            (i.Removed || i.Owner.PendingDestroy);
+            (i.Removed || i.Owner?.PendingDestroy == true);
         internal static void Report(ulong handle, Exception error, bool disable = true)
         {
             if (error is OperationCanceledException) return;
@@ -511,6 +515,7 @@ namespace Kans.Interop
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void DetachContext()
         {
+            fieldTables.Clear();
             tables.Clear();
             warnings.Clear();
             s_Registry = null;
@@ -578,6 +583,9 @@ namespace Kans.Interop
             if (s_Registry?.IsLegacy(name) == true)
                 foreach (var sibling in group)
                     if (sibling.Target is Entity) throw new InvalidOperationException("Only one legacy Entity script is allowed");
+            if (s_Registry != null && Array.IndexOf(s_Registry.ServiceNames, name) >= 0)
+                throw new ArgumentException("Services cannot be attached to an entity");
+            FieldsFor(name);
             var target = s_Registry?.Create(name) ?? throw new ArgumentException($"Unknown script {name}");
             if (target is Entity legacy)
             {
@@ -672,6 +680,7 @@ namespace Kans.Interop
                 Audio.DispatchDeviceChange();
                 MusicSetPlayer.DispatchEvents();
                 Rebuild();
+                RunServices(GameService.Phase.Update);
                 var frame = updates;
                 RunStarts(starts);
                 starts = Array.Empty<Instance>();
@@ -689,6 +698,7 @@ namespace Kans.Interop
                 }
                 Scheduler.Pump(Wait.Phase.Update);
                 if (late.Length != 0 || lateAdded) Rebuild();
+                RunServices(GameService.Phase.LateUpdate);
                 var end = late;
                 RunStarts(end);
                 foreach (var i in end)
@@ -713,6 +723,9 @@ namespace Kans.Interop
                 if (dirty || rankDirty) Sync(handles, count);
                 InputAction.Advance(true);
                 ++Scheduler.FixedStep;
+                Time.Step = dt;
+                try { RunServices(GameService.Phase.FixedUpdate); }
+                finally { Time.Step = null; }
                 var phase = fixedSteps;
                 RunStarts(phase);
                 foreach (var i in phase)
@@ -837,7 +850,7 @@ namespace Kans.Interop
             {
                 s_Playing = playing != 0;
                 if (!s_Playing) EndInstances();
-                else UI.SetPlaying(true);
+                else { UI.SetPlaying(true); StartServices(); }
             }
             catch (Exception e) { Error(e); }
         }

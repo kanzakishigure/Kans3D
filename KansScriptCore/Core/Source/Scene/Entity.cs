@@ -6,14 +6,15 @@ namespace Kans
 {
     public partial class Entity
     {
-        public ulong ID { get; private set; }
+        private Scene.Identity? identity;
+        public ulong ID => identity?.Value ?? 0;
         private readonly Transform m_Transform;
         private readonly Component[] wrappers;
 
         public Entity() : this(0) { }
         public Entity(ulong id)
         {
-            ID = id;
+            if (id != 0) identity = Scene.IdentityFor(id);
             // Allocate wrappers once, including for components added during play.
             wrappers = new Component[]
             {
@@ -95,7 +96,7 @@ namespace Kans
         { if (phase == 0) OnCollisionEnter(collision); else if (phase == 1) OnCollisionStay(collision); else OnCollisionExit(collision); }
         internal void TriggerEvent(int phase, Entity other)
         { if (phase == 0) OnTriggerEnter(other); else if (phase == 1) OnTriggerStay(other); else OnTriggerExit(other); }
-        internal void Attach(ulong id) { ID = id; }
+        internal void Attach(ulong id) { identity = Scene.IdentityFor(id); }
         internal void Create() => OnCreate();
         internal void Update(float ts) => OnUpdate(ts);
         internal void DestroyScript() => OnDestroy();

@@ -45,6 +45,10 @@ namespace Kans
         // frame replaces an earlier one (the last call wins).
         void                       RequestSceneLoad(std::string path);
         std::optional<std::string> TakeSceneLoad();
+        int                        QueueAsync(const char* path, uint64_t ticket, bool activate);
+        uint64_t                   Ticket();
+        void                       Control(uint64_t ticket, bool activate);
+        bool                       Activated();
         void                       Install(Scripting::NativeApi&);
     } // namespace ScriptInput
 } // namespace Kans

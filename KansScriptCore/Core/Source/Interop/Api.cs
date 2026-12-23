@@ -67,7 +67,7 @@ namespace Kans.Interop
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct NativeApi
     {
-        public const uint ApiVersion = 18;
+        public const uint ApiVersion = 19;
         public uint Version, Size;
         public delegate* unmanaged[Cdecl]<int, byte*, void> Log;
         public delegate* unmanaged[Cdecl]<ulong, uint, int> HasComponent;
@@ -120,6 +120,7 @@ namespace Kans.Interop
         public delegate* unmanaged[Cdecl]<ulong, ulong, void> JointBreak;
         public delegate* unmanaged[Cdecl]<ulong*, int, void> Sync;
         public delegate* unmanaged[Cdecl]<ulong, ulong, byte*, byte*, byte*, int, int> Fields;
+        public delegate* unmanaged[Cdecl]<int, ulong, float, byte*, byte*, void> SceneEvent;
         public delegate* unmanaged[Cdecl]<int, int> CollectionCount;
     }
 
@@ -127,6 +128,7 @@ namespace Kans.Interop
     {
         ScriptField[] Fields(string name);
         string[] Names { get; }
+        string[] ServiceNames => [];
         object? Create(string name);
         string? NameFor(System.Type type);
         bool IsLegacy(string name);

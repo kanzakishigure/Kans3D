@@ -47,6 +47,8 @@ namespace Kans
         static std::vector<std::string> GetEntityClasses(bool includeComponents = false);
         static void                     OnRuntimeStart(Scene* scene);
         static void                     OnRuntimeEnd();
+        static void SceneEvent(int kind, uint64_t ticket, float progress, const char* path, const char* detail);
+        static void BindScene(Scene* scene);
         static void                     HierarchyChanged(Scene& scene, uint64_t moved = 0);
         static void                     SetPhysicsMask(uint64_t id, uint32_t mask);
         static const std::vector<uint64_t>& ScriptOrder();

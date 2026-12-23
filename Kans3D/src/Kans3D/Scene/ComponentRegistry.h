@@ -169,6 +169,8 @@ namespace Kans
         static const ComponentRegistry& Get();
         // Shared runtime/editor entries. Editor Get() adds the built-in cards here once.
         static ComponentRegistry& Runtime();
+        // Dedicated scene readers decode built-ins only. Plugin calls stay on the Play thread.
+        static void               IsolateReaderThread();
         void                      RegisterEntry(ComponentEntry entry);
         void                      Unregister(const std::string& name);
 
