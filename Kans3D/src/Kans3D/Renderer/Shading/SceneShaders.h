@@ -18,11 +18,11 @@ void main()
     inline constexpr const char* HdrFragment = R"glsl(#version 450
 layout(location = 0) in vec3 WorldPos;
 layout(set = 0, binding = 1) uniform sampler2D equirectangularMap;
-const vec2 invAtan = vec2(0.1591, 0.3183);
+const vec2 invAtan = vec2(0.15915494309, 0.31830988618);
 layout(location = 0) out vec4 FragColor;
 vec2 SampleSphericalMap(vec3 v)
 {
-    vec2 uv = vec2(atan(v.z, v.x), asin(v.y));
+    vec2 uv = vec2(atan(v.z, v.x), asin(clamp(v.y,-1.,1.)));
     uv *= invAtan;
     uv += 0.5;
     return uv;
@@ -30,7 +30,7 @@ vec2 SampleSphericalMap(vec3 v)
 void main()
 {
     vec2 uv = SampleSphericalMap(normalize(WorldPos));
-    vec3 color = texture(equirectangularMap, uv).rgb;
+    vec3 color = textureLod(equirectangularMap, uv, 0.).rgb;
     FragColor = vec4(color, 1.0);
 }
 )glsl";
@@ -56,10 +56,12 @@ void main()
 {
     vec3 N = normalize(WorldPos);
     vec3 irradiance = vec3(0.0);
-    vec3 up    = vec3(0.0, 1.0, 0.0);
+    vec3 up = abs(N.y) < .99999 ? vec3(0,1,0) : vec3(1,0,0);
     vec3 right = normalize(cross(up, N));
     up = normalize(cross(N, right));
     float sampleDelta = 0.025;
+    float resolution = float(textureSize(environmentMap,0).x);
+    float texelAngle = 4.0 * PI / (6.0 * resolution * resolution);
     float nrSamples = 0.0;
     for(float phi = 0.0; phi < 2.0 * PI; phi += sampleDelta)
     {
@@ -67,12 +69,14 @@ void main()
         {
             vec3 tangentSample = vec3(sin(theta) * cos(phi),  sin(theta) * sin(phi), cos(theta));
             vec3 sampleVec = tangentSample.x * right + tangentSample.y * up + tangentSample.z * N;
-            irradiance += texture(environmentMap, sampleVec).rgb * cos(theta) * sin(theta);
+            float sampleAngle = sampleDelta * sampleDelta * max(sin(theta), .0001);
+            float level = max(0., .5 * log2(sampleAngle / texelAngle));
+            irradiance += textureLod(environmentMap, sampleVec, level).rgb * cos(theta) * sin(theta);
             nrSamples++;
         }
     }
     irradiance = PI * irradiance * (1.0 / float(nrSamples));
-    FragColor = vec4(irradiance, 1.0);
+    FragColor = vec4(clamp(irradiance,0.,65504.), 1.0);
     }
 )glsl";
 
@@ -139,6 +143,10 @@ void main()
 {
     float roughness = Parameters.x;
     vec3 N = normalize(WorldPos);
+    if (roughness == 0.) {
+        FragColor = textureLod(environmentMap, N, 0.);
+        return;
+    }
     vec3 R = N;
     vec3 V = R;
     const uint SAMPLE_COUNT = 1024u;
@@ -156,16 +164,16 @@ void main()
             float NdotH = max(dot(N, H), 0.0);
             float HdotV = max(dot(H, V), 0.0);
             float pdf = D * NdotH / (4.0 * HdotV) + 0.0001;
-            float resolution = 512.0;
+            float resolution = float(textureSize(environmentMap,0).x);
             float saTexel  = 4.0 * PI / (6.0 * resolution * resolution);
             float saSample = 1.0 / (float(SAMPLE_COUNT) * pdf + 0.0001);
-            float mipLevel = roughness == 0.0 ? 0.0 : 0.5 * log2(saSample / saTexel);
+            float mipLevel = max(0., 0.5 * log2(saSample / saTexel));
             prefilteredColor += textureLod(environmentMap, L, mipLevel).rgb * NdotL;
             totalWeight      += NdotL;
         }
     }
     prefilteredColor = prefilteredColor / totalWeight;
-    FragColor = vec4(prefilteredColor, 1.0);
+    FragColor = vec4(clamp(prefilteredColor,0.,65504.), 1.0);
 }
 )glsl";
 
@@ -397,7 +405,8 @@ void main()
                          Settings.z * localPos.x + Settings.y * localPos.z);
     vec3 envColor = texture(environmentMap, direction).rgb;
     if (Settings.x != 1.0) envColor *= Settings.x;
-    if (Settings.w != 0) { FragColor = vec4(envColor,1); return; }
+    // Reserve half the binary16 range for additive bloom and halation.
+    if (Settings.w != 0) { FragColor = vec4(clamp(envColor,0.,32736.),1); return; }
     envColor = envColor / (envColor + vec3(1.0));
     envColor = pow(envColor, vec3(1.0/2.2));
     FragColor = vec4(envColor, 1.0);

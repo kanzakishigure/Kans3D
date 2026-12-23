@@ -359,7 +359,7 @@ namespace Kans
             std::memcpy(&value, &word, sizeof(value));
             // A sun disk in a Radiance image can exceed binary16. Infinite
             // samples contaminate the whole irradiance convolution and tone map.
-            half[i] = glm::packHalf1x16(std::clamp(value, -65504.f, 65504.f));
+            half[i] = glm::packHalf1x16(std::isfinite(value) ? std::clamp(value, 0.f, 65504.f) : 0.f);
         }
         TextureDesc hdrDesc;
         hdrDesc.Width       = width;
@@ -383,13 +383,23 @@ namespace Kans
                          RenderHardware::TextureUsage::CopySource | RenderHardware::TextureUsage::CopyDestination;
             return m_Device->CreateTexture(desc);
         };
-        auto        sky        = texture(sizes.Cubemap, Mips(sizes.Cubemap), TextureDimension::Cube);
+        // Match the angular pitch at the face center, rounding up to a power of two.
+        uint32_t side = sizes.Cubemap;
+        if (side == UINT32_MAX)
+        {
+            side = 16;
+            while (side < 2048 && side * glm::pi<float>() < std::min(width, height * 2))
+                side *= 2;
+        }
+        auto        sky        = texture(side, Mips(side), TextureDimension::Cube);
         auto        irradiance = texture(sizes.Irradiance, 1, TextureDimension::Cube);
         auto        prefilter  = texture(sizes.Prefilter, Mips(sizes.Prefilter), TextureDimension::Cube);
         auto        brdf       = texture(sizes.BrdfLUT, 1, TextureDimension::Texture2D);
         SamplerDesc sampling;
-        sampling.U = sampling.V = sampling.W = AddressMode::ClampToEdge;
-        auto sampler                         = m_Device->CreateSampler(sampling);
+        sampling.V = sampling.W = AddressMode::ClampToEdge;
+        auto panoramaSampler = m_Device->CreateSampler(sampling);
+        sampling.U = AddressMode::ClampToEdge;
+        auto sampler = m_Device->CreateSampler(sampling);
         auto pipeline = [&](const char* name, const char* vertex, const char* fragment, bool sampled, bool cube) {
             PipelineDesc desc;
             auto         program = GetInternalProgram(name, vertex, fragment);
@@ -461,7 +471,7 @@ namespace Kans
                 commands->BeginRendering(render);
                 commands->SetViewport({0, 0, float(size), float(size)});
                 commands->BindPipeline(pass);
-                commands->BindGroup(DrawGroup(*m_Device, pass->GetDesc().GroupLayouts[0], data, source, sampler));
+                commands->BindGroup(DrawGroup(*m_Device, pass->GetDesc().GroupLayouts[0], data, source, source == hdr ? panoramaSampler : sampler));
                 commands->BindVertexBuffers({{0, cube.Vertices, 0}});
                 commands->BindIndexBuffer(cube.Indices, IndexType::Uint32);
                 commands->DrawIndexed(cube.IndexCount);
@@ -485,6 +495,16 @@ namespace Kans
         for (uint32_t mip = 0; mip < 5; ++mip)
             capture(prefilterPipeline, prefilter, sky, mip, float(mip) / 4.0f);
         RenderingDesc render;
+        // Share the sharp levels with mirrors. After convolution, place the four
+        // GGX lobes at 64..8 so the full-resolution cube needs no duplicate.
+        if (side >= 128 && sizes.Prefilter == 128 && (side & (side - 1)) == 0)
+        {
+            const auto offset = Mips(side) - Mips(128);
+            for (uint32_t mip = 1; mip <= 4; ++mip)
+                for (uint32_t face = 0; face < 6; ++face)
+                    commands->CopyTexture(prefilter, {mip, face}, sky, {offset + mip, face});
+            prefilter = sky;
+        }
         render.Colors.push_back({brdf});
         render.Depth = depth(sizes.BrdfLUT);
         commands->BeginRendering(render);
@@ -673,14 +693,17 @@ namespace Kans
             {
                 if (auto environment = PrepareEnvironment(path))
                 {
-                    view.EnvironmentMaps = {environment->Maps.IrradianceMap, environment->Maps.RadianceMap, path};
+                    view.EnvironmentMaps = {environment->Maps.IrradianceMap, environment->Maps.RadianceMap, path, environment->Skybox};
                     view.BrdfLUT         = environment->BrdfLUT;
                 }
             }
-            if (view.DrawEnvironment && view.Environment.ShowSkybox && view.EnvironmentMaps.IrradianceMap)
+            const auto& sky = view.EnvironmentMaps.Skybox ? view.EnvironmentMaps.Skybox :
+                              view.EnvironmentMaps.RadianceMap ? view.EnvironmentMaps.RadianceMap :
+                                                                 view.EnvironmentMaps.IrradianceMap;
+            if (view.DrawEnvironment && view.Environment.ShowSkybox && sky)
             {
                 view.ImmediateOrder.push_back({ViewImmediateKind::Skybox, view.Skyboxes.size()});
-                view.Skyboxes.push_back({view.EnvironmentMaps.IrradianceMap, {}});
+                view.Skyboxes.push_back({sky, {}});
             }
         }
         if (view.CapturingProbe)

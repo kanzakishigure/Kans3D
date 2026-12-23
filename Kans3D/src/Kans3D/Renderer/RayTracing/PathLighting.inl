@@ -312,7 +312,7 @@ void main(){
     }
     float count=float(samples.x+samples.y);
     imageStore(history,pixel,vec4(total,count));
-    imageStore(hdr,pixel,vec4(total/count,1));
+    imageStore(hdr,pixel,vec4(clamp(total/count,0.,32736.),1));
 }
 #endif
 )"

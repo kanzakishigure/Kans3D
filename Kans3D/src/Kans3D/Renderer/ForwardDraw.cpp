@@ -1729,7 +1729,10 @@ void main() {
         using namespace RenderHardware;
         if (!skybox || !View.Environment.ShowSkybox)
             return;
-        const bool hdrSkybox = HasSubsurface || View.CapturingProbe || (Samples > 1 && !MSAAResolved) || ReconstructsHDR();
+        const bool environmentSky = View.DrawEnvironment && !View.EnvironmentMaps.Source.empty() &&
+                                    skybox == View.EnvironmentMaps.Skybox;
+        const bool hdrSkybox = environmentSky || HasSubsurface || View.CapturingProbe ||
+                               (Samples > 1 && !MSAAResolved) || ReconstructsHDR();
         if (hdrSkybox && !PostProcessHDR)
         {
             Services.GetToneMapping().Record(

@@ -1521,7 +1521,7 @@ const float KANS_PI = 3.14159265359;
 
 vec3 KansEnvironmentSpecular(vec3 reflection, float roughness)
 {
-    vec3 value = textureLod(u_PrefilterMap, KansEnvironmentDirection(reflection), roughness * 4.0).rgb;
+    vec3 value = textureLod(u_PrefilterMap, KansEnvironmentDirection(reflection), (roughness * 4.0 + float(max(textureQueryLevels(u_PrefilterMap)-8,0)) * smoothstep(.04,.25,roughness))).rgb;
     return u_Frame.EnvironmentInfo.y == 1.0 ? value : value * u_Frame.EnvironmentInfo.y;
 }
 

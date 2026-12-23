@@ -381,7 +381,9 @@ namespace Kans
         const bool ssr         = renderer.HasReflections();
         if (!renderer.HasSubsurface)
             renderer.Output.DiffusionTargets = {};
-        const bool reconstruct = renderer.HasSubsurface || ssr || view.CapturingProbe || renderer.ReconstructsHDR() || renderer.View.Environment.Fog.Enabled ||
+        const bool reconstruct = (view.EnvironmentMaps.Skybox && !view.EnvironmentMaps.Source.empty() &&
+                                  view.DrawEnvironment && view.Environment.ShowSkybox) ||
+                                 renderer.HasSubsurface || ssr || view.CapturingProbe || renderer.ReconstructsHDR() || renderer.View.Environment.Fog.Enabled ||
                                  view.Environment.AmbientOcclusion.Enabled || contact;
         if (reconstruct)
             renderer.DeferToneMapping = true;

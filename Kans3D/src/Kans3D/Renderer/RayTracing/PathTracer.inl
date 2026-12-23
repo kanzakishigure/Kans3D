@@ -142,11 +142,11 @@ namespace Kans
         for (auto& image : scene->AlphaImages())
             mix(image.get());
         const auto maps = frame.GetMaterialEnvironment();
-        auto sky = maps[1];
+        auto sky = view.EnvironmentMaps.Skybox ? view.EnvironmentMaps.Skybox : maps[1];
         auto brdf = maps[2];
         auto& settings = view.Environment;
         float angle    = glm::radians(settings.Rotation);
-        bool  mapped   = cfg.Environment && view.EnvironmentMaps.RadianceMap;
+        bool  mapped   = cfg.Environment && (view.EnvironmentMaps.Skybox || view.EnvironmentMaps.RadianceMap);
         struct Params
         {
             glm::mat4  Inverse;

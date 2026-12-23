@@ -58,7 +58,7 @@ namespace Kans
     };
     struct EnvironmentPrecomputeSizes
     {
-        uint32_t Cubemap = 512, Irradiance = 512, Prefilter = 128, BrdfLUT = 512;
+        uint32_t Cubemap = UINT32_MAX /* automatic */, Irradiance = 512, Prefilter = 128, BrdfLUT = 512;
     };
     struct EnvironmentLighting
     {

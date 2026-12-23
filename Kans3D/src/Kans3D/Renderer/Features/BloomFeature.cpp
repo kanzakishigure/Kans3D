@@ -330,7 +330,7 @@ void main() {
             if(all(greaterThanEqual(q,ivec2(0))) && all(lessThan(q,textureSize(InputColor,0))))
                 glow+=texelFetch(InputColor,q,0).a*weight.x*weight.y;
         }
-        Color=vec4(glow*p.Lens.y*p.Tint.rgb,1);
+        Color=vec4(clamp(glow*p.Lens.y*p.Tint.rgb,0.,16368.),1);
         return;
     }
     if (stage==0) {
@@ -344,7 +344,8 @@ void main() {
         if (p.Tint.w>0) c*=1+p.Tint.w*texture(Dirt,uv).rgb;
         c=min(c,vec3(65472));
     }
-    Color=vec4(c,stage==5 ? p.Options.w : 1);
+    // Each additive pass can consume one quarter of the binary16 range.
+    Color=vec4(clamp(c,-65504.,stage==4 ? 16368. : 65504.),stage==5 ? p.Options.w : 1);
     if(stage==0 && p.Lens.y>0.) Color.a=highlights();
 })");
             if (auto* error = std::get_if<AssetError>(&built))

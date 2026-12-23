@@ -65,7 +65,7 @@ layout(set=0,binding=14,rgba16f) uniform writeonly image2D Source;
 vec3 KansProbeSpecular(vec3 position, vec3 direction, float roughness) {
     vec2 cs=p.EnvironmentInfo.zw;
     vec3 rotated=vec3(cs.x*direction.x-cs.y*direction.z,direction.y,cs.y*direction.x+cs.x*direction.z);
-    return textureLod(u_PrefilterMap,rotated,roughness*4.).rgb*p.EnvironmentInfo.y;
+    return textureLod(u_PrefilterMap,rotated,(roughness * 4.0 + float(max(textureQueryLevels(u_PrefilterMap)-8,0)) * smoothstep(.04,.25,roughness))).rgb*p.EnvironmentInfo.y;
 }
 #endif
 #undef u_Frame
@@ -172,7 +172,7 @@ void main() {
         } else if(useSky) {
             vec2 cs=p.EnvironmentInfo.zw;
             vec3 r=vec3(cs.x*d.x-cs.y*d.z,d.y,cs.y*d.x+cs.x*d.z);
-            sum+=textureLod(u_PrefilterMap,r,roughness*4.).rgb*mix(p.EnvironmentInfo.y,p.shape.w,sharpness);
+            sum+=textureLod(u_PrefilterMap,r,(roughness * 4.0 + float(max(textureQueryLevels(u_PrefilterMap)-8,0)) * smoothstep(.04,.25,roughness))).rgb*mix(p.EnvironmentInfo.y,p.shape.w,sharpness);
         }
     }
     atomicAdd(traced,uint(p.counts.x));

@@ -74,7 +74,7 @@ vec4 integrate(vec2 uv){
         sum+=textureLod(sourceCube,l,lod).rgb*nl;
         weight+=nl;
     }
-    return vec4(sum/weight,1);
+    return vec4(clamp(sum/weight,0.,65504.),1);
 }
 void main(){
     ivec2 pixel=ivec2(gl_GlobalInvocationID.xy), size=imageSize(outputFace);

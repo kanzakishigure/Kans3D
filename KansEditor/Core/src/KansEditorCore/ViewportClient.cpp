@@ -272,7 +272,7 @@ namespace Kans
         // The scene's environment settings apply; the editor's maps are reused when the scene
         // has none (or names the same map).
         view.UseWorldEnvironment = true;
-        view.EnvironmentMaps     = {m_Lighting->Maps.IrradianceMap, m_Lighting->Maps.RadianceMap, m_EnvironmentSource};
+        view.EnvironmentMaps     = {m_Lighting->Maps.IrradianceMap, m_Lighting->Maps.RadianceMap, m_EnvironmentSource, m_Lighting->Skybox};
         view.BrdfLUT             = m_Lighting->BrdfLUT;
         view.Highlights          = std::move(m_Highlights);
         if (editorFeatures)

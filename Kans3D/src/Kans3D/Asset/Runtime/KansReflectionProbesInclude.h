@@ -63,7 +63,7 @@ vec3 KansProbeResolve(vec3 position, vec3 direction, float roughness, vec3 sky) 
 vec3 KansProbeSpecular(vec3 position, vec3 direction, float roughness) {
     vec2 cs = u_Frame.EnvironmentInfo.zw;
     vec3 rotated = vec3(cs.x*direction.x-cs.y*direction.z,direction.y,cs.y*direction.x+cs.x*direction.z);
-    vec3 sky = textureLod(u_PrefilterMap,rotated,roughness*4.).rgb*u_Frame.EnvironmentInfo.y;
+    vec3 sky = textureLod(u_PrefilterMap,rotated,(roughness * 4.0 + float(max(textureQueryLevels(u_PrefilterMap)-8,0)) * smoothstep(.04,.25,roughness))).rgb*u_Frame.EnvironmentInfo.y;
     return KansProbeResolve(position,direction,roughness,sky);
 }
 #endif
