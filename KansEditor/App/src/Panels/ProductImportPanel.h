@@ -37,6 +37,7 @@ namespace Kans
         static int StepColumns(float available);
         void DrawConfigure(bool busy);
 
+        std::filesystem::path      SelectedFile() const;
         Stage                      GetStage() const { return m_Stage; }
         const ImportSettingsDraft& GetDraft() const { return m_Draft; }
         ImportSettingsDraft&       GetDraft() { return m_Draft; }
@@ -52,7 +53,6 @@ namespace Kans
         // Follows builds of the selected source: Import while it runs, Result after.
         void                       Track(const EditorAssetImportSnapshot& status);
         const SourceAssetMetadata* Selected() const;
-        std::filesystem::path      SelectedFile() const;
         bool                       IsImported() const;
 
         void DrawHeader(bool busy);

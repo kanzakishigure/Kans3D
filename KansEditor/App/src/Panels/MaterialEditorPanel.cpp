@@ -1,3 +1,4 @@
+#include "../CaptureControls.h"
 #include "MaterialShaderDiagnostic.h"
 #include "MaterialEditorPanel.h"
 #include <fstream>
@@ -923,6 +924,7 @@ namespace Kans
         }
 
         // Centered square; dragging it rotates the shape.
+        CaptureControls::AssetPending |= !m_PreviewComplete && m_Preview != nullptr;
         const float  indent = (ImGui::GetContentRegionAvail().x - side) * 0.5f;
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(indent, 0.0f));
         const ImVec2 at = ImGui::GetCursorScreenPos();

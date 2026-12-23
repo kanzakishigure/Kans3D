@@ -1,3 +1,4 @@
+#include "../CaptureControls.h"
 #include "VfxSystemEditorPanel.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -566,6 +567,7 @@ namespace Kans
             });
         }
         UpdatePreviewProduct();
+        CaptureControls::AssetPending |= m_CompiledRevision != m_SeenRevision || m_PreviewCompile.valid();
     }
 
     void VfxSystemEditorPanel::UpdatePreviewProduct()

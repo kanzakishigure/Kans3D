@@ -403,8 +403,12 @@ namespace Kans
                     state.Preload.push_back(entry);
             }
         }
+        state.Counts.VisiblePending = false;
         for (auto entry : state.Visible)
+        {
+            state.Counts.VisiblePending |= entry->Size < entry->Wanted;
             entry->Visible = false;
+        }
         state.Visible.clear();
     }
 

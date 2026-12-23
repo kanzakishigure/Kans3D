@@ -949,7 +949,7 @@ namespace Kans
 
     void AssetEditorWindow::RememberHost(AssetEditorHost host)
     {
-        if (!m_Preferences)
+        if (!m_Preferences || OffscreenSession::Current)
             return;
         auto preferences                               = m_Preferences->Get();
         preferences.AssetEditorLastHosts[m_Config.Kind] = host;

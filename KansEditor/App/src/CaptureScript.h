@@ -46,6 +46,19 @@ namespace Kans::Capture
                     Required(step, "path");
                     if (type == "openAssetEditor")
                     {
+                        if (step.contains("host"))
+                        {
+                            auto host = step.at("host").get<std::string>();
+                            if ((host != "main" && host != "window") || step.contains("dock") || step.contains("rect"))
+                                throw std::runtime_error("expected host main or window without dock or rect");
+                        }
+                        for (auto key : {"width", "height"})
+                            if (step.contains(key))
+                            {
+                                if (step.value("host", "") != "window")
+                                    throw std::runtime_error("editor size requires host window");
+                                Count(step, key, 16384);
+                            }
                         auto dock = step.value("dock", "");
                         if (step.contains("dock") && dock != "floating" && dock != "tab")
                             throw std::runtime_error("invalid dock");

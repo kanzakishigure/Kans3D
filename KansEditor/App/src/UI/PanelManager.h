@@ -270,6 +270,7 @@ namespace Kans
         // Sets the next panel window's dock class (a second layout's).
         void         SetNextPanelClass() const;
 
+        std::string                           m_LastOpened;
         std::vector<Panel>                    m_Panels;
         std::unordered_map<std::string, bool> m_SavedOpen; // From imgui.ini, applied on registration.
         bool                                  m_ResetLayout = false;

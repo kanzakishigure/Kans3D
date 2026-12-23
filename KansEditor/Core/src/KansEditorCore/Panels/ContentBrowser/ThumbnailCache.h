@@ -28,6 +28,13 @@ namespace Kans::Browser
         // The thumbnail (longest side at most `size` pixels) when ready; queues
         // it otherwise. A changed `modified` time re-decodes the file. Textures
         // store the bottom row first, like other editor icons.
+        bool Pending() const
+        {
+            for (const auto& item : m_Entries)
+                if (item.second.Pending)
+                    return true;
+            return false;
+        }
         Ref<Texture2D> Get(const fs::path& file, fs::file_time_type modified, uint32_t size);
         // Uploads finished thumbnails; call once per frame on the render thread.
         void Update();

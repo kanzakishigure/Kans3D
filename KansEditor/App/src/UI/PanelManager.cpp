@@ -103,6 +103,7 @@ namespace Kans
 
     void PanelManager::Open(const std::string& id, bool focus)
     {
+        m_LastOpened = id;
         if (auto* panel = Find(id); panel && IsInSidebar(id))
         {
             // In the sidebar: back as its tab there, slid out.

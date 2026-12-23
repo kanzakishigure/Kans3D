@@ -118,6 +118,7 @@ namespace Kans
         void SetAudioPreview(AudioClipPreview* preview) { m_AudioPreview = preview; }
 
         const std::filesystem::path& GetCurrentFolder() const { return m_Current; }
+        bool ThumbnailsPending() const { return m_Thumbnails.Pending(); }
         void OpenSource(const std::filesystem::path& path) { m_OpenFile(path); }
         void CreateUI() { m_CreateUI(m_Current); Refresh(); }
         // The selected files and folders (absolute paths).

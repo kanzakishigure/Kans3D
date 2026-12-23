@@ -375,6 +375,10 @@ void main() {
                        Output.GetVelocity(),
                        {{depth, GraphAccess::SampledRead}, {velocity, GraphAccess::ColorWrite}});
         }
+        const char* passName = drawStatic ? "Object velocity (post-opaque)" : "Object velocity";
+        auto importVelocityBuffer = [&](const char* name, const Handle<RenderHardware::Buffer>& buffer) {
+            return graph.ImportBuffer(buffer ? std::string(name) : std::string(name) + " in pass " + passName, buffer);
+        };
         const auto    recordStart = RenderClockMilliseconds();
         PreparedGraphicsCommands preparedCommands;
         auto*                    commands = &preparedCommands;
@@ -439,7 +443,7 @@ void main() {
         ApplyTemporalUniforms(frame);
         const auto frameUpload = AllocateUniforms(*commands, frameBytes);
         frameUpload.Buffer->Write(frameUpload.Offset, &frame, sizeof(frame));
-        use({graph.ImportBuffer("Velocity frame uniforms", frameUpload.Buffer), GraphAccess::UniformRead});
+        use({importVelocityBuffer("Velocity frame uniforms", frameUpload.Buffer), GraphAccess::UniformRead});
         const auto environment = GetMaterialEnvironment();
         const auto sampler     = Services.GetMaterialEnvironmentSampler();
         struct PooledMotion
@@ -485,7 +489,7 @@ void main() {
                                         {4, {}, 0, 0, environment[2], sampler},
                                         {15, uniform.Buffer, 0, sizeof(PreviousObject)}}}),
                 {uint32_t(frameUpload.Offset), uint32_t(uniform.Offset), uint32_t(uniform.Offset + objectBytes)});
-            use({graph.ImportBuffer("Velocity object uniforms", uniform.Buffer), GraphAccess::UniformRead});
+            use({importVelocityBuffer("Velocity object uniforms", uniform.Buffer), GraphAccess::UniformRead});
             if (!environmentImported)
             {
                 for (const auto& image : environment)
@@ -619,8 +623,8 @@ void main() {
                                                                 BufferUsage::Vertex,
                                                                 MemoryUsage::Upload,
                                                                 "Velocity motion instances"});
-                use({graph.ImportBuffer("Velocity indirect arguments", motionArgs), GraphAccess::IndirectRead});
-                use({graph.ImportBuffer("Velocity motion instances", motionVertices), GraphAccess::VertexRead});
+                use({importVelocityBuffer("Velocity indirect arguments", motionArgs), GraphAccess::IndirectRead});
+                use({importVelocityBuffer("Velocity motion instances", motionVertices), GraphAccess::VertexRead});
             }
             begin();
             static const GpuMesh canonicalMesh;
@@ -637,8 +641,8 @@ void main() {
             commands->BindGroup(pendingMaterial);
             commands->BindVertexBuffers({{0, pendingGeometry->Vertices, 0}, {3, motionVertices, 0}});
             commands->BindIndexBuffer(pendingGeometry->Indices, IndexType::Uint32);
-            use({graph.ImportBuffer("Velocity pooled vertices", pendingGeometry->Vertices), GraphAccess::VertexRead});
-            use({graph.ImportBuffer("Velocity pooled indices", pendingGeometry->Indices), GraphAccess::IndexRead});
+            use({importVelocityBuffer("Velocity pooled vertices", pendingGeometry->Vertices), GraphAccess::VertexRead});
+            use({importVelocityBuffer("Velocity pooled indices", pendingGeometry->Indices), GraphAccess::IndexRead});
             const auto count                             = uint32_t(motionCommands.size() - firstCommand);
             motionCommands[firstCommand].SubmissionCount = count;
             const auto offset                            = firstCommand * sizeof(MotionCommand);
@@ -801,7 +805,7 @@ void main() {
                                            offset,
                                            reinterpret_cast<const uint8_t*>(data.data()) + offset,
                                            std::min(size_t(65536), bytes - offset));
-                use({graph.ImportBuffer("Velocity palette", buffer), GraphAccess::StorageReadWrite});
+                use({importVelocityBuffer("Velocity palette", buffer), GraphAccess::StorageReadWrite});
             };
             // Preserve a GPU copy from the first observed pose, even while the object is static.
             if (skinned && object->Previous && (object->Moving || object->Reset) && !object->UploadedPrevious)
@@ -898,10 +902,10 @@ void main() {
                     }
                     // A static object can use its current GPU pose on both sides of the reprojection.
                     const auto previousPalette = object->Moving ? current.PreviousPalette : palette;
-                    use({graph.ImportBuffer("Velocity current palette", palette), GraphAccess::StorageRead});
-                    use({graph.ImportBuffer("Velocity previous palette", previousPalette), GraphAccess::StorageRead});
+                    use({importVelocityBuffer("Velocity current palette", palette), GraphAccess::StorageRead});
+                    use({importVelocityBuffer("Velocity previous palette", previousPalette), GraphAccess::StorageRead});
                     auto deltas = mesh->MorphDeltas ? mesh->MorphDeltas : palette;
-                    use({graph.ImportBuffer("Velocity morph deltas", deltas), GraphAccess::StorageRead});
+                    use({importVelocityBuffer("Velocity morph deltas", deltas), GraphAccess::StorageRead});
                     skinGroup = device->CreateBindGroup(
                         {state.SkinLayout,
                          {{0, palette, 0, current.Palette.size() * sizeof(glm::mat4)},
@@ -929,19 +933,19 @@ void main() {
                     commands->BindGroup(UniformStorage->Group(*device, {state.EmptyMaterialLayout, {}}));
                 mesh->EnsureBuffers();
                 const auto bindVertices = mesh->BindVertices ? mesh->BindVertices : mesh->Vertices;
-                use({graph.ImportBuffer("Velocity bind vertices", bindVertices), GraphAccess::VertexRead});
+                use({importVelocityBuffer("Velocity bind vertices", bindVertices), GraphAccess::VertexRead});
                 if (skinned)
                 {
                     commands->BindGroup(skinGroup);
-                    use({graph.ImportBuffer("Velocity vertices", mesh->Vertices), GraphAccess::VertexRead});
-                    use({graph.ImportBuffer("Velocity skin vertices", mesh->Skin), GraphAccess::VertexRead});
+                    use({importVelocityBuffer("Velocity vertices", mesh->Vertices), GraphAccess::VertexRead});
+                    use({importVelocityBuffer("Velocity skin vertices", mesh->Skin), GraphAccess::VertexRead});
                     commands->BindVertexBuffers({{0, mesh->Vertices, 0}, {1, mesh->Skin, 0}, {2, bindVertices, 0}});
                 }
                 else if (!instanced)
                 {
                     auto prior = previous.StreamVertices ? previous.StreamVertices : bindVertices;
                     if (prior != bindVertices)
-                        use({graph.ImportBuffer("Previous stream vertices", prior), GraphAccess::VertexRead});
+                        use({importVelocityBuffer("Previous stream vertices", prior), GraphAccess::VertexRead});
                     commands->BindVertexBuffers({{0, bindVertices, 0}, {1, prior, 0}});
                 }
                 else
@@ -958,15 +962,15 @@ void main() {
                 {
                     MaterialPassData data;
                     BindClusters(item.DrawIndex, data, true);
-                    use({graph.ImportBuffer("Velocity cluster indices", data.ClusterIndices), GraphAccess::IndexRead});
-                    use({graph.ImportBuffer("Velocity cluster draw", data.IndirectArguments), GraphAccess::IndirectRead});
+                    use({importVelocityBuffer("Velocity cluster indices", data.ClusterIndices), GraphAccess::IndexRead});
+                    use({importVelocityBuffer("Velocity cluster draw", data.IndirectArguments), GraphAccess::IndirectRead});
                     commands->BindIndexBuffer(data.ClusterIndices, IndexType::Uint32);
                     commands->DrawIndexedIndirect(data.IndirectArguments, data.IndirectOffset,
                                                   data.IndirectCommands, data.IndirectStride);
                 }
                 else
                 {
-                    use({graph.ImportBuffer("Velocity indices", mesh->Indices), GraphAccess::IndexRead});
+                    use({importVelocityBuffer("Velocity indices", mesh->Indices), GraphAccess::IndexRead});
                     commands->BindIndexBuffer(mesh->Indices, IndexType::Uint32);
                     const auto section = mesh->IndexRange(draw.Section, draw.Lod);
                     commands->DrawIndexed(
@@ -988,7 +992,7 @@ void main() {
         {
             const auto recorded = std::move(preparedCommands)
                                       .AddPass(graph,
-                                               drawStatic ? "Object velocity (post-opaque)" : "Object velocity",
+                                               passName,
                                                std::move(uses),
                                                RenderClockMilliseconds() - recordStart);
             graph.SetPassIndirectGeometry(recorded, indirectTriangles, pooledMotion.size());

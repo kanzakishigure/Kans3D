@@ -1,4 +1,5 @@
 #include "../CaptureControls.h"
+#include "../CaptureControls.h"
 #include "VfxModuleEditorPanel.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -376,6 +377,7 @@ namespace Kans
             m_SeenRevision = m_Document.Revision();
             m_EditTime     = now;
         }
+        CaptureControls::AssetPending |= m_CompiledRevision != m_SeenRevision;
         // Debounced: compile once edits pause, never while one is still running.
         if (!m_Compile.valid() && m_CompiledRevision != m_SeenRevision && now - m_EditTime >= CompileDelay)
         {

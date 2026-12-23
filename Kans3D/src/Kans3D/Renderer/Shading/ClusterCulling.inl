@@ -410,6 +410,15 @@ void main(){
                         glm::distance(history.Camera, camera) > 10.f || history.Frame + 1 != frame;
         if (history.Scene != World.GetIdentity())
             history.Geometry = {};
+        // Eligibility alone does not describe the indirect command table. Camera batches
+        // can change membership or split while the candidate meshes stay the same.
+        const auto& batches = GetCameraBatches();
+        for (auto b : batches.Depth)
+        {
+            const auto& batch = batches.Ordered.Groups[b];
+            ClusterKey = (ClusterKey ^ batch.Count()) * 1099511628211ull;
+            VisitCameraBatch(batch, [&](size_t i) { ClusterKey = (ClusterKey ^ i) * 1099511628211ull; });
+        }
         if (reset || history.Key != ClusterKey || View.ClusterCulling != ClusterMode::Auto)
             history.Samples = history.Cooldown = 0;
         if (history.Cooldown && --history.Cooldown == 0)
@@ -454,7 +463,6 @@ void main(){
         };
         auto&       atlas   = history.Geometry;
         auto&       items   = history.Items;
-        const auto& batches = GetCameraBatches();
         f.Source            = CameraCullSource;
         if (f.Source == GraphBuffer {})
             f.Source = history.Fallback.Update(graph, *device, std::move(ClusterSource));
@@ -506,6 +514,11 @@ void main(){
             }
             reset = true;
         }
+        // Only depth participants have a region. Publish that same set to early depth,
+        // main and both velocity passes, including when reusing the table.
+        for (size_t i = 0; i < ClusterMeshes.size(); ++i)
+            if (!history.Regions[i].Count)
+                ClusterMeshes[i] = nullptr;
         if (items.empty())
         {
             Clusters.reset();

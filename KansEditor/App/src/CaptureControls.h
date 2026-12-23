@@ -16,6 +16,7 @@ namespace Kans
             ImGuiID       Key;
             float         Y, Height;
         };
+        static inline bool AssetPending = false;
         static inline std::vector<Item>* Items = nullptr;
 
         static void Record(const char* label, ImGuiID key = 0, float height = 0);

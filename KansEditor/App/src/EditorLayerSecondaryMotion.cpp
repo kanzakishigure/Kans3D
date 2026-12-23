@@ -1,4 +1,5 @@
 #include <imgui.h>
+#include "Kans3D/ImGui/OffscreenSession.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Components/ComponentEditors.h"
@@ -187,7 +188,7 @@ namespace Kans
             return;
         bool open = true;
         ImGui::SetNextWindowSize({360.0f, 0.0f}, ImGuiCond_Appearing);
-        if (ImGui::Begin(ICON_FA_SHIRT "  Cloth Asset###ClothInfo", &open, ImGuiWindowFlags_NoDocking))
+        if (ImGui::Begin(ICON_FA_SHIRT "  Cloth Asset###ClothInfo", &open, OffscreenSession::Current ? 0 : ImGuiWindowFlags_NoDocking))
         {
             ImGui::TextUnformatted(m_ClothInfo->filename().u8string().c_str());
             if (!m_ClothInfoError.empty())

@@ -184,7 +184,7 @@ namespace Kans
     GraphBuffer RenderGraph::ImportBuffer(std::string name, RenderHardware::Handle<RenderHardware::Buffer> buffer)
     {
         if (!buffer)
-            throw std::invalid_argument("RenderGraph: null imported buffer");
+            throw std::invalid_argument("RenderGraph: null imported buffer " + name);
         const auto* identity = buffer.get();
         if (const auto existing = m_ImportedBuffers.find(identity); existing != m_ImportedBuffers.end())
             return existing->second;

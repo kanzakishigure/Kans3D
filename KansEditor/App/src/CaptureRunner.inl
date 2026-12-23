@@ -1,4 +1,6 @@
 #include <chrono>
+#include "Kans3D/Script/ScriptEngine.h"
+#include "Kans3D/Asset/Importer/ImporterRegistry.h"
 #include <fstream>
 #include "Kans3D/Core/Debug/FatalError.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
@@ -68,6 +70,7 @@ namespace Kans
         {
             while (count-- > 0)
             {
+                CaptureControls::AssetPending = false;
                 pump(delta);
                 if (editor->m_Startup.Failed())
                     throw std::runtime_error(editor->m_Startup.Error());
@@ -236,24 +239,20 @@ namespace Kans
 
         void LayoutAsset(const Json& s, const Path& path)
         {
-            auto         dock     = s.value("dock", "");
-            bool         floating = dock == "floating";
-            ImGuiWindow* window   = nullptr;
-            if (s.value("editor", "") == "importSettings" || path.extension() == ".timeline")
+            auto dock = s.value("dock", "");
+            if (s.contains("host"))
+                dock = s["host"] == "main" ? "tab" : "floating";
+            const bool floating = dock == "floating";
+            ImGuiWindow* window = nullptr;
+            auto& panels = editor->m_Panels;
+            auto id = panels.m_LastOpened;
+            AssetEditorWindow* asset = nullptr;
+            for (auto* candidate : editor->AssetEditors())
+                if (candidate->Find(path))
+                    asset = candidate;
+            if (asset)
             {
-                auto id = s.value("editor", "") == "importSettings" ? PanelID::AssetImporter : PanelID::Timeline;
-                if (dock == "tab")
-                    editor->m_Panels.DockInLayout(id);
-                Frame(2);
-                window = Panel(id, true).Window;
-                if (floating)
-                    ImGui::SetWindowDock(window, 0, ImGuiCond_Always);
-            }
-            else
-            {
-                auto* asset = path.extension() == ".material" ? &editor->m_MaterialEditor.Window() :
-                                                                &editor->m_Controllers.Window();
-                auto  host  = asset->HostOf(path);
+                auto host = asset->HostOf(path);
                 if (!host)
                     throw std::runtime_error("asset editor did not open");
                 auto target = dock.empty() ? *host :
@@ -272,6 +271,47 @@ namespace Kans
                 }
                 window = asset->HostWindow();
             }
+            else if (!id.empty())
+            {
+                if (id == PanelID::AssetImporter && s.value("editor", "") != "importSettings")
+                {
+                    auto registry = CreateDefaultImporterRegistry();
+                    if (!std::holds_alternative<RegisteredImporter>(std::get<ImporterRegistry>(registry).Resolve(path)))
+                        throw std::runtime_error("unsupported asset editor " + path.extension().u8string());
+                }
+                if (id == PanelID::AssetImporter && editor->m_ProductImportPanel.SelectedFile() != path)
+                    throw std::runtime_error("importer did not select " + path.u8string());
+                if (dock == "tab")
+                    panels.DockInLayout(id);
+                Frame(2);
+                window = Panel(id, true).Window;
+                if (floating)
+                    ImGui::SetWindowDock(window, 0, ImGuiCond_Always);
+                else if (dock == "tab" && (!window->DockNode || window->DockNode->IsFloatingNode()))
+                    ImGui::SetWindowDock(window, panels.m_DockSpace, ImGuiCond_Always);
+            }
+            else if (editor->m_ClothInfo == path)
+            {
+                Frame(2);
+                id = "ClothInfo";
+                window = ImGui::FindWindowByName("###ClothInfo");
+                if (window && !dock.empty())
+                    ImGui::SetWindowDock(window, floating ? 0 : panels.m_DockSpace, ImGuiCond_Always);
+            }
+            else
+                throw std::runtime_error("unsupported asset editor " + path.extension().u8string());
+            if (s.contains("width") || s.contains("height"))
+            {
+                Frame();
+                if (!window)
+                    throw std::runtime_error("editor window unavailable");
+                int width = s.value("width", int(window->Size.x));
+                int height = s.value("height", int(window->Size.y));
+                if (width > session.Width || height > session.Height)
+                    throw std::runtime_error("editor size outside canvas");
+                ImGui::SetWindowPos(window, {float((session.Width - width) / 2), float((session.Height - height) / 2)});
+                ImGui::SetWindowSize(window, {float(width), float(height)});
+            }
             if (s.contains("rect"))
             {
                 auto& r = s["rect"];
@@ -281,7 +321,36 @@ namespace Kans
                 ImGui::SetWindowPos(window, {float(x), float(y)});
                 ImGui::SetWindowSize(window, {float(width), float(height)});
             }
-            Frame(2);
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            for (int settled = 0; settled < 2;)
+            {
+                Frame();
+                if (std::chrono::steady_clock::now() > deadline)
+                    throw std::runtime_error("editor did not finish drawing " + path.u8string());
+                bool drawn = window && window->Active && !window->Hidden && !window->Collapsed;
+                if (!asset && drawn && !dock.empty())
+                {
+                    auto* node = window->DockNode;
+                    while (node && node->ParentNode)
+                        node = node->ParentNode;
+                    drawn = floating ? !node || node->IsFloatingNode() : node && node->IsDockSpace();
+                }
+                if (asset)
+                {
+                    const auto host = asset->LayoutHost();
+                    const auto* active = host == AssetEditorHost::MainWindow ? asset->MainActive() : asset->Active();
+                    drawn = asset->LayoutFrame() == ImGui::GetFrameCount() && active == asset->Find(path) &&
+                            asset->HostOf(path) == host;
+                }
+                const bool pending = CaptureControls::AssetPending || session.Compiling ||
+                                     editor->m_ContentBrowserPanel.ThumbnailsPending() ||
+                                     (editor->m_MaterialThumbnails && editor->m_MaterialThumbnails->Stats().VisiblePending);
+                settled = drawn && !pending ? settled + 1 : 0;
+            }
+            if ((s.contains("width") && window->Size.x != s["width"].get<float>()) ||
+                (s.contains("height") && window->Size.y != s["height"].get<float>()))
+                throw std::runtime_error("could not size editor window");
+            CORE_INFO("Drew asset editor {} for {}", asset ? asset->GetConfig().Kind : id, path.filename().u8string());
             if (s.contains("rect"))
             {
                 auto& r = s["rect"];
@@ -418,9 +487,18 @@ namespace Kans
                     if (e.m_ContentBrowserPanel.GetSelectedFiles() != std::vector<Path> {path})
                         throw std::runtime_error("asset outside browser roots");
                 }
-                else if (s.value("editor", "") == "importSettings")
-                    e.OpenImporter(path);
-                else if (path.extension() == ".timeline")
+                else
+                {
+                    panels.m_LastOpened.clear();
+                    if (s.value("editor", "") == "importSettings")
+                        e.OpenImporter(path);
+                    else if (path.extension() == ".cs" || path.extension() == ".kans")
+                        throw std::runtime_error("unsupported asset editor " + path.extension().u8string());
+                    else
+                        e.m_ContentBrowserPanel.OpenSource(path);
+                }
+                if (type == "openAssetEditor" && path.extension() == ".timeline" &&
+                    panels.m_LastOpened != PanelID::Timeline && s.value("editor", "") != "importSettings")
                 {
                     auto& timeline = e.m_TimelinePanel;
                     auto  owner    = e.m_HierarchyPanel.GetSelected();
@@ -457,12 +535,6 @@ namespace Kans
                         throw std::runtime_error("timeline unavailable");
                     panels.Open(PanelID::Timeline);
                 }
-                else if (path.extension() == ".material")
-                    e.OpenMaterial(path);
-                else if (path.extension() == ".animcontroller")
-                    e.m_Controllers.Open(path);
-                else
-                    throw std::runtime_error("unsupported asset editor");
                 if (type == "openAssetEditor")
                 {
                     LayoutAsset(s, path);
@@ -657,6 +729,35 @@ namespace Kans
             }
             else if (type == "play")
             {
+                std::vector<std::string> required;
+                std::function<void(Entity)> collect = [&](Entity entity) {
+                    if (entity.HasComponent<ScriptComponent>())
+                        for (const auto& entry : entity.GetComponent<ScriptComponent>().Entries)
+                            if (entry.Enabled && !entry.ClassName.empty())
+                                required.push_back(entry.ClassName);
+                    for (auto child : e.m_ActiveScene->GetChildren(entity))
+                        collect(child);
+                };
+                for (auto root : e.m_ActiveScene->GetRootEntities())
+                    collect(root);
+                if (!required.empty())
+                {
+                    const std::string build = "Project scripts are not built. Run dotnet build Scripts/GameScripts.csproj -c Debug in the project directory.";
+                    // Capture never auto-builds. A newer editor core can mark an existing assembly dirty.
+                    if (!e.m_ToolReloaded)
+                    {
+                        if (!fs::is_regular_file(e.ScriptAssemblyPath()))
+                            throw std::runtime_error(build);
+                        auto error = ScriptTools::LoadProject(e.ScriptProjectPath(), e.ScriptAssemblyPath(), false, e.m_ScriptSources);
+                        if (!error.empty())
+                            throw std::runtime_error(error + ". " + build);
+                        e.m_ToolReloaded = true;
+                    }
+                    const auto classes = ScriptEngine::GetEntityClasses(true);
+                    for (const auto& name : required)
+                        if (std::find(classes.begin(), classes.end(), name) == classes.end())
+                            throw std::runtime_error("Missing script " + name + ". " + build);
+                }
                 e.StartPlay();
                 if (!e.m_Play.IsActive())
                     throw std::runtime_error("play failed " + e.m_Play.GetLastUpdateError());

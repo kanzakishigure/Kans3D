@@ -25,6 +25,7 @@ namespace Kans
         struct Statistics
         {
             size_t SourceVisits = 0, DiskRequests = 0, Renders = 0;
+            bool VisiblePending = false;
         };
         Statistics Stats() const;
 
