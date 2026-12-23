@@ -68,7 +68,7 @@ namespace Kans
         uint8_t                                                        CustomStencil = 0;
         RenderHardware::Handle<RenderHardware::BindGroup>              MaterialGroup;
         RenderHardware::Handle<RenderHardware::BindGroup>              BindlessGroup;
-        uint8_t StandardMask = 15;
+        uint8_t StandardMask = 31;
         UniformRange                                                   Instances;
         const std::vector<InstanceMatrices>*                           InstanceData = nullptr;
         glm::vec4                                                      InstanceRender {0};

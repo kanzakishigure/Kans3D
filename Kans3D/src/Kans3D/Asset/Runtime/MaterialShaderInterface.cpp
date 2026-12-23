@@ -369,6 +369,10 @@ layout(set = 1, binding = 0, std140) uniform StandardParameters
     float TransmissionEnabled;
     vec3 TransmissionColor;
     float TransmissionStrength;
+    vec3 SubsurfaceRadius;
+    float SubsurfaceScale;
+    float SubsurfaceWeight;
+    float SubsurfaceAnisotropy;
 #ifdef KANS_BINDLESS_STANDARD
 };
 // A 256-byte row keeps writes to independent live rows in separate non-coherent atoms.
@@ -377,13 +381,13 @@ struct KansStandardMaterial {
     uvec4 Textures;
     uvec4 EmissiveTexture;
     uvec4 SurfaceTextures;
-    vec4 Coverage;
-    vec4 Padding[2];
+    uvec4 Coverage;
+
 };
 layout(set = 1, binding = 0, std140) readonly buffer KansMaterials { KansStandardMaterial kans_Materials[]; };
 layout(set = 1, binding = 1) uniform sampler2D kans_MaterialTextures[];
 #define KANS_STANDARD_PARAMETERS kans_Materials[kans_MaterialIndex].Parameters
-#define KANS_MATERIAL_ALPHA_CUTOFF kans_Materials[kans_MaterialIndex].Coverage.x
+#define KANS_MATERIAL_ALPHA_CUTOFF uintBitsToFloat(kans_Materials[kans_MaterialIndex].Coverage.y)
 #define KANS_STANDARD_TEXTURE(slot) kans_MaterialTextures[nonuniformEXT(kans_Materials[kans_MaterialIndex].slot)]
 #define BaseColorMap KANS_STANDARD_TEXTURE(Textures.x)
 #define NormalMap KANS_STANDARD_TEXTURE(Textures.y)
@@ -395,6 +399,7 @@ layout(set = 1, binding = 1) uniform sampler2D kans_MaterialTextures[];
 #define HeightMap KANS_STANDARD_TEXTURE(SurfaceTextures.x)
 #define DetailNormalMap KANS_STANDARD_TEXTURE(SurfaceTextures.y)
 #define PuddleMap KANS_STANDARD_TEXTURE(SurfaceTextures.z)
+#define SubsurfaceMap KANS_STANDARD_TEXTURE(Coverage.x)
 #define TransmissionMap KANS_STANDARD_TEXTURE(SurfaceTextures.w)
 #define SheenMap KANS_STANDARD_TEXTURE(EmissiveTexture.w)
 #else
@@ -413,6 +418,7 @@ layout(set = 1, binding = 9) uniform sampler2D HeightMap;
 layout(set = 1, binding = 10) uniform sampler2D DetailNormalMap;
 layout(set = 1, binding = 11) uniform sampler2D PuddleMap;
 layout(set = 1, binding = 12) uniform sampler2D TransmissionMap;
+layout(set = 1, binding = 13) uniform sampler2D SubsurfaceMap;
 #endif
 #endif
 #endif

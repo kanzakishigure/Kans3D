@@ -1333,8 +1333,8 @@ namespace Kans
                     for (const auto& image : material->Images)
                     {
                         ++slot;
-                        if (slot == 12 ? !material->Transmission :
-                            slot > 8 && !material->UsesSurfaceMaps && View.Environment.SurfaceWetness == 0)
+                        if (slot == 13 || (slot == 12 ? !material->Transmission :
+                            slot > 8 && !material->UsesSurfaceMaps && View.Environment.SurfaceWetness == 0))
                             continue;
                         commands->UseBindlessTexture(image);
                         if (sampled)
@@ -1423,10 +1423,10 @@ namespace Kans
             }
             if (sampled && !bindless)
             {
-                const bool limited = images.size() == 12 && View.Environment.SurfaceWetness == 0 &&
+                const bool limited = images.size() == 13 && View.Environment.SurfaceWetness == 0 &&
                                      (instance || !draw.Parameters) && !(instance ? instance : bindings)->UsesSurfaceMaps();
                 const auto* resolved = instance ? instance : bindings;
-                const bool standard = images.size() == 12 && IsStandardShader(resolved->Shader);
+                const bool standard = images.size() == 13 && IsStandardShader(resolved->Shader);
                 for (size_t i = 0; i < (limited ? 8 : standard ? 11 : images.size()); ++i)
                     sampled(images[i]);
                 if (standard && ((!instance && draw.Parameters) || resolved->UsesTransmission()))

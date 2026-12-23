@@ -159,6 +159,7 @@ namespace Kans
                 row.Time         = view.Time;
                 row.Wetness      = view.Environment.SurfaceWetness;
                 uint32_t index = UINT32_MAX;
+                bool walk = false;
                 if (indirect && binding && !binding->Defaults.empty())
                 {
                     // Instance snapshots contain the resolved bytes. Reflection belongs to the base binding.
@@ -175,6 +176,7 @@ namespace Kans
                     if (auto surface = assets && shader && IsStandardShader(binding->Shader) ? assets->GetBindlessMaterial(*shader, *binding, 0) : nullptr)
                     {
                         index = surface->Index;
+                        walk = mode == MaterialAlphaMode::Opaque && (surface->Features & StandardSubsurface) != 0;
                         if (reference && IsTransparentMaterial(mode))
                         {
                             row.AlphaMaterial = surface->Index;
@@ -260,7 +262,8 @@ namespace Kans
                         for (const auto& block : binding->Defaults)
                             for (auto byte : block.Bytes)
                                 digest = (digest ^ uint32_t(byte)) * 16777619u;
-                    build.Surfaces.push_back({index, range.IndexCount / 3, UINT32_MAX, digest});
+                    // A triangle count is bounded by UINT32_MAX / 3. The high bit marks sections eligible for a walk.
+                    build.Surfaces.push_back({index, (range.IndexCount / 3) | (standard && walk ? 0x80000000u : 0u), UINT32_MAX, digest});
                 }
                 build.Records.push_back(row);
                 build.Desc.Geometries.push_back({original,
@@ -594,7 +597,8 @@ namespace Kans
                 if (reference || (!m_TextureRows->Rows.empty()))
                 {
                     for (size_t i = 0; i < material->Images.size(); ++i)
-                        if (material->Images[i] && (i != 11 || material->Transmission))
+                        if (material->Images[i] && (i != 11 || material->Transmission) &&
+                            (i != 12 || (material->Features & StandardSubsurface)))
                             m_Images.push_back(material->Images[i]);
                 }
                 else
@@ -623,12 +627,21 @@ namespace Kans
                     instance.Transform[row][column] = proxy.Transform[column][row];
             m_Records.push_back(
                 {uint32_t(entity), uint32_t(entity >> 32), uint32_t(m_Geometries.size()), bottom.FirstSlot});
+            // Any cut-out section can be reached from another section of this instance.
+            // Keep the whole walk local when the boundary is not solid.
+            const bool solid = (build.Mask & 2) == 0;
             for (auto data : build.Surfaces)
-                {
-                    // Keep the caster flag alongside the material and deformation digest.
-                    data.w = ((data.w ^ uint32_t(version) ^ uint32_t(streamVersion)) << 1) | uint32_t(proxy.CastShadows);
-                    Surfaces.push_back({proxy.Transform, data});
-                }
+            {
+                if (!solid)
+                    data.y &= 0x7fffffffu;
+                // Reserve bits 3..7 for five disjoint groups of walking instances.
+                // Candidate confirmation still checks the full owner index.
+                if (data.y >> 31)
+                    instance.Mask |= uint8_t(8u << (instance.CustomIndex % 5u));
+                // Keep the caster flag alongside the material and deformation digest.
+                data.w = ((data.w ^ uint32_t(version) ^ uint32_t(streamVersion)) << 1) | uint32_t(proxy.CastShadows);
+                Surfaces.push_back({proxy.Transform, data});
+            }
             m_Geometries.insert(m_Geometries.end(), bottom.Records.begin(), bottom.Records.end());
             normals.push_back(glm::transpose(glm::inverse(proxy.Transform)));
             if (gi)

@@ -192,6 +192,9 @@ vec3 trace(vec3 x,vec3 d){
         vec3 v=-d;
         BSDF b;
         float skyDiffuse=env.x;
+#ifdef PATH_SUBSURFACE
+        localDiffuse=1.;
+#endif
 #ifdef PATH_FOG
         float endT=found?hit.t:1e30,t=endT;
         vec3 tint;
@@ -230,6 +233,9 @@ vec3 trace(vec3 x,vec3 d){
             sum+=emission;
             if(depth==samples.z)break;
             x+=hit.t*d;
+#ifdef PATH_SUBSURFACE
+            if(!subsurface(hit,x,v,b,throughput))break;
+#endif
         }
         vec3 local=vec3(0);
         if(counts.x>0)local+=source(selectIndex(N,counts.x),b,x,v,true,d,0.,vec3(0),vec3(0),0.);

@@ -189,6 +189,18 @@ namespace Kans
         pick("MetallicRoughnessMap", {S::MetallicRoughness, S::Unknown, S::DiffuseRoughness});
         pick("OcclusionMap", {S::AmbientOcclusion, S::Lightmap});
         pick("EmissiveMap", {S::EmissionColor, S::Emissive});
+        if (input && input->SubsurfaceWeight > 0)
+        {
+            source.Parameters["SubsurfaceWeight"] = {input->SubsurfaceWeight};
+            source.Parameters["SubsurfaceScale"] = {input->SubsurfaceScale};
+            source.Parameters["SubsurfaceRadius"] = {input->SubsurfaceRadius.begin(), input->SubsurfaceRadius.end()};
+        }
+        if (input && input->DiffuseTransmission > 0)
+        {
+            source.Parameters["TransmissionEnabled"] = {1};
+            source.Parameters["TransmissionStrength"] = {input->DiffuseTransmission};
+            source.Parameters["TransmissionColor"] = {input->TransmissionTint.begin(), input->TransmissionTint.end()};
+        }
         if (input && (input->ClearcoatStrength > 0 || input->SheenColor != std::array<float, 3> {}))
         {
             source.Parameters["ClearcoatStrength"]  = {input->ClearcoatStrength};

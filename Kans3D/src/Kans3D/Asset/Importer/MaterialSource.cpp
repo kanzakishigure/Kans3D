@@ -639,6 +639,7 @@ namespace Kans
                             {"DetailNormalMap", MaterialTextureSemantic::Normal},
                             {"PuddleMap", MaterialTextureSemantic::Unknown},
                             {"TransmissionMap", MaterialTextureSemantic::Unknown},
+                            {"SubsurfaceMap", MaterialTextureSemantic::Unknown},
                             {"SheenMap", MaterialTextureSemantic::Sheen}};
                         semantic = uint32_t(roles.at(resource.Name));
                     }
@@ -657,7 +658,7 @@ namespace Kans
                     const auto& member = resource.Members[index];
                     // Leave the optional extension out of legacy recipes, preserving FBX/OBJ products.
                     if (standard && !source.Parameters.count(member.Name) &&
-                        (member.Name == "ClearcoatStrength" || member.Name == "ClearcoatRoughness" ||
+                        (member.Name.substr(0, 10) == "Subsurface" || member.Name == "ClearcoatStrength" || member.Name == "ClearcoatRoughness" ||
                          member.Name == "SheenColor" || member.Name == "SheenRoughness" ||
                          member.Name == "HeightScale" || member.Name == "ParallaxSteps" ||
                          member.Name == "DetailNormalStrength" || member.Name == "DetailUVTiling" ||

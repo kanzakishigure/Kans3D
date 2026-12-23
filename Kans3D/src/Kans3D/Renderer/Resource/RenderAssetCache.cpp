@@ -1514,8 +1514,9 @@ namespace Kans
         {
             // Keep the descriptor valid without loading an inactive map. Reuse the
             // base image so velocity, particle and shadow passes add no new dependency.
-            if (binding == 12 && IsStandardShader(bindings.Shader) && !bindings.UsesTransmission() &&
-                images.size() == 11)
+            if (IsStandardShader(bindings.Shader) &&
+                ((binding == 13 && images.size() == 12 && !(bindings.StandardFeatures() & StandardSubsurface)) ||
+                 (binding == 12 && !bindings.UsesTransmission() && images.size() == 11)))
             {
                 auto alias = group.Entries[bindings.Blocks.size()];
                 alias.Slot = binding;
@@ -1692,18 +1693,18 @@ namespace Kans
         };
         struct StandardMaterialRow
         {
-            std::array<std::byte, 160> Parameters {};
-            std::array<uint32_t, 12>   Textures {};
+            std::array<std::byte, 192> Parameters {};
+            std::array<uint32_t, 13>   Textures {};
             float                      AlphaCutoff = 0;
-            std::array<std::byte, 44> Padding {};
+            std::array<std::byte, 8> Padding {};
         };
-        static_assert(sizeof(StandardMaterialRow) == 256 && offsetof(StandardMaterialRow, Textures) == 160 &&
-                      offsetof(StandardMaterialRow, AlphaCutoff) == 208);
+        static_assert(sizeof(StandardMaterialRow) == 256 && offsetof(StandardMaterialRow, Textures) == 192 &&
+                      offsetof(StandardMaterialRow, AlphaCutoff) == 244);
 
         struct MaterialRowSlot
         {
             MaterialSlot                                        Slot;
-            std::array<std::shared_ptr<MaterialTextureSlot>, 12> Textures;
+            std::array<std::shared_ptr<MaterialTextureSlot>, 13> Textures;
             StandardMaterialRow                                 Row;
         };
     } // namespace
@@ -1769,7 +1770,7 @@ namespace Kans
         const auto&         bytes = bindings.Defaults.front().Bytes;
         StandardMaterialRow row;
         row.AlphaCutoff = bindings.Render.AlphaCutoff;
-        if (resolved.Entries.size() != 13 || bytes.size() > row.Parameters.size())
+        if (resolved.Entries.size() != 14 || bytes.size() > row.Parameters.size())
             return {};
         std::memcpy(row.Parameters.data(), bytes.data(), bytes.size());
         try
@@ -1780,7 +1781,7 @@ namespace Kans
             auto&      cached  = bindings.Bindless[mipBias];
             auto       old     = cached ? std::static_pointer_cast<MaterialRowSlot>(cached->Slots) : nullptr;
             const bool current = old && old->Slot.Pool == table.Rows;
-            std::array<std::shared_ptr<MaterialTextureSlot>, 12> textures;
+            std::array<std::shared_ptr<MaterialTextureSlot>, 13> textures;
             for (const auto& entry : resolved.Entries)
                 if (entry.TextureResource)
                 {

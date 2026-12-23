@@ -77,7 +77,7 @@ vec2 coords(uint k,uint i,vec3 w){
     return uv*p.UVTiling+p.UVOffset;
 }
 #endif
-#ifdef PATH_STANDARD
+#if defined(PATH_STANDARD) || defined(PATH_SUBSURFACE)
 BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v,vec3 world){
     KansGeometry g=sections[k];
     vec3 n=vec3(0);
@@ -228,11 +228,21 @@ vec3 scatter(BSDF b,vec3 v){
     }
     return u<p.x+p.y?visible(b.n,v,b.alpha):visible(b.coatN,v,b.coatA);
 }
+#ifdef PATH_SUBSURFACE
+float localDiffuse=1.;
+vec3 exitPlane;
+#endif
 // Return f times projected cosine. Keep diffuse and specular separate for light scales.
 vec3 evalBSDF(BSDF b,vec3 v,vec3 l,out vec3 spec,out float pdf){
     float nl=max(0.,dot(b.n,l)),nv=max(0.,dot(b.n,v));
     pdf=nl/PI;
     spec=vec3(0);
+    #ifdef PATH_SUBSURFACE
+    if(b.metal<0. && dot(exitPlane,l)<=0.){
+        pdf=0.;
+        return vec3(0);
+    }
+#endif
     if(b.metal<0.)return b.base*pdf;
     bool thin=any(greaterThan(b.backlight,vec3(0)));
     if(thin && dot(b.n,l)<0.) {
@@ -251,6 +261,10 @@ vec3 evalBSDF(BSDF b,vec3 v,vec3 l,out vec3 spec,out float pdf){
     spec=spec*(1.-coat)+coat*ggx(b.coatN,b.coatA,v,l,h,c);
     pdf=dot(probabilities(b),vec3(pdf,a,c));
     if(thin) pdf*=.5;
-    return b.transmission*b.base*(1.-b.metal)*(1.-F)*(1.-coat)*nl/PI;
+    return
+#ifdef PATH_SUBSURFACE
+        localDiffuse*
+#endif
+        b.transmission*b.base*(1.-b.metal)*(1.-F)*(1.-coat)*nl/PI;
 }
 )"

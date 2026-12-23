@@ -111,7 +111,8 @@ namespace Kans
                     for (uint32_t index = 0; index < block->Members.size(); ++index)
                     {
                         const auto& name = block->Members[index].Name;
-                        if (name != "ClearcoatRoughness" && name != "SheenRoughness" &&
+                        if (name != "SubsurfaceRadius" && name != "SubsurfaceScale" &&
+                            name != "ClearcoatRoughness" && name != "SheenRoughness" &&
                             name != "TransmissionColor" && name != "TransmissionStrength")
                             continue;
                         if (std::none_of(values.begin(), values.end(), [index](const auto& write) {

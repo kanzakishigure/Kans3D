@@ -304,7 +304,7 @@ namespace Kans
                         size_t slot = 0;
                         for (const auto& image : material->Images)
                         {
-                            if (++slot == 12 || (slot > 8 && !material->UsesSurfaceMaps && View.Environment.SurfaceWetness == 0))
+                            if (++slot >= 12 || (slot > 8 && !material->UsesSurfaceMaps && View.Environment.SurfaceWetness == 0))
                                 break;
                             commands->UseBindlessTexture(image);
                             sampled(image);
@@ -376,9 +376,9 @@ namespace Kans
                 }
                 if (!bindless)
                 {
-                    const bool limited = images->size() == 12 && View.Environment.SurfaceWetness == 0 &&
+                    const bool limited = images->size() == 13 && View.Environment.SurfaceWetness == 0 &&
                                          !instance->UsesSurfaceMaps();
-                    for (size_t i = 0; i < (limited ? 8 : images->size() == 12 && IsStandardShader(instance->Shader) ? 11 : images->size()); ++i)
+                    for (size_t i = 0; i < (limited ? 8 : images->size() == 13 && IsStandardShader(instance->Shader) ? 11 : images->size()); ++i)
                         sampled((*images)[i]);
                 }
                 for (const auto& image : data.Environment)

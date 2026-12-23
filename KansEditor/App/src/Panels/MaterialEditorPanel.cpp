@@ -306,8 +306,17 @@ namespace Kans
                                           ImGui::ColorEdit3("##value", f, ImGuiColorEditFlags_Float);
                 else if (hint == Hint::Range)
                 {
-                    const float min = float(parameter.Hint->Min), max = float(parameter.Hint->Max);
-                    edited = ImGui::SliderScalarN("##value", ImGuiDataType_Float, f, width, &min, &max);
+                    const float lower = float(parameter.Hint->Min), upper = float(parameter.Hint->Max);
+                    if (IsStandardShader(m_Source.Shader) && parameter.Name == "SubsurfaceScale")
+                        edited = ImGui::SliderFloat("##value", f, .0001f, 1.f, "%.5f m", ImGuiSliderFlags_Logarithmic);
+                    else
+                        edited = ImGui::SliderScalarN("##value", ImGuiDataType_Float, f, width, &lower, &upper);
+                    if (ImGui::IsItemHovered() && IsStandardShader(m_Source.Shader) &&
+                        parameter.Name.substr(0, 10) == "Subsurface")
+                        ImGui::SetTooltip("Path traced diffuse only. Weight times map red. Metal removes diffuse.\n"
+                                          "Coat and sheen stay on top. Enabled thin Transmission takes priority.\n"
+                                          "Radius RGB times Scale gives mean free paths in metres, independent of object scale.\n"
+                                          "Masked and transparent materials use local diffuse. Positive anisotropy favours forward scattering.");
                 }
                 else
                     edited = ImGui::DragScalarN("##value", ImGuiDataType_Float, f, width, 0.01f);

@@ -634,7 +634,7 @@ namespace Kans
             return false;
         if (!data.Geometry && (!data.VertexSource || data.ParticleMesh))
             mesh.EnsureBuffers();
-        if (data.StandardMask < 15 && !cache.ForceStandardUber)
+        if (data.StandardMask < 31 && !cache.ForceStandardUber)
         {
             // Clone the complete, already transformed pipeline state (including fog, skinning
             // and attachment rewrites). The owning shader retains the original pipeline.

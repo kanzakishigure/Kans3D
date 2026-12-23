@@ -936,6 +936,76 @@ namespace Kans
                 material->Get(AI_MATKEY_SHEEN_COLOR_FACTOR, sheen);
                 data.SheenColor = {sheen.r, sheen.g, sheen.b};
             }
+            if (!gltfSource)
+            {
+                for (const char* key : {"$raw.SubsurfaceWeight", "$raw.subsurface", "$mat.subsurface"})
+                {
+                    float weight = 0;
+                    if (material->Get(key, 0, 0, weight) == AI_SUCCESS && weight > 0 && weight <= 1)
+                    {
+                        data.SubsurfaceWeight = weight;
+                        break;
+                    }
+                }
+            }
+            else if (!inputsOnly && gltf["materials"].IsSequence() && i < gltf["materials"].size())
+            {
+                const auto entry = gltf["materials"][i];
+                const auto ext   = entry["extensions"];
+                if (ext && ext.IsMap() && (!entry["name"] || entry["name"].as<std::string>("") == data.Name))
+                {
+                    const auto diffuse = ext["KHR_materials_diffuse_transmission"];
+                    const auto volume  = ext["KHR_materials_volume"];
+                    const auto scatter = ext["KHR_materials_volume_scatter"];
+                    if (diffuse && diffuse.IsMap() && !diffuse["diffuseTransmissionTexture"] &&
+                        !diffuse["diffuseTransmissionColorTexture"])
+                    {
+                        float factor = diffuse["diffuseTransmissionFactor"].as<float>(0);
+                        auto  tint   = diffuse["diffuseTransmissionColorFactor"].as<std::array<float, 3>>(
+                            std::array<float, 3> {1, 1, 1});
+                        if (factor > 0 && factor <= 1 && !scatter &&
+                            (!volume || volume["thicknessFactor"].as<float>(0) == 0))
+                        {
+                            data.DiffuseTransmission = factor;
+                            for (size_t c = 0; c < 3; ++c)
+                            {
+                                data.TransmissionTint[c] = data.BaseColor[c] * tint[c];
+                                data.BaseColor[c] *= 1 - factor;
+                            }
+                        }
+                        else if (factor == 1 && scatter && scatter.IsMap() && volume && volume.IsMap() &&
+                                 volume["thicknessFactor"].as<float>(0) > 0 && !volume["thicknessTexture"])
+                        {
+                            auto attenuation =
+                                volume["attenuationColor"].as<std::array<float, 3>>(std::array<float, 3> {1, 1, 1});
+                            float      distance  = volume["attenuationDistance"].as<float>(0);
+                            const auto colorNode = scatter["multiscatterColor"] ? scatter["multiscatterColor"] :
+                                                                                  scatter["multiScatterColor"];
+                            auto       albedo    = colorNode.as<std::array<float, 3>>(std::array<float, 3> {});
+                            float      scale     = 0;
+                            std::array<float, 3> paths {};
+                            for (size_t c = 0; c < 3; ++c)
+                            {
+                                if (!(attenuation[c] > 0 && attenuation[c] < 1))
+                                    break;
+                                paths[c] = -distance / std::log(attenuation[c]);
+                                scale    = std::max(scale, paths[c]);
+                            }
+                            if (scale >= .0001f && scale <= 1 && paths[2] > 0 &&
+                                (albedo[0] > 0 || albedo[1] > 0 || albedo[2] > 0))
+                            {
+                                data.SubsurfaceWeight = 1;
+                                data.SubsurfaceScale  = scale;
+                                for (size_t c = 0; c < 3; ++c)
+                                {
+                                    data.SubsurfaceRadius[c] = paths[c] / scale;
+                                    data.BaseColor[c] *= tint[c] * albedo[c];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             float opacity = 1.0f;
             material->Get(AI_MATKEY_OPACITY, opacity);
             aiString   alphaMode; // glTF: OPAQUE, MASK or BLEND

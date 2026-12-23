@@ -59,6 +59,15 @@ hint TransmissionEnabled = toggle
 hint TransmissionColor = color
 hint TransmissionStrength = range 0 1
 texture TransmissionMap = white
+default SubsurfaceWeight = 0
+default SubsurfaceRadius = 1 1 1
+default SubsurfaceScale = 0.001
+default SubsurfaceAnisotropy = 0
+hint SubsurfaceWeight = range 0 1
+hint SubsurfaceRadius = color
+hint SubsurfaceScale = range 0.0001 1
+hint SubsurfaceAnisotropy = range -0.9 0.9
+texture SubsurfaceMap = white
 group Surface = BaseColor BaseColorMap Metallic Roughness MetallicRoughnessMap
 group Normal = NormalMap NormalStrength
 group Occlusion = OcclusionMap OcclusionStrength
@@ -68,6 +77,7 @@ group Sheen = SheenColor SheenRoughness SheenMap
 group Parallax = HeightMap HeightScale ParallaxSteps
 group Detail = DetailNormalMap DetailNormalStrength DetailUVTiling
 group Wetness = Wetness ReceiveSceneWetness PuddleMap PuddleLevel
+group Subsurface = SubsurfaceWeight SubsurfaceMap SubsurfaceRadius SubsurfaceScale SubsurfaceAnisotropy
 group Transmission = TransmissionEnabled TransmissionColor TransmissionMap TransmissionStrength
 group UV = UVTiling UVOffset
 group Advanced = VertexColorStrength
@@ -130,7 +140,7 @@ layout(location = 0) out vec4 o_Color;
 #ifdef KANS_RAY_TRACING
 #define KANS_STANDARD_FEATURE(bit) true
 #else
-layout(constant_id = 0) const uint kans_StandardFeatures = 15u;
+layout(constant_id = 0) const uint kans_StandardFeatures = 31u;
 #define KANS_STANDARD_FEATURE(bit) ((kans_StandardFeatures & bit) != 0u)
 #endif
 vec3 StandardDecode(vec3 mapped, float strength)

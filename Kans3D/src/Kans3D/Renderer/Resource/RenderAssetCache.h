@@ -98,12 +98,12 @@ namespace Kans
 
     struct BindlessMaterial
     {
-        uint8_t Features = 15;
+        uint8_t Features = 31;
         bool UsesSurfaceMaps = true, Transmission = false;
         uint32_t BaseColorTexture = 0, EmissionTexture = 0;
         float AlphaFactor = 1;
         uint32_t                                                       Index = 0;
-        std::array<RenderHardware::Handle<RenderHardware::Texture>, 12> Images;
+        std::array<RenderHardware::Handle<RenderHardware::Texture>, 13> Images;
         RenderHardware::Handle<RenderHardware::BindGroup>              ClassicGroup;
         std::shared_ptr<void>                                          Slots;
     };

@@ -11,7 +11,7 @@ namespace Kans
     {
         RenderHardware::Handle<RenderHardware::Texture>         Sum, Resolved;
         RenderHardware::Handle<RenderHardware::Buffer>          Distribution;
-        RenderHardware::Handle<RenderHardware::ComputePipeline> Kernel[4];
+        RenderHardware::Handle<RenderHardware::ComputePipeline> Kernel[8];
         RenderHardware::Handle<RenderHardware::Texture>         Noise;
         RenderHardware::Handle<RenderHardware::Sampler>         NoiseSampler;
         bool                                                    BeamWarning = false;
@@ -99,6 +99,7 @@ namespace Kans
         }
         uint32_t analytic = uint32_t(lights.size());
         auto     surfaces = scene->Surfaces;
+        bool subsurface = false;
         uint64_t hash     = 14695981039346656037ull;
         auto     mix      = [&](const auto& value) {
             auto bytes = reinterpret_cast<const unsigned char*>(&value);
@@ -119,11 +120,13 @@ namespace Kans
             surface.Data.x = uint32_t(s.Data.x != UINT32_MAX);
             mix(geometry);
             mix(surface);
+            subsurface |= (s.Data.y >> 31) != 0;
+            const auto triangles = s.Data.y & 0x7fffffffu;
             glm::vec3 emission = glm::vec3(g.Emission) * g.Emission.w;
             if (glm::length(emission) <= 0)
                 continue;
             s.Data.z = uint32_t(lights.size());
-            for (uint32_t j = 0; j < s.Data.y; ++j)
+            for (uint32_t j = 0; j < triangles; ++j)
             {
                 auto& row  = lights.emplace_back();
                 row.Energy = {emission, 0};
@@ -245,7 +248,18 @@ namespace Kans
         uint32_t phase  = allocate || hash != state.SkyHash ? 1u : 2u;
         state.SkyHash   = hash;
         auto  materials = scene->MaterialGroup();
-        auto& selected   = state.Kernel[(medium ? 2 : 0) + (materials ? 1 : 0)];
+        if (subsurface)
+        {
+            uint32_t owner = 0;
+            for (size_t i = 0; i < surfaces.size(); ++i)
+            {
+                while (owner + 1 < scene->Records().size() && scene->Records()[owner + 1].Geometry <= i)
+                    ++owner;
+                auto& data = surfaces[i].Data;
+                data.w = (owner << 1) | (data.w & 1u);
+            }
+        }
+        auto& selected   = state.Kernel[(subsurface ? 4 : 0) + (medium ? 2 : 0) + (materials ? 1 : 0)];
         auto makeSource = [&] {
             std::string shader =
 #include "PathSurface.inl"
@@ -254,6 +268,13 @@ namespace Kans
                 shader +=
 #include "PathMedium.inl"
                     ;
+            if (subsurface)
+            {
+                shader.insert(shader.find('#', shader.find("460")), "#define PATH_SUBSURFACE\n");
+                shader +=
+#include "PathSubsurface.inl"
+                    ;
+            }
             shader +=
 #include "PathLighting.inl"
                 ;

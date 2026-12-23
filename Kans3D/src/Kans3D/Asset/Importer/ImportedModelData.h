@@ -57,6 +57,10 @@ namespace Kans
         float EmissionIntensity = 1;
         float ClearcoatStrength = 0, ClearcoatRoughness = .03f, SheenRoughness = .3f;
         std::array<float, 3> SheenColor {};
+        float SubsurfaceWeight = 0, SubsurfaceScale = .001f;
+        std::array<float, 3> SubsurfaceRadius {1, 1, 1};
+        float DiffuseTransmission = 0;
+        std::array<float, 3> TransmissionTint {1, 1, 1};
     };
 
     std::variant<MaterialData, AssetError> ResolveImportedStandard(const MaterialData& legacy,
