@@ -21,6 +21,7 @@ namespace Kans
     struct TemporalState
     {
         std::shared_ptr<struct ReflectionStorage> RayReflections;
+        std::shared_ptr<struct PendingRayMaterials> PendingReflections, PendingAO;
         uint64_t ReflectionMaterials = 0, AOMaterials = 0;
         ReflectionSettings PreviousReflections;
         RenderHardware::Handle<RenderHardware::Texture> ReflectionSource;

@@ -323,8 +323,8 @@ void main() {
         }
         auto rt = scene->Trace(
             pipeline, RayTracingScene::TraceKind::Reflection, [&] { return ReflectionShader(cubeArrays); });
-        if (rt.Provisional)
-            state.ReflectionMaterials = 0;
+        state.PendingReflections = scene->ProvisionalMaterials(pipeline, RayTracingScene::TraceKind::Reflection, rt);
+        state.ReflectionMaterials = state.PendingReflections ? 0 : 1;
         graph.AddPass(
             name, GraphPassKind::Compute, uses, [=, nearest = state.ReflectionSampler](RenderGraphContext& c) mutable {
                 for (uint32_t i = 0; i < 3; ++i)

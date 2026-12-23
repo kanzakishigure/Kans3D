@@ -180,13 +180,30 @@ void main() {
     barrier();
     if(lane==0) {
         history=0.;
-        if(KansState(id).w>0.) {
+        float state=KansState(id).w;
+        if(state>0.) {
             vec3 mean=vec3(0);
             for(int i=0;i<limits.x;++i) mean+=cache[i].light.rgb;
             float current=length(mean)/limits.x;
+            vec3 previous=vec3(0);
             float old=0.;
-            for(int i=0;i<64;++i) old+=length(KansTexel(KansTile(id,false)+2*(11+i%8+i/8*10),false))/64.;
-            history=abs(current-old)>.25*max(current,old)?min(.55,settings.y):settings.y;
+            for(int i=0;i<64;++i) {
+                vec3 rgb=KansTexel(KansTile(id,false)+2*(11+i%8+i/8*10),false);
+                previous+=rgb;
+                old+=length(rgb)/64.;
+            }
+            // Equal-energy hue changes evade the intensity test. Positive state
+            // remains active. 12..8 spend five updates at higher blend weight,
+            // then 7..2 require six settled updates before another burst.
+            float scale=length(previous)*length(mean);
+            bool changed=scale>1e-5 && dot(previous,mean)<.9*scale;
+            if(state==1. && changed) state=12.;
+            bool boost=state>7.;
+            if(state>1.) {
+                state=boost || !changed ? state-1. : 7.;
+                kansVolumes.atlas[4*id+3]=floatBitsToUint(state);
+            }
+            history=boost || abs(current-old)>.25*max(current,old)?min(.55,settings.y):settings.y;
         }
     }
     barrier();
@@ -254,7 +271,7 @@ void main() {
             if(-r.direction.w<closest.w) closest=vec4(r.direction.xyz,-r.direction.w);
         } else if(r.light.w>0. && r.direction.w<1.7321*spacing) nearby=true;
     }
-    float state=nearby?1.:-1.;
+    float state=nearby?max(1.,KansState(id).w):-1.;
     if(back*4>limits.x) {
         vec3 moved=offset+closest.xyz*(closest.w+.05*spacing);
         if(length(moved)<=.45*spacing) {

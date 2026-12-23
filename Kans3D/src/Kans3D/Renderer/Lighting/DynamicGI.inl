@@ -31,15 +31,16 @@ namespace Kans
         if (View.RequireRayMaterials && !hash)
             Complete = false;
         // All views in a world frame share one component update budget.
-        if (shared.Frame != s.WorldFrame && std::exchange(shared.MaterialHash, hash) != hash)
+        if (shared.Frame != s.WorldFrame && scene->MaterialsPublished(shared.PendingMaterials, RayTracingScene::TraceKind::Probe))
         {
             shared.Atlas.reset();
             shared.Frame.reset();
             shared.Cursor = 0;
             std::fill(shared.Inactive.begin(), shared.Inactive.end(), 0);
         }
-        if (std::exchange(s.MaterialHash, hash) != hash)
+        if (scene->MaterialsPublished(s.PendingMaterials, RayTracingScene::TraceKind::Probe))
         {
+            ++scene->m_Stats.ProbeMaterialResets;
             s.Reset = true;
             s.Inactive.assign(count, 0);
             s.DebugAtlas.clear();
@@ -387,11 +388,11 @@ namespace Kans
             }
             auto rt = trace ? scene->Trace(pipeline, RayTracingScene::TraceKind::Probe, makeSource) :
                               RayTracingScene::TraceState {};
-            if (rt.Provisional)
+            if (trace)
             {
-                s.MaterialHash = 0;
-                if (updateComponents)
-                    shared.MaterialHash = 0;
+                s.PendingMaterials = scene->ProvisionalMaterials(pipeline, RayTracingScene::TraceKind::Probe, rt);
+                if (updateComponents && componentCount)
+                    shared.PendingMaterials = s.PendingMaterials;
             }
             auto group  = device->CreateBindGroup({pipeline->GetDesc().GroupLayouts.front(), entries});
             auto groups = stats.Updated;

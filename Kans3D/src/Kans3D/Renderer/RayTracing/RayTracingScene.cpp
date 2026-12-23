@@ -28,8 +28,6 @@ namespace Kans
         std::map<std::vector<std::pair<uint32_t, AssetID>>, Entry> Rows;
         uint64_t                                                   Generation = 0;
         bool                                                       Incomplete = false;
-        std::vector<uint64_t> InstanceMaterials;
-        uint64_t Revision = 1;
         std::shared_ptr<BindlessMaterial> Resolve(RenderAssetCache& assets, const GpuMaterialBindings& binding)
         {
             if (binding.Textures.empty())
@@ -247,8 +245,16 @@ namespace Kans
                 hit.Index    = index != UINT32_MAX ? index : row.AlphaMaterial;
                 hit.NonCaster = reference && !draw.CastShadows;
                 hit.Standard = standard && hit.Index != UINT32_MAX;
-                if ((indirect && standard && !hit.Standard) ||
-                    (custom && binding && !binding->Textures.empty() && hit.Index == UINT32_MAX))
+                hit.Entity = draw.EntityID;
+                hit.Root = draw.InstanceRoot;
+                hit.Material = draw.Material;
+                hit.Section = section;
+                hit.Caster = draw.CastShadows;
+                hit.TestsOpacity = custom || mode == MaterialAlphaMode::Mask || mode == MaterialAlphaMode::Dithered;
+                hit.MissingTexture = (indirect && standard && !hit.Standard) ||
+                                     (custom && binding && !binding->Textures.empty() && hit.Index == UINT32_MAX) ||
+                                     (opaque && hit.TestsOpacity);
+                if (hit.MissingTexture)
                     textures.Incomplete = true;
                 if (view.RequireRayMaterials && program && (!program->HasSurface || !program->RayTracingWarning.empty()))
                     throw std::runtime_error("Cannot export a ray material without a supported surface: " + program->DebugName);
@@ -260,24 +266,18 @@ namespace Kans
                     const auto& bytes = binding->Defaults.front().Bytes;
                     hit.Parameters.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
                 }
-                // Descriptor slots can move without changing the surface. Track the
-                // program, resolved values and residency independently of the slot.
-                auto mix = [&](uint64_t value) { build.MaterialHash = (build.MaterialHash ^ value) * 1099511628211ull; };
-                mix(reinterpret_cast<uintptr_t>(program.get()));
-                mix(hit.Standard);
-                mix(hit.Index != UINT32_MAX);
-                mix(hit.Dither);
-                mix(hit.NonCaster);
-                if (binding && !reference)
-                    for (const auto& block : binding->Defaults)
-                        for (auto byte : block.Bytes)
-                            mix(uint8_t(byte));
                 build.Mask |= opaque ? 1 : 2;
                 if (build.Records.empty())
                     build.FirstSlot = mesh.Sections[section].MaterialSlot;
                 build.Layout.push_back(section * 2 + opaque);
                 if (reference)
                 {
+                    auto mix = [&](uint64_t value) { build.MaterialHash = (build.MaterialHash ^ value) * 1099511628211ull; };
+                    mix(reinterpret_cast<uintptr_t>(program.get()));
+                    mix(hit.Standard);
+                    mix(hit.Index != UINT32_MAX);
+                    mix(hit.Dither);
+                    mix(hit.NonCaster);
                     uint32_t digest = 2166136261u;
                     if (binding)
                         for (const auto& block : binding->Defaults)
@@ -618,8 +618,9 @@ namespace Kans
             for (auto& material : bottom.Materials)
             {
                 leases.push_back(material);
-                for (const auto& image : material->Images)
-                    build.MaterialHash = (build.MaterialHash ^ reinterpret_cast<uintptr_t>(image.get())) * 1099511628211ull;
+                if (reference)
+                    for (const auto& image : material->Images)
+                        build.MaterialHash = (build.MaterialHash ^ reinterpret_cast<uintptr_t>(image.get())) * 1099511628211ull;
                 if (reference || (!m_TextureRows->Rows.empty()))
                 {
                     for (size_t i = 0; i < material->Images.size(); ++i)
@@ -636,17 +637,6 @@ namespace Kans
             }
             if (reference)
                 m_MaterialHash = (m_MaterialHash ^ build.MaterialHash) * 1099511628211ull;
-            else
-            {
-                // Newly appended geometry already has local probe invalidation.
-                // Only edits to existing materials require a global restart.
-                auto& previous = m_TextureRows->InstanceMaterials;
-                const auto slot = m_Instances.size();
-                if (slot == previous.size())
-                    previous.push_back(build.MaterialHash);
-                else if (std::exchange(previous[slot], build.MaterialHash) != build.MaterialHash)
-                    ++m_TextureRows->Revision;
-            }
             leases.push_back(bottom.Original);
             leases.push_back(bottom.Indices);
             if (bottom.PoolLease)
@@ -732,10 +722,7 @@ namespace Kans
             }
         m_Hits.resize(hitCount);
         if (!reference)
-        {
-            m_TextureRows->InstanceMaterials.resize(m_Instances.size());
-            m_MaterialHash = m_TextureRows->Revision;
-        }
+            m_MaterialHash = 1;
         // Zero denotes a temporary texture fallback, including a masked caster
         // that could not obtain a bindless row yet.
         if (m_TextureRows->Incomplete || m_Stats.AlphaTestFallbacks)

@@ -76,15 +76,17 @@ namespace Kans
             auto       scene = World.RayTracing;
             if (View.RequireRayMaterials && !scene->MaterialHash())
                 Complete = false;
-            if (std::exchange(state.AOMaterials, scene->MaterialHash()) != scene->MaterialHash())
+            if (scene->MaterialsPublished(state.PendingAO, RayTracingScene::TraceKind::AO))
+            {
+                ++scene->m_Stats.AOMaterialResets;
                 state.AOValid = false;
+            }
             const bool alpha = bool(scene->MaterialGroup());
             if (alpha != state.AOAlpha)
             {
                 for (auto& pipeline : state.RayAO)
                     pipeline.reset();
                 state.AOAlpha = alpha;
-                state.AOValid = false;
             }
             if (!state.AOFiltered)
                 state.AOFiltered = device->CreateTexture(state.AORaw->GetDesc());
@@ -212,8 +214,11 @@ namespace Kans
                         return std::string(settings.BentNormals ? "#define BENT\n" : "") + RayAOShaders::Common +
                                RayAOShaders::Pass[0];
                     });
-                if (rt.Provisional)
-                    state.AOMaterials = 0;
+                if (!i)
+                {
+                    state.PendingAO = scene->ProvisionalMaterials(pipeline, RayTracingScene::TraceKind::AO, rt);
+                    state.AOMaterials = state.PendingAO ? 0 : 1;
+                }
                 auto pass = graph.AddPass(name, GraphPassKind::Compute, std::move(uses), [=](RenderGraphContext& c) {
                     if (rt.Pipeline)
                         c.Commands.BindRayTracingPipeline(rt.Pipeline);

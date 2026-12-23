@@ -335,8 +335,11 @@ void main() {
             const auto hash = World.RayTracing->MaterialHash();
             if (View.RequireRayMaterials && !hash)
                 Complete = false;
-            if (std::exchange(state.ReflectionMaterials, hash) != hash)
+            if (World.RayTracing->MaterialsPublished(state.PendingReflections, RayTracingScene::TraceKind::Reflection))
+            {
+                ++World.RayTracing->m_Stats.ReflectionMaterialResets;
                 state.ReflectionValid = false;
+            }
         }
         const bool valid         = state.ReflectionValid && !state.Reset && state.ReflectionSettings == settings &&
                                    state.PreviousReflections == rt && bool(state.RayReflections) == TraceReflections;

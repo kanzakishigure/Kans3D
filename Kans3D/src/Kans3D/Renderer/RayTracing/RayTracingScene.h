@@ -8,6 +8,7 @@
 namespace Kans
 {
     class RenderWorld;
+    struct PendingRayMaterials;
     struct RayMaterialPrewarm
     {
         using Key = std::tuple<std::string, uint32_t, unsigned>;
@@ -50,6 +51,11 @@ namespace Kans
             bool                              Standard, NonCaster;
             uint32_t                          Dither;
             std::string                       Parameters;
+            // These identify provisional surfaces, independent of SBT layout and row contents.
+            uint64_t Entity = 0, Root = 0;
+            AssetID Material {};
+            uint32_t Section = 0;
+            bool MissingTexture = false, Caster = true, TestsOpacity = false;
             bool                              operator==(const MaterialHit& rhs) const
             {
                 return Program == rhs.Program && Index == rhs.Index && Standard == rhs.Standard && NonCaster == rhs.NonCaster &&
@@ -76,6 +82,10 @@ namespace Kans
         static std::string HitSummary();
         bool Compiling() const;
         uint64_t MaterialHash() const { return m_MaterialHash; }
+        using Pending = std::shared_ptr<PendingRayMaterials>;
+        bool MaterialsPublished(Pending& pending, TraceKind kind);
+        Pending ProvisionalMaterials(const RenderHardware::Handle<RenderHardware::ComputePipeline>& pipeline,
+                                     TraceKind kind, const TraceState& state) const;
         uint64_t ShaderRowUpdates() const { return m_RowUpdates; }
         uint64_t CompileWaits() const { return m_CompileWaits; }
         struct CompilationStatistics

@@ -476,7 +476,79 @@ struct RayTracingScene::TraceCache
     static inline thread_local std::vector<std::weak_ptr<TraceCache>> Active;
     CompilationStatistics Stats;
     bool Path = false, Retiring = false;
+    uint64_t Prepared = 0;
 };
+
+// Only frames that actually traced with a fallback need a snapshot. Keep
+// instance identity out of MaterialHit equality (the SBT can still be reused).
+struct PendingRayMaterials
+{
+    using Key = std::tuple<uint64_t, uint64_t, AssetID, uint32_t>;
+    static Key Identity(const RayTracingScene::MaterialHit& row)
+    {
+        return {row.Entity, row.Root, row.Material, row.Section};
+    }
+    static bool Used(const RayTracingScene::MaterialHit& row, RayTracingScene::TraceKind kind)
+    {
+        using Kind = RayTracingScene::TraceKind;
+        // Opaque visibility rays skip both closest-hit and any-hit.
+        if (kind == Kind::Shadow) return row.Caster && row.TestsOpacity;
+        if (kind == Kind::AO) return row.TestsOpacity;
+        return true;
+    }
+    enum : unsigned { Texture = 1, Group = 2 };
+    std::weak_ptr<RH::ComputePipeline> Layout;
+    std::map<Key, unsigned> Missing;
+};
+
+RayTracingScene::Pending RayTracingScene::ProvisionalMaterials(const RH::Handle<RH::ComputePipeline>& pipeline,
+                                                               TraceKind kind, const TraceState& state) const
+{
+    if (!state.Provisional && m_MaterialHash)
+        return {};
+    auto pending = std::make_shared<PendingRayMaterials>();
+    pending->Layout = pipeline;
+    const auto& cache = *m_TraceCache.at(pipeline);
+    for (const auto& row : m_Hits)
+    {
+        if (!PendingRayMaterials::Used(row, kind))
+            continue;
+        unsigned flags = row.MissingTexture ? PendingRayMaterials::Texture : 0u;
+        if (state.Provisional && (row.Standard || (row.Program && !row.Program->RaySurfaceSource.empty())) &&
+            !cache.Groups.count(TraceCache::Identity(row, false)))
+            flags |= PendingRayMaterials::Group;
+        if (flags)
+            pending->Missing.emplace(PendingRayMaterials::Identity(row), flags);
+    }
+    return pending->Missing.empty() ? Pending {} : pending;
+}
+
+bool RayTracingScene::MaterialsPublished(Pending& history, TraceKind kind)
+{
+    if (!history)
+        return false;
+    auto previous = std::exchange(history, {});
+    auto layout = previous->Layout.lock();
+    const TraceCache* cache = nullptr;
+    if (layout && m_TraceCache.count(layout) && (layout->GetDesc().GroupLayouts.size() > 1) == bool(m_Materials))
+    {
+        // The ray generation shader already exists for this layout.
+        Trace(layout, kind, {});
+        cache = m_TraceCache.at(layout).get();
+    }
+    for (const auto& row : m_Hits)
+    {
+        if (!PendingRayMaterials::Used(row, kind))
+            continue;
+        auto it = previous->Missing.find(PendingRayMaterials::Identity(row));
+        if (it == previous->Missing.end())
+            continue;
+        if (((it->second & PendingRayMaterials::Texture) && !row.MissingTexture) ||
+            ((it->second & PendingRayMaterials::Group) && cache && cache->Groups.count(TraceCache::Identity(row, false))))
+            return true;
+    }
+    return false;
+}
 
 RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputePipeline>& compute,
                                                    TraceKind                              kind,
@@ -493,6 +565,11 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
     }
     auto& c = *cache;
     c.Retiring = false;
+    // A history consumer can prepare the table before recording its temporal
+    // passes. Use exactly that publication for the subsequent dispatch.
+    if (c.Prepared == m_Preparation && !m_RequireRayMaterials)
+        return c.State;
+    if (!source) c.Prepared = m_Preparation;
     bool published = false;
     auto poll = [&](std::chrono::milliseconds timeout) {
         if (timeout.count()) ++m_CompileWaits;

@@ -118,6 +118,7 @@ namespace Kans
         uint64_t StaleDeformable = 0, SharedDeformations = 0, DeformationDispatches = 0;
         uint64_t AlphaTestedGeometries = 0, ExcludedTransparentSections = 0, AlphaTestFallbacks = 0;
         double PreparationMilliseconds = 0;
+        uint32_t ReflectionMaterialResets = 0, AOMaterialResets = 0, ShadowMaterialResets = 0, ProbeMaterialResets = 0;
     };
     struct ClusterStatistics
     {
