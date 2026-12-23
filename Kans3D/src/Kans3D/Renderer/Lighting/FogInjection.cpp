@@ -142,10 +142,11 @@ layout(set=0,binding=0,std140) uniform Parameters {
 uint invocationIndex(){return gl_GlobalInvocationID.x+gl_GlobalInvocationID.y*gl_NumWorkGroups.x*gl_WorkGroupSize.x;}
 float sliceDepth(float z){return .1*(exp(log(1+p.grid.w/.1)*z/p.grid.z)-1);}
 float depthSlice(float z){return log(1+max(0,z)/.1)/log(1+p.grid.w/.1)*p.grid.z;}
+)"
+#include "FogJitter.inl"
+R"(
 vec3 sampleWorld(ivec3 cell){
-    uvec3 v=uvec3(cell)*uvec3(1597334677u,3812015801u,2798796415u)+p.info.z*747796405u;
-    uint h=(v.x^v.y^v.z)*2891336453u;h=(h^(h>>16))*2246822519u;
-    vec3 j=(vec3(h&1023u,(h>>10)&1023u,(h>>20)&1023u)+.5)/1024.0;
+    vec3 j=fogOffset(p.info.z,cell);
     float depth=mix(sliceDepth(float(cell.z)),sliceDepth(float(cell.z+1)),j.z);
     vec2 uv=(vec2(cell.xy)+j.xy)/p.grid.xy;
     vec4 a=p.inverseProjection*vec4(uv*2-1,0,1),b=p.inverseProjection*vec4(uv*2-1,1,1);

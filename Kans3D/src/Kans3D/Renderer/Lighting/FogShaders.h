@@ -18,12 +18,10 @@ vec3 viewAt(vec2 uv,float depth,out float scale) {
 }
 vec3 viewAt(vec2 uv,float depth) { float scale; return viewAt(uv,depth,scale); }
 vec3 worldAt(vec2 uv,float depth) { return (f.inverseView*vec4(viewAt(uv,depth),1)).xyz; }
-vec3 jitter(ivec3 cell) {
-    uvec3 v=uvec3(cell)*uvec3(1597334677u,3812015801u,2798796415u)+uint(f.temporal.w)*747796405u;
-    uint h=(v.x^v.y^v.z)*2891336453u; h=(h^(h>>16))*2246822519u;
-    // Midpoints exclude the camera boundary, where a scattering direction would be undefined.
-    return (vec3(h&1023u,(h>>10)&1023u,(h>>20)&1023u)+.5)/1024.0;
-}
+)"
+#include "FogJitter.inl"
+R"(
+vec3 jitter(ivec3 cell) { return fogOffset(uint(f.temporal.w),cell); }
 vec3 sampleWorld(ivec3 cell) {
     vec3 j=jitter(cell);
     float a=sliceDepth(float(cell.z)),b=sliceDepth(float(cell.z+1));
@@ -84,9 +82,18 @@ int classifySpot(FroxelSphere sphere,vec4 positionRange,vec4 directionOuter) {
 }
 )";
     inline constexpr const char* MediumSampling = R"(
+#ifdef FOG_LIGHTING
+layout(set=1,binding=4) uniform sampler3D densityNoise;
+#else
 layout(set=1,binding=2) uniform sampler3D densityNoise;
+#endif
 struct Volume { mat4 worldToLocal; vec4 albedoDensity; vec4 shapeFalloff; vec4 noise; vec4 scroll; };
-layout(set=1,binding=3,std140) uniform FogVolumes { Volume volumes[32]; };
+#ifdef FOG_LIGHTING
+layout(set=1,binding=5,std140)
+#else
+layout(set=1,binding=3,std140)
+#endif
+uniform FogVolumes { Volume volumes[32]; };
 )"
 #include "FogDensity.inl"
                                                   R"(
@@ -161,7 +168,9 @@ vec3 spotContribution(int i,vec3 p,vec3 toCamera,vec3 radiance) {
 }
 void main() {
     ivec3 cell=ivec3(gl_GlobalInvocationID); if(any(greaterThanEqual(cell,ivec3(f.grid.xyz))))return;
-    vec4 m=texelFetch(media,cell,0); if(m.a<=0){imageStore(scattering,cell,vec4(0));return;}
+    vec4 m=texelFetch(media,cell,0);
+    if(m.a<=0&&f.noise.w==0){imageStore(scattering,cell,vec4(0));return;}
+    vec3 sampledSpots=vec3(0);
     vec3 j=jitter(cell);
     vec2 depths=cellDepths(cell);
     vec2 uv=(vec2(cell.xy)+j.xy)/f.grid.xy;
@@ -193,22 +202,31 @@ void main() {
             int coverage=classifySpot(sphere,u_Frame.SpotPositionRange[i],u_Frame.SpotDirectionOuter[i]);
             if(coverage<0)continue;
             vec3 radiance=u_Frame.SpotRadianceInner[i].rgb*scale;
-            vec3 contribution=vec3(0);
-            if(coverage>0) {
-                contribution=spotContribution(i,p,toCamera,radiance);
+            // A shadow can cut through even a fully covered cone interior.
+            if(coverage>0 && (f.temporal.w!=1024. || u_Frame.SpotShadowRect[i].z==0)) {
+                light+=spotContribution(i,p,toCamera,radiance);
             } else {
+                vec3 contribution=vec3(0);
                 // Eight samples split all three axes into halves. Decorrelate each octant's
                 // offset so a narrow cone can accumulate coverage across frames.
-                for(int s=0;s<8;++s) {
+                // Mirror in X to keep sub-cell vertical beams balanced across column boundaries.
+                int samples=f.temporal.w==1024. ? 16 : 8;
+                for(int s=0;s<samples;++s) {
                     vec3 octant=vec3(s&1,(s>>1)&1,s>>2);
                     vec3 offset=.5*(octant+fract(j+float(s)*vec3(.754877666,.569840296,.438447187)));
+                    // Without accumulation, visit every octant and every eighth of each axis.
+                    if(f.temporal.w==1024.) {
+                        offset=(vec3(s<8?s:15-s,(s*3+1)&7,(s*5)&7)+.5)/8.;
+                    }
                     vec3 q=worldAt((vec2(cell.xy)+offset.xy)/f.grid.xy,mix(depths.x,depths.y,offset.z));
                     vec3 v=f.inverseView[3].xyz-q;
-                    contribution+=spotContribution(i,q,v*inversesqrt(max(dot(v,v),1e-12)),radiance);
+                    contribution+=mediumAt(q).rgb*spotContribution(i,q,v*inversesqrt(max(dot(v,v),1e-12)),radiance);
                 }
-                contribution*=.125;
+                sampledSpots+=contribution/float(samples);
+                // Injection is evaluated only at the primary node.
+                vec3 extra=max(m.rgb-mediumAt(p).rgb,vec3(0));
+                sampledSpots+=extra*spotContribution(i,p,toCamera,radiance);
             }
-            light+=contribution;
         }
     }
     KansLightList areas=KansClusterList(cluster,2,int(u_Frame.LightingInfo.w));
@@ -223,7 +241,7 @@ void main() {
         float omega=area/max(d2,area);
         light+=u_Frame.AreaRadiance[i].rgb*areaScale[i/4][i%4]*cosine*omega*KansRangeWindow(d2,u_Frame.AreaPositionRange[i].w)*phase(dot(-l,toCamera));
     }
-    imageStore(scattering,cell,vec4(min(light*m.rgb,vec3(60000)),m.a));
+    imageStore(scattering,cell,vec4(min(light*m.rgb+sampledSpots,vec3(60000)),m.a));
 }
 )";
     inline constexpr const char* ParticleLighting = R"(

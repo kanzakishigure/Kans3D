@@ -316,7 +316,11 @@ namespace Kans
                 if (i == 0)
                     source += FogShaders::MediumSampling;
                 if (i == 1)
+                {
+                    source += "#define FOG_LIGHTING\n";
+                    source += FogShaders::MediumSampling;
                     source += FogShaders::LightSampling;
+                }
                 source += stages[i];
                 const auto& data =
                     GetInternalComputeShaderData("Froxel fog " + std::to_string(i), source, GetEngineShaderIncludes());
@@ -331,6 +335,11 @@ namespace Kans
                                 ((i == 0 || i == 1) && b == 3) ? BindingType::UniformBuffer :
                                                                  BindingType::CombinedTextureSampler;
                     layout.Entries.push_back({b, type});
+                }
+                if (i == 1)
+                {
+                    layout.Entries.push_back({4, BindingType::CombinedTextureSampler});
+                    layout.Entries.push_back({5, BindingType::UniformBuffer});
                 }
                 if (i == 2)
                     layout.Entries.push_back({4, BindingType::ReadOnlyStorageBuffer});
@@ -714,10 +723,12 @@ namespace Kans
             valid = false;
             changes.clear();
         }
+        // Media and particle splats precede per-cell light rejection. Use a common centre
+        // sample (index 1024) when any cell may have to stand on the current frame alone.
         p.Temporal = {settings.HistoryWeight,
                       valid ? (state->PreviousView == view ? 2 : 1) : 0,
                       float(changes.size()),
-                      float(frame.Output.GetFrameNumber() % 1024)};
+                      valid && changes.empty() ? float(frame.Output.GetFrameNumber() % 1024) : 1024.f};
         if (changes.empty())
             changes.emplace_back(); // A storage binding still needs a buffer when the list is empty.
         const auto bytes         = changes.size() * sizeof(changes.front());
@@ -779,10 +790,13 @@ namespace Kans
                                                                            stage == 2 ? 3u :
                                                                                         2u) ?
                                                                    Handle<Sampler> {} :
-                                                               stage == 0 ? state->NoiseSampler :
-                                                                            state->Linear});
+                                                               stage == 0 || (stage == 1 && binding == 4) ?
+                                                                   state->NoiseSampler :
+                                                                   state->Linear});
                                   if (stage < 2)
                                       group.Entries.push_back({3, stage == 0 ? volumeBuffer : lightBuffer});
+                                  if (stage == 1)
+                                      group.Entries.push_back({5, volumeBuffer});
                                   if (stage == 2)
                                       group.Entries.push_back({4, changedLights});
                                   c.Commands.BindComputePipeline(state->ComputePipelines[stage]);
@@ -820,6 +834,8 @@ namespace Kans
         if (HasSpotBeams(frame))
         {
             auto beamParameters              = p;
+            // Screen-space beams accumulate independently of the froxel history.
+            beamParameters.Temporal.w        = float(frame.Output.GetFrameNumber() % 1024);
             beamParameters.InverseProjection = glm::inverse(frame.SceneProjection());
             const auto jitter                = frame.Output.GetJitter() / glm::vec2(frame.View.Viewport);
             beamParameters.PreviousDepth.y   = jitter.x;
@@ -831,6 +847,8 @@ namespace Kans
         }
         std::vector<GraphUse> lightingUses {
             {media, GraphAccess::SampledRead},
+            {noise, GraphAccess::SampledRead},
+            {graph.ImportBuffer("Fog volumes", volumeBuffer), GraphAccess::UniformRead},
             {raw, GraphAccess::StorageWrite},
             {graph.ImportBuffer("Fog light scales", lightBuffer), GraphAccess::UniformRead}};
         ReadFogLightingInputs(graph, frame, lightingUses);
@@ -841,7 +859,7 @@ namespace Kans
                 if (image)
                     lightingUses.push_back({graph.ImportTexture("Irradiance volume", image), GraphAccess::SampledRead});
         }
-        add(1, "Fog lighting", std::move(lightingUses), {{1, media}, {2, raw}});
+        add(1, "Fog lighting", std::move(lightingUses), {{1, media}, {2, raw}, {4, noise}});
         std::vector<GraphUse> temporalUses {
             {raw, GraphAccess::SampledRead},
             {filtered, GraphAccess::StorageWrite},
