@@ -92,6 +92,13 @@ bool visibleTo(vec3 x,vec3 d,float t){
 vec3 direct(BSDF b,vec3 x,vec3 v,vec3 d,float t,vec3 energy,vec2 scale,float p,bool delta){
     if(p<=0.||(!delta&&counts.z==2)||!visibleTo(x,d,t))return vec3(0);
     vec3 spec;
+#ifdef PATH_FOG
+    energy*=transmission(x,d,t);
+    if(b.alpha<0.){
+        float phaseP=phasePDF(v,d);
+        return energy*scale.x*phaseP*((delta?1.:mis(p,phaseP))/p);
+    }
+#endif
     float q;
     vec3 diffuse=evalBSDF(b,v,d,spec,q);
     return energy*(scale.x*diffuse+scale.y*spec)*((delta?1.:mis(p,q))/p);
@@ -161,8 +168,14 @@ vec3 source(uint i,BSDF b,vec3 x,vec3 v,bool generate,vec3 d,float limit,
             p*=t*t/(cosine*area);
         }
     }
+#ifdef PATH_FOG
+    if(b.alpha<0.&&kind!=4)a.scales.xy=vec2(a.scales.z);
+#endif
     if(generate)return direct(b,x,v,d,t,e,a.scales.xy,p,delta);
     if(t>limit)return vec3(0);
+#ifdef PATH_FOG
+    e*=transmission(x,d,t);
+#endif
     return (diffuse*a.scales.x+spec*a.scales.y)*e*(1.-mis(p,q))/q;
 }
 vec3 trace(vec3 x,vec3 d){
@@ -176,37 +189,67 @@ vec3 trace(vec3 x,vec3 d){
 #endif
     bool found=KansClosestHit(scene,255u,x,EPS,d,1e30,0u,hit);
     for(uint depth=0;depth<=samples.z;depth++){
-        if(!found){
-            vec3 miss=skyWeight*environment(d)*(depth==0?1.:1.-mis(skyPDF(d),previous));
-            if(depth>1&&options.x>0.)miss*=min(1.,options.x/max(1e-9,luminance(miss)));
-            sum+=miss;
-            break;
-        }
         vec3 v=-d;
-        uint k=hit.geometry;
-        BSDF b=pathBSDF(v);
-        float weight=1.;
-        if(depth>0&&surfaces[k].data.z!=0xffffffffu){
-            uint i=surfaces[k].data.z+hit.primitive;
-            vec3 n;
-            float area;
-            triangle(lights[i],vec3(1,0,0),n,area);
-            weight=1.-mis(probability(N,i,counts.x)*hit.t*hit.t/max(1e-20,area*abs(dot(n,v))),previous);
+        BSDF b;
+        float skyDiffuse=env.x;
+#ifdef PATH_FOG
+        float endT=found?hit.t:1e30,t=endT;
+        vec3 tint;
+        if(depth!=0||!found||f.scroll.w<=0.||
+           random01()<smoothstep(0.,1.,length(x+d*t-f.eye.xyz)-f.scroll.w))
+            track(x,d,t,false,tint);
+        bool collision=t<endT;
+        if(collision){
+            if(depth==samples.z)break;
+            throughput*=tint;
+            if(all(equal(throughput,vec3(0))))break;
+            x+=t*d;
+            b.alpha=-1.;
+            b.skyScale=env.x;
+        }else
+#endif
+        {
+            if(!found){
+                vec3 miss=skyWeight*environment(d)*(depth==0?1.:1.-mis(skyPDF(d),previous));
+                if(depth>1&&options.x>0.)miss*=min(1.,options.x/max(1e-9,luminance(miss)));
+                sum+=miss;
+                break;
+            }
+            uint k=hit.geometry;
+            b=pathBSDF(v);
+            float weight=1.;
+            if(depth>0&&surfaces[k].data.z!=0xffffffffu){
+                uint i=surfaces[k].data.z+hit.primitive;
+                vec3 n;
+                float area;
+                triangle(lights[i],vec3(1,0,0),n,area);
+                weight=1.-mis(probability(N,i,counts.x)*hit.t*hit.t/max(1e-20,area*abs(dot(n,v))),previous);
+            }
+            vec3 emission=throughput*b.emission*weight;
+            if(depth>1&&options.x>0.)emission*=min(1.,options.x/max(1e-9,luminance(emission)));
+            sum+=emission;
+            if(depth==samples.z)break;
+            x+=hit.t*d;
         }
-        vec3 emission=throughput*b.emission*weight;
-        if(depth>1&&options.x>0.)emission*=min(1.,options.x/max(1e-9,luminance(emission)));
-        sum+=emission;
-        if(depth==samples.z)break;
-        x+=hit.t*d;
         vec3 local=vec3(0);
         if(counts.x>0)local+=source(selectIndex(N,counts.x),b,x,v,true,d,0.,vec3(0),vec3(0),0.);
         if(counts.w!=0&&counts.z!=2){
             vec3 l=cellDirection(selectIndex(0,N),vec2(random01(),random01()));
-            local+=direct(b,x,v,l,1e25,environment(l),vec2(env.x,b.skyScale),skyPDF(l),false);
+            local+=direct(b,x,v,l,1e25,environment(l),vec2(skyDiffuse,b.skyScale),skyPDF(l),false);
         }
-        d=scatter(b,v);
-        vec3 spec;
-        vec3 diffuse=evalBSDF(b,v,d,spec,previous);
+        vec3 spec,diffuse;
+#ifdef PATH_FOG
+        if(collision){
+            d=phaseDirection(v);
+            previous=phasePDF(v,d);
+            diffuse=vec3(previous);
+            spec=vec3(0);
+        }else
+#endif
+        {
+            d=scatter(b,v);
+            diffuse=evalBSDF(b,v,d,spec,previous);
+        }
         if(previous>0.){
 #ifdef PATH_PAYLOAD
             pathBounce=depth+1;
@@ -219,7 +262,11 @@ vec3 trace(vec3 x,vec3 d){
                 limit=uintBitsToFloat(kansPayload.value.a.z);
                 bool blocked=limit<1e30;
                 if(!blocked&&counts.w!=0)
-                    local+=(env.x*diffuse+b.skyScale*spec)*environment(d)*(1.-mis(skyPDF(d),previous))/previous;
+                    local+=
+#ifdef PATH_FOG
+                        transmission(x,d,1e25)*
+#endif
+                        (skyDiffuse*diffuse+b.skyScale*spec)*environment(d)*(1.-mis(skyPDF(d),previous))/previous;
             }
             if(counts.z!=1)
                 for(uint j=0;j<counts.y;j++)
@@ -229,7 +276,7 @@ vec3 trace(vec3 x,vec3 d){
         if(depth>0&&options.x>0.)contribution*=min(1.,options.x/max(1e-9,luminance(contribution)));
         sum+=contribution;
         if(previous<=0.)break;
-        skyWeight=throughput*(env.x*diffuse+b.skyScale*spec)/previous;
+        skyWeight=throughput*(skyDiffuse*diffuse+b.skyScale*spec)/previous;
         throughput*=(diffuse+spec)/previous;
         if(depth>=2){
             float survive=clamp(max(throughput.x,max(throughput.y,throughput.z)),.05,.95);
@@ -249,7 +296,13 @@ void main(){
         vec2 ndc=(vec2(pixel)+vec2(random01(),random01()))*2./vec2(size)-1.;
         vec4 a=invVP*vec4(ndc,0,1),b=invVP*vec4(ndc,1,1);
         vec3 origin=a.xyz/a.w;
+#ifdef PATH_FOG
+        vec3 direction=normalize(b.xyz/b.w-origin);
+        origin-=direction*dot(origin-f.eye.xyz,direction);
+        total+=trace(origin,direction);
+#else
         total+=trace(origin,normalize(b.xyz/b.w-origin));
+#endif
     }
     float count=float(samples.x+samples.y);
     imageStore(history,pixel,vec4(total,count));

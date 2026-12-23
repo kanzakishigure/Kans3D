@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "RayTracingScene.h"
+#include <regex>
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/RHI/RayTracing.h"
@@ -189,6 +190,15 @@ namespace Kans
                 const bool standard = binding && IsStandardShader(binding->Shader) && program && program->HasSurface &&
                                       program->RaySurfaceSource.empty();
                 const bool custom   = program && !program->RaySurfaceSource.empty();
+                // Only the preprocessed ray program can read KansSurfaceInput.Time.
+                // Path dithering draws from the per-sample RNG, even with a paused clock.
+                if (reference)
+                {
+                    static const std::regex timeRead(R"(\.\s*Time\b)");
+                    if (!custom || program->RaySurfaceSource.find("Time") == std::string::npos ||
+                        !std::regex_search(program->RaySurfaceSource, timeRead))
+                        row.Time = 0;
+                }
                 build.CustomHit |= custom;
                 auto mapped = assets && binding && !IsStandardShader(binding->Shader) ?
                                   textures.Resolve(*assets, *binding) :
@@ -214,7 +224,8 @@ namespace Kans
                     {
                         row.AlphaMaterial = material->Index;
                         row.AlphaFactor  = material->AlphaFactor;
-                        row.Cutoff       = mode == MaterialAlphaMode::Dithered ? 0.5f : binding->Render.AlphaCutoff;
+                        row.Cutoff        = mode == MaterialAlphaMode::Dithered ? (reference ? -1.f : .5f) :
+                                                                                  binding->Render.AlphaCutoff;
                         if (!mapped)
                             build.Materials.push_back(material);
                     }

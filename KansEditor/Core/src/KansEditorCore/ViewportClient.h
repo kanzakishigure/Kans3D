@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include <glm/glm.hpp>
+#include "Kans3D/Renderer/Lighting/BeamSelection.h"
 #include "Kans3D/Renderer/RenderFeature.h"
 #include "Kans3D/Renderer/RenderView.h"
 #include "Kans3D/Renderer/Renderer.h"
@@ -62,6 +63,7 @@ namespace Kans
         void              SetAmbientOcclusionDebug(bool enabled) { m_AmbientOcclusionDebug = enabled; }
         void              SetBentNormalsDebug(bool enabled) { m_BentNormalsDebug = enabled; }
         PathTracerSettings PathTracer;
+        bool               PathBeamWarning() const { return PathOmitsBeams(*m_Target); }
         uint32_t PathSamples() const { return m_Target->PathSamples; }
         double PathSeconds() const { return m_Target->PathSeconds; }
         uint32_t ShadowMaskSlice = 0;

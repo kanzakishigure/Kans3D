@@ -1,5 +1,7 @@
-#include "../RenderWorld.h"
+#include "../Lighting/BeamSelection.h"
+#include "../Lighting/FogMedium.h"
 #include "../OcclusionMap.h"
+#include "../RenderWorld.h"
 #include "../Resource/RenderAssetCache.h"
 #include "RayTracingScene.h"
 
@@ -9,13 +11,19 @@ namespace Kans
     {
         RenderHardware::Handle<RenderHardware::Texture>         Sum, Resolved;
         RenderHardware::Handle<RenderHardware::Buffer>          Distribution;
-        RenderHardware::Handle<RenderHardware::ComputePipeline> Kernel[2];
+        RenderHardware::Handle<RenderHardware::ComputePipeline> Kernel[4];
+        RenderHardware::Handle<RenderHardware::Texture>         Noise;
+        RenderHardware::Handle<RenderHardware::Sampler>         NoiseSampler;
+        bool                                                    BeamWarning = false;
+        float                                                   FogTime     = 0;
         RenderHardware::Handle<RenderHardware::Buffer> CoverBuffer;
         std::shared_ptr<const OcclusionMap> Cover;
         uint64_t CoverRevision = 0;
         std::chrono::steady_clock::time_point                   Started;
         uint64_t                                                Hash = 0, SkyHash = 0;
     };
+
+    bool PathOmitsBeams(const ViewTarget& target) { return target.Path && target.Path->BeamWarning; }
 
     static bool TraceReference(RenderGraph& graph, RenderFrame& frame)
     {
@@ -30,6 +38,9 @@ namespace Kans
         if (!target.Path)
             target.Path = std::make_shared<PathHistory>();
         auto& state = *target.Path;
+        const auto fog    = view.Environment.Fog.Validated();
+        const bool medium = fog.Enabled && fog.Extinction > 0 && (fog.Density > 0 || !view.FogVolumes.empty());
+        state.BeamWarning = !medium && !view.Scene.spotLights.empty() && !SelectVisibleSpotBeams(frame).empty();
         struct Source
         {
             glm::vec4  Position {}, Direction {}, Energy {}, AxisX {}, AxisY {}, Scales {1};
@@ -39,7 +50,10 @@ namespace Kans
         auto                add = [&](const auto& l, glm::vec3 rgb, float power, uint32_t type) -> Source& {
             auto& row  = lights.emplace_back();
             row.Energy = {rgb, glm::dot(rgb, glm::vec3(.2126f, .7152f, .0722f)) * power};
-            row.Scales = {l.DiffuseScale, l.SpecularScale, 0, 0};
+            row.Scales = {l.DiffuseScale,
+                          l.SpecularScale,
+                          medium && std::isfinite(l.VolumetricScattering) ? std::max(0.f, l.VolumetricScattering) : 0.f,
+                          0};
             row.Info.x = type;
             return row;
         };
@@ -153,9 +167,51 @@ namespace Kans
         mix(view.Scene.sceneCamera.Position);
         mix(sky.get());
         mix(target.GetSize());
+        if (fog.Enabled)
+        {
+            mix(fog.Density);
+            mix(fog.HeightFalloff);
+            mix(fog.BaseHeight);
+            mix(fog.Extinction);
+            mix(fog.Albedo);
+            mix(fog.Anisotropy);
+            mix(fog.StartDistance);
+            mix(fog.Noise);
+            mix(fog.NoiseScale);
+            mix(fog.NoiseAmount);
+            mix(fog.NoiseScroll);
+            mix(fog.FollowWind);
+            bool followsWind = fog.Noise && fog.FollowWind && fog.Density > 0;
+            for (const auto& volume : view.FogVolumes)
+            {
+                const auto& m = volume.Medium;
+                mix(volume.Transform);
+                mix(volume.EntityID);
+                mix(m.Shape);
+                mix(m.EdgeFalloff);
+                mix(m.Albedo);
+                mix(m.Density);
+                mix(m.Noise);
+                mix(m.NoiseScale);
+                mix(m.NoiseAmount);
+                mix(m.NoiseScroll);
+                mix(m.FollowWind);
+                followsWind |= m.FollowWind && (m.Noise || fog.Noise) && m.Density > 0;
+            }
+            if (followsWind)
+                for (const auto& field : view.FogWind)
+                    if (field.Kind.x == uint32_t(FieldType::Wind) && field.Kind.y == uint32_t(FieldShape::Infinite) &&
+                        (field.Filter.y & uint32_t(FieldSystem::Particles)))
+                    {
+                        mix(field.DirectionStrength);
+                        mix(field.Rotation);
+                        mix(field.NoisePulse);
+                    }
+        }
         bool reset = !state.Sum || state.Hash != hash || scene->Compiling();
         if (reset)
         {
+            state.FogTime      = view.Time;
             state.Hash         = hash;
             state.Started      = std::chrono::steady_clock::now();
             target.PathSamples = 0;
@@ -189,11 +245,15 @@ namespace Kans
         uint32_t phase  = allocate || hash != state.SkyHash ? 1u : 2u;
         state.SkyHash   = hash;
         auto  materials = scene->MaterialGroup();
-        auto& selected  = state.Kernel[materials ? 1 : 0];
+        auto& selected   = state.Kernel[(medium ? 2 : 0) + (materials ? 1 : 0)];
         auto makeSource = [&] {
             std::string shader =
 #include "PathSurface.inl"
                 ;
+            if (medium)
+                shader +=
+#include "PathMedium.inl"
+                    ;
             shader +=
 #include "PathLighting.inl"
                 ;
@@ -209,19 +269,26 @@ namespace Kans
             if (auto error = std::get_if<AssetError>(&data))
                 throw std::runtime_error(error->Message);
             using B     = BindingType;
-            auto layout = device->CreateBindGroupLayout({0,
-                                                         {{0, B::AccelerationStructure},
-                                                          {1, B::StorageTexture},
-                                                          {2, B::ReadOnlyStorageBuffer},
-                                                          {3, B::ReadOnlyStorageBuffer},
-                                                          {4, B::ReadOnlyStorageBuffer},
-                                                          {5, B::StorageTexture},
-                                                          {6, B::CombinedTextureSampler},
-                                                          {7, B::ReadOnlyStorageBuffer},
-                                                          {8, B::StorageBuffer},
-                                                          {9, B::UniformBuffer},
-                                                          {10, B::CombinedTextureSampler},
-                                                          {11, B::ReadOnlyStorageBuffer}}});
+            BindGroupLayoutDesc descLayout {0,
+                                            {{0, B::AccelerationStructure},
+                                             {1, B::StorageTexture},
+                                             {2, B::ReadOnlyStorageBuffer},
+                                             {3, B::ReadOnlyStorageBuffer},
+                                             {4, B::ReadOnlyStorageBuffer},
+                                             {5, B::StorageTexture},
+                                             {6, B::CombinedTextureSampler},
+                                             {7, B::ReadOnlyStorageBuffer},
+                                             {8, B::StorageBuffer},
+                                             {9, B::UniformBuffer},
+                                             {10, B::CombinedTextureSampler},
+                                             {11, B::ReadOnlyStorageBuffer}}};
+            if (medium)
+            {
+                descLayout.Entries.push_back({12, B::UniformBuffer});
+                descLayout.Entries.push_back({13, B::UniformBuffer});
+                descLayout.Entries.push_back({14, B::CombinedTextureSampler});
+            }
+            auto                                 layout = device->CreateBindGroupLayout(descLayout);
             std::vector<Handle<BindGroupLayout>> layouts {layout};
             if (materials)
                 layouts.push_back(view.Assets->GetBindlessMaterialLayout());
@@ -255,6 +322,20 @@ namespace Kans
                          {9, upload(&params, sizeof(params), BufferUsage::Uniform)},
                          {10, {}, 0, 0, brdf, frame.Services.GetMaterialEnvironmentSampler()},
                          {11, state.CoverBuffer}};
+        if (medium)
+        {
+            if (!state.Noise)
+                FogMedium::CreateNoise(*device, state);
+            struct MediumParameters
+            {
+                glm::vec4 Medium, AlbedoG, Noise, Scroll, Eye;
+            } p;
+            p.Eye        = glm::vec4(view.Scene.sceneCamera.Position, 1);
+            auto volumes = FogMedium::Pack(p, fog, view, state.FogTime);
+            group.Entries.push_back({12, upload(&p, sizeof(p), BufferUsage::Uniform)});
+            group.Entries.push_back({13, upload(volumes.data(), sizeof(volumes), BufferUsage::Uniform)});
+            group.Entries.push_back({14, {}, 0, 0, state.Noise, state.NoiseSampler});
+        }
         group.Entries[0].Structure       = scene->TopLevel();
         group.Entries[1].TextureResource = state.Resolved;
         group.Entries[5].TextureResource = state.Sum;
@@ -284,6 +365,8 @@ namespace Kans
         auto                  map      = graph.ImportTexture("Path environment", sky);
         std::vector<GraphUse> uses {
             {table, GraphAccess::StorageRead}, {geometry, GraphAccess::StorageRead}, {map, GraphAccess::SampledRead}};
+        if (medium)
+            uses.push_back({graph.ImportTexture("Path density noise", state.Noise), GraphAccess::SampledRead});
         if (reset)
         {
             auto init = uses;

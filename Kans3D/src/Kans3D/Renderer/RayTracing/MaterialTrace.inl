@@ -229,12 +229,13 @@ void main(){
 #endif
 #ifdef ANY_HIT
     float threshold=s.AlphaClip;
-    if(dither!=0u) threshold=fract(52.982*fract(dot(vec2(gl_LaunchIDEXT.xy),vec2(.06711,.00583))+g.time));
 #ifdef PATH_PAYLOAD
-    if(dither==2u) {
+    if(dither!=0u) {
         threshold=random01();
         if(!visibilityRay) seedIn=rng;
     }
+#else
+    if(dither!=0u) threshold=fract(52.982*fract(dot(vec2(gl_LaunchIDEXT.xy),vec2(.06711,.00583))+g.time));
 #endif
     if(s.Opacity<threshold) ignoreIntersectionEXT;
 #endif

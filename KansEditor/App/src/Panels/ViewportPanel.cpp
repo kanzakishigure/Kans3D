@@ -1718,7 +1718,11 @@ namespace Kans
         {
             OverlayGroup({left, top + Px(40.f)}, [&] {
                 auto& cfg = m_Client->PathTracer;
-                if (ToolButton("##PathOptions", ICON_FA_GEAR, "Path tracer settings"))
+                if (ToolButton("##PathOptions",
+                               ICON_FA_GEAR,
+                               m_Client->PathBeamWarning() ?
+                                   "Path tracer settings\nSpot light beams without fog are omitted from path tracing." :
+                                   "Path tracer settings"))
                     ImGui::OpenPopup("Reference settings");
                 ImGui::SetNextWindowPos({ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y + Px(8.f)});
                 ImGui::SetNextWindowSize({Px(340.f), 0.f});

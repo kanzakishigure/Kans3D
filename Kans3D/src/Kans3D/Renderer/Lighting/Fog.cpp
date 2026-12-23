@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Fog.h"
+#include "FogMedium.h"
 #include <shaderc/shaderc.hpp>
 #include <spirv_cross/spirv_glsl.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
@@ -156,11 +157,7 @@ namespace Kans
             glm::mat4 InverseProjection;
             glm::vec4 RenderSizeJitter, Depth, Start;
         };
-        struct Volume
-        {
-            glm::mat4 WorldToLocal {1};
-            glm::vec4 AlbedoDensity {0}, ShapeFalloff {0}, Noise {0}, Scroll {0};
-        };
+
         struct LightScales
         {
             glm::vec4 Points[EnginePointLightLimit / 4] {}, Spots[16] {}, Areas[4] {}, Directional {0};
@@ -305,9 +302,7 @@ namespace Kans
         {
             InitializeLightingInputs(device, state);
             state.SampleLayout = CreateFogSampleLayout(device);
-            SamplerDesc noiseSampler;
-            noiseSampler.U = noiseSampler.V = noiseSampler.W = AddressMode::Repeat;
-            state.NoiseSampler                               = device.CreateSampler(noiseSampler);
+
             const char* stages[] = {
                 FogShaders::Media, FogShaders::Lighting, FogShaders::Temporal, FogShaders::Integrate};
             for (unsigned i = 0; i < 4; ++i)
@@ -346,26 +341,7 @@ namespace Kans
                 state.ComputePipelines[i] =
                     device.CreateComputePipeline({shader, groups, 0, "Froxel fog " + std::to_string(i)});
             }
-            TextureDesc noise;
-            noise.Dimension = TextureDimension::Texture3D;
-            noise.Width = noise.Height = noise.Depth = 32;
-            noise.PixelFormat                        = Format::R8Unorm;
-            noise.Usage = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::CopyDestination;
-            state.Noise = device.CreateTexture(noise);
-            std::array<uint8_t, 32 * 32 * 32> values;
-            uint32_t                          h = 0x4f12e31a;
-            for (auto& v : values)
-            {
-                h ^= h << 13;
-                h ^= h >> 17;
-                h ^= h << 5;
-                v = uint8_t(h >> 24);
-            }
-            auto upload = device.CreateBuffer({values.size(), BufferUsage::CopySource, MemoryUsage::Upload});
-            upload->Write(0, values.data(), values.size());
-            auto commands = device.CreateCommandList();
-            commands->CopyBufferToTexture(upload, 0, state.Noise, {});
-            device.Submit(commands);
+            FogMedium::CreateNoise(device, state);
         }
         Handle<BindGroupLayout> BeamLightingLayout(Device& device)
         {
@@ -614,37 +590,7 @@ namespace Kans
         p.PreviousVP        = state->PreviousProjection * state->PreviousView;
         p.PreviousView      = state->PreviousView;
         p.Grid              = {glm::vec3(size), settings.VolumetricFogDistance};
-        p.Medium            = {settings.Density, settings.HeightFalloff, settings.BaseHeight, settings.Extinction};
-        p.AlbedoG           = {settings.Albedo, settings.Anisotropy};
-        auto volumes = SelectFogVolumes(frame.View.FogVolumes, frame.View.Scene.sceneCamera.Position);
-        std::array<Volume, FogVolumeLimit> packed;
-        const auto                         wind = FogWindDisplacement(frame.View.FogWind, frame.View.Time);
-        for (size_t i = 0; i < volumes.size(); ++i)
-        {
-            const auto& v           = volumes[i];
-            packed[i].WorldToLocal  = glm::inverse(v.Transform);
-            packed[i].AlbedoDensity = {glm::clamp(v.Medium.Albedo, glm::vec3(0), glm::vec3(1)), v.Medium.Density};
-            const auto& m           = v.Medium;
-            const float scale       = m.Noise ? m.NoiseScale : settings.NoiseScale;
-            packed[i].Noise         = {
-                scale, m.Noise ? m.NoiseAmount : settings.NoiseAmount, m.Noise || settings.Noise ? 1 : 0, 0};
-            // Reuse the global lookup for inherited noise with the same advection settings.
-            if (!m.Noise && m.FollowWind == settings.FollowWind)
-                packed[i].Noise.z = -1;
-            packed[i].Scroll        = glm::vec4(m.Noise || settings.Noise ?
-                                                    (m.Noise ? m.NoiseScroll : settings.NoiseScroll) * frame.View.Time -
-                                                        (m.FollowWind ? wind * scale : glm::vec3(0)) :
-                                                    glm::vec3(0),
-                                                0);
-            packed[i].ShapeFalloff  = {
-                v.Medium.Shape == FogVolumeShape::Sphere ? 1 : 0, std::clamp(v.Medium.EdgeFalloff, 0.f, 1.f), 0, 0};
-        }
-        p.Noise         = {settings.NoiseScale, settings.NoiseAmount, settings.Noise ? 1 : 0, float(volumes.size())};
-        // Unused offsets must stay constant: they are part of the stationary beam history signature.
-        p.Scroll = glm::vec4(settings.Noise ? settings.NoiseScroll * frame.View.Time -
-                                                  (settings.FollowWind ? wind * settings.NoiseScale : glm::vec3(0)) :
-                                              glm::vec3(0),
-                             settings.StartDistance);
+        auto packed              = FogMedium::Pack(p, settings, frame.View, frame.View.Time);
         p.PreviousDepth = {state->Settings.VolumetricFogDistance, 0, 0, 0};
         auto        volumeBuffer = Upload(*device, packed);
         LightScales scales;
