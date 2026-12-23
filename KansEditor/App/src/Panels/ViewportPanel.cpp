@@ -185,6 +185,8 @@ namespace Kans
         if (m_DropSlot)
             highlights.Highlights.push_back({m_DropSlot->first, m_DropSlot->second, Widgets::SlotHoverColor});
         m_Client->SetHighlights(std::move(highlights));
+        if (CaptureControls::HideOverlays)
+            m_Client->SetGizmo({});
         Render();
         if (selected && m_Client->HiddenInEditor().count(selected.GetUUID()))
         {

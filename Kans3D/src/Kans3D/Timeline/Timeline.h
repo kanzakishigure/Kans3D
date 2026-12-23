@@ -163,7 +163,7 @@ namespace Kans
         std::map<std::string,std::string> Bindings;
         std::map<std::string,UUID> Entities;
         double Elapsed(double) const;
-        std::optional<double> Local(double time, double length) const;
+        std::optional<double> Local(double time, double length, double parentLength = -1) const;
     };
     double TimelineMap(const TimelineCurve&, double, double* rate=nullptr);
     struct TimelineGeometrySection

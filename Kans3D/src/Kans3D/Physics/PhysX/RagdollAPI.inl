@@ -137,7 +137,7 @@ void PhysicsWorld::AddRagdollForce(UUID id, const std::string& bone, glm::vec3 f
 {
     if (!m_Impl->ApplyingCommands)
     {
-        m_Impl->AfterRagdollSetup.push_back([this, id, bone, force, mode] { AddRagdollForce(id, bone, force, mode); });
+        m_Impl->QueueBone({id, force, {}, mode, false, false}, bone);
         return;
     }
     auto it = m_Impl->Ragdolls.find(id);
@@ -159,7 +159,7 @@ void PhysicsWorld::AddRagdollImpulse(UUID id, const std::string& bone, glm::vec3
 {
     if (!m_Impl->ApplyingCommands)
     {
-        m_Impl->AfterRagdollSetup.push_back([this, id, bone, impulse, point] { AddRagdollImpulse(id, bone, impulse, point); });
+        m_Impl->QueueBone({id, impulse, point, ForceMode::Impulse, true, false}, bone);
         return;
     }
     AddRagdollForce(id, bone, impulse, ForceMode::Impulse);

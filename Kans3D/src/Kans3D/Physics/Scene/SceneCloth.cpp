@@ -43,12 +43,8 @@ namespace Kans
         auto&      r              = *c.Runtime;
         const bool sectionMatches = !e.HasComponent<MeshComponent>() || !e.GetComponent<MeshComponent>().Section ||
                                     *e.GetComponent<MeshComponent>().Section == c.Section;
-        if (!sectionMatches ||
-            !ValidateClothBinding(asset->GetData(),
-                                  e.HasComponent<MeshComponent>() ? e.GetComponent<MeshComponent>().Mesh :
-                                                                    mesh->assetID,
-                                  mesh->GetData(),
-                                  c.Section))
+        const auto meshID = e.HasComponent<MeshComponent>() ? e.GetComponent<MeshComponent>().Mesh : mesh->assetID;
+        if (!sectionMatches || !asset->Matches(meshID, mesh, c.Section))
         {
             r.BindingValid = false;
             r.Active       = false;

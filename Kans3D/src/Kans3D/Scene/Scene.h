@@ -375,6 +375,8 @@ namespace Kans
         // Request through AssetManager first. False means the clip is still loading or invalid.
         // Subsequent renders poll an accepted preview, even with the edit clock stopped.
         bool                  PreviewVideo(Entity, double seconds = 0);
+        void PreviewVideoPlayers(UUID timeline = 0, double seconds = 0, UUID manual = 0, bool offline = false);
+        void SampleVideoPlayers(double seconds) { PreviewVideoPlayers(0, seconds, 0, true); }
         // Offline capture waits for the decoded frame spanning the current playback time.
         std::optional<AssetError> WaitForVideoFrames(std::chrono::steady_clock::time_point deadline);
         void                  EndVideoPreview(Entity);

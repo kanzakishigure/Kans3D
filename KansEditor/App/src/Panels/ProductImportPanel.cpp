@@ -397,16 +397,28 @@ namespace Kans
         ImGui::EndDisabled();
     }
 
+    int ProductImportPanel::StepColumns(float available)
+    {
+        const auto& style = ImGui::GetStyle();
+        const float cell = ImGui::CalcTextSize("2  Configure").x + 2 * style.FramePadding.x;
+        for (int count : {4, 2})
+            if (available >= count * cell + (count - 1) * style.ItemSpacing.x)
+                return count;
+        return 1;
+    }
+
     void ProductImportPanel::DrawSteps(bool busy)
     {
         // Numbered steps; the first two can be revisited, the last two follow the import.
         static constexpr const char* names[] = {"Inspect", "Configure", "Import", "Result"};
         const auto&                  p       = EditorTheme::Colors();
         ImGui::Dummy({0, EditorTheme::Px(4.0f)});
-        const float width = (ImGui::GetContentRegionAvail().x - 3 * ImGui::GetStyle().ItemSpacing.x) / 4.0f;
+        const float available = ImGui::GetContentRegionAvail().x;
+        const int columns = StepColumns(available);
+        const float width = std::max(1.f, (available - (columns - 1) * ImGui::GetStyle().ItemSpacing.x) / columns);
         for (int i = 0; i < 4; ++i)
         {
-            if (i)
+            if (i % columns)
                 ImGui::SameLine();
             const auto stage   = Stage(i);
             const bool current = stage == m_Stage;
@@ -437,6 +449,8 @@ namespace Kans
                                     EditorTheme::Px(1.0f));
             char text[32];
             std::snprintf(text, sizeof(text), "%d  %s", i + 1, names[i]);
+            if (ImGui::CalcTextSize(text).x > width)
+                std::snprintf(text, sizeof(text), "%d", i + 1);
             const ImVec2 size = ImGui::CalcTextSize(text);
             draw->AddText({at.x + (width - size.x) * 0.5f, at.y + (ImGui::GetFrameHeight() - size.y) * 0.5f},
                           ImGui::GetColorU32(current        ? p.Text :

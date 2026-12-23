@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "LightTexture.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
 #include "Kans3D/Renderer/Shading/FrameDeformation.h"
 #include <cstdlib>
@@ -874,7 +875,7 @@ namespace Kans
             auto id = frame.View.Scene.spotLights[i].Cookie;
             if (!id.IsValid() || !frame.Assets())
                 continue;
-            auto image = frame.Assets()->GetTextureResource(id, true);
+            auto image = LightTexture(*frame.Assets(), id, true);
             if (!image)
             {
                 frame.Complete = false;

@@ -34,6 +34,7 @@ namespace Kans
         void SetOpenMaterialCallback(PathCallback callback) { m_OpenMaterial = std::move(callback); }
         // Contents of the window the editor's panel manager opened.
         void Draw();
+        static int StepColumns(float available);
         void DrawConfigure(bool busy);
 
         Stage                      GetStage() const { return m_Stage; }

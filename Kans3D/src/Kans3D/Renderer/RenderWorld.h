@@ -114,6 +114,7 @@ namespace Kans
         void Extract(RenderView& output, const RenderResource& settings, const std::unordered_set<UUID>& hidden) const;
         void ResolveVolumes(RenderView& view) const;
         mutable std::unordered_set<AssetID> MissingProfiles;
+        bool HasAuthoredSpotBeams() const;
         void CollectLights(SceneInfo& output, const std::unordered_set<UUID>& hidden = {}) const;
         void                             CacheVfxLight(const SceneInfo& info) const;
         std::shared_ptr<OcclusionMap> Cover;

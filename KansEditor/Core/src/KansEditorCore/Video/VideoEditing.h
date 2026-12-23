@@ -142,6 +142,7 @@ namespace Kans
         void   Pause();
         void   End();
         bool   IsActive() const { return m_Scene != nullptr; }
+        UUID ActivePlayer() const { return m_Scene ? m_Player : UUID(0); }
         bool   IsPreviewing(Entity player) const;
         bool   IsPlaying() const { return m_Scene && m_Playing; }
         double Time() const { return m_Time; }

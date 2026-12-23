@@ -36,14 +36,15 @@ namespace Kans
     {
         return TimelineMap(Warp, std::clamp(time - Start, 0.0, End - Start)) * Rate;
     }
-    std::optional<double> TimelineSubsequence::Local(double time, double length) const
+    std::optional<double> TimelineSubsequence::Local(double time, double length, double parentLength) const
     {
         double out = TrimOut ? TrimOut : length, span = out - TrimIn;
-        if (time < Start || span <= 0 || (time >= End && !Hold))
+        const bool endpoint = time == End && End == parentLength;
+        if (time < Start || span <= 0 || (time >= End && !Hold && !endpoint))
             return {};
         double elapsed = Elapsed(time);
         if (Loops && elapsed >= span * Loops)
-            return Hold ? std::optional<double>(out) : std::nullopt;
+            return Hold || (endpoint && elapsed == span * Loops) ? std::optional<double>(out) : std::nullopt;
         double phase = std::fmod(elapsed, span);
         if (time >= End && elapsed > 0 && phase == 0)
             return out;

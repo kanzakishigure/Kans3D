@@ -1635,7 +1635,7 @@ namespace Kans
             map           = component->Bindings;
             for (auto& [key, id] : m_Spawned)
                 map[key] = id;
-            auto local = section.Local(t, child.m_Source->GetData().Length);
+            auto local = section.Local(t, child.m_Source->GetData().Length, m_Source->GetData().Length);
             for (auto& [key, host] : section.Bindings)
             {
                 if (auto found = m_Spawned.find(host); found != m_Spawned.end())
@@ -1815,7 +1815,7 @@ namespace Kans
         {
             auto& child   = *m_Children[i];
             auto& section = data.Subsequences[i];
-            auto  local   = section.Local(time, child.m_Source->GetData().Length);
+            auto  local   = section.Local(time, child.m_Source->GetData().Length, m_Source->GetData().Length);
             if (!local || time >= section.End ||
                 (section.Loops &&
                  section.Elapsed(time) >=

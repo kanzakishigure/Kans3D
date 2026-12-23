@@ -171,7 +171,34 @@ namespace Kans
         PxDefaultCpuDispatcher* Dispatcher = nullptr;
         std::map<UUID, Body>    Bodies;
         std::set<UUID>          ChangedTransforms, Teleports;
-        std::vector<std::function<void()>> BeforeStep, AfterRagdollSetup;
+        struct ForceCommand
+        {
+            UUID ID;
+            glm::vec3 Value, Point;
+            ForceMode Mode;
+            bool Positioned, Torque;
+        };
+        struct BoneCommand
+        {
+            ForceCommand Force;
+            std::string Bone;
+        };
+        std::vector<ForceCommand> BeforeStep;
+        std::vector<BoneCommand> AfterRagdollSetup;
+        size_t BoneCount = 0;
+
+        void QueueBone(ForceCommand force, const std::string& bone)
+        {
+            // Reuse storage even for bone names longer than the inline string buffer.
+            if (BoneCount == AfterRagdollSetup.size())
+                AfterRagdollSetup.push_back({force, bone});
+            else
+            {
+                AfterRagdollSetup[BoneCount].Force = force;
+                AfterRagdollSetup[BoneCount].Bone = bone;
+            }
+            ++BoneCount;
+        }
         bool ApplyingCommands = false;
         std::map<std::pair<UUID, bool>, glm::vec3> PendingVelocities;
         enum DirtyReason : uint8_t
@@ -1354,8 +1381,11 @@ namespace Kans
         SynchronizeChanges();
         auto& i = *m_Impl;
         i.ApplyingCommands = true;
-        for (auto& apply : i.BeforeStep)
-            apply();
+        for (const auto& cmd : i.BeforeStep)
+            if (cmd.Positioned)
+                AddForceAtPosition(cmd.ID, cmd.Value, cmd.Point, cmd.Mode);
+            else
+                AddForce(cmd.ID, cmd.Value, cmd.Mode, cmd.Torque);
         i.BeforeStep.clear();
         i.PendingVelocities.clear();
         i.ApplyingCommands = false;
@@ -1442,9 +1472,15 @@ namespace Kans
                 i.UpdateJoint(j);
         i.PrepareRagdolls(float(seconds));
         i.ApplyingCommands = true;
-        for (auto& apply : i.AfterRagdollSetup)
-            apply();
-        i.AfterRagdollSetup.clear();
+        for (size_t index = 0; index < i.BoneCount; ++index)
+        {
+            const auto& [cmd, bone] = i.AfterRagdollSetup[index];
+            if (cmd.Positioned)
+                AddRagdollImpulse(cmd.ID, bone, cmd.Value, cmd.Point);
+            else
+                AddRagdollForce(cmd.ID, bone, cmd.Value, cmd.Mode);
+        }
+        i.BoneCount = 0;
         i.ApplyingCommands = false;
         // Broadphase overlap gathers each actor once, even when it has several primitives.
         for (const auto& impulse : i.Fields.GetImpulses())
@@ -2341,7 +2377,7 @@ namespace Kans
         auto& i = *m_Impl;
         if (!i.ApplyingCommands)
         {
-            i.BeforeStep.push_back([this, id, v, mode, torque] { AddForce(id, v, mode, torque); });
+            i.BeforeStep.push_back({id, v, {}, mode, false, torque});
             return;
         }
         SynchronizeChanges();
@@ -2361,7 +2397,7 @@ namespace Kans
         auto& i = *m_Impl;
         if (!i.ApplyingCommands)
         {
-            i.BeforeStep.push_back([this, id, force, position, mode] { AddForceAtPosition(id, force, position, mode); });
+            i.BeforeStep.push_back({id, force, position, mode, true, false});
             return;
         }
         SynchronizeChanges();

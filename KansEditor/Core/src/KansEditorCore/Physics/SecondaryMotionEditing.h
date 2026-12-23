@@ -245,7 +245,7 @@ namespace Kans::SecondaryMotionEditing
     std::variant<ClothData, AssetError>             LoadClothFile(const std::filesystem::path& file);
     std::optional<AssetError> SaveClothFile(const std::filesystem::path& file, const ClothData& data);
     // The binding problem the engine reports, or empty when the asset fits the mesh section.
-    std::string BindingProblem(const ClothData& data, AssetID meshID, const MeshData& mesh, uint32_t section);
+    std::string BindingProblem(const ClothData& data, AssetID meshID, const MeshData& mesh, uint32_t section, std::optional<bool> result = {});
     // "Section n  (slot name)" for each section of the mesh.
     std::vector<std::string> SectionLabels(const MeshData& mesh);
 

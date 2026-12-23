@@ -239,6 +239,20 @@ namespace Kans
                 return false;
         return true;
     }
+    bool ClothAsset::Matches(AssetID id, const Ref<const MeshAsset>& mesh, uint32_t section) const
+    {
+        if (!mesh || id != m_Data.Mesh || section != m_Data.Section)
+            return false;
+        std::lock_guard lock(m_BindingMutex);
+        if (auto found = m_Bindings.find(mesh); found != m_Bindings.end())
+            return found->second;
+        for (auto it = m_Bindings.begin(); it != m_Bindings.end();)
+            it = it->first.expired() ? m_Bindings.erase(it) : std::next(it);
+        const bool valid = ValidateClothBinding(m_Data, id, mesh->GetData(), section);
+        m_Bindings.emplace(mesh, valid);
+        return valid;
+    }
+
     YAML::Node EncodeClothNode(const ClothData& d)
     {
         ValidateClothData(d);

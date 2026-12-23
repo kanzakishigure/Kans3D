@@ -547,6 +547,87 @@ namespace Kans
         return volume;
     }
 
+    static void PrepareBeamPipelines(RenderFrame& frame, const std::shared_ptr<BeamState>& state)
+    {
+        if (state->Samples == frame.Samples)
+            return;
+        auto device = frame.GetDevice();
+        const unsigned ms = frame.Samples > 1 ? 1 : 0;
+        if (!state->MarchLayout)
+        {
+            state->MarchLayout   = device->CreateBindGroupLayout({1,
+                                                                  {{0, BindingType::UniformBuffer},
+                                                                   {2, BindingType::CombinedTextureSampler},
+                                                                   {3, BindingType::UniformBuffer},
+                                                                   {4, BindingType::UniformBuffer},
+                                                                   {5, BindingType::CombinedTextureSampler},
+                                                                   {6, BindingType::CombinedTextureSampler},
+                                                                   {7, BindingType::CombinedTextureSampler}}});
+            state->ResolveLayout = device->CreateBindGroupLayout({1,
+                                                                  {{0, BindingType::UniformBuffer},
+                                                                   {1, BindingType::CombinedTextureSampler},
+                                                                   {2, BindingType::CombinedTextureSampler},
+                                                                   {3, BindingType::CombinedTextureSampler}}});
+        }
+        auto shader = [&](const char* name, const std::string& source) {
+            auto result = CreateInternalShader(*device, name, BeamShaders::Vertex, source);
+            if (auto e = std::get_if<AssetError>(&result))
+                throw std::runtime_error(e->Message);
+            return std::get<Handle<Shader>>(result);
+        };
+        if (!state->MarchShader[ms])
+            state->MarchShader[ms] =
+                BeamMarchShader(*device,
+                                std::string("#version 450\n") + (ms ? "#define MULTISAMPLE_DEPTH\n" : "") +
+                                    "#include <Kans3D/Lighting.glsl>\n" + FogShaders::Parameters +
+                                    FogShaders::MediumSampling + FogShaders::LightSampling + BeamShaders::March);
+        if (!state->TemporalShader)
+            state->TemporalShader =
+                shader("Spot beam temporal",
+                       std::string("#version 450\n") + BeamShaders::ResolveParameters + BeamShaders::Temporal);
+        if (!state->CompositeShader[ms])
+            state->CompositeShader[ms] =
+                shader("Spot beam bilateral composite",
+                       std::string("#version 450\n") + (ms ? "#define MULTISAMPLE_DEPTH\n" : "") +
+                           BeamShaders::ResolveParameters + BeamShaders::DepthAwareWeight + BeamShaders::Composite);
+        {
+            PipelineDesc pipeline;
+            pipeline.Program           = state->MarchShader[ms];
+            pipeline.GroupLayouts      = {BeamLightingLayout(*device), state->MarchLayout};
+            pipeline.ColorFormats      = {Format::RGBA16Float};
+            pipeline.Rasterizer.Cull   = CullMode::None;
+            pipeline.PushConstantBytes = 4;
+            pipeline.Blends.resize(1);
+            auto& blend            = pipeline.Blends[0];
+            blend.Enabled          = true;
+            blend.SourceColor      = BlendFactor::One;
+            blend.DestinationColor = BlendFactor::One;
+            blend.SourceAlpha      = BlendFactor::One;
+            blend.DestinationAlpha = BlendFactor::Zero;
+            state->MarchPipeline = frame.Services.CachedPipeline(pipeline);
+        }
+        for (bool composite : {false, true})
+        {
+            PipelineDesc pipeline;
+            pipeline.Program         = composite ? state->CompositeShader[ms] : state->TemporalShader;
+            pipeline.GroupLayouts    = {state->ResolveLayout};
+            pipeline.ColorFormats    = {Format::RGBA16Float};
+            pipeline.Rasterizer.Cull = CullMode::None;
+            pipeline.Samples         = composite ? frame.Samples : 1;
+            pipeline.Blends.resize(1);
+            if (composite)
+            {
+                auto& blend            = pipeline.Blends[0];
+                blend.Enabled          = true;
+                blend.SourceColor      = BlendFactor::One;
+                blend.DestinationColor = BlendFactor::One;
+                blend.WriteMask        = 7;
+            }
+            auto& target = composite ? state->CompositePipeline : state->TemporalPipeline;
+            target = frame.Services.CachedPipeline(pipeline);
+        }
+        state->Samples = frame.Samples;
+    }
     void BuildFogPasses(RenderGraph& graph, RenderFrame& frame)
     {
         auto&      storage  = frame.Output.GetFogStorage();
@@ -568,6 +649,16 @@ namespace Kans
         }
         auto state            = storage;
         frame.Fog             = state;
+        // A camera cut can expose a beam without changing the scene's lights.
+        if (!state->Beams && !state->PreparedBeams &&
+            ((state->World != &frame.World && frame.World.HasAuthoredSpotBeams()) ||
+             std::any_of(frame.View.Scene.spotLights.begin(), frame.View.Scene.spotLights.end(),
+                         [](const auto& light) { return light.Beam.Enabled; })))
+        {
+            auto prepared = std::make_shared<BeamState>();
+            PrepareBeamPipelines(frame, prepared);
+            state->PreparedBeams = std::move(prepared);
+        }
         auto       size       = FogGridSize(frame.View.Viewport, settings);
         const auto projection = DeviceProjection(frame.View.Scene.sceneCamera.camera.GetProjectionMatrix(),
                                                  device->GetCoordinateConventions());
@@ -789,7 +880,8 @@ namespace Kans
         auto fog    = frame.Fog;
         auto device = frame.GetDevice();
         if (!fog->Beams)
-            fog->Beams = std::make_shared<BeamState>();
+            fog->Beams = fog->PreparedBeams ? std::move(fog->PreparedBeams) : std::make_shared<BeamState>();
+        PrepareBeamPipelines(frame, fog->Beams);
         auto       state    = fog->Beams;
         const auto selected = SelectVisibleSpotBeams(frame);
         const auto full     = frame.View.Viewport;
@@ -856,43 +948,6 @@ namespace Kans
                                       frame.Assets()     ? frame.Assets()->GetShadowFallback() :
                                                            CreateShadowFallback(*device);
         const auto     depthSampler = shadows->Raw;
-        if (!state->MarchLayout)
-        {
-            state->MarchLayout   = device->CreateBindGroupLayout({1,
-                                                                  {{0, BindingType::UniformBuffer},
-                                                                   {2, BindingType::CombinedTextureSampler},
-                                                                   {3, BindingType::UniformBuffer},
-                                                                   {4, BindingType::UniformBuffer},
-                                                                   {5, BindingType::CombinedTextureSampler},
-                                                                   {6, BindingType::CombinedTextureSampler},
-                                                                   {7, BindingType::CombinedTextureSampler}}});
-            state->ResolveLayout = device->CreateBindGroupLayout({1,
-                                                                  {{0, BindingType::UniformBuffer},
-                                                                   {1, BindingType::CombinedTextureSampler},
-                                                                   {2, BindingType::CombinedTextureSampler},
-                                                                   {3, BindingType::CombinedTextureSampler}}});
-        }
-        auto shader = [&](const char* name, const std::string& source) {
-            auto result = CreateInternalShader(*device, name, BeamShaders::Vertex, source);
-            if (auto e = std::get_if<AssetError>(&result))
-                throw std::runtime_error(e->Message);
-            return std::get<Handle<Shader>>(result);
-        };
-        if (!state->MarchShader[ms])
-            state->MarchShader[ms] =
-                BeamMarchShader(*device,
-                                std::string("#version 450\n") + (ms ? "#define MULTISAMPLE_DEPTH\n" : "") +
-                                    "#include <Kans3D/Lighting.glsl>\n" + FogShaders::Parameters +
-                                    FogShaders::MediumSampling + FogShaders::LightSampling + BeamShaders::March);
-        if (!state->TemporalShader)
-            state->TemporalShader =
-                shader("Spot beam temporal",
-                       std::string("#version 450\n") + BeamShaders::ResolveParameters + BeamShaders::Temporal);
-        if (!state->CompositeShader[ms])
-            state->CompositeShader[ms] =
-                shader("Spot beam bilateral composite",
-                       std::string("#version 450\n") + (ms ? "#define MULTISAMPLE_DEPTH\n" : "") +
-                           BeamShaders::ResolveParameters + BeamShaders::DepthAwareWeight + BeamShaders::Composite);
         TextureDesc desc;
         desc.Width       = size.x;
         desc.Height      = size.y;
@@ -976,19 +1031,6 @@ namespace Kans
                 uses.push_back({graph.ImportTexture("Beam spot cookies", maps.Cookies), GraphAccess::SampledRead});
         }
         add("Beam march", std::move(uses), [=, &frame](auto& c) {
-            PipelineDesc pipeline;
-            pipeline.Program           = state->MarchShader[ms];
-            pipeline.GroupLayouts      = {BeamLightingLayout(c.Device), state->MarchLayout};
-            pipeline.ColorFormats      = {Format::RGBA16Float};
-            pipeline.Rasterizer.Cull   = CullMode::None;
-            pipeline.PushConstantBytes = 4;
-            pipeline.Blends.resize(1);
-            auto& blend            = pipeline.Blends[0];
-            blend.Enabled          = true;
-            blend.SourceColor      = BlendFactor::One;
-            blend.DestinationColor = BlendFactor::One;
-            blend.SourceAlpha      = BlendFactor::One;
-            blend.DestinationAlpha = BlendFactor::Zero;
             BindGroupDesc group {state->MarchLayout,
                                  {{0, fog->BeamParameters},
                                   {2, {}, 0, 0, c.Texture(noise), fog->NoiseSampler},
@@ -1002,7 +1044,7 @@ namespace Kans
             c.Commands.BeginRendering(render);
             c.Commands.SetViewport({0, 0, float(size.x), float(size.y)});
             c.Commands.SetScissor({0, 0, size.x, size.y});
-            c.Commands.BindPipeline(frame.Services.CachedPipeline(pipeline));
+            c.Commands.BindPipeline(state->MarchPipeline);
             c.Commands.BindGroup(fog->BeamLighting);
             c.Commands.BindGroup(c.Device.CreateBindGroup(group));
             for (uint32_t i = 0; i < selected.size(); ++i)
@@ -1022,21 +1064,6 @@ namespace Kans
         if (valid)
             temporalUses.push_back({history, GraphAccess::SampledRead});
         auto recordResolve = [=, &frame](bool composite, auto& c) {
-            PipelineDesc pipeline;
-            pipeline.Program         = composite ? state->CompositeShader[ms] : state->TemporalShader;
-            pipeline.GroupLayouts    = {state->ResolveLayout};
-            pipeline.ColorFormats    = {Format::RGBA16Float};
-            pipeline.Rasterizer.Cull = CullMode::None;
-            pipeline.Samples         = composite ? frame.Samples : 1;
-            pipeline.Blends.resize(1);
-            if (composite)
-            {
-                auto& blend            = pipeline.Blends[0];
-                blend.Enabled          = true;
-                blend.SourceColor      = BlendFactor::One;
-                blend.DestinationColor = BlendFactor::One;
-                blend.WriteMask        = 7;
-            }
             BindGroupDesc group {state->ResolveLayout,
                                  {{0, resolveBuffer},
                                   {1, {}, 0, 0, c.Texture(composite ? filtered : current), fog->Linear},
@@ -1049,7 +1076,7 @@ namespace Kans
             auto extent = composite ? full : size;
             c.Commands.SetViewport({0, 0, float(extent.x), float(extent.y)});
             c.Commands.SetScissor({0, 0, extent.x, extent.y});
-            c.Commands.BindPipeline(frame.Services.CachedPipeline(pipeline));
+            c.Commands.BindPipeline(composite ? state->CompositePipeline : state->TemporalPipeline);
             c.Commands.BindGroup(c.Device.CreateBindGroup(group));
             c.Commands.Draw(3);
             c.Commands.EndRendering();

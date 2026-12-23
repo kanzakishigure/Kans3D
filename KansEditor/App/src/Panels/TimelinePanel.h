@@ -56,6 +56,7 @@ namespace Kans
         // Shows the viewport through the scene's primary camera (camera cuts) while previewing.
         void SetViewThroughCamera(std::function<void(bool)> show) { m_ViewThrough = std::move(show); }
         bool IsPreviewing() const { return m_Previewing; }
+        UUID VideoClockOwner() const { return m_Loaded && (m_Previewing || m_VideoScrub) ? m_Owner : UUID(0); }
         // The engine the preview's audio tracks play through (may be null); a new engine stops them.
         void SetAudioEngine(AudioEngine* engine);
         bool HasFocus() const { return m_Focused; }
@@ -387,7 +388,7 @@ namespace Kans
         Selection m_DragTarget;
         double    m_DragOffset = 0;
 
-        bool                               m_Previewing = false, m_PlayerDirty = true, m_NeedsEvaluate = true;
+        bool                               m_Previewing = false, m_VideoScrub = false, m_PlayerDirty = true, m_NeedsEvaluate = true;
         bool                               m_ViewingCamera = false;
         std::unique_ptr<TimelinePlayer>    m_Player;
         std::map<UUID, TransformComponent> m_Bases; // Bound transforms when preview started.

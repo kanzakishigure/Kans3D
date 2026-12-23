@@ -32,13 +32,15 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Texture>         History[2];
         RenderHardware::Handle<RenderHardware::BindGroupLayout> MarchLayout, ResolveLayout;
         RenderHardware::Handle<RenderHardware::Shader>          MarchShader[2], TemporalShader, CompositeShader[2];
+        RenderHardware::Handle<RenderHardware::Pipeline>        MarchPipeline, TemporalPipeline, CompositePipeline;
+        uint32_t                                               Samples = 0;
     };
     struct FogInjectionState;
     struct FogLightHistory;
     RenderHardware::Handle<RenderHardware::BindGroupLayout> CreateFogSampleLayout(RenderHardware::Device&);
     struct FogState
     {
-        std::shared_ptr<BeamState>                                             Beams;
+        std::shared_ptr<BeamState>                                             Beams, PreparedBeams;
         std::shared_ptr<FogInjectionState>                                     Injection;
         std::shared_ptr<FogLightHistory>                                       LightHistory;
         std::string                                                            BeamMediumSignature;

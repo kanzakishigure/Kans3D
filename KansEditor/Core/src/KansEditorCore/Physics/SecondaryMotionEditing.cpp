@@ -880,7 +880,7 @@ namespace Kans::SecondaryMotionEditing
         return file;
     }
 
-    std::string BindingProblem(const ClothData& data, AssetID meshID, const MeshData& mesh, uint32_t section)
+    std::string BindingProblem(const ClothData& data, AssetID meshID, const MeshData& mesh, uint32_t section, std::optional<bool> result)
     {
         if (data.Mesh != meshID)
             return "The asset was made for another mesh";
@@ -891,7 +891,7 @@ namespace Kans::SecondaryMotionEditing
         if (data.VertexCount != mesh.Vertices.size())
             return "The vertex count changed (asset " + std::to_string(data.VertexCount) + ", mesh " +
                    std::to_string(mesh.Vertices.size()) + "); rebuild the .cloth asset";
-        if (!ValidateClothBinding(data, meshID, mesh, section))
+        if (!(result ? *result : ValidateClothBinding(data, meshID, mesh, section)))
             return "Section positions or topology changed. Rebind to create a new cloth asset.";
         return {};
     }

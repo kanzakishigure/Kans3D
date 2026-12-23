@@ -128,6 +128,42 @@ namespace Kans
         return true;
     }
 
+    void Scene::PreviewVideoPlayers(UUID timeline, double seconds, UUID manual, bool offline)
+    {
+        if (m_PhysicsWorld)
+            return;
+        for (auto handle : m_Registry.view<VideoPlayerComponent>())
+        {
+            Entity entity {handle, this};
+            const auto id = entity.GetUUID();
+            if (id == manual)
+                continue;
+            const auto& component = entity.GetComponent<VideoPlayerComponent>();
+            if (!component.Target.IsValid() || !component.Clip.IsValid() || !IsEntityActive(entity))
+            {
+                EndVideoPreview(entity);
+                continue;
+            }
+            auto& playback = m_VideoPlayers[id];
+            playback.Preview = true;
+            if (!playback.Owner)
+                playback.Owner = NextVideoIdentity++;
+            if (!PrepareVideo(entity, playback))
+                continue;
+            const auto source = component.ClockEntity == UUID(0) ? id : component.ClockEntity;
+            VideoPlaybackTime mapped {};
+            if (offline || (source == timeline && component.ClockSource == VideoClockSource::Timeline))
+            {
+                const double clock = component.ClockSource == VideoClockSource::Game ? seconds * component.Speed : seconds;
+                mapped = MapVideoTime(component, clock, playback.Clip->GetData().Info.Duration);
+            }
+            playback.Clear = offline && mapped.Ended && component.EndBehavior == VideoEndBehavior::Clear;
+            playback.Seek |= !playback.HasTime || mapped.Seconds < playback.Time || mapped.Seconds > playback.Time + .5;
+            playback.Time = mapped.Seconds;
+            playback.HasTime = true;
+        }
+    }
+
     void Scene::EndVideoPreview(Entity entity)
     {
         if (!m_PhysicsWorld)
@@ -155,6 +191,12 @@ namespace Kans
                     playback.GameTime = next;
             if (!PrepareVideo(entity, playback))
                 continue;
+            if (playback.Preview && playback.HasTime)
+            {
+                playback.Frame = playback.Decoder->Sample(playback.Time, playback.Seek);
+                playback.Seek = false;
+                continue;
+            }
             if (!playback.Playing && !playback.Seek && playback.HasTime)
             {
                 playback.Frame = playback.Decoder->Sample(playback.Time);

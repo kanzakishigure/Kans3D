@@ -470,7 +470,7 @@ struct RayTracingScene::TraceCache
                 row.Dither | (path && row.NonCaster ? 4u : 0u)};
     }
     std::map<Key, std::string> Failed;
-    std::future<std::shared_ptr<TraceCache>> Pending;
+    std::shared_future<std::shared_ptr<TraceCache>> Pending;
     std::vector<MaterialHit> Building;
     RH::ShaderBindingTableDesc Records;
     static inline thread_local std::vector<std::weak_ptr<TraceCache>> Active;
@@ -522,6 +522,7 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
             }
             if (Log::GetCoreLogger()) CORE_ERROR("Ray material compilation failed: {}", error.what());
         }
+        c.Pending = {};
         c.Building.clear();
     }
     if (c.State.Table && c.Rows == m_Hits)
@@ -727,7 +728,7 @@ RayTracingScene::TraceState RayTracingScene::Trace(const RH::Handle<RH::ComputeP
                 next->State.Pipeline = device->CreateRayTracingPipeline(next->Desc);
                 return next;
             });
-        c.Pending = job->get_future();
+        c.Pending = job->get_future().share();
         m_Device->QueueRayCompilation([job] { (*job)(); });
     }
     c.Rows = m_Hits;
@@ -760,7 +761,24 @@ std::string RayTracingScene::HitStatus(const ShaderData& shader)
                 if (auto failure = cache->Failed.find(key); failure != cache->Failed.end())
                     return "Error: " + failure->second;
                 if (!cache->Groups.count(key))
-                    return "Compiling";
+                {
+                    // A hidden pass may not trace again to publish its completed table.
+                    if (!cache->Pending.valid() ||
+                        cache->Pending.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+                        return "Compiling";
+                    try
+                    {
+                        const auto& built = cache->Pending.get();
+                        if (auto failure = built->Failed.find(key); failure != built->Failed.end())
+                            return "Error: " + failure->second;
+                        if (!built->Groups.count(key))
+                            return "Compiling";
+                    }
+                    catch (const std::exception& error)
+                    {
+                        return "Error: " + std::string(error.what());
+                    }
+                }
                 ready = true;
             }
     if (ready) return "Ready";

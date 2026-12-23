@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "LightTexture.h"
 #include "AreaLights.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "LtcTables.h"
@@ -60,7 +61,7 @@ namespace Kans
             if (auto it = view.AreaLightSources.find(light.EntityID); it != view.AreaLightSources.end())
                 image = it->second;
             if (!image && light.SourceTexture.IsValid())
-                image = frame.Assets()->GetTextureResource(light.SourceTexture);
+                image = LightTexture(*frame.Assets(), light.SourceTexture, false);
             if (image && image->GetDesc().Dimension == RenderHardware::TextureDimension::Texture2D &&
                 image->GetDesc().Samples == 1 && image->GetDesc().ArrayLayers == 1 &&
                 (uint32_t(image->GetDesc().Usage) & uint32_t(RenderHardware::TextureUsage::Sampled)) != 0)

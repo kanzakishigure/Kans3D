@@ -767,7 +767,8 @@ namespace Kans::ComponentEditors
                     status = "No mesh on this entity";
                 else
                 {
-                    status = Edit::BindingProblem(asset->GetData(), meshID, mesh->GetData(), c.Section);
+                    status = Edit::BindingProblem(asset->GetData(), meshID, mesh->GetData(), c.Section,
+                                                  asset->Matches(meshID, mesh, c.Section));
                     if (status.empty())
                     {
                         problem = false;

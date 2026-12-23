@@ -869,6 +869,16 @@ namespace Kans
         if (m_Validate)
             Validate();
     }
+    bool RenderWorld::HasAuthoredSpotBeams() const
+    {
+        // Include inactive entities that a timeline can enable after loading.
+        if (m_Scene)
+            for (auto handle : m_Scene->m_Registry.view<SpotLightComponent>())
+                if (m_Scene->m_Registry.get<SpotLightComponent>(handle).Beam.Enabled)
+                    return true;
+        return false;
+    }
+
     void RenderWorld::CollectLights(SceneInfo& info, const std::unordered_set<UUID>& hidden) const
     {
         if (!m_Scene)

@@ -1,5 +1,7 @@
 #pragma once
 #include <yaml-cpp/yaml.h>
+#include <mutex>
+#include <map>
 #include "Kans3D/Asset/Runtime/MeshData.h"
 namespace Kans
 {
@@ -37,9 +39,13 @@ namespace Kans
         static AssetType GetStaticType() { return AssetType::Cloth; }
         AssetType        GetAssetType() const override { return GetStaticType(); }
         const ClothData& GetData() const { return m_Data; }
+        bool Matches(AssetID, const Ref<const MeshAsset>&, uint32_t section) const;
 
     private:
         ClothData m_Data;
+        using Revision = std::weak_ptr<const MeshAsset>;
+        mutable std::mutex m_BindingMutex;
+        mutable std::map<Revision, bool, std::owner_less<Revision>> m_Bindings;
     };
     // ImportedClothMaxDistance is optional; absence pins every particle. Seams take the minimum map value.
     ClothData  CreateClothForSection(AssetID mesh, const MeshData&, uint32_t section, float weldEpsilon = 1e-5f);

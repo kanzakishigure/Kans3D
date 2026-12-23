@@ -679,6 +679,7 @@ namespace Kans
         const double clamped = std::clamp(time, 0.0, m_Data.Length);
         if (clamped != m_Time)
             m_NeedsEvaluate = m_AudioSeek = true;
+        m_VideoScrub = true;
         m_Time = clamped;
     }
 
@@ -710,6 +711,7 @@ namespace Kans
             m_Player->RestoreBoundState();
         m_Player.reset();
         m_Bases.clear();
+        m_VideoScrub = false;
         m_Previewing = false;
         if (m_ViewingCamera && m_ViewThrough)
             m_ViewThrough(false);
@@ -722,6 +724,7 @@ namespace Kans
         m_Playing = false;
         m_Player.reset();
         m_Bases.clear();
+        m_VideoScrub = false;
         m_Previewing = false;
         if (m_ViewingCamera && m_ViewThrough)
             m_ViewThrough(false);
@@ -737,7 +740,7 @@ namespace Kans
     {
         if (!sceneActive && m_LastDrawnFrame < ImGui::GetFrameCount())
             StopPreviewAudio();
-        else if (m_Previewing && m_LastDrawnFrame < ImGui::GetFrameCount() - 1)
+        else if ((m_Previewing || m_VideoScrub) && m_LastDrawnFrame < ImGui::GetFrameCount() - 1)
             StopPreview();
     }
 
@@ -1887,6 +1890,7 @@ namespace Kans
             // The project or scene changed: the old owner and its preview are gone.
             StopPreviewAudio();
             m_Player.reset();
+            m_VideoScrub = false;
             m_Previewing = false;
             m_Owner      = 0;
             m_Scene      = scene;
