@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ScenePlaySession.h"
+#include "Kans3D/Renderer/RenderStatistics.h"
 #include <algorithm>
 #include <condition_variable>
 #include <future>
@@ -132,10 +133,31 @@ namespace Kans
         if (!IsActive() || m_Scene != &scene || (m_State == State::Paused && !m_StepRequested))
             return false;
 
+        const auto began = std::chrono::steady_clock::now();
         const TimeStep step = m_State == State::Paused ? TimeStep(float(scene.GetPhysicsSettings().FixedTimeStep)) : ts;
         m_StepRequested = false;
-        scene.UpdateUI(m_UIInput, m_UIViewport, step.GetSeconds());
-        FeedScriptMouse();
+        const bool simulated = !m_Device.Owner.expired();
+        if (simulated)
+        {
+            PollDevice();
+            auto view = m_UIViewport;
+            view.Size = view.Pixels();
+            view.Scale = glm::vec2(1);
+            view.Origin = glm::vec2(0);
+            scene.UpdateUI(m_Device.Input, view, step.GetSeconds());
+        }
+        else
+            scene.UpdateUI(m_UIInput, m_UIViewport, step.GetSeconds());
+        FeedScriptMouse(simulated);
+        if (simulated)
+        {
+            m_Device.Input.NextFrame();
+            if (m_Device.Events.empty() && m_Device.Input.Keys.empty() && !m_Device.Pad.Buttons &&
+                m_Device.Pad.Left == glm::vec2(0) && m_Device.Pad.Right == glm::vec2(0) &&
+                m_Device.Pad.Triggers == glm::vec2(0) &&
+                std::none_of(m_Device.Input.Buttons.begin(), m_Device.Input.Buttons.end(), [](bool b) { return b; }))
+                m_Device = {};
+        }
         m_UIInput.NextFrame();
         if (m_State == State::Paused)
             scene.OnRuntimeSingleStep();
@@ -145,11 +167,117 @@ namespace Kans
         LoadRequestedScene(scene, step.GetSeconds());
         m_PlayTime += step.GetSeconds();
         ++m_FrameCount;
+        Sample sample {};
+        sample.Time = m_PlayTime;
+        sample.UpdateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+        m_Samples.push_back(std::move(sample));
+        if (m_Samples.size() > 1800)
+            m_Samples.pop_front();
         return true;
     }
 
-    void ScenePlaySession::FeedScriptMouse()
+    void ScenePlaySession::RecordRender(const FrameStatistics& frame)
     {
+        if (m_Samples.empty() || m_RenderFrame == frame.Frame)
+            return;
+        m_RenderFrame = frame.Frame;
+        auto& sample = m_Samples.back();
+        if (frame.Draws)
+            sample.Draws = frame.Draws->DrawCalls;
+        if (frame.DeviceTextureBytes && frame.DeviceBufferBytes)
+            sample.DeviceBytes = *frame.DeviceTextureBytes + *frame.DeviceBufferBytes;
+        if (frame.Gpu && frame.Gpu->SourceFrame != m_GpuFrame)
+        {
+            m_GpuFrame = frame.Gpu->SourceFrame;
+            sample.GpuMs = frame.Gpu->FrameMilliseconds.value_or(frame.Gpu->PassMilliseconds);
+            for (const auto& pass : frame.Gpu->Passes)
+                sample.Passes.emplace_back(pass.Name, pass.EndMilliseconds - pass.BeginMilliseconds);
+            if (sample.Passes.size() > 8)
+            {
+                std::partial_sort(sample.Passes.begin(), sample.Passes.begin() + 8, sample.Passes.end(),
+                                  [](const auto& a, const auto& b) { return a.second > b.second; });
+                sample.Passes.resize(8);
+            }
+        }
+    }
+
+    void ScenePlaySession::QueueInput(std::shared_ptr<void> owner, std::vector<DeviceEvent> events)
+    {
+        if (auto active = m_Device.Owner.lock())
+        {
+            if (owner != active)
+                throw std::runtime_error("Game input belongs to another client");
+        }
+        else
+            m_Device = {};
+        if (events.size() + m_Device.Events.size() > 1024)
+            throw std::runtime_error("Too many input events. Queue at most 1024");
+        m_Device.Owner = owner;
+        auto& queue = m_Device.Events;
+        queue.insert(queue.end(), events.begin(), events.end());
+        std::stable_sort(queue.begin(), queue.end(), [](const auto& a, const auto& b) { return a.Time < b.Time; });
+    }
+
+    void ScenePlaySession::PollDevice()
+    {
+        using Kind = DeviceEvent::Kind;
+        auto& input = m_Device.Input;
+        auto& pad = m_Device.Pad;
+        auto& queue = m_Device.Events;
+        auto it = queue.begin();
+        for (; it != queue.end() && it->Time <= m_PlayTime + 0.00001f; ++it)
+        {
+            const bool down = it->Value.x != 0;
+            const int code = it->Code;
+            switch (it->Device)
+            {
+                case Kind::Key:
+                    if (down)
+                    {
+                        input.Keys.insert(KeyCode(code));
+                        input.KeyDown.insert(KeyCode(code));
+                    }
+                    else
+                    {
+                        input.Keys.erase(KeyCode(code));
+                        input.KeyUp.insert(KeyCode(code));
+                    }
+                    break;
+                case Kind::Button:
+                    input.Buttons.at(code) = down;
+                    (down ? input.ButtonDown : input.ButtonUp).at(code) = true;
+                    break;
+                case Kind::Pointer: input.Pointer = it->Value; break;
+                case Kind::Wheel: input.Scroll += it->Value; break;
+                case Kind::PadButton:
+                    pad.Connected = true;
+                    if (down)
+                        pad.Buttons |= uint16_t(1u << code);
+                    else
+                        pad.Buttons &= uint16_t(~(1u << code));
+                    break;
+                case Kind::Axis:
+                    pad.Connected = true;
+                    (code < 2 ? pad.Left : code < 4 ? pad.Right : pad.Triggers)[code % 2] = it->Value.x;
+                    break;
+            }
+        }
+        queue.erase(queue.begin(), it);
+    }
+
+    void ScenePlaySession::FeedScriptMouse(bool simulated)
+    {
+        if (simulated)
+        {
+            ScriptMouseFrame state;
+            state.Position = m_Device.Input.Pointer;
+            state.Delta = m_LastPointer ? state.Position - *m_LastPointer : glm::vec2(0);
+            state.Scroll = m_Device.Input.Scroll;
+            state.Buttons = m_Device.Input.Buttons;
+            m_LastPointer = state.Position;
+            ScriptInput::GameFrame(m_Device.Input, state, m_Scene->UI().IsPointerOverUI(), m_Device.Pad);
+            return;
+        }
         ScriptMouseFrame mouse;
         mouse.Position = m_UIViewport.Map(m_UIInput.Pointer);
         mouse.Delta    = m_LastPointer ? mouse.Position - *m_LastPointer : glm::vec2(0);
@@ -607,6 +735,9 @@ namespace Kans
             m_Scene->UI().Reset();
         m_Load.reset();
         m_UIInput = {};
+        m_Device = {};
+        m_Samples.clear();
+        m_RenderFrame = m_GpuFrame = 0;
         m_LoadedScene.clear();
         m_LoadError.clear();
         m_SceneLoads = 0;

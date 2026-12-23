@@ -1,4 +1,5 @@
 #include "Tools.h"
+#include "Kans3D/Asset/Manager/AssetManager.h"
 
 #include <algorithm>
 #include <cctype>
@@ -358,6 +359,23 @@ namespace Kans::CLI
         m_Live(live)
     {
         const auto& opened          = m_Session.GetProject();
+        m_Operations.GameAssets = [this] {
+            auto& project = m_Session.GetProject();
+            auto registry = project.GetRuntimeAssetRegistry();
+            if (!m_Assets)
+            {
+                AssetManagerSpecification spec;
+                spec.Target = EditorAssetTarget;
+                m_Assets = std::make_shared<AssetManager>(project.CreateAssetProvider(), registry, spec);
+            }
+            else if (registry != m_Assets->GetRegistry())
+            {
+                auto changes = m_Assets->SetRegistry(registry);
+                if (auto error = std::get_if<AssetError>(&changes))
+                    throw std::runtime_error(error->Message);
+            }
+            return m_Assets.get();
+        };
         m_Operations.AssetDirectory = opened.GetConfig().AssetDirectory;
         m_Operations.AssetRows      = [this]() { return AssetsList(Json::object()).at("assets"); };
         std::ifstream input(ImportStatusFile(opened));

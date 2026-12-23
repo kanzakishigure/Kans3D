@@ -35,6 +35,7 @@ namespace Kans
         void                    EditorCursor(bool escape);
         void                    BeginUpdate(Scene&, float seconds);
         void                    Frame(const UIInputState&, ScriptMouseFrame, bool overUI);
+        void                    GameFrame(const UIInputState&, ScriptMouseFrame, bool overUI, const Pad&);
         bool                    Held(int key);
         void                    Fixed(bool active);
         void                    SetMouse(const ScriptMouseFrame&);

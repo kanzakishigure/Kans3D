@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "Log.h"
+#include <deque>
+#include <spdlog/sinks/base_sink.h>
 #include "Kans3D/Project/RecentProjects.h"
 #include "spdlog/sinks/basic_file_sink.h"
 #include "spdlog/sinks/stdout_color_sinks.h"
@@ -19,6 +21,40 @@ namespace Kans
 {
     namespace
     {
+        class RecentLog : public spdlog::sinks::base_sink<std::mutex>
+        {
+        public:
+            uint64_t Position()
+            {
+                std::lock_guard<std::mutex> guard(mutex_);
+                return Sequence;
+            }
+            std::vector<Log::Entry> Since(uint64_t position)
+            {
+                std::lock_guard<std::mutex> guard(mutex_);
+                auto first = std::find_if(Entries.begin(), Entries.end(),
+                                          [&](const auto& row) { return row.Position > position; });
+                return {first, Entries.end()};
+            }
+        private:
+            uint64_t Sequence = 0;
+            std::deque<Log::Entry> Entries;
+            void flush_() override {}
+            void sink_it_(const spdlog::details::log_msg& message) override
+            {
+                auto level = spdlog::level::to_string_view(message.level);
+                Entries.push_back({++Sequence, std::string(level.data(), level.size()),
+                                   std::string(message.logger_name.data(), message.logger_name.size()),
+                                   std::string(message.payload.data(), message.payload.size() > 8192 ? 8192 : message.payload.size())});
+                if (Entries.size() > 2048)
+                    Entries.pop_front();
+            }
+        };
+        auto Recent()
+        {
+            static auto sink = std::make_shared<RecentLog>();
+            return sink;
+        }
         std::filesystem::path s_FilePath;
 
         bool IsRunLog(const std::filesystem::path& path)
@@ -88,6 +124,9 @@ namespace Kans
     std::shared_ptr<spdlog::logger> Log::s_CoreLogger;
     std::shared_ptr<spdlog::logger> Log::s_ClientLogger;
 
+    uint64_t Log::Position() { return Recent()->Position(); }
+    std::vector<Log::Entry> Log::Since(uint64_t position) { return Recent()->Since(position); }
+
     void Log::Init()
     {
         if (s_CoreLogger && s_ClientLogger)
@@ -97,6 +136,7 @@ namespace Kans
         s_ClientLogger = spdlog::stdout_color_mt("KansEditor");
         for (auto& logger : {s_CoreLogger, s_ClientLogger})
         {
+            logger->sinks().push_back(Recent());
             logger->set_level(spdlog::level::trace);
             logger->flush_on(spdlog::level::warn);
         }

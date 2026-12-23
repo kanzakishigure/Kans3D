@@ -44,6 +44,7 @@ public static unsafe partial class Host
         try
         {
             string key = Read(name);
+
             if (s_Registry == null || Array.IndexOf(s_Registry.Names,key) < 0) return -1;
             Instance? i = null;
             if (groups.TryGetValue(owner,out var group)) i = group.Find(x=>x.ID == slot && x.Class == key);
@@ -81,7 +82,11 @@ public static unsafe partial class Host
                 row["default"] = table.Defaults[f.Name]?.DeepClone();
                 if (i != null) row["live"] = f.Capture(i.Target);
                 if (preview != null)
-                    row["authored"] = (f.Stored(preview) ?? table.Defaults[f.Name])?.DeepClone();
+                {
+                    var stored = f.Stored(preview);
+                    row["restored"] = stored != null;
+                    row["authored"] = (stored ?? table.Defaults[f.Name])?.DeepClone();
+                }
                 var aliases = new JsonArray();
                 foreach (var alias in f.Aliases) aliases.Add((JsonNode?)JsonValue.Create(alias));
                 row["aliases"] = aliases;
@@ -95,6 +100,25 @@ public static unsafe partial class Host
         catch (Exception ex) { Error(ex); return -1; }
     }
 
+    private static string testReply = "";
+
+    // Null output starts a command. Copying its reply never executes it again.
+    [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+    private static int ProjectCommand(byte* name, byte* output, int capacity)
+    {
+        try
+        {
+            if (output == null)
+            {
+                string key = Read(name);
+                testReply = key.StartsWith("action:", StringComparison.Ordinal)
+                    ? InputAction.Mapping(key.Substring(7)) : TestCommand(key).ToJsonString();
+                return Encoding.UTF8.GetByteCount(testReply);
+            }
+            return Encoding.UTF8.GetBytes(testReply, new Span<byte>(output, capacity));
+        }
+        catch (Exception) { return -1; }
+    }
     private sealed record Saved(ulong Owner, ulong Slot, string Name, bool Enabled, bool Awake, bool Started, int Rank, string Values);
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static List<Saved> SaveInstances()

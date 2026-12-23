@@ -42,6 +42,7 @@ namespace Kans
         static bool                     IsInitialized();
         static bool                     LoadAppAssembly(const std::filesystem::path& path);
         static bool                     ReloadAppAssembly();
+        static std::string ProjectCommand(const std::string& key);
         static std::string Fields(uint64_t owner, uint64_t slot, const std::string& name, const char* values = nullptr);
         static bool                     EntityClassExists(const std::string& name);
         static std::vector<std::string> GetEntityClasses(bool includeComponents = false);

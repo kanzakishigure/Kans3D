@@ -1,4 +1,7 @@
 #include <ctime>
+#include <regex>
+#include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Renderer/RenderWorld.h"
 #include <set>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/ImGui/EditorTheme.h"
@@ -61,8 +64,6 @@ namespace Kans
                 add("show_panel", "Open a panel", false, {{"panel", str}}, {"panel"});
                 add("focus_panel", "Activate a panel", false, {{"panel", str}}, {"panel"});
                 add("open_asset", "Open a project asset", false, {{"asset", str}}, {"asset"});
-                add("play_state", "Read play state", true, empty);
-                add("capture", "Capture a panel or window", true, {{"panel", str}});
                 return all;
             }();
             return entries;
@@ -167,6 +168,7 @@ namespace Kans
     {
         using J      = nlohmann::json;
         namespace fs = std::filesystem;
+        TickTests();
         if (!m_Preferences.Get().EditorTools)
         {
             m_Tools.reset();
@@ -195,6 +197,7 @@ namespace Kans
                           const std::string&          op,
                           const J&                    args,
                           EditorLink::Clock::duration elapsed) -> J {
+            auto handlerStart = EditorLink::Clock::now();
             Activity row;
             row.Client = m_Worker = user.Name;
             row.Label             = op.substr(0, 100);
@@ -221,6 +224,8 @@ namespace Kans
                         read = def["access"] == "read";
                 if (op == "open")
                     read = false;
+                if (m_TestStep && !read && !(op == "test_run" && user.Pending == m_TestClient.lock()))
+                    throw std::runtime_error("Finish or cancel tests first");
                 if (m_Play.IsActive() && op == "batch")
                     for (auto& step : args.at("steps"))
                         if (step.value("path", "").rfind("Project.", 0) == 0)
@@ -294,7 +299,7 @@ namespace Kans
                         return J(J::value_t::discarded);
                 }
                 std::string target;
-                if (args.contains("entity"))
+                if (args.contains("entity") && op != "wait")
                 {
                     row.Label += " " + args.value("entity", "");
                     auto item  = entity(args);
@@ -428,7 +433,23 @@ namespace Kans
                     auto panel = args.value("panel", "");
                     if (panel == "Inspector")
                         panel = "Properties";
-                    if (m_ToolCapture)
+                    if (args.contains("size") || args.contains("out"))
+                    {
+                        auto dimensions = args.value("size", "1280x720");
+                        auto path = fs::u8path(args.value("out", "capture.png"));
+                        if (!panel.empty() || path.extension() != ".png" ||
+                            !std::regex_match(dimensions, std::regex("[1-9][0-9]{0,3}x[1-9][0-9]{0,3}")) ||
+                            std::stoul(dimensions) > 8192 || std::stoul(dimensions.substr(dimensions.find('x') + 1)) > 8192)
+                            throw std::invalid_argument("Choose a game size up to 8192x8192 and a PNG file");
+                        if (!m_Viewport || !m_Assets)
+                            throw std::runtime_error("Game renderer unavailable");
+                        // Draw the current pose, VFX and script-owned UI into a private target.
+                        result = SceneQueries::Render(scene, *m_Assets,
+                            {{"size", dimensions}, {"out", path.generic_u8string()}, {"time", 0},
+                             {"frames", 1}, {"snapshotOnly", true}, {"snapshotTime", m_Play.GetPlayTime()}},
+                            m_Viewport->GetRenderer()->GetDevice(), true);
+                    }
+                    else if (m_ToolCapture)
                         result["path"] = m_ToolCapture(panel).generic_u8string();
                     else if (m_CaptureRequest != user.Request)
                     {
@@ -463,9 +484,134 @@ namespace Kans
                     result = {{"mode", "editor"},
                               {"project", m_ProjectFile.generic_u8string()},
                               {"scene", m_ScenePath.generic_u8string()}};
-                else if (op == "play_state")
-                    result = {{"active", m_Play.IsActive()},
-                              {"paused", m_Play.GetState() == ScenePlaySession::State::Paused}};
+                else if (op == "frame_stats")
+                {
+                    result = SceneOperations::Stats(m_Play, args);
+                    row.Label = "Read Play frame timings";
+                }
+                else if (op == "log_read")
+                {
+                    result = SceneOperations::LogRead(args);
+                    row.Label = "Read " + std::to_string(result.at("entries").size()) + " log entries";
+                }
+                else if (op == "input")
+                {
+                    result = SceneOperations::Input(m_Play, args, user.Lifetime);
+                    row.Label = "Queued " + std::to_string(args.at("events").size()) + " game input events";
+                }
+                else if (op == "wait" || op == "watch")
+                {
+                    if (elapsed > std::chrono::seconds(35))
+                        throw std::runtime_error(op + " timed out after 35 seconds waiting for game frames");
+                    result = SceneOperations::Observe(m_Play, scene, m_ScenePath.generic_u8string(), op, args,
+                                                      user.Pending.get());
+                    if (result.is_discarded())
+                        return result;
+                    row.Label = op == "watch" ? "Recorded " + std::to_string(result.at("rows").size()) + " samples" :
+                                result.at("timeout") == true ? "Wait timed out" : "Wait condition met";
+                }
+                else if (op == "ui_new")
+                {
+                    if (m_Play.IsActive() || !m_AssetImports)
+                        throw std::runtime_error("Open a project and stop Play before creating UI");
+                    result = SceneOperations::NewUI(m_AssetImports->GetConfig().AssetDirectory, args);
+                }
+                else if (op == "script_new")
+                {
+                    if (m_Play.IsActive())
+                        throw std::runtime_error("Stop Play before creating a script");
+                    result = SceneOperations::NewScript(ScriptProjectPath(), args);
+                    row.Label = "Created script " + args.at("name").get<std::string>();
+                }
+                else if (op == "test_run")
+                {
+                    if (m_Play.IsActive() || m_Scripts.Building())
+                        throw std::runtime_error("Stop Play and finish building before running tests");
+                    auto& pending = *user.Pending;
+                    if (pending.contains("failure"))
+                        throw std::runtime_error(pending.at("failure").get<std::string>());
+                    if (!pending.contains("report"))
+                    {
+                        if (!m_TestStep)
+                        {
+                            m_TestStep = SceneOperations::BeginTests(scene, m_ProjectConfig.RootDirectory, m_ScenePath, args);
+                            m_RemoteTest = true;
+                            m_TestClient = user.Pending;
+                        }
+                        return J(J::value_t::discarded);
+                    }
+                    result = pending.at("report");
+                }
+                else if (op == "script_build")
+                {
+                    if (m_Play.IsActive())
+                        throw std::runtime_error("Stop Play before building scripts");
+                    if (m_ToolBuildRequest != user.Request)
+                    {
+                        if (!fs::is_regular_file(ScriptProjectPath()))
+                            throw std::runtime_error("No script project. Call script_new first");
+                        if (m_Scripts.Building())
+                            return J(J::value_t::discarded);
+                        if (!m_Scripts.Enabled())
+                            LoadProjectScripts(true);
+                        if (!m_Scripts.Enabled())
+                            throw std::runtime_error("Script runtime unavailable");
+                        m_ToolReloaded = false;
+                        m_Scripts.Rebuild();
+                        if (!m_Scripts.Building())
+                            throw std::runtime_error("Build paused. Resume the debugger first");
+                        m_ToolBuildRequest = user.Request;
+                    }
+                    if (m_Scripts.Building())
+                        return J(J::value_t::discarded);
+                    result = SceneOperations::BuildReport(m_ToolBuild, m_ToolReloaded, m_Scripts.FirstError, &scene);
+                    row.Label = m_ToolReloaded ? "Built and loaded scripts" : "Built scripts without reload";
+                }
+                else if (op == "play_state" || op == "play_start" || op == "play_stop" ||
+                         op == "play_pause" || op == "play_resume" || op == "play_step")
+                {
+                    if (op == "play_start")
+                    {
+                        if (m_ToolStartRequest != user.Request)
+                        {
+                            if (m_Play.IsActive())
+                                throw std::runtime_error("Play already active");
+                            if (!scene.GetCameraEntity())
+                                throw std::runtime_error("No camera. Create a camera before Play");
+                            if (m_Scripts.Building())
+                                return J(J::value_t::discarded);
+                            StartPlay();
+                            m_ToolStartRequest = user.Request;
+                        }
+                        if (m_Scripts.WaitingForPlay() || (m_Play.IsActive() && !m_Play.GetFrameCount()))
+                            return J(J::value_t::discarded);
+                        if (!m_Play.IsActive())
+                            throw std::runtime_error("Play stopped. " + m_Scripts.FirstError + m_Play.GetLastUpdateError());
+                        row.Label = "Started Play";
+                    }
+                    else if (op != "play_state")
+                    {
+                        if (!m_Play.IsActive())
+                            throw std::runtime_error("Play stopped. Call play_start first");
+                        if (op == "play_stop")
+                        {
+                            StopPlay();
+                            row.Label = "Stopped Play and restored scene";
+                        }
+                        else if (op == "play_step")
+                        {
+                            SceneOperations::Advance(m_Play, scene, args.value("frames", 1));
+                            row.Label = "Advanced Play to frame " + std::to_string(m_Play.GetFrameCount());
+                        }
+                        else
+                        {
+                            if ((op == "play_pause") != (m_Play.GetState() == ScenePlaySession::State::Paused))
+                                TogglePause();
+                            row.Label = op == "play_pause" ? "Paused Play" : "Resumed Play";
+                        }
+                    }
+                    result = SceneOperations::PlayState(m_Play, m_ScenePath.generic_u8string());
+                }
                 else if (op == "selection" || op == "select" || op == "focus")
                 {
                     if (op != "selection")
@@ -603,6 +749,8 @@ namespace Kans
                                                     op,
                                                     args,
                                                     user.Access ? OperationAccess::Edit : OperationAccess::Read);
+                    if (m_Play.IsActive() && op == "write")
+                        result["saved"] = false;
                     if (before != m_History.UndoStamp() && op != "undo" && m_History.CanUndo())
                     {
                         row.Stamp = *m_History.UndoStamp();
@@ -689,6 +837,17 @@ namespace Kans
                     row.Label = op + " " + target + " / " + args.value("component", "");
                 if (row.Label.rfind("AI ", 0) == 0)
                     row.Label.erase(0, 3);
+                if (op.rfind("play_", 0) == 0 || op == "script_build")
+                    result = SceneOperations::WithLog(std::move(result), *user.LogPosition);
+                if (op == "read" && m_LastToolPump != EditorLink::Clock::time_point{})
+                {
+                    using Millis = std::chrono::duration<double, std::milli>;
+                    double gap = Millis(handlerStart - m_LastToolPump).count();
+                    double work = Millis(EditorLink::Clock::now() - handlerStart).count();
+                    if (gap > 250 || work > 250)
+                        result["timing_ms"] = {{"since_previous_pump", gap}, {"asset_import_poll", m_ImportMs},
+                                               {"script_build_poll_and_reload", m_ReloadMs}, {"read", work}};
+                }
                 log();
                 return result;
             }
@@ -701,6 +860,7 @@ namespace Kans
                 throw;
             }
         });
+        m_LastToolPump = EditorLink::Clock::now();
         if (m_Question)
         {
             auto clients = m_Tools->Clients();

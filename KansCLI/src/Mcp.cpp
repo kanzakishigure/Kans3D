@@ -51,7 +51,8 @@ namespace Kans::CLI
                 CheckArguments(tool, arguments);
                 result = invoke(tool.Id, arguments);
                 if ((tool.Id == Tool::RenderFrame ||
-                     (tool.Id == Tool::Operation && arguments.value("name","") == "capture")) &&
+                     (tool.Id == Tool::Operation && arguments.value("name","") == "capture" &&
+                      !arguments.value("args", Json::object()).value("fileOnly", false))) &&
                     !result.contains("error"))
                 {
                     auto append = [&](const Json& frame) {
@@ -64,7 +65,11 @@ namespace Kans::CLI
                         if (frame.contains("measurements") && frame.at("measurements").contains("difference"))
                             image(frame.at("measurements").at("difference"));
                     };
-                    append(result);
+                    if (result.contains("pictures"))
+                        for (const auto& frame : result.at("pictures"))
+                            append(frame);
+                    else
+                        append(result);
                     if (result.contains("views"))
                         for (auto& frame : result.at("views"))
                             append(frame);

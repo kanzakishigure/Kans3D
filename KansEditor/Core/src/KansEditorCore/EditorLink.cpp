@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <fstream>
 #include <list>
+#include <thread>
 #include <random>
 #include <stdexcept>
 #ifdef _WIN32
@@ -103,6 +104,12 @@ namespace Kans
             if (h == Invalid && GetLastError() != ERROR_FILE_NOT_FOUND)
                 throw std::runtime_error("Cannot open editor pipe (Windows error " + std::to_string(GetLastError()) +
                                          ")");
+            DWORD mode = PIPE_NOWAIT;
+            if (h != Invalid && !SetNamedPipeHandleState(h, &mode, nullptr, nullptr))
+            {
+                Close(h);
+                throw std::runtime_error("Cannot enable bounded editor calls");
+            }
             return h;
         }
         int Transfer(Handle h, char* data, size_t length, bool writing)
@@ -141,7 +148,7 @@ namespace Kans
             if (address.size() >= sizeof(addr.sun_path))
                 return -1;
             address.copy(addr.sun_path, address.size());
-            int h = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | (server ? SOCK_NONBLOCK : 0), 0);
+            int h = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
             if (h < 0)
                 return -1;
             auto p = reinterpret_cast<sockaddr*>(&addr);
@@ -234,7 +241,17 @@ namespace Kans
             throw std::runtime_error("Cannot listen for local tools");
         Publish(d.Path, Json {{"address", d.Address}, {"token", d.Token}}.dump());
     }
-    EditorLink::~EditorLink() = default;
+    EditorLink::~EditorLink()
+    {
+        for (auto& peer : Data->Peers)
+            if (peer.Complete)
+                try
+                {
+                    peer.Complete({{"error", "Editor closed with a pending request"}});
+                }
+                catch (...)
+                {}
+    }
     std::vector<EditorLink::Client*> EditorLink::Clients()
     {
         std::vector<Client*> result;
@@ -378,6 +395,8 @@ namespace Kans
                     throw std::runtime_error("Editor tools stopped");
                 auto& r        = p.Request;
                 p.User.Request = p.Order;
+                if (!p.User.Pending)
+                    p.User.Pending = std::make_shared<Json>(Json::object());
                 Client user    = p.User;
                 if (r["readOnly"] == true)
                     user.Access = 0;
@@ -405,6 +424,7 @@ namespace Kans
             }
             p.Order        = 0;
             p.Request      = nullptr;
+            p.User.Pending.reset();
             p.User.Request = 0;
             if (p.Pipe != Invalid)
             {
@@ -442,11 +462,33 @@ namespace Kans
             "\n";
         if (request.size() > Limit)
             throw std::runtime_error("Editor request exceeds 1 MiB");
+        const int seconds = op == "test_run" ? 3600 :
+                            op == "assets_import" || op == "render_frame" || op == "script_build" ? 180 :
+                            op == "open" || op == "save" || op == "delete" || op == "batch" ? 65 :
+                            op == "wait" || op == "watch" ? 40 : op == "capture" || op == "play_start" ? 30 : 10;
+        const auto deadline = Clock::now() + std::chrono::seconds(seconds);
         auto transfer = [&](char* ptr, size_t length, bool writing) {
-            auto n = Transfer(Data->Pipe, ptr, length, writing);
-            if (n <= 0)
-                throw std::runtime_error("Editor closed or rejected the connection");
-            return size_t(n);
+            auto spinUntil = Clock::now() + std::chrono::microseconds(400);
+            while (Clock::now() < deadline)
+            {
+                int n = Transfer(Data->Pipe, ptr, length, writing);
+                if (n > 0)
+                    return size_t(n);
+                if (n < 0)
+                {
+                    Close(Data->Pipe);
+                    Data->Pipe = Invalid;
+                    throw std::runtime_error("Editor closed or rejected " + op);
+                }
+                if (Clock::now() >= spinUntil)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                else
+                    std::this_thread::yield();
+            }
+            Close(Data->Pipe);
+            Data->Pipe = Invalid;
+            throw std::runtime_error("Editor unresponsive during " + op + " after " + std::to_string(seconds) +
+                                     " seconds. Check for a paused debugger or busy editor and reconnect.");
         };
         for (size_t offset = 0; offset < request.size();)
             offset += transfer(request.data() + offset, request.size() - offset, true);

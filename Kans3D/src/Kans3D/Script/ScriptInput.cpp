@@ -225,7 +225,7 @@ namespace Kans::ScriptInput
         fixedStep = active;
         delivered |= active;
     }
-    void Frame(const UIInputState& input, ScriptMouseFrame mouse, bool overUI)
+    static void Sample(const UIInputState& input, ScriptMouseFrame mouse, bool overUI, const Pad* device)
     {
         ++frameNumber;
         supplied = true;
@@ -235,7 +235,7 @@ namespace Kans::ScriptInput
         frame     = {};
         Buttons next;
         auto*   window = Window();
-        focused        = input.GameFocused && (!window || glfwGetWindowAttrib(window, GLFW_FOCUSED));
+        focused        = device || (input.GameFocused && (!window || glfwGetWindowAttrib(window, GLFW_FOCUSED)));
         if (!focused)
         {
             pending = {};
@@ -263,7 +263,7 @@ namespace Kans::ScriptInput
             }
             if (input.KeyDown.count(KeyCode::Escape))
                 Cursor(0);
-            if (cursor == 2 && window)
+            if (!device && cursor == 2 && window)
             {
                 double x, y;
                 glfwGetCursorPos(window, &x, &y);
@@ -286,7 +286,7 @@ namespace Kans::ScriptInput
         for (int i = 0; i < 4; ++i)
         {
             auto& pad = pads[i];
-            pad       = focused ? provider(i) : Pad {};
+            pad       = device ? (i == 0 ? *device : Pad {}) : focused ? provider(i) : Pad {};
             if (!pad.Connected)
             {
                 pad = {};
@@ -309,6 +309,14 @@ namespace Kans::ScriptInput
         pending.Text += frame.Text;
         pending.Scroll += frame.Scroll;
         pending.Delta += frame.Delta;
+    }
+    void Frame(const UIInputState& input, ScriptMouseFrame mouse, bool overUI)
+    {
+        Sample(input, mouse, overUI, nullptr);
+    }
+    void GameFrame(const UIInputState& input, ScriptMouseFrame mouse, bool overUI, const Pad& pad)
+    {
+        Sample(input, mouse, overUI, &pad);
     }
     void SetMouse(const ScriptMouseFrame& mouse)
     {

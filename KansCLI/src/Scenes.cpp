@@ -15,9 +15,13 @@ namespace Kans::CLI
     using SceneQueries::Validate;
     Json HeadlessTools::Scenes(Tool tool, const Json& arguments, const std::string& snapshot)
     {
+        auto queryStart = Clock::now();
         const auto file = m_Session.ResolveScene(fs::u8path(arguments.at("scene").get<std::string>()));
         std::variant<Ref<Scene>, AssetError> loaded;
-        if (!snapshot.empty())
+        auto running = arguments.value("snapshotOnly", false) ? m_Operations.RunningScene() : Ref<Scene>{};
+        if (running)
+            loaded = running;
+        else if (!snapshot.empty())
             loaded = SceneSerializer::DeserializeNodeChecked(YAML::Load(snapshot));
         else if (arguments.at("scene") == "@open")
             loaded = m_Operations.Preview();
@@ -28,7 +32,7 @@ namespace Kans::CLI
                          error->Message,
                          file);
         auto& project = m_Session.GetProject();
-        if (tool != Tool::SceneInspect)
+        if (!running && tool != Tool::SceneInspect)
         {
             auto imported = LoadSceneSources(*std::get<Ref<Scene>>(loaded));
             if (tool == Tool::RenderFrame && imported.contains("error"))
@@ -50,10 +54,13 @@ namespace Kans::CLI
         }
         auto& assets = *m_Assets;
         auto  scene  = std::get<Ref<Scene>>(std::move(loaded));
-        scene->SetPrefabAssetManager(&assets);
-        const auto& root                                               = project.GetConfig().RootDirectory;
-        scene->GetRenderWorld().EnvironmentRoot                        = root;
-        scene->GetRenderWorld().Settings.Piplinestate.EnableGridShader = false;
+        const auto& root = project.GetConfig().RootDirectory;
+        if (!running)
+        {
+            scene->SetPrefabAssetManager(&assets);
+            scene->GetRenderWorld().EnvironmentRoot = root;
+            scene->GetRenderWorld().Settings.Piplinestate.EnableGridShader = false;
+        }
         if (tool == Tool::SceneInspect)
         {
             scene->BeginLoad({}, false);
@@ -68,9 +75,14 @@ namespace Kans::CLI
             }
             return Inspect(*scene, arguments, file);
         }
+        auto started = Clock::now();
         const auto& device = m_Session.Device();
+        auto ready = Clock::now();
+        if (!m_Renderer)
+            m_Renderer = Renderer::Acquire(device);
         if (!m_RenderCache)
-            m_RenderCache = Renderer::Acquire(device)->AcquireAssetCache(assets);
+            m_RenderCache = m_Renderer->AcquireAssetCache(assets);
+        auto acquired = Clock::now();
         if (tool == Tool::SceneValidate)
             return Validate(*scene, assets, file, root, device, m_ImportFailures);
         if (!m_ImportFailures.empty())
@@ -82,7 +94,18 @@ namespace Kans::CLI
                     return result;
                 }
         if (!arguments.contains("views"))
-            return Render(*scene, assets, arguments, device);
+        {
+            auto result = Render(*scene, assets, arguments, device);
+            if (arguments.value("snapshotOnly", false))
+            {
+                using Millis = std::chrono::duration<double, std::milli>;
+                result["timing_ms"] = {{"scene_and_assets", Millis(started - queryStart).count()},
+                                       {"device", Millis(ready - started).count()},
+                                       {"renderer", Millis(acquired - ready).count()},
+                                       {"draw_and_save", Millis(Clock::now() - acquired).count()}};
+            }
+            return result;
+        }
         Json base = arguments;
         base.erase("views");
         std::vector<Json> requests {base};

@@ -5,6 +5,8 @@
 #include <typeindex>
 #include <nlohmann/json.hpp>
 #include "SceneHistory.h"
+#include "Kans3D/Scene/ScenePlaySession.h"
+#include "Kans3D/Script/ScriptBuild.h"
 
 namespace YAML
 {
@@ -35,6 +37,25 @@ namespace Kans
     public:
         using Json = nlohmann::json;
         explicit SceneOperations(std::filesystem::path root, OperationAccess level = OperationAccess::Edit);
+        ~SceneOperations();
+        // Each call advances at most one simulated frame. Destroy to cancel.
+        using TestStep = std::function<bool(Json&)>;
+        static TestStep BeginTests(Scene& source, std::filesystem::path root,
+                                   std::filesystem::path file, Json args);
+        static Json RunTests(Scene& source, const std::filesystem::path& root,
+                             const std::filesystem::path& file, const Json& args);
+        static Json Stats(const ScenePlaySession& play, const Json& args);
+        static Json LogRead(const Json& args);
+        static Json WithLog(Json result, uint64_t& position);
+        static Json NewScript(const std::filesystem::path& project, const Json& args);
+        static Json BuildReport(const ScriptBuild::Result& build, bool loaded, const std::string& error, Scene* scene = nullptr);
+        static Json PlayState(const ScenePlaySession& play, const std::string& scene);
+        static Json Input(ScenePlaySession& play, const Json& args, std::shared_ptr<void> owner);
+        static Json Observe(ScenePlaySession& play, Scene& scene, const std::string& initial,
+                            const std::string& op, const Json& args, Json* pending = nullptr);
+        static void Advance(ScenePlaySession& play, Scene& scene, int frames);
+        static Json NewUI(const std::filesystem::path& directory, const Json& args);
+        std::function<AssetManager*()> GameAssets;
         std::function<Json()> AssetRows;
         std::filesystem::path AssetDirectory;
         static bool           EntityReference(const std::string& path);
@@ -46,11 +67,17 @@ namespace Kans
         static Json
         Apply(Scene& scene, SceneHistory& history, const std::string& name, const Json& args, OperationAccess level);
         Ref<Scene> Preview() const;
+        Ref<Scene> RunningScene() const;
 
     private:
         std::filesystem::path                Root;
         OperationAccess                      Level;
         std::map<std::string, SceneDocument> Documents;
         std::string                          Selected;
+        ScenePlaySession                     Play;
+        std::shared_ptr<void>                Lifetime = std::make_shared<int>(0);
+        uint64_t                             LogPosition = 0;
+        bool                                 OwnScripts = false;
+        bool                                 BuildFailed = false;
     };
 } // namespace Kans

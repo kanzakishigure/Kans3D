@@ -149,6 +149,76 @@ namespace Kans::CLI
             }
             Json Invoke(Tool tool, const Json& arguments)
             {
+                if (tool == Tool::Operation)
+                {
+                    auto operation = arguments.at("name").get<std::string>();
+                    auto args = arguments.value("args", Json::object());
+                    for (const auto& entry : SceneOperations::Catalog())
+                        if (entry.at("name") == operation && entry.at("access") == "run" && Access != OperationAccess::Run)
+                            throw std::invalid_argument(operation + " requires --access all");
+                    if (operation == "capture" && (!Link || args.contains("size") || args.contains("out") || args.contains("times")))
+                    {
+                        if (args.contains("panel"))
+                            throw std::invalid_argument("Panel capture requires the editor without game view options");
+                        auto state = [&] { return Invoke(Tool::Operation, {{"name", "play_state"}}); };
+                        auto current = state();
+                        Json times = args.value("times", Json::array({current.at("time")}));
+                        if (!times.is_array() || times.empty() || times.size() > 8)
+                            throw std::invalid_argument("Choose 1 to 8 game times");
+                        Json shots = Json::array();
+                        auto file = fs::u8path(args.value("out", "capture.png"));
+                        if (file.extension() != ".png")
+                            throw std::invalid_argument("Choose a .png output file");
+                        const bool pause = Link && args.contains("times") && current.at("active") && !current.at("paused");
+                        auto control = [&](const char* op) { return Invoke(Tool::Operation, {{"name", op}}); };
+                        if (pause)
+                            current = control("play_pause");
+                        try
+                        {
+                            for (const auto& t : times)
+                            {
+                                double delta = t.get<double>() - current.at("time").get<double>();
+                                if (delta < -0.02)
+                                    throw std::invalid_argument("Capture time has passed. Choose the current or a later time");
+                                if (delta > 0.00001)
+                                {
+                                    auto waited = Invoke(Tool::Operation, {{"name", "wait"}, {"args", {{"seconds", delta}}}});
+                                    if (waited.at("timeout") == true)
+                                        throw std::runtime_error("Timed out waiting for capture");
+                                    current = state();
+                                }
+                                auto path = times.size() == 1 ? file :
+                                    file.parent_path() / fs::u8path(file.stem().u8string() + "-" + std::to_string(shots.size()) + ".png");
+                                Json request = {{"scene", "@open"}, {"size", args.value("size", "1280x720")},
+                                                {"time", 0}, {"out", path.generic_u8string()}};
+                                CheckArguments(Definition(Tool::RenderFrame), request);
+                                request["snapshotOnly"] = true;
+                                request["snapshotTime"] = current.at("time");
+                                auto shot = Link ? Link->Call("capture", {{"size", request.at("size")},
+                                                                          {"out", fs::absolute(path).generic_u8string()}},
+                                                             Access == OperationAccess::Read)
+                                                 : Invoke(Tool::RenderFrame, request);
+                                if (shot.contains("error"))
+                                    throw std::runtime_error(shot.at("error").dump());
+                                Json picture = {{"path", shot.at("path")}, {"time", shot.at("time")}};
+                                if (shot.contains("timing_ms"))
+                                    picture["timing_ms"] = shot.at("timing_ms");
+                                shots.push_back(std::move(picture));
+                            }
+                        }
+                        catch (...)
+                        {
+                            if (pause)
+                                try { control("play_resume"); } catch (...) {}
+                            throw;
+                        }
+                        if (pause)
+                            control("play_resume");
+                        if (shots.size() == 1)
+                            return shots.at(0);
+                        return {{"pictures", shots}};
+                    }
+                }
                 if (Local)
                 {
                     auto result = Local->Invoke(tool, arguments);

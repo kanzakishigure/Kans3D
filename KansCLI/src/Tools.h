@@ -8,6 +8,7 @@
 namespace Kans
 {
     class Scene;
+    class Renderer;
     class RenderAssetCache;
 } // namespace Kans
 
@@ -66,6 +67,7 @@ namespace Kans::CLI
 
         HeadlessSession                      m_Session;
         std::shared_ptr<AssetManager>        m_Assets;
+        std::shared_ptr<Renderer>            m_Renderer;
         std::shared_ptr<RenderAssetCache>    m_RenderCache;
         SceneOperations                      m_Operations;
         OperationAccess                      m_Access;

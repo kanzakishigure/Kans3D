@@ -520,6 +520,8 @@ namespace Kans
                         std::ofstream(output / "question") << last;
                     }
                 }
+                e.m_Tools.reset();
+                e.m_Question = 0;
             }
             else if (type == "toolCall")
             {
@@ -548,7 +550,8 @@ namespace Kans
                             throw std::runtime_error("Expected a pending operation");
                         return;
                     }
-                    for (int i = 0; i < 120 && response->is_null(); ++i)
+                    auto until = start + std::chrono::seconds(90);
+                    while (response->is_null() && std::chrono::steady_clock::now() < until)
                         Frame();
                     if (response->is_null())
                         throw std::runtime_error("Timed out waiting for " + op);
@@ -561,6 +564,7 @@ namespace Kans
                     if (response->contains("error") != s.value("error", false))
                         throw std::runtime_error(response->dump());
                 }
+                return; // The next request can arrive on the very next frame.
             }
             else if (type == "editTag")
             {

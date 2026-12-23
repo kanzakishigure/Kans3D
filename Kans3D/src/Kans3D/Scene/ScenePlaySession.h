@@ -1,5 +1,9 @@
 #pragma once
 #include <chrono>
+#include <memory>
+#include <vector>
+#include <deque>
+#include "Kans3D/Script/ScriptInput.h"
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -11,6 +15,7 @@
 namespace Kans
 {
     class Scene;
+    struct FrameStatistics;
 
     // Call Stop or Discard before destroying the scene or this session. While
     // active, operations on a different scene are ignored.
@@ -72,6 +77,25 @@ namespace Kans
         // Counters reset on a new Play and when returning to Edit.
         float GetPlayTime() const { return m_PlayTime; }
         uint64_t GetFrameCount() const { return m_FrameCount; }
+        struct Sample
+        {
+            float Time;
+            double UpdateMs;
+            std::optional<double> GpuMs;
+            std::optional<uint64_t> Draws, DeviceBytes;
+            std::vector<std::pair<std::string, double>> Passes;
+        };
+        void RecordRender(const FrameStatistics& frame);
+        const std::deque<Sample>& Samples() const { return m_Samples; }
+        struct DeviceEvent
+        {
+            enum class Kind { Key, Button, Pointer, Wheel, PadButton, Axis };
+            Kind Device;
+            float Time;
+            int Code;
+            glm::vec2 Value;
+        };
+        void QueueInput(std::shared_ptr<void> owner, std::vector<DeviceEvent> events);
         static constexpr float FixedStep = 1.0f / 60.0f;
 
     private:
@@ -81,7 +105,18 @@ namespace Kans
         std::filesystem::path               m_InitialScene;
         void Reset();
         bool         UpdateSession(Scene& scene, TimeStep ts);
-        void FeedScriptMouse();
+        void FeedScriptMouse(bool simulated);
+        struct DeviceState
+        {
+            std::weak_ptr<void> Owner;
+            std::vector<DeviceEvent> Events;
+            UIInputState Input;
+            ScriptInput::Pad Pad;
+        };
+        DeviceState m_Device;
+        std::deque<Sample> m_Samples;
+        uint64_t m_RenderFrame = 0, m_GpuFrame = 0;
+        void PollDevice();
         void                                LoadRequestedScene(Scene& scene, double seconds);
         void                                Start(Scene& scene, bool simulate);
         std::chrono::steady_clock::duration m_LoadTimeout = std::chrono::seconds(120);

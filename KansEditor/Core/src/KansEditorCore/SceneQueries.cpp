@@ -329,7 +329,7 @@ namespace Kans::SceneQueries
         return stats;
     }
 
-    Json Render(Scene& scene, AssetManager& assets, const Json& arguments, const std::shared_ptr<RH::Device>& device)
+    Json Render(Scene& scene, AssetManager& assets, const Json& arguments, const std::shared_ptr<RH::Device>& device, bool windowDevice)
     {
         const auto       dimensions = arguments["size"].get<std::string>();
         const glm::uvec2 size {unsigned(std::stoul(dimensions)),
@@ -342,32 +342,43 @@ namespace Kans::SceneQueries
                                    preset == "medium" ? ScalabilityTier::Medium :
                                    preset == "epic"   ? ScalabilityTier::Epic :
                                                         ScalabilityTier::High;
-        scene.OnViewportResize(size.x, size.y);
-        HeadlessPlayback playback(scene);
-        if (start > 0)
+        const bool live = arguments.value("snapshotOnly", false);
+        std::optional<HeadlessPlayback> playback;
+        if (!live)
+        {
+            scene.OnViewportResize(size.x, size.y);
+            playback.emplace(scene);
+        }
+        if (start > 0 && playback)
         {
             const auto steps = static_cast<uint64_t>(start / Step);
-            for (uint64_t step = 0; step < steps; ++step)
+            for (uint64_t step = 0; playback && step < steps; ++step)
                 scene.UpdateAnimations(Step);
             scene.UpdateAnimations(start - double(steps) * Step);
-            playback.Seek(assets, start);
+            playback->Seek(assets, start);
         }
         const auto steps = static_cast<uint64_t>((time - start) / Step);
-        for (uint64_t step = 0; step < steps; ++step)
+        for (uint64_t step = 0; playback && step < steps; ++step)
         {
-            playback.MixAudio(Step);
+            playback->MixAudio(Step);
             scene.OnUpdate(TimeStep(Step));
         }
         const double tail = time - start - double(steps) * Step;
-        playback.MixAudio(tail);
-        scene.OnUpdate(TimeStep(tail));
-        scene.UpdateMaterialParameterDrivers();
-        if (const auto error = scene.WaitForVideoFrames(Clock::now() + std::chrono::seconds(30)))
-            return Error("video_failed", error->Message);
+        if (playback)
+        {
+            playback->MixAudio(tail);
+            scene.OnUpdate(TimeStep(tail));
+        }
+        if (!live)
+        {
+            scene.UpdateMaterialParameterDrivers();
+            if (const auto error = scene.WaitForVideoFrames(Clock::now() + std::chrono::seconds(30)))
+                return Error("video_failed", error->Message);
+        }
         auto camera = arguments.contains("camera") ?
                           scene.GetEntityByUUID(std::stoull(arguments.at("camera").get<std::string>())) :
                           scene.GetCameraEntity();
-        if (!camera && arguments.contains("view"))
+        if (!live && !camera && arguments.contains("view"))
         {
             camera = scene.CreateEntity("Free view");
             camera.AddComponent<CameraComponent>();
@@ -384,10 +395,18 @@ namespace Kans::SceneQueries
         RenderView view;
         view.Viewport                     = size;
         view.Quality                      = quality;
-        view.Time                         = float(time);
+        view.Time                         = arguments.value("snapshotTime", float(time));
         view.FrameTimeDelta               = TimeStep(Step);
         view.Scene.PostProcess            = scene.GetPostProcessSettings();
-        view.Scene.sceneCamera.camera     = camera.GetComponent<CameraComponent>().SceneCamera;
+        auto projection = camera.GetComponent<CameraComponent>().SceneCamera;
+        if (live)
+        {
+            view.FrameTimeDelta = TimeStep(0);
+            view.UpdatePrefabs = false;
+            if (!camera.GetComponent<CameraComponent>().FixedAspectRatio)
+                projection.SetViewportSize(size.x, size.y);
+        }
+        view.Scene.sceneCamera.camera = projection;
         view.Scene.sceneCamera.Position   = glm::vec3(transform[3]);
         view.Scene.sceneCamera.viewMatrix = glm::inverse(transform);
         if (arguments.contains("view"))
@@ -403,6 +422,18 @@ namespace Kans::SceneQueries
             view.Scene.sceneCamera.Position   = eye;
             view.Scene.sceneCamera.viewMatrix = glm::lookAt(eye, targetPoint, up);
         }
+        if (live)
+        {
+            // Layout at capture resolution must not move the game's hit targets.
+            auto& world = scene.GetRenderWorld();
+            world.Synchronize(false);
+            view.ExtractWorldUI = false;
+            view.UIs = world.CollectUIs(view.Scene.sceneCamera);
+            for (auto& ui : view.UIs)
+                if (ui.Instance)
+                    ui.Instance = ui.Instance->CreatePreviewSnapshot();
+            view.ReadOnlyParticles = windowDevice;
+        }
         view.Assets   = renderer->AcquireAssetCache(assets);
         auto   target = std::make_unique<ViewTarget>(device, 1);
         double upload = 0;
@@ -413,7 +444,8 @@ namespace Kans::SceneQueries
         const auto deadline = Clock::now() + std::chrono::seconds(30);
         for (unsigned frame = 0; frame < frames;)
         {
-            RH::PrepareVulkanHeadlessFrame(*device);
+            if (!windowDevice)
+                RH::PrepareVulkanHeadlessFrame(*device);
             view.RequireRayMaterials = true;
             view.RenderTextureFrame = frame + 1;
             const auto rendered     = renderer->Render(scene.GetRenderWorld(), view, *target);
@@ -457,7 +489,7 @@ namespace Kans::SceneQueries
         auto       stats    = WritePng(*device, *target, size, file, arguments);
         const auto position = view.Scene.sceneCamera.Position;
         Json       answer   = {{"path", file.generic_u8string()},
-                               {"time", time},
+                               {"time", arguments.value("snapshotTime", time)},
                                {"camera", EntityID(camera)},
                                {"frames", target->GetFrameNumber()},
                                {"camera_position", {position.x, position.y, position.z}},

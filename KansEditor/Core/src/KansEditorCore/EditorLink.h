@@ -18,6 +18,9 @@ namespace Kans
         struct Client
         {
             std::string Name;
+            std::shared_ptr<void> Lifetime = std::make_shared<int>(0);
+            std::shared_ptr<uint64_t> LogPosition = std::make_shared<uint64_t>(0);
+            std::shared_ptr<Json> Pending;
             int         Access  = 1;
             uint64_t    Request = 0;
         };

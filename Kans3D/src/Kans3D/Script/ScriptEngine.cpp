@@ -285,6 +285,19 @@ namespace Kans
         });
     }
 
+    std::string ScriptEngine::ProjectCommand(const std::string& key)
+    {
+        if (!s_Initialized || !s_Api.ProjectCommand)
+            return {};
+        const auto bytes = s_Api.ProjectCommand(key.c_str(), nullptr, 0);
+        if (bytes <= 0 || bytes > 8 * 1024 * 1024)
+            return {};
+        std::string reply(bytes, '\0');
+        if (s_Api.ProjectCommand(key.c_str(), reply.data(), bytes) != bytes)
+            return {};
+        return reply;
+    }
+
     std::string ScriptEngine::Fields(uint64_t owner, uint64_t slot, const std::string& name, const char* values)
     {
         if (!s_Initialized || !s_Api.Fields)

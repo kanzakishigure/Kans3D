@@ -360,6 +360,8 @@ namespace Kans
         void PumpTools();
         void OnMinimized() override { PumpTools(); }
         double m_PumpMs = 0;
+        EditorLink::Clock::time_point m_LastToolPump {};
+        double m_ImportMs = 0, m_ReloadMs = 0;
         int m_SecondsLeft = 0;
         uint64_t m_ShownQuestion = 0;
         std::string m_Worker;
@@ -423,7 +425,7 @@ namespace Kans
         void                  CreateScriptProject();
         void                  BuildScripts();
         void                  PollScriptBuild();
-        void                  LoadProjectScripts();
+        void                  LoadProjectScripts(bool explicitBuild = false);
         void                  DrawScriptsMenuItem(const EditorMenus::Entry& entry);
 
         enum class SceneDialog
@@ -461,11 +463,23 @@ namespace Kans
         ImportProgressReporter           m_ImportProgress;
         ProgressPopup                    m_ProgressPopup;
         ScriptSession m_Scripts;
+        ScriptBuild::Result m_ToolBuild;
+        uint64_t m_ToolBuildRequest = 0;
+        uint64_t m_ToolStartRequest = 0;
+        bool m_ToolReloaded = false;
         ScriptTools::Index m_ScriptSources;
         bool m_AttachHint=false;
         void BindScriptActions();
         void DropScript(const std::filesystem::path& path,Entity target,bool inspector=false);
         void OpenScript(const std::filesystem::path& file, int line=1, int column=1);
+        void DrawProjectTests();
+        std::string m_TestReport, m_TestError;
+        std::function<bool(EditorLink::Json&)> m_TestStep;
+        std::weak_ptr<EditorLink::Json> m_TestClient;
+        bool m_RemoteTest = false;
+        EditorLink::Json m_TestProgress;
+        void FinishTests(std::string error);
+        void TickTests();
         std::string                      m_ScriptStatus;
         bool         m_EditPending = false;
 

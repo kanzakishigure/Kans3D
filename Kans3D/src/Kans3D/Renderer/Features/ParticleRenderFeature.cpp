@@ -218,6 +218,9 @@ namespace Kans
     }
     void ParticleRenderFeature::Simulate(RenderGraph& graph, RenderFrame& frame)
     {
+        // A second view of a running game must not consume queued GPU ticks.
+        if (frame.View.ReadOnlyParticles)
+            return;
         auto world = frame.World.GetVfxWorld();
         if (!world)
             return;
@@ -655,9 +658,10 @@ namespace Kans
             }
             auto desc  = frame->Output.GetDepth()->GetDesc();
             desc.Usage = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::CopyDestination;
-            if (!world->Depth)
+            Vfx::CollisionDepthSnapshot temporary;
+            if (!frame->View.ReadOnlyParticles && !world->Depth)
                 world->Depth = std::make_shared<Vfx::CollisionDepthSnapshot>();
-            auto& snapshot = *world->Depth;
+            auto& snapshot = frame->View.ReadOnlyParticles ? temporary : *world->Depth;
             if (!snapshot.Texture || snapshot.Texture->GetDesc().Width != desc.Width ||
                 snapshot.Texture->GetDesc().Height != desc.Height ||
                 snapshot.Texture->GetDesc().PixelFormat != desc.PixelFormat)

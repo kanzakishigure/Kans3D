@@ -1,5 +1,6 @@
 #include <fstream>
 #include "EditorLayer.h"
+#include "KansEditorCore/SceneOperations.h"
 #ifdef _WIN32
 #include <process.h>
 #else
@@ -194,6 +195,11 @@ namespace Game
 
     void EditorLayer::BuildScripts()
     {
+        if (m_TestStep)
+        {
+            m_SceneFileError = "Finish or cancel tests before building";
+            return;
+        }
         if (!OffscreenSession::Current && !m_Scripts.Enabled())
             LoadProjectScripts();
         m_Scripts.Rebuild();
@@ -231,8 +237,55 @@ namespace Game
         }
     }
 
+    void EditorLayer::FinishTests(std::string error)
+    {
+        m_TestStep = {};
+        m_TestError = std::move(error);
+        if (m_TestError.empty() && !m_TestReport.empty())
+        {
+            auto report = EditorLink::Json::parse(m_TestReport);
+            for (auto& updated : m_TestProgress.at("tests"))
+                for (auto& row : report.at("tests"))
+                    if (updated.at("name") == row.at("name"))
+                        row = updated;
+            m_TestReport = report.dump();
+        }
+        if (auto pending = m_TestClient.lock())
+        {
+            if (m_TestError.empty())
+                (*pending)["report"] = m_TestProgress;
+            else
+                (*pending)["failure"] = m_TestError;
+        }
+        m_TestClient.reset();
+        m_RemoteTest = false;
+        m_TestProgress = nullptr;
+    }
+
+    void EditorLayer::TickTests()
+    {
+        if (!m_TestStep)
+            return;
+        if (m_RemoteTest && m_TestClient.expired())
+            return FinishTests("Client disconnected");
+        auto deadline = EditorLink::Clock::now() + std::chrono::milliseconds(4);
+        try
+        {
+            do
+            {
+                if (m_TestStep(m_TestProgress))
+                    return FinishTests({});
+            } while (EditorLink::Clock::now() < deadline);
+        }
+        catch (const std::exception& error)
+        {
+            FinishTests(error.what());
+        }
+    }
+
     void EditorLayer::PollScriptBuild()
     {
+        if (m_TestStep) return;
         m_Progress.Prune();
         m_ScriptBuildProgress.Poll(m_Progress);
         if (m_Scripts.Tick(m_Play.IsActive(), m_Preferences.Get().AutoBuildScripts))
@@ -240,10 +293,13 @@ namespace Game
         m_Panels.ScriptStatus = m_ScriptStatus = m_Scripts.Status();
     }
 
-    void EditorLayer::LoadProjectScripts()
+    void EditorLayer::LoadProjectScripts(bool explicitBuild)
     {
         if (!ScriptEngine::IsInitialized())
             return;
+        m_ToolReloaded = false;
+        m_TestReport.clear();
+        m_TestError.clear();
         ScriptBuild::Result clear;
         clear.Success = true;
         m_Console.ReplaceDiagnostics(clear);
@@ -264,9 +320,16 @@ namespace Game
             });
         };
         hooks.Load = [this]() -> std::string {
-            return ScriptTools::LoadProject(ScriptProjectPath(), ScriptAssemblyPath(), m_Play.IsActive(), m_ScriptSources);
+            auto reason = ScriptTools::LoadProject(ScriptProjectPath(), ScriptAssemblyPath(), m_Play.IsActive(), m_ScriptSources);
+            m_TestReport.clear();
+            m_TestError.clear();
+            m_ToolReloaded = reason.empty();
+            return reason;
         };
         hooks.Report = [this](const auto& result) {
+            if (!result.Success)
+                m_ToolReloaded = false;
+            m_ToolBuild = result;
             m_ScriptBuildProgress.Finish(m_Progress, result);
             m_Console.ReplaceDiagnostics(result);
             if (!result.Success && m_Scripts.WaitingForPlay())
@@ -289,7 +352,91 @@ namespace Game
                         KansFileSystem::GetAssetFolder()},
                        std::move(hooks),
                        m_Preferences.Get().AutoBuildScripts,
-                       OffscreenSession::Current != nullptr);
+                       !explicitBuild && OffscreenSession::Current != nullptr);
+    }
+
+    void EditorLayer::DrawProjectTests()
+    {
+        using Json = SceneOperations::Json;
+        if (m_TestStep)
+        {
+            if (m_TestProgress.is_object())
+                ImGui::Text("%s   Frame %d   Completed %d", m_TestProgress.value("name", "").c_str(),
+                            m_TestProgress.value("frame", 0), m_TestProgress.value("completed", 0));
+            if (ImGui::Button("Cancel"))
+                FinishTests("Tests cancelled");
+            return;
+        }
+        if (!m_Scripts.Enabled())
+        {
+            ImGui::TextDisabled("No script project");
+            return;
+        }
+        if (!m_ToolReloaded)
+        {
+            ImGui::TextDisabled("Build scripts to list tests");
+            return;
+        }
+        if (!m_ActiveScene || m_Play.IsActive() || m_Scripts.Building())
+        {
+            ImGui::TextDisabled("Stop Play and finish building to run tests");
+            return;
+        }
+
+        try
+        {
+            if (m_TestReport.empty() && m_TestError.empty())
+                m_TestReport = SceneOperations::RunTests(*m_ActiveScene, m_ProjectConfig.RootDirectory,
+                                                         m_ScenePath, {{"list", true}}).dump();
+            if (ImGui::Button("Run all"))
+            {
+                m_TestStep = SceneOperations::BeginTests(*m_ActiveScene, m_ProjectConfig.RootDirectory, m_ScenePath, Json::object());
+                m_TestError.clear();
+            }
+
+            if (!m_TestReport.empty())
+            {
+                auto report = Json::parse(m_TestReport);
+                std::string selected;
+                if (report["tests"].empty())
+                    ImGui::TextDisabled("No tests");
+                if (ImGui::BeginTable("Tests", 2, ImGuiTableFlags_Resizable))
+                {
+                    for (auto& row : report["tests"])
+                    {
+                        auto label = row.value("name", "");
+                        ImGui::PushID(label.c_str());
+                        ImGui::TableNextColumn();
+                        if (ImGui::Selectable(label.c_str(), false, ImGuiSelectableFlags_AllowDoubleClick) &&
+                            ImGui::IsMouseDoubleClicked(0) && !row.value("file", "").empty())
+                            OpenScript(std::filesystem::u8path(row.value("file", "")), row.value("line", 1));
+                        ImGui::TableNextColumn();
+                        if (ImGui::SmallButton("Run"))
+                            selected = label;
+                        ImGui::SameLine();
+                        ImGui::TextUnformatted(row.value("result", "").c_str());
+                        if (row.contains("message"))
+                            ImGui::TextWrapped("%s", row.value("message", "").c_str());
+                        ImGui::PopID();
+                    }
+                    ImGui::EndTable();
+                }
+                if (!selected.empty())
+                {
+                    m_TestStep = SceneOperations::BeginTests(*m_ActiveScene, m_ProjectConfig.RootDirectory,
+                                                             m_ScenePath, {{"filter", selected}, {"exact", true}});
+                    m_TestError.clear();
+                }
+                if (report.value("truncated", false))
+                    ImGui::TextDisabled("Results limited");
+            }
+        }
+        catch (const std::exception& error)
+        {
+            m_TestError = error.what();
+        }
+        if (!m_TestError.empty())
+            ImGui::TextWrapped("%s", m_TestError.c_str());
     }
 
     void EditorLayer::DrawScriptsMenuItem(const EditorMenus::Entry& entry)

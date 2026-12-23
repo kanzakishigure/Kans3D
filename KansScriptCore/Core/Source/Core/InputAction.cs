@@ -71,6 +71,19 @@ public sealed class InputAction
         for (int i = 0; i < active.Count; ++i) active[i] = false;
     }
 
+    internal static string Mapping(string name)
+    {
+        string? match = null;
+        foreach (var reference in actions)
+        {
+            if (!reference.TryGetTarget(out var action) || action.Name != name) continue;
+            string json = action.ToJson();
+            if (match != null && match != json) return "{}";
+            match = json;
+        }
+        return match ?? "{}";
+    }
+
     internal static void ResetState()
     {
         foreach (var reference in actions)

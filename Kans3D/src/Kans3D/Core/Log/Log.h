@@ -29,6 +29,13 @@ namespace Kans
             Client
         };
 
+        struct Entry
+        {
+            uint64_t Position;
+            std::string LevelName, Source, Text;
+        };
+        static uint64_t Position();
+        static std::vector<Entry> Since(uint64_t position);
         static void                                    Init();
         static void                                    ShutDown();
         // Init stays console-only for library users/tests. Applications opt in at startup.

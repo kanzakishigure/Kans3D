@@ -283,7 +283,11 @@ namespace Kans
         m_Gizmo.clear();
         m_Highlights             = {};
         m_Preview.reset();
+        auto renderStart = std::chrono::steady_clock::now();
         m_Last = m_Renderer->Render(m_Scene->GetRenderWorld(), view, *m_Target);
+        auto renderMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - renderStart);
+        if (renderMs.count() > 250)
+            CORE_INFO("Viewport render took {} ms", renderMs.count());
         if (m_OpeningScene)
         {
             if (!std::exchange(m_RenderedOpeningFrame, true))

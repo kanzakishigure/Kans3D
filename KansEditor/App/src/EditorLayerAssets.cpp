@@ -1360,6 +1360,8 @@ namespace Kans
 
     std::variant<std::monostate, AssetError> EditorLayer::NewScene()
     {
+        if (m_TestStep)
+            return AssetError {AssetErrorCode::InvalidArgument, "Finish or cancel tests first"};
         CancelSceneOpen();
         return ActivateScene(CreateRef<Scene>(), {});
     }
@@ -1381,6 +1383,8 @@ namespace Kans
 
     std::variant<std::monostate, AssetError> EditorLayer::OpenScene(const std::filesystem::path& path)
     {
+        if (m_TestStep)
+            return AssetError {AssetErrorCode::InvalidArgument, "Finish or cancel tests first"};
         KANS_PROFILE_SCOPE("Open scene");
         auto resolved = SceneFilePath(m_AssetImports.get(), path);
         if (const auto* error = std::get_if<AssetError>(&resolved))
@@ -1510,6 +1514,8 @@ namespace Kans
 
     std::variant<std::monostate, AssetError> EditorLayer::SaveScene(const std::filesystem::path& path)
     {
+        if (m_TestStep)
+            return AssetError {AssetErrorCode::InvalidArgument, "Finish or cancel tests first"};
         if (m_AssetImports && m_AssetImports->IsReadOnly(path))
             return AssetError {AssetErrorCode::InvalidArgument, "Plugin content is read-only"};
         if (m_Play.IsActive())

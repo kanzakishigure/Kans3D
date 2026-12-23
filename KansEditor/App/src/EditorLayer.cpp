@@ -234,6 +234,7 @@ namespace Kans
     void EditorLayer::OnDetach()
     {
         m_Tools.reset();
+        m_TestStep = {};
         m_Scripts.Close();
         CancelSceneOpen();
         Application::Get().SetCloseRequestHandler({});
@@ -383,6 +384,7 @@ namespace Kans
         if (!m_Startup.Finished())
             return;
         PumpSceneOpen();
+        auto importStart = EditorLink::Clock::now();
         if (m_AssetImports)
         {
             m_Controllers.Service = m_AssetImports.get();
@@ -432,6 +434,7 @@ namespace Kans
         PumpProbeBake();
         Record(m_Controllers.StartNextBuild());
         StartNextAutoImport();
+        m_ImportMs = std::chrono::duration<double, std::milli>(EditorLink::Clock::now() - importStart).count();
 
         // The scene plays through the application's engine (silent when no device opened). Its
         // sources only sound in Play and Simulate; edit mode is silent unless a clip is previewed.
@@ -488,7 +491,9 @@ namespace Kans
             m_HierarchyPanel.SetSelected({});
             QueueMissingSceneAssets();
         }
+        auto reloadStart = EditorLink::Clock::now();
         PollScriptBuild();
+        m_ReloadMs = std::chrono::duration<double, std::milli>(EditorLink::Clock::now() - reloadStart).count();
         // End the video preview on deselection or Play even when its tab is hidden.
         m_VideoPreview.Sync(m_ActiveScene.get(), m_HierarchyPanel.GetSelected(), m_Play.IsActive());
     }

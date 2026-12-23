@@ -1,7 +1,14 @@
 #include "SceneOperations.h"
+#include "ScriptTools.h"
+#include "Kans3D/UI/UIAsset.h"
+#include "Kans3D/Core/Log/Log.h"
+#include "Kans3D/Script/ScriptEngine.h"
+#include <algorithm>
+#include <cctype>
 #include <cfloat>
 #include <charconv>
 #include <fstream>
+#include <future>
 #include <set>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Core/FileSystem/FileSystem.h"
@@ -345,6 +352,8 @@ namespace Kans
             if (row["AudioSourceComponent"])
             {
                 AudioSourceComponent d;
+                fill("AudioSourceComponent", "Kind", row["AudioSourceComponent"]["Event"] ?
+                         int(AudioSourceKind::Event) : int(AudioSourceKind::Clip));
                 fill("AudioSourceComponent", "Bus", d.Bus);
                 fill("AudioSourceComponent", "Priority", unsigned(d.Priority));
                 fill("AudioSourceComponent", "ConcurrencyGroup", d.ConcurrencyGroup);
@@ -516,8 +525,28 @@ namespace Kans
                 range(0, WrapUpper, "m", "Zero disables width-based wrapping.");
             if (pattern == "TextComponent.BoxHeight")
                 range(0, 1000, "m", "Zero leaves the height unrestricted.");
+            auto visible = [&](const std::string& field, J expected) {
+                result["visibleWhen"] = {{"path", field}, {"equals", std::move(expected)}};
+            };
+            if (pattern.rfind("CameraComponent.Perspective", 0) == 0)
+                visible("CameraComponent.ProjectionType", "Perspective");
+            if (pattern.rfind("CameraComponent.Orthographic", 0) == 0)
+                visible("CameraComponent.ProjectionType", "Orthographic");
+            if (pattern == "CameraComponent.AspectRatio")
+                visible("CameraComponent.FixedAspectRatio", true);
+            if (pattern == "CameraComponent.Primary")
+                result["comment"] = "Active camera used by Play and game captures.";
+            if (pattern == "RigidBodyComponent.AutoMass")
+                result["comment"] = "Calculate mass from collider shapes and densities.";
+            if (pattern == "AimConstraintComponent.MinRotation" || pattern == "AimConstraintComponent.MaxRotation")
+                visible("AimConstraintComponent.LimitsEnabled", true);
+            if (pattern.find("LightComponent.Temperature") != std::string::npos)
+                visible(pattern.substr(0, pattern.find('.')) + ".UseTemperature", true);
+            if (pattern.find("ColliderComponent.Material.Values.") != std::string::npos)
+                visible(pattern.substr(0, pattern.find('.')) + ".Material.UseDefault", false);
             if (pattern == "RigidBodyComponent.Mass")
             {
+                visible("RigidBodyComponent.AutoMass", false);
                 result["unit"]    = "kg";
                 result["comment"] = "Positive mass used when AutoMass is off.";
             }
@@ -537,7 +566,32 @@ namespace Kans
             if (pattern.size() > 6 && pattern.substr(pattern.size() - 6) == ".Layer")
                 range(0, 31);
             if (pattern == "AudioSourceComponent.Pan")
-                range(-1, 1);
+            {
+                range(-1, 1, "", "Balance from left to right for non-spatial playback.");
+                visible("AudioSourceComponent.Spatial", false);
+            }
+            if (pattern == "AudioSourceComponent.Kind")
+                result["comment"] = "Choose a clip, event or audio frames supplied by script.";
+            if (pattern == "AudioSourceComponent.Clip" || pattern == "AudioSourceComponent.Event")
+                visible("AudioSourceComponent.Kind", pattern.substr(pattern.find('.') + 1));
+            if (pattern == "AudioSourceComponent.GeneratorChannels" || pattern == "AudioSourceComponent.GeneratorSampleRate")
+            {
+                visible("AudioSourceComponent.Kind", "Generator");
+                if (pattern == "AudioSourceComponent.GeneratorChannels")
+                    range(1, 8, "", "Number of interleaved channels supplied by script.");
+                else
+                    range(8000, 192000, "Hz", "Frames per second supplied by script.");
+            }
+            if (pattern == "TextComponent.Text")
+                result["comment"] = "Text shown in the scene.";
+            if (pattern == "TextComponent.Size")
+                result["comment"] = "Character size before applying the entity scale.";
+            if (pattern == "ScriptComponent.Entries")
+                result["comment"] = "Attached project scripts and their saved fields.";
+            if (pattern == "TransformComponent.Position")
+                result["comment"] = "Position relative to the parent in metres.";
+            if (pattern == "TransformComponent.Scale")
+                result["comment"] = "Scale along each local axis.";
             if (pattern == "AudioSourceComponent.ConeOuterGain")
                 range(0, 1);
             if (pattern == "AudioSourceComponent.ConeInnerAngle" || pattern == "AudioSourceComponent.ConeOuterAngle")
@@ -812,7 +866,7 @@ namespace Kans
                     auto type = schema["properties"][key].value("type", "");
                     Require(type.empty() || type == v.type_name() ||
                                 (type == "integer" && v.is_number_integer() && v >= 0 &&
-                                 v <= ((key == "offset" || key == "limit") ? 67108864 : 65535)),
+                                 v <= ((key == "offset" || key == "limit" || key == "since") ? 67108864 : 65535)),
                             key + " expects " + type);
                 }
                 return op;
@@ -952,6 +1006,8 @@ namespace Kans
                   std::vector<UUID>* touched = nullptr)
         {
             std::string path = a.value("path", ""), component = a.value("component", ""), name = a.value("name", "");
+            if (op == "attach_script") component = "ScriptComponent";
+            if (op == "add_sound") component = "AudioSourceComponent";
             if (op == "history")
                 throw std::invalid_argument("history outside batch only");
             if (op == "components")
@@ -1096,8 +1152,19 @@ namespace Kans
                 walk([&](Entity e, const std::string& full) {
                     auto tag = e.GetComponent<TagComponent>().Tag;
                     if (tag.find(a.value("tag", "")) == std::string::npos ||
-                        lower(tag).find(name) == std::string::npos || (!path.empty() && full != path))
+                        (!path.empty() && full != path))
                         return;
+                    J matches = J::array();
+                    if (!name.empty())
+                    {
+                        if (lower(tag).find(name) != std::string::npos)
+                            matches.push_back("name");
+                        for (const auto& item : Types())
+                            if (lower(item.first).find(name) != std::string::npos && item.second.Has(e))
+                                matches.push_back(item.first);
+                        if (matches.empty())
+                            return;
+                    }
                     if (filter && !filter->Has(e))
                         return;
                     if (a.contains("asset") && !UsesAsset(Row(e), "", a.at("asset").get<std::string>()))
@@ -1108,6 +1175,8 @@ namespace Kans
                             (a.contains("upper") && pos[i] > a["upper"].at(i).get<float>()))
                             return;
                     rows.push_back({{"id", Id(e)}, {"name", tag}, {"path", full}});
+                    if (!matches.empty())
+                        rows.back()["matched"] = std::move(matches);
                 });
                 return Page(a, "entities", std::move(rows));
             }
@@ -1197,6 +1266,46 @@ namespace Kans
                 return {{"references", paths}};
             }
             auto e = optional("entity");
+            const std::string prefix = "ScriptComponent.Entries.";
+            if ((op == "read" || op == "write") && path.rfind(prefix, 0) == 0 &&
+                ScriptEngine::GetSceneContext() == &scene && e && e.HasComponent<ScriptComponent>())
+            {
+                auto dot = path.find(".Fields.", prefix.size());
+                if (dot != std::string::npos)
+                {
+                    auto index = path.substr(prefix.size(), dot - prefix.size());
+                    Require(!index.empty() && index.find_first_not_of("0123456789") == std::string::npos,
+                            "Use a script entry index starting at 0");
+                    const auto& entry = e.GetComponent<ScriptComponent>().Entries.at(std::stoul(index));
+                    const auto key = path.substr(dot + 8);
+                    auto data = [&]() {
+                        auto rows = J::parse(ScriptEngine::Fields(e.GetUUID(), entry.InstanceID, entry.ClassName),
+                                             nullptr, false);
+                        J names = J::array();
+                        for (const auto& field : rows)
+                        {
+                            names.push_back(field.at("name"));
+                            if (field.at("name") == key)
+                            {
+                                Require(field.contains("live"), "Script instance unavailable");
+                                return field.at("live");
+                            }
+                        }
+                        throw std::invalid_argument("Unknown script field " + key + Suggest(key, names));
+                    };
+                    auto envelope = data();
+                    J old = envelope.at("value");
+                    if (op == "read")
+                        return {{"value", old}};
+                    auto value = a.at("value");
+                    Require(value.type() == old.type() || (value.is_number() && old.is_number()),
+                            "Expected " + std::string(old.type_name()) + " for " + key);
+                    envelope["value"] = value;
+                    auto payload = J {{key, envelope.dump()}}.dump();
+                    ScriptEngine::Fields(e.GetUUID(), entry.InstanceID, entry.ClassName, payload.c_str());
+                    return {{"old", old}, {"new", data().at("value")}, {"saved", false}};
+                }
+            }
             if (op == "overrides" || op == "revert_override")
             {
                 Require(e && e.HasComponent<PrefabInstanceComponent>(), "Expected prefab instance root");
@@ -1537,6 +1646,33 @@ namespace Kans
                         }});
                 e.PatchComponent<TagComponent>([&](TagComponent& tag) { tag.Tag = name; });
             }
+            else if (op == "attach_script" || op == "add_sound")
+            {
+                auto& type = Lookup(component);
+                if (journal)
+                    journal->push_back(type.Remember(e));
+                if (op == "attach_script")
+                {
+                    auto script = a.at("class").get<std::string>();
+                    Require(ScriptEngine::EntityClassExists(script), "Build scripts and choose a script class");
+                    if (!type.Has(e))
+                        type.Add(e);
+                    e.PatchComponent<ScriptComponent>([&](auto& scripts) {
+                        scripts.Entries.emplace_back().ClassName = script;
+                    });
+                }
+                else
+                {
+                    Require(!type.Has(e), "Entity already has a sound");
+                    auto clip = AssetID::FromString(a.at("clip").get<std::string>());
+                    Require(clip.IsValid(), "Choose an audio clip asset ID");
+                    type.Add(e);
+                    e.PatchComponent<AudioSourceComponent>([&](auto& sound) {
+                        sound.Clip = clip;
+                        sound.Kind = AudioSourceKind::Clip;
+                    });
+                }
+            }
             else if (op == "add" || op == "remove" || op == "reset")
             {
                 auto& type = Lookup(component);
@@ -1596,7 +1732,24 @@ namespace Kans
 
     const SceneOperations::Json& SceneOperations::Catalog()
     {
-        static const J catalog = J::parse(R"ops([
+        static const J catalog = J::parse(std::string(R"ops([
+{"name":"frame_stats","description":"Game update CPU and available viewport GPU statistics over recent game seconds, up to 1800 frames.","access":"read","schema":{"type":"object","properties":{"seconds":{"type":"number"}},"required":[],"additionalProperties":false}},
+{"name":"log_read","description":"Read up to 200 log entries after since. Continue at position.","access":"read","schema":{"type":"object","properties":{"since":{"type":"integer"},"level":{"type":"string"},"source":{"type":"string"},"text":{"type":"string"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
+{"name":"capture","description":"Capture game camera as PNG with size WIDTHxHEIGHT, out path and up to eight times. Set fileOnly to omit embedded PNG data. Editor panels use panel only.","access":"read","schema":{"type":"object","properties":{"panel":{"type":"string"},"fileOnly":{"type":"boolean"},"size":{"type":"string"},"out":{"type":"string"},"times":{"type":"array"}},"required":[],"additionalProperties":false}},
+{"name":"input","description":"Queue events at relative game seconds. Use key, button, pointer, wheel, padButton, axis or action with optional mapping file, value, at and hold.","access":"run","schema":{"type":"object","properties":{"events":{"type":"array"}},"required":["events"],"additionalProperties":false}},
+{"name":"wait","description":"Step until a field compares true, exists changes, scene loads or seconds pass","access":"run","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"compare":{"type":"string"},"value":{},"exists":{"type":"boolean"},"scene":{"type":"string"},"log":{"type":"string"},"since":{"type":"integer"},"seconds":{"type":"number"},"timeout":{"type":"number"}},"required":[],"additionalProperties":false}},
+{"name":"watch","description":"Sample 1 to 16 entity and path pairs every interval seconds","access":"run","schema":{"type":"object","properties":{"values":{"type":"array"},"seconds":{"type":"number"},"interval":{"type":"number"}},"required":["values","seconds"],"additionalProperties":false}},
+{"name":"ui_new","description":"Create a .kui screen with Button and Text widgets. Give each a name, type, text and a center-relative rect [x,y,width,height] at 1920x1080. Import it and set UIScreenComponent.UI.","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"},"widgets":{"type":"array"}},"required":["name","widgets"],"additionalProperties":false}},
+{"name":"script_new","description":"Create a script from the project template","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}},
+{"name":"test_run","description":"Run static [GameTest] Task methods in isolated Play sessions. Filter by name substring. Limit in frames.","access":"run","schema":{"type":"object","properties":{"filter":{"type":"string"},"limit":{"type":"integer"},"list":{"type":"boolean"},"exact":{"type":"boolean"}},"required":[],"additionalProperties":false}},
+{"name":"script_build","description":"Compile and load project scripts","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"play_start","description":"start game session","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"play_stop","description":"stop game session","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"play_pause","description":"pause game session","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"play_resume","description":"resume game session","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"play_step","description":"Advance 1 to 600 fixed frames and pause","access":"run","schema":{"type":"object","properties":{"frames":{"type":"integer"}},"required":[],"additionalProperties":false}},
+{"name":"play_state","description":"state game session","access":"read","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+)ops") + R"ops(
 {"name":"search","description":"Find operations","access":"read","schema":{"type":"object","properties":{"query":{"type":"string"}},"required":[],"additionalProperties":false}},
 {"name":"describe","description":"Show one operation","access":"read","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}},
 {"name":"new","description":"Start an empty scene","access":"edit","schema":{"type":"object","properties":{"scene":{"type":"string"}},"required":["scene"],"additionalProperties":false}},
@@ -1609,7 +1762,7 @@ namespace Kans
 {"name":"undo","description":"Undo last step","access":"edit","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"redo","description":"Redo last undone step","access":"edit","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"history","description":"List steps. Page undo and redo independently.","access":"read","schema":{"type":"object","properties":{"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
-{"name":"find","description":"Match entities by substring, exact path, component and position bounds. Page with offset and limit.","access":"read","schema":{"type":"object","properties":{"name":{"type":"string"},"path":{"type":"string"},"component":{"type":"string"},"lower":{"type":"array"},"upper":{"type":"array"},"tag":{"type":"string"},"asset":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
+{"name":"find","description":"Match entity or component names by substring, exact path, component and position bounds. Page with offset and limit.","access":"read","schema":{"type":"object","properties":{"name":{"type":"string"},"path":{"type":"string"},"component":{"type":"string"},"lower":{"type":"array"},"upper":{"type":"array"},"tag":{"type":"string"},"asset":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
 {"name":"read","description":"Read entity or scene fields. Page direct children.","access":"read","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"depth":{"type":"integer"},"paths":{"type":"array","items":{"type":"string"}},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
 {"name":"components","description":"List addable components and creation presets","access":"read","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"fields","description":"Describe component defaults, scene settings or a built script class","access":"read","schema":{"type":"object","properties":{"component":{"type":"string"},"script":{"type":"string"}},"required":[],"additionalProperties":false}},
@@ -1619,6 +1772,8 @@ namespace Kans
 {"name":"move","description":"Reparent or reorder","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"parent":{"type":"string"},"before":{"type":"string"},"keepWorld":{"type":"boolean"}},"required":["entity"],"additionalProperties":false}},
 {"name":"active","description":"Set active state","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"value":{"type":"boolean"}},"required":["entity","value"],"additionalProperties":false}},
 {"name":"rename","description":"Change tag","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"name":{"type":"string"}},"required":["entity","name"],"additionalProperties":false}},
+{"name":"attach_script","description":"Attach a built script class","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"class":{"type":"string"}},"required":["entity","class"],"additionalProperties":false}},
+{"name":"add_sound","description":"Add a sound with an audio clip asset ID","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"clip":{"type":"string"}},"required":["entity","clip"],"additionalProperties":false}},
 {"name":"add","description":"Add component","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"component":{"type":"string"}},"required":["entity","component"],"additionalProperties":false}},
 {"name":"remove","description":"Remove component","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"component":{"type":"string"}},"required":["entity","component"],"additionalProperties":false}},
 {"name":"reset","description":"Restore component defaults","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"component":{"type":"string"}},"required":["entity","component"],"additionalProperties":false}},
@@ -1626,7 +1781,7 @@ namespace Kans
 {"name":"insert","description":"Insert list element or map entry","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"index":{},"value":{}},"required":["path","index","value"],"additionalProperties":false}},
 {"name":"erase","description":"Erase list element or map entry","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"index":{}},"required":["path","index"],"additionalProperties":false}},
 {"name":"reorder","description":"Move list element","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"index":{},"to":{"type":"integer"}},"required":["path","index","to"],"additionalProperties":false}},
-{"name":"batch","description":"Atomic edits with optional as alias referenced as $alias","access":"edit","schema":{"type":"object","properties":{"steps":{"type":"array"}},"required":["steps"],"additionalProperties":false}},
+{"name":"batch","description":"Atomic edits with optional as alias referenced as $alias","access":"edit","schema":{"type":"object","properties":{"steps":{"type":"array"},"summary":{"type":"boolean"}},"required":["steps"],"additionalProperties":false}},
 {"name":"place","description":"Instantiate prefab by asset id or unambiguous source name","access":"edit","schema":{"type":"object","properties":{"asset":{"type":"string"},"parent":{"type":"string"}},"required":["asset"],"additionalProperties":false}},
 {"name":"overrides","description":"List prefab overrides","access":"read","schema":{"type":"object","properties":{"entity":{"type":"string"}},"required":["entity"],"additionalProperties":false}},
 {"name":"revert_override","description":"Revert a prefab node","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"},"key":{"type":"string"}},"required":["entity","key"],"additionalProperties":false}},
@@ -1638,6 +1793,482 @@ namespace Kans
         return catalog;
     }
     SceneOperations::SceneOperations(fs::path root, OperationAccess level) : Root(fs::canonical(root)), Level(level) {}
+    SceneOperations::~SceneOperations()
+    {
+        if (Play.IsActive())
+            Play.Stop(*Documents.at(Selected).Current);
+        if (OwnScripts)
+            ScriptEngine::ShutDown();
+    }
+
+    J SceneOperations::NewUI(const fs::path& directory, const J& args)
+    {
+        Check("ui_new", args, OperationAccess::Edit);
+        auto name = args.at("name").get<std::string>();
+        Require(!directory.empty() && !name.empty() && name.size() <= 100 &&
+                name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == name.npos,
+                "Choose a file name using letters, digits, - or _");
+        auto file = directory / (name + ".kui");
+        Require(!fs::exists(fs::symlink_status(file)), "UI file already exists");
+        UIData data;
+        data.ScaleMode = UIScaleMode::ScaleWithScreenSize;
+        std::set<std::string> names;
+        for (auto& item : args.at("widgets"))
+        {
+            auto type = item.at("type").get<std::string>();
+            Require(type == "Button" || type == "Text", "Choose Button or Text");
+            auto& widget = data.Widgets.emplace_back();
+            widget.ID = 2 * data.Widgets.size();
+            widget.Name = item.at("name").get<std::string>();
+            Require(!widget.Name.empty() && names.insert(widget.Name).second, "Choose unique widget names");
+            widget.Type = type == "Button" ? UIWidgetType::Button : UIWidgetType::Text;
+            auto rect = item.at("rect").get<std::array<float, 4>>();
+            Require(rect[2] > 0 && rect[3] > 0, "Choose a positive widget size");
+            widget.Rect.AnchorsMin = widget.Rect.AnchorsMax = glm::vec2(.5f);
+            widget.Rect.Position = {rect[0], rect[1]};
+            widget.Rect.Size = {rect[2], rect[3]};
+            auto& caption = type == "Button" ? widget.Children.emplace_back() : widget;
+            if (type == "Button")
+            {
+                widget.Properties["Color"] = UIEncode(glm::vec4(.08f, .16f, .3f, 1.f));
+                caption.Properties["HorizontalAlignment"] = "Center";
+                caption.Properties["VerticalAlignment"] = "Center";
+                caption.Properties["Size"] = 32;
+                caption.ID = widget.ID + 1;
+                caption.Type = UIWidgetType::Text;
+                caption.Name = "Caption";
+                caption.Rect.AnchorsMin = caption.Rect.AnchorsMax = glm::vec2(.5f);
+                caption.Rect.Size = widget.Rect.Size;
+            }
+            caption.Properties["Text"] = item.value("text", "");
+        }
+        auto source = SerializeUISource(data);
+        if (auto error = std::get_if<AssetError>(&source))
+            throw std::invalid_argument(error->Message);
+        std::ofstream output(file, std::ios::binary);
+        output << std::get<std::string>(source);
+        output.close();
+        Require(bool(output), "Cannot write UI file");
+        return {{"file", file.generic_u8string()}};
+    }
+
+    J SceneOperations::NewScript(const fs::path& project, const J& args)
+    {
+        Check("script_new", args, OperationAccess::Edit);
+        const auto name = args.at("name").get<std::string>();
+        ScriptTools::Names names;
+        if (fs::exists(project))
+            for (const auto& entry : ScriptTools::Sources(project))
+                names.push_back(entry.Name);
+        std::string qualified;
+        auto error = ScriptTools::Create(project, KansFileSystem::GetScriptAssemblyPath().parent_path(),
+                                         {}, project.parent_path(), name, names, qualified);
+        Require(error.empty(), error);
+        return {{"project", project.generic_u8string()}, {"class", qualified},
+                {"file", (project.parent_path() / fs::u8path(name + ".cs")).generic_u8string()}};
+    }
+
+    J SceneOperations::Stats(const ScenePlaySession& play, const J& args)
+    {
+        Check("frame_stats", args, OperationAccess::Read);
+        float period = args.value("seconds", 1.f);
+        Require(period > 0 && period <= 30, "Choose a period above 0 and up to 30 seconds");
+        Require(!play.Samples().empty(), "No Play frames. Call play_start first");
+        struct Metric
+        {
+            double Sum = 0, Worst = 0;
+            unsigned Count = 0;
+            void Add(double value)
+            {
+                ++Count;
+                Sum += value;
+                if (value > Worst)
+                    Worst = value;
+            }
+            J Report() const
+            {
+                if (!Count)
+                    return nullptr;
+                return {{"average", Sum / Count}, {"worst", Worst}, {"samples", Count}};
+            }
+        };
+        Metric cpu, gpu, draws, memory;
+        std::map<std::string, double> passes;
+        for (const auto& frame : play.Samples())
+        {
+            if (frame.Time <= play.GetPlayTime() - period)
+                continue;
+            cpu.Add(frame.UpdateMs);
+            if (frame.GpuMs)
+                gpu.Add(*frame.GpuMs);
+            if (frame.Draws)
+                draws.Add(double(*frame.Draws));
+            if (frame.DeviceBytes)
+                memory.Add(double(*frame.DeviceBytes));
+            for (const auto& pass : frame.Passes)
+                if (pass.second > passes[pass.first])
+                    passes[pass.first] = pass.second;
+        }
+        std::vector<std::pair<double, std::string>> ranked;
+        for (const auto& pair : passes)
+            ranked.emplace_back(pair.second, pair.first);
+        std::sort(ranked.rbegin(), ranked.rend());
+        if (ranked.size() > 5)
+            ranked.resize(5);
+        return {{"updateCpuMs", cpu.Report()}, {"gpuMs", gpu.Report()}, {"drawCalls", draws.Report()},
+                {"deviceBytes", memory.Report()}, {"worstPassMs", ranked}};
+    }
+
+    J SceneOperations::LogRead(const J& args)
+    {
+        Check("log_read", args, OperationAccess::Read);
+        const auto limit = args.value("limit", 50u);
+        Require(limit >= 1 && limit <= 200, "limit must be 1 to 200");
+        auto position = args.value("since", uint64_t(0));
+        auto level = args.value("level", ""), source = args.value("source", ""), text = args.value("text", "");
+        auto entries = Log::Since(position);
+        bool dropped = !entries.empty() && entries.front().Position > position + 1;
+        J rows = J::array();
+        size_t bytes = 0;
+        for (const auto& item : entries)
+        {
+            if ((!level.empty() && level != item.LevelName) || (!source.empty() && source != item.Source) ||
+                item.Text.find(text) == std::string::npos)
+            {
+                position = item.Position;
+                continue;
+            }
+            if (!rows.empty() && rows.back()["text"] == item.Text && rows.back()["level"] == item.LevelName &&
+                rows.back()["source"] == item.Source)
+                rows.back()["count"] = rows.back()["count"].get<unsigned>() + 1;
+            else
+            {
+                if (rows.size() >= limit || bytes >= 65536)
+                    break;
+                bytes += item.Text.size();
+                J row = {{"level", item.LevelName}, {"source", item.Source}, {"text", item.Text}, {"count", 1}};
+                auto suffix = item.Text.find(".cs:line ");
+                if (suffix != std::string::npos)
+                {
+                    auto start = item.Text.rfind(" in ", suffix);
+                    if (start != std::string::npos)
+                        row["file"] = item.Text.substr(start + 4, suffix - start - 1);
+                    int line = 0;
+                    auto first = item.Text.data() + suffix + 9;
+                    if (std::from_chars(first, item.Text.data() + item.Text.size(), line).ec == std::errc {})
+                        row["line"] = line;
+                }
+                rows.push_back(std::move(row));
+            }
+            position = item.Position;
+        }
+        return {{"entries", std::move(rows)}, {"position", position}, {"dropped", dropped}};
+    }
+
+    J SceneOperations::WithLog(J result, uint64_t& position)
+    {
+        unsigned errors = 0, warnings = 0;
+        result["since"] = position;
+        for (const auto& item : Log::Since(position))
+        {
+            errors += item.LevelName == "error" || item.LevelName == "critical";
+            warnings += item.LevelName == "warning";
+            position = item.Position;
+        }
+        result["newErrors"] = errors;
+        result["newWarnings"] = warnings;
+        return result;
+    }
+
+    J SceneOperations::BuildReport(const ScriptBuild::Result& build, bool loaded, const std::string& error, Scene* scene)
+    {
+        J rows = J::array();
+        unsigned warnings = 0;
+        for (const auto& d : build.Diagnostics)
+        {
+            warnings += d.Severity == "warning";
+            if (auto logger = Log::GetCoreLogger())
+                logger->log(d.Severity == "warning" ? spdlog::level::warn : spdlog::level::err,
+                            "{}:{}:{} {} {}", d.File.generic_u8string(), d.Line, d.Column, d.Code, d.Message);
+            rows.push_back({{"file", d.File.generic_u8string()}, {"line", d.Line}, {"column", d.Column},
+                            {"level", d.Severity}, {"code", d.Code}, {"message", d.Message}});
+        }
+        J result = {{"compiled", build.Success}, {"reloaded", loaded}, {"diagnostics", std::move(rows)},
+                    {"warnings", warnings}, {"errors", build.ErrorCount}, {"lostFields", J::array()}};
+        if (loaded && scene)
+        {
+            auto visit = [&](auto&& self, Entity entity) -> void {
+                if (entity.HasComponent<ScriptComponent>())
+                    for (const auto& entry : entity.GetComponent<ScriptComponent>().Entries)
+                    {
+                        if (entry.Fields.empty())
+                            continue;
+                        auto stored = J(entry.Fields).dump();
+                        auto fields = J::parse(ScriptEngine::Fields(0, entry.InstanceID, entry.ClassName, stored.c_str()),
+                                               nullptr, false);
+                        for (const auto& pair : entry.Fields)
+                        {
+                            bool restored = false;
+                            if (fields.is_array())
+                                for (const auto& field : fields)
+                                {
+                                    auto& aliases = field.at("aliases");
+                                    if (field.at("name") == pair.first ||
+                                        std::find(aliases.begin(), aliases.end(), pair.first) != aliases.end())
+                                        restored = field.value("restored", true);
+                                }
+                            if (!restored)
+                                result["lostFields"].push_back({{"entity", Id(entity)}, {"class", entry.ClassName},
+                                                               {"field", pair.first}});
+                        }
+                    }
+                for (auto child : scene->GetChildren(entity))
+                    self(self, child);
+            };
+            for (auto entity : scene->GetRootEntities())
+                visit(visit, entity);
+        }
+        if (!error.empty())
+            result["reason"] = error;
+        else if (!build.Success && build.Diagnostics.empty())
+            result["reason"] = build.Output.substr(0, 2048);
+        return result;
+    }
+
+    J SceneOperations::PlayState(const ScenePlaySession& play, const std::string& scene)
+    {
+        return {{"active", play.IsActive()}, {"paused", play.GetState() == ScenePlaySession::State::Paused},
+                {"time", play.GetPlayTime()}, {"frame", play.GetFrameCount()},
+                {"scene", play.GetLoadedScene().empty() ? scene : play.GetLoadedScene()},
+                {"updateError", play.GetLastUpdateError()}, {"loadError", play.GetLastLoadError()}};
+    }
+
+    J SceneOperations::Input(ScenePlaySession& play, const J& args, std::shared_ptr<void> owner)
+    {
+        Check("input", args, OperationAccess::Run);
+        Require(play.IsActive(), "Play stopped. Call play_start first");
+        using Event = ScenePlaySession::DeviceEvent;
+        using Kind = Event::Kind;
+        std::vector<Event> queue;
+        const auto& events = args.at("events");
+        Require(!events.empty() && events.size() <= 512, "Supply 1 to 512 events");
+        for (auto item : events)
+        {
+            if (item.contains("action"))
+            {
+                J mapping;
+                if (item.contains("mapping"))
+                {
+                    auto root = fs::canonical(play.GetProjectRoot());
+                    auto file = fs::weakly_canonical(root / fs::u8path(item.at("mapping").get<std::string>()));
+                    auto relative = file.lexically_relative(root);
+                    Require(!relative.empty() && *relative.begin() != ".." && fs::is_regular_file(file) &&
+                            fs::file_size(file) <= 1048576, "Use a project input mapping file up to 1 MiB");
+                    mapping = J::parse(std::ifstream(file), nullptr, false);
+                }
+                else
+                {
+                    auto action = item.at("action").get<std::string>();
+                    mapping = J::parse(ScriptEngine::ProjectCommand("action:" + action), nullptr, false);
+                    Require(mapping.is_object() && mapping.contains("bindings"), "Unknown or ambiguous action " + action);
+                }
+                Require(mapping.is_object() && mapping.contains("bindings") && mapping.contains("name"),
+                        "Expected a saved input action with name and bindings");
+                Require(item.at("action") == mapping.at("name"),
+                        "Unknown action. Did you mean " + mapping.at("name").dump() + "?");
+                auto& binding = mapping.at("bindings").at(item.value("binding", size_t(0)));
+                auto control = binding.at("control").get<int>();
+                Require(control >= 0 && control <= 2 && binding.value("pad", 0) == 0,
+                        "Choose a key, mouse button or first gamepad button binding");
+                item[control == 0 ? "key" : control == 1 ? "button" : "padButton"] = binding.at("code");
+            }
+            const float at = item.value("at", 0.f), hold = item.value("hold", 0.f);
+            Require(at >= 0 && at <= 600 && hold >= 0 && hold <= 600, "at and hold must be 0 to 600 seconds");
+            Event event {Kind::Key, play.GetPlayTime() + at, 0, glm::vec2(0)};
+            if (item.contains("pointer") || item.contains("wheel"))
+            {
+                event.Device = item.contains("pointer") ? Kind::Pointer : Kind::Wheel;
+                auto& pair = item.at(event.Device == Kind::Pointer ? "pointer" : "wheel");
+                event.Value = {pair.at(0).get<float>(), pair.at(1).get<float>()};
+                Require(!hold, "Use hold for keys, buttons or axes");
+            }
+            else
+            {
+                if (item.contains("key"))
+                {
+                    const auto& key = item.at("key");
+                    if (key.is_number_integer())
+                        event.Code = key.get<int>();
+                    else
+                    {
+                        auto text = key.get<std::string>();
+                        static const std::map<std::string, int> keys = {{"Space",32},{"Enter",257},{"Escape",256},
+                            {"Right",262},{"Left",263},{"Down",264},{"Up",265},{"Shift",340},{"Control",341}};
+                        if (text.size() == 1)
+                            event.Code = std::toupper(static_cast<unsigned char>(text[0]));
+                        else if (keys.count(text))
+                            event.Code = keys.at(text);
+                    }
+                    Require(event.Code >= 32 && event.Code <= 348, "Unknown key. Use A-Z, Space, arrows or key code 32 to 348");
+                }
+                else
+                {
+                    event.Device = item.contains("button") ? Kind::Button :
+                                   item.contains("padButton") ? Kind::PadButton : Kind::Axis;
+                    const auto key = event.Device == Kind::Button ? "button" :
+                                     event.Device == Kind::PadButton ? "padButton" : "axis";
+                    const int count = event.Device == Kind::Button ? 8 : event.Device == Kind::PadButton ? 15 : 6;
+                    Require(item.contains(key) && item.at(key).is_number_integer(), "Expected key, button, pointer, wheel, padButton or axis");
+                    event.Code = item.at(key).get<int>();
+                    Require(event.Code >= 0 && event.Code < count, std::string(key) + " must be 0 to " + std::to_string(count - 1));
+                }
+                event.Value.x = item.value("value", 1.f);
+                Require(event.Device == Kind::Axis ? std::abs(event.Value.x) <= 1 :
+                        event.Value.x == 0 || event.Value.x == 1, "Use 1 to press, 0 to release or -1 to 1 for axes");
+            }
+            queue.push_back(event);
+            if (hold > 0)
+            {
+                event.Time += hold;
+                event.Value.x = 0;
+                queue.push_back(event);
+            }
+        }
+        play.QueueInput(std::move(owner), std::move(queue));
+        return {{"queued", events.size()}, {"time", play.GetPlayTime()}};
+    }
+
+    J SceneOperations::Observe(ScenePlaySession& play, Scene& scene, const std::string& initial,
+                               const std::string& op, const J& args, J* pending)
+    {
+        Check(op, args, OperationAccess::Run);
+        Require(play.IsActive(), "Play stopped. Call play_start first");
+        const bool watch = op == "watch";
+        if (pending && !pending->contains("start"))
+            (*pending)["start"] = play.GetPlayTime();
+        const float start = pending ? pending->at("start").get<float>() : play.GetPlayTime();
+        const float seconds = args.value("seconds", 0.f);
+        const float limit = watch ? seconds : args.value("timeout", seconds > 5.f ? seconds : 5.f);
+        const float interval = args.value("interval", 0.1f);
+        Require(limit >= 0 && limit <= 30 && seconds >= 0 && interval > 0, "Use 0 to 30 seconds and a positive interval");
+        auto read = [&](const J& field) {
+            J query = {{"path", field.at("path")}};
+            if (field.contains("entity"))
+                query["entity"] = field.at("entity");
+            return Execute(scene, "read", query).at("value");
+        };
+        J rows = pending && pending->contains("rows") ? std::move(pending->at("rows")) : J::array();
+        J value;
+        if (watch)
+            Require(!args.at("values").empty() && args.at("values").size() <= 16 && seconds / interval <= 255,
+                    "Watch 1 to 16 values for at most 256 samples");
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+        bool resume = play.GetState() == ScenePlaySession::State::Playing;
+        auto run = [&]() -> J {
+            for (int step = 0; ; ++step)
+            {
+                float time = play.GetPlayTime(), elapsed = time - start;
+                bool done = elapsed + 0.00001f >= limit || step >= 3600 || std::chrono::steady_clock::now() >= deadline;
+                if (watch)
+                {
+                    if (elapsed + 0.00001f >= float(rows.size()) * interval)
+                    {
+                        J row = J::array({time});
+                        for (const auto& field : args.at("values"))
+                            row.push_back(read(field));
+                        rows.push_back(std::move(row));
+                    }
+                    if (done)
+                        return {{"rows", std::move(rows)}, {"time", time}, {"timeout", elapsed + 0.00001f < limit}};
+                }
+                else
+                {
+                    bool match;
+                    if (args.contains("path"))
+                    {
+                        value = read(args);
+                        const auto& target = args.at("value");
+                        auto cmp = args.value("compare", "==");
+                        Require(cmp == "==" || cmp == "!=" || cmp == ">" || cmp == "<" || cmp == ">=" || cmp == "<=",
+                                "Use ==, !=, >, <, >= or <=");
+                        match = cmp == "==" ? value == target : cmp == "!=" ? value != target :
+                                cmp == ">" ? value > target : cmp == "<" ? value < target :
+                                cmp == ">=" ? value >= target : value <= target;
+                    }
+                    else if (args.contains("exists"))
+                    {
+                        try { value = bool(Execute(scene, "read", {{"entity", args.at("entity")}, {"path", "TagComponent.Tag"}}).contains("value")); }
+                        catch (const std::invalid_argument& e)
+                        {
+                            if (std::string(e.what()).rfind("Unknown entity ", 0) != 0)
+                                throw;
+                            value = false;
+                        }
+                        match = value == args.at("exists");
+                    }
+                    else if (args.contains("log"))
+                    {
+                        auto rows = LogRead({{"since", args.value("since", uint64_t(0))}, {"text", args.at("log")}, {"limit", 1}});
+                        match = !rows.at("entries").empty();
+                        value = match ? rows.at("entries").at(0).at("text") : J(nullptr);
+                    }
+                    else if (args.contains("scene"))
+                    {
+                        value = play.GetLoadedScene().empty() ? initial : play.GetLoadedScene();
+                        match = value == args.at("scene");
+                    }
+                    else
+                    {
+                        Require(args.contains("seconds"), "Specify seconds, scene, exists or path and value");
+                        value = elapsed;
+                        match = elapsed + 0.00001f >= seconds;
+                    }
+                    if (done || match)
+                        return {{"time", time}, {"value", value}, {"timeout", !match}};
+                }
+                if (pending)
+                {
+                    if (!resume)
+                        Advance(play, scene, 1);
+                    (*pending)["rows"] = std::move(rows);
+                    return J(J::value_t::discarded);
+                }
+                Advance(play, scene, 1);
+            }
+        };
+        try
+        {
+            auto result = run();
+            if (resume && play.IsActive())
+                play.Play(scene);
+            return result;
+        }
+        catch (...)
+        {
+            if (resume && play.IsActive())
+                play.Play(scene);
+            throw;
+        }
+    }
+
+    void SceneOperations::Advance(ScenePlaySession& play, Scene& scene, int frames)
+    {
+        Require(frames >= 1 && frames <= 600, "frames must be 1 to 600");
+        Require(play.IsActive(), "Play stopped. Call play_start first");
+        play.Pause();
+        for (int i = 0; i < frames; ++i)
+        {
+            play.Step();
+            play.Update(scene, ScenePlaySession::FixedStep);
+            Require(play.IsActive(), "Play stopped. " + play.GetLastUpdateError());
+        }
+    }
+
+    Ref<Scene> SceneOperations::RunningScene() const
+    {
+        return Play.IsActive() ? Documents.at(Selected).Current : Ref<Scene>{};
+    }
+
     Ref<Scene> SceneOperations::Preview() const
     {
         Require(Documents.count(Selected) != 0, "Open a scene first");
@@ -1683,6 +2314,9 @@ namespace Kans
             return {
                 {"old", old}, {"new", history.Version()}, {"label", labels.front().substr(0, 256)}, {"fields", fields}};
         }
+        if (name == "write" && args.value("path", "").rfind("ScriptComponent.Entries.", 0) == 0 &&
+            args.value("path", "").find(".Fields.") != std::string::npos && ScriptEngine::GetSceneContext() == &scene)
+            return Execute(scene, name, args);
         if (definition["access"] == "read" && !ProjectPath(name, args))
             return Execute(scene, name, args);
         auto local = [](const std::string& op, const J& a) {
@@ -1693,7 +2327,7 @@ namespace Kans
             return (a.contains("entity") || a.value("path", "").find("Environment.") == 0 ||
                     a.value("path", "").find("PostProcess.") == 0) &&
                    (op == "write" || op == "insert" || op == "erase" || op == "reorder" || op == "add" ||
-                    op == "remove" || op == "reset" || op == "rename" || op == "active");
+                    op == "attach_script" || op == "add_sound" || op == "remove" || op == "reset" || op == "rename" || op == "active");
         };
         bool granular = local(name, args);
         if (name == "batch")
@@ -1753,7 +2387,10 @@ namespace Kans
                         Require(refs.emplace("$" + alias, row.at("id").get<std::string>()).second, "Duplicate alias");
                     rows.push_back(row);
                 }
-                result = {{"results", rows}};
+                if (args.value("summary", false))
+                    result = {{"applied", rows.size()}, {"entities", refs}};
+                else
+                    result = {{"results", std::move(rows)}};
             }
             else
                 result = run(name, args);
@@ -1793,9 +2430,263 @@ namespace Kans
         return ApplyAt(KansFileSystem::GetProjectRoot(), scene, history, name, args, level);
     }
 
+    J SceneOperations::RunTests(Scene& source, const fs::path& root, const fs::path& file, const J& args)
+    {
+        auto step = BeginTests(source, root, file, args);
+        J    result;
+        while (!step(result))
+        {
+        }
+        return result;
+    }
+
+    SceneOperations::TestStep SceneOperations::BeginTests(Scene& source, fs::path root, fs::path file, J args)
+    {
+        Check("test_run", args, OperationAccess::Run);
+        using Clock  = std::chrono::steady_clock;
+        auto command = [](const std::string& key) {
+            auto reply = ScriptEngine::ProjectCommand(key);
+            Require(!reply.empty(), "Build project scripts with test support first");
+            return J::parse(reply);
+        };
+        auto limit = args.value("limit", 600);
+        Require(limit > 0 && limit <= 3600, "Choose 1 to 3600 frames");
+        auto filter  = args.value("filter", "");
+        auto catalog = command("list");
+        Require(catalog.contains("tests"), catalog.value("message", "Cannot list tests"));
+        struct Run
+        {
+            Ref<Scene>           scene;
+            ScenePlaySession     session;
+            std::shared_ptr<int> owner    = std::make_shared<int>(0);
+            J                    rows     = J::array(), row;
+            size_t               index    = 0;
+            int                  failures = 0, frame = 0;
+            Clock::time_point    start;
+            ~Run()
+            {
+                if (scene)
+                {
+                    if (session.IsActive())
+                        session.Stop(*scene);
+                    ScriptEngine::ProjectCommand("clear");
+                }
+            }
+        };
+        auto state = std::make_shared<Run>();
+        return [=, &source](J& result) mutable {
+            auto& [scene, session, owner, rows, row, index, failures, frame, start] = *state;
+            auto& tests                                                             = catalog.at("tests");
+            while (index < tests.size())
+            {
+                auto& entry = tests[index];
+                auto  label = entry.at("name").get<std::string>();
+                if (args.value("exact", false) ? label != filter : label.find(filter) == std::string::npos)
+                {
+                    ++index;
+                    continue;
+                }
+                if (!scene && (rows.size() >= 64 || rows.dump().size() > 65536))
+                    break;
+                if (args.value("list", false))
+                {
+                    rows.push_back(entry);
+                    ++index;
+                    continue;
+                }
+                result = {{"name", label}, {"frame", frame}, {"completed", rows.size()}};
+                try
+                {
+                    if (!scene)
+                    {
+                        start        = Clock::now();
+                        scene        = CreateRef<Scene>();
+                        row          = nullptr;
+                        auto initial = file;
+                        if (entry.at("scene") == "")
+                            scene->Restore(source.Capture());
+                        else
+                        {
+                            initial       = fs::canonical(root / fs::u8path(entry.at("scene").get<std::string>()));
+                            auto relative = initial.lexically_relative(fs::canonical(root));
+                            Require(!relative.empty() && *relative.begin() != ".." && initial.extension() == ".kans",
+                                    "Choose a project scene");
+                            scene = Checked(SceneSerializer::DeserializeChecked(initial));
+                        }
+                        scene->SetPrefabAssetManager(source.GetAssetManager());
+                        session.SetProjectRoot(root);
+                        session.SetInitialScene(initial);
+                        session.FeedUIInput({}, {{0, 0}, {1920, 1080}});
+                        session.Play(*scene);
+                        Require(session.IsActive(), "Test Play failed. " + session.GetLastUpdateError());
+                        Advance(session, *scene, 1);
+                        row = command(std::to_string(index));
+                    }
+                    else
+                    {
+                        Require(frame < limit, "Test timed out after " + std::to_string(limit) + " frames");
+                        if (!row.at("events").empty())
+                            Input(session, {{"events", row.at("events")}}, owner);
+                        Advance(session, *scene, 1);
+                        row = command("tick");
+                        ++frame;
+                    }
+                    if (!row.contains("result"))
+                        return false;
+                }
+                catch (const std::exception& error)
+                {
+                    row = {{"result", "failed"},
+                           {"message", error.what()},
+                           {"file", row.is_object() ? row.value("file", "") : ""},
+                           {"line", row.is_object() ? row.value("line", 0) : 0}};
+                }
+                if (session.IsActive())
+                    session.Stop(*scene);
+                scene.reset();
+                command("clear");
+                if (row.at("result") == "failed")
+                {
+                    ++failures;
+                    auto message = row.value("message", "");
+                    if (message.size() > 1024)
+                    {
+                        size_t end = 1024;
+                        while (end && (message[end] & 0xc0) == 0x80)
+                            --end;
+                        row["message"] = message.substr(0, end);
+                    }
+                }
+                row["name"]    = label;
+                row["time_ms"] = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+                rows.push_back(std::move(row));
+                ++index;
+                frame = 0;
+                return false;
+            }
+            result = {{"tests", rows}, {"failed", failures}, {"truncated", index < tests.size()}};
+            return true;
+        };
+    }
+
     J SceneOperations::Call(const std::string& name, const J& args)
     {
         Check(name, args, Level);
+        auto project = Root / "Scripts/GameScripts.csproj";
+        if (name == "frame_stats")
+            return Stats(Play, args);
+        if (name == "log_read")
+            return LogRead(args);
+        if (name == "ui_new")
+        {
+            Require(!Play.IsActive(), "Stop Play before creating UI");
+            return NewUI(AssetDirectory, args);
+        }
+        if (name == "script_new")
+        {
+            Require(!Play.IsActive(), "Stop Play before creating a script");
+            auto result = NewScript(project, args);
+            BuildFailed = true;
+            return result;
+        }
+        if (name == "test_run")
+        {
+            Require(!Play.IsActive() && Documents.count(Selected), "Open a scene and stop Play before running tests");
+            if (!ScriptEngine::IsInitialized())
+                Call("script_build", J::object());
+            Require(!BuildFailed, "Build scripts successfully before running tests");
+            auto& document = Documents.at(Selected);
+            if (GameAssets)
+                document.Current->SetPrefabAssetManager(GameAssets());
+            return RunTests(*document.Current, Root, document.File, args);
+        }
+        if (name == "script_build")
+        {
+            Require(!Play.IsActive(), "Stop Play before building scripts");
+            Require(fs::is_regular_file(project), "No script project. Call script_new first");
+            BuildFailed = true;
+            ScriptBuild::Cancellation cancellation;
+            auto core = KansFileSystem::GetScriptAssemblyPath().parent_path();
+            auto task = std::async(std::launch::async, [&] {
+                return ScriptBuild::Build(project, ScriptBuild::Config::Debug, core, {}, &cancellation);
+            });
+            if (task.wait_for(std::chrono::seconds(180)) != std::future_status::ready)
+            {
+                cancellation.Cancel();
+                throw std::runtime_error("Script build timed out after 180 seconds");
+            }
+            auto build = task.get();
+            std::string error;
+            if (build.Success)
+            {
+                if (!ScriptEngine::IsInitialized())
+                    OwnScripts = ScriptEngine::Init();
+                ScriptTools::Index sources;
+                error = ScriptEngine::IsInitialized() ?
+                    ScriptTools::LoadProject(project, project.parent_path() / "bin/Debug/net10.0/GameScripts.dll",
+                                             false, sources) : ScriptEngine::GetLastError();
+                BuildFailed = !ScriptEngine::IsInitialized() || !error.empty();
+            }
+            return WithLog(BuildReport(build, !BuildFailed, error, Documents.count(Selected) ? Documents.at(Selected).Current.get() : nullptr), LogPosition);
+        }
+        if (name == "input")
+            return Input(Play, args, Lifetime);
+        if (name == "watch" || name == "wait")
+        {
+            Require(Play.IsActive(), "Play stopped. Call play_start first");
+            return Observe(Play, *Documents.at(Selected).Current, Selected, name, args);
+        }
+        if (name == "play_state")
+            return WithLog(PlayState(Play, Selected), LogPosition);
+        if (name.rfind("play_", 0) == 0)
+        {
+            Require(Documents.count(Selected), "Open a scene first");
+            auto& scene = *Documents.at(Selected).Current;
+            if (name == "play_start")
+            {
+                Require(!Play.IsActive(), "Play already active");
+                if (!OwnScripts && !ScriptEngine::IsInitialized() && !BuildFailed && fs::is_regular_file(project))
+                {
+                    auto report = Call("script_build", J::object());
+                    Require(report.at("reloaded") == true, "Play blocked by script build. " + report.dump().substr(0, 2048));
+                }
+                Require(!BuildFailed, "Build scripts successfully with script_build before Play");
+                Require(bool(scene.GetCameraEntity()), "No camera. Create a camera before Play");
+                if (GameAssets)
+                    scene.SetPrefabAssetManager(GameAssets());
+                Play.SetProjectRoot(Root);
+                Play.SetInitialScene(Documents.at(Selected).File);
+                Play.FeedUIInput({}, {{0, 0}, {1920, 1080}});
+                Play.Play(scene);
+                if (Play.IsActive())
+                    Play.Update(scene, ScenePlaySession::FixedStep);
+                Require(Play.IsActive() && Play.GetFrameCount(), "Play failed. " + Play.GetLastUpdateError());
+            }
+            else
+            {
+                Require(Play.IsActive(), "Play stopped. Call play_start first");
+                if (name == "play_stop")
+                    Play.Stop(scene);
+                else if (name == "play_pause")
+                    Play.Pause();
+                else if (name == "play_resume")
+                    Play.Play(scene);
+                else
+                    Advance(Play, scene, args.value("frames", 1));
+            }
+            return WithLog(PlayState(Play, Selected), LogPosition);
+        }
+        if (Play.IsActive() && name != "search" && name != "describe" && name != "list")
+        {
+            Require(name == "read" || name == "write" || name == "find" || name == "fields",
+                    "Stop Play before " + name);
+            Require(args.value("path", "").rfind("Project.", 0) != 0, "Stop Play before accessing project settings");
+            SceneHistory transient;
+            auto result = Apply(*Documents.at(Selected).Current, transient, name, args, Level);
+            if (name == "write")
+                result["saved"] = false;
+            return result;
+        }
         if (name == "search" || name == "describe")
         {
             J rows = J::array();

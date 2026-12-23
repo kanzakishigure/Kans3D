@@ -55,6 +55,8 @@ namespace Kans
         viewport.NoPadding = true;
         viewport.Flags     = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
         m_Panels.Register(viewport, [this] { m_ViewportPanel.Draw(); });
+        m_Panels.Register(spec("Scripts", "Scripts", ICON_FA_GEAR, PanelCategory::Scene, PanelDock::Bottom, false),
+                          [this] { DrawProjectTests(); });
         m_Panels.Register(spec(PanelID::Hierarchy, "Hierarchy", ICON_FA_LIST, PanelCategory::Scene, PanelDock::Left, true),
                           [this] { m_HierarchyPanel.Draw(); });
         m_Panels.Register(
@@ -336,6 +338,8 @@ namespace Kans
                                m_ViewportPanel.GetViewOptions(),
                                m_Play.IsActive(),
                                ImGui::GetTime());
+        if (m_Play.IsActive() && m_Viewport)
+            m_Play.RecordRender(m_Viewport->GetLastResult().FrameStats);
         // The Profiler records every frame while it is open (Edit and Play), even behind another tab,
         // after the panels drew: the viewport renders this frame inside its panel.
         if (m_Panels.IsOpen(PanelID::Profiler))
@@ -679,6 +683,11 @@ namespace Kans
 
     void EditorLayer::StartPlay()
     {
+        if (m_TestStep)
+        {
+            m_SceneFileError = "Finish or cancel tests before playing";
+            return;
+        }
         if (!m_Play.IsActive() && !m_Scripts.RequestPlay())
         {
             if (!m_Scripts.WaitingForPlay() && !m_Scripts.Building() && !m_Scripts.FirstError.empty())
@@ -810,6 +819,11 @@ namespace Kans
 
     void EditorLayer::StartSimulate()
     {
+        if (m_TestStep)
+        {
+            m_SceneFileError = "Finish or cancel tests before simulation";
+            return;
+        }
         if (!m_ActiveScene || m_Play.IsActive())
             return;
         m_TimelinePanel.StopPreview();
