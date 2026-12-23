@@ -5,6 +5,7 @@
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Renderer/Shading/DepthNormals.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 namespace Kans
 {
@@ -26,16 +27,19 @@ namespace Kans
             // Built-in particle lighting is absent from their ordinary mesh SPIR-V.
             // Select the matching source in the shared sprite/mesh/ribbon path.
             const auto matches = [&](const ShaderData& shader) {
-                const auto& modules = shader.Code.Modules;
-                return data.Code.Modules.size() == modules.size() &&
-                       std::equal(data.Code.Modules.begin(),
-                                  data.Code.Modules.end(),
-                                  modules.begin(),
-                                  [volume](const auto& a, const auto& b) {
-                                      // Surface upload can add the Invariant decoration to the vertex module.
-                                      return a.Stage == b.Stage && a.EntryPoint == b.EntryPoint &&
-                                             ((volume && a.Stage == ShaderProductStage::Vertex) || a.Words == b.Words);
-                                  });
+                const auto sameCode = [&](const ShaderData& candidate) {
+                    const auto& modules = candidate.Code.Modules;
+                    return data.Code.Modules.size() == modules.size() &&
+                           std::equal(data.Code.Modules.begin(), data.Code.Modules.end(), modules.begin(),
+                                      [](const auto& a, const auto& b) {
+                                          return a.Stage == b.Stage && a.EntryPoint == b.EntryPoint && a.Words == b.Words;
+                                      });
+                };
+                if (sameCode(shader))
+                    return true;
+                auto surface = shader;
+                MakeSurfacePositionInvariant(surface);
+                return sameCode(surface);
             };
             if (matches(GetStandardShader()))
                 result.Code = GetStandardShader(true, volume).Code;

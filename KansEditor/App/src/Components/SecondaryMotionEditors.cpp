@@ -778,6 +778,9 @@ namespace Kans::ComponentEditors
                 {
                     if (PropertyGrid::Row("Binding"))
                         ImGui::TextColored(ErrorColor, "%s", status.c_str());
+                    if (asset && mesh && c.Section < mesh->GetData().Sections.size() &&
+                        ImGui::SmallButton("Rebind to new cloth asset"))
+                        ui.CreateClothAsset(entity, c.Section, false);
                 }
                 else
                     PropertyGrid::Text("Binding", status);

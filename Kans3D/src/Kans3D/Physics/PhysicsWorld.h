@@ -181,7 +181,7 @@ namespace Kans
         void                        NotifyMeshSourceChanged(Entity);
         void                        NotifyAssetChanged(AssetID);
         void                        NotifyAssetProviderChanged();
-        void                        NotifyTransformChanged(Entity);
+        void                        NotifyTransformChanged(Entity, bool teleport = false);
         void                        SynchronizeChanges();
         void                        CaptureRagdollTargets(double frameSeconds);
         void                        Step(double seconds);

@@ -15,39 +15,14 @@ namespace Kans
                 throw std::invalid_argument(message);
         }
         glm::vec3 Position(const MeshVertexData& v) { return {v.Position[0], v.Position[1], v.Position[2]}; }
-        uint64_t  MeshHash(const MeshData& m, uint32_t section)
+        uint64_t BindingHash(const ClothData& data)
         {
-            uint64_t h   = 1469598103934665603ull;
-            auto     add = [&](uint32_t v) { h = (h ^ v) * 1099511628211ull; };
-            add(uint32_t(m.VertexFormat));
-            for (int column = 0; column < 4; ++column)
-                for (int row = 0; row < 4; ++row)
-                {
-                    uint32_t bits;
-                    std::memcpy(&bits, &m.SkinBindTransform[column][row], 4);
-                    add(bits);
-                }
-            const auto& s = m.Sections.at(section);
-            add(s.FirstIndex);
-            add(s.IndexCount);
-            for (uint32_t i = s.FirstIndex; i < s.FirstIndex + s.IndexCount; ++i)
+            uint64_t h = 1469598103934665603ull;
+            for (const auto* values : {&data.RenderToSim, &data.Representatives, &data.Triangles})
             {
-                const auto index = m.Indices.at(i);
-                add(index);
-                for (float f : m.Vertices.at(index).Position)
-                {
-                    uint32_t b;
-                    std::memcpy(&b, &f, 4);
-                    add(b);
-                }
-                if (index < m.Skin.size())
-                    for (unsigned j = 0; j < 4; ++j)
-                    {
-                        add(m.Skin[index].Joints[j]);
-                        uint32_t b;
-                        std::memcpy(&b, &m.Skin[index].Weights[j], 4);
-                        add(b);
-                    }
+                h = (h ^ values->size()) * 1099511628211ull;
+                for (uint32_t value : *values)
+                    h = (h ^ value) * 1099511628211ull;
             }
             return h;
         }
@@ -70,7 +45,7 @@ namespace Kans
             return out;
         }
     } // namespace
-    ClothData CreateClothForSection(AssetID id, const MeshData& mesh, uint32_t section, float epsilon)
+    static ClothData BuildBinding(AssetID id, const MeshData& mesh, uint32_t section, float epsilon)
     {
         Check(section < mesh.Sections.size(), "Cloth section does not exist");
         Check(std::isfinite(epsilon) && epsilon > 0, "Invalid cloth weld epsilon");
@@ -79,7 +54,6 @@ namespace Kans
         d.Section      = section;
         d.VertexCount  = uint32_t(mesh.Vertices.size());
         d.WeldEpsilon  = epsilon;
-        d.TopologyHash = MeshHash(mesh, section);
         d.RenderToSim.resize(mesh.Vertices.size(), UINT32_MAX);
         using Cell = std::tuple<int64_t, int64_t, int64_t>;
         std::map<Cell, std::vector<uint32_t>> cells;
@@ -122,6 +96,12 @@ namespace Kans
             if (a != b && b != c && c != a)
                 d.Triangles.insert(d.Triangles.end(), {a, b, c});
         }
+        d.TopologyHash = BindingHash(d);
+        return d;
+    }
+    ClothData CreateClothForSection(AssetID id, const MeshData& mesh, uint32_t section, float epsilon)
+    {
+        auto d = BuildBinding(id, mesh, section, epsilon);
         d.BackstopDistance.resize(d.RestPositions.size());
         d.BackstopRadius.resize(d.RestPositions.size());
         ValidateClothData(d);
@@ -246,8 +226,18 @@ namespace Kans
     }
     bool ValidateClothBinding(const ClothData& d, AssetID id, const MeshData& m, uint32_t section)
     {
-        return d.Mesh == id && d.Section == section && d.VertexCount == m.Vertices.size() &&
-               section < m.Sections.size() && d.TopologyHash == MeshHash(m, section);
+        if (d.Mesh != id || d.Section != section || d.VertexCount != m.Vertices.size() ||
+            section >= m.Sections.size())
+            return false;
+        // Legacy hashes included raw import floats. Compare the actual welded binding.
+        const auto candidate = BuildBinding(id, m, section, d.WeldEpsilon);
+        if (candidate.Representatives != d.Representatives || candidate.RenderToSim != d.RenderToSim ||
+            candidate.Triangles != d.Triangles || candidate.RestPositions.size() != d.RestPositions.size())
+            return false;
+        for (size_t i = 0; i < d.RestPositions.size(); ++i)
+            if (glm::distance(candidate.RestPositions[i], d.RestPositions[i]) > d.WeldEpsilon)
+                return false;
+        return true;
     }
     YAML::Node EncodeClothNode(const ClothData& d)
     {

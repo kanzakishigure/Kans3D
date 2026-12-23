@@ -135,9 +135,9 @@ std::optional<PhysicsBodyState> PhysicsWorld::GetRagdollBodyState(UUID id, const
 }
 void PhysicsWorld::AddRagdollForce(UUID id, const std::string& bone, glm::vec3 force, ForceMode mode)
 {
-    if (m_Impl->Dispatching)
+    if (!m_Impl->ApplyingCommands)
     {
-        m_Impl->Commands.push_back([this, id, bone, force, mode] { AddRagdollForce(id, bone, force, mode); });
+        m_Impl->AfterRagdollSetup.push_back([this, id, bone, force, mode] { AddRagdollForce(id, bone, force, mode); });
         return;
     }
     auto it = m_Impl->Ragdolls.find(id);
@@ -157,9 +157,9 @@ void PhysicsWorld::AddRagdollForce(UUID id, const std::string& bone, glm::vec3 f
 }
 void PhysicsWorld::AddRagdollImpulse(UUID id, const std::string& bone, glm::vec3 impulse, glm::vec3 point)
 {
-    if (m_Impl->Dispatching)
+    if (!m_Impl->ApplyingCommands)
     {
-        m_Impl->Commands.push_back([this, id, bone, impulse, point] { AddRagdollImpulse(id, bone, impulse, point); });
+        m_Impl->AfterRagdollSetup.push_back([this, id, bone, impulse, point] { AddRagdollImpulse(id, bone, impulse, point); });
         return;
     }
     AddRagdollForce(id, bone, impulse, ForceMode::Impulse);

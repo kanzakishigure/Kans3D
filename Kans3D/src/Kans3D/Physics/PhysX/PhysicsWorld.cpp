@@ -170,7 +170,10 @@ namespace Kans
         PxScene*                World      = nullptr;
         PxDefaultCpuDispatcher* Dispatcher = nullptr;
         std::map<UUID, Body>    Bodies;
-        std::set<UUID>          ChangedTransforms;
+        std::set<UUID>          ChangedTransforms, Teleports;
+        std::vector<std::function<void()>> BeforeStep, AfterRagdollSetup;
+        bool ApplyingCommands = false;
+        std::map<std::pair<UUID, bool>, glm::vec3> PendingVelocities;
         enum DirtyReason : uint8_t
         {
             Topology   = 1,
@@ -1047,6 +1050,13 @@ namespace Kans
                     saved->LinearVelocity  = Gl(d->getLinearVelocity());
                     saved->AngularVelocity = Gl(d->getAngularVelocity());
                     saved->Sleeping        = d->isSleeping();
+                    // An intermediate static or kinematic actor cannot carry dynamic velocities.
+                    if (wanted && b.Settings.Type == RigidBodyType::Dynamic && e.HasComponent<RigidBodyComponent>() &&
+                        e.GetComponent<RigidBodyComponent>().Type != RigidBodyType::Dynamic)
+                    {
+                        PendingVelocities[{id, false}] = saved->LinearVelocity;
+                        PendingVelocities[{id, true}] = saved->AngularVelocity;
+                    }
                 }
                 ReleaseBody(id);
             }
@@ -1162,7 +1172,8 @@ namespace Kans
                         Px(saved.has_value() ? saved->AngularVelocity : b.Settings.InitialAngularVelocity));
                 }
                 World->addActor(*b.Actor);
-                if (!kinematic && (saved.has_value() ? saved->Sleeping : !b.Settings.StartAwake))
+                if (!kinematic && (saved.has_value() ? saved->Sleeping : !b.Settings.StartAwake) &&
+                    !PendingVelocities.count({id, false}) && !PendingVelocities.count({id, true}))
                 {
                     // A replacement actor needs one narrowphase pass even when its predecessor was asleep.
                     // Retain entity pair history, discover the new shape contacts, then restore resting sleep.
@@ -1177,6 +1188,14 @@ namespace Kans
             }
             else
                 World->addActor(*b.Actor);
+            if (b.Settings.Type == RigidBodyType::Dynamic)
+            {
+                auto* actor = b.Actor->is<PxRigidDynamic>();
+                if (auto linear = PendingVelocities.extract({id, false}); !linear.empty())
+                    actor->setLinearVelocity(Px(linear.mapped()));
+                if (auto angular = PendingVelocities.extract({id, true}); !angular.empty())
+                    actor->setAngularVelocity(Px(angular.mapped()));
+            }
             Bodies.emplace(id, std::move(b));
             for (auto collider : colliders)
             {
@@ -1224,7 +1243,7 @@ namespace Kans
         for (const auto& [asset, users] : m_Impl->MeshUsers)
             NotifyAssetChanged(asset);
     }
-    void PhysicsWorld::NotifyTransformChanged(Entity e)
+    void PhysicsWorld::NotifyTransformChanged(Entity e, bool teleport)
     {
         auto& i = *m_Impl;
         if (!e || !i.Owner.m_Registry.valid(entt::entity(e)))
@@ -1235,6 +1254,12 @@ namespace Kans
             if (i.Bodies.count(id) || i.ColliderOwners.count(id) || i.Joints.count(id) ||
                 e.HasComponent<JointComponent>())
                 i.ChangedTransforms.insert(id);
+            if (teleport && e.HasComponent<RigidBodyComponent>())
+            {
+                i.Teleports.insert(id);
+                i.ChangedTransforms.insert(id);
+                i.KinematicTargets.erase(id);
+            }
             if (e.HasComponent<JointComponent>())
             {
                 i.DirtyJoints.insert(id);
@@ -1245,7 +1270,7 @@ namespace Kans
         }
         if (e.HasComponent<RelationshipComponent>())
             for (auto child : i.Owner.GetChildren(e))
-                NotifyTransformChanged(child);
+                NotifyTransformChanged(child, teleport);
     }
     void PhysicsWorld::SynchronizeChanges()
     {
@@ -1286,16 +1311,22 @@ namespace Kans
                 const auto w = Physics::TransformShape({}, i.Owner.GetWorldTransform(e));
                 if (glm::length(w.Scale - b.Scale) > 1e-6f)
                     i.DirtyBodies.insert(id);
-                if (b.Settings.Type != RigidBodyType::Kinematic)
+                if (b.Settings.Type != RigidBodyType::Kinematic || i.Teleports.count(id))
                 {
                     // Authored teleports preserve velocities and reset interpolation history.
                     b.Actor->setGlobalPose(Pose(w));
                     b.Previous = Pose(w);
                     b.Current  = Pose(w);
+                    b.Authored = b.Current;
+                    if (b.Settings.Type == RigidBodyType::Kinematic)
+                        b.Actor->is<PxRigidDynamic>()->setKinematicTarget(b.Current);
                     ++i.Stats.TeleportCount;
                 }
                 else if (auto* d = b.Actor->is<PxRigidDynamic>())
+                {
                     d->setKinematicTarget(Pose(w));
+                    b.Current = Pose(w);
+                }
             }
             if (auto owner = i.ColliderOwners.find(id); owner != i.ColliderOwners.end() && !i.Controllers.count(id))
             {
@@ -1315,12 +1346,19 @@ namespace Kans
             i.RefreshJoint(id);
         i.Stats.ActorCount = i.Bodies.size();
         i.ChangedTransforms.clear();
+        i.Teleports.clear();
     }
     void PhysicsWorld::Step(double seconds)
     {
         KANS_PROFILE_SCOPE("Physics step");
         SynchronizeChanges();
         auto& i = *m_Impl;
+        i.ApplyingCommands = true;
+        for (auto& apply : i.BeforeStep)
+            apply();
+        i.BeforeStep.clear();
+        i.PendingVelocities.clear();
+        i.ApplyingCommands = false;
         i.StepVelocities.clear();
         for (auto& [key, pair] : i.ContactPairs)
         {
@@ -1403,6 +1441,11 @@ namespace Kans
                 j.Settings.HingeMotorEnabled)
                 i.UpdateJoint(j);
         i.PrepareRagdolls(float(seconds));
+        i.ApplyingCommands = true;
+        for (auto& apply : i.AfterRagdollSetup)
+            apply();
+        i.AfterRagdollSetup.clear();
+        i.ApplyingCommands = false;
         // Broadphase overlap gathers each actor once, even when it has several primitives.
         for (const auto& impulse : i.Fields.GetImpulses())
         {
@@ -2280,7 +2323,11 @@ namespace Kans
         SynchronizeChanges();
         auto it = i.Bodies.find(id);
         if (it == i.Bodies.end() || it->second.Settings.Type != RigidBodyType::Dynamic)
+        {
+            if (auto entity = i.Owner.GetEntityByUUID(id); entity && entity.HasComponent<RigidBodyComponent>())
+                i.PendingVelocities[{id, angular}] = v;
             return;
+        }
         auto* d = it->second.Actor->is<physx::PxRigidDynamic>();
         if (angular)
             d->setAngularVelocity(Px(v));
@@ -2292,9 +2339,9 @@ namespace Kans
         if (!Finite(v) || unsigned(mode) > 3)
             return;
         auto& i = *m_Impl;
-        if (i.Dispatching)
+        if (!i.ApplyingCommands)
         {
-            i.Commands.push_back([this, id, v, mode, torque] { AddForce(id, v, mode, torque); });
+            i.BeforeStep.push_back([this, id, v, mode, torque] { AddForce(id, v, mode, torque); });
             return;
         }
         SynchronizeChanges();
@@ -2312,9 +2359,9 @@ namespace Kans
         if (!Finite(force) || !Finite(position) || unsigned(mode) > 3)
             return;
         auto& i = *m_Impl;
-        if (i.Dispatching)
+        if (!i.ApplyingCommands)
         {
-            i.Commands.push_back([this, id, force, position, mode] { AddForceAtPosition(id, force, position, mode); });
+            i.BeforeStep.push_back([this, id, force, position, mode] { AddForceAtPosition(id, force, position, mode); });
             return;
         }
         SynchronizeChanges();

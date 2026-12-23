@@ -11,6 +11,7 @@
 #include "ScriptEngine.h"
 #include "ScriptInput.h"
 #include "ScriptPhysics.h"
+#include "Kans3D/Physics/PhysicsWorld.h"
 #include "ScriptTimeline.h"
 #include "ScriptUI.h"
 #include "ScriptVfx.h"
@@ -279,10 +280,14 @@ namespace Kans
     void ScriptAgent::SetTranslation(Entity entity, const glm::vec3& value)
     {
         entity.PatchComponent<TransformComponent>([&](auto& transform) { transform.Position = value; });
+        if (auto* scene = ScriptEngine::GetSceneContext(); scene && scene->GetPhysicsWorld())
+            scene->GetPhysicsWorld()->NotifyTransformChanged(entity, true);
     }
     void ScriptAgent::SetRotation(Entity entity, const glm::vec3& value)
     {
         entity.PatchComponent<TransformComponent>([&](auto& transform) { transform.Rotation = value; });
+        if (auto* scene = ScriptEngine::GetSceneContext(); scene && scene->GetPhysicsWorld())
+            scene->GetPhysicsWorld()->NotifyTransformChanged(entity, true);
     }
     Scripting::NativeApi ScriptAgent::CreateApi()
     {

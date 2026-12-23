@@ -892,7 +892,7 @@ namespace Kans::SecondaryMotionEditing
             return "The vertex count changed (asset " + std::to_string(data.VertexCount) + ", mesh " +
                    std::to_string(mesh.Vertices.size()) + "); rebuild the .cloth asset";
         if (!ValidateClothBinding(data, meshID, mesh, section))
-            return "The section's topology or skinning changed; rebuild the .cloth asset";
+            return "Section positions or topology changed. Rebind to create a new cloth asset.";
         return {};
     }
 
