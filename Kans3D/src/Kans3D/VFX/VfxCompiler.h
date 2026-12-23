@@ -80,6 +80,7 @@ namespace Kans::Vfx
     };
     struct CompiledEmitter
     {
+        bool NeedsShapes = false;
         Emitter                              Settings;
         std::map<std::string, float>         MeshRadii;
         std::string                          Handle;

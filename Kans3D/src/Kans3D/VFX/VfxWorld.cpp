@@ -1119,11 +1119,11 @@ namespace Kans::Vfx
         if (!m_FieldGPU)
             m_FieldGPU = std::make_shared<FieldGpuStorage>();
         fields->GPU    = m_FieldGPU;
-        auto colliders = std::make_shared<CollisionSnapshot>();
-        GatherColliders(*colliders, delta);
-        if (!m_CollisionGPU)
-            m_CollisionGPU = std::make_shared<CollisionGpuStorage>();
-        colliders->GPU = m_CollisionGPU;
+        std::shared_ptr<CollisionSnapshot> colliders;
+        // Scene queries also use analytic shapes for moving bodies when the cast misses.
+        const auto needsShapes = [](const EmitterInstance& emitter) {
+            return emitter.Failure.empty() && emitter.Compiled->NeedsShapes;
+        };
         std::vector<UUID> live;
         std::vector<UUID> destroy;
         auto              assetManager = m_Scene.GetAssetManager();
@@ -1271,7 +1271,18 @@ namespace Kans::Vfx
             if (instance)
             {
                 instance->MainLightDirection = MainLightDirection;
-                instance->Colliders          = colliders;
+                const auto& emitters = instance->Emitters();
+                const bool collide = c.CollisionMask && !instance->m_Paused && !instance->IsComplete() &&
+                                     std::any_of(emitters.begin(), emitters.end(), needsShapes);
+                if (collide && !colliders)
+                {
+                    colliders = std::make_shared<CollisionSnapshot>();
+                    GatherColliders(*colliders, delta);
+                    if (!m_CollisionGPU)
+                        m_CollisionGPU = std::make_shared<CollisionGpuStorage>();
+                    colliders->GPU = m_CollisionGPU;
+                }
+                instance->Colliders = collide ? colliders : nullptr;
                 instance->Depth              = Depth;
                 instance->Physics            = m_Scene.GetPhysicsWorld();
                 instance->CollisionMask      = c.CollisionMask;
@@ -1295,6 +1306,8 @@ namespace Kans::Vfx
                     destroy.push_back(id);
             }
         });
+        if (!colliders)
+            m_PreviousColliderCenters.clear();
         std::sort(live.begin(), live.end());
         for (auto i = m_Instances.begin(); i != m_Instances.end();)
             if (!std::binary_search(live.begin(), live.end(), i->first))

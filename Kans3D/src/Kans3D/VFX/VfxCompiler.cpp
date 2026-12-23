@@ -19,6 +19,28 @@ namespace Kans::Vfx
 #include "VfxMeshSampling.inc"
     namespace
     {
+        bool ReadsShapes(const CompiledEmitter& emitter)
+        {
+            const auto reads = [](const Program& program) {
+                for (const auto& instruction : program.Code)
+                    if (instruction.Op == "ColliderVelocity" ||
+                        (instruction.Op == "Collision" && instruction.Args.size() == 13 &&
+                         program.Code.at(instruction.Args[5]).Literal.Integer != int(CollisionMode::DepthBuffer)))
+                        return true;
+                return false;
+            };
+            for (const auto& entry : emitter.Programs)
+                if (reads(entry.second))
+                    return true;
+            for (const auto& stage : emitter.SimulationStages)
+                if (reads(stage.Bytecode))
+                    return true;
+            for (const auto& handler : emitter.Handlers)
+                if (reads(handler.Bytecode))
+                    return true;
+            return false;
+        }
+
         float Noise3D(glm::vec3 position)
         {
             auto base = glm::ivec3(glm::floor(position));
@@ -2402,6 +2424,9 @@ namespace Kans::Vfx
                 for (auto& s : e.SimulationStages)
                     generate(s.Bytecode);
             }
+        if (r.Errors.empty())
+            for (auto& emitter : result)
+                emitter.NeedsShapes = ReadsShapes(emitter);
         return r;
     }
     bool CanConvert(Type from, Type to)
@@ -4669,6 +4694,8 @@ namespace Kans::Vfx
         if (order.size() != p.Emitters.size())
             throw std::invalid_argument("Incomplete VFX product tick order");
         ValidateProductReferences(p);
+        for (auto& emitter : p.Emitters)
+            emitter.NeedsShapes = ReadsShapes(emitter);
         return p;
     }
 } // namespace Kans::Vfx

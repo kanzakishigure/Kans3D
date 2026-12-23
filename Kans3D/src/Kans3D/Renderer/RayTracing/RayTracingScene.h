@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include "Kans3D/Renderer/Resource/MeshKey.h"
 #include <map>
 #include <tuple>
 #include "Kans3D/Asset/Asset.h"
@@ -132,6 +133,8 @@ namespace Kans
                                      const std::shared_ptr<RenderHardware::Device>&,
                                      RayTracingStatistics&, bool shadows = false);
         RayTracingStatistics Statistics() const;
+        uint64_t ViewAllocations() const { return m_Allocations; }
+        uint64_t RetainedBlasBytes() const { return m_RetainedBytes; }
         const auto&          Records() const { return m_Records; }
         const auto&          AlphaImages() const { return m_Images; }
         const auto&          Geometries() const { return m_Geometries; }
@@ -156,7 +159,7 @@ namespace Kans
         {
             RenderHardware::Handle<RenderHardware::AccelerationStructure> Structure;
             std::shared_ptr<void>                                         PoolLease;
-            uint64_t                                                      LastUse = 0, Credit = 0;
+            uint64_t                                                      LastUse = 0, LastFrame = 0, Credit = 0;
             uint64_t                                                      Version = 0, StreamVersion = 0;
             uint32_t                                                      Refits      = 0;
             float                                                         BuildVolume = 0;
@@ -172,19 +175,34 @@ namespace Kans
         void                                    Prepare(RenderGraph&, RenderWorld&, const RenderView&, uint64_t serial);
         void                                    Debug(RenderGraph&, const RenderView&, ViewTarget&, GraphBuffer);
         bool                                    m_Consumed = false;
+        using Selection = std::tuple<uint64_t, uint64_t, MeshKey, std::array<float, 16>, uint8_t>;
+        std::vector<Selection> m_Selection;
         uint64_t                                m_Serial = 0, m_Preparation = 0;
         RayTracingStatistics                    m_Stats;
         std::weak_ptr<DeformationCache>         m_Deformations;
         using RigidKey = std::pair<std::shared_ptr<const void>, std::vector<uint32_t>>;
-        std::map<RigidKey, Bottom>                                    m_Bottoms;
-        std::map<std::tuple<uint64_t, uint64_t, uint32_t>, Bottom>    m_Dynamic;
+        struct Levels
+        {
+            uint64_t Seen = 0;
+            std::map<uint8_t, Bottom> Items;
+        };
+        using DynamicKey = std::tuple<uint64_t, uint64_t, uint32_t, std::shared_ptr<const void>, std::vector<uint32_t>>;
+        std::map<RigidKey, Levels> m_Bottoms;
+        std::map<DynamicKey, Levels> m_Dynamic;
         std::vector<GeometryRecord>                                   m_Geometries;
         std::vector<RenderHardware::Handle<RenderHardware::Texture>>  m_Images;
         RenderHardware::Handle<RenderHardware::BindGroup>             m_Materials;
         std::vector<Record>                                           m_Records;
         std::vector<RenderHardware::RayTracingInstance>               m_Instances;
         RenderHardware::Handle<RenderHardware::AccelerationStructure> m_Top;
-        std::vector<RenderHardware::Handle<RenderHardware::Buffer>>   m_InstanceUploads, m_SectionUploads, m_NormalUploads;
+        struct ViewResources
+        {
+            RenderHardware::Handle<RenderHardware::AccelerationStructure> Top;
+            RenderHardware::Handle<RenderHardware::Buffer> Instances, Sections, Normals;
+        };
+        std::vector<std::vector<ViewResources>> m_Frames;
+        size_t m_ViewIndex = 0;
+        uint64_t m_Allocations = 0, m_RetainedBytes = 0;
         RenderHardware::Handle<RenderHardware::Buffer>                m_Table, m_Sections, m_Normals;
         RenderHardware::Handle<RenderHardware::ComputePipeline>       m_Pipeline, m_AlphaPipeline;
     };

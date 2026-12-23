@@ -53,29 +53,11 @@ namespace Kans
     };
     namespace
     {
-        using TableRing = std::vector<RH::Handle<RH::Buffer>>;
         template<class T>
-        RH::Handle<RH::Buffer> Table(RH::Device& device, const std::vector<T>& rows,
-                                     TableRing* ring = nullptr, uint64_t serial = 0)
+        void UploadTable(const RH::Handle<RH::Buffer>& buffer, const std::vector<T>& rows)
         {
-            const auto bytes = sizeof(T) * std::max<size_t>(rows.size(), 1);
-            const RH::BufferDesc desc {bytes, RH::BufferUsage::Storage, RH::MemoryUsage::Upload};
-            RH::Handle<RH::Buffer> result;
-            if (ring)
-            {
-                // The scene is prepared once per device frame and shared by all views.
-                if (ring->empty())
-                    ring->resize(device.GetDesc().FramesInFlight + 1);
-                if (!ring->front() || ring->front()->GetDesc().Bytes < bytes)
-                    for (auto& slot : *ring)
-                        slot = device.CreateBuffer(desc);
-                result = (*ring)[serial % ring->size()];
-            }
-            else
-                result = device.CreateBuffer(desc);
             if (!rows.empty())
-                result->Write(0, rows.data(), rows.size() * sizeof(T));
-            return result;
+                buffer->Write(0, rows.data(), rows.size() * sizeof(T));
         }
 
         struct MeshBuild
@@ -93,7 +75,30 @@ namespace Kans
             Bounds                                         LocalBounds;
         };
 
+        // Raster has already resolved screen size and hysteresis. Static batching
+        // replaces the mesh and transform but preserves the source entity/root.
+        using DrawLevels = std::unordered_multimap<uint64_t, const ViewShaderDraw*>;
+
+        uint8_t DrawLevel(const RenderView& view, const DrawLevels& levels, const RenderWorld::DrawProxy& proxy)
+        {
+            auto [it, end] = levels.equal_range(proxy.EntityID);
+            for (; it != end; ++it)
+            {
+                const auto& draw = *it->second;
+                if (draw.InstanceRoot != proxy.InstanceRoot)
+                    continue;
+                if (draw.Mesh == proxy.Mesh && draw.Transform == proxy.Transform)
+                    return draw.Lod;
+                auto batch = view.MeshResources.find(draw.Mesh);
+                if (batch != view.MeshResources.end() && batch->second && !batch->second->BakedLodBounds.empty() &&
+                    draw.WorldBounds.Min == proxy.WorldBounds.Min && draw.WorldBounds.Max == proxy.WorldBounds.Max)
+                    return draw.Lod;
+            }
+            return 0;
+        }
+
         MeshBuild Describe(const RenderView&                          view,
+                           uint8_t                                    level,
                            const GpuMesh&                             mesh,
                            const std::shared_ptr<StaticGeometry>&     pool,
                            const RenderWorld::DrawProxy*              draws,
@@ -122,7 +127,7 @@ namespace Kans
                 const uint32_t section = whole ? uint32_t(j) : draw.Section;
                 if (section >= mesh.Sections.size())
                     continue;
-                auto range = mesh.IndexRange(section, 0);
+                auto range = mesh.IndexRange(section, level);
                 if (!range.IndexCount)
                     continue;
                 auto        it      = view.MaterialResources.find(draw.Material);
@@ -356,8 +361,22 @@ namespace Kans
         scene->m_RequireRayMaterials = view.RequireRayMaterials;
         scene->m_Consumed = true;
         auto serial       = device->GetFrameSerials().first;
-        if (!scene->m_Top || scene->m_Serial != serial)
+        // Cameras in the same window frame can select different silhouettes.
+        std::vector<Selection> selection;
+        if (!reference)
+            for (const auto& draw : view.Draws)
+                if (draw.Lod)
+                {
+                    std::array<float, 16> transform;
+                    std::memcpy(transform.data(), &draw.Transform, sizeof(transform));
+                    selection.emplace_back(draw.EntityID, draw.InstanceRoot, draw.Mesh, transform, draw.Lod);
+                }
+        std::sort(selection.begin(), selection.end());
+        if (!scene->m_Top || scene->m_Serial != serial || selection != scene->m_Selection)
+        {
+            scene->m_Selection = std::move(selection);
             scene->Prepare(graph, world, view, serial);
+        }
         // The instance table represents the TLAS and its matching custom indices as one graph resource.
         auto table = graph.ImportBuffer("Ray tracing TLAS", scene->m_Table);
         if (!shadows)
@@ -413,6 +432,11 @@ namespace Kans
         const bool indirect = reference || gi || view.Environment.Reflections.Method == ReflectionMethod::RayTraced;
         if (gi)
             gi->Changes.clear();
+        DrawLevels levels;
+        if (!reference)
+            for (const auto& draw : view.Draws)
+                if (draw.Lod)
+                    levels.emplace(draw.EntityID, &draw);
         std::map<std::pair<uint64_t, uint64_t>, uint32_t> occurrences;
         for (size_t begin = 0, end; begin < draws.size(); begin = end)
         {
@@ -442,7 +466,9 @@ namespace Kans
             // Procedural draws may supply a single material for the entire mesh.
             const bool whole = end == begin + 1 && !proxy.Section && !stream && !world.GetAssetManager();
             const auto firstHit = hitCount;
+            const uint8_t level = levels.empty() || mesh->Lods.empty() ? 0 : DrawLevel(view, levels, proxy);
             auto       build    = Describe(view,
+                                           level,
                                            *mesh,
                                            pool,
                                            &draws[begin],
@@ -457,19 +483,56 @@ namespace Kans
             if (!build.Triangles)
                 continue;
             const uint64_t root     = proxy.InstanceRoot;
-            auto&          bottom   = dynamic ? m_Dynamic[{entity, root, occurrences[{entity, root}]++}] :
-                                                m_Bottoms[{mesh->GeometryIdentity(), build.Layout}];
-            const bool     visiting = bottom.LastUse != generation;
-            bottom.LastUse          = generation;
-            if (!visiting && !bottom.Structure)
-                continue;
+            auto& cache = dynamic ?
+                m_Dynamic[{entity, root, occurrences[{entity, root}]++, stream ? nullptr : mesh->GeometryIdentity(), build.Layout}] :
+                m_Bottoms[{mesh->GeometryIdentity(), build.Layout}];
+            cache.Seen = generation;
+            auto& wanted = cache.Items[level];
+            auto& budget = dynamic ? dynamicRemaining : remaining;
+            const auto limit = dynamic ? settings.DeformableTriangleBudget : settings.TriangleBudget;
+            auto reserve = [&](Bottom& item) {
+                if (reference)
+                    return true;
+                if (build.Triangles <= budget)
+                {
+                    budget -= build.Triangles;
+                    return true;
+                }
+                if (build.Triangles > limit && item.LastUse != generation)
+                    item.Credit += std::exchange(budget, uint64_t(0));
+                return item.Credit >= build.Triangles;
+            };
+            Bottom* selected = &wanted;
+            if (!wanted.Structure && !reserve(wanted))
+            {
+                const bool firstRequest = wanted.LastUse != generation;
+                wanted.LastUse = generation;
+                wanted.LastFrame = serial;
+                for (auto& [lod, candidate] : cache.Items)
+                    if (candidate.Structure && (!selected->Structure || candidate.LastFrame > selected->LastFrame))
+                        selected = &candidate;
+                if (!selected->Structure)
+                {
+                    hitCount = firstHit;
+                    if (firstRequest)
+                        ++m_Stats.Pending;
+                    continue;
+                }
+                // Layout keys guarantee identical section/material order and opacity.
+                // Keep this instance's hits and bindings, but address the resident triangles.
+                for (size_t i = 0; i < build.Records.size(); ++i)
+                    build.Records[i].FirstIndex = selected->Records[i].FirstIndex;
+            }
+            auto& bottom = *selected;
+            const bool visiting = bottom.LastUse != generation;
+            bottom.LastFrame = serial;
             const auto version       = pose ? pose->Version : 0;
             const auto streamVersion = stream ? stream->Version : 0;
             const auto extent =
                 build.LocalBounds.IsValid() ? build.LocalBounds.Max - build.LocalBounds.Min : glm::vec3(0);
             const float volume   = extent.x * extent.y * extent.z;
             bool        topology = !bottom.Structure;
-            if (dynamic && bottom.Structure)
+            if (dynamic && bottom.Structure && selected == &wanted)
             {
                 const auto& old = std::get<RH::BottomLevelDesc>(bottom.Structure->GetDesc()).Geometries;
                 topology        = (!stream && original != bottom.Original) || old.size() != build.Records.size();
@@ -483,33 +546,10 @@ namespace Kans
             const bool dirty = topology || (dynamic && (bottom.Version != version || bottom.StreamVersion != streamVersion ||
                                                   bottom.Stream.lock() != stream || bottom.Pose.lock() != pose ||
                                                   (pose && bottom.Weights != pose->MorphWeights)));
-            bool stale = false;
-            if (dirty)
-            {
-                auto& budget = dynamic ? dynamicRemaining : remaining;
-                auto  limit  = dynamic ? settings.DeformableTriangleBudget : settings.TriangleBudget;
-                if (!reference && build.Triangles > budget)
-                {
-                    if (build.Triangles > limit)
-                    {
-                        bottom.Credit += budget;
-                        budget = 0;
-                    }
-                    if (bottom.Credit < build.Triangles)
-                    {
-                        if (!bottom.Structure)
-                        {
-                            hitCount = firstHit;
-                            ++m_Stats.Pending;
-                            continue;
-                        }
-                        ++m_Stats.StaleDeformable;
-                        stale = true;
-                    }
-                }
-                else if (!reference)
-                    budget -= build.Triangles;
-            }
+            const bool stale = dirty && bottom.Structure && (selected != &wanted || !reserve(bottom));
+            bottom.LastUse = generation;
+            if (stale)
+                ++m_Stats.StaleDeformable;
             // UVs remain in the source stream. Posed normals use the same deformation as the BLAS.
             if ((indirect || (build.CustomHit)) && mesh->Skin && assets && !stale)
             {
@@ -594,10 +634,27 @@ namespace Kans
                 bottom.Original  = original;
                 bottom.Indices   = indices;
                 bottom.Records   = std::move(build.Records);
-                bottom.Materials = std::move(build.Materials);
                 bottom.Mask      = build.Mask;
                 bottom.FirstSlot = build.FirstSlot;
             }
+            else
+            {
+                // A stale pose still uses the current instance's material rows and SBT.
+                for (size_t i = 0; i < bottom.Records.size(); ++i)
+                {
+                    auto& row = build.Records[i];
+                    const auto& previous = bottom.Records[i];
+                    row.Indices = previous.Indices;
+                    row.Vertices = previous.Vertices;
+                    row.FirstIndex = previous.FirstIndex;
+                    row.Positions = previous.Positions;
+                    row.Normals = previous.Normals;
+                    row.NormalStride = previous.NormalStride;
+                    row.VertexStride = previous.VertexStride;
+                }
+                bottom.Records = std::move(build.Records);
+            }
+            bottom.Materials = std::move(build.Materials);
             if (visiting)
             {
                 auto bytes = bottom.Structure->GetAllocationBytes();
@@ -698,22 +755,57 @@ namespace Kans
             }
             m_Instances.push_back(instance);
         }
-        for (auto it = m_Dynamic.begin(); it != m_Dynamic.end();)
-            if (it->second.LastUse != generation)
-                it = m_Dynamic.erase(it);
-            else
-                ++it;
         if (assets && assets->Deformations && assets->Deformations->Serial == serial)
         {
             m_Deformations                = assets->Deformations;
             m_Stats.SharedDeformations    = assets->Deformations->Shared;
             m_Stats.DeformationDispatches = assets->Deformations->Dispatches;
         }
-        for (auto it = m_Bottoms.begin(); it != m_Bottoms.end();)
-            if (it->second.LastUse != generation)
-                it = m_Bottoms.erase(it);
-            else
+        // Two seconds at 60 Hz. Bound idle BLAS storage to 64 MiB across both
+        // caches so a cut through large assets cannot double scene residency.
+        constexpr uint64_t idleLimit = 64ull << 20;
+        std::vector<std::tuple<uint64_t, Levels*, uint8_t>> idle;
+        m_RetainedBytes = 0;
+        auto retire = [&](auto& groups) {
+            for (auto it = groups.begin(); it != groups.end();)
+            {
+                auto& group = it->second;
+                if (group.Seen != generation)
+                {
+                    it = groups.erase(it);
+                    continue;
+                }
+                for (auto entry = group.Items.begin(); entry != group.Items.end();)
+                {
+                    const auto& item = entry->second;
+                    if (serial - item.LastFrame >= 120)
+                    {
+                        entry = group.Items.erase(entry);
+                        continue;
+                    }
+                    if (item.Structure && item.LastFrame != serial)
+                    {
+                        idle.emplace_back(item.LastFrame, &group, entry->first);
+                        m_RetainedBytes += item.Structure->GetAllocationBytes();
+                    }
+                    ++entry;
+                }
                 ++it;
+            }
+        };
+        retire(m_Bottoms);
+        retire(m_Dynamic);
+        if (m_RetainedBytes > idleLimit)
+        {
+            std::sort(idle.begin(), idle.end());
+            for (auto [frame, group, level] : idle)
+            {
+                m_RetainedBytes -= group->Items.at(level).Structure->GetAllocationBytes();
+                group->Items.erase(level);
+                if (m_RetainedBytes <= idleLimit)
+                    break;
+            }
+        }
         if (gi)
             while (gi->Geometry.size() > m_Instances.size())
             {
@@ -733,12 +825,43 @@ namespace Kans
             else
                 ++it;
         m_Stats.Instances = m_Instances.size();
-        if (!m_Top || std::get<RH::TopLevelDesc>(m_Top->GetDesc()).MaxInstances < m_Instances.size())
-            m_Top = m_Device->CreateTopLevel({std::max(1u, uint32_t(m_Instances.size())), false, "World TLAS"});
+        if (m_Frames.empty())
+            m_Frames.resize(m_Device->GetDesc().FramesInFlight + 1);
+        if (serial != m_Serial)
+            m_ViewIndex = 0;
+        // Grow every frame slot together, but only write the current slot.
+        // A steady view must not allocate on subsequent frames in flight.
+        auto ensureTable = [&](auto& buffer, const auto& rows) {
+            const auto bytes = sizeof(rows.front()) * std::max<size_t>(1, rows.size());
+            if (!buffer || buffer->GetDesc().Bytes < bytes)
+            {
+                buffer = m_Device->CreateBuffer({bytes, RH::BufferUsage::Storage, RH::MemoryUsage::Upload});
+                ++m_Allocations;
+            }
+        };
+        for (auto& views : m_Frames)
+        {
+            if (views.size() <= m_ViewIndex)
+                views.emplace_back();
+            auto& slot = views[m_ViewIndex];
+            if (!slot.Top || std::get<RH::TopLevelDesc>(slot.Top->GetDesc()).MaxInstances < m_Instances.size())
+            {
+                slot.Top = m_Device->CreateTopLevel({std::max(1u, uint32_t(m_Instances.size())), false, "World TLAS"});
+                ++m_Allocations;
+            }
+            ensureTable(slot.Instances, m_Records);
+            ensureTable(slot.Sections, m_Geometries);
+            ensureTable(slot.Normals, normals);
+        }
+        auto& current = m_Frames[serial % m_Frames.size()][m_ViewIndex++];
+        m_Top = current.Top;
         m_Stats.TlasBytes = m_Top->GetAllocationBytes();
-        m_Table           = Table(*m_Device, m_Records, &m_InstanceUploads, serial);
-        m_Sections        = Table(*m_Device, m_Geometries, &m_SectionUploads, serial);
-        m_Normals         = Table(*m_Device, normals, &m_NormalUploads, serial);
+        m_Table = current.Instances;
+        m_Sections = current.Sections;
+        m_Normals = current.Normals;
+        UploadTable(m_Table, m_Records);
+        UploadTable(m_Sections, m_Geometries);
+        UploadTable(m_Normals, normals);
         auto geometry     = graph.ImportBuffer("Ray tracing geometry", m_Sections);
         auto table        = graph.ImportBuffer("Ray tracing TLAS", m_Table);
         graph.AddPass(
