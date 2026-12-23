@@ -51,9 +51,22 @@ namespace Kans::CLI
                 CheckArguments(tool, arguments);
                 result = invoke(tool.Id, arguments);
                 if (tool.Id == Tool::RenderFrame && !result.contains("error"))
-                    content.push_back({{"type", "image"},
-                                       {"mimeType", "image/png"},
-                                       {"data", ImageData(fs::u8path(result.at("path").get<std::string>()))}});
+                {
+                    auto append = [&](const Json& frame) {
+                        auto image = [&](const Json& path) {
+                            content.push_back({{"type", "image"},
+                                               {"mimeType", "image/png"},
+                                               {"data", ImageData(fs::u8path(path.get<std::string>()))}});
+                        };
+                        image(frame.at("path"));
+                        if (frame.contains("measurements") && frame.at("measurements").contains("difference"))
+                            image(frame.at("measurements").at("difference"));
+                    };
+                    append(result);
+                    if (result.contains("views"))
+                        for (auto& frame : result.at("views"))
+                            append(frame);
+                }
             }
             catch (const std::invalid_argument& error)
             {

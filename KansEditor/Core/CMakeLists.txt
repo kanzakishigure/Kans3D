@@ -8,7 +8,7 @@ add_library(KansEditorCore STATIC
     ${KANSEDITORCORE_SOURCES}
 )
 
-target_include_directories(KansEditorCore PUBLIC ${KANSEDITORCORE_SRC})
+target_include_directories(KansEditorCore PUBLIC ${KANSEDITORCORE_SRC} "${VENDOR_DIR}/json/include")
 
 # Inherit engine include paths, platform defines and compile options (including MSVC).
 target_link_libraries(KansEditorCore PUBLIC Kans3D)

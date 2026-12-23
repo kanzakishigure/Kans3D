@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <initializer_list>
 #include <variant>
 #include "Kans3D/Asset/AssetError.h"
 #include "Scene.h"
@@ -17,10 +18,13 @@ namespace Kans
     {
     public:
         SceneSerializer(const Ref<Scene>& Scene);
+        static const std::initializer_list<const char*>& EntityKeys();
 
         // Read-only in-memory form of the persistence encoder. Generated prefab entities
         // can be included for runtime asset discovery, without updating/expanding prefabs.
         static YAML::Node SerializeNode(const Scene& scene, bool includeGenerated = false);
+        static YAML::Node SerializeNode(const Scene& scene, bool includeGenerated, bool settingsOnly);
+        static YAML::Node SerializeRow(Entity entity);
 
         void Serialize(const std::filesystem::path& path);
         void SerializeEntity(YAML::Emitter& out, Entity entity, bool clipboard = false);

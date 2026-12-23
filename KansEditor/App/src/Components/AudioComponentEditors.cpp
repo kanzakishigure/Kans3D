@@ -1,3 +1,4 @@
+#include "Kans3D/Scene/SceneFields.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
@@ -1189,7 +1190,7 @@ namespace Kans::ComponentEditors
                                         c.Volume <= 0.0f ? "Silent" : "%.1f dB",
                                         &reset))
                     c.Volume = AudioEditing::DecibelsToVolume(decibels);
-                PropertyGrid::Float("Pitch", c.Pitch, 0.01f, 0.01f, 4.0f, "%.2fx", &defaults.Pitch);
+                PropertyGrid::Float(SceneFields::AudioSourcePitch.Label, c.Pitch, 0.01f, SceneFields::AudioSourcePitch.Lower, SceneFields::AudioSourcePitch.Upper, "%.2fx", &defaults.Pitch);
                 PropertyGrid::Checkbox("Loop", c.Loop, &defaults.Loop);
                 PropertyGrid::Checkbox("Play on start", c.PlayOnStart, &defaults.PlayOnStart);
                 const bool modified = c.Priority != defaults.Priority;
@@ -1224,7 +1225,7 @@ namespace Kans::ComponentEditors
                     engine = ui.GetAudioPreview()->GetEngine();
                 AudioBusRow("Bus", c.Bus, engine, hints.Bus);
                 if (!c.Spatial)
-                    PropertyGrid::Float("Pan", c.Pan, 0.01f, -1.0f, 1.0f, "%.2f", &defaults.Pan);
+                    PropertyGrid::Float(SceneFields::AudioSourcePan.Label, c.Pan, 0.01f, SceneFields::AudioSourcePan.Lower, SceneFields::AudioSourcePan.Upper, "%.2f", &defaults.Pan);
                 CheckboxRow("Reverb zone send",
                             c.ReverbZoneSend,
                             &defaults.ReverbZoneSend,
@@ -1332,19 +1333,19 @@ namespace Kans::ComponentEditors
                     }
                     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, ImGui::GetStyle().Alpha * 0.45f);
                 }
-                const char* models[] = {"None", "Inverse", "Linear", "Exponential"};
+                auto& models = SceneFields::models;
                 int         model = int(c.Attenuation), modelReset = int(defaults.Attenuation);
                 if (PropertyGrid::Combo("Attenuation", models, 4, model, &modelReset))
                     c.Attenuation = AudioAttenuationModel(model);
                 if (overridden && ImGui::IsItemHovered())
                     ImGui::SetTooltip("%s", why);
                 PropertyGrid::Float(
-                    "Min distance", c.MinDistance, 0.05f, 0.001f, 100000.0f, "%.2f m", &defaults.MinDistance);
+                    SceneFields::AudioSourceMinDistance.Label, c.MinDistance, 0.05f, SceneFields::AudioSourceMinDistance.Lower, SceneFields::AudioSourceMinDistance.Upper, "%.2f m", &defaults.MinDistance);
                 PropertyGrid::Float(
                     "Max distance", c.MaxDistance, 0.5f, c.MinDistance, 100000.0f, "%.2f m", &defaults.MaxDistance);
                 if (c.Attenuation != AudioAttenuationModel::None)
-                    PropertyGrid::Float("Rolloff", c.Rolloff, 0.01f, 0.0f, 100.0f, "%.2f", &defaults.Rolloff);
-                PropertyGrid::Float("Doppler", c.DopplerFactor, 0.01f, 0.0f, 10.0f, "%.2f", &defaults.DopplerFactor);
+                    PropertyGrid::Float(SceneFields::AudioSourceRolloff.Label, c.Rolloff, 0.01f, SceneFields::AudioSourceRolloff.Lower, SceneFields::AudioSourceRolloff.Upper, "%.2f", &defaults.Rolloff);
+                PropertyGrid::Float(SceneFields::AudioSourceDopplerFactor.Label, c.DopplerFactor, 0.01f, SceneFields::AudioSourceDopplerFactor.Lower, SceneFields::AudioSourceDopplerFactor.Upper, "%.2f", &defaults.DopplerFactor);
                 if (overridden)
                     ImGui::PopStyleVar();
                 PropertyGrid::EndGroup();
@@ -1356,8 +1357,8 @@ namespace Kans::ComponentEditors
                 PropertyGrid::Float(
                     "Inner angle", c.ConeInnerAngle, 0.5f, 0.0f, c.ConeOuterAngle, "%.1f°", &defaults.ConeInnerAngle);
                 PropertyGrid::Float(
-                    "Outer angle", c.ConeOuterAngle, 0.5f, 0.0f, 360.0f, "%.1f°", &defaults.ConeOuterAngle);
-                PropertyGrid::Float("Outer gain", c.ConeOuterGain, 0.01f, 0.0f, 1.0f, "%.2f", &defaults.ConeOuterGain);
+                    SceneFields::AudioSourceConeOuterAngle.Label, c.ConeOuterAngle, 0.5f, SceneFields::AudioSourceConeOuterAngle.Lower, SceneFields::AudioSourceConeOuterAngle.Upper, "%.1f°", &defaults.ConeOuterAngle);
+                PropertyGrid::Float(SceneFields::AudioSourceConeOuterGain.Label, c.ConeOuterGain, 0.01f, SceneFields::AudioSourceConeOuterGain.Lower, SceneFields::AudioSourceConeOuterGain.Upper, "%.2f", &defaults.ConeOuterGain);
                 PropertyGrid::Text("Aim", "Transform local -Z", true);
                 PropertyGrid::EndGroup();
             }

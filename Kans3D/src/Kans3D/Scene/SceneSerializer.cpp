@@ -1,5 +1,7 @@
 #include "kspch.h"
 #include "SceneSerializer.h"
+#include "LightFields.h"
+#include "FogFields.h"
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -18,6 +20,67 @@
 #include "Entity.h"
 namespace Kans
 {
+    const std::initializer_list<const char*>& SceneSerializer::EntityKeys()
+    {
+        static const std::initializer_list<const char*> keys = {"Entity",
+                                                                "Parent",
+                                                                "TagComponent",
+                                                                "TransformComponent",
+                                                                "ProductModelComponent",
+                                                                "PrefabInstanceComponent",
+                                                                "AnimatorComponent",
+                                                                "TimelinePlayerComponent",
+                                                                "VideoPlayerComponent",
+                                                                "ActiveComponent",
+                                                                "IKComponent",
+                                                                "PoseDriverComponent",
+                                                                "ShapeKeysComponent",
+                                                                "MaterialParameterDriversComponent",
+                                                                "RigidBodyComponent",
+                                                                "BoxColliderComponent",
+                                                                "SphereColliderComponent",
+                                                                "CapsuleColliderComponent",
+                                                                "MeshColliderComponent",
+                                                                "ReflectionProbeComponent",
+                                                                "VolumeComponent",
+                                                                "IrradianceVolumeComponent",
+                                                                "WindZoneComponent",
+                                                                "ForceFieldComponent",
+                                                                "RagdollComponent",
+                                                                "ParticleSystemComponent",
+                                                                "VehicleComponent",
+                                                                "MotionColliderComponent",
+                                                                "GeometryCacheComponent",
+                                                                "ClothComponent",
+                                                                "AimConstraintComponent",
+                                                                "MultiParentConstraintComponent",
+                                                                "SurfaceAnchorComponent",
+                                                                "SpringBoneComponent",
+                                                                "CharacterControllerComponent",
+                                                                "JointComponent",
+                                                                "AudioSourceComponent",
+                                                                "MusicSetPlayerComponent",
+                                                                "AudioListenerComponent",
+                                                                "AudioReverbZoneComponent",
+                                                                "TextComponent",
+                                                                "UIScreenComponent",
+                                                                "UIWorldComponent",
+                                                                "MeshComponent",
+                                                                "EditableMeshComponent",
+                                                                "PrefabParent",
+                                                                "PrefabOwnedComponent",
+                                                                "CameraComponent",
+                                                                "DirLightComponent",
+                                                                "PointLightComponent",
+                                                                "SpotLightComponent",
+                                                                "AreaLightComponent",
+                                                                "FogVolumeComponent",
+                                                                "ScriptComponent",
+                                                                "SpriteRendererComponent",
+                                                                "PluginComponents"};
+        return keys;
+    }
+
     namespace
     {
         YAML::Node EncodeGeometry(const GeometryCacheComponent& c)
@@ -515,7 +578,8 @@ namespace Kans
         AssetID Identity(const YAML::Node& node)
         {
             const auto text = Text(node);
-            if (text.empty())
+            // Older sprite, timeline, UI and video encoders wrote the null ID in full.
+            if (text.empty() || text == AssetID {}.ToString())
                 return {};
             auto value = AssetID::FromString(text);
             Require(value.IsValid(), "Invalid Scene Product identity");
@@ -606,98 +670,51 @@ namespace Kans
         {
             const auto f = authored.Validated();
             YAML::Node n;
-            n["Enabled"]               = f.Enabled;
-            n["Density"]               = f.Density;
-            n["HeightFalloff"]         = f.HeightFalloff;
-            n["BaseHeight"]            = f.BaseHeight;
-            n["Albedo"]                = Vector(f.Albedo, 3);
-            n["Extinction"]            = f.Extinction;
-            n["Anisotropy"]            = f.Anisotropy;
-            if (f.StartDistance != 0)
-                n["StartDistance"] = f.StartDistance;
-            n["VolumetricFogDistance"] = f.VolumetricFogDistance;
-            n["GridPixelSize"]         = f.GridPixelSize;
-            n["DepthSlices"]           = f.DepthSlices;
-            n["HistoryWeight"]         = f.HistoryWeight;
-            n["Noise"]                 = f.Noise;
-            n["NoiseScale"]            = f.NoiseScale;
-            n["NoiseAmount"]           = f.NoiseAmount;
-            n["NoiseScroll"]           = Vector(f.NoiseScroll, 3);
-            n["FollowWind"]            = f.FollowWind;
+            VisitFogFields([&](const char* key, auto member, const char*) {
+                const auto& value = f.*member;
+                using T = std::decay_t<decltype(value)>;
+                if constexpr (std::is_same_v<T, glm::vec3>)
+                    n[key] = Vector(value, 3);
+                else
+                {
+                    if constexpr (std::is_same_v<T, float>)
+                        if (member == &FogSettings::StartDistance && value == 0)
+                            return;
+                    n[key] = value;
+                }
+            });
             return n;
         }
         FogSettings DecodeFog(const YAML::Node& n)
         {
-            Keys(n,
-                 {"Enabled",
-                  "Density",
-                  "HeightFalloff",
-                  "BaseHeight",
-                  "Albedo",
-                  "Extinction",
-                  "Anisotropy",
-                  "StartDistance",
-                  "VolumetricFogDistance",
-                  "GridPixelSize",
-                  "DepthSlices",
-                  "HistoryWeight",
-                  "Noise",
-                  "NoiseScale",
-                  "NoiseAmount",
-                  "NoiseScroll",
-                  "FollowWind"});
             FogSettings f;
-            if (n["Enabled"])
-                f.Enabled = n["Enabled"].as<bool>();
-            if (n["Density"])
-                f.Density = Number(n["Density"]);
-            if (n["HeightFalloff"])
-                f.HeightFalloff = Number(n["HeightFalloff"]);
-            if (n["BaseHeight"])
-                f.BaseHeight = Number(n["BaseHeight"]);
-            if (n["Albedo"])
-                f.Albedo = Vec3(n["Albedo"]);
-            if (n["Extinction"])
-                f.Extinction = Number(n["Extinction"]);
-            if (n["Anisotropy"])
-                f.Anisotropy = Number(n["Anisotropy"]);
-            if (n["StartDistance"])
-                f.StartDistance = Number(n["StartDistance"]);
-            if (n["VolumetricFogDistance"])
-                f.VolumetricFogDistance = Number(n["VolumetricFogDistance"]);
-            if (n["GridPixelSize"])
-                f.GridPixelSize = n["GridPixelSize"].as<uint32_t>();
-            if (n["DepthSlices"])
-                f.DepthSlices = n["DepthSlices"].as<uint32_t>();
-            if (n["HistoryWeight"])
-                f.HistoryWeight = Number(n["HistoryWeight"]);
-            if (n["Noise"])
-                f.Noise = n["Noise"].as<bool>();
-            if (n["NoiseScale"])
-                f.NoiseScale = Number(n["NoiseScale"]);
-            if (n["NoiseAmount"])
-                f.NoiseAmount = Number(n["NoiseAmount"]);
-            if (n["NoiseScroll"])
-                f.NoiseScroll = Vec3(n["NoiseScroll"]);
-            f.FollowWind = n["FollowWind"].as<bool>(false);
+            size_t count = 0;
+            VisitFogFields([&](const char* key, auto member, const char*) {
+                if (!n[key])
+                    return;
+                ++count;
+                using T = std::decay_t<decltype(f.*member)>;
+                if constexpr (std::is_same_v<T, glm::vec3>)
+                    f.*member = Vec3(n[key]);
+                else if constexpr (std::is_same_v<T, float>)
+                    f.*member = Number(n[key]);
+                else
+                    f.*member = n[key].as<T>();
+            });
+            Require(n.IsMap() && n.size() == count, "Duplicate/unknown fog field");
             return f.Validated();
         }
         void EncodeEmission(YAML::Node& n, const LightEmission& light)
         {
-            Require(std::isfinite(light.Intensity) && light.Intensity >= 0 && std::isfinite(light.SpecularScale) &&
-                        light.SpecularScale >= 0 && std::isfinite(light.DiffuseScale) && light.DiffuseScale >= 0 &&
-                        light.DiffuseScale <= 1 && std::isfinite(light.Temperature) && light.Temperature >= 1000 &&
-                        light.Temperature <= 40000,
-                    "Invalid light emission");
             n["Color"]          = Vector(light.Color, 3);
-            n["Intensity"]      = light.Intensity;
-            n["UseTemperature"] = light.UseTemperature;
-            n["Temperature"]    = light.Temperature;
-            n["DiffuseScale"]   = light.DiffuseScale;
-            n["SpecularScale"]  = light.SpecularScale;
-            Require(std::isfinite(light.VolumetricScattering) && light.VolumetricScattering >= 0,
-                    "Invalid volumetric scattering");
-            n["VolumetricScattering"] = light.VolumetricScattering;
+            for (const auto& field : EmissionFields)
+            {
+                const float value = light.*field.Member;
+                Require(field.Accepts(value), "Invalid light emission");
+                n[field.Name] = value;
+                if (field.Member == &LightEmission::Intensity)
+                    n["UseTemperature"] = light.UseTemperature;
+            }
         }
         bool DecodeEmission(const YAML::Node& n, LightEmission& light)
         {
@@ -723,21 +740,16 @@ namespace Kans
             else
             {
                 light.Color     = Vec3(n["Color"]);
-                light.Intensity = Number(n["Intensity"]);
+                for (const auto& field : EmissionFields)
+                    if (field.Member == &LightEmission::Intensity || n[field.Name])
+                        light.*field.Member = Number(n[field.Name]);
                 if (n["UseTemperature"])
                     light.UseTemperature = n["UseTemperature"].as<bool>();
-                if (n["Temperature"])
-                    light.Temperature = Number(n["Temperature"]);
-                if (n["DiffuseScale"])
-                    light.DiffuseScale = Number(n["DiffuseScale"]);
-                if (n["SpecularScale"])
-                    light.SpecularScale = Number(n["SpecularScale"]);
             }
-            Require(light.Color.x >= 0 && light.Color.y >= 0 && light.Color.z >= 0 && std::isfinite(light.Intensity) &&
-                        light.Intensity >= 0 && std::isfinite(light.SpecularScale) && light.Temperature >= 1000 &&
-                        light.Temperature <= 40000 && light.DiffuseScale >= 0 && light.DiffuseScale <= 1 &&
-                        light.SpecularScale >= 0,
+            Require(light.Color.x >= 0 && light.Color.y >= 0 && light.Color.z >= 0,
                     "Invalid light emission");
+            for (const auto& field : EmissionFields)
+                Require(field.Accepts(light.*field.Member), "Invalid light emission");
             return legacy;
         }
         template<class T>
@@ -1407,7 +1419,7 @@ namespace Kans
         YAML::Node EncodeUIScreen(const UIScreenComponent& c)
         {
             YAML::Node n;
-            n["UI"]        = c.UI.ToString();
+            n["UI"]        = IdentityText(c.UI);
             n["SortOrder"] = c.SortOrder;
             n["Visible"]   = c.Visible;
             return n;
@@ -1418,7 +1430,7 @@ namespace Kans
                         c.WorldSize.y > 0 && int(c.Billboard) >= 0 && int(c.Billboard) <= 2,
                     "Invalid world UI size/billboard");
             YAML::Node n;
-            n["UI"]          = c.UI.ToString();
+            n["UI"]          = IdentityText(c.UI);
             n["WorldSize"]   = UIEncode(c.WorldSize);
             n["SortOrder"]   = c.SortOrder;
             n["Visible"]     = c.Visible;
@@ -1978,7 +1990,7 @@ namespace Kans
                 b.DirtIntensity = Number(node["DirtIntensity"]);
             return b.Validated();
         }
-        YAML::Node EncodePostProcess(const PostProcessSettings& input)
+        YAML::Node EncodePostProcess(const PostProcessSettings& input, bool expanded = false)
         {
             const auto settings = input.Validated();
             Require(std::isfinite(input.Exposure) && std::isfinite(input.FilterSize) &&
@@ -1993,7 +2005,7 @@ namespace Kans
             node["Exposure"]["Aperture"]       = settings.Exposure.Camera.Aperture;
             node["Exposure"]["FocalLengthMm"]  = settings.Exposure.Camera.FocalLengthMm;
             node["Exposure"]["SensorHeightMm"] = settings.Exposure.Camera.SensorHeightMm;
-            if (!(settings.DepthOfField == DepthOfFieldSettings {}))
+            if (expanded || !(settings.DepthOfField == DepthOfFieldSettings {}))
             {
                 const auto& d      = settings.DepthOfField;
                 auto        n      = node["DepthOfField"];
@@ -2012,7 +2024,7 @@ namespace Kans
             }
             node["Exposure"]["ShutterSeconds"] = settings.Exposure.Camera.ShutterSeconds;
             node["Exposure"]["ISO"]            = settings.Exposure.Camera.ISO;
-            if (settings.Exposure.Mode == ExposureMode::Automatic ||
+            if (expanded || settings.Exposure.Mode == ExposureMode::Automatic ||
                 !(settings.Exposure.Automatic == AutoExposureSettings {}))
             {
                 node["Exposure"]["Automatic"]["HistogramMinEV"] = settings.Exposure.Automatic.HistogramMinEV;
@@ -2033,14 +2045,14 @@ namespace Kans
                     material["Enabled"] = false;
                 node["Materials"].push_back(material);
             }
-            if (!(settings.Temporal == TemporalReconstructionSettings {}))
+            if (expanded || !(settings.Temporal == TemporalReconstructionSettings {}))
             {
                 node["Temporal"]["Sharpness"]           = settings.Temporal.Sharpness;
                 node["Temporal"]["ReactiveScale"]       = settings.Temporal.ReactiveScale;
                 node["Temporal"]["ReactiveThreshold"]   = settings.Temporal.ReactiveThreshold;
                 node["Temporal"]["ReactiveBinaryValue"] = settings.Temporal.ReactiveBinaryValue;
             }
-            if (!(settings.ColorGrading == ColorGradingSettings {}))
+            if (expanded || !(settings.ColorGrading == ColorGradingSettings {}))
             {
                 auto        g    = node["ColorGrading"];
                 const auto& c    = settings.ColorGrading;
@@ -2054,43 +2066,43 @@ namespace Kans
                     g["Gamma"].push_back(c.Gamma[i]);
                     g["Gain"].push_back(c.Gain[i]);
                 }
-                if (c.LUT.IsValid())
+                if (expanded || c.LUT.IsValid())
                     g["LUT"] = IdentityText(c.LUT);
                 g["Contribution"] = c.Contribution;
             }
             const LensSettings defaults;
-            if (settings.Lens.Vignette.Intensity != defaults.Vignette.Intensity)
+            if (expanded || settings.Lens.Vignette.Intensity != defaults.Vignette.Intensity)
                 node["Lens"]["Vignette"]["Intensity"] = settings.Lens.Vignette.Intensity;
-            if (settings.Lens.Vignette.Smoothness != defaults.Vignette.Smoothness)
+            if (expanded || settings.Lens.Vignette.Smoothness != defaults.Vignette.Smoothness)
                 node["Lens"]["Vignette"]["Smoothness"] = settings.Lens.Vignette.Smoothness;
-            if (settings.Lens.Vignette.Roundness != defaults.Vignette.Roundness)
+            if (expanded || settings.Lens.Vignette.Roundness != defaults.Vignette.Roundness)
                 node["Lens"]["Vignette"]["Roundness"] = settings.Lens.Vignette.Roundness;
-            if (settings.Lens.Vignette.Center != defaults.Vignette.Center)
+            if (expanded || settings.Lens.Vignette.Center != defaults.Vignette.Center)
                 node["Lens"]["Vignette"]["Center"] = Vector(settings.Lens.Vignette.Center, 2);
-            if (settings.Lens.Vignette.Color != defaults.Vignette.Color)
+            if (expanded || settings.Lens.Vignette.Color != defaults.Vignette.Color)
                 node["Lens"]["Vignette"]["Color"] = Vector(settings.Lens.Vignette.Color, 3);
-            if (settings.Lens.ChromaticAberration.Intensity != defaults.ChromaticAberration.Intensity)
+            if (expanded || settings.Lens.ChromaticAberration.Intensity != defaults.ChromaticAberration.Intensity)
                 node["Lens"]["ChromaticAberration"]["Intensity"] = settings.Lens.ChromaticAberration.Intensity;
-            if (settings.Lens.ChromaticAberration.Samples != defaults.ChromaticAberration.Samples)
+            if (expanded || settings.Lens.ChromaticAberration.Samples != defaults.ChromaticAberration.Samples)
                 node["Lens"]["ChromaticAberration"]["Samples"] = settings.Lens.ChromaticAberration.Samples;
-            if (settings.Lens.FilmGrain.Intensity != defaults.FilmGrain.Intensity)
+            if (expanded || settings.Lens.FilmGrain.Intensity != defaults.FilmGrain.Intensity)
                 node["Lens"]["FilmGrain"]["Intensity"] = settings.Lens.FilmGrain.Intensity;
-            if (settings.Lens.FilmGrain.Response != defaults.FilmGrain.Response)
+            if (expanded || settings.Lens.FilmGrain.Response != defaults.FilmGrain.Response)
                 node["Lens"]["FilmGrain"]["Response"] = settings.Lens.FilmGrain.Response;
-            if (settings.Lens.FilmGrain.Size != defaults.FilmGrain.Size)
+            if (expanded || settings.Lens.FilmGrain.Size != defaults.FilmGrain.Size)
                 node["Lens"]["FilmGrain"]["Size"] = settings.Lens.FilmGrain.Size;
-            if (settings.Lens.Halation.Intensity != defaults.Halation.Intensity)
+            if (expanded || settings.Lens.Halation.Intensity != defaults.Halation.Intensity)
                 node["Lens"]["Halation"]["Intensity"] = settings.Lens.Halation.Intensity;
-            if (settings.Lens.Halation.Threshold != defaults.Halation.Threshold)
+            if (expanded || settings.Lens.Halation.Threshold != defaults.Halation.Threshold)
                 node["Lens"]["Halation"]["Threshold"] = settings.Lens.Halation.Threshold;
-            if (settings.Lens.Halation.Radius != defaults.Halation.Radius)
+            if (expanded || settings.Lens.Halation.Radius != defaults.Halation.Radius)
                 node["Lens"]["Halation"]["Radius"] = settings.Lens.Halation.Radius;
-            if (settings.Lens.Halation.Tint != defaults.Halation.Tint)
+            if (expanded || settings.Lens.Halation.Tint != defaults.Halation.Tint)
                 node["Lens"]["Halation"]["Tint"] = Vector(settings.Lens.Halation.Tint, 3);
             node["Bloom"]       = EncodeBloom(input.Bloom);
             const char* modes[] = {"ACES", "Standard", "AgX", "PBRNeutral", "AgXPunchy", "AgXGolden"};
             node["Tonemapping"] = modes[uint32_t(settings.ToneMapping)];
-            if (settings.FilterSize != 0)
+            if (expanded || settings.FilterSize != 0)
                 node["FilterSize"] = settings.FilterSize;
             return node;
         }
@@ -2474,7 +2486,7 @@ namespace Kans
             {
                 const auto& c = entity.GetComponent<TimelinePlayerComponent>();
                 YAML::Node  v;
-                v["Timeline"]    = c.Timeline.ToString();
+                v["Timeline"]    = IdentityText(c.Timeline);
                 v["PlayOnStart"] = c.PlayOnStart;
                 v["Loop"]        = c.Loop;
                 v["Speed"]       = c.Speed;
@@ -2496,8 +2508,8 @@ namespace Kans
             {
                 const auto& c = entity.GetComponent<VideoPlayerComponent>();
                 YAML::Node  v;
-                v["Clip"]                    = c.Clip.ToString();
-                v["Target"]                  = c.Target.ToString();
+                v["Clip"]                    = IdentityText(c.Clip);
+                v["Target"]                  = IdentityText(c.Target);
                 v["Loop"]                    = c.Loop;
                 v["Speed"]                   = c.Speed;
                 v["PlayOnStart"]             = c.PlayOnStart;
@@ -2694,7 +2706,7 @@ namespace Kans
                 value["Color"] = Vector(sprite.Color, 4);
                 Require(std::isfinite(sprite.TilingFactor) && sprite.TilingFactor >= 0, "Invalid Sprite tiling");
                 value["TilingFactor"] = sprite.TilingFactor;
-                value["TextureAsset"] = sprite.Texture.ToString();
+                value["TextureAsset"] = IdentityText(sprite.Texture);
                 value["UVRect"]       = Vector(sprite.UVRect, 4);
                 value["FlipX"]        = sprite.FlipX;
                 value["FlipY"]        = sprite.FlipY;
@@ -2708,13 +2720,23 @@ namespace Kans
     } // namespace
     YAML::Node SceneSerializer::SerializeNode(const Scene& scene, bool includeGenerated)
     {
+        return SerializeNode(scene, includeGenerated, false);
+    }
+
+    YAML::Node SceneSerializer::SerializeRow(Entity entity)
+    {
+        return EncodeEntity(entity);
+    }
+
+    YAML::Node SceneSerializer::SerializeNode(const Scene& scene, bool includeGenerated, bool settingsOnly)
+    {
         auto& registry = scene.m_Registry;
         auto  name     = scene.GetName();
         Require(name.size() <= 4096 && name.find('\0') == std::string::npos, "Invalid Scene name");
         YAML::Node root;
         root["Version"]     = 1;
         root["Scene"]       = name;
-        root["PostProcess"] = EncodePostProcess(scene.GetPostProcessSettings());
+        root["PostProcess"] = EncodePostProcess(scene.GetPostProcessSettings(), settingsOnly);
         for (const auto& id : scene.GetMaterialParameterCollections())
             root["MaterialParameterCollections"].push_back(id.ToString());
         if (scene.HasEnvironmentSettings())
@@ -2770,22 +2792,24 @@ namespace Kans
             reflection["Thickness"]      = ssr.Thickness;
             reflection["Intensity"]      = ssr.Intensity;
             environment["Map"]      = settings.Map.generic_string(); // Empty explicitly disables IBL.
-            if (settings.DiffuseIntensity != 1)
+            if (settingsOnly || settings.DiffuseIntensity != 1)
                 environment["DiffuseIntensity"] = settings.DiffuseIntensity;
-            if (settings.SpecularIntensity != 1)
+            if (settingsOnly || settings.SpecularIntensity != 1)
                 environment["SpecularIntensity"] = settings.SpecularIntensity;
-            if (settings.Rotation != 0)
+            if (settingsOnly || settings.Rotation != 0)
                 environment["Rotation"] = settings.Rotation;
-            if (settings.SurfaceWetness != 0)
+            if (settingsOnly || settings.SurfaceWetness != 0)
                 environment["SurfaceWetness"] = settings.SurfaceWetness;
-            if (settings.SkyboxIntensity != 1)
+            if (settingsOnly || settings.SkyboxIntensity != 1)
                 environment["SkyboxIntensity"] = settings.SkyboxIntensity;
-            if (!settings.ShowSkybox)
+            if (settingsOnly || !settings.ShowSkybox)
                 environment["ShowSkybox"] = false;
-            if (settings.BackgroundColor != glm::vec3(0))
+            if (settingsOnly || settings.BackgroundColor != glm::vec3(0))
                 environment["BackgroundColor"] = Vector(settings.BackgroundColor, 3);
         }
         root["Entities"] = YAML::Node(YAML::NodeType::Sequence);
+        if (settingsOnly)
+            return root;
         std::map<uint64_t, Entity> entities;
         SceneAllocationBudget      budget;
         budget.TextBytes = name.size();
@@ -3082,63 +3106,7 @@ namespace Kans
             std::vector<std::pair<uint64_t, uint64_t>> parents;
             for (const auto& node : entities)
             {
-                Keys(node,
-                     {"Entity",
-                      "Parent",
-                      "TagComponent",
-                      "TransformComponent",
-                      "ProductModelComponent",
-                      "PrefabInstanceComponent",
-                      "AnimatorComponent",
-                      "TimelinePlayerComponent",
-                      "VideoPlayerComponent",
-                      "ActiveComponent",
-                      "IKComponent",
-                      "PoseDriverComponent",
-                      "ShapeKeysComponent",
-                      "MaterialParameterDriversComponent",
-                      "RigidBodyComponent",
-                      "BoxColliderComponent",
-                      "SphereColliderComponent",
-                      "CapsuleColliderComponent",
-                      "MeshColliderComponent",
-                      "ReflectionProbeComponent",
-                      "VolumeComponent",
-                      "IrradianceVolumeComponent",
-                      "WindZoneComponent",
-                      "ForceFieldComponent",
-                      "RagdollComponent",
-                      "ParticleSystemComponent",
-                      "VehicleComponent",
-                      "MotionColliderComponent",
-                      "GeometryCacheComponent",
-                      "ClothComponent",
-                      "AimConstraintComponent",
-                      "MultiParentConstraintComponent",
-                      "SurfaceAnchorComponent",
-                      "SpringBoneComponent",
-                      "CharacterControllerComponent",
-                      "JointComponent",
-                      "AudioSourceComponent",
-                      "MusicSetPlayerComponent",
-                      "AudioListenerComponent",
-                      "AudioReverbZoneComponent",
-                      "TextComponent",
-                      "UIScreenComponent",
-                      "UIWorldComponent",
-                      "MeshComponent",
-                      "EditableMeshComponent",
-                      "PrefabParent",
-                      "PrefabOwnedComponent",
-                      "CameraComponent",
-                      "DirLightComponent",
-                      "PointLightComponent",
-                      "SpotLightComponent",
-                      "AreaLightComponent",
-                      "FogVolumeComponent",
-                      "ScriptComponent",
-                      "SpriteRendererComponent",
-                      "PluginComponents"});
+                Keys(node, EntityKeys());
                 auto id = UInt(node["Entity"]);
                 Require(id && seen.insert(id).second, "Duplicate/zero Scene identity");
                 if (node["Parent"])

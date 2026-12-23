@@ -197,7 +197,7 @@ namespace Kans::CLI
             quality["default"] = "high";
             auto size          = Field("string", "Output dimensions WxH in pixels, each from 1 to 8192.");
             size["pattern"]    = "^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}$";
-            return std::vector<ToolDefinition> {
+            auto tools         = std::vector<ToolDefinition> {
                 {Tool::ProjectInfo,
                  "project_info",
                  "Report the project name, root, engine version, scenes and asset state.",
@@ -235,12 +235,44 @@ namespace Kans::CLI
                       {"out",
                        Field("string", "Output PNG path relative to the current working directory, or absolute.")},
                       {"camera", entity},
+                      {"measure", Field("boolean", "Return brightness, clipping, saturation and hues.")},
+                      {"reference", Field("string", "Reference PNG for pixel difference.")},
+                      {"view", Field("object", "Free camera with position and target triples.")},
+                      {"views", Field("array", "Additional render overrides, each with its own out.")},
                       {"quality", quality},
                       {"frames",
                        Bounded("integer", "Frames to render at the requested time for temporal history.", 1, 1024, 8)},
                       {"settle",
                        Bounded("number", "Seconds of fixed-step simulation before the requested time.", 0, 86400, 2)}},
-                     {"scene", "time", "size", "out"})}};
+                     {"scene", "time", "size", "out"})},
+                {Tool::Operation,
+                 "scene_operation",
+                 "Call a session operation. Start with search or describe. Use @open as scene for inspection, "
+                 "validation or rendering unsaved changes.",
+                 Schema({{"name", Field("string", "Operation name")}, {"args", Field("object", "Operation arguments")}},
+                        {"name"})}};
+            auto expose = [&](Tool id, const char* name, const char* description, const char* operation) {
+                for (auto& item : SceneOperations::Catalog())
+                    if (item.at("name") == operation)
+                    {
+                        tools.push_back({id, name, description, item.at("schema")});
+                        return;
+                    }
+                throw std::logic_error("Missing operation");
+            };
+            expose(Tool::Read,
+                   "scene_read",
+                   "Read a dotted path from the active scene or an entity by string ID, name or hierarchy path.",
+                   "read");
+            expose(Tool::Write,
+                   "scene_write",
+                   "Edit a dotted field on the active scene or entity. Use scene_operation save to persist.",
+                   "write");
+            expose(Tool::Batch,
+                   "scene_batch",
+                   "Atomic steps with op and arguments. Use as on creation and $alias in later steps.",
+                   "batch");
+            return tools;
         }();
         return definitions;
     }
@@ -251,6 +283,8 @@ namespace Kans::CLI
     {
         if (!arguments.is_object())
             throw std::invalid_argument("Arguments must be an object");
+        if (tool.Id == Tool::Read || tool.Id == Tool::Write || tool.Id == Tool::Batch)
+            return; // Core validates operation schemas.
         for (const auto& required : tool.Schema.at("required"))
             if (!arguments.contains(required.get<std::string>()))
                 throw std::invalid_argument("Missing argument " + required.get<std::string>());
@@ -263,8 +297,9 @@ namespace Kans::CLI
             const auto& type  = field.at("type");
             const bool  matching =
                 (type == "string" && value.is_string() && !value.get_ref<const std::string&>().empty()) ||
-                (type == "integer" && value.is_number_integer()) || (type == "number" && value.is_number()) ||
-                (type == "boolean" && value.is_boolean()) ||
+                (type == "object" && value.is_object()) || (type == "integer" && value.is_number_integer()) ||
+                (type == "number" && value.is_number()) || (type == "boolean" && value.is_boolean()) ||
+                (name == "views" && value.is_array()) ||
                 (type == "array" && value.is_array() && std::all_of(value.begin(), value.end(), [](const auto& item) {
                      return item.is_string() && item != "";
                  }));
@@ -318,9 +353,13 @@ namespace Kans::CLI
         return {{"error", std::move(error)}};
     }
 
-    HeadlessTools::HeadlessTools(const fs::path& project, bool live) : m_Session(project), m_Live(live)
+    HeadlessTools::HeadlessTools(const fs::path& project, bool live, OperationAccess access) :
+        m_Session(project), m_Operations(m_Session.GetProject().GetConfig().RootDirectory, access), m_Access(access),
+        m_Live(live)
     {
-        const auto&   opened = m_Session.GetProject();
+        const auto& opened          = m_Session.GetProject();
+        m_Operations.AssetDirectory = opened.GetConfig().AssetDirectory;
+        m_Operations.AssetRows      = [this]() { return AssetsList(Json::object()).at("assets"); };
         std::ifstream input(ImportStatusFile(opened));
         const auto    status = input ? Json::parse(input, nullptr, false) : Json();
         if (!live && !status.is_object())
@@ -361,6 +400,12 @@ namespace Kans::CLI
 
     Json HeadlessTools::Invoke(Tool tool, const Json& arguments)
     {
+        if (tool == Tool::Read || tool == Tool::Write || tool == Tool::Batch)
+            return m_Operations.Call(tool == Tool::Read ? "read" : tool == Tool::Write ? "write" : "batch", arguments);
+        if (tool == Tool::Operation)
+            return m_Operations.Call(arguments.at("name").get<std::string>(), arguments.value("args", Json::object()));
+        if (tool == Tool::AssetsImport && m_Access == OperationAccess::Read)
+            return Error("access_denied", "Import requires edit access");
         Reload(tool);
         switch (tool)
         {
@@ -579,7 +624,7 @@ namespace Kans::CLI
 
     void HeadlessTools::Reload(Tool tool)
     {
-        if (!m_Live)
+        if (!m_Live || m_Access == OperationAccess::Read)
             return;
         auto&      project   = m_Session.GetProject();
         const auto refreshed = project.RefreshAssets();
@@ -604,6 +649,8 @@ namespace Kans::CLI
 
     Json HeadlessTools::LoadSceneSources(const Scene& scene)
     {
+        if (m_Access == OperationAccess::Read)
+            return Json::object();
         const auto&             project  = m_Session.GetProject();
         const auto              registry = project.GetRuntimeAssetRegistry();
         std::set<SourceAssetID> sources, checked;

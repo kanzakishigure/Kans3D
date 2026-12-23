@@ -1,3 +1,4 @@
+#include "Kans3D/Scene/SceneFields.h"
 #include <imgui.h>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Scene/Components.h"
@@ -43,15 +44,15 @@ namespace Kans::ComponentEditors
                     if (PropertyGrid::Combo("Language", names, IM_ARRAYSIZE(names), language, &reset))
                         c.Language = languages[language];
                 }
-                PropertyGrid::Float("Size", c.Size, 0.005f, 0.001f, 100.0f, "%.3f", &defaults.Size);
+                PropertyGrid::Float(SceneFields::TextSize.Label, c.Size, 0.005f, SceneFields::TextSize.Lower, SceneFields::TextSize.Upper, "%.3f", &defaults.Size);
                 PropertyGrid::Color4("Color", c.Color, &defaults.Color);
                 PropertyGrid::EndGroup();
             }
             if (PropertyGrid::BeginGroup("Layout"))
             {
-                static const char* const horizontal[] = {"Left", "Center", "Right"};
-                static const char* const vertical[]   = {"Top", "Middle", "Bottom", "Baseline"};
-                static const char* const overflow[]   = {"Overflow", "Wrap", "Ellipsis", "Shrink to Fit"};
+                auto& horizontal = SceneFields::horizontal;
+                auto& vertical = SceneFields::vertical;
+                auto& overflow = SceneFields::overflow;
                 int       h = int(c.Alignment.Horizontal), v = int(c.Alignment.Vertical), o = int(c.Overflow);
                 const int hReset = int(defaults.Alignment.Horizontal), vReset = int(defaults.Alignment.Vertical),
                           oReset = int(defaults.Overflow);
@@ -65,7 +66,7 @@ namespace Kans::ComponentEditors
                                     c.WrapWidth,
                                     0.01f,
                                     0.0f,
-                                    1000.0f,
+                                    SceneFields::WrapUpper,
                                     c.WrapWidth > 0 ? "%.3f" : "None",
                                     &defaults.WrapWidth);
                 PropertyGrid::Float("Box Height",
@@ -75,15 +76,15 @@ namespace Kans::ComponentEditors
                                     1000.0f,
                                     c.BoxHeight > 0 ? "%.3f" : "None",
                                     &defaults.BoxHeight);
-                PropertyGrid::Float("Line Spacing", c.LineSpacing, 0.01f, 0.1f, 10.0f, "%.2fx", &defaults.LineSpacing);
+                PropertyGrid::Float(SceneFields::TextLineSpacing.Label, c.LineSpacing, 0.01f, SceneFields::TextLineSpacing.Lower, SceneFields::TextLineSpacing.Upper, "%.2fx", &defaults.LineSpacing);
                 PropertyGrid::Float(
-                    "Letter Spacing", c.LetterSpacing, 0.005f, -1.0f, 1.0f, "%.3f em", &defaults.LetterSpacing);
+                    SceneFields::TextLetterSpacing.Label, c.LetterSpacing, 0.005f, SceneFields::TextLetterSpacing.Lower, SceneFields::TextLetterSpacing.Upper, "%.3f em", &defaults.LetterSpacing);
                 PropertyGrid::EndGroup();
             }
             // Effects start closed unless in use.
             if (PropertyGrid::BeginGroup("Outline", nullptr, nullptr, c.Outline.Width > 0))
             {
-                PropertyGrid::Float("Width", c.Outline.Width, 0.002f, 0.0f, 0.5f, "%.3f em", &defaults.Outline.Width);
+                PropertyGrid::Float(SceneFields::TextOutlineWidth.Label, c.Outline.Width, 0.002f, SceneFields::TextOutlineWidth.Lower, SceneFields::TextOutlineWidth.Upper, "%.3f em", &defaults.Outline.Width);
                 PropertyGrid::Color4("Color", c.Outline.Color, &defaults.Outline.Color);
                 PropertyGrid::EndGroup();
             }
@@ -97,7 +98,7 @@ namespace Kans::ComponentEditors
                         c.Shadow.Offset = defaults.Shadow.Offset;
                 }
                 PropertyGrid::Float(
-                    "Softness", c.Shadow.Softness, 0.002f, 0.0f, 0.5f, "%.3f em", &defaults.Shadow.Softness);
+                    SceneFields::TextShadowSoftness.Label, c.Shadow.Softness, 0.002f, SceneFields::TextShadowSoftness.Lower, SceneFields::TextShadowSoftness.Upper, "%.3f em", &defaults.Shadow.Softness);
                 PropertyGrid::Color4("Color", c.Shadow.Color, &defaults.Shadow.Color);
                 if (c.Shadow.Color.a <= 0.0f)
                     PropertyGrid::Text("", "Invisible until the colour has alpha", true);
@@ -105,7 +106,7 @@ namespace Kans::ComponentEditors
             }
             if (PropertyGrid::BeginGroup("Rendering"))
             {
-                static const char* const billboard[] = {"None", "Face Camera", "Upright"};
+                auto& billboard = SceneFields::billboard;
                 int                      b           = int(c.Billboard);
                 const int                bReset      = int(defaults.Billboard);
                 if (PropertyGrid::Combo("Billboard", billboard, IM_ARRAYSIZE(billboard), b, &bReset))

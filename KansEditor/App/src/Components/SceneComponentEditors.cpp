@@ -1,3 +1,4 @@
+#include "Kans3D/Scene/SceneFields.h"
 #include "../CaptureControls.h"
 #include "../../../../Kans3D/vendor/json/single_include/nlohmann/json.hpp"
 #include <glm/gtc/quaternion.hpp>
@@ -75,7 +76,7 @@ namespace Kans::ComponentEditors
                     c.FixedAspectRatio)
                     camera.SetAspectRatio(std::clamp(aspect, 0.1f, 10.0f));
                 ImGui::EndDisabled();
-                const char* projections[]     = {"Perspective", "Orthographic"};
+                auto& projections = SceneFields::projections;
                 int         projection        = int(camera.GetProjectionType());
                 const int   projectionDefault = int(defaults.GetProjectionType());
                 if (PropertyGrid::Combo("Projection", projections, 2, projection, &projectionDefault))
@@ -89,7 +90,7 @@ namespace Kans::ComponentEditors
                     const float fovDefault = defaults.GetPerspectiveVerticalFOV(), nearDefault = defaults.GetPerspectiveNearClip(),
                                 farDefault = defaults.GetPerspectiveFarClip();
                     float fov = camera.GetPerspectiveVerticalFOV();
-                    if (PropertyGrid::Float("Vertical FOV", fov, 0.1f, 1.0f, 179.0f, "%.1f°", &fovDefault))
+                    if (PropertyGrid::Float("Vertical FOV", fov, 0.1f, SceneFields::FovLower, SceneFields::FovUpper, "%.1f°", &fovDefault))
                         camera.SetPerspectiveVerticalFOV(fov);
                     float nearClip = camera.GetPerspectiveNearClip();
                     if (PropertyGrid::Float("Near clip", nearClip, 0.01f, 0.001f, 1000.0f, "%.3f m", &nearDefault))
@@ -188,7 +189,7 @@ namespace Kans::ComponentEditors
                 c.Unit      = LightUnit(unit);
             }
             DrawEmission(c, defaults, c.Unit == LightUnit::Candela ? "Intensity (cd)" : "Intensity (lm)");
-            PropertyGrid::Float("Range (m)", c.Range, .1f, 0, 10000, "%.2f", &defaults.Range);
+            PropertyGrid::Float("Range (m)", c.Range, .1f, 0, SceneFields::RangeUpper, "%.2f", &defaults.Range);
         }
     } // namespace
     void DrawFogVolume(Entity entity, ComponentUI&)
@@ -684,13 +685,13 @@ namespace Kans::ComponentEditors
                 const auto& d = defaults.Beam;
                 PropertyGrid::Checkbox("Enabled", b.Enabled, &d.Enabled);
                 PropertyGrid::Float("Intensity", b.Intensity, .01f, 0, 1000, "%.3f", &d.Intensity);
-                PropertyGrid::Float("Length (0 = Range)", b.Length, .1f, 0, 10000, "%.2f", &d.Length);
+                PropertyGrid::Float("Length (0 = Range)", b.Length, .1f, 0, SceneFields::RangeUpper, "%.2f", &d.Length);
                 PropertyGrid::Float("Start fade (m)", b.StartFade, .01f, 0, 10000, "%.2f", &d.StartFade);
                 PropertyGrid::Float("End fade (m)", b.EndFade, .01f, 0, 10000, "%.2f", &d.EndFade);
                 PropertyGrid::Checkbox("Use shadow", b.UseShadow, &d.UseShadow);
                 PropertyGrid::Checkbox("Use cookie", b.UseCookie, &d.UseCookie);
                 int samples = int(b.Samples), reset = int(d.Samples);
-                if (PropertyGrid::Int("Samples", samples, 16, 64, &reset))
+                if (PropertyGrid::Int("Samples", samples, SceneFields::SamplesLower, SceneFields::SamplesUpper, &reset))
                     b.Samples = uint32_t(samples);
                 b = b.Validated();
                 PropertyGrid::EndGroup();
@@ -724,7 +725,7 @@ namespace Kans::ComponentEditors
                         c.Unit == AreaLightUnit::Nits ? radiance : radiance * LightPi * area * (c.TwoSided ? 2 : 1);
                 }
                 DrawEmission(c, defaults, c.Unit == AreaLightUnit::Nits ? "Intensity (cd/m²)" : "Intensity (lm)");
-                PropertyGrid::Float("Range (m)", c.Range, .1f, 0, 10000, "%.2f", &defaults.Range);
+                PropertyGrid::Float("Range (m)", c.Range, .1f, 0, SceneFields::RangeUpper, "%.2f", &defaults.Range);
                 PropertyGrid::Checkbox("Two sided", c.TwoSided, &defaults.TwoSided);
                 PropertyGrid::EndGroup();
             }

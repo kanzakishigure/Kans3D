@@ -1,3 +1,4 @@
+#include "KansEditorCore/EntityCreation.h"
 #include "ComponentEditors.h"
 #include "Kans3D/Animation/AnimatorComponent.h"
 #include "Kans3D/Animation/DeformationComponents.h"
@@ -58,39 +59,29 @@ namespace Kans
 
         auto& text    = registry.Register<TextComponent>("Text", ICON_FA_FONT, "Rendering");
         text.IconRank = 6;
-        text.Add      = [](Entity e) { e.AddComponent<TextComponent>().Text = "Text"; };
+        text.Add      = AddEditorText;
         // Reset keeps the string and the font: it restores the style.
-        text.Reset = [](Entity e) {
-            e.PatchComponent<TextComponent>([](auto& c) {
-                TextComponent style;
-                style.Text = c.Text;
-                style.Font = c.Font;
-                c          = style;
-            });
-        };
+        text.Reset = ResetEditorText;
         text.Draw        = DrawTextComponent;
-        text.CreateName  = "Text";
+        ConfigureCreation(text);
         text.CreateOrder = 5;
-        text.Create      = text.Add;
 
         auto& camera    = registry.Register<CameraComponent>("Camera", ICON_FA_VIDEO, "Rendering");
         camera.IconRank = 1;
         camera.Draw     = DrawCamera;
-        camera.CreateName = "Camera";
+        ConfigureCreation(camera);
         camera.CreateOrder = 1;
         // A camera created from the Hierarchy does not take over the primary view.
-        camera.Create = [](Entity e) { e.AddComponent<CameraComponent>().Primary = false; };
 
         auto& prefab      = registry.Register<PrefabInstanceComponent>("Prefab", ICON_FA_CUBES, "Rendering");
         prefab.IconRank   = 4;
         prefab.CanRemove  = [](Entity e) { return !IsPrefabPart(e); };
-        prefab.Reset      = [](Entity e) { e.PatchComponent<PrefabInstanceComponent>([](auto& p) { p.Overrides.clear(); }); };
+        prefab.Reset      = ResetEditorPrefab;
         prefab.Copy       = {};
         prefab.Paste      = {};
         prefab.Draw       = DrawPrefabInstance;
-        prefab.CreateName = "Model";
+        ConfigureCreation(prefab);
         prefab.CreateOrder = 0;
-        prefab.Create     = [](Entity e) { e.AddComponent<PrefabInstanceComponent>(); };
 
         auto& mesh     = registry.Register<MeshComponent>("Mesh", ICON_FA_CUBE, "Rendering");
         mesh.IconRank  = 5;
@@ -119,12 +110,7 @@ namespace Kans
         auto& editable     = registry.Register<EditableMeshComponent>("Editable Mesh", ICON_FA_SHAPES, "Rendering");
         editable.IconRank  = 5;
         editable.CanAdd    = [](Entity e) { return !e.HasComponent<MeshComponent>() && !IsPrefabPart(e); };
-        editable.Add       = [](Entity e) {
-            EditableMeshComponent cube;
-            cube.Shape = ShapeDesc {};
-            RegenerateShape(cube);
-            e.AddComponent<EditableMeshComponent>(std::move(cube));
-        };
+        editable.Add = AddEditorMesh;
         editable.Reset     = {};
         editable.Draw      = DrawEditableMesh;
         editable.CreateMenu  = "3D Object";
@@ -151,22 +137,19 @@ namespace Kans
         auto& aim       = registry.Register<AimConstraintComponent>("Aim Constraint", ICON_FA_CROSSHAIRS, "Animation");
         aim.Draw        = DrawAimConstraint;
         aim.IconRank    = 9;
-        aim.CreateName  = "Aim Constraint";
+        ConfigureCreation(aim);
         aim.CreateOrder = 20;
-        aim.Create      = aim.Add;
         auto& anchor = registry.Register<SurfaceAnchorComponent>("Surface Anchor", ICON_FA_CROSSHAIRS, "Animation");
         anchor.Draw = DrawSurfaceAnchor;
         anchor.IconRank = 9;
-        anchor.CreateName = "Surface Anchor";
+        ConfigureCreation(anchor);
         anchor.CreateOrder = 22;
-        anchor.Create = anchor.Add;
         auto& parentConstraint = registry.Register<MultiParentConstraintComponent>(
             "Multi-Parent Constraint", ICON_FA_CROSSHAIRS, "Animation");
         parentConstraint.Draw        = DrawMultiParentConstraint;
         parentConstraint.IconRank    = 9;
-        parentConstraint.CreateName  = "Multi-Parent Constraint";
+        ConfigureCreation(parentConstraint);
         parentConstraint.CreateOrder = 21;
-        parentConstraint.Create      = parentConstraint.Add;
 
         auto& shapeKeys    = registry.Register<ShapeKeysComponent>("Shape Keys", ICON_FA_FACE_SMILE, "Animation");
         shapeKeys.IconRank = 8;
@@ -193,51 +176,35 @@ namespace Kans
         sprite.IconRank = 6;
         sprite.Add      = [](Entity e) { e.AddComponent<SpriteRendererComponent>(); };
         // Reset keeps the texture: it restores colour and tiling only.
-        sprite.Reset = [](Entity e) {
-            e.PatchComponent<SpriteRendererComponent>([](auto& c) {
-                c.Color        = glm::vec4(1.0f);
-                c.TilingFactor = 1.0f;
-            });
-        };
+        sprite.Reset = ResetEditorSprite;
         sprite.Draw       = DrawSprite;
-        sprite.CreateName = "Sprite";
+        ConfigureCreation(sprite);
         sprite.CreateOrder = 4;
-        sprite.Create     = sprite.Add;
 
         // Plays a VideoClip into a Video render texture that materials sample.
         auto& video    = registry.Register<VideoPlayerComponent>("Video Player", ICON_FA_CLAPPERBOARD, "Rendering");
         video.IconRank = 6;
         video.Draw     = DrawVideoPlayer;
         // Reset keeps the clip and the target: it restores playback and the clock.
-        video.Reset = [](Entity e) {
-            e.PatchComponent<VideoPlayerComponent>([](auto& c) {
-                VideoPlayerComponent playback;
-                playback.Clip   = c.Clip;
-                playback.Target = c.Target;
-                c               = playback;
-            });
-        };
-        video.CreateName  = "Video Player";
+        video.Reset = ResetEditorVideo;
+        ConfigureCreation(video);
         video.CreateOrder = 6;
-        video.Create      = video.Add;
 
         auto& directional    = registry.Register<DirLightComponent>("Directional Light", ICON_FA_SUN, "Lighting");
         directional.IconRank = 2;
         directional.Add      = [](Entity e) { DefaultDirectionalLight(e.AddComponent<DirLightComponent>()); };
         directional.Reset    = [](Entity e) { e.PatchComponent<DirLightComponent>(DefaultDirectionalLight); };
         directional.Draw     = DrawDirectionalLight;
-        directional.CreateName = "Directional Light";
+        ConfigureCreation(directional);
         directional.CreateOrder = 2;
-        directional.Create     = directional.Add;
 
         auto& point      = registry.Register<PointLightComponent>("Point Light", ICON_FA_LIGHTBULB, "Lighting");
         point.IconRank   = 3;
         point.Add        = [](Entity e) { DefaultPointLight(e.AddComponent<PointLightComponent>()); };
         point.Reset      = [](Entity e) { e.PatchComponent<PointLightComponent>(DefaultPointLight); };
         point.Draw       = DrawPointLight;
-        point.CreateName = "Point Light";
+        ConfigureCreation(point);
         point.CreateOrder = 3;
-        point.Create     = point.Add;
 
         auto& probe = registry.Register<ReflectionProbeComponent>("Reflection Probe", ICON_FA_CUBE, "Lighting");
         probe.Draw = DrawReflectionProbe;
@@ -247,29 +214,25 @@ namespace Kans
         auto& spot       = registry.Register<SpotLightComponent>("Spot Light", ICON_FA_LIGHTBULB, "Lighting");
         spot.IconRank    = 4;
         spot.Draw        = DrawSpotLight;
-        spot.CreateName  = "Spot Light";
+        ConfigureCreation(spot);
         spot.CreateOrder = 4;
-        spot.Create      = spot.Add;
 
         auto& area       = registry.Register<AreaLightComponent>("Area Light", ICON_FA_LIGHTBULB, "Lighting");
         area.IconRank    = 5;
         area.Draw        = DrawAreaLight;
-        area.CreateName  = "Area Light";
+        ConfigureCreation(area);
         area.CreateOrder = 5;
-        area.Create      = area.Add;
 
         auto& fog       = registry.Register<FogVolumeComponent>("Fog Volume", ICON_FA_GLOBE, "Lighting");
         fog.Draw        = DrawFogVolume;
-        fog.CreateName  = "Fog Volume";
+        ConfigureCreation(fog);
         fog.CreateOrder = 6;
-        fog.Create      = fog.Add;
 
         auto& audioSource       = registry.Register<AudioSourceComponent>("Audio Source", ICON_FA_VOLUME_HIGH, "Audio");
         audioSource.IconRank    = 6;
         audioSource.Draw        = DrawAudioSource;
-        audioSource.CreateName  = "Audio Source";
+        ConfigureCreation(audioSource);
         audioSource.CreateOrder = 0;
-        audioSource.Create      = audioSource.Add;
 
         auto& reverbZone =
             registry.Register<AudioReverbZoneComponent>("Audio Reverb Zone", ICON_FA_HEADPHONES, "Audio");
@@ -277,9 +240,8 @@ namespace Kans
         auto& listener       = registry.Register<AudioListenerComponent>("Audio Listener", ICON_FA_HEADPHONES, "Audio");
         listener.IconRank    = 7;
         listener.Draw        = DrawAudioListener;
-        listener.CreateName  = "Audio Listener";
+        ConfigureCreation(listener);
         listener.CreateOrder = 1;
-        listener.Create      = listener.Add;
 
         auto& musicSet    = registry.Register<MusicSetPlayerComponent>("Music Set Player", ICON_FA_MUSIC, "Audio");
         musicSet.IconRank = 7;
@@ -318,22 +280,14 @@ namespace Kans
         auto& wind       = registry.Register<WindZoneComponent>("Wind Zone", ICON_FA_WIND, "Physics");
         wind.IconRank    = 9;
         wind.Draw        = DrawWindZone;
-        wind.CreateName  = "Wind Zone";
+        ConfigureCreation(wind);
         wind.CreateOrder = 6;
-        wind.Create      = [](Entity e) { e.AddComponent<WindZoneComponent>().Strength = 1.0f; };
 
         auto& field       = registry.Register<ForceFieldComponent>("Force Field", ICON_FA_TORNADO, "Physics");
         field.IconRank    = 9;
         field.Draw        = DrawForceField;
-        field.CreateName  = "Force Field";
+        ConfigureCreation(field);
         field.CreateOrder = 7;
-        // A radial sphere: pushes bodies out of a 2 m ball.
-        field.Create = [](Entity e) {
-            auto& f  = e.AddComponent<ForceFieldComponent>();
-            f.Type   = FieldType::Radial;
-            f.Shape  = FieldShape::Sphere;
-            f.Radius = 2.0f;
-        };
 
         // Ragdolls and vehicles go on existing characters and chassis (Add Component).
         auto& ragdoll    = registry.Register<RagdollComponent>("Ragdoll", ICON_FA_PERSON_FALLING, "Physics");
@@ -342,6 +296,8 @@ namespace Kans
 
         auto& vehicle    = registry.Register<VehicleComponent>("Vehicle", ICON_FA_CAR, "Physics");
         vehicle.IconRank = 9;
+        vehicle.Add      = AddEditorVehicle;
+        vehicle.Reset    = ResetEditorVehicle;
         vehicle.Draw     = DrawVehicle;
 
         // Secondary motion: spring bones and cloth on characters, and the colliders they share.
@@ -361,9 +317,8 @@ namespace Kans
             registry.Register<MotionColliderComponent>("Motion Collider", ICON_FA_BASEBALL, "Physics");
         motionCollider.IconRank    = 11;
         motionCollider.Draw        = DrawMotionCollider;
-        motionCollider.CreateName  = "Motion Collider";
+        ConfigureCreation(motionCollider);
         motionCollider.CreateOrder = 8;
-        motionCollider.Create      = [](Entity e) { e.AddComponent<MotionColliderComponent>(); };
 
         auto& particles =
             registry.Register<ParticleSystemComponent>("Particle System", ICON_FA_WAND_MAGIC_SPARKLES, "Rendering");

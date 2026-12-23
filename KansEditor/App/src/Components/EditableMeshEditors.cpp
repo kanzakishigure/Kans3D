@@ -82,12 +82,7 @@ namespace Kans::ComponentEditors
         }
     } // namespace
 
-    const char* ShapeName(ShapeType type)
-    {
-        static const char* names[] = {
-            "Cube", "Plane", "Sphere", "Cylinder", "Cone", "Torus", "Stairs", "Arch", "Pipe", "Prism"};
-        return names[int(type)];
-    }
+
 
     void DrawEditableMesh(Entity entity, ComponentUI& ui)
     {
@@ -180,21 +175,5 @@ namespace Kans::ComponentEditors
         }
     }
 
-    void CreateShape(Entity entity, ShapeType type)
-    {
-        EditableMeshComponent component;
-        component.Shape       = ShapeDesc {};
-        component.Shape->Type = type;
-        RegenerateShape(component);
-        // Rest the new shape on the ground plane instead of half below it.
-        float bottom = 0.0f;
-        if (!component.Mesh.Positions.empty())
-        {
-            bottom = component.Mesh.Positions.front().y;
-            for (const auto& p : component.Mesh.Positions)
-                bottom = std::min(bottom, p.y);
-        }
-        entity.AddComponent<EditableMeshComponent>(std::move(component));
-        entity.PatchComponent<TransformComponent>([&](TransformComponent& t) { t.Position.y -= bottom; });
-    }
+
 } // namespace Kans::ComponentEditors

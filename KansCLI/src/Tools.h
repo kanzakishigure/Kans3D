@@ -3,11 +3,13 @@
 #include <functional>
 #include <nlohmann/json.hpp>
 #include "KansEditorCore/HeadlessSession.h"
+#include "KansEditorCore/SceneOperations.h"
 
 namespace Kans
 {
     class Scene;
-}
+    class RenderAssetCache;
+} // namespace Kans
 
 namespace Kans::CLI
 {
@@ -22,7 +24,11 @@ namespace Kans::CLI
         AssetsImport,
         SceneValidate,
         SceneInspect,
-        RenderFrame
+        RenderFrame,
+        Operation,
+        Read,
+        Write,
+        Batch
     };
 
     struct ToolDefinition
@@ -45,7 +51,7 @@ namespace Kans::CLI
     class HeadlessTools
     {
     public:
-        explicit HeadlessTools(const fs::path& project, bool live);
+        explicit HeadlessTools(const fs::path& project, bool live, OperationAccess access = OperationAccess::Edit);
         Json Invoke(Tool tool, const Json& arguments);
 
     private:
@@ -59,6 +65,10 @@ namespace Kans::CLI
         void SaveImportFailures() const;
 
         HeadlessSession                      m_Session;
+        std::shared_ptr<AssetManager>        m_Assets;
+        std::shared_ptr<RenderAssetCache>    m_RenderCache;
+        SceneOperations                      m_Operations;
+        OperationAccess                      m_Access;
         bool                                 m_Live;
         std::map<SourceAssetID, std::string> m_ImportFailures;
         std::map<SourceAssetID, std::string> m_SourceRevisions;

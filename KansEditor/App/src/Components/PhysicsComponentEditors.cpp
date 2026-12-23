@@ -1,3 +1,4 @@
+#include "Kans3D/Scene/SceneFields.h"
 #include <imgui.h>
 #include <cfloat>
 #include <functional>
@@ -18,7 +19,7 @@ namespace Kans::ComponentEditors
     bool PhysicsMaterialRows(PhysicsMaterialValues& values)
     {
         static const PhysicsMaterialValues defaults;
-        const char*                        modes[] = {"Average", "Minimum", "Multiply", "Maximum"};
+        auto& modes = SceneFields::modes;
         bool                               changed = false;
         changed |= PropertyGrid::Float(
             "Static friction", values.StaticFriction, 0.01f, 0.0f, 100.0f, "%.3f", &defaults.StaticFriction);
@@ -330,7 +331,7 @@ namespace Kans::ComponentEditors
         EditComponent<RigidBodyComponent>(entity, [](RigidBodyComponent& c) {
             bool        changed = false;
             const bool  dynamic = c.Type == RigidBodyType::Dynamic;
-            const char* types[] = {"Static", "Dynamic", "Kinematic"};
+            auto& types = SceneFields::types;
             if (PropertyGrid::BeginGroup("Body"))
             {
                 int       type        = int(c.Type);
@@ -345,7 +346,7 @@ namespace Kans::ComponentEditors
                         PropertyGrid::Text("Mass", "Collider volumes × densities", true);
                     else
                         changed |=
-                            PropertyGrid::Float("Mass", c.Mass, 0.05f, 0.0001f, 1.0e7f, "%.3f kg", &defaults.Mass);
+                            PropertyGrid::Float(SceneFields::RigidBodyMass.Label, c.Mass, 0.05f, SceneFields::RigidBodyMass.Lower, SceneFields::RigidBodyMass.Upper, "%.3f kg", &defaults.Mass);
                     changed |= PropertyGrid::Vec3("Center of mass", c.CenterOfMassOffset, 0.0f, 0.01f);
                 }
                 PropertyGrid::EndGroup();
@@ -355,19 +356,19 @@ namespace Kans::ComponentEditors
                 if (dynamic)
                 {
                     changed |= PropertyGrid::Float(
-                        "Linear damping", c.LinearDamping, 0.01f, 0.0f, 1000.0f, "%.3f", &defaults.LinearDamping);
+                        SceneFields::RigidBodyLinearDamping.Label, c.LinearDamping, 0.01f, SceneFields::RigidBodyLinearDamping.Lower, SceneFields::RigidBodyLinearDamping.Upper, "%.3f", &defaults.LinearDamping);
                     changed |= PropertyGrid::Float(
-                        "Angular damping", c.AngularDamping, 0.01f, 0.0f, 1000.0f, "%.3f", &defaults.AngularDamping);
+                        SceneFields::RigidBodyAngularDamping.Label, c.AngularDamping, 0.01f, SceneFields::RigidBodyAngularDamping.Lower, SceneFields::RigidBodyAngularDamping.Upper, "%.3f", &defaults.AngularDamping);
                     changed |= PropertyGrid::Float(
-                        "Gravity scale", c.GravityScale, 0.01f, -100.0f, 100.0f, "%.2f", &defaults.GravityScale);
+                        SceneFields::RigidBodyGravityScale.Label, c.GravityScale, 0.01f, SceneFields::RigidBodyGravityScale.Lower, SceneFields::RigidBodyGravityScale.Upper, "%.2f", &defaults.GravityScale);
                     changed |= PropertyGrid::Checkbox("Start awake", c.StartAwake, &defaults.StartAwake);
                 }
-                const char* detections[] = {"Discrete", "Continuous (CCD)", "Speculative"};
+                auto& detections = SceneFields::detections;
                 int         detection    = int(c.ContinuousDetection);
                 const int   ccdDefault   = int(defaults.ContinuousDetection);
                 if (PropertyGrid::Combo("Collision detection", detections, 3, detection, &ccdDefault))
                     c.ContinuousDetection = ContinuousDetectionMode(detection), changed = true;
-                const char* interpolations[] = {"None", "Interpolate"};
+                auto& interpolations = SceneFields::interpolations;
                 int         interpolation    = int(c.Interpolation);
                 const int   interpDefault    = int(defaults.Interpolation);
                 if (PropertyGrid::Combo("Interpolation", interpolations, 2, interpolation, &interpDefault))
@@ -397,11 +398,11 @@ namespace Kans::ComponentEditors
                 if (open)
                 {
                     changed |=
-                        PropertyGrid::Float("Area", c.WindArea, 0.01f, 0.0f, 1.0e4f, "%.2f m²", &defaults.WindArea);
+                        PropertyGrid::Float(SceneFields::RigidBodyWindArea.Label, c.WindArea, 0.01f, SceneFields::RigidBodyWindArea.Lower, SceneFields::RigidBodyWindArea.Upper, "%.2f m²", &defaults.WindArea);
                     changed |= PropertyGrid::Float(
-                        "Drag coefficient", c.DragCoefficient, 0.01f, 0.0f, 100.0f, "%.2f", &defaults.DragCoefficient);
+                        SceneFields::RigidBodyDragCoefficient.Label, c.DragCoefficient, 0.01f, SceneFields::RigidBodyDragCoefficient.Lower, SceneFields::RigidBodyDragCoefficient.Upper, "%.2f", &defaults.DragCoefficient);
                     changed |= PropertyGrid::Float(
-                        "Air density", c.AirDensity, 0.01f, 0.0f, 100.0f, "%.3f kg/m³", &defaults.AirDensity);
+                        SceneFields::RigidBodyAirDensity.Label, c.AirDensity, 0.01f, SceneFields::RigidBodyAirDensity.Lower, SceneFields::RigidBodyAirDensity.Upper, "%.3f kg/m³", &defaults.AirDensity);
                     PropertyGrid::EndGroup();
                 }
             }
@@ -443,7 +444,7 @@ namespace Kans::ComponentEditors
                 c.Shape.HalfHeight = std::max(0.0f, height * 0.5f - std::abs(c.Shape.Radius));
                 changed            = true;
             }
-            const char* axes[]      = {"X", "Y", "Z"};
+            auto& axes = SceneFields::axes;
             int         axis        = int(c.Shape.Direction);
             const int   axisDefault = int(defaults.Direction);
             if (PropertyGrid::Combo("Direction", axes, 3, axis, &axisDefault))
@@ -491,7 +492,7 @@ namespace Kans::ComponentEditors
             bool changed = false;
             if (PropertyGrid::BeginGroup("Shape"))
             {
-                const char* shapes[]     = {"Capsule", "Box"};
+                auto& shapes = SceneFields::shapes;
                 int         shape        = int(c.Shape);
                 const int   shapeDefault = int(defaults.Shape);
                 if (PropertyGrid::Combo("Shape", shapes, 2, shape, &shapeDefault))
@@ -499,7 +500,7 @@ namespace Kans::ComponentEditors
                 if (c.Shape == ControllerShape::Capsule)
                 {
                     changed |=
-                        PropertyGrid::Float("Radius", c.Radius, 0.01f, 0.001f, 1000.0f, "%.3f m", &defaults.Radius);
+                        PropertyGrid::Float(SceneFields::CharacterControllerRadius.Label, c.Radius, 0.01f, SceneFields::CharacterControllerRadius.Lower, SceneFields::CharacterControllerRadius.Upper, "%.3f m", &defaults.Radius);
                     float       height        = c.Height + 2.0f * c.Radius;
                     const float heightDefault = defaults.Height + 2.0f * defaults.Radius;
                     if (PropertyGrid::Float(
@@ -525,13 +526,13 @@ namespace Kans::ComponentEditors
                 if (PropertyGrid::Combo("Steeper slopes", modes, 2, mode, &modeDefault))
                     c.NonWalkable = NonWalkableMode(mode), changed = true;
                 changed |= PropertyGrid::Float(
-                    "Step offset", c.StepOffset, 0.01f, 0.0f, 100.0f, "%.3f m", &defaults.StepOffset);
+                    SceneFields::CharacterControllerStepOffset.Label, c.StepOffset, 0.01f, SceneFields::CharacterControllerStepOffset.Lower, SceneFields::CharacterControllerStepOffset.Upper, "%.3f m", &defaults.StepOffset);
                 changed |= PropertyGrid::Float(
-                    "Skin width", c.SkinWidth, 0.001f, 0.0001f, 10.0f, "%.4f m", &defaults.SkinWidth);
+                    SceneFields::CharacterControllerSkinWidth.Label, c.SkinWidth, 0.001f, SceneFields::CharacterControllerSkinWidth.Lower, SceneFields::CharacterControllerSkinWidth.Upper, "%.4f m", &defaults.SkinWidth);
                 changed |= PropertyGrid::Float(
-                    "Min move distance", c.MinMoveDistance, 0.0005f, 0.0f, 10.0f, "%.4f m", &defaults.MinMoveDistance);
+                    SceneFields::CharacterControllerMinMoveDistance.Label, c.MinMoveDistance, 0.0005f, SceneFields::CharacterControllerMinMoveDistance.Lower, SceneFields::CharacterControllerMinMoveDistance.Upper, "%.4f m", &defaults.MinMoveDistance);
                 changed |= PropertyGrid::Float(
-                    "Ground snap", c.SnapDistance, 0.01f, 0.0f, 10.0f, "%.3f m", &defaults.SnapDistance);
+                    SceneFields::CharacterControllerSnapDistance.Label, c.SnapDistance, 0.01f, SceneFields::CharacterControllerSnapDistance.Lower, SceneFields::CharacterControllerSnapDistance.Upper, "%.3f m", &defaults.SnapDistance);
                 changed |= PropertyGrid::Vec3("Up direction", c.UpDirection, defaults.UpDirection, 0.01f);
                 PropertyGrid::EndGroup();
             }
@@ -548,9 +549,9 @@ namespace Kans::ComponentEditors
                     c.PushRigidBodies = push, changed = true;
                 if (open)
                 {
-                    changed |= PropertyGrid::Float("Mass", c.Mass, 0.5f, 0.001f, 1.0e6f, "%.1f kg", &defaults.Mass);
+                    changed |= PropertyGrid::Float(SceneFields::CharacterControllerMass.Label, c.Mass, 0.5f, SceneFields::CharacterControllerMass.Lower, SceneFields::CharacterControllerMass.Upper, "%.1f kg", &defaults.Mass);
                     changed |= PropertyGrid::Float(
-                        "Force scale", c.PushForceScale, 0.01f, 0.0f, 100.0f, "%.2f", &defaults.PushForceScale);
+                        SceneFields::CharacterControllerPushForceScale.Label, c.PushForceScale, 0.01f, SceneFields::CharacterControllerPushForceScale.Lower, SceneFields::CharacterControllerPushForceScale.Upper, "%.2f", &defaults.PushForceScale);
                     PropertyGrid::EndGroup();
                 }
             }
@@ -601,13 +602,13 @@ namespace Kans::ComponentEditors
             if (PropertyGrid::BeginGroup("Mass scales", nullptr, nullptr, false))
             {
                 changed |= PropertyGrid::Float(
-                    "Inverse mass A", c.InvMassScaleA, 0.01f, 0.0f, 100.0f, "%.2f", &defaults.InvMassScaleA);
+                    SceneFields::JointInvMassScaleA.Label, c.InvMassScaleA, 0.01f, SceneFields::JointInvMassScaleA.Lower, SceneFields::JointInvMassScaleA.Upper, "%.2f", &defaults.InvMassScaleA);
                 changed |= PropertyGrid::Float(
-                    "Inverse mass B", c.InvMassScaleB, 0.01f, 0.0f, 100.0f, "%.2f", &defaults.InvMassScaleB);
+                    SceneFields::JointInvMassScaleB.Label, c.InvMassScaleB, 0.01f, SceneFields::JointInvMassScaleB.Lower, SceneFields::JointInvMassScaleB.Upper, "%.2f", &defaults.InvMassScaleB);
                 changed |= PropertyGrid::Float(
-                    "Inverse inertia A", c.InvInertiaScaleA, 0.01f, 0.0f, 100.0f, "%.2f", &defaults.InvInertiaScaleA);
+                    SceneFields::JointInvInertiaScaleA.Label, c.InvInertiaScaleA, 0.01f, SceneFields::JointInvInertiaScaleA.Lower, SceneFields::JointInvInertiaScaleA.Upper, "%.2f", &defaults.InvInertiaScaleA);
                 changed |= PropertyGrid::Float(
-                    "Inverse inertia B", c.InvInertiaScaleB, 0.01f, 0.0f, 100.0f, "%.2f", &defaults.InvInertiaScaleB);
+                    SceneFields::JointInvInertiaScaleB.Label, c.InvInertiaScaleB, 0.01f, SceneFields::JointInvInertiaScaleB.Lower, SceneFields::JointInvInertiaScaleB.Upper, "%.2f", &defaults.InvInertiaScaleB);
                 PropertyGrid::EndGroup();
             }
             const uint32_t groups      = PhysicsEditing::JointGroups(c.Type);
@@ -629,9 +630,9 @@ namespace Kans::ComponentEditors
                     changed |=
                         Degrees("Upper angle", c.HingeUpperAngle, c.HingeLowerAngle, 360.0f, &defaults.HingeUpperAngle);
                     changed |= PropertyGrid::Float(
-                        "Stiffness", c.HingeLimitStiffness, 1.0f, 0.0f, 1.0e9f, "%.1f", &defaults.HingeLimitStiffness);
+                        SceneFields::JointHingeLimitStiffness.Label, c.HingeLimitStiffness, 1.0f, SceneFields::JointHingeLimitStiffness.Lower, SceneFields::JointHingeLimitStiffness.Upper, "%.1f", &defaults.HingeLimitStiffness);
                     changed |= PropertyGrid::Float(
-                        "Damping", c.HingeLimitDamping, 0.1f, 0.0f, 1.0e9f, "%.2f", &defaults.HingeLimitDamping);
+                        SceneFields::JointHingeLimitDamping.Label, c.HingeLimitDamping, 0.1f, SceneFields::JointHingeLimitDamping.Lower, SceneFields::JointHingeLimitDamping.Upper, "%.2f", &defaults.HingeLimitDamping);
                     PropertyGrid::Text("", "Stiffness 0 is a hard limit; drag the arc's ends in the viewport", true);
                 });
             if (groups & PhysicsEditing::HingeMotor)
@@ -643,15 +644,14 @@ namespace Kans::ComponentEditors
             if (groups & PhysicsEditing::HingeSpring)
                 toggleGroup("Spring", c.HingeSpringEnabled, [&] {
                     changed |= Degrees("Target angle", c.HingeTargetAngle, -360.0f, 360.0f, &defaults.HingeTargetAngle);
-                    changed |= PropertyGrid::Float("Stiffness",
+                    changed |= PropertyGrid::Float(SceneFields::JointHingeSpringStiffness.Label,
                                                    c.HingeSpringStiffness,
                                                    1.0f,
-                                                   0.0f,
-                                                   1.0e9f,
+                                                   SceneFields::JointHingeSpringStiffness.Lower, SceneFields::JointHingeSpringStiffness.Upper,
                                                    "%.1f",
                                                    &defaults.HingeSpringStiffness);
                     changed |= PropertyGrid::Float(
-                        "Damping", c.HingeSpringDamping, 0.1f, 0.0f, 1.0e9f, "%.2f", &defaults.HingeSpringDamping);
+                        SceneFields::JointHingeSpringDamping.Label, c.HingeSpringDamping, 0.1f, SceneFields::JointHingeSpringDamping.Lower, SceneFields::JointHingeSpringDamping.Upper, "%.2f", &defaults.HingeSpringDamping);
                 });
             if (groups & PhysicsEditing::SliderLimit)
                 toggleGroup("Limit", c.SliderLimitEnabled, [&] {
@@ -669,59 +669,53 @@ namespace Kans::ComponentEditors
                                                    1.0e5f,
                                                    "%.3f m",
                                                    &defaults.SliderUpperLimit);
-                    changed |= PropertyGrid::Float("Stiffness",
+                    changed |= PropertyGrid::Float(SceneFields::JointSliderLimitStiffness.Label,
                                                    c.SliderLimitStiffness,
                                                    1.0f,
-                                                   0.0f,
-                                                   1.0e9f,
+                                                   SceneFields::JointSliderLimitStiffness.Lower, SceneFields::JointSliderLimitStiffness.Upper,
                                                    "%.1f",
                                                    &defaults.SliderLimitStiffness);
                     changed |= PropertyGrid::Float(
-                        "Damping", c.SliderLimitDamping, 0.1f, 0.0f, 1.0e9f, "%.2f", &defaults.SliderLimitDamping);
+                        SceneFields::JointSliderLimitDamping.Label, c.SliderLimitDamping, 0.1f, SceneFields::JointSliderLimitDamping.Lower, SceneFields::JointSliderLimitDamping.Upper, "%.2f", &defaults.SliderLimitDamping);
                 });
             if (groups & PhysicsEditing::SliderDrive)
                 toggleGroup("Drive", c.SliderDriveEnabled, [&] {
-                    changed |= PropertyGrid::Float("Target position",
+                    changed |= PropertyGrid::Float(SceneFields::JointSliderTargetPosition.Label,
                                                    c.SliderTargetPosition,
                                                    0.01f,
-                                                   -1.0e5f,
-                                                   1.0e5f,
+                                                   SceneFields::JointSliderTargetPosition.Lower, SceneFields::JointSliderTargetPosition.Upper,
                                                    "%.3f m",
                                                    &defaults.SliderTargetPosition);
-                    changed |= PropertyGrid::Float("Target velocity",
+                    changed |= PropertyGrid::Float(SceneFields::JointSliderTargetVelocity.Label,
                                                    c.SliderTargetVelocity,
                                                    0.01f,
-                                                   -1.0e5f,
-                                                   1.0e5f,
+                                                   SceneFields::JointSliderTargetVelocity.Lower, SceneFields::JointSliderTargetVelocity.Upper,
                                                    "%.3f m/s",
                                                    &defaults.SliderTargetVelocity);
-                    changed |= PropertyGrid::Float("Stiffness",
+                    changed |= PropertyGrid::Float(SceneFields::JointSliderDriveStiffness.Label,
                                                    c.SliderDriveStiffness,
                                                    1.0f,
-                                                   0.0f,
-                                                   1.0e9f,
+                                                   SceneFields::JointSliderDriveStiffness.Lower, SceneFields::JointSliderDriveStiffness.Upper,
                                                    "%.1f",
                                                    &defaults.SliderDriveStiffness);
                     changed |= PropertyGrid::Float(
-                        "Damping", c.SliderDriveDamping, 0.1f, 0.0f, 1.0e9f, "%.2f", &defaults.SliderDriveDamping);
+                        SceneFields::JointSliderDriveDamping.Label, c.SliderDriveDamping, 0.1f, SceneFields::JointSliderDriveDamping.Lower, SceneFields::JointSliderDriveDamping.Upper, "%.2f", &defaults.SliderDriveDamping);
                     changed |= InfiniteFloat("Max force", c.SliderDriveMaxForce, 1000.0f, "%.1f N");
                 });
             if (groups & PhysicsEditing::SphericalCone)
                 toggleGroup("Cone limit", c.SphericalLimitEnabled, [&] {
                     changed |= Degrees("Swing Y", c.SphericalYAngle, 0.0f, 179.0f, &defaults.SphericalYAngle);
                     changed |= Degrees("Swing Z", c.SphericalZAngle, 0.0f, 179.0f, &defaults.SphericalZAngle);
-                    changed |= PropertyGrid::Float("Stiffness",
+                    changed |= PropertyGrid::Float(SceneFields::JointSphericalLimitStiffness.Label,
                                                    c.SphericalLimitStiffness,
                                                    1.0f,
-                                                   0.0f,
-                                                   1.0e9f,
+                                                   SceneFields::JointSphericalLimitStiffness.Lower, SceneFields::JointSphericalLimitStiffness.Upper,
                                                    "%.1f",
                                                    &defaults.SphericalLimitStiffness);
-                    changed |= PropertyGrid::Float("Damping",
+                    changed |= PropertyGrid::Float(SceneFields::JointSphericalLimitDamping.Label,
                                                    c.SphericalLimitDamping,
                                                    0.1f,
-                                                   0.0f,
-                                                   1.0e9f,
+                                                   SceneFields::JointSphericalLimitDamping.Lower, SceneFields::JointSphericalLimitDamping.Upper,
                                                    "%.2f",
                                                    &defaults.SphericalLimitDamping);
                 });
@@ -736,11 +730,11 @@ namespace Kans::ComponentEditors
                     changed |= PropertyGrid::Float(
                         "Max distance", c.DistanceMax, 0.01f, c.DistanceMin, 1.0e5f, "%.3f m", &defaults.DistanceMax);
                 changed |= PropertyGrid::Float(
-                    "Stiffness", c.DistanceStiffness, 1.0f, 0.0f, 1.0e9f, "%.1f", &defaults.DistanceStiffness);
+                    SceneFields::JointDistanceStiffness.Label, c.DistanceStiffness, 1.0f, SceneFields::JointDistanceStiffness.Lower, SceneFields::JointDistanceStiffness.Upper, "%.1f", &defaults.DistanceStiffness);
                 changed |= PropertyGrid::Float(
-                    "Damping", c.DistanceDamping, 0.1f, 0.0f, 1.0e9f, "%.2f", &defaults.DistanceDamping);
+                    SceneFields::JointDistanceDamping.Label, c.DistanceDamping, 0.1f, SceneFields::JointDistanceDamping.Lower, SceneFields::JointDistanceDamping.Upper, "%.2f", &defaults.DistanceDamping);
                 changed |= PropertyGrid::Float(
-                    "Tolerance", c.DistanceTolerance, 0.001f, 0.0f, 10.0f, "%.3f m", &defaults.DistanceTolerance);
+                    SceneFields::JointDistanceTolerance.Label, c.DistanceTolerance, 0.001f, SceneFields::JointDistanceTolerance.Lower, SceneFields::JointDistanceTolerance.Upper, "%.3f m", &defaults.DistanceTolerance);
                 PropertyGrid::EndGroup();
             }
             if ((groups & PhysicsEditing::D6Motion) && PropertyGrid::BeginGroup("Motion"))
@@ -761,22 +755,21 @@ namespace Kans::ComponentEditors
                 changed |= PropertyGrid::Vec3("Linear lower", c.D6LinearLower, defaults.D6LinearLower, 0.01f);
                 changed |= PropertyGrid::Vec3("Linear upper", c.D6LinearUpper, defaults.D6LinearUpper, 0.01f);
                 changed |= PropertyGrid::Float(
-                    "Linear stiffness", c.D6LinearStiffness, 1.0f, 0.0f, 1.0e9f, "%.1f", &defaults.D6LinearStiffness);
+                    SceneFields::JointD6LinearStiffness.Label, c.D6LinearStiffness, 1.0f, SceneFields::JointD6LinearStiffness.Lower, SceneFields::JointD6LinearStiffness.Upper, "%.1f", &defaults.D6LinearStiffness);
                 changed |= PropertyGrid::Float(
-                    "Linear damping", c.D6LinearDamping, 0.1f, 0.0f, 1.0e9f, "%.2f", &defaults.D6LinearDamping);
+                    SceneFields::JointD6LinearDamping.Label, c.D6LinearDamping, 0.1f, SceneFields::JointD6LinearDamping.Lower, SceneFields::JointD6LinearDamping.Upper, "%.2f", &defaults.D6LinearDamping);
                 changed |= Degrees("Twist lower", c.D6TwistLower, -360.0f, c.D6TwistUpper, &defaults.D6TwistLower);
                 changed |= Degrees("Twist upper", c.D6TwistUpper, c.D6TwistLower, 360.0f, &defaults.D6TwistUpper);
                 changed |= Degrees("Swing Y", c.D6SwingY, 0.0f, 179.0f, &defaults.D6SwingY);
                 changed |= Degrees("Swing Z", c.D6SwingZ, 0.0f, 179.0f, &defaults.D6SwingZ);
-                changed |= PropertyGrid::Float("Angular stiffness",
+                changed |= PropertyGrid::Float(SceneFields::JointD6AngularStiffness.Label,
                                                c.D6AngularStiffness,
                                                1.0f,
-                                               0.0f,
-                                               1.0e9f,
+                                               SceneFields::JointD6AngularStiffness.Lower, SceneFields::JointD6AngularStiffness.Upper,
                                                "%.1f",
                                                &defaults.D6AngularStiffness);
                 changed |= PropertyGrid::Float(
-                    "Angular damping", c.D6AngularDamping, 0.1f, 0.0f, 1.0e9f, "%.2f", &defaults.D6AngularDamping);
+                    SceneFields::JointD6AngularDamping.Label, c.D6AngularDamping, 0.1f, SceneFields::JointD6AngularDamping.Lower, SceneFields::JointD6AngularDamping.Upper, "%.2f", &defaults.D6AngularDamping);
                 PropertyGrid::EndGroup();
             }
             if ((groups & PhysicsEditing::D6Drives) && PropertyGrid::BeginGroup("Drives", nullptr, nullptr, false))

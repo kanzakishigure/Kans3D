@@ -28,7 +28,8 @@ namespace Kans::CLI
             "KansCLI render <project> <scene> --time s --size WxH --out file.png "
             "[--camera uuid] [--quality low|medium|high|epic] [--frames n] [--settle s]\n"
             "KansCLI benchmark <project> <scene|builtin:complex> [--benchmark-* options]\n"
-            "KansCLI mcp <project>\n"
+            "KansCLI mcp <project> [--access read|edit|all]\n"
+            "KansCLI operations <project> <JSON array of {name,args}> [--access read|edit|all]\n"
             "Benchmark options\n"
             "  --benchmark-resolution WxH --benchmark-quality LEVEL --benchmark-start SECONDS\n"
             "  --benchmark-frames N --benchmark-warmup N --benchmark-frames-in-flight N\n"
@@ -65,6 +66,7 @@ namespace Kans::CLI
 
         Json ParseValue(const Json& field, const std::string& text)
         {
+            if (field.at("type") == "object" || field.at("type") == "array") return Json::parse(text);
             if (field.at("type") == "integer" || field.at("type") == "number")
             {
                 const auto value = Json::parse(text, nullptr, false);
@@ -118,8 +120,23 @@ namespace Kans::CLI
             return parsed;
         }
 
-        Json Run(const std::vector<std::string>& args, const Output& output, bool& usage)
+        Json Run(std::vector<std::string> args, const Output& output, bool& usage)
         {
+            OperationAccess access = OperationAccess::Edit;
+            auto            option = std::find(args.begin(), args.end(), "--access");
+            if (option != args.end())
+            {
+                if (option + 1 == args.end())
+                    throw std::invalid_argument("Expected read, edit or all");
+                auto level = *(option + 1);
+                if (level == "read")
+                    access = OperationAccess::Read;
+                else if (level == "all")
+                    access = OperationAccess::Run;
+                else if (level != "edit")
+                    throw std::invalid_argument("Expected read, edit or all");
+                args.erase(option, option + 2);
+            }
             if (args.size() < 2)
                 throw std::invalid_argument("Expected a command. See --help.");
             const auto& command    = args[1];
@@ -130,12 +147,26 @@ namespace Kans::CLI
                 usage             = false;
                 return Bench(parsed);
             }
+            if (command == "operations")
+            {
+                if (args.size() != 4)
+                    throw std::invalid_argument("Expected operations <project> <JSON array of calls>");
+                auto calls = Json::parse(args[3]);
+                if (!calls.is_array())
+                    throw std::invalid_argument("Expected array");
+                usage = false;
+                HeadlessTools backend(fs::u8path(subcommand), true, access);
+                Json          rows = Json::array();
+                for (auto& call : calls)
+                    rows.push_back(backend.Invoke(Tool::Operation, call));
+                return {{"results", rows}};
+            }
             if (command == "mcp")
             {
                 if (args.size() != 3 || subcommand.rfind("--", 0) == 0)
                     throw std::invalid_argument("Expected mcp <project>");
                 usage = false;
-                HeadlessTools backend(fs::u8path(subcommand), true);
+                HeadlessTools backend(fs::u8path(subcommand), true, access);
                 ServeMcp([&](Tool tool, const Json& arguments) { return backend.Invoke(tool, arguments); }, output);
                 return nullptr;
             }
@@ -197,7 +228,7 @@ namespace Kans::CLI
             }
             CheckArguments(definition, arguments);
             usage = false;
-            HeadlessTools backend(project, false);
+            HeadlessTools backend(project, false, access);
             return backend.Invoke(tool, arguments);
         }
     } // namespace
