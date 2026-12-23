@@ -29,7 +29,7 @@ namespace Kans.Generators
             var classes = context.SyntaxProvider.CreateSyntaxProvider(
                 (node, _) => node is ClassDeclarationSyntax c && c.BaseList != null,
                 (syntax, _) => syntax.SemanticModel.GetDeclaredSymbol((ClassDeclarationSyntax)syntax.Node) as INamedTypeSymbol)
-                .Where(type => type != null && !type.IsAbstract && InheritsEntity(type)).Collect();
+                .Where(type => type != null && InheritsEntity(type)).Collect();
             var isScriptProject = context.CompilationProvider.Select((compilation, _) =>
             {
                 var entity = compilation.GetTypeByMetadataName("Kans.Entity");
@@ -56,6 +56,25 @@ namespace Kans.Generators
                     if (t.ToDisplayString() == "Kans.GameService") return true;
                 return false;
             }
+            bool Supported(INamedTypeSymbol? type)
+            {
+                if (type == null) return false;
+                string? reason = null;
+                for (var parent = type.BaseType; parent != null; parent = parent.BaseType)
+                    if (parent.ToDisplayString() == "Kans.Entity")
+                        reason = "derive from Kans.Script and override Start() and Update() instead of OnCreate() and OnUpdate(float)";
+                if (reason == null && (type.IsAbstract || type.IsGenericType)) return false;
+                if (reason == null && (type.IsFileLocal ||
+                    !type.InstanceConstructors.Any(c => c.Parameters.Length == 0 &&
+                        c.DeclaredAccessibility is Accessibility.Public or Accessibility.Internal)))
+                    reason = "use a class visible to the registry with a public or internal parameterless constructor";
+                if (reason == null) return true;
+                output.ReportDiagnostic(Diagnostic.Create(new DiagnosticDescriptor("KANS004", "Invalid script",
+                    "Cannot register {0}. {1}", "Scripting", DiagnosticSeverity.Error, true),
+                    type.Locations.FirstOrDefault(), type.Name, reason));
+                return false;
+            }
+            classes = classes.Where(Supported).ToImmutableArray();
             var services = classes.Where(Service).Select(t => t!.ToDisplayString()).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToArray();
             var names = classes.Select(c => c!.ToDisplayString()).Distinct().OrderBy(n => n, StringComparer.Ordinal).ToArray();
             var source = new StringBuilder("#nullable enable\nusing global::Kans.Interop;\nusing global::System.Text.Json.Nodes;\nusing global::System.Runtime.CompilerServices;\nnamespace Kans.Generated { public sealed class ScriptRegistry : global::Kans.Interop.IScriptRegistry {\n");
@@ -69,12 +88,6 @@ namespace Kans.Generators
             source.Append("_ => null };\n");
             var types = classes.GroupBy(c => c!.ToDisplayString()).Select(g => g.First()!).ToArray();
             new FieldEmitter(output, source).Emit(types);
-            source.Append("public bool IsLegacy(string name) => ");
-            foreach (var type in types)
-                for (var parent = type.BaseType; parent != null; parent = parent.BaseType)
-                    if (parent.ToDisplayString() == "Kans.Entity")
-                        source.Append($"name == \"{type.ToDisplayString()}\" || ");
-            source.Append("false;\n");
             var known = new System.Collections.Generic.HashSet<string> { "Kans.Script" };
             source.Append("public string? NameFor(global::System.Type type) {\n");
             foreach (var type in types)
@@ -102,7 +115,7 @@ namespace Kans.Generators
             }
             source.Append("return 0; }\n");
             source.Append("public uint CallbackMask(object target) {\n");
-            string[] callbacks = { "OnFixedUpdate", "OnCollisionEnter", "OnCollisionStay", "OnCollisionExit", "OnTriggerEnter", "OnTriggerStay", "OnTriggerExit", "OnControllerColliderHit", "OnJointBreak", "Update", "LateUpdate", "Start", "OnUpdate", "FixedUpdate" };
+            string[] callbacks = { "FixedUpdate", "OnCollisionEnter", "OnCollisionStay", "OnCollisionExit", "OnTriggerEnter", "OnTriggerStay", "OnTriggerExit", "OnControllerColliderHit", "OnJointBreak", "Update", "LateUpdate", "Start" };
             foreach (var type in types)
             {
                 uint mask = 0;

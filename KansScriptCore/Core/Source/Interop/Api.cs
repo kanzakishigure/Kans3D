@@ -131,7 +131,6 @@ namespace Kans.Interop
         string[] ServiceNames => [];
         object? Create(string name);
         string? NameFor(System.Type type);
-        bool IsLegacy(string name);
         bool Known(System.Type type);
         int Order(object target);
         bool InvokeTimeline(object target, string method, string payload) => false;

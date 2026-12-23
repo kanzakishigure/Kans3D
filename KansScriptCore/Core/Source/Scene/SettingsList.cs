@@ -101,7 +101,7 @@ public static class SettingsLists
             if (entry.Name == name) return ref list[index];
             ++index;
         }
-        throw new KeyNotFoundException(name);
+        throw new KeyNotFoundException($"No entry named '{name}'. Check the key or add the entry before looking it up.");
     }
 
     /// <summary>Captures the current offset if MaintainOffset is enabled.</summary>

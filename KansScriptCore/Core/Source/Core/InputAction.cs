@@ -162,7 +162,7 @@ public sealed class InputAction
             !float.IsFinite(b.Scale.X) || !float.IsFinite(b.Scale.Y) ||
             (uint)b.Control > (uint)InputControl.Scroll ||
             (uint)b.Code >= (b.Control switch { InputControl.Key => 350u, InputControl.Mouse => 8u, InputControl.Gamepad => 15u, _ => 1u }))
-            throw new ArgumentOutOfRangeException(nameof(b));
+            throw new ArgumentOutOfRangeException(nameof(b), "Check the control code, pad slot (0–3), finite scale and dead zone (0 inclusive to 1 exclusive).");
         return b;
     }
     public InputAction Bind(InputBinding binding)
@@ -235,9 +235,9 @@ public sealed class InputAction
     {
         using var doc = JsonDocument.Parse(text);
         var root = doc.RootElement;
-        var action = new InputAction(root.GetProperty("name").GetString() ?? throw new JsonException(),
+        var action = new InputAction(root.GetProperty("name").GetString() ?? throw new JsonException("Provide an action name."),
                                      (InputValueType)root.GetProperty("type").GetInt32());
-        if ((uint)action.Type > 2) throw new JsonException();
+        if ((uint)action.Type > 2) throw new JsonException("Choose a defined InputValueType.");
         foreach (var b in root.GetProperty("bindings").EnumerateArray())
             action.Bind(new InputBinding((InputControl)b.GetProperty("control").GetInt32(), b.GetProperty("code").GetInt32(),
                 new Vector2(b.GetProperty("x").GetSingle(), b.GetProperty("y").GetSingle()),

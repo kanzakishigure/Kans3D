@@ -6,100 +6,103 @@ namespace Kans
 {
     public partial class Entity
     {
-        private Scene.Identity? identity;
-        public ulong ID => identity?.Value ?? 0;
+        private readonly Entity? identity;
+        private readonly int hash;
+        private ulong value;
+        private bool unloaded;
+        /// <summary>Runtime identifier, or zero after destruction or scene exit.</summary>
+        public ulong ID => identity?.value ?? 0;
+
+        internal void Invalidate(bool unloading)
+        {
+            value = 0;
+            unloaded = unloading;
+        }
         private readonly Transform m_Transform;
-        private readonly Component[] wrappers;
+        private Component?[]? wrappers;
 
         public Entity() : this(0) { }
         public Entity(ulong id)
         {
-            if (id != 0) identity = Scene.IdentityFor(id);
-            // Allocate wrappers once, including for components added during play.
-            wrappers = new Component[]
-            {
-                m_Transform = new Transform { Entity = this, NativeID = ComponentIds.TransformComponent },
-                new DirectionalLight { Entity = this, NativeID = ComponentIds.DirLightComponent },
-                new PointLight { Entity = this, NativeID = ComponentIds.PointLightComponent },
-                new SpotLight { Entity = this, NativeID = ComponentIds.SpotLightComponent },
-                new AreaLight { Entity = this, NativeID = ComponentIds.AreaLightComponent },
-                new MeshRenderer { Entity = this, NativeID = ComponentIds.MeshComponent },
-                new VideoPlayer { Entity = this, NativeID = ComponentIds.VideoPlayerComponent },
-                new Volume { Entity = this, NativeID = ComponentIds.VolumeComponent },
-                new ReflectionProbe { Entity = this, NativeID = ComponentIds.ReflectionProbeComponent },
-                new IrradianceVolume { Entity = this, NativeID = ComponentIds.IrradianceVolumeComponent },
-                new FogVolume { Entity = this, NativeID = ComponentIds.FogVolumeComponent },
-                new IK { Entity = this, NativeID = ComponentIds.IKComponent },
-                new ShapeKeys { Entity = this, NativeID = ComponentIds.ShapeKeysComponent },
-                new AimConstraint { Entity = this, NativeID = ComponentIds.AimConstraintComponent },
-                new MultiParentConstraint { Entity = this, NativeID = ComponentIds.MultiParentConstraintComponent },
-                new PoseDriver { Entity = this, NativeID = ComponentIds.PoseDriverComponent },
-                new SurfaceAnchor { Entity = this, NativeID = ComponentIds.SurfaceAnchorComponent },
-                new AudioListener { Entity = this, NativeID = ComponentIds.AudioListenerComponent },
-                new AudioReverbZone { Entity = this, NativeID = ComponentIds.AudioReverbZoneComponent },
-                new GeometryCache { Entity = this, NativeID = ComponentIds.GeometryCacheComponent },
-                new MaterialParameterDrivers { Entity = this, NativeID = ComponentIds.MaterialParameterDriversComponent },
-                new MaterialComponent { Entity = this, NativeID = ComponentIds.MaterialComponent },
-                new CameraComponent { Entity = this, NativeID = ComponentIds.CameraComponent },
-                new ScriptComponent { Entity = this, NativeID = ComponentIds.ScriptComponent },
-                new AnimatorComponent { Entity = this, NativeID = ComponentIds.AnimatorComponent },
-                new TimelinePlayerComponent { Entity = this, NativeID = ComponentIds.TimelinePlayerComponent },
-                new CharacterControllerComponent { Entity = this, NativeID = ComponentIds.CharacterControllerComponent },
-                new JointComponent { Entity = this, NativeID = ComponentIds.JointComponent },
-                new RigidBodyComponent { Entity = this, NativeID = ComponentIds.RigidBodyComponent },
-                new BoxColliderComponent { Entity = this, NativeID = ComponentIds.BoxColliderComponent },
-                new SphereColliderComponent { Entity = this, NativeID = ComponentIds.SphereColliderComponent },
-                new CapsuleColliderComponent { Entity = this, NativeID = ComponentIds.CapsuleColliderComponent },
-                new MeshColliderComponent { Entity = this, NativeID = ComponentIds.MeshColliderComponent },
-                new ParticleSystemComponent { Entity = this, NativeID = ComponentIds.ParticleSystemComponent },
-                new RagdollComponent { Entity = this, NativeID = ComponentIds.RagdollComponent },
-                new VehicleComponent { Entity = this, NativeID = ComponentIds.VehicleComponent },
-                new ForceFieldComponent { Entity = this, NativeID = ComponentIds.ForceFieldComponent },
-                new WindZoneComponent { Entity = this, NativeID = ComponentIds.WindZoneComponent },
-                new ClothComponent { Entity = this, NativeID = ComponentIds.ClothComponent },
-                new SpringBoneComponent { Entity = this, NativeID = ComponentIds.SpringBoneComponent },
-                new MotionColliderComponent { Entity = this, NativeID = ComponentIds.MotionColliderComponent },
-                new AudioSource { Entity = this, NativeID = ComponentIds.AudioSourceComponent },
-                new MusicSetPlayer { Entity = this, NativeID = ComponentIds.MusicSetPlayerComponent },
-                new TextRenderer { Entity = this, NativeID = ComponentIds.TextComponent },
-                new SpriteRenderer { Entity = this, NativeID = ComponentIds.SpriteRendererComponent },
-                new UIScreenComponent { Entity = this, NativeID = ComponentIds.UIScreenComponent },
-                new UIWorldComponent { Entity = this, NativeID = ComponentIds.UIWorldComponent },
-            };
+            value = id;
+            hash = id.GetHashCode();
+            if (id != 0) identity = Scene.Register(id, this);
+            m_Transform = new Transform { Entity = this, NativeID = ComponentIds.TransformComponent };
         }
 
-        protected virtual void OnCreate() { }
-        protected virtual void OnUpdate(float ts) { }
-        protected virtual void OnDestroy() { }
-        protected virtual void OnFixedUpdate(float dt) { }
-        /// <summary>Physics callbacks run after each fixed step on the owning body and touching collider entities with scripts,
-        /// once per entity per body pair. Contact spans and other-entity wrappers are borrowed for the callback; copy IDs to retain them.</summary>
-        protected virtual void OnCollisionEnter(Collision collision) { }
-        protected virtual void OnCollisionStay(Collision collision) { }
-        protected virtual void OnCollisionExit(Collision collision) { }
-        /// <summary>Other is the opposing body. This wrapper is reused and is valid only during the callback; retain other.ID instead.</summary>
-        protected virtual void OnTriggerEnter(Entity other) { }
-        protected virtual void OnTriggerStay(Entity other) { }
-        protected virtual void OnTriggerExit(Entity other) { }
-        /// <summary>Hit entity wrappers are reused; retain IDs to store a hit beyond this callback.</summary>
-        protected virtual void OnControllerColliderHit(ControllerColliderHit hit) { }
-        protected virtual void OnJointBreak(Joint joint) { }
-        internal void ControllerHit(ControllerColliderHit hit) => OnControllerColliderHit(hit);
-        internal void InvokeJointBreak(Joint joint) => OnJointBreak(joint);
-        internal void FixedUpdate(float dt)
+        private static readonly Func<Component>[] factories =
         {
-            Time.Step = dt;
-            try { OnFixedUpdate(dt); }
-            finally { Time.Step = null; }
+            static () => new Transform { NativeID = ComponentIds.TransformComponent },
+            static () => new DirectionalLight { NativeID = ComponentIds.DirLightComponent },
+            static () => new PointLight { NativeID = ComponentIds.PointLightComponent },
+            static () => new SpotLight { NativeID = ComponentIds.SpotLightComponent },
+            static () => new AreaLight { NativeID = ComponentIds.AreaLightComponent },
+            static () => new MeshRenderer { NativeID = ComponentIds.MeshComponent },
+            static () => new VideoPlayer { NativeID = ComponentIds.VideoPlayerComponent },
+            static () => new Volume { NativeID = ComponentIds.VolumeComponent },
+            static () => new ReflectionProbe { NativeID = ComponentIds.ReflectionProbeComponent },
+            static () => new IrradianceVolume { NativeID = ComponentIds.IrradianceVolumeComponent },
+            static () => new FogVolume { NativeID = ComponentIds.FogVolumeComponent },
+            static () => new IK { NativeID = ComponentIds.IKComponent },
+            static () => new ShapeKeys { NativeID = ComponentIds.ShapeKeysComponent },
+            static () => new AimConstraint { NativeID = ComponentIds.AimConstraintComponent },
+            static () => new MultiParentConstraint { NativeID = ComponentIds.MultiParentConstraintComponent },
+            static () => new PoseDriver { NativeID = ComponentIds.PoseDriverComponent },
+            static () => new SurfaceAnchor { NativeID = ComponentIds.SurfaceAnchorComponent },
+            static () => new AudioListener { NativeID = ComponentIds.AudioListenerComponent },
+            static () => new AudioReverbZone { NativeID = ComponentIds.AudioReverbZoneComponent },
+            static () => new GeometryCache { NativeID = ComponentIds.GeometryCacheComponent },
+            static () => new MaterialParameterDrivers { NativeID = ComponentIds.MaterialParameterDriversComponent },
+            static () => new MaterialComponent { NativeID = ComponentIds.MaterialComponent },
+            static () => new Camera { NativeID = ComponentIds.CameraComponent },
+            static () => new ScriptComponent { NativeID = ComponentIds.ScriptComponent },
+            static () => new Animator { NativeID = ComponentIds.AnimatorComponent },
+            static () => new TimelinePlayer { NativeID = ComponentIds.TimelinePlayerComponent },
+            static () => new CharacterController { NativeID = ComponentIds.CharacterControllerComponent },
+            static () => new Joint { NativeID = ComponentIds.JointComponent },
+            static () => new Rigidbody { NativeID = ComponentIds.RigidBodyComponent },
+            static () => new BoxCollider { NativeID = ComponentIds.BoxColliderComponent },
+            static () => new SphereCollider { NativeID = ComponentIds.SphereColliderComponent },
+            static () => new CapsuleCollider { NativeID = ComponentIds.CapsuleColliderComponent },
+            static () => new MeshCollider { NativeID = ComponentIds.MeshColliderComponent },
+            static () => new ParticleSystem { NativeID = ComponentIds.ParticleSystemComponent },
+            static () => new Ragdoll { NativeID = ComponentIds.RagdollComponent },
+            static () => new Vehicle { NativeID = ComponentIds.VehicleComponent },
+            static () => new ForceField { NativeID = ComponentIds.ForceFieldComponent },
+            static () => new WindZone { NativeID = ComponentIds.WindZoneComponent },
+            static () => new Cloth { NativeID = ComponentIds.ClothComponent },
+            static () => new SpringBone { NativeID = ComponentIds.SpringBoneComponent },
+            static () => new MotionCollider { NativeID = ComponentIds.MotionColliderComponent },
+            static () => new AudioSource { NativeID = ComponentIds.AudioSourceComponent },
+            static () => new MusicSetPlayer { NativeID = ComponentIds.MusicSetPlayerComponent },
+            static () => new TextRenderer { NativeID = ComponentIds.TextComponent },
+            static () => new SpriteRenderer { NativeID = ComponentIds.SpriteRendererComponent },
+            static () => new UIScreenComponent { NativeID = ComponentIds.UIScreenComponent },
+            static () => new UIWorldComponent { NativeID = ComponentIds.UIWorldComponent },
+        };
+
+        private static class Matches<T>
+        {
+            internal static readonly (int Slot, uint Id)[] Slots = Resolve();
+            private static (int, uint)[] Resolve()
+            {
+                var slots = new List<(int, uint)>();
+                for (int n = 0; n < factories.Length; ++n)
+                    if (prototypes[n] is T) slots.Add((n, prototypes[n].NativeID));
+                return slots.ToArray();
+            }
         }
-        internal void PhysicsEvent(int phase, Collision collision)
-        { if (phase == 0) OnCollisionEnter(collision); else if (phase == 1) OnCollisionStay(collision); else OnCollisionExit(collision); }
-        internal void TriggerEvent(int phase, Entity other)
-        { if (phase == 0) OnTriggerEnter(other); else if (phase == 1) OnTriggerStay(other); else OnTriggerExit(other); }
-        internal void Attach(ulong id) { identity = Scene.IdentityFor(id); }
-        internal void Create() => OnCreate();
-        internal void Update(float ts) => OnUpdate(ts);
-        internal void DestroyScript() => OnDestroy();
+        private static readonly Component[] prototypes = Array.ConvertAll(factories, make => make());
+
+        private Component Wrapper(int slot)
+        {
+            if (slot == 0) return m_Transform;
+            wrappers ??= new Component?[factories.Length];
+            if (wrappers[slot] is { } existing) return existing;
+            var component = factories[slot]();
+            component.Entity = this;
+            return wrappers[slot] = component;
+        }
 
         /// <summary>Sets a runtime shader parameter on this rendered instance. Set it on the model root;
         /// it applies to all draws of that instance root, without changing the shared material.
@@ -148,19 +151,19 @@ namespace Kans
 
         private T? Collect<T>(List<T>? results = null) where T : class
         {
-            bool known = false;
-            foreach (var wrapper in wrappers)
+            var slots = Matches<T>.Slots;
+            foreach (var (slot, id) in slots)
             {
-                if (wrapper is not T match) continue;
-                known = true;
-                if (!InternalCalls.HasComponent(ID, wrapper.NativeID)) continue;
+                if (!InternalCalls.HasComponent(ID, id)) continue;
+                var match = (T)(object)Wrapper(slot);
                 if (results == null) return match;
                 results.Add(match);
             }
-            return Interop.Host.Find<T>(ID, results, known);
+            return Interop.Host.Find<T>(ID, results, slots.Length != 0);
         }
 
         public bool HasComponent<T>() where T : class => GetComponent<T>() != null;
+        /// <summary>Returns the first matching native component or script, including disabled scripts, or null if absent.</summary>
         public T? GetComponent<T>() where T : class => Collect<T>();
         public bool TryGetComponent<T>([System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out T? result) where T : class => (result = Collect<T>()) != null;
         public void GetComponents<T>(List<T> results) where T : class
@@ -195,69 +198,19 @@ namespace Kans
         }
         public unsafe T AddComponent<T>() where T : Component, new()
         {
-            uint type = ComponentType<T>.ID;
+            var slots = Matches<T>.Slots;
+            uint type = slots.Length == 1 ? slots[0].Id : 0;
             if (type == 0) return Interop.Host.Add<T>(this);
             if (InternalCalls.Api.AddComponent(ID, type) <= 0)
                 throw new InvalidOperationException($"Cannot add {typeof(T).Name} to entity {ID}.");
             return GetComponent<T>()!;
         }
         internal bool PendingDestroy;
+        /// <summary>Queues removal of the entity and its descendants after callbacks finish.</summary>
         public unsafe void Destroy()
         {
             if (InternalCalls.Api.DestroyEntity(ID) > 0)
                 Scene.Resolve(ID)!.PendingDestroy = true;
         }
-    }
-
-    internal static class ComponentType<T>
-    {
-        internal static readonly uint ID = (typeof(T) == typeof(Transform) || typeof(T) == typeof(TransformComponent)) ? ComponentIds.TransformComponent :
-            typeof(T) == typeof(DirectionalLight) ? ComponentIds.DirLightComponent :
-            typeof(T) == typeof(PointLight) ? ComponentIds.PointLightComponent :
-            typeof(T) == typeof(SpotLight) ? ComponentIds.SpotLightComponent :
-            typeof(T) == typeof(AreaLight) ? ComponentIds.AreaLightComponent :
-            typeof(T) == typeof(MeshRenderer) ? ComponentIds.MeshComponent :
-            typeof(T) == typeof(VideoPlayer) ? ComponentIds.VideoPlayerComponent :
-            typeof(T) == typeof(Volume) ? ComponentIds.VolumeComponent :
-            typeof(T) == typeof(ReflectionProbe) ? ComponentIds.ReflectionProbeComponent :
-            typeof(T) == typeof(IrradianceVolume) ? ComponentIds.IrradianceVolumeComponent :
-            typeof(T) == typeof(FogVolume) ? ComponentIds.FogVolumeComponent :
-            typeof(T) == typeof(IK) ? ComponentIds.IKComponent :
-            typeof(T) == typeof(ShapeKeys) ? ComponentIds.ShapeKeysComponent :
-            typeof(T) == typeof(AimConstraint) ? ComponentIds.AimConstraintComponent :
-            typeof(T) == typeof(MultiParentConstraint) ? ComponentIds.MultiParentConstraintComponent :
-            typeof(T) == typeof(PoseDriver) ? ComponentIds.PoseDriverComponent :
-            typeof(T) == typeof(SurfaceAnchor) ? ComponentIds.SurfaceAnchorComponent :
-            typeof(T) == typeof(AudioListener) ? ComponentIds.AudioListenerComponent :
-            typeof(T) == typeof(AudioReverbZone) ? ComponentIds.AudioReverbZoneComponent :
-            typeof(T) == typeof(GeometryCache) ? ComponentIds.GeometryCacheComponent :
-            typeof(T) == typeof(MaterialParameterDrivers) ? ComponentIds.MaterialParameterDriversComponent :
-            typeof(T) == typeof(MaterialComponent) ? ComponentIds.MaterialComponent :
-            (typeof(T) == typeof(Camera) || typeof(T) == typeof(CameraComponent)) ? ComponentIds.CameraComponent :
-            typeof(T) == typeof(ScriptComponent) ? ComponentIds.ScriptComponent :
-            (typeof(T) == typeof(Animator) || typeof(T) == typeof(AnimatorComponent)) ? ComponentIds.AnimatorComponent :
-            (typeof(T) == typeof(TimelinePlayer) || typeof(T) == typeof(TimelinePlayerComponent)) ? ComponentIds.TimelinePlayerComponent :
-            (typeof(T) == typeof(CharacterController) || typeof(T) == typeof(CharacterControllerComponent)) ? ComponentIds.CharacterControllerComponent :
-            (typeof(T) == typeof(Joint) || typeof(T) == typeof(JointComponent)) ? ComponentIds.JointComponent :
-            (typeof(T) == typeof(Rigidbody) || typeof(T) == typeof(RigidBodyComponent)) ? ComponentIds.RigidBodyComponent :
-            (typeof(T) == typeof(BoxCollider) || typeof(T) == typeof(BoxColliderComponent)) ? ComponentIds.BoxColliderComponent :
-            (typeof(T) == typeof(SphereCollider) || typeof(T) == typeof(SphereColliderComponent)) ? ComponentIds.SphereColliderComponent :
-            (typeof(T) == typeof(CapsuleCollider) || typeof(T) == typeof(CapsuleColliderComponent)) ? ComponentIds.CapsuleColliderComponent :
-            (typeof(T) == typeof(MeshCollider) || typeof(T) == typeof(MeshColliderComponent)) ? ComponentIds.MeshColliderComponent :
-            (typeof(T) == typeof(ParticleSystem) || typeof(T) == typeof(ParticleSystemComponent)) ? ComponentIds.ParticleSystemComponent :
-            (typeof(T) == typeof(Ragdoll) || typeof(T) == typeof(RagdollComponent)) ? ComponentIds.RagdollComponent :
-            (typeof(T) == typeof(Vehicle) || typeof(T) == typeof(VehicleComponent)) ? ComponentIds.VehicleComponent :
-            (typeof(T) == typeof(ForceField) || typeof(T) == typeof(ForceFieldComponent)) ? ComponentIds.ForceFieldComponent :
-            (typeof(T) == typeof(WindZone) || typeof(T) == typeof(WindZoneComponent)) ? ComponentIds.WindZoneComponent :
-            (typeof(T) == typeof(Cloth) || typeof(T) == typeof(ClothComponent)) ? ComponentIds.ClothComponent :
-            (typeof(T) == typeof(SpringBone) || typeof(T) == typeof(SpringBoneComponent)) ? ComponentIds.SpringBoneComponent :
-            (typeof(T) == typeof(MotionCollider) || typeof(T) == typeof(MotionColliderComponent)) ? ComponentIds.MotionColliderComponent :
-            typeof(T) == typeof(AudioSource) ? ComponentIds.AudioSourceComponent :
-            typeof(T) == typeof(MusicSetPlayer) ? ComponentIds.MusicSetPlayerComponent :
-            (typeof(T) == typeof(TextRenderer) || typeof(T) == typeof(TextComponent)) ? ComponentIds.TextComponent :
-            (typeof(T) == typeof(SpriteRenderer) || typeof(T) == typeof(SpriteRendererComponent)) ? ComponentIds.SpriteRendererComponent :
-            typeof(T) == typeof(UIScreenComponent) ? ComponentIds.UIScreenComponent :
-            typeof(T) == typeof(UIWorldComponent) ? ComponentIds.UIWorldComponent :
-            0;
     }
 }

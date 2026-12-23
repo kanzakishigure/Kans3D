@@ -5,7 +5,7 @@ using Kans.Interop;
 
 namespace Kans
 {
-    public enum RigidBodyType { Static, Dynamic, Kinematic }
+    public enum RigidbodyType { Static, Dynamic, Kinematic }
     public enum ForceMode { Force, Impulse, VelocityChange, Acceleration }
     public enum QueryTriggerInteraction : uint { UseGlobal, Ignore, Collide }
     public enum CapsuleAxis { X, Y, Z }
@@ -93,7 +93,7 @@ namespace Kans
         public float AirDensity { get => RenderAccess.Read<float>(this, 11); set => RenderAccess.Write(this, 11, System.Math.Clamp(RenderAccess.Finite(value), 0f, 100f)); }
         public uint Layer { get => RenderAccess.Read<uint>(this, 12); set => RenderAccess.Write(this, 12, System.Math.Clamp(RenderAccess.Finite(value), 0u, 31u)); }
         public bool AffectedByFields { get=>PhysicsCalls.Read(Entity.ID,97).Integer!=0;set=>PhysicsCalls.Write(Entity.ID,97,new(){Integer=value?1:0}); }
-        public RigidBodyType Type { get => (RigidBodyType)PhysicsCalls.Read(Entity.ID,10).Integer; set => PhysicsCalls.Write(Entity.ID,10,new(){Integer=(long)value}); }
+        public RigidbodyType Type { get => (RigidbodyType)PhysicsCalls.Read(Entity.ID,10).Integer; set => PhysicsCalls.Write(Entity.ID,10,new(){Integer=(long)value}); }
         public float Mass { get => PhysicsCalls.Read(Entity.ID,11).X; set => PhysicsCalls.Write(Entity.ID,11,new(){X=value}); }
         public float LinearDamping { get => PhysicsCalls.Read(Entity.ID,12).X; set => PhysicsCalls.Write(Entity.ID,12,new(){X=value}); }
         public float AngularDamping { get => PhysicsCalls.Read(Entity.ID,13).X; set => PhysicsCalls.Write(Entity.ID,13,new(){X=value}); }
@@ -114,7 +114,6 @@ namespace Kans
         public void Sleep() => PhysicsCalls.Write(Entity.ID,25,default,1);
         public void WakeUp() => PhysicsCalls.Write(Entity.ID,25,default,0);
     }
-    public class RigidBodyComponent : Rigidbody { }
     public abstract class Collider : Component
     {
         /// <summary>Inline acoustic material, bands 0 to 2. Edits rebuild the collider.</summary>
@@ -166,10 +165,6 @@ namespace Kans
         public string Mesh { get=>PhysicsCalls.Asset(Read(14)); set=>Write(14,default,value); }
         public uint Section { get=>(uint)Read(15).Integer; set=>Write(15,new(){Integer=value}); }
     }
-    public class BoxColliderComponent : BoxCollider { }
-    public class SphereColliderComponent : SphereCollider { }
-    public class CapsuleColliderComponent : CapsuleCollider { }
-    public class MeshColliderComponent : MeshCollider { }
     public static unsafe class LayerMask
     {
         public static uint GetMask(params string[] names)

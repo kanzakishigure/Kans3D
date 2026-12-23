@@ -101,7 +101,7 @@ public static class Timer
     internal static TimerHandle Start(double seconds, Action action, bool real, PlayContext context, bool repeat)
     {
         if (!double.IsFinite(seconds) || seconds < 0 || (repeat && seconds == 0))
-            throw new ArgumentOutOfRangeException(nameof(seconds));
+            throw new ArgumentOutOfRangeException(nameof(seconds), "Use a finite, nonnegative delay and a positive repeat interval.");
         var handle = new TimerHandle();
         Scheduler.Schedule(new(default, delay: seconds, real: real), action, context,
             handle, repeat ? seconds : 0);
@@ -200,6 +200,7 @@ internal static class Scheduler
     private static readonly Dictionary<PlayContext, List<Job>> posts = new();
     private static long sequence;
     private static Job running;
+    private static Time.Snapshot phaseClock;
     private static double Now(Time.Snapshot clock, bool real) => real ? clock.Unscaled : clock.Seconds;
 
     internal static void Schedule(Wait.Awaitable wait, Action action, PlayContext owner,
@@ -223,7 +224,7 @@ internal static class Scheduler
         }
         if (timer == null && owner.Label != null && action.Target is Task task)
             taskOwners.TryAdd(task, owner.Label);
-        var clock = Time.Read();
+        var clock = running.Run != null && !wait.Delay.HasValue ? phaseClock : Time.Read();
         double start = Now(clock, wait.Real);
         if (timer == null && running.Timer == null && running.Owner == owner &&
             running.Waiter.Delay > 0 && running.Waiter.Real == wait.Real)
@@ -282,8 +283,8 @@ internal static class Scheduler
     }
     private static int Compare(LinkedListNode<Job> left, LinkedListNode<Job> right)
     {
-        var a = left.Value;
-        var b = right.Value;
+        ref readonly var a = ref left.ValueRef;
+        ref readonly var b = ref right.ValueRef;
         int order = a.Owner.Order.CompareTo(b.Owner.Order);
         return order != 0 ? order : a.Sequence.CompareTo(b.Sequence);
     }
@@ -327,7 +328,13 @@ internal static class Scheduler
             }
         }
         pending.RemoveRange(keep, pending.Count - keep);
-        ready.Sort(Compare);
+        phaseClock = clock;
+        for (int n = 1; n < ready.Count; ++n)
+            if (Compare(ready[n - 1], ready[n]) > 0)
+            {
+                ready.Sort(Compare);
+                break;
+            }
         for (int n = 0; n < ready.Count; ++n)
         {
             var job = ready[n].Value;

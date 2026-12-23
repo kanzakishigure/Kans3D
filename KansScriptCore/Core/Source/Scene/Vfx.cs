@@ -63,7 +63,6 @@ namespace Kans
         public void SetColor(string name,Vector4 value)=>Call(Entity.ID,10,new(){X=value.X,Y=value.Y,Z=value.Z,W=value.W},name,6);
         public Vector4 GetColor(string name){var v=Call(Entity.ID,11,default,name,6);return new(v.X,v.Y,v.Z,v.W);}
     }
-    public class ParticleSystemComponent : ParticleSystem { }
     public static class Vfx
     {
         public static unsafe Entity SpawnSystemAtLocation(string asset,Vector3 position,Quaternion rotation,bool autoDestroy=true)

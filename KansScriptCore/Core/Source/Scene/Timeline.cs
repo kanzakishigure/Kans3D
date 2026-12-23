@@ -47,7 +47,6 @@ namespace Kans
             remove => TimelineEvents.Remove(Entity.ID, value);
         }
     }
-    public class TimelinePlayerComponent : TimelinePlayer { }
     public static class Timeline
     {
         /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
@@ -92,10 +91,11 @@ namespace Kans
             for (int index = 0; InternalCalls.Api.ReadTimelineEvent(index, &data, 0, null, 0) > 0; ++index)
             {
                 var name = Read(index, 0, ref data); var payload = Read(index, 1, ref data); var method = Read(index, 2, ref data);
-                foreach (var s in s_Subscriptions.ToArray())
+                foreach (var node in s_Subscriptions.Snapshot())
                 {
+                    var s = node.Value;
                     if (!UI.Playing) return;
-                    if ((s.Entity != 0 && s.Entity != data.Player) || !s_Subscriptions.Contains(s)) continue;
+                    if ((s.Entity != 0 && s.Entity != data.Player) || node.List == null) continue;
                     using var scope = new UI.ScriptScope(s.Owner);
                     try {
                         if (data.Finished != 0 && s.Handler is System.Action done) done();

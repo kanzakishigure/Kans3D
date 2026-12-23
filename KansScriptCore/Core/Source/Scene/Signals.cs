@@ -49,16 +49,19 @@ internal sealed class Subscriptions<T>
 {
     private readonly LinkedList<T> items = new();
     private readonly Dictionary<LinkedListNode<T>, Action> removals = new();
+    private LinkedListNode<T>[]? snapshot;
     internal int Count => items.Count;
     internal void Add(T value, Action? changed = null)
     {
         var owner = Scheduler.Current;
         if (owner.Closed) return;
         var node = items.AddLast(value);
+        snapshot = null;
         void Remove()
         {
             if (node.List == null) return;
             items.Remove(node);
+            snapshot = null;
             removals.Remove(node);
             owner.Subscriptions?.Remove(Remove);
             changed?.Invoke();
@@ -70,17 +73,14 @@ internal sealed class Subscriptions<T>
     {
         while (items.First is { } node) removals[node]();
     }
-    internal bool Contains(T value) => items.Contains(value);
-    internal T[] ToArray()
+    internal LinkedListNode<T>[] Snapshot()
     {
-        var array = new T[Count];
-        items.CopyTo(array, 0);
-        return array;
-    }
-    internal void RemoveLast(Predicate<T> match)
-    {
-        for (var node = items.Last; node != null; node = node.Previous)
-            if (match(node.Value)) { removals[node](); return; }
+        if (snapshot != null) return snapshot;
+        var result = new LinkedListNode<T>[Count];
+        int index = 0;
+        for (var node = items.First; node != null; node = node.Next)
+            result[index++] = node;
+        return snapshot = result;
     }
     internal void Remove(Delegate handler, Predicate<T> matches, Func<T, Delegate> callback)
     {
@@ -110,24 +110,26 @@ internal sealed class Subscriptions<T>
 internal sealed class Signal<T>
 {
     private sealed record Entry(PlayContext Owner, Action<T> Callback);
-    private readonly Subscriptions<Entry> entries = new();
-    internal bool Any => entries.Count != 0;
+    private Subscriptions<Entry>? entries;
+    internal bool Any => entries?.Count > 0;
     internal void Add(Action<T> action, Action? changed = null)
     {
         Scheduler.RequireMainThread();
-        foreach (Action<T> part in action.GetInvocationList()) entries.Add(new(Scheduler.Current, part), changed);
+        foreach (Action<T> part in action.GetInvocationList()) (entries ??= new()).Add(new(Scheduler.Current, part), changed);
     }
     internal void Remove(Action<T> action)
     {
         Scheduler.RequireMainThread();
-        entries.RemoveLast(e => e.Callback == action);
+        entries?.Remove(action, static _ => true, static e => e.Callback);
     }
-    internal void Clear() => entries.Clear();
+    internal void Clear() => entries?.Clear();
     internal void Invoke(T value)
     {
-        foreach (var entry in entries.ToArray())
+        if (entries == null || entries.Count == 0) return;
+        foreach (var node in entries.Snapshot())
         {
-            if (entry.Owner.Closed || !entries.Contains(entry)) continue;
+            var entry = node.Value;
+            if (entry.Owner.Closed || node.List == null) continue;
             using var scope = new UI.ScriptScope(entry.Owner);
             try { entry.Callback(value); }
             catch (Exception ex) { Host.Report(entry.Owner.Handle, ex, disable: false); }

@@ -6,7 +6,7 @@ using Kans.Interop;
 
 namespace Kans
 {
-    public static unsafe class InternalCalls
+    internal static unsafe class InternalCalls
     {
         internal static NativeApi Api;
         internal static bool HasComponent(ulong id, uint type) => Api.HasComponent(id, type) != 0;
@@ -15,12 +15,6 @@ namespace Kans
         internal static Vector3 GetRotation(ulong id) { Vector3 v = default; Api.GetRotation(id, &v); return v; }
         internal static void SetRotation(ulong id, Vector3 v) => Api.SetRotation(id, &v);
         internal static bool Input_IsKeyPressed(KeyCode key) => Api.IsKeyPressed((int)key) != 0;
-        public static float VectorDot(ref Vector3 a, ref Vector3 b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
-        public static void NativeLog(ref Vector3 v)
-        {
-            Span<char> text = stackalloc char[128];
-            if (text.TryWrite($"{v.X}, {v.Y}, {v.Z}", out int written)) WriteLog(0, text.Slice(0, written));
-        }
         internal static void WriteLog(int level, ReadOnlySpan<char> message)
         {
             int length = Encoding.UTF8.GetByteCount(message);

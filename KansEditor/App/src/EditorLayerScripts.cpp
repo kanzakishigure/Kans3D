@@ -33,6 +33,8 @@ namespace Game
     {
         public float Speed = 1.0f;
 
+        protected override void Start() { }
+
         protected override void Update()
         {
             Transform.Rotate(new Vector3(0, Speed * Time.DeltaTime, 0));

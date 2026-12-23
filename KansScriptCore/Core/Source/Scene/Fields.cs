@@ -25,7 +25,6 @@ public uint LayerMask {get=>(uint)Read(12).Integer;set=>Write(12,new(){Integer=(
 public FieldSystems AffectMask {get=>(FieldSystems)Read(13).Integer;set=>Write(13,new(){Integer=(long)value});}
 public uint Seed {get=>(uint)Read(14).Integer;set=>Write(14,new(){Integer=(long)value});}
 }
-public class ForceFieldComponent : ForceField { }
 public class WindZone : Component {
  private PropertyValue Read(int p)=>PhysicsCalls.Read(Entity.ID,96,p);
  private void Write(int p,PropertyValue v, [System.Runtime.CompilerServices.CallerMemberName] string name = "")=>PhysicsCalls.Write(Entity.ID,96,v,p|1024,property:name);
@@ -42,5 +41,4 @@ public Vector3 HalfExtents {get=>PhysicsCalls.V(Read(9));set=>Write(9,PhysicsCal
 public uint LayerMask {get=>(uint)Read(10).Integer;set=>Write(10,new(){Integer=(long)value});}
 public FieldSystems AffectMask {get=>(FieldSystems)Read(11).Integer;set=>Write(11,new(){Integer=(long)value});}
 }
-public class WindZoneComponent : WindZone { }
 }

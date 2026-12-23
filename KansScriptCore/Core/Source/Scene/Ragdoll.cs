@@ -34,5 +34,4 @@ namespace Kans
         public Vector3 GetBodyVelocity(string bone) => PhysicsCalls.V(Body(bone,2));
         public void ResetRagdoll() => PhysicsCalls.Write(Entity.ID,87,default,0);
     }
-    public class RagdollComponent : Ragdoll { }
 }

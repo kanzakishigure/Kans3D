@@ -36,7 +36,7 @@ namespace Kans
         }
         private static readonly Subscriptions<Subscription> s_Subscriptions = new();
         private static IReadOnlyList<UIEvent> s_Events = Array.Empty<UIEvent>();
-        /// <summary>Immutable snapshot of the frame drained before script OnUpdate. Handler mutations are delivered on the next drain.</summary>
+        /// <summary>Immutable snapshot of the frame drained before script Update. Handler mutations are delivered on the next drain.</summary>
         public static IReadOnlyList<UIEvent> Events => s_Events;
         internal readonly struct ScriptScope : IDisposable
         {
@@ -101,12 +101,13 @@ namespace Kans
             }
             s_Events = events.AsReadOnly();
             // Freeze listeners for the whole drain; additions start next frame. Removals take effect immediately.
-            var subscriptions = s_Subscriptions.ToArray();
+            var subscriptions = s_Subscriptions.Snapshot();
             foreach (var e in events)
-                foreach (var s in subscriptions)
+                foreach (var node in subscriptions)
                 {
+                    var s = node.Value;
                     if (!Playing) return;
-                    if (s.Type != e.Type || !Same(s.Widget, e.Widget) || !s_Subscriptions.Contains(s) || !s.Widget.IsValid || !e.Widget.IsCurrentEventTarget) continue;
+                    if (s.Type != e.Type || !Same(s.Widget, e.Widget) || node.List == null || !s.Widget.IsValid || !e.Widget.IsCurrentEventTarget) continue;
                     using var scope = new ScriptScope(s.Owner);
                     try
                     {

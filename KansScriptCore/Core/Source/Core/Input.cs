@@ -156,7 +156,7 @@ namespace Kans
         public int Index { get; }
         public Gamepad(int index)
         {
-            if ((uint)index >= 4) throw new ArgumentOutOfRangeException(nameof(index));
+            if ((uint)index >= 4) throw new ArgumentOutOfRangeException(nameof(index), "Choose a gamepad slot from 0 to 3.");
             Index = index;
         }
         private bool State(int query, int button) => Input.Query(query, 358 + Index * 16 + button) != 0;
@@ -172,26 +172,35 @@ namespace Kans
     }
     static public class Input
     {
-        public static event Action<Gamepad>? GamepadConnected;
-        public static event Action<Gamepad>? GamepadDisconnected;
-        internal static void ClearEvents() { GamepadConnected = GamepadDisconnected = null; }
-        private static void Notify(Action<Gamepad>? handlers, Gamepad pad)
+        private static readonly Signal<Gamepad> connected = new(), disconnected = new();
+
+        /// <summary>Raised on the play thread when a pad becomes available.</summary>
+        public static event Action<Gamepad> GamepadConnected
         {
-            if (handlers == null) return;
-            foreach (Action<Gamepad> subscriber in handlers.GetInvocationList())
-            {
-                try { subscriber(pad); }
-                catch (Exception error) { Log.Error(error.ToString()); }
-            }
+            add => connected.Add(value);
+            remove => connected.Remove(value);
         }
+        /// <summary>Raised when a pad is removed. Its index identifies the vacated slot.</summary>
+        public static event Action<Gamepad> GamepadDisconnected
+        {
+            add => disconnected.Add(value);
+            remove => disconnected.Remove(value);
+        }
+        /// <summary>Waits for the first connection, returning the pad on the play thread.</summary>
+        public static System.Threading.Tasks.Task<Gamepad> GamepadConnectedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<Gamepad>(h => GamepadConnected += h, h => GamepadConnected -= h, token);
+        /// <summary>Waits for the first disconnection, returning the vacated slot.</summary>
+        public static System.Threading.Tasks.Task<Gamepad> GamepadDisconnectedAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen<Gamepad>(h => GamepadDisconnected += h, h => GamepadDisconnected -= h, token);
+
         internal static void DispatchConnections()
         {
-            if (GamepadConnected == null && GamepadDisconnected == null) return;
+            if (!connected.Any && !disconnected.Any) return;
             for (int i=0;i<4;i++)
             {
                 var pad = new Gamepad(i);
-                if (pad.ConnectedThisFrame) Notify(GamepadConnected,pad);
-                if (pad.DisconnectedThisFrame) Notify(GamepadDisconnected,pad);
+                if (pad.ConnectedThisFrame) connected.Invoke(pad);
+                if (pad.DisconnectedThisFrame) disconnected.Invoke(pad);
             }
         }
         internal static unsafe int Query(int query, int button)
@@ -220,9 +229,9 @@ namespace Kans
         // The mouse over the game view this frame: position in game-view pixels (origin top-left,
         // Y down), the movement since the previous frame, and this frame's wheel (Y vertical,
         // X horizontal). All zero outside play.
-        public static Vector2 GetMousePosition() => Mouse(0);
-        public static Vector2 GetMouseDelta() => Mouse(1);
-        public static Vector2 GetMouseScroll() => Mouse(2);
+        public static Vector2 MousePosition => Mouse(0);
+        public static Vector2 MouseDelta => Mouse(1);
+        public static Vector2 MouseScroll => Mouse(2);
         public static unsafe bool IsMouseButtonPressed(MouseButton button)
         {
             Interop.PropertyValue value = default;

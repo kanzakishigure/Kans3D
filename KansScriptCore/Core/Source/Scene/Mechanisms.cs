@@ -17,7 +17,7 @@ namespace Kans
         internal ControllerColliderHit(Entity collider,Entity body,Vector3 point,Vector3 normal,Vector3 direction,float length)
         { Collider=collider;Body=body;Point=point;Normal=normal;MoveDirection=direction;MoveLength=length; }
     }
-    /// <summary>Gravity-free kinematic movement. Prefer OnFixedUpdate. OnUpdate moves immediately using frame dt;
+    /// <summary>Gravity-free kinematic movement. Prefer FixedUpdate. Update moves immediately using frame dt;
     /// interpolation cannot roll it back. Settings use world units; Height is the capsule cylindrical height.
     /// UpDirection and Center are world-space. Resize preserves the foot position; box resize takes full height.</summary>
     public unsafe class CharacterController : Component
@@ -65,7 +65,6 @@ namespace Kans
         { PropertyValue v=new(){X=height};PhysicsCalls.Check(InternalCalls.Api.PhysicsCommand(Entity.ID,op,0,&v,null,null));return v.Integer!=0; }
         public void Teleport(Vector3 position) {m_GravityVelocity=default;PhysicsCalls.Write(Entity.ID,54,PhysicsCalls.V(position),0);}
     }
-    public class CharacterControllerComponent : CharacterController { }
     /// <summary>Joint entity world transform captures both local frames. Editing that transform during play
     /// recaptures frames; body actor replacements preserve them. Angles are degrees; angular velocities are radians/s.
     /// BodyA null resolves the nearest rigid body on this entity or ancestors; BodyB null anchors to the world.</summary>
@@ -155,5 +154,4 @@ namespace Kans
         public Vector3 CurrentTorque => PhysicsCalls.V(PhysicsCalls.Read(Entity.ID,64));
         public void Reset() => PhysicsCalls.Write(Entity.ID,61,default,0);
     }
-    public class JointComponent : Joint { }
 }

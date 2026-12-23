@@ -52,5 +52,4 @@ namespace Kans
         /// <summary>Restores particle positions on the next simulation step and clears their velocities.</summary>
         public void Reset() => PhysicsCalls.Write(Entity.ID,75,default,0);
     }
-    public class ClothComponent : Cloth { }
 }

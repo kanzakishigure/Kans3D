@@ -2,31 +2,25 @@ using System;
 
 namespace Kans;
 
-public sealed class Transform : TransformComponent
+public sealed unsafe class Transform : Component
 {
-    public new Quaternion Rotation
-    {
-        get => LocalRotation;
-        set => LocalRotation = value;
-    }
-}
-
-public unsafe partial class TransformComponent
-{
+    /// <summary>Position relative to the parent.</summary>
     public Vector3 Position
     {
-        get => Translation;
-        set => Translation = value;
+        get => InternalCalls.GetTranslation(Entity.ID);
+        set => InternalCalls.SetTranslation(Entity.ID, value);
     }
-    public Quaternion LocalRotation
+    /// <summary>Orientation relative to the parent.</summary>
+    public Quaternion Rotation
     {
-        get => Quaternion.FromRadians(Rotation);
-        set => Rotation = value.Radians();
+        get => Quaternion.FromRadians(InternalCalls.GetRotation(Entity.ID));
+        set => InternalCalls.SetRotation(Entity.ID, value.Radians());
     }
+    /// <summary>Local rotation in degrees.</summary>
     public Vector3 EulerAngles
     {
-        get => Rotation * Mathf.Rad2Deg;
-        set => Rotation = value * Mathf.Deg2Rad;
+        get => InternalCalls.GetRotation(Entity.ID) * Mathf.Rad2Deg;
+        set => InternalCalls.SetRotation(Entity.ID, value * Mathf.Deg2Rad);
     }
     public Vector3 Scale
     {
@@ -47,7 +41,7 @@ public unsafe partial class TransformComponent
             return m;
         }
     }
-    public Matrix4x4 WorldToLocal => LocalToWorld.Inverse();
+    public Matrix4x4 WorldToLocal => Matrix4x4.Inverse(LocalToWorld);
     public Vector3 WorldPosition
     {
         get => TransformPoint(Vector3.Zero);
@@ -61,7 +55,7 @@ public unsafe partial class TransformComponent
             Scene.Call(SceneOp.Orientation, Entity.ID, data: &q);
             return q;
         }
-        set => LocalRotation = Parent is Transform p ? Quaternion.Inverse(p.WorldRotation) * value : value;
+        set => Rotation = Parent is Transform p ? Quaternion.Inverse(p.WorldRotation) * value : value;
     }
     public Vector3 LossyScale
     {
@@ -77,7 +71,7 @@ public unsafe partial class TransformComponent
         get => Scene.Resolve(Scene.Call(SceneOp.Parent, Entity.ID))?.Transform;
         set => SetParent(value);
     }
-    public bool SetParent(TransformComponent? parent, bool keepWorld = true) =>
+    public bool SetParent(Transform? parent, bool keepWorld = true) =>
         Scene.Call(SceneOp.Reparent, Entity.ID, parent?.Entity.ID ?? 0, size: keepWorld ? 1 : 0) != 0;
     public int ChildCount => (int)Scene.Call(SceneOp.Count, Entity.ID);
     public Transform GetChild(int index) => Scene.Resolve(Scene.Call(SceneOp.Child, Entity.ID, (ulong)index))?.Transform
@@ -85,9 +79,9 @@ public unsafe partial class TransformComponent
     public ChildEnumerator Children => new(this);
     public struct ChildEnumerator
     {
-        private readonly TransformComponent owner;
+        private readonly Transform owner;
         private int index;
-        internal ChildEnumerator(TransformComponent owner)
+        internal ChildEnumerator(Transform owner)
         {
             this.owner = owner;
             index = -1;
@@ -104,8 +98,8 @@ public unsafe partial class TransformComponent
     public void LookAt(Vector3 target) => LookAt(target, Vector3.Up);
     public void LookAt(Vector3 target, Vector3 up) => WorldRotation = Quaternion.LookRotation(target - WorldPosition,
                                                                                               up);
-    public void Translate(Vector3 offset) => Position += LocalRotation * offset;
-    public void Rotate(Quaternion delta) => LocalRotation *= delta;
+    public void Translate(Vector3 offset) => Position += Rotation * offset;
+    public void Rotate(Quaternion delta) => Rotation *= delta;
     public void Rotate(Vector3 degrees) => Rotate(Quaternion.Euler(degrees));
     public Vector3 TransformPoint(Vector3 point) => LocalToWorld.MultiplyPoint(point);
     public Vector3 InverseTransformPoint(Vector3 point) => WorldToLocal.MultiplyPoint(point);

@@ -77,7 +77,6 @@ namespace Kans
             remove => AnimationEvents.Unsubscribe(Entity.ID, true, value);
         }
     }
-    public class AnimatorComponent : Animator { }
     internal static unsafe class AnimationEvents
     {
         private sealed class Subscription
@@ -115,18 +114,19 @@ namespace Kans
         internal static void Drain()
         {
             if (!UI.Playing || s_Subscriptions.Count == 0) return;
-            var subscriptions = s_Subscriptions.ToArray();
+            var subscriptions = s_Subscriptions.Snapshot();
             AnimationEventData data = default;
             for (int index = 0; InternalCalls.Api.ReadAnimationEvent(index, &data, 0, null, 0) > 0; ++index)
             {
                 var e = new AnimationEvent(data.Entity, (AnimationEventKind)data.Kind, Read(index, 0, ref data),
                     Read(index, 1, ref data), Read(index, 2, ref data), Read(index, 3, ref data), Read(index, 4, ref data),
                     Read(index, 5, ref data), data.Time, data.Interrupted != 0);
-                foreach (var s in subscriptions)
+                foreach (var node in subscriptions)
                 {
+                    var s = node.Value;
                     if (!UI.Playing) return;
                     if (s.Entity != e.EntityID || (s.EndOnly && e.Kind != AnimationEventKind.ActionEnded) ||
-                        !s_Subscriptions.Contains(s)) continue;
+                        node.List == null) continue;
                     using var scope = new UI.ScriptScope(s.Owner);
                     try { s.Handler(e); }
                     catch (OperationCanceledException) { }

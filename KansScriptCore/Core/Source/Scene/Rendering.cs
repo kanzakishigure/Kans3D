@@ -199,7 +199,7 @@ public unsafe class Camera : Component
     {
         var start = RenderAccess.Read(this, 93, new Vector3(pixel.X, pixel.Y, -1));
         var end = RenderAccess.Read(this, 93, new Vector3(pixel.X, pixel.Y, 1));
-        return new Ray(start, (end - start).Normalized);
+        return new Ray(start, Vector3.Normalize((end - start)));
     }
 }
 
@@ -225,14 +225,14 @@ public sealed class MeshRenderer : Component
 }
 
 /// <summary>The texture reference belongs to this instance. UV coordinates are normalized.</summary>
-public sealed class SpriteRenderer : SpriteRendererComponent
+public sealed partial class SpriteRenderer
 {
-    public new TextureAsset Texture { get => RenderAccess.Read<TextureAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
+    public TextureAsset Texture { get => RenderAccess.Read<TextureAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
     public float TilingFactor { get => RenderAccess.Read<float>(this, 2); set => RenderAccess.Write(this, 2, value); }
 }
 
 /// <summary>Text size and layout dimensions are in world units.</summary>
-public sealed class TextRenderer : TextComponent
+public sealed partial class TextRenderer
 {
     public FontAsset Font { get => RenderAccess.Read<FontAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
     public float Size { get => RenderAccess.Read<float>(this, 2); set => RenderAccess.Write(this, 2, value); }

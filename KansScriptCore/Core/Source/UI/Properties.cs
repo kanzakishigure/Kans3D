@@ -69,12 +69,11 @@ namespace Kans
             Properties.Check(Properties.Call(Entity.ID, TypeID, null, name, true, ref v, Properties.Utf8(text)), name);
         }
     }
-    public class TextComponent : VisualComponent
+    public sealed partial class TextRenderer : VisualComponent
     {
         internal override uint TypeID => ComponentIds.TextComponent;
         public string Text { get => ReadText("Text"); set => WriteText("Text", value); }
         public Vector4 Color { get => Properties.V4(Read("Color")); set => Write("Color", Properties.Value(value)); }
-        public float FontSize { get => Read("FontSize").X; set => Write("FontSize", new() { X = value }); }
         public TextHorizontalAlignment HorizontalAlignment { get => (TextHorizontalAlignment)Read("HorizontalAlignment").Integer; set => Write("HorizontalAlignment", new() { Integer = (int)value }); }
         public TextVerticalAlignment VerticalAlignment { get => (TextVerticalAlignment)Read("VerticalAlignment").Integer; set => Write("VerticalAlignment", new() { Integer = (int)value }); }
         public float WrapWidth { get => Read("WrapWidth").X; set => Write("WrapWidth", new() { X = value }); }
@@ -85,11 +84,9 @@ namespace Kans
         public Vector4 ShadowColor { get => Properties.V4(Read("ShadowColor")); set => Write("ShadowColor", Properties.Value(value)); }
         public TextBillboard Billboard { get => (TextBillboard)Read("Billboard").Integer; set => Write("Billboard", new() { Integer = (int)value }); }
     }
-    public class SpriteRendererComponent : VisualComponent
+    public sealed partial class SpriteRenderer : VisualComponent
     {
         internal override uint TypeID => ComponentIds.SpriteRendererComponent;
-        /// <summary>Canonical engine AssetID string; empty selects the white texture.</summary>
-        public string Texture { get => ReadText("Texture"); set => WriteText("Texture", value); }
         public Vector4 Color { get => Properties.V4(Read("Color")); set => Write("Color", Properties.Value(value)); }
         public Vector4 UVRect { get => Properties.V4(Read("UVRect")); set => Write("UVRect", Properties.Value(value)); }
         public bool FlipX { get => Read("FlipX").Integer != 0; set => Write("FlipX", new() { Integer = value ? 1 : 0 }); }

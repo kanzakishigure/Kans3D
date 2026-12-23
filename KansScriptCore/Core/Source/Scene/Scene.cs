@@ -45,24 +45,12 @@ internal enum SceneOp : uint
 public static unsafe partial class Scene
 {
     private static readonly Dictionary<ulong, Entity> cache = new();
-    internal static void Register(Entity entity) => cache[entity.ID] = entity;
-    internal sealed class Identity(ulong id)
-    {
-        internal ulong Value = id;
-        internal readonly int Hash = id.GetHashCode();
-        internal bool Unloaded;
-    }
     internal static bool Unloading, LostReferences;
-    private static readonly Dictionary<ulong, Identity> identities = new();
-    internal static Identity IdentityFor(ulong id)
-    {
-        if (!identities.TryGetValue(id, out var key)) identities[id] = key = new(id);
-        return key;
-    }
+    internal static Entity Register(ulong id, Entity entity) => cache.TryAdd(id, entity) ? entity : cache[id];
+
     internal static void Clear()
     {
-        foreach (var key in identities.Values) key.Value = 0;
-        identities.Clear();
+        foreach (var entity in cache.Values) entity.Invalidate(false);
         Unloading = LostReferences = false;
         cache.Clear();
         SettingText.Clear();
@@ -70,23 +58,15 @@ public static unsafe partial class Scene
     }
     internal static void Forget(ulong id)
     {
-        cache.Remove(id);
         SettingText.Forget(id);
-        if (identities.Remove(id, out var key))
+        if (cache.Remove(id, out var entity))
         {
-            key.Value = 0;
-            key.Unloaded = Unloading;
+            entity.Invalidate(Unloading);
             LostReferences = true;
         }
     }
-    internal static Entity? Resolve(ulong id)
-    {
-        if (id == 0)
-            return null;
-        if (!cache.TryGetValue(id, out var entity))
-            cache[id] = entity = new Entity(id);
-        return entity;
-    }
+    internal static Entity? Resolve(ulong id) =>
+        id == 0 ? null : cache.TryGetValue(id, out var entity) ? entity : new Entity(id);
 
     internal static ulong Call(SceneOp op, ulong id = 0, ulong arg = 0, void* data = null,
                                int size = 0) => InternalCalls.Api.SceneCall((uint)op, id, arg, null, data, size);
@@ -97,7 +77,7 @@ public static unsafe partial class Scene
         ArgumentNullException.ThrowIfNull(text);
         int count = Encoding.UTF8.GetByteCount(text);
         if (count > 16383 || text.Contains('\0'))
-            throw new ArgumentException(nameof(text));
+            throw new ArgumentException("Use at most 16383 UTF-8 bytes and no NUL characters.", nameof(text));
         byte* bytes = stackalloc byte[count + 1];
         Encoding.UTF8.GetBytes(text, new Span<byte>(bytes, count));
         bytes[count] = 0;
@@ -122,7 +102,7 @@ public static unsafe partial class Scene
     }
     public static Entity CreateEntity(string name, Entity? parent = null) =>
         Resolve(Text(SceneOp.Create, name, parent?.ID ?? 0)) ??
-        throw new InvalidOperationException("Cannot create entity.");
+        throw new InvalidOperationException("Cannot create entity. Check that Play is active and the parent is valid.");
     public static Entity? Instantiate(Entity source, Entity? parent = null, Vector3? position = null,
                                       Quaternion? rotation = null) =>
         Pose(Call(SceneOp.Clone, source.ID, parent?.ID ?? 0), position, rotation);
@@ -208,10 +188,10 @@ public unsafe partial class Entity : IEquatable<Entity>
     public Entity? FindChild(string name) => Scene.Resolve(Scene.Text(SceneOp.FindChild, name, ID));
     public bool Equals(Entity? other) => other is not null && ReferenceEquals(identity, other.identity);
     public override bool Equals(object? other) => other is Entity e && Equals(e);
-    public override int GetHashCode() => identity?.Hash ?? 0;
+    public override int GetHashCode() => hash;
     public static bool operator ==(Entity? a, Entity? b) =>
-        a is null ? b is null || b.identity?.Unloaded == true :
-        b is null ? a.identity?.Unloaded == true : a.Equals(b);
+        a is null ? b is null || b.identity?.unloaded == true :
+        b is null ? a.identity?.unloaded == true : a.Equals(b);
     public static bool operator !=(Entity? a, Entity? b) => !(a == b);
 }
 

@@ -37,8 +37,6 @@ public struct Vector2 : IEquatable<Vector2>
     public static bool Approximately(Vector2 a, Vector2 b, float tolerance = 1e-5f) => Distance(a, b) <= tolerance;
     public static float Dot(Vector2 a, Vector2 b) => N.Vector2.Dot(a, b);
     public float Length() => ((N.Vector2)this).Length();
-    public static float Length(Vector2 a) => a.Length();
-    public Vector2 Normalized => Normalize(this);
     public static Vector2 Normalize(Vector2 a)
     {
         float length = a.Length();
@@ -46,7 +44,7 @@ public struct Vector2 : IEquatable<Vector2>
     }
     public static float Distance(Vector2 a, Vector2 b) => (a - b).Length();
     public static Vector2 Lerp(Vector2 a, Vector2 b, float t) => a + (b - a) * Mathf.Clamp01(t);
-    public static Vector2 ClampMagnitude(Vector2 a, float limit) => a.Length() > limit ? a.Normalized * limit : a;
+    public static Vector2 ClampMagnitude(Vector2 a, float limit) => a.Length() > limit ? Normalize(a) * limit : a;
     public static Vector2 Project(Vector2 a, Vector2 b) => Dot(b, b) > 0 ? b * (Dot(a, b) / Dot(b, b)) : Zero;
     public static Vector2 Reflect(Vector2 a, Vector2 normal) => a - 2 * Project(a, normal);
     public static float Angle(Vector2 a, Vector2 b)
@@ -110,8 +108,6 @@ public struct Vector3 : IEquatable<Vector3>
     public static bool Approximately(Vector3 a, Vector3 b, float tolerance = 1e-5f) => Distance(a, b) <= tolerance;
     public static float Dot(Vector3 a, Vector3 b) => N.Vector3.Dot(a, b);
     public float Length() => ((N.Vector3)this).Length();
-    public static float Length(Vector3 a) => a.Length();
-    public Vector3 Normalized => Normalize(this);
     public static Vector3 Normalize(Vector3 a)
     {
         float length = a.Length();
@@ -119,7 +115,7 @@ public struct Vector3 : IEquatable<Vector3>
     }
     public static float Distance(Vector3 a, Vector3 b) => (a - b).Length();
     public static Vector3 Lerp(Vector3 a, Vector3 b, float t) => a + (b - a) * Mathf.Clamp01(t);
-    public static Vector3 ClampMagnitude(Vector3 a, float limit) => a.Length() > limit ? a.Normalized * limit : a;
+    public static Vector3 ClampMagnitude(Vector3 a, float limit) => a.Length() > limit ? Normalize(a) * limit : a;
     public static Vector3 Project(Vector3 a, Vector3 b) => Dot(b, b) > 0 ? b * (Dot(a, b) / Dot(b, b)) : Zero;
     public static Vector3 Reflect(Vector3 a, Vector3 normal) => a - 2 * Project(a, normal);
     public static float Angle(Vector3 a, Vector3 b)
@@ -181,8 +177,6 @@ public struct Vector4 : IEquatable<Vector4>
     public static bool Approximately(Vector4 a, Vector4 b, float tolerance = 1e-5f) => Distance(a, b) <= tolerance;
     public static float Dot(Vector4 a, Vector4 b) => N.Vector4.Dot(a, b);
     public float Length() => ((N.Vector4)this).Length();
-    public static float Length(Vector4 a) => a.Length();
-    public Vector4 Normalized => Normalize(this);
     public static Vector4 Normalize(Vector4 a)
     {
         float length = a.Length();
@@ -190,7 +184,7 @@ public struct Vector4 : IEquatable<Vector4>
     }
     public static float Distance(Vector4 a, Vector4 b) => (a - b).Length();
     public static Vector4 Lerp(Vector4 a, Vector4 b, float t) => a + (b - a) * Mathf.Clamp01(t);
-    public static Vector4 ClampMagnitude(Vector4 a, float limit) => a.Length() > limit ? a.Normalized * limit : a;
+    public static Vector4 ClampMagnitude(Vector4 a, float limit) => a.Length() > limit ? Normalize(a) * limit : a;
     public static Vector4 Project(Vector4 a, Vector4 b) => Dot(b, b) > 0 ? b * (Dot(a, b) / Dot(b, b)) : Zero;
     public static Vector4 Reflect(Vector4 a, Vector4 normal) => a - 2 * Project(a, normal);
     public static float Angle(Vector4 a, Vector4 b)
@@ -253,8 +247,6 @@ public struct Color : IEquatable<Color>
     public static bool Approximately(Color a, Color b, float tolerance = 1e-5f) => Distance(a, b) <= tolerance;
     public static float Dot(Color a, Color b) => N.Vector4.Dot(a, b);
     public float Length() => ((N.Vector4)this).Length();
-    public static float Length(Color a) => a.Length();
-    public Color Normalized => Normalize(this);
     public static Color Normalize(Color a)
     {
         float length = a.Length();
@@ -262,7 +254,7 @@ public struct Color : IEquatable<Color>
     }
     public static float Distance(Color a, Color b) => (a - b).Length();
     public static Color Lerp(Color a, Color b, float t) => a + (b - a) * Mathf.Clamp01(t);
-    public static Color ClampMagnitude(Color a, float limit) => a.Length() > limit ? a.Normalized * limit : a;
+    public static Color ClampMagnitude(Color a, float limit) => a.Length() > limit ? Normalize(a) * limit : a;
     public static Color Project(Color a, Color b) => Dot(b, b) > 0 ? b * (Dot(a, b) / Dot(b, b)) : Zero;
     public static Color Reflect(Color a, Color normal) => a - 2 * Project(a, normal);
     public static float Angle(Color a, Color b)

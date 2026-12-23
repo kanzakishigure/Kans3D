@@ -6,21 +6,25 @@ namespace Kans;
 
 public readonly record struct SceneInfo(string Path, string Name);
 
+/// <summary>Await this operation to finish switching scenes. Cancellation and load errors propagate to the awaiter.</summary>
 public sealed unsafe class SceneLoad
 {
     internal readonly ulong Ticket;
     internal SceneLoad(ulong ticket) => Ticket = ticket;
     public float Progress { get; internal set; }
+    /// <summary>True when loading reaches 100 percent. Activation can still be pending.</summary>
     public bool IsReady => Progress == 1;
     public bool IsDone { get; internal set; }
     public bool IsCancelled { get; internal set; }
     public string? Error { get; internal set; }
     internal bool Switching;
+    /// <summary>Allows the scene to switch when ready. Call on the play thread.</summary>
     public void Activate()
     {
         Scheduler.RequireMainThread();
         if (!IsDone && !Switching) Scene.Call(SceneOp.LoadControl, arg: Ticket, size: 1);
     }
+    /// <summary>Cancels a pending request. Once switching starts, cancellation has no effect.</summary>
     public void Cancel()
     {
         Scheduler.RequireMainThread();

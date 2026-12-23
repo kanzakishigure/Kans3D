@@ -254,8 +254,8 @@ namespace Kans::ScriptTools
         }
         qualified = ns.empty() ? name : ns + "." + name;
         auto code = (ns.empty() ? std::string() : "namespace " + ns + ";\n\n") + "public class " + name +
-                    " : global::Kans.Script\n{\n    protected override void Start()\n    {\n    }\n\n    protected "
-                    "override void Update()\n    {\n    }\n}\n";
+                    " : global::Kans.Script\n{\n    public float Speed = 1f;\n\n    protected override void Start()\n    {\n    }\n\n    protected "
+                    "override void Update()\n    {\n        Transform.Rotate(new global::Kans.Vector3(0, Speed * global::Kans.Time.DeltaTime, 0));\n    }\n}\n";
         if (!Save(file, code))
             return "Cannot create script file";
         return {};

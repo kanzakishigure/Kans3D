@@ -42,7 +42,7 @@ public struct Quaternion : IEquatable<Quaternion>
     public static Quaternion Slerp(Quaternion a, Quaternion b, float t) => N.Quaternion.Slerp(a, b, Mathf.Clamp01(t));
     public static Quaternion Lerp(Quaternion a, Quaternion b, float t) => N.Quaternion.Lerp(a, b, Mathf.Clamp01(t));
     public static Quaternion AngleAxis(float degrees, Vector3 axis) =>
-        axis == Vector3.Zero ? Identity : N.Quaternion.CreateFromAxisAngle(axis.Normalized, degrees * Mathf.Deg2Rad);
+        axis == Vector3.Zero ? Identity : N.Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), degrees * Mathf.Deg2Rad);
     public static Quaternion Euler(float x, float y, float z) => Euler(new Vector3(x, y, z));
     public static Quaternion Euler(Vector3 degrees) => FromRadians(degrees * Mathf.Deg2Rad);
     internal static Quaternion FromRadians(Vector3 r) =>
@@ -64,11 +64,11 @@ public struct Quaternion : IEquatable<Quaternion>
     {
         if (forward == Vector3.Zero)
             return Identity;
-        var z = -forward.Normalized;
+        var z = -Vector3.Normalize(forward);
         var x = Vector3.Cross(up, z);
         if (x.Length() < 1e-6f)
             x = Vector3.Cross(MathF.Abs(z.Y) < .99f ? Vector3.Up : Vector3.Right, z);
-        x = x.Normalized;
+        x = Vector3.Normalize(x);
         var y = Vector3.Cross(z, x);
         return Normalize(N.Quaternion.CreateFromRotationMatrix(
             new N.Matrix4x4(x.X, x.Y, x.Z, 0, y.X, y.Y, y.Z, 0, z.X, z.Y, z.Z, 0, 0, 0, 0, 1)));
@@ -92,7 +92,6 @@ public struct Matrix4x4 : IEquatable<Matrix4x4>
         N.Matrix4x4.CreateScale(scale) * N.Matrix4x4.CreateFromQuaternion(rotation) *
         N.Matrix4x4.CreateTranslation(position);
     public static Matrix4x4 Inverse(Matrix4x4 m) => N.Matrix4x4.Invert(m, out var result) ? result : default;
-    public Matrix4x4 Inverse() => Inverse(this);
     public static Matrix4x4 operator *(Matrix4x4 a, Matrix4x4 b) => b.rows * a.rows;
     public static Vector4 operator *(Matrix4x4 a, Vector4 b) => N.Vector4.Transform(b, a.rows);
     public static Matrix4x4 operator +(Matrix4x4 a, Matrix4x4 b) => a.rows + b.rows;

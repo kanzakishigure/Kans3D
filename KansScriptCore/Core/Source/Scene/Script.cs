@@ -17,13 +17,16 @@ namespace Kans
     public abstract class Script : Component
     {
         internal PlayContext Lifetime = null!;
+        /// <summary>Cancelled on destruction, Play exit or reload. Disabling leaves waits running.</summary>
         public System.Threading.CancellationToken DestroyToken => Lifetime.Token;
         public TimerHandle After(double seconds, Action action, bool unscaled = false) => Timer.After(seconds, action, unscaled, this);
         public TimerHandle Every(double seconds, Action action, bool unscaled = false) => Timer.Every(seconds, action, unscaled, this);
         public Transform Transform => Entity.Transform;
         public string Name { get => Entity.Name; set => Entity.Name = value; }
+        /// <summary>Identifies this script slot across a Play reload, including repeated scripts of the same type.</summary>
         public ulong InstanceID { get; internal set; }
         internal bool Requested = true;
+        /// <summary>Requests callbacks while the entity is active. Register signals in OnEnable to restore them after a disable.</summary>
         public bool Enabled { get => Requested; set => Interop.Host.Enable(this, value); }
         public bool HasComponent<T>() where T : class => Entity.HasComponent<T>();
         public T? GetComponent<T>() where T : class => Entity.GetComponent<T>();
@@ -35,20 +38,28 @@ namespace Kans
         public void GetComponentsInChildren<T>(List<T> results) where T : class => Entity.GetComponentsInChildren(results);
         public T? GetComponentInParent<T>() where T : class => Entity.GetComponentInParent<T>();
 
+        /// <summary>Runs once after field restoration, when the entity first becomes active.</summary>
         protected virtual void Awake() { }
         internal void InvokeAwake() => Awake();
+        /// <summary>Runs when this script becomes active. Register signal handlers here to receive events after reactivation.</summary>
         protected virtual void OnEnable() { }
         internal void InvokeOnEnable() => OnEnable();
+        /// <summary>Runs once before the first update on an enabled script.</summary>
         protected virtual void Start() { }
         internal void InvokeStart() => Start();
+        /// <summary>Runs once per active frame. Use Time.DeltaTime for the scaled frame duration.</summary>
         protected virtual void Update() { }
         internal void InvokeUpdate() => Update();
+        /// <summary>Runs after Update and frame wait continuations.</summary>
         protected virtual void LateUpdate() { }
         internal void InvokeLateUpdate() => LateUpdate();
+        /// <summary>Runs before each physics step. Time.DeltaTime is the fixed step duration.</summary>
         protected virtual void FixedUpdate() { }
         internal void InvokeFixedUpdate() => FixedUpdate();
+        /// <summary>Runs on deactivation. The host removes owned subscriptions after this callback.</summary>
         protected virtual void OnDisable() { }
         internal void InvokeOnDisable() => OnDisable();
+        /// <summary>Runs on destruction or Play exit for scripts that reached Awake.</summary>
         protected virtual void OnDestroy() { }
         internal void InvokeOnDestroy() => OnDestroy();
         protected virtual void OnCollisionEnter(Collision collision) { }

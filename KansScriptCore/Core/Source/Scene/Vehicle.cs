@@ -63,5 +63,4 @@ namespace Kans
             return new(){Grounded=a.W!=0,GroundEntityId=(ulong)a.Integer,ContactPoint=PhysicsCalls.V(a),ContactNormal=normal,SuspensionCompression=b.X,LongitudinalSlip=b.Y,LateralSlip=b.Z,AngularSpeed=b.W};
         }
     }
-    public class VehicleComponent : Vehicle { }
 }

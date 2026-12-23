@@ -35,7 +35,6 @@ namespace Kans
         public float GetChainGravity(int index) => Chain(index,2,false);
         public void SetChainGravity(int index,float multiplier) => Chain(index,2,true,RenderAccess.Finite(multiplier));
     }
-    public class SpringBoneComponent : SpringBone { }
     public enum MotionColliderShape { Sphere, Capsule, Plane, Box }
     public class MotionCollider : Component
     {
@@ -52,5 +51,4 @@ namespace Kans
         public Vector3 HalfExtents { get => PhysicsCalls.V(Read(9)); set => Write(9,PhysicsCalls.V(value)); }
         public Vector3 Normal { get => PhysicsCalls.V(Read(8)); set => Write(8,PhysicsCalls.V(value)); }
     }
-    public class MotionColliderComponent : MotionCollider { }
 }
