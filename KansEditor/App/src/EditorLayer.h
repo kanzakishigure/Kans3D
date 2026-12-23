@@ -26,6 +26,7 @@
 #include "KansEditorCore/EditorViewState.h"
 #include "KansEditorCore/Launcher/WindowPlacementFlow.h"
 #include "KansEditorCore/SceneHistory.h"
+#include "KansEditorCore/EditorLink.h"
 #include "KansEditorCore/SceneOpenQueue.h"
 #include "KansEditorCore/UnsavedChanges.h"
 #include "KansEditorCore/ViewportClient.h"
@@ -356,6 +357,32 @@ namespace Kans
         void HandleShortcuts();
         // Records a history step once an interaction that may have edited the scene ends.
         void TrackSceneEdits();
+        void PumpTools();
+        void OnMinimized() override { PumpTools(); }
+        double m_PumpMs = 0;
+        int m_SecondsLeft = 0;
+        uint64_t m_ShownQuestion = 0;
+        std::string m_Worker;
+        double m_WorkTime = 0;
+        uint64_t m_CaptureRequest = 0;
+        std::filesystem::path m_CaptureFile;
+        ImRect m_CaptureRegion;
+        std::filesystem::path FinishToolCapture();
+        std::function<std::filesystem::path(const std::string&)> m_ToolCapture;
+        void DrawActivity();
+        std::unique_ptr<EditorLink> m_Tools;
+        struct Activity
+        {
+            std::string Time, Client, Label, Error;
+            uint64_t Entity = 0, Stamp = 0;
+            bool Read = false, Expanded = false;
+        };
+        std::deque<Activity> m_Activity;
+        std::filesystem::file_time_type m_SceneDiskTime {};
+        bool m_LinkFailed = false, m_ErrorsOnly = false;
+        uint64_t m_Question = 0;
+        std::string m_QuestionText;
+        int m_Answer = 0;
         // `routed`: the VFX asset edited in the viewport takes part (UndoRouting); the History
         // menu lists the scene's own steps and passes false.
         void UndoScene(int steps = 1, bool routed = true);

@@ -69,6 +69,9 @@ namespace Kans
         std::optional<JointComponent>                    Joint;
     };
 
+    class Scene;
+    EntitySnapshot CaptureEntity(const Scene& scene, UUID id);
+
     struct SceneSnapshot
     {
         PostProcessSettings                PostProcess;

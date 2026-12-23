@@ -148,6 +148,8 @@ namespace Kans
     std::string PanelManager::WindowName(const Panel& panel) const
     {
         // "###id" keeps the window identity (and its dock slot) independent of the title.
+        if (panel.Spec.ID == "AIActivity")
+            return "AI###AIActivity";
         std::string name = panel.Spec.Icon;
         if (!name.empty())
             name += "  ";
@@ -504,7 +506,7 @@ namespace Kans
 
     float PanelManager::StatusBarHeight() { return EditorTheme::Px(32.0f); }
 
-    void PanelManager::DrawStatusBar()
+    void PanelManager::DrawStatusBar(bool* toolsStopped, const char* worker)
     {
         using EditorTheme::Px;
         m_StatusBarHovered.clear();
@@ -524,6 +526,17 @@ namespace Kans
             if (ImGui::IsItemHovered())
                 m_StatusBarHovered = id;
             ImGui::PopID();
+            ImGui::SameLine(0.0f, Px(2.0f));
+        }
+        if (toolsStopped)
+        {
+            if (Widgets::TextButton("", *toolsStopped ? "AI: stopped" : worker, nullptr, IsOpen("AIActivity")))
+                Open("AIActivity");
+            ImGui::SameLine(0.0f, Px(2.0f));
+            if (Widgets::TextButton(*toolsStopped ? "" : ICON_FA_STOP, *toolsStopped ? "Resume" : "", nullptr, *toolsStopped))
+                *toolsStopped = !*toolsStopped;
+            if (ImGui::IsItemHovered())
+                ImGui::SetTooltip(*toolsStopped ? "Resume AI tools" : "Stop AI tools");
             ImGui::SameLine(0.0f, Px(2.0f));
         }
         if (!ScriptStatus.empty() && Widgets::TextButton(ICON_FA_GEAR, ScriptStatus.c_str(), nullptr, false))
@@ -1048,6 +1061,18 @@ namespace Kans
                 if (panel.Spec.Category == category && !panel.Spec.DrawerOnly && !EditorMenus::OpenedFromMainMenus(panel.Spec.ID))
                     listed.push_back(panel.Spec.ID);
         return listed;
+    }
+
+    ImGuiWindow* PanelManager::VisiblePanel(const std::string& name) const
+    {
+        for (const auto& panel : m_Panels)
+            if (name == panel.Spec.ID || name == panel.Spec.Title)
+            {
+                auto window = ImGui::FindWindowByName(WindowName(panel).c_str());
+                if (window && window->Active && !window->Hidden && !window->Collapsed)
+                    return window;
+            }
+        return nullptr;
     }
 
     void PanelManager::DrawWindowMenu()

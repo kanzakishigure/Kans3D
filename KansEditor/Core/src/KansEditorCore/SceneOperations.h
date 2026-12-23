@@ -2,6 +2,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <typeindex>
 #include <nlohmann/json.hpp>
 #include "SceneHistory.h"
 
@@ -21,21 +22,9 @@ namespace Kans
     {
         Ref<Scene> Current;
 
-        struct Step
-        {
-            std::string                              Label;
-            uint64_t                                 Version;
-            std::vector<std::function<void(Scene&)>> Changes;
-        };
-        std::deque<Step> Undo, Redo;
-        uint64_t         Version = 0, Saved = 0, Next = 1;
-        bool             Dirty() const { return New || Version != Saved; }
-        void             ClearHistory()
-        {
-            Undo.clear();
-            Redo.clear();
-            Version = Saved = 0;
-        }
+        SceneHistory History;
+        bool         Dirty() const { return New || History.IsModified(); }
+        void         ClearHistory() { History = {}; }
 
         std::filesystem::path File;
         std::string           Baseline;
@@ -50,10 +39,13 @@ namespace Kans
         std::filesystem::path AssetDirectory;
         static bool           EntityReference(const std::string& path);
         static Json           ToJson(const YAML::Node& node, const std::string& path);
+        static std::string    ComponentKey(std::type_index type);
         static const Json&    Catalog();
         Json                  Call(const std::string& name, const Json& args);
         static Json Apply(SceneDocument& document, const std::string& name, const Json& args, OperationAccess level);
-        Ref<Scene>  Preview() const;
+        static Json
+        Apply(Scene& scene, SceneHistory& history, const std::string& name, const Json& args, OperationAccess level);
+        Ref<Scene> Preview() const;
 
     private:
         std::filesystem::path                Root;

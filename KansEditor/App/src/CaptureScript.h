@@ -101,6 +101,16 @@ namespace Kans::Capture
                                 throw std::runtime_error(std::string("expected xyz ") + key);
                         }
                 }
+                else if (type == "serveEditor")
+                    Count(step, "seconds", 300);
+                else if(type=="toolCall")
+                {
+                    Required(step,"op");
+                    if(step.contains("args")&&!step["args"].is_object())
+                        throw std::runtime_error("Expected operation arguments");
+                }
+                else if(type=="editTag")
+                    Required(step,"value");
                 else if (type == "setTime")
                     step.at("seconds").get<double>();
                 else if (type == "stepFrames" || type == "waitFrames")

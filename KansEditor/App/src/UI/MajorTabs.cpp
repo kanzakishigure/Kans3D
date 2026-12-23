@@ -297,13 +297,13 @@ namespace Kans
         }
     }
 
-    void MajorTabs::DrawContent(PanelManager& scene, ImGuiID sceneDockSpace)
+    void MajorTabs::DrawContent(PanelManager& scene, ImGuiID sceneDockSpace, bool* toolsStopped, const char* worker)
     {
         AssetEditorWindow* editor = ActiveEditor();
         if (!editor)
         {
             scene.DrawDockSpace(sceneDockSpace);
-            scene.DrawStatusBar();
+            scene.DrawStatusBar(toolsStopped, worker);
             return;
         }
         // The scene's layout stays, unseen: its panels keep their docking. Before the scene has been shown there is no

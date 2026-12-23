@@ -72,6 +72,8 @@ namespace Kans
                                PanelDock::Right, false),
                           [this] { m_ProductImportPanel.Draw(); });
 
+        m_Panels.Register(spec("AIActivity", "AI Activity", ICON_FA_LIST, PanelCategory::Debug, PanelDock::Left, false),
+                          [this] { DrawActivity(); });
         const auto console = spec(PanelID::Console, "Console", ICON_FA_TERMINAL, PanelCategory::Debug, PanelDock::Bottom, false);
         m_Panels.Register(console, [this] { m_Console.Draw(); });
         // The asset editors' status bars have the same drawers. Their documents open in their own windows or as major
@@ -295,7 +297,8 @@ namespace Kans
         const ImGuiID dockspace = ImGui::GetID("EditorDockSpace");
         // The status bar takes the bottom band; drawers slide up from it over the dock space. The layout keeps a
         // gap from the band, the status bar and the window's edges. An asset tab shows its editor here instead.
-        m_MajorTabs.DrawContent(m_Panels, dockspace);
+        auto status = std::string(ImGui::GetTime()-m_WorkTime<1.0 ? ICON_FA_CIRCLE "  AI: " : "AI: ") + m_Worker;
+        m_MajorTabs.DrawContent(m_Panels, dockspace, m_Tools && !m_Tools->Clients().empty() ? &m_Tools->Stopped : nullptr, status.c_str());
         DrawSceneFileDialogs();
         ImGui::End();
 
@@ -383,6 +386,32 @@ namespace Kans
                                                         (m_ViewportPanel.IsFocused() || m_ViewportPanel.IsHovered()));
         UpdateMaterialThumbnails();
         TrackSceneEdits();
+        auto start = EditorLink::Clock::now();
+        PumpTools();
+        m_PumpMs = std::chrono::duration<double, std::milli>(EditorLink::Clock::now() - start).count();
+        if (m_Question)
+        {
+            ImGui::SetNextWindowSize({EditorTheme::Px(410), 0}, ImGuiCond_Always);
+            if (m_ShownQuestion != m_Question)
+            {
+                ImGui::SetNextWindowFocus();
+                ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, {.5f,.5f});
+                m_ShownQuestion = m_Question;
+            }
+            ImGui::Begin("AI permission", nullptr, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_AlwaysAutoResize |
+                         ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
+            ImGui::TextWrapped("%s", m_QuestionText.c_str());
+            ImGui::TextDisabled("Refusing in %d seconds", m_SecondsLeft);
+            if (ImGui::Button("Refuse") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+                m_Answer = -1;
+            ImGui::SameLine();
+            if (ImGui::Button("Allow once"))
+                m_Answer = 1;
+            ImGui::SameLine();
+            if (ImGui::Button("Allow for session"))
+                m_Answer = 2;
+            ImGui::End();
+        }
     }
 
     void EditorLayer::DrawStartupSplash()
@@ -566,8 +595,15 @@ namespace Kans
         m_EditPending = false;
         // With a VFX asset edited in the viewport, the newer of its step and the scene's goes first.
         auto* asset = routed ? ViewportVfxDocument() : nullptr;
-        for (int i = 0; i < steps && UndoRouting::Undo(m_History, *m_ActiveScene, asset) != UndoRouting::Target::None; ++i)
-            ;
+        for (int i = 0; i < steps; ++i)
+        {
+            if (UndoRouting::Undo(m_History, *m_ActiveScene, asset) == UndoRouting::Target::None)
+            {
+                if (m_History.CanUndo() && !m_History.Refusal().empty())
+                    m_SceneFileError = m_History.Refusal();
+                break;
+            }
+        }
     }
 
     void EditorLayer::RedoScene(int steps, bool routed)
@@ -578,8 +614,15 @@ namespace Kans
         m_History.Record(*m_ActiveScene);
         m_EditPending = false;
         auto* asset = routed ? ViewportVfxDocument() : nullptr;
-        for (int i = 0; i < steps && UndoRouting::Redo(m_History, *m_ActiveScene, asset) != UndoRouting::Target::None; ++i)
-            ;
+        for (int i = 0; i < steps; ++i)
+        {
+            if (UndoRouting::Redo(m_History, *m_ActiveScene, asset) == UndoRouting::Target::None)
+            {
+                if (m_History.CanRedo() && !m_History.Refusal().empty())
+                    m_SceneFileError = m_History.Refusal();
+                break;
+            }
+        }
     }
 
     void EditorLayer::HandleShortcuts()
@@ -1230,7 +1273,7 @@ namespace Kans
         const std::string errorText =
             m_SceneFileError.empty() ? "" : ICON_FA_CIRCLE_XMARK "  " + m_SceneFileError.substr(0, 80);
         const float spacing = EditorTheme::Px(EditorTheme::Space4);
-        float       width   = ImGui::CalcTextSize(status.c_str()).x;
+        float width = ImGui::CalcTextSize(status.c_str()).x;
         if (!importText.empty())
             width += ImGui::CalcTextSize(importText.c_str()).x + spacing;
         if (!errorText.empty())

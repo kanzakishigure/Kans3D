@@ -50,7 +50,9 @@ namespace Kans::CLI
                 const auto arguments = params.value("arguments", Json::object());
                 CheckArguments(tool, arguments);
                 result = invoke(tool.Id, arguments);
-                if (tool.Id == Tool::RenderFrame && !result.contains("error"))
+                if ((tool.Id == Tool::RenderFrame ||
+                     (tool.Id == Tool::Operation && arguments.value("name","") == "capture")) &&
+                    !result.contains("error"))
                 {
                     auto append = [&](const Json& frame) {
                         auto image = [&](const Json& path) {
@@ -87,7 +89,7 @@ namespace Kans::CLI
         }
     } // namespace
 
-    void ServeMcp(const InvokeTool& invoke, const Output& output)
+    void ServeMcp(const InvokeTool& invoke, const Output& output, std::string* client)
     {
         const Json  capabilities = {{"tools", {{"listChanged", false}}}};
         const Json  server       = {{"name", "KansCLI"}, {"version", PluginEngineVersion}};
@@ -133,6 +135,12 @@ namespace Kans::CLI
                 {
                     output(RpcError(id, -32602, "Expected protocolVersion"));
                     continue;
+                }
+                if (client && params.contains("clientInfo"))
+                {
+                    const auto& info = params.at("clientInfo");
+                    if (info.is_object() && info.contains("name") && info.at("name").is_string())
+                        *client = info.at("name").get<std::string>();
                 }
                 legacy = true;
                 result = {{"protocolVersion", LegacyVersion}, {"serverInfo", server}, {"capabilities", capabilities}};

@@ -1,3 +1,4 @@
+#include <thread>
 #include "kspch.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
 #include "Kans3D/Physics/PhysicsWorld.h"
@@ -112,19 +113,29 @@ namespace Kans
         {
             session->Run([&](float dt) {
                 ++m_FrameNumber;
+                auto start = std::chrono::steady_clock::now();
                 session->Delta = dt;
                 session->Time += dt;
                 m_TimeStep = m_Frametime = TimeStep(dt);
                 for (auto* layer : m_LayerStack)
                     layer->OnUpdate(m_TimeStep);
+                auto update = std::chrono::steady_clock::now();
                 m_ImGuiLayer->Begin();
                 for (auto* layer : m_LayerStack)
                     layer->OnImGuiRender();
+                auto ui = std::chrono::steady_clock::now();
                 m_ImGuiLayer->End();
                 auto tasks = std::move(m_PostFrame);
                 m_PostFrame.clear();
                 for (auto& task : tasks)
                     task();
+                auto end = std::chrono::steady_clock::now();
+                if (end - start > std::chrono::milliseconds(100))
+                {
+                    using Ms = std::chrono::duration<double, std::milli>;
+                    CORE_INFO("Slow capture frame {} update {} ms, UI {} ms, submit and tasks {} ms",
+                              m_FrameNumber, Ms(update-start).count(), Ms(ui-update).count(), Ms(end-ui).count());
+                }
             });
             return;
         }
@@ -144,6 +155,12 @@ namespace Kans
             m_TimeStep      = glm::min<float>(m_Frametime, MaxTimeStepSeconds);
             m_LastFrameTime = time;
 
+            if (m_Minimized)
+            {
+                for (Layer* layer : m_LayerStack)
+                    layer->OnMinimized();
+                std::this_thread::sleep_for(std::chrono::milliseconds(8));
+            }
             RunApplicationFrame(
                 !m_Minimized,
                 [&] {

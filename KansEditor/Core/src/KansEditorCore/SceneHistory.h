@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 #include <deque>
+#include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -9,9 +11,6 @@
 
 namespace Kans
 {
-    // Undo/redo for scene edits as a list of whole-scene snapshots. The editor
-    // records the scene after each finished interaction; a record that changed
-    // nothing is ignored. Steps are named after what changed.
     class SceneHistory
     {
     public:
@@ -21,9 +20,36 @@ namespace Kans
         void Reset(const Scene& scene);
         // Adds a step when the scene differs from the last recorded state.
         bool Record(const Scene& scene);
-        bool Undo(Scene& scene);
-        bool Redo(Scene& scene);
+        // These changes validate the affected field themselves before swapping it.
+        struct FieldChange
+        {
+            std::function<void(Scene&)> Swap;
+            void                        operator()(Scene& scene) { Swap(scene); }
+        };
+        using Journal = std::vector<std::function<void(Scene&)>>;
+        void                     RecordTool(Scene&                   scene,
+                                            std::string              label,
+                                            std::vector<std::string> fields,
+                                            Journal                  changes,
+                                            std::vector<UUID>        ids,
+                                            SceneSnapshot&           before,
+                                            bool                     structural);
+        const std::string&       Refusal() const { return m_Refusal; }
+        std::vector<std::string> Fields(bool redo) const;
+        bool                     Undo(Scene& scene);
+        bool                     Redo(Scene& scene);
 
+        int StepsThrough(uint64_t stamp) const
+        {
+            int count = 0;
+            for (auto it = m_Undo.rbegin(); it != m_Undo.rend(); ++it)
+            {
+                ++count;
+                if (it->Stamp == stamp)
+                    return count;
+            }
+            return 0;
+        }
         bool CanUndo() const { return !m_Undo.empty(); }
         bool CanRedo() const { return !m_Redo.empty(); }
         // Names of the steps, most recent first.
@@ -41,15 +67,26 @@ namespace Kans
     private:
         struct Step
         {
-            SceneSnapshot Before, After;
-            uint64_t      BeforeVersion = 0, AfterVersion = 0;
-            uint64_t      Stamp = 0;
-            std::string   Label;
+            Journal                                       Changes;
+            std::map<UUID, std::optional<EntitySnapshot>> Expected;
+            bool                                          Structural = false;
+            std::vector<std::string>                      Fields;
+            bool                                          Settings = false;
+            SceneSnapshot                                 Before, After;
+            uint64_t                                      BeforeVersion = 0, AfterVersion = 0;
+            uint64_t                                      Stamp = 0;
+            std::string                                   Label;
         };
-        std::deque<Step>  m_Undo; // Oldest first.
-        std::vector<Step> m_Redo; // Next redo last.
-        SceneSnapshot     m_Current;
-        uint64_t          m_Version = 0, m_SavedVersion = 0, m_NextVersion = 1;
+        bool                                          ApplyStep(Scene& scene, Step& step, bool redo);
+        void                                          Refresh(Scene& scene, Step& step);
+        std::string                                   m_Refusal;
+        bool                                          m_TrackSnapshot = false;
+        std::deque<Step>                              m_Undo; // Oldest first.
+        std::vector<Step>                             m_Redo; // Next redo last.
+        SceneSnapshot                                 m_Current;
+        std::map<UUID, std::optional<EntitySnapshot>> m_Patches;
+        void                                          Materialize();
+        uint64_t                                      m_Version = 0, m_SavedVersion = 0, m_NextVersion = 1;
     };
 
     // A short name for the change between two snapshots, e.g. "Move Camera".

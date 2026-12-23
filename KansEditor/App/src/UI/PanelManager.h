@@ -154,7 +154,7 @@ namespace Kans
         // The band below the dock space: give the dock space this much less height, then draw the bar
         // in the space left below it (inside the dock host window).
         static float StatusBarHeight();
-        void         DrawStatusBar();
+        void         DrawStatusBar(bool* toolsStopped = nullptr, const char* worker = "");
         std::string ScriptStatus, ScriptConsole;
         // Opens the panel's drawer (one at a time: another drawer closes), or closes it when it is open.
         void               ToggleDrawer(const std::string& id);
@@ -191,6 +191,7 @@ namespace Kans
         // The panels the Window menu lists, in its order: not those a main-menu command opens
         // (Edit > Configuration), so no panel appears in two menus.
         std::vector<std::string> WindowMenuPanels() const;
+        ImGuiWindow* VisiblePanel(const std::string& name) const;
 
         // Saves which panels are open in imgui.ini. Install before the first
         // frame; detach before the panels are destroyed.

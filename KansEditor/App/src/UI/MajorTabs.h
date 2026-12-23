@@ -69,7 +69,7 @@ namespace Kans
         float DrawStrip(float left, float right, Titlebar& titlebar);
         // Under the band, inside the host window: the scene's layout and status bar, or the active editor's content
         // with the scene's dock space kept alive.
-        void DrawContent(PanelManager& scene, ImGuiID sceneDockSpace);
+        void DrawContent(PanelManager& scene, ImGuiID sceneDockSpace, bool* toolsStopped = nullptr, const char* worker = "");
         // After the host window: the scene's panels, drawer and sidebar, or (an asset tab) only the scene's panels
         // outside its layout and the editor's inner panels.
         void DrawPanels(PanelManager& scene, ImGuiID sceneDockSpace);

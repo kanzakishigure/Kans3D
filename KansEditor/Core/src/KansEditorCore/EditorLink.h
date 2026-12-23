@@ -1,0 +1,78 @@
+#pragma once
+#include <chrono>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+#include <nlohmann/json.hpp>
+
+namespace Kans
+{
+    class EditorLink
+    {
+    public:
+        using Json  = nlohmann::json;
+        using Clock = std::chrono::steady_clock;
+        struct Client
+        {
+            std::string Name;
+            int         Access  = 1;
+            uint64_t    Request = 0;
+        };
+        enum class Decision
+        {
+            Wait,
+            Allow,
+            AllowSession
+        };
+        static Decision
+        Authorize(int access, bool write, bool conflict, bool critical, int answer, Clock::duration elapsed)
+        {
+            if (!write)
+                return Decision::Allow;
+            if (!access)
+                throw std::runtime_error("Read-only client");
+            if (conflict)
+            {
+                if (elapsed >= std::chrono::seconds(5))
+                    throw std::runtime_error("Refused after 5 seconds waiting for editor interaction");
+                return Decision::Wait;
+            }
+            if (!critical || access == 2)
+                return Decision::Allow;
+            if (elapsed >= std::chrono::seconds(60) || answer < 0)
+                throw std::runtime_error("refused");
+            if (answer == 0)
+                return Decision::Wait;
+            return answer == 2 ? Decision::AllowSession : Decision::Allow;
+        }
+        using Handler = std::function<Json(Client&, const std::string&, const Json&, Clock::duration)>;
+        explicit EditorLink(const std::filesystem::path& root);
+        ~EditorLink();
+        // Scripted capture uses the same frame queue, access checks and activity list.
+        void SubmitLocal(std::string client, std::string op, Json args, std::function<void(Json)> complete);
+        void                 Pump(const Handler& handler);
+        std::vector<Client*> Clients();
+        bool                 Stopped = false;
+
+    private:
+        struct Impl;
+        std::unique_ptr<Impl> Data;
+    };
+
+    class EditorConnection
+    {
+    public:
+        explicit EditorConnection(const std::filesystem::path& root, bool required);
+        ~EditorConnection();
+        bool           Connected() const;
+        std::string    Name = "KansCLI";
+        nlohmann::json Call(std::string operation, nlohmann::json args, bool readOnly = false);
+
+    private:
+        struct Impl;
+        std::unique_ptr<Impl> Data;
+    };
+} // namespace Kans

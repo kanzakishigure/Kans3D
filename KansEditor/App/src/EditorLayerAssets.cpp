@@ -1351,6 +1351,8 @@ namespace Kans
         m_CameraEntity       = {};
         m_SecondCameraEntity = {};
         m_ScenePath          = std::move(path);
+        std::error_code timeError;
+        m_SceneDiskTime = std::filesystem::last_write_time(m_ScenePath, timeError);
         m_History.Reset(*m_ActiveScene);
         m_EditPending = false;
         return std::monostate {};
@@ -1521,6 +1523,8 @@ namespace Kans
         if (const auto* error = std::get_if<AssetError>(&saved))
             return *error;
         m_ScenePath = std::move(fullPath);
+        std::error_code timeError;
+        m_SceneDiskTime = std::filesystem::last_write_time(m_ScenePath, timeError);
         const auto sceneKey = EditorVisibilityStore::ProjectKey(m_ScenePath, KansFileSystem::GetProjectRoot());
         if (m_Viewport)
         {

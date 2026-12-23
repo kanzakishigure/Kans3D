@@ -1,3 +1,4 @@
+#include "Kans3D/ImGui/EditorTheme.h"
 #include "HierarchyPanel.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -411,6 +412,13 @@ namespace Kans
             text.w *= 0.45f;
         if (hidden)
             text.w *= 0.6f;
+        if (auto found = ToolHighlights.find(uint64_t(id)); found != ToolHighlights.end())
+        {
+            if (found->second > ImGui::GetTime())
+                text = EditorTheme::Colors().Accent;
+            else
+                ToolHighlights.erase(found);
+        }
         ImGui::PushStyleColor(ImGuiCol_Text, text);
         if (CaptureControls::Items && !(flags & ImGuiTreeNodeFlags_Leaf))
             CaptureControls::Record(name.c_str(), ImGui::GetID(reinterpret_cast<void*>(uintptr_t(uint64_t(id)))));

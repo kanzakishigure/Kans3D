@@ -46,19 +46,19 @@ namespace Kans::CLI
 
     // Transport and tool definitions depend only on this backend call.
     using InvokeTool = std::function<Json(Tool, const Json&)>;
-    void ServeMcp(const InvokeTool& invoke, const Output& output);
+    void ServeMcp(const InvokeTool& invoke, const Output& output, std::string* client = nullptr);
 
     class HeadlessTools
     {
     public:
         explicit HeadlessTools(const fs::path& project, bool live, OperationAccess access = OperationAccess::Edit);
         Json Invoke(Tool tool, const Json& arguments);
+        Json Scenes(Tool tool, const Json& arguments, const std::string& snapshot = {});
 
     private:
         Json ProjectInfo() const;
         Json AssetsList(const Json& arguments) const;
         Json AssetsImport(const Json& arguments);
-        Json Scenes(Tool tool, const Json& arguments);
         Json Build(const std::vector<SourceAssetID>& sources, bool force);
         void Reload(Tool tool);
         Json LoadSceneSources(const Scene& scene);

@@ -17,6 +17,32 @@ namespace Kans.Generators
             private static readonly DiagnosticDescriptor PublicField = Unsupported(DiagnosticSeverity.Warning);
 #pragma warning restore RS2008
             private int index;
+            private readonly StringBuilder metadata = new();
+
+            // JSON in generated comments is available to the editor without loading the assembly.
+            private static string JsonString(string text) =>
+                "\"" + string.Concat(text.Select(c => "\\u" + ((int)c).ToString("x4"))) + "\"";
+
+            private void Describe(INamedTypeSymbol owner, ISymbol member, ITypeSymbol value)
+            {
+                var tooltip = Attr(member,"Tooltip").FirstOrDefault()?.ConstructorArguments[0].Value as string ?? "";
+                var range = Attr(member,"Range").FirstOrDefault();
+                var choices = value.TypeKind == TypeKind.Enum
+                    ? string.Join(",", value.GetMembers().OfType<IFieldSymbol>().Where(f => f.HasConstantValue)
+                        .Select(f => JsonString(f.Name))) : "";
+                metadata.Append("//{\"class\":").Append(JsonString(owner.ToDisplayString()))
+                    .Append(",\"name\":").Append(JsonString(member.Name))
+                    .Append(",\"type\":").Append(JsonString(value.ToDisplayString()))
+                    .Append(",\"tooltip\":").Append(JsonString(tooltip))
+                    .Append(",\"choices\":[").Append(choices).Append(']');
+                if (range != null && range.ConstructorArguments.Length >= 2)
+                {
+                    string Number(int i) => System.Convert.ToString(range.ConstructorArguments[i].Value,
+                        System.Globalization.CultureInfo.InvariantCulture) ?? "null";
+                    metadata.Append(",\"min\":").Append(Number(0)).Append(",\"max\":").Append(Number(1));
+                }
+                metadata.Append("}\n");
+            }
             private static string Quote(string s) => Microsoft.CodeAnalysis.CSharp.SymbolDisplay.FormatLiteral(s, true);
             private static string Full(ITypeSymbol t) => t.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat);
             private static IEnumerable<AttributeData> Attr(ISymbol s, string name) =>
@@ -30,6 +56,7 @@ namespace Kans.Generators
                 var table = new StringBuilder("public ScriptField[] Fields(string name) => name switch {\n");
                 foreach (var type in types)
                     table.Append(Quote(type.ToDisplayString())).Append(" => ").Append(Members(type,0)).Append(",\n");
+                output.AddSource("ScriptFields.g.cs", Microsoft.CodeAnalysis.Text.SourceText.From(metadata.ToString(), Encoding.UTF8));
                 source.Append(table).Append("_ => new ScriptField[0] };\n#nullable enable\n");
             }
 
@@ -58,6 +85,7 @@ namespace Kans.Generators
                                 member.Locations.FirstOrDefault(), member.Name, value));
                         continue;
                     }
+                    if (depth == 0) Describe(type, member, value);
                     string id = "Access" + index++, ot = Full(owner);
                     string receiver = owner.IsValueType ? "ref Unsafe.Unbox<" + ot + ">(o)" : "(" + ot + ")o";
                     // UnsafeAccessor must match the declaring type's generic parameters, even

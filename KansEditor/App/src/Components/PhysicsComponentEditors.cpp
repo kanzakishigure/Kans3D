@@ -1,4 +1,4 @@
-#include "Kans3D/Scene/SceneFields.h"
+#include "KansEditorCore/ColliderFields.h"
 #include <imgui.h>
 #include <cfloat>
 #include <functional>
@@ -22,11 +22,11 @@ namespace Kans::ComponentEditors
         auto& modes = SceneFields::modes;
         bool                               changed = false;
         changed |= PropertyGrid::Float(
-            "Static friction", values.StaticFriction, 0.01f, 0.0f, 100.0f, "%.3f", &defaults.StaticFriction);
+            SceneFields::StaticFriction.Label, values.StaticFriction, 0.01f, SceneFields::StaticFriction.Lower, SceneFields::StaticFriction.Upper, "%.3f", &defaults.StaticFriction);
         changed |= PropertyGrid::Float(
-            "Dynamic friction", values.DynamicFriction, 0.01f, 0.0f, 100.0f, "%.3f", &defaults.DynamicFriction);
+            SceneFields::DynamicFriction.Label, values.DynamicFriction, 0.01f, SceneFields::DynamicFriction.Lower, SceneFields::DynamicFriction.Upper, "%.3f", &defaults.DynamicFriction);
         changed |=
-            PropertyGrid::Float("Bounciness", values.Restitution, 0.01f, 0.0f, 1.0f, "%.3f", &defaults.Restitution);
+            PropertyGrid::Float(SceneFields::Bounce.Label, values.Restitution, 0.01f, SceneFields::Bounce.Lower, SceneFields::Bounce.Upper, "%.3f", &defaults.Restitution);
         int       friction = int(values.FrictionCombine), restitution = int(values.RestitutionCombine);
         const int frictionDefault    = int(defaults.FrictionCombine),
                   restitutionDefault = int(defaults.RestitutionCombine);
@@ -286,7 +286,7 @@ namespace Kans::ComponentEditors
             if (open)
             {
                 if (material.Asset.IsValid())
-                    PropertyGrid::Text("", "The asset overrides these", true);
+                    PropertyGrid::Text("", SceneFields::MaterialOverride, true);
                 changed |= PhysicsMaterialRows(material.Values);
                 PropertyGrid::EndGroup();
             }
@@ -301,7 +301,7 @@ namespace Kans::ComponentEditors
             if (!PropertyGrid::BeginGroup("Collision"))
                 return false;
             changed |= PropertyGrid::Checkbox("Is trigger", c.IsTrigger, &defaults.IsTrigger);
-            changed |= PropertyGrid::Float("Density", c.Density, 1.0f, 0.001f, 1.0e6f, "%.1f kg/m³", &defaults.Density);
+            changed |= PropertyGrid::Float(SceneFields::ColliderDensity.Label, c.Density, 1.0f, SceneFields::ColliderDensity.Lower, SceneFields::ColliderDensity.Upper, "%.1f kg/m³", &defaults.Density);
             changed |= ColliderLayerCombo(c.Layer);
             PropertyGrid::EndGroup();
             return changed;

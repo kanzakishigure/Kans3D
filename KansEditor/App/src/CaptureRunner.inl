@@ -19,6 +19,40 @@ namespace Kans::RenderHardware
 
 namespace Kans
 {
+    std::filesystem::path EditorLayer::FinishToolCapture()
+    {
+        std::ifstream input(m_CaptureFile, std::ios::binary);
+        std::string   type;
+        int           width = 0, height = 0, range = 0;
+        input >> type >> width >> height >> range;
+        if (type != "P6" || range != 255 || width <= 0 || height <= 0 || width > 16384 || height > 16384 ||
+            input.get() != '\n')
+            throw std::runtime_error("Invalid window capture");
+        int x = int(m_CaptureRegion.Min.x * width), y = int(m_CaptureRegion.Min.y * height);
+        int w = int(m_CaptureRegion.Max.x * width) - x, h = int(m_CaptureRegion.Max.y * height) - y;
+        if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > width || y + h > height)
+            throw std::runtime_error("Panel outside main window");
+        std::vector<char> pixels(size_t(w) * h * 3);
+        auto              start = input.tellg();
+        for (int i = 0; i < h; ++i)
+        {
+            input.seekg(start + std::streamoff(3 * ((y + i) * width + x)));
+            if (!input.read(pixels.data() + size_t(i) * w * 3, 3 * w))
+                throw std::runtime_error("Incomplete window capture");
+        }
+        input.close();
+        std::filesystem::remove(m_CaptureFile);
+        auto file = m_CaptureFile;
+        file.replace_extension(".png");
+        std::ofstream png(file, std::ios::binary);
+        auto          write = [](void* out, void* data, int n) {
+            static_cast<std::ofstream*>(out)->write(static_cast<char*>(data), n);
+        };
+        if (!stbi_write_png_to_func(write, &png, w, h, 3, pixels.data(), w * 3) || !png.flush())
+            throw std::runtime_error("Cannot save window capture");
+        return file;
+    }
+
     struct CaptureRunner
     {
         using Json = Capture::Json;
@@ -467,11 +501,81 @@ namespace Kans
                 CaptureControls::Width  = s.at("width");
                 CaptureControls::Height = s.at("height");
             }
+            else if (type == "serveEditor")
+            {
+                auto until = EditorLink::Clock::now() + std::chrono::seconds(s.at("seconds").get<int>());
+                if (!e.m_Tools)
+                    throw std::runtime_error("Enable editor tools for serveEditor");
+                std::filesystem::create_directories(output);
+                std::ofstream(output / "ready.json") << Json(e.m_ProjectFile.generic_u8string());
+                uint64_t last = 0;
+                while (!std::filesystem::exists(output / "close"))
+                {
+                    if (EditorLink::Clock::now() > until)
+                        throw std::runtime_error("Timed out waiting for editor test");
+                    Frame();
+                    if (last != e.m_Question)
+                    {
+                        last = e.m_Question;
+                        std::ofstream(output / "question") << last;
+                    }
+                }
+            }
+            else if (type == "toolCall")
+            {
+                if (!e.m_Tools)
+                    throw std::runtime_error("Editor tools unavailable");
+                int    repeat  = s.contains("repeat") ? Capture::Count(s, "repeat", 10000) : 1;
+                double longest = 0, pumpAtPeak = 0, maxPump = 0;
+                for (int iteration = 0; iteration < repeat; ++iteration)
+                {
+                    auto response = std::make_shared<Json>();
+                    auto op       = s.at("op").get<std::string>();
+                    e.m_Tools->SubmitLocal(s.value("client", "Capture"),
+                                           op,
+                                           s.value("args", Json::object()),
+                                           [response](Json result) { *response = std::move(result); });
+                    auto start = std::chrono::steady_clock::now();
+                    Frame();
+                    auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
+                    if (elapsed.count() > longest)
+                        pumpAtPeak = e.m_PumpMs;
+                    maxPump = std::max(maxPump, e.m_PumpMs);
+                    longest = std::max(longest, elapsed.count());
+                    if (s.value("pending", false))
+                    {
+                        if (!response->is_null())
+                            throw std::runtime_error("Expected a pending operation");
+                        return;
+                    }
+                    for (int i = 0; i < 120 && response->is_null(); ++i)
+                        Frame();
+                    if (response->is_null())
+                        throw std::runtime_error("Timed out waiting for " + op);
+                    if (iteration + 1 == repeat)
+                        CORE_INFO("Tool {} ({} calls, longest frame {} ms, pump then {} ms, max pump {} ms) {}",
+                                  op,
+                                  repeat,
+                                  longest, pumpAtPeak, maxPump,
+                                  response->dump().substr(0, 512));
+                    if (response->contains("error") != s.value("error", false))
+                        throw std::runtime_error(response->dump());
+                }
+            }
+            else if (type == "editTag")
+            {
+                auto item = e.m_HierarchyPanel.GetSelected();
+                if (!item)
+                    throw std::runtime_error("Select an entity first");
+                item.PatchComponent<TagComponent>([&](auto& tag) { tag.Tag = s.at("value").get<std::string>(); });
+                e.m_EditPending = true;
+                Frame();
+            }
             else if (type == "selectEntity")
                 e.m_HierarchyPanel.SetSelected(Find(s.at(s.contains("path") ? "path" : "name")));
             else if (type == "openPanel" || type == "focusPanel" || type == "closePanel")
             {
-                auto panel = Panel(s.at("name"));
+                auto  panel = Panel(s.at("name"));
                 auto& p = *panel.Entry;
                 if (type == "closePanel")
                 {
@@ -693,6 +797,14 @@ namespace Kans
                 spec.ShowFatalErrorDialog = false;
                 Application app(spec);
                 runner.editor = new EditorLayer(temp / project.filename());
+                runner.editor->m_ToolCapture = [&](std::string panel) {
+                    auto file = "editor-" + std::to_string(uint64_t(UUID{})) + ".png";
+                    Json request = {{"file",file}};
+                    if (panel == "Inspector") panel = "Properties";
+                    if (!panel.empty()) request["crop"] = {{"panel",panel}};
+                    runner.Save(request);
+                    return runner.output / file;
+                };
                 app.PushLayer(runner.editor);
                 runner.session.Run = [&](OffscreenSession::Pump pump) {
                     runner.pump = std::move(pump);

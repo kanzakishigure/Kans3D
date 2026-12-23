@@ -24,6 +24,12 @@ namespace Kans
     class PropertiesPanel final : public ComponentUI
     {
     public:
+        struct ActiveEdit
+        {
+            uint64_t Entity = 0;
+            std::string Component;
+            int Frame = -1;
+        } Editing;
         explicit PropertiesPanel(HierarchyPanel& hierarchy) : m_Hierarchy(hierarchy) {}
 
         std::string                                       ScriptError;

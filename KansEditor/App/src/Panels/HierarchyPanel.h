@@ -35,6 +35,7 @@ namespace Kans
         Scene* GetScene() const { return m_Scene.get(); }
         // The primary selected entity (what Properties and the gizmo follow), or a null
         // Entity (also after it was deleted).
+        std::unordered_map<uint64_t, double> ToolHighlights;
         Entity GetSelected() const;
         // Selects only this entity and reveals it in the tree.
         void SetSelected(Entity entity);

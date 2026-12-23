@@ -209,6 +209,98 @@ namespace Kans
                a.Entities == b.Entities;
     }
 
+    EntitySnapshot CaptureEntity(const Scene& scene, UUID id)
+    {
+        auto entity = scene.GetEntityByUUID(id);
+        EntitySnapshot item;
+        item.ID           = id;
+        item.Tag          = entity.GetComponent<TagComponent>().Tag;
+        item.Transform    = entity.GetComponent<TransformComponent>();
+        item.Relationship = entity.GetComponent<RelationshipComponent>();
+        Kans::Capture(entity, item.Camera);
+        Kans::Capture(entity, item.Text);
+        Kans::Capture(entity, item.UIScreen);
+        Kans::Capture(entity, item.UIWorld);
+        Kans::Capture(entity, item.Sprite);
+        Kans::Capture(entity, item.Model);
+        Kans::Capture(entity, item.Editable);
+        Kans::Capture(entity, item.Prefab);
+        Kans::Capture(entity, item.Animator);
+        Kans::Capture(entity, item.Timeline);
+        Kans::Capture(entity, item.Video);
+        Kans::Capture(entity, item.Active);
+        Kans::Capture(entity, item.IK);
+        Kans::Capture(entity, item.PoseDrivers);
+        Kans::Capture(entity, item.AimConstraint);
+        Kans::Capture(entity, item.MultiParentConstraint);
+        Kans::Capture(entity, item.SurfaceAnchor);
+        Kans::Capture(entity, item.ShapeKeys);
+        Kans::Capture(entity, item.MaterialDrivers);
+        Kans::Capture(entity, item.AudioSource);
+        Kans::Capture(entity, item.AudioListener);
+        Kans::Capture(entity, item.MusicSet);
+        Kans::Capture(entity, item.AudioReverbZone);
+        Kans::Capture(entity, item.PrefabParent);
+        if (item.Prefab)
+        {
+            if (item.Animator && item.Prefab->IsGeneratedAnimator(*item.Animator))
+                item.Animator.reset();
+            item.Prefab->Expanded = false;
+            item.Prefab->Nodes.clear();
+        }
+        const auto parent = scene.GetParent(entity);
+        if (parent && parent.HasComponent<PrefabOwnedComponent>())
+        {
+            const auto& owned = parent.GetComponent<PrefabOwnedComponent>();
+            item.PrefabParent = PrefabAttachmentComponent {owned.Instance, owned.NodeKey};
+        }
+        // Attachments wait under the instance root while its products load.
+        // Capture their authored parent, independent of that temporary hierarchy.
+        if (item.PrefabParent)
+            item.Relationship.Parent = Scene::PrefabEntityUUID(item.PrefabParent->Instance, item.PrefabParent->NodeKey);
+        auto& children = item.Relationship.Children;
+        children.erase(std::remove_if(children.begin(),
+                                      children.end(),
+                                      [&](UUID child) {
+                                          auto e = scene.GetEntityByUUID(child);
+                                          return e &&
+                                                 (e.HasComponent<PrefabOwnedComponent>() ||
+                                                  (e.HasComponent<PrefabAttachmentComponent>() &&
+                                                   e.GetComponent<PrefabAttachmentComponent>().Instance == id));
+                                      }),
+                       children.end());
+        Kans::Capture(entity, item.DirLight);
+        Kans::Capture(entity, item.PointLight);
+        Kans::Capture(entity, item.ReflectionProbe);
+        Kans::Capture(entity, item.Volume);
+        Kans::Capture(entity, item.IrradianceVolume);
+        Kans::Capture(entity, item.SpotLight);
+        Kans::Capture(entity, item.AreaLight);
+        Kans::Capture(entity, item.FogVolume);
+        Kans::Capture(entity, item.Script);
+        Kans::Capture(entity, item.RigidBody);
+        Kans::Capture(entity, item.BoxCollider);
+        Kans::Capture(entity, item.SphereCollider);
+        Kans::Capture(entity, item.CapsuleCollider);
+        Kans::Capture(entity, item.MeshCollider);
+        Kans::Capture(entity, item.GlobalWind);
+        Kans::Capture(entity, item.ForceField);
+        Kans::Capture(entity, item.Ragdoll);
+        Kans::Capture(entity, item.Particles);
+        Kans::Capture(entity, item.Vehicle);
+        Kans::Capture(entity, item.CharacterController);
+        Kans::Capture(entity, item.Joint);
+        Kans::Capture(entity, item.SpringBone);
+        Kans::Capture(entity, item.GeometryCache);
+        Kans::Capture(entity, item.Cloth);
+        Kans::Capture(entity, item.MotionCollider);
+
+        for (const auto& entry : ComponentRegistry::Runtime().Entries())
+            if (entry.Serialize && entry.Has(entity))
+                item.PluginComponents.emplace(entry.Name, entry.Serialize(entity));
+        return item;
+    }
+
     SceneSnapshot Scene::Capture() const
     {
         KANS_PROFILE_SCOPE("Capture scene snapshot");
@@ -225,93 +317,7 @@ namespace Kans
             Entity entity = value;
             if (entity.HasComponent<PrefabOwnedComponent>())
                 continue;
-            EntitySnapshot item;
-            item.ID           = id;
-            item.Tag          = entity.GetComponent<TagComponent>().Tag;
-            item.Transform    = entity.GetComponent<TransformComponent>();
-            item.Relationship = entity.GetComponent<RelationshipComponent>();
-            Kans::Capture(entity, item.Camera);
-            Kans::Capture(entity, item.Text);
-            Kans::Capture(entity, item.UIScreen);
-            Kans::Capture(entity, item.UIWorld);
-            Kans::Capture(entity, item.Sprite);
-            Kans::Capture(entity, item.Model);
-            Kans::Capture(entity, item.Editable);
-            Kans::Capture(entity, item.Prefab);
-            Kans::Capture(entity, item.Animator);
-            Kans::Capture(entity, item.Timeline);
-            Kans::Capture(entity, item.Video);
-            Kans::Capture(entity, item.Active);
-            Kans::Capture(entity, item.IK);
-            Kans::Capture(entity, item.PoseDrivers);
-            Kans::Capture(entity, item.AimConstraint);
-            Kans::Capture(entity, item.MultiParentConstraint);
-            Kans::Capture(entity, item.SurfaceAnchor);
-            Kans::Capture(entity, item.ShapeKeys);
-            Kans::Capture(entity, item.MaterialDrivers);
-            Kans::Capture(entity, item.AudioSource);
-            Kans::Capture(entity, item.AudioListener);
-            Kans::Capture(entity, item.MusicSet);
-            Kans::Capture(entity, item.AudioReverbZone);
-            Kans::Capture(entity, item.PrefabParent);
-            if (item.Prefab)
-            {
-                if (item.Animator && item.Prefab->IsGeneratedAnimator(*item.Animator))
-                    item.Animator.reset();
-                item.Prefab->Expanded = false;
-                item.Prefab->Nodes.clear();
-            }
-            const auto parent = GetParent(entity);
-            if (parent && parent.HasComponent<PrefabOwnedComponent>())
-            {
-                const auto& owned = parent.GetComponent<PrefabOwnedComponent>();
-                item.PrefabParent = PrefabAttachmentComponent {owned.Instance, owned.NodeKey};
-            }
-            // Attachments wait under the instance root while its products load.
-            // Capture their authored parent, independent of that temporary hierarchy.
-            if (item.PrefabParent)
-                item.Relationship.Parent = PrefabEntityUUID(item.PrefabParent->Instance, item.PrefabParent->NodeKey);
-            auto& children = item.Relationship.Children;
-            children.erase(std::remove_if(children.begin(),
-                                          children.end(),
-                                          [&](UUID child) {
-                                              auto e = GetEntityByUUID(child);
-                                              return e &&
-                                                     (e.HasComponent<PrefabOwnedComponent>() ||
-                                                      (e.HasComponent<PrefabAttachmentComponent>() &&
-                                                       e.GetComponent<PrefabAttachmentComponent>().Instance == id));
-                                          }),
-                           children.end());
-            Kans::Capture(entity, item.DirLight);
-            Kans::Capture(entity, item.PointLight);
-            Kans::Capture(entity, item.ReflectionProbe);
-            Kans::Capture(entity, item.Volume);
-            Kans::Capture(entity, item.IrradianceVolume);
-            Kans::Capture(entity, item.SpotLight);
-            Kans::Capture(entity, item.AreaLight);
-            Kans::Capture(entity, item.FogVolume);
-            Kans::Capture(entity, item.Script);
-            Kans::Capture(entity, item.RigidBody);
-            Kans::Capture(entity, item.BoxCollider);
-            Kans::Capture(entity, item.SphereCollider);
-            Kans::Capture(entity, item.CapsuleCollider);
-            Kans::Capture(entity, item.MeshCollider);
-            Kans::Capture(entity, item.GlobalWind);
-            Kans::Capture(entity, item.ForceField);
-            Kans::Capture(entity, item.Ragdoll);
-            Kans::Capture(entity, item.Particles);
-            Kans::Capture(entity, item.Vehicle);
-            Kans::Capture(entity, item.CharacterController);
-            Kans::Capture(entity, item.Joint);
-            Kans::Capture(entity, item.SpringBone);
-            Kans::Capture(entity, item.GeometryCache);
-            Kans::Capture(entity, item.Cloth);
-            Kans::Capture(entity, item.MotionCollider);
-
-            for (const auto& entry : ComponentRegistry::Runtime().Entries())
-                if (entry.Serialize && entry.Has(entity))
-                    item.PluginComponents.emplace(entry.Name, entry.Serialize(entity));
-            snapshot.Entities.push_back(std::move(item));
+            snapshot.Entities.push_back(CaptureEntity(*this, id));
         }
         std::sort(snapshot.Entities.begin(), snapshot.Entities.end(), [](const auto& a, const auto& b) {
             return a.ID < b.ID;

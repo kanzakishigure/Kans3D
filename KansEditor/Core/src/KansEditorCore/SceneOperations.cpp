@@ -1,14 +1,18 @@
 #include "SceneOperations.h"
+#include <cfloat>
 #include <charconv>
 #include <fstream>
 #include <set>
 #include <yaml-cpp/yaml.h>
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Physics/PhysicsSerialization.h"
+#include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Scene/FogFields.h"
 #include "Kans3D/Scene/LightFields.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "Kans3D/Scene/VolumeProfile.h"
+#include "ColliderFields.h"
 #include "EntityCreation.h"
 #include "SceneFieldTypes.h"
 namespace Kans
@@ -39,6 +43,7 @@ namespace Kans
             void (*Copy)(Entity, Entity);
             Change (*Remember)(Entity);
             void (*Reset)(Entity);
+            std::type_index Type = typeid(void);
         };
         template<class T>
         Commands Component()
@@ -89,6 +94,7 @@ namespace Kans
                 auto qualified = entt::type_name<T>::value();
                 auto key       = std::string(qualified.substr(qualified.rfind(':') + 1));
                 auto commands  = Component<T>();
+                commands.Type  = typeid(T);
 
                 if constexpr (std::is_same_v<T, VehicleComponent>)
                 {
@@ -468,6 +474,16 @@ namespace Kans
                 }
             }
             using namespace SceneFields;
+            auto collider = pattern.find("ColliderComponent.");
+            if (collider != std::string::npos)
+                for (auto& field : ColliderLimits)
+                    if (pattern.substr(collider + sizeof("ColliderComponent.") - 1) == field.Path)
+                    {
+                        range(field.Lower, field.Upper, field.Unit);
+                        result["label"] = field.Label;
+                        if (pattern.find(".Material.Values.") != std::string::npos)
+                            result["comment"] = MaterialOverride;
+                    }
             for (auto& field : Limits)
                 if (pattern == field.Path)
                 {
@@ -577,6 +593,175 @@ namespace Kans
             return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
         }
 
+        J ScriptFields(const fs::path& root, const J& args)
+        {
+            auto file =
+                root /
+                "Scripts/obj/KansSources/KansScriptCore.Generators/Kans.Generators.ScriptGenerator/ScriptFields.g.cs";
+            std::ifstream input(file);
+            Require(input.good(), "Build scripts to generate field metadata");
+            J           rows = J::array();
+            std::string line;
+            while (std::getline(input, line))
+            {
+                auto marker = line.find("//");
+                if (marker == std::string::npos)
+                    continue;
+                auto row = J::parse(line.substr(marker + 2));
+                if (row.at("class") == args.at("script"))
+                    rows.push_back(std::move(row));
+            }
+            return {{"fields", std::move(rows)}};
+        }
+
+        bool ProjectPath(const std::string& op, const J& args)
+        {
+            return (op == "read" || op == "write") && !args.contains("entity") &&
+                   args.value("path", "").rfind("Project.", 0) == 0;
+        }
+
+        J ProjectValue(ProjectFile& file, const std::string& path, const J* value = nullptr)
+        {
+            auto& render    = file.MeshLod;
+            auto& streaming = file.TextureStreaming;
+            auto& physics   = file.Physics;
+            J     result;
+            auto  field = [&](const char* key, auto& target, double lowest, double highest) {
+                if (path != key)
+                    return;
+                using T = std::decay_t<decltype(target)>;
+                result  = target;
+                if (!value)
+                    return;
+                if constexpr (std::is_same_v<T, bool>)
+                    Require(value->is_boolean(), "Expected boolean");
+                else
+                    Require((std::is_integral_v<T> ? value->is_number_integer() : value->is_number()) &&
+                                *value >= lowest && *value <= highest,
+                            "Out of range for " + path);
+                target = value->get<T>();
+            };
+            field("Project.Render.ClusterThreshold", render.ClusterThreshold, 1, 65536);
+            field("Project.Render.MaxShadowedSpotLights", render.MaxShadowedSpotLights, 0, 32);
+            field("Project.Render.HalfRateSpotShadows", render.HalfRateSpotShadows, 0, 1);
+            field("Project.Render.MeshLodBias", render.Bias, -4, 4);
+            field("Project.Render.ShadowLodBias", render.ShadowBias, -3, 3);
+            field("Project.Render.TexturePoolMiB", streaming.PoolMiB, 0, 65536);
+            field("Project.Render.TextureUploadKiB", streaming.UploadKiB, 1, 65536);
+            field("Project.Physics.FixedTimeStep", physics.FixedTimeStep, 1e-6, 1);
+            field("Project.Physics.MaxSubStepsPerFrame", physics.MaxSubStepsPerFrame, 1, UINT32_MAX);
+            field("Project.Physics.SolverPositionIterations", physics.SolverPositionIterations, 1, 255);
+            field("Project.Physics.SolverVelocityIterations", physics.SolverVelocityIterations, 1, 255);
+            field("Project.Physics.BounceThreshold", physics.BounceThreshold, 0, FLT_MAX);
+            field("Project.Physics.SleepThreshold", physics.SleepThreshold, 0, FLT_MAX);
+            field("Project.Physics.WorkerThreads", physics.WorkerThreads, 0, 64);
+            field("Project.Physics.QueriesHitTriggers", physics.QueriesHitTriggers, 0, 1);
+            field("Project.Physics.EnableKinematicPairs", physics.EnableKinematicPairs, 0, 1);
+            field("Project.Physics.MaxContactsPerPair", physics.MaxContactsPerPair, 1, 4096);
+            if (path == "Project.Render.ClusterCulling")
+            {
+                result = ClusterModes[int(render.ClusterCulling)];
+                if (value)
+                {
+                    int i = 0;
+                    while (i < 3 && *value != ClusterModes[i])
+                        ++i;
+                    Require(i < 3, "Unknown cluster mode");
+                    render.ClusterCulling = ClusterMode(i);
+                }
+            }
+            if (path == "Project.Physics.Gravity")
+            {
+                result = {physics.Gravity.x, physics.Gravity.y, physics.Gravity.z};
+                if (value)
+                {
+                    Require(value->is_array() && value->size() == 3, "Expected gravity vector");
+                    for (int i = 0; i < 3; ++i)
+                        physics.Gravity[i] = value->at(i).get<float>();
+                }
+            }
+            Require(!result.is_null(), "Unknown setting " + path);
+            if (value)
+                physics.Validate();
+            return result;
+        }
+
+        struct ProjectEdits
+        {
+            fs::path                 File;
+            std::string              Baseline;
+            ProjectFile              Settings;
+            std::map<std::string, J> Original;
+
+            explicit ProjectEdits(const fs::path& root)
+            {
+                auto found = FindProjectFile(root);
+                if (auto* error = std::get_if<AssetError>(&found))
+                    throw std::invalid_argument(error->Message);
+                File        = std::get<fs::path>(found);
+                Baseline    = Contents(File);
+                auto loaded = LoadProjectFile(File);
+                if (auto* error = std::get_if<AssetError>(&loaded))
+                    throw std::invalid_argument(error->Message);
+                Settings = std::get<ProjectFile>(loaded);
+            }
+
+            J Edit(const std::string& op, const J& input)
+            {
+                auto path = input.at("path").get<std::string>();
+                auto old  = ProjectValue(Settings, path, op == "write" ? &input.at("value") : nullptr);
+                if (op == "read")
+                    return {{"value", old}};
+                Original.try_emplace(path, old);
+                return {{"old", old}, {"new", ProjectValue(Settings, path)}};
+            }
+
+            void Commit(Journal& changes)
+            {
+                std::map<std::string, J> expected;
+                for (auto& [path, old] : Original)
+                    if (auto value = ProjectValue(Settings, path); value != old)
+                        expected[path] = value;
+                if (expected.empty())
+                    return;
+                auto save = [file = File](const ProjectFile& settings, const std::string& baseline) {
+                    Require(Contents(file) == baseline, "Project changed on disk");
+                    if (auto error = SaveProjectFile(file, settings))
+                        throw std::invalid_argument(error->Message);
+                    KansFileSystem::SetProjectPhysicsSettings(settings.Physics);
+                    KansFileSystem::SetProjectMeshLodSettings(settings.MeshLod);
+                    KansFileSystem::SetProjectTextureStreamingSettings(settings.TextureStreaming);
+                };
+                SceneHistory::FieldChange swap {[file = File, save, values = Original, expected](Scene&) mutable {
+                    auto baseline = Contents(file);
+                    auto loaded   = LoadProjectFile(file);
+                    if (auto* error = std::get_if<AssetError>(&loaded))
+                        throw std::invalid_argument(error->Message);
+                    auto& settings = std::get<ProjectFile>(loaded);
+                    auto  next     = expected;
+                    for (auto& [path, value] : expected)
+                    {
+                        Require(ProjectValue(settings, path) == value, path + " changed on disk");
+                        next[path] = values.at(path);
+                        ProjectValue(settings, path, &next[path]);
+                    }
+                    save(settings, baseline);
+                    values   = std::move(expected);
+                    expected = std::move(next);
+                }};
+                changes.emplace_back(std::move(swap));
+                try
+                {
+                    save(Settings, Baseline);
+                }
+                catch (...)
+                {
+                    changes.pop_back();
+                    throw;
+                }
+            }
+        };
+
         J Page(const J& args, const std::string& key, J items)
         {
             size_t total = items.size(), offset = std::clamp<size_t>(args.value("offset", size_t(0)), 0, total);
@@ -670,10 +855,14 @@ namespace Kans
                 auto parent = scene.GetParent(e);
                 if (parent)
                     Parent = parent.GetUUID();
-                auto siblings = parent ? scene.GetChildren(parent) : scene.GetRootEntities();
-                auto it       = std::find(siblings.begin(), siblings.end(), e);
-                if (it != siblings.end() && ++it != siblings.end())
-                    Before = it->GetUUID();
+                const auto& siblings =
+                    parent ? parent.GetComponent<RelationshipComponent>().Children : scene.RootOrder();
+                if (!siblings.empty() && siblings.back() != e.GetUUID())
+                {
+                    auto it = std::find(siblings.begin(), siblings.end(), e.GetUUID());
+                    if (it != siblings.end() && ++it != siblings.end())
+                        Before = *it;
+                }
             }
         };
         Change RememberMove(Scene& scene, Entity e)
@@ -685,6 +874,54 @@ namespace Kans
                     item, current.GetEntityByUUID(location.Parent), current.GetEntityByUUID(location.Before), false);
                 item.SetComponent(location.Transform);
                 location = other;
+            };
+        }
+        // The same change removes a live branch or puts back its authored entities.
+        Change RememberBranch(Scene& scene, Entity root, std::vector<UUID>& ids, bool deleting)
+        {
+            auto parent = scene.GetParent(root);
+            if (parent)
+                ids.push_back(parent.GetUUID());
+            auto collect = [](Scene& source, Entity first, SceneSnapshot* saved, std::vector<UUID>* touched) {
+                auto visit = [&](auto&& self, Entity item) -> void {
+                    if (!item.HasComponent<PrefabOwnedComponent>())
+                    {
+                        if (touched)
+                            touched->push_back(item.GetUUID());
+                        if (saved)
+                            saved->Entities.push_back(CaptureEntity(source, item.GetUUID()));
+                    }
+                    for (auto child : source.GetChildren(item))
+                        self(self, child);
+                };
+                visit(visit, first);
+            };
+            SceneSnapshot branch;
+            collect(scene, root, deleting ? &branch : nullptr, &ids);
+            auto id = root.GetUUID();
+            return [id, where = Location(scene, root), branch = std::move(branch), collect](Scene& current) mutable {
+                if (auto live = current.GetEntityByUUID(id))
+                {
+                    where = Location(current, live);
+                    branch.Entities.clear();
+                    collect(current, live, &branch, nullptr);
+                    current.DestroyEntity(live);
+                    return;
+                }
+                branch.Name                         = current.GetName();
+                branch.PostProcess                  = current.GetPostProcessSettings();
+                branch.MaterialParameterCollections = current.GetMaterialParameterCollections();
+                branch.Environment.reset();
+                if (current.HasEnvironmentSettings())
+                    branch.Environment = current.GetEnvironmentSettings();
+                branch.RootOrder                            = {id};
+                branch.Entities.front().Relationship.Parent = UUID(0);
+                current.AppendSnapshot(branch);
+                auto live = current.GetEntityByUUID(id);
+                if (where.Parent || where.Before)
+                    current.SetParent(
+                        live, current.GetEntityByUUID(where.Parent), current.GetEntityByUUID(where.Before), false);
+                branch.Entities.clear();
             };
         }
         bool UsesAsset(const Node& n, const std::string& path, const std::string& id)
@@ -708,7 +945,11 @@ namespace Kans
                 return Kind(Pattern(path)).find("asset:") == 0;
             return false;
         }
-        J Execute(Scene& scene, const std::string& op, const J& a, Journal* journal = nullptr)
+        J Execute(Scene&             scene,
+                  const std::string& op,
+                  const J&           a,
+                  Journal*           journal = nullptr,
+                  std::vector<UUID>* touched = nullptr)
         {
             std::string path = a.value("path", ""), component = a.value("component", ""), name = a.value("name", "");
             if (op == "history")
@@ -829,6 +1070,19 @@ namespace Kans
             auto optional = [&](const char* key) {
                 return a.contains(key) ? resolve(a.at(key).get<std::string>()) : Entity {};
             };
+            if (touched)
+            {
+                if (auto target = optional("entity"))
+                {
+                    touched->push_back(target.GetUUID());
+                    if (target.HasComponent<PrefabOwnedComponent>())
+                        touched->push_back(target.GetComponent<PrefabOwnedComponent>().Instance);
+                }
+                else if (op != "create" && op != "place")
+                    touched->push_back(UUID(0));
+                if (auto parent = optional("parent"))
+                    touched->push_back(parent.GetUUID());
+            }
             if (op == "find")
             {
                 J    rows  = J::array();
@@ -862,6 +1116,8 @@ namespace Kans
                 Require(name.size() <= 4096 && name.find('\0') == std::string::npos, "Invalid name");
                 auto parent = optional("parent");
                 auto e      = scene.CreateEntity(name);
+                if (journal)
+                    journal->push_back(RememberBranch(scene, e, *touched, false));
                 if (parent)
                     Require(scene.SetParent(e, parent, {}, false), "Invalid parent");
                 auto kind = a.value("kind", "");
@@ -909,6 +1165,9 @@ namespace Kans
                 Require(id.IsValid(), "Expected prefab product id");
                 auto parent   = optional("parent");
                 auto instance = scene.InstantiatePrefab(id, {}, parent ? parent.GetUUID() : UUID(0));
+                Require(bool(instance), "Could not instantiate prefab");
+                if (journal)
+                    journal->push_back(RememberBranch(scene, instance, *touched, false));
                 return {{"id", Id(instance)}, {"old", nullptr}, {"new", id.ToString()}};
             }
             if (op == "uses")
@@ -1143,7 +1402,21 @@ namespace Kans
                     {
                         auto& commands = Lookup(top);
                         Require(commands.Has(source), "Decoder omitted " + top);
-                        if (journal)
+                        if (journal && op == "write" && top != "ScriptComponent" &&
+                            ((old.is_primitive() && actual.is_primitive()) || Kind(pattern) == "vector" ||
+                             Kind(pattern) == "colour"))
+                        {
+                            journal->emplace_back(SceneHistory::FieldChange {
+                                [id = Id(e), path, value = old, expected = actual](Scene& current) mutable {
+                                    J input = {{"entity", id}, {"path", path}};
+                                    Require(Equivalent(Execute(current, "read", input).at("value"), expected),
+                                            path + " changed");
+                                    input["value"] = value;
+                                    Execute(current, "write", input);
+                                    std::swap(value, expected);
+                                }});
+                        }
+                        else if (journal)
                             journal->push_back(commands.Remember(e));
                         // Inspector TRS edits leave the imported matrix and its original TRS intact.
                         // GetTransform then recomposes until the original values are restored.
@@ -1215,6 +1488,12 @@ namespace Kans
             auto old = summary(e);
             if (op == "delete")
             {
+                if (journal)
+                {
+                    Require(!e.HasComponent<PrefabOwnedComponent>(),
+                            "Cannot delete a generated node through this operation");
+                    journal->push_back(RememberBranch(scene, e, *touched, true));
+                }
                 scene.DestroyEntity(e);
                 return {{"old", old}, {"new", nullptr}};
             }
@@ -1222,21 +1501,40 @@ namespace Kans
             {
                 auto copy = scene.DuplicateEntity(e);
                 Require(bool(copy), "Duplicate failed");
+                if (journal)
+                    journal->push_back(RememberBranch(scene, copy, *touched, false));
                 id  = Id(copy);
                 old = nullptr;
             }
             else if (op == "move")
             {
                 if (journal)
+                {
+                    if (auto parent = scene.GetParent(e))
+                        touched->push_back(parent.GetUUID());
                     journal->push_back(RememberMove(scene, e));
+                }
                 Require(scene.SetParent(e, optional("parent"), optional("before"), a.value("keepWorld", true)),
                         "Invalid hierarchy move");
             }
             else if (op == "active")
+            {
+                if (journal)
+                    journal->push_back(Component<ActiveComponent>().Remember(e));
                 scene.SetEntityActive(e, a.at("value").get<bool>());
+            }
             else if (op == "rename")
             {
                 Require(name.size() <= 4096 && name.find('\0') == std::string::npos, "Invalid name");
+                if (journal)
+                    journal->emplace_back(SceneHistory::FieldChange {
+                        [id = e.GetUUID(), expected = name, value = e.GetComponent<TagComponent>().Tag](
+                            Scene& current) mutable {
+                            auto item = current.GetEntityByUUID(id);
+                            Require(item && item.GetComponent<TagComponent>().Tag == expected, "Tag changed");
+                            item.PatchComponent<TagComponent>([&](auto& tag) { tag.Tag = value; });
+                            std::swap(value, expected);
+                        }});
                 e.PatchComponent<TagComponent>([&](TagComponent& tag) { tag.Tag = name; });
             }
             else if (op == "add" || op == "remove" || op == "reset")
@@ -1286,6 +1584,16 @@ namespace Kans
     {
         return Value(node, path);
     }
+    std::string SceneOperations::ComponentKey(std::type_index type)
+    {
+        if (type == typeid(TransformComponent))
+            return "TransformComponent";
+        for (auto& [key, commands] : Types())
+            if (commands.Type == type)
+                return key;
+        return {};
+    }
+
     const SceneOperations::Json& SceneOperations::Catalog()
     {
         static const J catalog = J::parse(R"ops([
@@ -1304,7 +1612,7 @@ namespace Kans
 {"name":"find","description":"Match entities by substring, exact path, component and position bounds. Page with offset and limit.","access":"read","schema":{"type":"object","properties":{"name":{"type":"string"},"path":{"type":"string"},"component":{"type":"string"},"lower":{"type":"array"},"upper":{"type":"array"},"tag":{"type":"string"},"asset":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
 {"name":"read","description":"Read entity or scene fields. Page direct children.","access":"read","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"depth":{"type":"integer"},"paths":{"type":"array","items":{"type":"string"}},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
 {"name":"components","description":"List addable components and creation presets","access":"read","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
-{"name":"fields","description":"Describe component defaults or scene settings","access":"read","schema":{"type":"object","properties":{"component":{"type":"string"}},"required":[],"additionalProperties":false}},
+{"name":"fields","description":"Describe component defaults, scene settings or a built script class","access":"read","schema":{"type":"object","properties":{"component":{"type":"string"},"script":{"type":"string"}},"required":[],"additionalProperties":false}},
 {"name":"create","description":"Create empty entity or preset","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"},"kind":{"type":"string"},"parent":{"type":"string"}},"required":["name"],"additionalProperties":false}},
 {"name":"delete","description":"Delete subtree","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"}},"required":["entity"],"additionalProperties":false}},
 {"name":"duplicate","description":"Duplicate subtree","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"}},"required":["entity"],"additionalProperties":false}},
@@ -1339,61 +1647,85 @@ namespace Kans
     }
     J SceneOperations::Apply(SceneDocument& d, const std::string& name, const J& args, OperationAccess level)
     {
-        auto  definition = Check(name, args, level);
-        auto& scene      = *d.Current;
+        return Apply(*d.Current, d.History, name, args, level);
+    }
 
+    static J ApplyAt(const fs::path&    root,
+                     Scene&             scene,
+                     SceneHistory&      history,
+                     const std::string& name,
+                     const J&           args,
+                     OperationAccess    level)
+    {
+        auto definition = Check(name, args, level);
+        if (name == "fields" && args.contains("script"))
+            return ScriptFields(root, args);
+        std::optional<ProjectEdits> project;
         if (name == "history")
         {
-            auto labels = [](const auto& stack) {
-                J list = J::array();
-                for (auto it = stack.rbegin(); it != stack.rend(); ++it)
-                    list.push_back(it->Label);
-                return list;
-            };
-            auto u = Page(args, "undo", labels(d.Undo)), r = Page(args, "redo", labels(d.Redo));
+            auto undo = history.UndoLabels(), redo = history.RedoLabels();
+            auto u = Page(args, "undo", undo), r = Page(args, "redo", redo);
             return {{"undo", u["undo"]},
                     {"redo", r["redo"]},
-                    {"undoCount", d.Undo.size()},
-                    {"redoCount", d.Redo.size()},
+                    {"undoCount", undo.size()},
+                    {"redoCount", redo.size()},
                     {"more", u["more"] == true || r["more"] == true}};
         }
         if (name == "undo" || name == "redo")
         {
-            auto& from = name == "undo" ? d.Undo : d.Redo;
-            auto& to   = name == "undo" ? d.Redo : d.Undo;
-            Require(!from.empty(), "No step available");
-            auto& step = from.back();
-            for (auto it = step.Changes.rbegin(); it != step.Changes.rend(); ++it)
-                (*it)(scene);
-            std::reverse(step.Changes.begin(), step.Changes.end());
-            auto old = d.Version;
-            std::swap(d.Version, step.Version);
-            to.push_back(std::move(step));
-            from.pop_back();
-            scene.CapturePrefabOverrides();
-            return {{"old", old}, {"new", d.Version}};
+            bool redo   = name == "redo";
+            auto labels = redo ? history.RedoLabels() : history.UndoLabels();
+            Require(!labels.empty(), "No step available");
+            auto fields = history.Fields(redo);
+            auto old    = history.Version();
+            if (!(redo ? history.Redo(scene) : history.Undo(scene)))
+                throw std::runtime_error(history.Refusal());
+            return {
+                {"old", old}, {"new", history.Version()}, {"label", labels.front().substr(0, 256)}, {"fields", fields}};
         }
-        if (definition["access"] == "read")
+        if (definition["access"] == "read" && !ProjectPath(name, args))
             return Execute(scene, name, args);
         auto local = [](const std::string& op, const J& a) {
+            if (ProjectPath(op, a))
+                return true;
+            if (op == "create" || op == "place" || op == "delete" || op == "duplicate" || op == "move")
+                return true;
             return (a.contains("entity") || a.value("path", "").find("Environment.") == 0 ||
                     a.value("path", "").find("PostProcess.") == 0) &&
                    (op == "write" || op == "insert" || op == "erase" || op == "reorder" || op == "add" ||
-                    op == "remove" || op == "reset" || op == "move");
+                    op == "remove" || op == "reset" || op == "rename" || op == "active");
         };
         bool granular = local(name, args);
         if (name == "batch")
             granular = std::all_of(args.at("steps").begin(), args.at("steps").end(), [&](auto& step) {
                 return local(step.value("op", ""), step);
             });
-        SceneDocument::Step record {name, d.Version, {}};
-        auto                journal = granular ? &record.Changes : nullptr;
+        Journal       changes;
+        auto          journal = granular ? &changes : nullptr;
+        SceneSnapshot before;
         if (!granular)
-            record.Changes.push_back([state = scene.Capture()](Scene& current) mutable {
-                auto other = current.Capture();
-                current.Restore(state);
-                state = std::move(other);
-            });
+            before = scene.Capture();
+        std::vector<UUID>        ids;
+        std::vector<std::string> fields;
+        bool                     structural = false;
+        auto                     run        = [&](const std::string& op, const J& input) {
+            J row;
+            if (ProjectPath(op, input))
+            {
+                Require(granular, "Cannot combine settings with snapshot operations");
+                if (!project)
+                    project.emplace(root);
+                row = project->Edit(op, input);
+            }
+            else
+                row = Execute(scene, op, input, journal, granular ? &ids : nullptr);
+            structural |= op == "create" || op == "delete" || op == "move" || op == "place" || op == "duplicate";
+            if (fields.size() < 16)
+                fields.push_back(
+                    input.value("path", input.value("component", op == "rename" ? std::string("TagComponent.Tag") : op))
+                        .substr(0, 128));
+            return row;
+        };
         try
         {
             J result;
@@ -1411,12 +1743,12 @@ namespace Kans
                         if (step.contains(key) && step[key].is_string())
                         {
                             auto s = step[key].get<std::string>();
-                            if (refs.count(s) &&
-                                (std::string_view(key) != "value" || EntityReference(step.value("path", ""))))
+                            if (refs.count(s) && (std::string_view(key) != "value" ||
+                                                  SceneOperations::EntityReference(step.value("path", ""))))
                                 step[key] = refs.at(s);
                         }
                     Check(op, step, level);
-                    auto row = Execute(scene, op, step, journal);
+                    auto row = run(op, step);
                     if (!alias.empty())
                         Require(refs.emplace("$" + alias, row.at("id").get<std::string>()).second, "Duplicate alias");
                     rows.push_back(row);
@@ -1424,25 +1756,43 @@ namespace Kans
                 result = {{"results", rows}};
             }
             else
-                result = Execute(scene, name, args, journal);
-            if (!record.Changes.empty())
+                result = run(name, args);
+            if (project)
+                project->Commit(changes);
+            if (!granular || !changes.empty())
             {
                 scene.CapturePrefabOverrides();
-                d.Undo.push_back(std::move(record));
-                if (d.Undo.size() > SceneHistory::Limit)
-                    d.Undo.pop_front();
-                d.Redo.clear();
-                d.Version = d.Next++;
+                auto label = "AI " + name;
+                if (name == "rename" || name == "create")
+                    label += " " + args.at("name").get<std::string>().substr(0, 80);
+                else if (name == "delete" || name == "duplicate" || name == "move")
+                    label += " " + args.at("entity").get<std::string>().substr(0, 80);
+                if (name == "batch")
+                    label += " (" + std::to_string(args.at("steps").size()) + " edits)";
+                else if (name != "rename" && !fields.empty() && fields.front() != name)
+                    label += " " + fields.front();
+                history.RecordTool(scene, label, fields, changes, ids, before, structural);
             }
             return result;
         }
         catch (...)
         {
-            for (auto it = record.Changes.rbegin(); it != record.Changes.rend(); ++it)
+            if (!granular)
+                scene.Restore(before);
+            for (auto it = changes.rbegin(); it != changes.rend(); ++it)
                 (*it)(scene);
             throw;
         }
     }
+    J SceneOperations::Apply(Scene&             scene,
+                             SceneHistory&      history,
+                             const std::string& name,
+                             const J&           args,
+                             OperationAccess    level)
+    {
+        return ApplyAt(KansFileSystem::GetProjectRoot(), scene, history, name, args, level);
+    }
+
     J SceneOperations::Call(const std::string& name, const J& args)
     {
         Check(name, args, Level);
@@ -1579,6 +1929,8 @@ namespace Kans
             Require(Documents.count(Selected) != 0, "Open a scene first");
             return Apply(Documents.at(Selected), name, resolved, Level);
         }
+        if (name == "fields" && args.contains("script"))
+            return ScriptFields(Root, args);
         if (name == "components" || name == "fields")
         {
             auto scene = CreateRef<Scene>();
@@ -1634,6 +1986,8 @@ namespace Kans
         }
         Require(Documents.count(Selected) != 0, "Open a scene first");
         auto& d = Documents.at(Selected);
+        if (ProjectPath(name, args))
+            return ApplyAt(Root, *d.Current, d.History, name, args, Level);
         if (name == "close")
         {
             Require(args.value("discard", false) || (!d.Dirty()), "Unsaved changes. Save or specify discard");
@@ -1672,7 +2026,7 @@ namespace Kans
             d.File     = file;
             d.Baseline = Contents(file);
             d.New      = false;
-            d.Saved    = d.Version;
+            d.History.MarkSaved();
             if (key != Selected)
             {
                 auto item  = Documents.extract(Selected);
@@ -1722,7 +2076,7 @@ namespace Kans
                     prepare(step.at("op").get<std::string>(), step);
             else
                 prepare(name, normalized);
-            return Apply(d, name, normalized, Level);
+            return ApplyAt(Root, *d.Current, d.History, name, normalized, Level);
         }
         return Apply(d, name, args, Level);
     }

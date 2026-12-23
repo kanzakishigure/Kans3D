@@ -248,7 +248,7 @@ namespace Kans::CLI
                 {Tool::Operation,
                  "scene_operation",
                  "Call a session operation. Start with search or describe. Use @open as scene for inspection, "
-                 "validation or rendering unsaved changes.",
+                 "validation or rendering unsaved changes. In editor mode use selection, select, focus, camera, set_camera, viewport, set_viewport, panels, show_panel, focus_panel, open_asset, play_state or capture.",
                  Schema({{"name", Field("string", "Operation name")}, {"args", Field("object", "Operation arguments")}},
                         {"name"})}};
             auto expose = [&](Tool id, const char* name, const char* description, const char* operation) {

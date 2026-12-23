@@ -42,6 +42,7 @@ namespace Kans
     // Per-user editor settings (Edit > Editor Preferences), never written into a project.
     struct EditorPreferences
     {
+        bool EditorTools = true;
         bool AutoBuildScripts = true;
         std::string ScriptEditor = "VS Code";
         std::string ScriptCommand;

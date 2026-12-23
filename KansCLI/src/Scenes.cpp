@@ -1,3 +1,4 @@
+#include <yaml-cpp/yaml.h>
 #include <thread>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Renderer/RenderWorld.h"
@@ -12,11 +13,13 @@ namespace Kans::CLI
     using SceneQueries::Inspect;
     using SceneQueries::Render;
     using SceneQueries::Validate;
-    Json HeadlessTools::Scenes(Tool tool, const Json& arguments)
+    Json HeadlessTools::Scenes(Tool tool, const Json& arguments, const std::string& snapshot)
     {
         const auto file = m_Session.ResolveScene(fs::u8path(arguments.at("scene").get<std::string>()));
         std::variant<Ref<Scene>, AssetError> loaded;
-        if (arguments.at("scene") == "@open")
+        if (!snapshot.empty())
+            loaded = SceneSerializer::DeserializeNodeChecked(YAML::Load(snapshot));
+        else if (arguments.at("scene") == "@open")
             loaded = m_Operations.Preview();
         else
             loaded = SceneSerializer::DeserializeChecked(file);

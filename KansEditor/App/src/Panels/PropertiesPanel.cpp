@@ -1,3 +1,4 @@
+#include "KansEditorCore/SceneOperations.h"
 #include "PropertiesPanel.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -513,7 +514,7 @@ namespace Kans
     void PropertiesPanel::DrawHeader(Entity entity)
     {
         auto& tag = entity.GetComponent<TagComponent>().Tag;
-        // Active, left of the name (as in Unity): scene data applied at runtime. With several
+        // Active state applies at runtime. With several
         // entities selected it sets all of them, as one undo step; mixed states show a dash.
         {
             const auto selection = m_Hierarchy.GetSelection();
@@ -541,6 +542,8 @@ namespace Kans
         if (ImGui::InputText("##Name", name, sizeof(name)))
             tag = name;
         // With several entities selected, Properties edits the primary one (the last clicked).
+        if (ImGui::IsItemActive())
+            Editing = {uint64_t(entity.GetUUID()), "TagComponent", ImGui::GetFrameCount()};
         if (const size_t count = m_Hierarchy.SelectionSize(); count > 1)
             ImGui::TextColored(EditorTheme::Colors().AccentHover, ICON_FA_LAYER_GROUP "  %zu selected  |  editing %s", count,
                                tag.c_str());
@@ -610,7 +613,13 @@ namespace Kans
                 ImGui::TextDisabled("No actions");
         };
         if (PropertyGrid::BeginCard(component.Name.c_str(), component.Icon, component.Name.c_str(), options))
+        {
+            ImGui::BeginGroup();
             component.Draw(entity, *this);
+            ImGui::EndGroup();
+            if (ImGui::IsItemActive())
+                Editing = {uint64_t(entity.GetUUID()), SceneOperations::ComponentKey(component.Type), ImGui::GetFrameCount()};
+        }
         PropertyGrid::EndCard();
         if (remove)
             component.Remove(entity);

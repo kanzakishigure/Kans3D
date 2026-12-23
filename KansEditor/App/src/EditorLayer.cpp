@@ -233,6 +233,7 @@ namespace Kans
 
     void EditorLayer::OnDetach()
     {
+        m_Tools.reset();
         m_Scripts.Close();
         CancelSceneOpen();
         Application::Get().SetCloseRequestHandler({});

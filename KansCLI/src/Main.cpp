@@ -1,3 +1,4 @@
+#include "KansEditorCore/EditorLink.h"
 #include "Tools.h"
 
 #include <algorithm>
@@ -28,7 +29,7 @@ namespace Kans::CLI
             "KansCLI render <project> <scene> --time s --size WxH --out file.png "
             "[--camera uuid] [--quality low|medium|high|epic] [--frames n] [--settle s]\n"
             "KansCLI benchmark <project> <scene|builtin:complex> [--benchmark-* options]\n"
-            "KansCLI mcp <project> [--access read|edit|all]\n"
+            "KansCLI mcp <project> [--editor|--headless] [--access read|edit|all]\n"
             "KansCLI operations <project> <JSON array of {name,args}> [--access read|edit|all]\n"
             "Benchmark options\n"
             "  --benchmark-resolution WxH --benchmark-quality LEVEL --benchmark-start SECONDS\n"
@@ -66,7 +67,8 @@ namespace Kans::CLI
 
         Json ParseValue(const Json& field, const std::string& text)
         {
-            if (field.at("type") == "object" || field.at("type") == "array") return Json::parse(text);
+            if (field.at("type") == "object" || field.at("type") == "array")
+                return Json::parse(text);
             if (field.at("type") == "integer" || field.at("type") == "number")
             {
                 const auto value = Json::parse(text, nullptr, false);
@@ -120,8 +122,82 @@ namespace Kans::CLI
             return parsed;
         }
 
+        enum class Mode
+        {
+            Auto,
+            Editor,
+            Headless
+        };
+        struct Backend
+        {
+            std::unique_ptr<EditorConnection> Link;
+            std::unique_ptr<HeadlessTools>    Local;
+            fs::path                          Project;
+            OperationAccess                   Access;
+            Backend(const fs::path& path, bool live, OperationAccess access, Mode mode) : Project(path), Access(access)
+            {
+                if (mode != Mode::Headless)
+                {
+                    auto full = fs::absolute(path);
+                    Link      = std::make_unique<EditorConnection>(fs::is_directory(full) ? full : full.parent_path(),
+                                                                   mode == Mode::Editor);
+                    if (Link->Connected())
+                        return;
+                    Link.reset();
+                }
+                Local = std::make_unique<HeadlessTools>(path, live, access);
+            }
+            Json Invoke(Tool tool, const Json& arguments)
+            {
+                if (Local)
+                {
+                    auto result = Local->Invoke(tool, arguments);
+                    if (tool == Tool::ProjectInfo)
+                        result["mode"] = "headless";
+                    return result;
+                }
+                const bool read = Access == OperationAccess::Read;
+                if (tool == Tool::Operation)
+                    return Link->Call(
+                        arguments.at("name").get<std::string>(), arguments.value("args", Json::object()), read);
+                std::string name     = tool == Tool::Read  ? "read" :
+                                       tool == Tool::Write ? "write" :
+                                       tool == Tool::Batch ? "batch" :
+                                                             Definition(tool).Name;
+                auto        response = Link->Call(name, arguments, read);
+                // Render and validate an immutable copy outside the UI process.
+                if (tool == Tool::SceneValidate || tool == Tool::RenderFrame)
+                {
+                    auto snapshot = response.at("snapshot").get<std::string>();
+                    if (snapshot.empty())
+                        throw std::runtime_error("Editor returned an empty snapshot");
+                    HeadlessTools worker(Project, false, OperationAccess::Read);
+                    return worker.Scenes(tool, arguments, snapshot);
+                }
+                if (tool == Tool::AssetsList)
+                {
+                    HeadlessTools worker(Project, false, OperationAccess::Read);
+                    return worker.Invoke(tool, arguments);
+                }
+                return response;
+            }
+        };
+
         Json Run(std::vector<std::string> args, const Output& output, bool& usage)
         {
+            Mode mode = Mode::Auto;
+            for (auto it = args.begin() + 1; it != args.end();)
+            {
+                if (*it != "--editor" && *it != "--headless")
+                {
+                    ++it;
+                    continue;
+                }
+                if (mode != Mode::Auto)
+                    throw std::invalid_argument("Choose one of --editor or --headless");
+                mode = *it == "--editor" ? Mode::Editor : Mode::Headless;
+                it   = args.erase(it);
+            }
             OperationAccess access = OperationAccess::Edit;
             auto            option = std::find(args.begin(), args.end(), "--access");
             if (option != args.end())
@@ -155,8 +231,8 @@ namespace Kans::CLI
                 if (!calls.is_array())
                     throw std::invalid_argument("Expected array");
                 usage = false;
-                HeadlessTools backend(fs::u8path(subcommand), true, access);
-                Json          rows = Json::array();
+                Backend backend(fs::u8path(subcommand), true, access, mode);
+                Json    rows = Json::array();
                 for (auto& call : calls)
                     rows.push_back(backend.Invoke(Tool::Operation, call));
                 return {{"results", rows}};
@@ -166,8 +242,10 @@ namespace Kans::CLI
                 if (args.size() != 3 || subcommand.rfind("--", 0) == 0)
                     throw std::invalid_argument("Expected mcp <project>");
                 usage = false;
-                HeadlessTools backend(fs::u8path(subcommand), true, access);
-                ServeMcp([&](Tool tool, const Json& arguments) { return backend.Invoke(tool, arguments); }, output);
+                Backend backend(fs::u8path(subcommand), true, access, mode);
+                ServeMcp([&](Tool tool, const Json& arguments) { return backend.Invoke(tool, arguments); },
+                         output,
+                         backend.Link ? &backend.Link->Name : nullptr);
                 return nullptr;
             }
             Tool   tool;
@@ -228,7 +306,7 @@ namespace Kans::CLI
             }
             CheckArguments(definition, arguments);
             usage = false;
-            HeadlessTools backend(project, false, access);
+            Backend backend(project, false, access, mode);
             return backend.Invoke(tool, arguments);
         }
     } // namespace

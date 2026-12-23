@@ -57,6 +57,11 @@ namespace Kans
     void EditorPreferencesPanel::DrawGeneral(EditorPreferences& p)
     {
         const EditorPreferences defaults;
+        if (PropertyGrid::BeginGroup("AI Activity"))
+        {
+            PropertyGrid::Checkbox("Enable local tools", p.EditorTools, &defaults.EditorTools);
+            PropertyGrid::EndGroup();
+        }
         if (PropertyGrid::BeginGroup("Scripts"))
         {
             PropertyGrid::Checkbox("Build scripts automatically", p.AutoBuildScripts, &defaults.AutoBuildScripts);

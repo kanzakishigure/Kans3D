@@ -11,6 +11,7 @@ namespace Kans
         virtual ~Layer();
         virtual void OnAttach() {}
         virtual void OnDetach() {}
+        virtual void OnMinimized() {}
         virtual void OnUpdate(TimeStep ts) {}
         virtual void OnImGuiRender() {}
         virtual void OnEvent(Event& event) {}
