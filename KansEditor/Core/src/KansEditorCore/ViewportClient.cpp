@@ -272,7 +272,7 @@ namespace Kans
         // The scene's environment settings apply; the editor's maps are reused when the scene
         // has none (or names the same map).
         view.UseWorldEnvironment = true;
-        view.EnvironmentMaps     = {m_Lighting->Maps.IrradianceMap, m_Lighting->Maps.RadianceMap, m_EnvironmentSource, m_Lighting->Skybox};
+        view.EnvironmentMaps     = {m_Lighting->Maps.IrradianceMap, m_Lighting->Maps.RadianceMap, m_EnvironmentSource, m_Lighting->Skybox, m_Lighting->ProbeSky};
         view.BrdfLUT             = m_Lighting->BrdfLUT;
         view.Highlights          = std::move(m_Highlights);
         if (editorFeatures)
@@ -286,7 +286,7 @@ namespace Kans
         auto renderStart = std::chrono::steady_clock::now();
         m_Last = m_Renderer->Render(m_Scene->GetRenderWorld(), view, *m_Target);
         auto renderMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - renderStart);
-        if (renderMs.count() > 250)
+        if (renderMs.count() > 250 && Log::GetCoreLogger())
             CORE_INFO("Viewport render took {} ms", renderMs.count());
         if (m_OpeningScene)
         {

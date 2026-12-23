@@ -497,9 +497,16 @@ namespace Kans
         RenderingDesc render;
         // Share the sharp levels with mirrors. After convolution, place the four
         // GGX lobes at 64..8 so the full-resolution cube needs no duplicate.
+        auto probeSky = sky;
         if (side >= 128 && sizes.Prefilter == 128 && (side & (side - 1)) == 0)
         {
             const auto offset = Mips(side) - Mips(128);
+            // Preserve the box-filtered tail before GGX overwrites it. Even
+            // 512 uniform rays need fewer than 10 texels per face axis.
+            probeSky = texture(16, Mips(16), TextureDimension::Cube);
+            for (uint32_t mip = 0; mip < Mips(16); ++mip)
+                for (uint32_t face = 0; face < 6; ++face)
+                    commands->CopyTexture(sky, {offset + 3 + mip, face}, probeSky, {mip, face});
             for (uint32_t mip = 1; mip <= 4; ++mip)
                 for (uint32_t face = 0; face < 6; ++face)
                     commands->CopyTexture(prefilter, {mip, face}, sky, {offset + mip, face});
@@ -517,6 +524,7 @@ namespace Kans
         m_Device->Submit(commands);
         if (!cached)
             cached = std::make_shared<EnvironmentLighting>();
+        cached->ProbeSky           = std::move(probeSky);
         cached->Skybox             = std::move(sky);
         cached->Maps.IrradianceMap = std::move(irradiance);
         cached->Maps.RadianceMap   = std::move(prefilter);
@@ -693,7 +701,7 @@ namespace Kans
             {
                 if (auto environment = PrepareEnvironment(path))
                 {
-                    view.EnvironmentMaps = {environment->Maps.IrradianceMap, environment->Maps.RadianceMap, path, environment->Skybox};
+                    view.EnvironmentMaps = {environment->Maps.IrradianceMap, environment->Maps.RadianceMap, path, environment->Skybox, environment->ProbeSky};
                     view.BrdfLUT         = environment->BrdfLUT;
                 }
             }

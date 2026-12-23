@@ -303,7 +303,7 @@ namespace Kans
               {LightRadiance(sun) * sun.DiffuseScale, View.Environment.DiffuseIntensity},
               {World.Settings.DynamicGI.MaxRayDistance, std::clamp(cfg.Hysteresis, 0.f, s.AdaptingSky ? .6f : 1.f), std::cos(angle), std::sin(angle)},
               {n, limit, cfg.Bounces, reuse ? int(View.LightingUniforms->ShadowInfo.x) : 0}};
-        auto sky = View.EnvironmentMaps.RadianceMap;
+        auto sky = View.EnvironmentMaps.ProbeSky ? View.EnvironmentMaps.ProbeSky : View.EnvironmentMaps.RadianceMap;
         auto run = [&](int index, const char* name, const char* body) {
             bool                        trace = index < 8;
             std::vector<BindGroupEntry> entries {{5, work}, {6, s.Rays}, {43, atlas}};

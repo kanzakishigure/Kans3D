@@ -165,7 +165,13 @@ void main() {
             if(h.frontFace) value=shade(h,origin+d*t,d);
         }
 #ifdef GI_SKY
-        else value=textureLod(sky,vec3(settings.z*d.x-settings.w*d.z,d.y,settings.w*d.x+settings.z*d.z),0.).rgb*power.w;
+        else {
+            // (4 pi / ray count) / (4 pi / cube texel count).
+            float side=float(textureSize(sky,0).x);
+            float lod=.5*log2(6.*side*side/float(limits.x));
+            vec3 rotated=vec3(settings.z*d.x-settings.w*d.z,d.y,settings.w*d.x+settings.z*d.z);
+            value=textureLod(sky,rotated,lod).rgb*power.w;
+        }
 #endif
         rays[firstRay+i]=Ray(vec4(d,t),vec4(value,float(found)));
     }

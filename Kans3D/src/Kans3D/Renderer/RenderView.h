@@ -270,7 +270,7 @@ namespace Kans
     {
         RenderHardware::Handle<RenderHardware::Texture> IrradianceMap, RadianceMap;
         std::filesystem::path Source; // Resolved HDR path, when maps were precomputed by the caller.
-        RenderHardware::Handle<RenderHardware::Texture> Skybox;
+        RenderHardware::Handle<RenderHardware::Texture> Skybox, ProbeSky;
     };
     // One view/frame. Owns intent, CPU sort metadata and resource handles, never borrowed meshes.
     // Matrices remain in the engine's coordinate convention until recording.

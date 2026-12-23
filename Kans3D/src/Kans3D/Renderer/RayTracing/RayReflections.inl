@@ -162,8 +162,8 @@ void main() {
         KansRayHit hit;
         // A perturbed shading normal can send even a valid VNDF sample through the receiver.
         bool found=dot(geometric,direction)>0 && KansClosestHit(scene,0x07u,world,.001,d,p.shape.z,0u,hit);
+        float pdf=roughness==0?1:distribution(max(dot(n,h),0),roughness)*smith(dot(n,v),roughness)/(4*dot(n,v));
         if(i==0 || (found && hits==0)) {
-            float pdf=roughness==0?1:distribution(max(dot(n,h),0),roughness)*smith(dot(n,v),roughness)/(4*dot(n,v));
             endpoint=vec4(start+direction*(found?hit.t:p.shape.z),pdf);
         }
         if(found) {
@@ -172,7 +172,13 @@ void main() {
         } else if(useSky) {
             vec2 cs=p.EnvironmentInfo.zw;
             vec3 r=vec3(cs.x*d.x-cs.y*d.z,d.y,cs.y*d.x+cs.x*d.z);
-            sum+=textureLod(u_PrefilterMap,r,(roughness * 4.0 + float(max(textureQueryLevels(u_PrefilterMap)-8,0)) * smoothstep(.04,.25,roughness))).rgb*mix(p.EnvironmentInfo.y,p.shape.w,sharpness);
+            // VNDF footprint 1/(samples*pdf). A mirror is a delta;
+            // the final populated GGX level is the 8x8 face.
+            float side=float(textureSize(u_PrefilterMap,0).x);
+            float area=6.*side*side/(12.566370614*float(p.counts.x)*max(pdf,1e-8));
+            float last=float(4+max(textureQueryLevels(u_PrefilterMap)-8,0));
+            float lod=roughness==0?0.:clamp(.5*log2(area),0.,last);
+            sum+=textureLod(u_PrefilterMap,r,lod).rgb*mix(p.EnvironmentInfo.y,p.shape.w,sharpness);
         }
     }
     atomicAdd(traced,uint(p.counts.x));

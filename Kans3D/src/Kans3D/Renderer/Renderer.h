@@ -63,7 +63,7 @@ namespace Kans
     struct EnvironmentLighting
     {
         Environment                                     Maps;
-        RenderHardware::Handle<RenderHardware::Texture> Skybox, BrdfLUT;
+        RenderHardware::Handle<RenderHardware::Texture> Skybox, BrdfLUT, ProbeSky;
     };
 
     // Render-thread module. Acquire returns the one live module for a device.

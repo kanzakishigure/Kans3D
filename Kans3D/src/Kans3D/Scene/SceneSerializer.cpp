@@ -790,6 +790,22 @@ namespace Kans
                 s.Thickness = Number(n["Thickness"]);
             return s.Validated();
         }
+        std::string ReadMethod(const YAML::Node& node, const char* field,
+                               std::initializer_list<const char*> choices)
+        {
+            const auto value = node.IsScalar() ? node.Scalar() : YAML::Dump(node);
+            std::string allowed;
+            for (auto choice : choices)
+            {
+                if (value == choice)
+                    return value;
+                if (!allowed.empty())
+                    allowed += ", ";
+                allowed += choice;
+            }
+            throw std::runtime_error(std::string(field) + ".Method '" + value + "' must be one of " + allowed);
+        }
+
         YAML::Node EncodeShadows(const ShadowSettings& settings)
         {
             const auto s = settings.Validated();
@@ -842,8 +858,7 @@ namespace Kans
                 s.Filter = static_cast<ShadowFilter>(SceneIndex(n["Filter"]));
             if (n["Method"])
             {
-                auto method = Text(n["Method"]);
-                Require(method == "RayTraced" || method == "ShadowMap", "Invalid shadow method");
+                auto method = ReadMethod(n["Method"], "Shadows", {"ShadowMap", "RayTraced"});
                 if (method == "RayTraced")
                     s.Method = ShadowMethod::RayTraced;
             }
@@ -2975,7 +2990,7 @@ namespace Kans
                 {
                     Keys(node, {"Method", "CameraVolume", "CameraCascades", "CameraVolumeSpacing", "CameraVolumeProbes", "RaysPerProbe", "ProbeUpdateBudget", "Hysteresis", "Bounces", "MaxHitLights"});
                     auto& gi = settings.GlobalIllumination;
-                    if (node["Method"] && node["Method"].as<std::string>() == "None")
+                    if (node["Method"] && ReadMethod(node["Method"], "GlobalIllumination", {"None", "RayTraced"}) == "None")
                         gi.Method = GlobalIlluminationMethod::None;
                     if (auto probes = node["CameraVolumeProbes"])
                         for (int i = 0; i < 3; ++i)
@@ -3012,7 +3027,7 @@ namespace Kans
                           "Thickness"});
                     auto& ao = settings.AmbientOcclusion;
                     if (node["Method"])
-                        ao.Method = node["Method"].as<std::string>() == "RayTraced" ?
+                        ao.Method = ReadMethod(node["Method"], "AmbientOcclusion", {"ScreenSpace", "RayTraced"}) == "RayTraced" ?
                             AmbientOcclusionMethod::RayTraced : AmbientOcclusionMethod::ScreenSpace;
                     if (node["RayRadius"]) ao.RayRadius = node["RayRadius"].as<float>();
                     if (node["RayCount"]) ao.RayCount = node["RayCount"].as<uint32_t>();
@@ -3042,7 +3057,8 @@ namespace Kans
                 {
                     Keys(node, {"Method", "MaxRoughness", "HalfResolution", "MaxRayDistance", "SamplesPerPixel", "ScreenSpaceFirst"});
                     auto& rt = settings.Reflections;
-                    auto method = node["Method"].as<std::string>("RayTraced");
+                    auto method = node["Method"] ?
+                        ReadMethod(node["Method"], "Reflections", {"None", "ScreenSpace", "RayTraced"}) : "RayTraced";
                     if (method == "None") rt.Method = ReflectionMethod::None;
                     if (method == "ScreenSpace") rt.Method = ReflectionMethod::ScreenSpace;
                     if (node["MaxRoughness"]) rt.MaxRoughness = node["MaxRoughness"].as<decltype(rt.MaxRoughness)>();
