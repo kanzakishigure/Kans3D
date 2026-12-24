@@ -310,6 +310,7 @@ namespace Kans
             ClosePlayWindow();
         m_ViewportPanel.SetPlaying(m_Play.IsActive());
         m_ViewportPanel.SetGameInOwnWindow(m_PlayWindow.IsOpen());
+        PrepareViewportInput();
         m_ViewportPanel.SetGridLook(m_Preferences.Get().Grid);
         m_FrameTimes[m_FrameTimeCursor] = ImGui::GetIO().DeltaTime * 1000.0f;
         m_FrameTimeCursor               = (m_FrameTimeCursor + 1) % m_FrameTimes.size();
@@ -387,8 +388,6 @@ namespace Kans
                                      IM_COL32_WHITE, IM_COL32_BLACK, IM_COL32(0, 0, 0, 48));
             ImGui::GetIO().MouseDrawCursor = false;
         }
-        Application::Get().GetImGuiLayer()->BlockEvents(m_MajorTabs.SceneActive() &&
-                                                        (m_ViewportPanel.IsFocused() || m_ViewportPanel.IsHovered()));
         UpdateMaterialThumbnails();
         TrackSceneEdits();
         auto start = EditorLink::Clock::now();
@@ -417,6 +416,58 @@ namespace Kans
                 m_Answer = 2;
             ImGui::End();
         }
+        FinishViewportInput(*Application::Get().GetImGuiLayer());
+    }
+
+    void EditorLayer::PrepareViewportInput()
+    {
+        const bool docked = m_Play.IsActive() && !m_Play.IsSimulating() && !m_PlayWindow.IsOpen();
+        const bool running = docked && m_Play.GetState() == ScenePlaySession::State::Playing;
+        if (running && m_FocusGame && m_ViewportPanel.ShowsSceneCamera())
+            m_Panels.Open(PanelID::Viewport, true);
+        m_ViewportPanel.BeginGameInput(running ? &m_GameInput : nullptr);
+    }
+
+    void EditorLayer::FinishViewportInput(ImGuiLayer& overlay)
+    {
+        auto& io = ImGui::GetIO();
+        auto focus = ImGui::GetPlatformIO().Platform_GetWindowFocus;
+        const bool active = !io.AppFocusLost && (!focus || focus(ImGui::GetMainViewport()));
+        bool prompt = m_Question || m_Unsaved.Asking() || m_SceneFileDialog.IsOpen();
+        for (auto* editor : AssetEditors())
+            prompt |= editor->IsAsking();
+        const bool owned = m_GameInput.Owned;
+        const bool click = m_ViewportPanel.GameClicked();
+        m_GameInput.Update({m_Play.IsActive(), m_Play.IsSimulating(), m_PlayWindow.IsOpen(),
+                            m_ViewportPanel.ShowsSceneCamera(), m_Play.GetState() == ScenePlaySession::State::Paused,
+                            active && m_MajorTabs.SceneActive() && m_ViewportPanel.GameFocused(),
+                            ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup), prompt,
+                            io.WantTextInput || ImGui::GetCurrentContext()->PlatformImeData.WantTextInput},
+                           m_FocusGame, click);
+        m_FocusGame = false;
+        if (owned && !m_GameInput.Owned)
+            ReleaseGameInput();
+        if (m_GameInput.Owned)
+        {
+            if (!owned)
+                m_InputSince = ImGui::GetTime();
+            if (!owned || click)
+                ScriptInput::AllowCursorCapture(true);
+            // EndFrame clears the wheel before the next scene update.
+            if (!ScriptInput::CursorLocked())
+                m_ViewportPanel.GameInput(m_UIInput);
+        }
+        m_ViewportPanel.DrawInputHint(ImGui::GetTime() - m_InputSince < 4.0);
+        io.ConfigFlags &= ~m_GameFlags;
+        m_GameFlags = 0;
+        if (m_GameInput.Owned)
+        {
+            m_GameFlags = (ImGuiConfigFlags_NoKeyboard | ImGuiConfigFlags_NoMouseCursorChange |
+                           (ScriptInput::CursorLocked() ? ImGuiConfigFlags_NoMouse : 0)) & ~io.ConfigFlags;
+            io.ConfigFlags |= m_GameFlags;
+        }
+        overlay.BlockEvents(!m_GameInput.Owned && m_MajorTabs.SceneActive() &&
+                            (m_ViewportPanel.IsFocused() || m_ViewportPanel.IsHovered()));
     }
 
     void EditorLayer::DrawStartupSplash()
@@ -632,6 +683,8 @@ namespace Kans
 
     void EditorLayer::HandleShortcuts()
     {
+        if (m_GameInput.Owned)
+            return;
         const ImGuiIO& io = ImGui::GetIO();
         if (io.WantTextInput)
             return;
@@ -734,6 +787,7 @@ namespace Kans
                           glm::uvec2(ImGui::GetMainViewport()->Size.x, ImGui::GetMainViewport()->Size.y);
             m_PlayWindow.Open(PlacePlayWindow(m_Preferences.Get(), desktopPosition, desktopSize));
         }
+        m_FocusGame = m_Play.IsActive() && !m_PlayWindow.IsOpen();
     }
 
     void EditorLayer::OpenEditorPreferences(EditorPreferencesPanel::Page page)
@@ -850,6 +904,8 @@ namespace Kans
         const UUID selected = m_HierarchyPanel.GetSelected() ? m_HierarchyPanel.GetSelected().GetUUID() : UUID(0);
         if (m_PlayWindow.IsOpen())
             ClosePlayWindow();
+        if (m_GameInput.Owned)
+            ReleaseGameInput();
         m_Play.Stop(*m_ActiveScene);
         m_HierarchyPanel.SetSelected(selected ? m_ActiveScene->GetEntityByUUID(selected) : Entity {});
         AssignPendingRagdolls(); // Ragdolls published during Play, given in the restored scene.
@@ -861,9 +917,16 @@ namespace Kans
         if (!m_ActiveScene || !m_Play.IsActive())
             return;
         if (m_Play.GetState() == ScenePlaySession::State::Paused)
+        {
             m_Play.Play(*m_ActiveScene);
+            m_FocusGame = true;
+        }
         else
+        {
             m_Play.Pause();
+            if (m_GameInput.Owned)
+                ReleaseGameInput();
+        }
     }
 
     float EditorLayer::DrawPlayControls(ImVec2 position)

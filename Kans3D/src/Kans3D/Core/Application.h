@@ -83,6 +83,13 @@ namespace Kans
         ImGuiLayer* GetImGuiLayer() { return m_ImGuiLayer; }
 
     private:
+        friend struct ViewportInputTest;
+        // Borrow already initialized layers for windowless event dispatch.
+        Application(Layer& layer, ImGuiLayer& overlay) : m_ImGuiLayer(&overlay)
+        {
+            m_LayerStack.PushLayer(&layer);
+            m_LayerStack.PushOverlay(&overlay);
+        }
         void ProcessEvents();
         bool OnWindowClose(WindowCloseEvent& e);
         bool OnWindowResize(WindowResizeEvent& e);

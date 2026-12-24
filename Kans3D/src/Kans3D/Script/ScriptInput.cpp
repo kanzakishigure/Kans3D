@@ -32,6 +32,7 @@ namespace Kans::ScriptInput
         bool                     fixedStep = false, delivered = false, focused = true;
         uint32_t                 frameNumber = 0;
         int                      cursor = 0;
+        bool                     allowCapture = true;
         glm::vec2                lastCursor {};
         std::array<Pad, 4>       pads;
         GLFWwindow*              Window() { return static_cast<GLFWwindow*>(Input::GameNativeWindow()); }
@@ -117,7 +118,7 @@ namespace Kans::ScriptInput
                                                                         0;
                     break;
                 case 10:
-                    if (focused && !frame.Down[size_t(KeyCode::Escape)])
+                    if (allowCapture && focused && !frame.Down[size_t(KeyCode::Escape)])
                         Cursor(button);
                     out->Integer = cursor;
                     break;
@@ -161,6 +162,13 @@ namespace Kans::ScriptInput
         }
     } // namespace
 
+    bool CursorLocked() { return cursor == 2; }
+    void AllowCursorCapture(bool allow)
+    {
+        allowCapture = allow;
+        if (!allow)
+            Cursor(0);
+    }
     void EditorCursor(bool escape)
     {
         if (!cursor)
@@ -330,6 +338,7 @@ namespace Kans::ScriptInput
     void                    Reset()
     {
         s_Ticket              = 0;
+        allowCapture          = true;
         Cursor(0);
         supplied = false;
         previousPointer.reset();

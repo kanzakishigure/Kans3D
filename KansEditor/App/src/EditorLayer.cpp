@@ -233,6 +233,7 @@ namespace Kans
 
     void EditorLayer::OnDetach()
     {
+        ImGui::GetIO().ConfigFlags &= ~m_GameFlags;
         m_Tools.reset();
         m_TestStep = {};
         m_Scripts.Close();
@@ -452,28 +453,7 @@ namespace Kans
         m_TimelinePanel.SetAudioEngine(AudioSystem::Get()); // Its preview's audio tracks.
 
         m_TimelinePanel.StopPreviewIfHidden(m_MajorTabs.SceneActive());
-        if (m_Play.IsActive())
-        {
-            // The game's UI sees the pointer over the viewport image and the keys typed into it.
-            auto input = m_UIInput;
-            // From the window the game plays in: the viewport, or a New Editor Window.
-            if (m_PlayWindow.IsOpen())
-            {
-                m_PlayWindow.GameInput(input);
-                m_Play.FeedUIInput(input, m_PlayWindow.GameViewport());
-            }
-            else
-            {
-                m_ViewportPanel.GameInput(input);
-                input.GameFocused = m_ViewportPanel.IsFocused();
-                if (!input.GameFocused) m_UIInput.Keys.clear();
-                m_Play.FeedUIInput(input, m_ViewportPanel.GameViewport());
-            }
-            m_UIInput.Buttons = input.Buttons; // Held buttons carry over to the next frame.
-            m_UIInput.NextFrame();
-        }
-        else
-            m_UIInput = {};
+        UpdateGameInput();
         const uint64_t loads      = m_Play.GetSceneLoadCount();
         const bool     wasPlaying = m_Play.IsActive();
         const UUID     selected   = m_HierarchyPanel.GetSelected() ? m_HierarchyPanel.GetSelected().GetUUID() : UUID(0);
@@ -498,19 +478,96 @@ namespace Kans
         m_VideoPreview.Sync(m_ActiveScene.get(), m_HierarchyPanel.GetSelected(), m_Play.IsActive());
     }
 
+    void EditorLayer::ReleaseGameInput()
+    {
+        m_GameInput.Owned = false;
+        ScriptInput::AllowCursorCapture(false);
+        m_UIInput.NextFrame();
+        m_UIInput.KeyUp.swap(m_UIInput.Keys);
+        m_UIInput.ButtonUp = m_UIInput.Buttons;
+        m_UIInput.Buttons.fill(false);
+        m_UIInput.Control = m_UIInput.Shift = m_UIInput.Alt = m_UIInput.Super = false;
+        m_UIInput.GameFocused = false;
+        m_UIInput.PointerInside = false;
+        // A paused scene won't sample the unfocused frame until it resumes.
+        if (m_Play.GetState() == ScenePlaySession::State::Paused)
+            ScriptInput::Frame(m_UIInput, {}, false);
+    }
+
+    void EditorLayer::UpdateGameInput()
+    {
+        using Action = ViewportInput::Action;
+        const auto command = std::exchange(m_GameCommand, Action::Game);
+        if (command == Action::Stop)
+            StopPlay();
+        else if (command == Action::Pause)
+            TogglePause();
+        else if (command == Action::Release)
+            ReleaseGameInput();
+        if (m_Play.IsActive())
+        {
+            // The game's UI sees the pointer over the viewport image and the keys typed into it.
+            auto input = m_UIInput;
+            // From the window the game plays in: the viewport, or a New Editor Window.
+            if (m_PlayWindow.IsOpen())
+            {
+                m_PlayWindow.GameInput(input);
+                m_Play.FeedUIInput(input, m_PlayWindow.GameViewport());
+            }
+            else
+            {
+                input.GameFocused = m_GameInput.Owned;
+                if (!input.GameFocused || ScriptInput::CursorLocked())
+                    input.PointerInside = false;
+                m_Play.FeedUIInput(input, m_ViewportPanel.GameViewport());
+            }
+            m_UIInput.Buttons = input.Buttons; // Held buttons carry over to the next frame.
+            if (m_Play.GetState() != ScenePlaySession::State::Paused || m_PlayWindow.IsOpen())
+                m_UIInput.NextFrame();
+        }
+        else
+            m_UIInput = {};
+    }
+
     void EditorLayer::OnEvent(Event& e)
     {
-        // Editor shortcuts are handled in the ImGui frame (HandleShortcuts). While playing in the viewport,
-        // keys and text typed with it focused also reach the game's UI (the pointer comes from ImGui). A New
-        // Editor Window is another OS window: its keys and text come through PlayWindow::GameInput.
-        // Minimized, the frames draw no UI: the Audio Event editor's audition stops now (audio still updates).
         m_AudioEvents.OnEvent(e);
+        // The separate Play window gets its keyboard exclusively from PlayWindow::GameInput.
+        if (!m_GameInput.Owned || m_PlayWindow.IsOpen())
+            return;
         const auto type = e.GetEventType();
-        if (m_Play.IsActive() && m_ViewportPanel.IsFocused() && !m_PlayWindow.IsOpen() &&
-            (type == EventType::KeyPressed || type == EventType::KeyReleased || type == EventType::KeyTyped))
+        if (type == EventType::WindowResize)
+        {
+            const auto& resize = static_cast<WindowResizeEvent&>(e);
+            if (!resize.GetWidth() || !resize.GetHeight())
+            {
+                ReleaseGameInput();
+                ScriptInput::Frame(m_UIInput, {}, false);
+            }
+        }
+        else if (e.IsInCategory(EventCategoryKeyboard))
+        {
+            e.Handled = true;
+            if (m_GameCommand != ViewportInput::Action::Game)
+                return;
+            if (type == EventType::KeyPressed)
+            {
+                const auto key = static_cast<KeyPressedEvent&>(e).GetKeyCode();
+                m_GameCommand = m_GameInput.Press(key, m_UIInput.Control, m_UIInput.Shift);
+                if (m_GameCommand != ViewportInput::Action::Game)
+                    return;
+                if (key == KeyCode::Escape)
+                    ScriptInput::AllowCursorCapture(false);
+            }
             m_UIInput.Feed(e);
-        else if (type == EventType::KeyReleased)
-            m_UIInput.Feed(e); // A key held when focus left still has to come up.
+        }
+        else if (ScriptInput::CursorLocked() && e.IsInCategory(EventCategoryMouse))
+        {
+            // GLFW's virtual position has no image bounds. ScriptInput samples its unbounded delta.
+            if (type != EventType::MouseMoved)
+                m_UIInput.Feed(e);
+            e.Handled = true;
+        }
     }
 
 } // namespace Kans

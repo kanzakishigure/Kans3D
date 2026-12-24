@@ -22,7 +22,9 @@
 #include "UI/DragCapture.h"
 #include "UI/EditorMenus.h"
 #include "KansEditorCore/ViewportImage.h"
+#include "KansEditorCore/ViewportInput.h"
 
+struct ImGuiWindow;
 namespace Kans
 {
     // The scene view: renders the scene from the editor camera (or the scene's
@@ -59,6 +61,15 @@ namespace Kans
         // ratio) and the pointer, buttons and wheel over it, for the game's UI.
         UIViewport GameViewport() const;
         void       GameInput(UIInputState& input) const;
+        void BeginGameInput(const ViewportInput* game)
+        {
+            m_GameInput = game;
+            m_GameWindow = nullptr;
+            m_GameClick = false;
+        }
+        bool GameClicked() const { return m_GameClick; }
+        bool GameFocused() const;
+        void DrawInputHint(bool recent) const;
         bool       IsFocused() const { return m_Focused; }
         // A dropped file and, for files dropped on the scene, where it should go.
         using FileDrop = std::function<void(const std::filesystem::path&, std::optional<glm::vec3>)>;
@@ -264,6 +275,9 @@ namespace Kans
         ImVec2     m_Min {}, m_Max {};
         glm::uvec2 m_Size {0, 0};
         bool       m_Hovered = false, m_Focused = false, m_ImageHovered = false;
+        const ViewportInput* m_GameInput = nullptr;
+        ImGuiWindow* m_GameWindow = nullptr;
+        bool m_GameClick = false;
         Navigation m_Navigation = Navigation::None;
         bool       m_Playing = false, m_UseEditorCameraInPlay = false, m_PreviewSceneCamera = false;
         bool       m_GameInOwnWindow = false, m_GameView = false;

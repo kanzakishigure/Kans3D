@@ -86,6 +86,8 @@ namespace Kans
     }
     Application::~Application()
     {
+        if (!m_Window)
+            return;
 
         // we will terminate  all thread here
 

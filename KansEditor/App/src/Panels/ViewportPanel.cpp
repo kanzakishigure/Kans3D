@@ -217,6 +217,33 @@ namespace Kans
             // A colored frame marks play mode; changes made now are discarded on stop.
             ImGui::GetWindowDrawList()->AddRect(m_Min, m_Max, IM_COL32(60, 170, 255, 255), 0.0f, 0, 3.0f);
         }
+        if (m_GameInput && UsesSceneCamera())
+        {
+            m_GameWindow = ImGui::GetCurrentWindow();
+            if (!CaptureControls::HideOverlays)
+            {
+                DrawToolbar();
+                const auto mouse = ImGui::GetIO().MousePos;
+                const bool toolbar = mouse.y >= m_Min.y + EditorTheme::Px(8) &&
+                    mouse.y <= m_Min.y + EditorTheme::Px(44) &&
+                    (mouse.x <= m_ToolbarLayout.LeftEnd || mouse.x >= m_ToolbarLayout.RightStart);
+                m_ImageHovered &= !toolbar && !ImGui::IsAnyItemHovered() && !ImGui::IsAnyItemActive();
+            }
+            m_GameClick = m_ImageHovered && (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1) ||
+                                             ImGui::IsMouseClicked(2));
+            if (m_GameClick)
+                ImGui::SetWindowFocus();
+            if (m_GameInput->Owned || m_GameClick)
+            {
+                if (m_Navigation == Navigation::Look)
+                    Input::SetCursorMode(CursorMode::Normal);
+                m_Navigation = Navigation::None;
+                m_Client->SetGizmo({});
+                if (!CaptureControls::HideOverlays)
+                    DrawStatsOverlay();
+                return;
+            }
+        }
         if (CaptureControls::HideOverlays) return;
         AcceptDrop();
         DrawSceneOverlays();
@@ -246,7 +273,8 @@ namespace Kans
                     m_Hierarchy.SetSelected(hit);
             }
         }
-        DrawToolbar();
+        if (!m_GameWindow)
+            DrawToolbar();
         DrawViewCube();
         // After the toolbar and the view cube, so the gizmo knows whether they have the pointer.
         if (ComponentEditors::AnchorPickScene == m_Scene.get() && m_Scene)
@@ -286,7 +314,39 @@ namespace Kans
 
     UIViewport ViewportPanel::GameViewport() const { return GameImageViewport(m_Image, m_Size); }
 
-    void ViewportPanel::GameInput(UIInputState& input) const { GameImageInput(m_ImageHovered, input); }
+    bool ViewportPanel::GameFocused() const
+    {
+        const auto* focused = ImGui::GetCurrentContext()->NavWindow;
+        return m_GameWindow && focused && focused->RootWindow == m_GameWindow->RootWindow;
+    }
+
+    void ViewportPanel::DrawInputHint(bool recent) const
+    {
+        if (!m_GameWindow || CaptureControls::HideOverlays || (m_GameInput->Owned && !recent))
+            return;
+        const char* hint = m_GameInput->Owned ? "Shift+F1: release the mouse and keyboard" : "Click to control the game";
+        const ImVec2 size = ImGui::CalcTextSize(hint);
+        const float pad = EditorTheme::Px(6);
+        const ImVec2 pos {m_Image.Position.x + (m_Image.Size.x - size.x) * .5f,
+                          m_Image.Position.y + m_Image.Size.y - size.y - pad * 3};
+        auto* draw = m_GameWindow->DrawList;
+        draw->PushClipRect(m_GameWindow->InnerRect.Min, m_GameWindow->InnerRect.Max);
+        draw->AddRectFilled({pos.x - pad, pos.y - pad}, {pos.x + size.x + pad, pos.y + size.y + pad},
+                            IM_COL32(18, 18, 22, 225), EditorTheme::Px(4));
+        draw->AddText(pos, ImGui::GetColorU32(EditorTheme::Colors().Text), hint);
+        draw->PopClipRect();
+    }
+
+    void ViewportPanel::GameInput(UIInputState& input) const
+    {
+        const auto released = input.ButtonUp;
+        const auto pointer = input.Pointer;
+        GameImageInput(m_ImageHovered, input);
+        if (m_GameInput && !m_ImageHovered)
+            input.Pointer = pointer;
+        for (size_t i = 0; i < released.size(); ++i)
+            input.ButtonUp[i] |= released[i];
+    }
 
     void ViewportPanel::Resize(ImVec2 size)
     {

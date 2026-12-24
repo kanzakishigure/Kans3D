@@ -33,6 +33,8 @@ namespace Kans
         void                    SetProvider(Provider);
         void                    WindowEvent(Event&);
         void                    EditorCursor(bool escape);
+        bool                    CursorLocked();
+        void                    AllowCursorCapture(bool allow);
         void                    BeginUpdate(Scene&, float seconds);
         void                    Frame(const UIInputState&, ScriptMouseFrame, bool overUI);
         void                    GameFrame(const UIInputState&, ScriptMouseFrame, bool overUI, const Pad&);

@@ -63,6 +63,7 @@
 #include "UI/MajorTabs.h"
 #include "UI/PanelManager.h"
 #include "UI/PlayWindow.h"
+#include "KansEditorCore/ViewportInput.h"
 #include "UI/SceneFileDialog.h"
 #include "UI/Titlebar.h"
 #include "UndoRouting.h"
@@ -100,6 +101,7 @@ namespace Kans
     {
 
         friend struct CaptureRunner;
+        friend struct ViewportInputTest;
     public:
         // Replaces `editor` with the project Hub in this process; called after the frame.
         using InProcessHubOpener = std::function<void(Layer* editor)>;
@@ -355,6 +357,10 @@ namespace Kans
         void DrawToolbar();
         void DrawStats();
         void HandleShortcuts();
+        void PrepareViewportInput();
+        void FinishViewportInput(ImGuiLayer& overlay);
+        void UpdateGameInput();
+        void ReleaseGameInput();
         // Records a history step once an interaction that may have edited the scene ends.
         void TrackSceneEdits();
         void PumpTools();
@@ -547,6 +553,11 @@ namespace Kans
         MaterialParameterCollectionPanel m_MaterialParameterCollectionPanel;
         // Keys and text typed while playing with the viewport focused, for the game's UI.
         UIInputState m_UIInput;
+        ViewportInput m_GameInput;
+        ViewportInput::Action m_GameCommand = ViewportInput::Action::Game;
+        bool m_FocusGame = false;
+        double m_InputSince = 0;
+        ImGuiConfigFlags m_GameFlags = 0;
         // Editor view frame times (ms) for the Stats panel's graph, oldest first.
         std::array<float, 240> m_FrameTimes {};
         size_t                 m_FrameTimeCursor = 0;
