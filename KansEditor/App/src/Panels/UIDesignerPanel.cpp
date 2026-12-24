@@ -433,15 +433,45 @@ namespace Kans
                 w.Children.push_back(label);
                 break;
             }
-            case UIWidgetType::Toggle:
+            case UIWidgetType::Toggle: {
                 w = Make(type, named("Toggle"), {40, 40});
+                w.Properties["Check"] = "Check";
+                auto check = Make(UIWidgetType::Panel, "Check", {0, 0});
+                check.ID = id + 1;
+                Stretch(check, 8);
+                check.Properties["BackgroundColor"] = UIEncode(glm::vec4(.23f, .51f, .96f, 1));
+                w.Children.push_back(check);
                 break;
-            case UIWidgetType::Slider:
-                w                     = Make(type, named("Slider"), {320, 32});
-                w.Properties["Min"]   = 0;
-                w.Properties["Max"]   = 1;
+            }
+            case UIWidgetType::Slider: {
+                w = Make(type, named("Slider"), {320, 32});
+                w.Properties["Color"] = UIEncode(glm::vec4(0));
+                w.Properties["Min"] = 0;
+                w.Properties["Max"] = 1;
                 w.Properties["Value"] = .5f;
+                w.Properties["Fill"] = "Fill";
+                w.Properties["Handle"] = "Area/Handle";
+                auto track = Make(UIWidgetType::Panel, "Track", {0, 8});
+                track.ID = id + 1;
+                track.Rect.AnchorsMin.x = 0;
+                track.Rect.AnchorsMax.x = 1;
+                track.Properties["BackgroundColor"] = UIEncode(DefaultFill(type));
+                auto fill = Make(UIWidgetType::Panel, "Fill", {8, 8});
+                fill.ID = id + 2;
+                fill.Properties["BackgroundColor"] = UIEncode(glm::vec4(.23f, .51f, .96f, 1));
+                auto area = Make(UIWidgetType::Panel, "Area", {0, 0});
+                area.ID = id + 3;
+                area.Properties["BackgroundColor"] = UIEncode(glm::vec4(0));
+                Stretch(area);
+                // The handle's centre travels between the half-size insets on either axis.
+                area.Rect.Offsets = {8, 14, 8, 14};
+                auto handle = Make(UIWidgetType::Panel, "Handle", {16, 28});
+                handle.ID = id + 4;
+                handle.Properties["BackgroundColor"] = UIEncode(glm::vec4(.82f, .85f, .9f, 1));
+                area.Children.push_back(handle);
+                w.Children = {track, fill, area};
                 break;
+            }
             case UIWidgetType::ScrollView: {
                 w                 = Make(type, named("ScrollView"), {400, 300});
                 UIWidget viewport = Make(UIWidgetType::Panel, "Viewport", {0, 0});
@@ -466,6 +496,16 @@ namespace Kans
             case UIWidgetType::UIInstance:
                 w = Make(type, named("UI"), {400, 300});
                 break;
+        }
+        if (type == UIWidgetType::Button || type == UIWidgetType::Toggle || type == UIWidgetType::Slider)
+        {
+            if (type != UIWidgetType::Slider)
+                w.Properties["Color"] = UIEncode(DefaultFill(type));
+            auto states = w.Properties["States"];
+            states["Hovered"]["Color"] = UIEncode(glm::vec4(1.2f, 1.2f, 1.2f, 1));
+            states["Pressed"]["Color"] = UIEncode(glm::vec4(.75f, .75f, .75f, 1));
+            states["Disabled"]["Color"] = UIEncode(glm::vec4(1, 1, 1, .5f));
+            w.Properties["TransitionDuration"] = .1f;
         }
         w.ID              = id;
         UIWidget* parent  = Find(m_Selected);
@@ -1151,9 +1191,10 @@ namespace Kans
         }
     }
 
-    bool UIDesignerPanel::AssetCombo(const char* label, AssetType type, std::string& value)
+    bool UIDesignerPanel::AssetCombo(const char* label, AssetType type, std::string& value, bool reset)
     {
-        if (!PropertyGrid::Row(label))
+        const bool modified = reset && !value.empty();
+        if (!PropertyGrid::Row(label, nullptr, modified))
             return false;
         const AssetID id      = AssetID::FromString(value);
         std::string   current = value.empty() ? "(none)" : value;
@@ -1171,8 +1212,35 @@ namespace Kans
                     value = choice.ID.ToString(), changed = true;
             ImGui::EndCombo();
         }
+        if (modified && PropertyGrid::RowReset(true))
+            value.clear(), changed = true;
         ImGui::PopID();
         return changed;
+    }
+
+    void UIDesignerPanel::SetControlProperty(const char* key, const YAML::Node& value, const char* state)
+    {
+        auto* widget = Find(m_Selected);
+        if (!widget)
+            return;
+        auto& props = widget->Properties;
+        const std::string name(key);
+        const bool clear = name == "Color" ? UIVec4(value) == glm::vec4(1) :
+                           value.as<std::string>() == (name == "Direction" ? "LeftToRight" : "");
+        auto block = state ? props["States"][state] : props;
+        if (clear)
+        {
+            block.remove(key);
+            if (state && !block.size())
+            {
+                props["States"].remove(state);
+                if (!props["States"].size())
+                    props.remove("States");
+            }
+        }
+        else
+            block[key] = value;
+        Changed();
     }
 
     void UIDesignerPanel::DrawProperties(UIWidget& w)
@@ -1220,7 +1288,12 @@ namespace Kans
                 if (current == items[size_t(i)])
                     index = i;
             if (PropertyGrid::Combo(name, items.data(), int(items.size()), index))
-                props[name] = std::string(items[size_t(index)]), changed = true;
+            {
+                if (std::string(name) == "Direction")
+                    SetControlProperty(name, YAML::Node(items[size_t(index)]));
+                else
+                    props[name] = std::string(items[size_t(index)]), changed = true;
+            }
         };
         const auto asset = [&](const char* name, AssetType type) {
             std::string value = UIProperty<std::string>(w, name, "");
@@ -1232,6 +1305,29 @@ namespace Kans
                     props[name] = value;
                 changed = true;
             }
+        };
+        const auto part = [&](const char* key) {
+            if (!PropertyGrid::Row(key))
+                return;
+            auto current = UIProperty<std::string>(w, key, "");
+            ImGui::PushID(key);
+            if (ImGui::BeginCombo("##part", current.empty() ? "(none)" : current.c_str()))
+            {
+                if (ImGui::Selectable("(none)", current.empty()))
+                    SetControlProperty(key, YAML::Node(""));
+                const auto list = [&](auto&& self, const UIWidget& parent, const std::string& prefix) -> void {
+                    for (const auto& child : parent.Children)
+                    {
+                        auto path = prefix + child.Name;
+                        if (ImGui::Selectable(path.c_str(), path == current))
+                            SetControlProperty(key, YAML::Node(path));
+                        self(self, child, path + "/");
+                    }
+                };
+                list(list, w, "");
+                ImGui::EndCombo();
+            }
+            ImGui::PopID();
         };
         const auto textStyle = [&]() {
             asset("Font", AssetType::Font);
@@ -1264,11 +1360,11 @@ namespace Kans
                     color("Color", DefaultFill(w.Type));
                     asset("Texture", AssetType::Texture);
                     flag("Interactable", true);
-                    number("TransitionDuration", .1f, 0.01f, 0, 2, "%.2f s");
                     break;
                 case UIWidgetType::Toggle:
                     flag("IsOn", false);
                     text("Group");
+                    part("Check");
                     color("Color", DefaultFill(w.Type));
                     flag("Interactable", true);
                     break;
@@ -1277,6 +1373,9 @@ namespace Kans
                     number("Max", 1, 0.01f, -1e6f, 1e6f);
                     number("Value", 0, 0.01f, -1e6f, 1e6f);
                     flag("WholeNumbers", false);
+                    choice("Direction", {"LeftToRight", "RightToLeft", "BottomToTop", "TopToBottom"});
+                    part("Fill");
+                    part("Handle");
                     flag("Interactable", true);
                     break;
                 case UIWidgetType::ScrollView:
@@ -1299,6 +1398,26 @@ namespace Kans
                 case UIWidgetType::UIInstance:
                     asset("UI", AssetType::UI);
                     break;
+            }
+            PropertyGrid::EndGroup();
+        }
+        if (UIInteractive(w.Type) && w.Type != UIWidgetType::ScrollView && PropertyGrid::BeginGroup("States"))
+        {
+            number("TransitionDuration", 0, 0.01f, 0, 2, "%.2f s");
+            const glm::vec4 white(1);
+            for (auto state : {"Normal", "Hovered", "Pressed", "Selected", "Disabled"})
+            {
+                ImGui::PushID(state);
+                ImGui::TextUnformatted(state);
+                const auto states = std::as_const(props)["States"];
+                const auto block = states ? states[state] : YAML::Node();
+                auto tint = block && block["Color"] ? UIVec4(block["Color"]) : white;
+                auto texture = block && block["Texture"] ? block["Texture"].as<std::string>() : std::string();
+                if (PropertyGrid::Color4("Color", tint, &white))
+                    SetControlProperty("Color", UIEncode(tint), state);
+                if (AssetCombo("Texture", AssetType::Texture, texture, true))
+                    SetControlProperty("Texture", YAML::Node(texture), state);
+                ImGui::PopID();
             }
             PropertyGrid::EndGroup();
         }

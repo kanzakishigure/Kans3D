@@ -234,8 +234,8 @@ namespace Kans
             Visit(m_Widgets, [&](auto& w) {
                 if (w.Data.Type == UIWidgetType::Slider)
                     SetValue(w.Path, YAML::Node(UIProperty<float>(w.Data, "Value", 0)));
-                if (w.Data.Type == UIWidgetType::Toggle && UIProperty<bool>(w.Data, "IsOn", false))
-                    SetValue(w.Path, YAML::Node(true));
+                if (w.Data.Type == UIWidgetType::Toggle)
+                    SetValue(w.Path, YAML::Node(UIProperty<bool>(w.Data, "IsOn", false)));
             });
             return true;
         }
@@ -519,6 +519,18 @@ namespace Kans
             before = w->Data.Enabled;
         else
             before = w->Data.Properties[p];
+        if (p == "IsOn" && w->Data.Type == UIWidgetType::Toggle)
+        {
+            auto name = UIProperty<std::string>(w->Data, "Check", "");
+            if (!name.empty())
+            {
+                auto mark = MutableFind(path + '/' + name);
+                if (!mark)
+                    mark = MutableFind(name);
+                if (mark)
+                    SetVisible(mark->Path, v.as<bool>());
+            }
+        }
         if (before && YAML::Dump(before) == YAML::Dump(v))
             return true;
         if (std::holds_alternative<AssetError>(UISetProperty(w->Data, p, v)))

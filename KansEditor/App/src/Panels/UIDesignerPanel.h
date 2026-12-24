@@ -112,6 +112,7 @@ namespace Kans
         void     Select(uint64_t id) { m_Selected = id; }
         uint64_t Selected() const { return m_Selected; }
         bool     DeleteSelected();
+        void     SetControlProperty(const char* key, const YAML::Node& value, const char* state = nullptr);
         // Moves the selected widget by `delta` canvas pixels (or resizes its bottom-right corner).
         void MoveSelected(glm::vec2 delta, bool resize = false);
         // Anchors the selected widget to (anchorMin, anchorMax) of its parent without moving it on the canvas.
@@ -185,7 +186,7 @@ namespace Kans
         void                   DrawDetails();
         void                   DrawAnchorPresets();
         void                   DrawProperties(UIWidget& w);
-        bool                   AssetCombo(const char* label, AssetType type, std::string& value);
+        bool                   AssetCombo(const char* label, AssetType type, std::string& value, bool reset = false);
 
         std::vector<EditorAssetChoice> m_Choices;
         EditorAssetImportService*      m_Service = nullptr;

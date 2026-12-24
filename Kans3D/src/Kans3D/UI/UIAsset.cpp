@@ -214,7 +214,7 @@ namespace Kans
                 return;
             }
             if (p == "Group" || p == "NavUp" || p == "NavDown" || p == "NavLeft" || p == "NavRight" || p == "Fill" ||
-                p == "Handle" || p == "Viewport" || p == "Content" || p == "Placeholder" || p == "MaskCharacter")
+                p == "Check" || p == "Handle" || p == "Viewport" || p == "Content" || p == "Placeholder" || p == "MaskCharacter")
             {
                 v.as<std::string>();
                 return;

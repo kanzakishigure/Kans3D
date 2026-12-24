@@ -243,6 +243,18 @@ namespace Kans
                         w.Tint =
                             glm::mix(w.FadeFrom, w.FadeTo, duration > 0 ? std::min(1.f, w.FadeTime / duration) : 1.f);
                     }
+                    if (w.Data.Type == UIWidgetType::Slider)
+                    {
+                        auto name = UIProperty<std::string>(w.Data, "Handle", "");
+                        if (!name.empty())
+                        {
+                            auto handle = MutableFind(w.Path + '/' + name);
+                            if (!handle)
+                                handle = MutableFind(name);
+                            if (handle)
+                                handle->Tint = w.Tint;
+                        }
+                    }
                     YAML::Node texture = style ? style["Texture"] : YAML::Node();
                     w.HasVisualTexture = bool(texture);
                     w.VisualTexture    = AssetID::FromString(texture ? texture.as<std::string>() : "");
