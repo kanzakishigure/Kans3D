@@ -188,7 +188,10 @@ namespace Kans
         m_Client->SetHighlights(std::move(highlights));
         if (CaptureControls::HideOverlays)
             m_Client->SetGizmo({});
-        Render();
+        if (!m_PlayVisible)
+            m_Refresh.Valid = false;
+        if (!m_PlayVisible || m_Refresh.Update(true, m_Hovered, m_Size, ViewProjection(), GetViewOptions(), m_Grid))
+            Render();
         if (selected && m_Client->HiddenInEditor().count(selected.GetUUID()))
         {
             selected = {};

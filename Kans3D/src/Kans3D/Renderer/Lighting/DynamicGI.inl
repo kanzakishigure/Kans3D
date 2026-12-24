@@ -19,7 +19,10 @@ namespace Kans
         auto&                s      = *World.DynamicGI;
         const auto cfg = View.Environment.GlobalIllumination.Validated();
         RayTracingStatistics tracing;
-        RayTracingScene::Declare(graph, World, View, Output, device, tracing, true);
+        {
+            KANS_PROFILE_SCOPE("Probe ray tracing scene");
+            RayTracingScene::Declare(graph, World, View, Output, device, tracing, true);
+        }
         auto           scene = World.RayTracing;
         auto           atlas = s.Atlas;
         const uint32_t count = s.Data.Counts.y;
@@ -69,40 +72,8 @@ namespace Kans
 
         if (!updateComponents || s.Reset)
             std::copy(shared.Inactive.begin(), shared.Inactive.end(), s.Inactive.begin());
-        std::vector<glm::ivec4> cells(count);
-        std::vector<glm::vec3>  positions(count);
-        std::vector<uint32_t>   clear;
-        for (auto& g : s.Grids)
-        {
-            auto& grid  = g.Lattice;
-            auto  size  = grid.Size;
-            auto  shift = glm::ivec3(glm::round(glm::vec3(grid.Basis[3]) / grid.Spacing));
-            for (uint32_t i = 0; i < grid.Count(); ++i)
-            {
-                glm::ivec3 p(i % size.x, i / size.x % size.y, i / (size.x * size.y));
-                auto       physical = g.Id ? p : ((p + shift) % size + size) % size;
-                auto       id =
-                    s.Data.Volumes[g.Slot].SlotPriority.z + physical.x + size.x * (physical.y + size.y * physical.z);
-                cells[id]     = {p, g.Slot};
-                positions[id] = grid.Position(i);
-                if (s.Inactive[id] && (!g.Id || updateComponents))
-                    for (const auto& box : s.Changes)
-                        if (!box.IsValid() || glm::distance(positions[id],glm::clamp(positions[id],box.Min,box.Max))
-                                               <= 2.2f*grid.Spacing)
-                        {
-                            s.Inactive[id] = 0;
-                            clear.push_back(id);
-                            break;
-                        }
-                auto old      = p + g.Scroll;
-                if (!g.Id &&
-                    (glm::any(glm::lessThan(old, glm::ivec3(0))) || glm::any(glm::greaterThanEqual(old, size))))
-                {
-                    clear.push_back(id);
-                    s.Inactive[id] = 0;
-                }
-            }
-        }
+        std::vector<uint32_t> clear;
+        s.CollectClears(updateComponents, clear);
         s.Changes.clear();
         if (!clear.empty())
             s.Readbacks.clear();
@@ -141,13 +112,22 @@ namespace Kans
             }
         }
         const auto             headerSize = sizeof(s.Data);
-        std::vector<std::byte> header(headerSize + (reset ? count : 1) * 16);
+        const bool sharing = componentCount && shared.Atlas && shared.Atlas != atlas;
+        if (sharing && s.Reset)
+            for (auto id = componentCount; id < count; ++id)
+                clear.push_back(id);
+        auto regions = DynamicGIStorage::ClearRegions(clear, reset && !sharing ? count : 0);
+        size_t uploadBytes = headerSize;
+        for (const auto& region : regions)
+            if (region.From + region.Bytes > uploadBytes)
+                uploadBytes = region.From + region.Bytes;
+        std::vector<std::byte> header(uploadBytes);
         std::memcpy(header.data(), &s.Data, headerSize);
         auto src   = upload(&Transfers::HeaderUpload, header.data(), header.size(), headerSize + count * 16,
                             BufferUsage::CopySource);
         auto dest  = graph.ImportBuffer("Irradiance volumes", atlas);
         // Preserve the single shader binding. Copy only the component prefix when changing views.
-        if (componentCount && shared.Atlas && shared.Atlas != atlas)
+        if (sharing)
         {
             auto source = shared.Atlas;
             auto total = shared.Total;
@@ -163,10 +143,6 @@ namespace Kans
                         offset += stride;
                     }
                 }, true);
-            reset = false;
-            if (s.Reset)
-                for (auto id = componentCount; id < count; ++id)
-                    clear.push_back(id);
         }
         if (updateComponents && componentCount)
         {
@@ -179,12 +155,7 @@ namespace Kans
             "Prepare irradiance grids",
             GraphPassKind::Transfer,
             {{graph.ImportBuffer("Grid header", src), GraphAccess::TransferRead}, {dest, GraphAccess::TransferWrite}},
-            [=](RenderGraphContext& c) {
-                c.Commands.CopyBuffer(src, 0, atlas, 0, headerSize + (reset ? count * 16 : 0));
-                if (!reset)
-                    for (auto id : clear)
-                        c.Commands.CopyBuffer(src, headerSize, atlas, headerSize + 16 * id, 16);
-            },
+            DynamicGIStorage::PrepareGrids(src, atlas, std::move(regions)),
             true);
         const bool reuse = World.Settings.DynamicGI.ReuseShadowMaps && View.Shadows && View.LightingUniforms;
         auto candidates = HitLights(View);
@@ -217,6 +188,13 @@ namespace Kans
         auto  limit = std::min(cfg.MaxHitLights, uint32_t(candidates.size()));
         auto& jobs  = s.Probes;
         jobs.clear();
+        jobs.reserve(cfg.ProbeUpdateBudget);
+        selected.reserve(size_t(cfg.ProbeUpdateBudget) * limit);
+        struct RankedLight { uint32_t Index; float Energy, Score; };
+        std::vector<RankedLight> ranked;
+        if (limit < candidates.size())
+            for (uint32_t i = 0; i < candidates.size(); ++i)
+                ranked.push_back({i, glm::length(glm::vec3(candidates[i].Energy)), 0});
         auto cursor = s.Inactive.begin();
         for (const auto& grid : s.Grids)
         {
@@ -254,17 +232,22 @@ namespace Kans
             }
             if (s.Inactive[id])
                 continue;
-            jobs.push_back(cells[id]);
-            auto score = [&](const HitLight& l) {
-                auto d = glm::distance(positions[id], glm::vec3(l.Position));
-                return d < l.Position.w ? glm::length(glm::vec3(l.Energy)) / (.01f + d * d) : 0.f;
-            };
-            if (limit < candidates.size())
-                std::partial_sort(candidates.begin(),
-                                  candidates.begin() + limit,
-                                  candidates.end(),
-                                  [&](auto& a, auto& b) { return score(a) > score(b); });
-            selected.insert(selected.end(), candidates.begin(), candidates.begin() + limit);
+            jobs.push_back(s.Cells[id]);
+            if (ranked.empty())
+                selected.insert(selected.end(), candidates.begin(), candidates.end());
+            else
+            {
+                for (auto& item : ranked)
+                {
+                    const auto& l = candidates[item.Index];
+                    const auto d = glm::distance(s.Positions[id], glm::vec3(l.Position));
+                    item.Score = d < l.Position.w ? item.Energy / (.01f + d * d) : 0.f;
+                }
+                std::partial_sort(ranked.begin(), ranked.begin() + limit, ranked.end(),
+                                  [](const auto& a, const auto& b) { return a.Score > b.Score; });
+                for (uint32_t i = 0; i < limit; ++i)
+                    selected.push_back(candidates[ranked[i].Index]);
+            }
         }
         stats.Updated = uint32_t(jobs.size());
         auto n        = std::clamp(cfg.RaysPerProbe, 64u, 512u);

@@ -55,6 +55,97 @@ namespace Kans
         return Basis * glm::vec4((cell - .5f * (glm::vec3(Size) - 1.f)) * Spacing, 1);
     }
 
+    std::vector<RH::CommandList::CopyRegion> DynamicGIStorage::ClearRegions(std::vector<uint32_t>& clear,
+                                                                            uint32_t resetCount)
+    {
+        std::vector<RH::CommandList::CopyRegion> result {{0, 0, sizeof(Header) + size_t(resetCount) * 16}};
+        if (resetCount)
+            return result;
+        std::sort(clear.begin(), clear.end());
+        for (auto id : clear)
+        {
+            const size_t offset = sizeof(Header) + size_t(id) * 16;
+            auto& last = result.back();
+            if (offset == last.To + last.Bytes)
+                last.Bytes += 16;
+            else if (offset > last.To + last.Bytes)
+                result.push_back({sizeof(Header), offset, 16});
+        }
+        return result;
+    }
+
+    void DynamicGIStorage::CollectClears(bool updateComponents, std::vector<uint32_t>& clear)
+    {
+        KANS_PROFILE_SCOPE("Irradiance probe invalidation");
+        const bool rebuild = Reset || Cells.size() != Inactive.size();
+        Cells.resize(Inactive.size());
+        Positions.resize(Inactive.size());
+        for (const auto& g : Grids)
+        {
+            const auto& grid = g.Lattice;
+            const auto size = grid.Size;
+            const auto base = Data.Volumes[g.Slot].SlotPriority.z;
+            const auto shift = glm::ivec3(glm::round(glm::vec3(grid.Basis[3]) / grid.Spacing));
+            auto index = [&](glm::ivec3 p) {
+                return uint32_t(p.x + size.x * (p.y + size.y * p.z));
+            };
+            auto physical = [&](glm::ivec3 p) {
+                return base + index(g.Id ? p : ((p + shift) % size + size) % size);
+            };
+            if (rebuild || g.Scroll != glm::ivec3(0) || Cells[base].w != g.Slot)
+            {
+                for (uint32_t i = 0; i < grid.Count(); ++i)
+                {
+                    glm::ivec3 p(i % size.x, i / size.x % size.y, i / (size.x * size.y));
+                    const auto id = physical(p);
+                    Cells[id] = {p, g.Slot};
+                    Positions[id] = grid.Position(i);
+                    const auto old = p + g.Scroll;
+                    if (!g.Id && (glm::any(glm::lessThan(old, glm::ivec3(0))) ||
+                                  glm::any(glm::greaterThanEqual(old, size))))
+                    {
+                        clear.push_back(id);
+                        Inactive[id] = 0;
+                    }
+                }
+            }
+            if (Changes.empty() || (g.Id && !updateComponents))
+                continue;
+            const auto inverse = glm::inverse(grid.Basis);
+            const float reach = 2.2f * grid.Spacing;
+            const auto center = .5f * (glm::vec3(size) - 1.f);
+            for (const auto& box : Changes)
+            {
+                glm::ivec3 lower(0), upper(size);
+                if (box.IsValid())
+                {
+                    auto local = Bounds {box.Min - reach, box.Max + reach}.Transformed(inverse);
+                    if (local.IsValid())
+                    {
+                        lower = glm::ivec3(glm::clamp(glm::floor(local.Min / grid.Spacing + center),
+                                                     glm::vec3(0), glm::vec3(size)));
+                        upper = glm::ivec3(glm::clamp(glm::ceil(local.Max / grid.Spacing + center) + 1.f,
+                                                     glm::vec3(0), glm::vec3(size)));
+                    }
+                }
+                for (int z = lower.z; z < upper.z; ++z)
+                    for (int y = lower.y; y < upper.y; ++y)
+                        for (int x = lower.x; x < upper.x; ++x)
+                        {
+                            const auto id = physical({x, y, z});
+                            if (!Inactive[id])
+                                continue;
+                            const auto& p = Positions[id];
+                            if (!box.IsValid() || glm::distance(p, glm::clamp(p, box.Min, box.Max)) <= reach)
+                            {
+                                Inactive[id] = 0;
+                                clear.push_back(id);
+                            }
+                        }
+            }
+        }
+    }
+
     RadianceProbe Renderer::ProjectIrradiance(const Image3D& source)
     {
         if (!m_ProjectSH)

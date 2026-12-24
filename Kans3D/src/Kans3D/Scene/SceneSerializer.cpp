@@ -688,6 +688,7 @@ namespace Kans
         FogSettings DecodeFog(const YAML::Node& n)
         {
             FogSettings f;
+            f.GridPixelSize = 8;
             size_t count = 0;
             VisitFogFields([&](const char* key, auto member, const char*) {
                 if (!n[key])
@@ -2986,6 +2987,7 @@ namespace Kans
                       "AmbientOcclusion",
                       "Reflections", "ScreenSpaceReflections"});
                 EnvironmentSettings settings;
+                settings.Fog.GridPixelSize = 8;
                 if (auto node = environment["GlobalIllumination"])
                 {
                     Keys(node, {"Method", "CameraVolume", "CameraCascades", "CameraVolumeSpacing", "CameraVolumeProbes", "RaysPerProbe", "ProbeUpdateBudget", "Hysteresis", "Bounces", "MaxHitLights"});

@@ -349,7 +349,10 @@ namespace Kans
     void ForwardPipeline::Build(RenderGraph& graph, RenderFrame& renderer)
     {
         KANS_PROFILE_SCOPE("Forward pipeline passes");
-        PreparePostMaterials(renderer);
+        {
+            KANS_PROFILE_SCOPE("Forward build Post materials");
+            PreparePostMaterials(renderer);
+        }
         if (renderer.View.DebugMode == SceneViewMode::PathTraced)
         {
             if (!TraceReference(graph, renderer)) return;
@@ -391,7 +394,11 @@ namespace Kans
         {
             if (renderer.TraceShadows)
                 renderer.Output.EnsureSampledDepth();
-            renderer.BuildGtao(graph); // Release single-sample history when switching to MSAA.
+            {
+                KANS_PROFILE_SCOPE("Forward build Ambient occlusion");
+                renderer.BuildGtao(graph);
+            } // Release single-sample history when switching to MSAA.
+            KANS_PROFILE_SCOPE("Forward build MSAA");
             BuildMSAA(graph, renderer);
             return;
         }
@@ -414,13 +421,29 @@ namespace Kans
             });
             renderer.PostProcessHDR = true;
         }
-        renderer.PrepareCameraCulling(graph);
-        ParticleRenderFeature::Simulate(graph, renderer);
+        {
+            KANS_PROFILE_SCOPE("Forward build Camera culling");
+            renderer.PrepareCameraCulling(graph);
+        }
+        {
+            KANS_PROFILE_SCOPE("Forward build Particle simulation");
+            ParticleRenderFeature::Simulate(graph, renderer);
+        }
         BuildShadowPasses(graph, renderer);
-        renderer.BuildDynamicGI(graph);
-        PrepareAreaLights(renderer);
-        BuildClusterLights(graph, renderer, contact);
+        {
+            KANS_PROFILE_SCOPE("Forward build Dynamic GI");
+            renderer.BuildDynamicGI(graph);
+        }
+        {
+            KANS_PROFILE_SCOPE("Forward build Area lights");
+            PrepareAreaLights(renderer);
+        }
+        {
+            KANS_PROFILE_SCOPE("Forward build Cluster lights");
+            BuildClusterLights(graph, renderer, contact);
+        }
         std::vector<GraphUse> target;
+        target.reserve(8 + view.VolumeTextures.size());
         for (size_t i = 0; i < renderer.Output.GetColors().size(); ++i)
             target.push_back({graph.ImportTexture("SceneColor" + std::to_string(i), renderer.Output.GetColors()[i]),
                               GraphAccess::ColorReadWrite});
@@ -455,6 +478,7 @@ namespace Kans
         RenderFeatureContext featureContext {graph, view, target, &renderer};
         for (const auto& immediate : view.ImmediateOrder)
         {
+            KANS_PROFILE_SCOPE("Forward build immediate");
             // Single-sample immediate draws use the compatibility display target.
             // A skipped skybox must leave the scene-linear background available.
             if (renderer.HasBackgroundColor() && !reconstruct &&
@@ -586,24 +610,39 @@ namespace Kans
                     });
             }
         }
-        BuildFogPasses(graph, renderer);
+        {
+            KANS_PROFILE_SCOPE("Forward build Fog");
+            BuildFogPasses(graph, renderer);
+        }
         AddFogBackground(graph, renderer);
 
         featureContext.Immediate = nullptr;
         // Immediates retain their original cleared-depth behavior. Test camera
         // geometry against their depth before the opaque lighting pass.
-        renderer.PrepareClusters(graph);
+        {
+            KANS_PROFILE_SCOPE("Forward build Mesh clusters");
+            renderer.PrepareClusters(graph);
+        }
         if (renderer.Clusters && renderer.Samples == 1)
         {
             renderer.ClusterEarly = true;
             renderer.CullClusters(graph, true);
-            renderer.BuildDepthPrepass(graph);
+            {
+                KANS_PROFILE_SCOPE("Forward build Depth prepass");
+                renderer.BuildDepthPrepass(graph);
+            }
             renderer.ClusterEarly = false;
         }
-        renderer.CullClusters(graph, false);
+        {
+            KANS_PROFILE_SCOPE("Forward build cluster culling");
+            renderer.CullClusters(graph, false);
+        }
         if (renderer.TraceShadows || ssr || contact || view.DepthPrepass || view.Environment.AmbientOcclusion.Enabled ||
             view.DebugBuffer == RenderView::DebugBuffer::NormalRoughness)
+        {
+            KANS_PROFILE_SCOPE("Forward build Depth prepass");
             renderer.BuildDepthPrepass(graph);
+        }
         else if (!renderer.Clusters && renderer.CameraCullSource.Index != uint32_t(-1))
             renderer.BuildDepthPrepass(graph, true);
         if (contact)
@@ -623,14 +662,26 @@ namespace Kans
                      (view.Environment.AmbientOcclusion.Method == AmbientOcclusionMethod::RayTraced &&
                       view.Assets && RayTracingScene::Available(*renderer.GetDevice(), renderer.World))));
         if (earlyVelocity)
+        {
+            KANS_PROFILE_SCOPE("Forward build early velocity");
             renderer.BuildVelocity(graph, RenderFrame::VelocityPass::Prepass);
+        }
         if (renderer.TraceShadows)
+        {
+            KANS_PROFILE_SCOPE("Forward build Ray shadows");
             renderer.BuildRayShadows(graph);
+        }
         if (ssr)
+        {
+            KANS_PROFILE_SCOPE("Forward build Reflections");
             renderer.BuildReflections(graph);
+        }
         else
             renderer.Output.GetTemporalState().ReflectionValid = false;
-        renderer.BuildGtao(graph);
+        {
+            KANS_PROFILE_SCOPE("Forward build Ambient occlusion");
+            renderer.BuildGtao(graph);
+        }
         GraphTexture opaqueOnly = uint32_t(-1);
         if (view.EffectiveAA == AntiAliasing::TAA)
         {
@@ -669,7 +720,10 @@ namespace Kans
             }
         }
         const auto beforeOpaque = graph.PassCount();
-        Inject(RenderExtensionPoint::BeforeOpaque, featureContext);
+        {
+            KANS_PROFILE_SCOPE("Forward build before opaque features");
+            Inject(RenderExtensionPoint::BeforeOpaque, featureContext);
+        }
         if (graph.PassCount() != beforeOpaque)
             renderer.CameraCullDepth = GraphTexture(-1);
         const auto prepareCull = [&](bool transparent) {
@@ -697,7 +751,9 @@ namespace Kans
         if (renderer.HasSubsurface || view.EffectiveAA == AntiAliasing::TAA || HasSpotBeams(renderer) || renderer.AmbientOcclusion || contact ||
             renderer.TraceShadows || ssr || (renderer.Fog && view.HalfResolutionEffects))
         {
-            auto       materialUses = target;
+            KANS_PROFILE_SCOPE("Forward build material passes");
+            auto materialUses = target;
+            materialUses.reserve(target.size() + 32);
             ReadClusterLights(graph, renderer, materialUses);
             if (renderer.ShadowMask)
             {
@@ -765,7 +821,9 @@ namespace Kans
             }
             // Prepare Main before planning velocity so only drawn surfaces and retained descriptors contribute.
             const auto recordMaterials = [&](const char* name, bool transparent) {
-                auto       uses     = materialUses;
+                KANS_PROFILE_SCOPE("Forward build material draws");
+                auto uses = materialUses;
+                uses.reserve(materialUses.size() + 32);
                 if (!transparent && renderer.HasSubsurface)
                     for (auto id : scatterTargets)
                         uses.emplace_back(id, GraphAccess::ColorReadWrite);
@@ -819,10 +877,14 @@ namespace Kans
             if (!view.MaterialOrder.empty())
                 recordMaterials("Materials (blend)", true);
             if (renderer.VelocityActive && !earlyVelocity)
+            {
+                KANS_PROFILE_SCOPE("Forward build Velocity");
                 renderer.BuildVelocity(graph);
+            }
         }
         else if (!view.MaterialOrder.empty())
         {
+            KANS_PROFILE_SCOPE("Forward build combined materials");
             auto uses = target;
             ReadClusterLights(graph, renderer, uses);
             if (renderer.Fog)
@@ -870,7 +932,10 @@ namespace Kans
             if (pass)
                 graph.OrderAfter(pass, pass - 1);
             if (renderer.VelocityActive)
+            {
+                KANS_PROFILE_SCOPE("Forward build Velocity");
                 renderer.BuildVelocity(graph);
+            }
             if (post)
             {
                 auto postUses = target;
@@ -884,9 +949,15 @@ namespace Kans
             }
         }
         else if (renderer.VelocityActive)
+        {
+            KANS_PROFILE_SCOPE("Forward build Velocity");
             renderer.BuildVelocity(graph);
-        renderer.CommitVelocityHistory();
-        Inject(RenderExtensionPoint::AfterTransparent, featureContext);
+        }
+        {
+            KANS_PROFILE_SCOPE("Forward build velocity history and transparent features");
+            renderer.CommitVelocityHistory();
+            Inject(RenderExtensionPoint::AfterTransparent, featureContext);
+        }
         if (view.CapturingProbe) return;
         if (ssr)
             renderer.CaptureReflectionHistory(graph);
@@ -897,6 +968,7 @@ namespace Kans
         }
         if (view.EffectiveAA == AntiAliasing::TAA)
         {
+            KANS_PROFILE_SCOPE("Forward build temporal resolve");
             if (!renderer.PostProcessHDR)
             {
                 std::vector<GraphUse> uses {
@@ -984,6 +1056,7 @@ namespace Kans
         using namespace RenderHardware;
         const auto&           view = renderer.View;
         std::vector<GraphUse> target;
+        target.reserve(8 + view.VolumeTextures.size());
         for (size_t i = 0; i < renderer.Output.GetColors().size(); ++i)
         {
             const auto color = graph.ImportTexture("SceneColor" + std::to_string(i), renderer.Output.GetColors()[i]);

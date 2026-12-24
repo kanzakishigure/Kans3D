@@ -2,6 +2,7 @@
 #include "RenderView.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include <algorithm>
+#include <cmath>
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
 #include "Kans3D/Scene/Entity.h"
 
@@ -13,16 +14,17 @@ namespace Kans
         {
             uint32_t     Directional, Local, SpotAtlas;
             ShadowFilter Filter;
-            uint32_t     FogPixels, FogSlices, AOSlices, AOSteps, ReflectionSteps, BloomLevels;
+            float        FogPixelScale;
+            uint32_t     FogSlices, AOSlices, AOSteps, ReflectionSteps, BloomLevels;
             bool         FullScreenSpace, HalfEffects;
         };
         // High preserves scene-authored quality and the viewport-dependent bloom chain.
         if (Quality == ScalabilityTier::High)
             return;
         MeshLodBias += Quality == ScalabilityTier::Low ? 1.f : Quality == ScalabilityTier::Medium ? .5f : -.5f;
-        constexpr Preset low {512, 256, 1024, ShadowFilter::PCF3x3, 16, 32, 1, 3, 32, 4, false, true};
-        constexpr Preset medium {1024, 512, 2048, ShadowFilter::PCF5x5Tent, 12, 48, 2, 4, 64, 5, false, true};
-        constexpr Preset epic {4096, 2048, 4096, ShadowFilter::PCSS, 6, 96, 4, 8, 192, 10, true, false};
+        constexpr Preset low {512, 256, 1024, ShadowFilter::PCF3x3, 2.f, 32, 1, 3, 32, 4, false, true};
+        constexpr Preset medium {1024, 512, 2048, ShadowFilter::PCF5x5Tent, 1.5f, 48, 2, 4, 64, 5, false, true};
+        constexpr Preset epic {4096, 2048, 4096, ShadowFilter::PCSS, .75f, 96, 4, 8, 192, 10, true, false};
         const auto& preset = Quality == ScalabilityTier::Low ? low : Quality == ScalabilityTier::Medium ? medium : epic;
         const auto  shadows = [&](ShadowSettings& settings, uint32_t resolution) {
             settings.Resolution = resolution;
@@ -35,7 +37,8 @@ namespace Kans
         for (auto& light : Scene.spotLights)
             shadows(light.Shadows, preset.Local);
         SpotShadowAtlasSize                               = preset.SpotAtlas;
-        Environment.Fog.GridPixelSize                     = preset.FogPixels;
+        auto& pixels = Environment.Fog.GridPixelSize;
+        pixels = uint32_t(std::clamp(std::round(float(pixels) * preset.FogPixelScale), 2.f, 64.f));
         Environment.Fog.DepthSlices                       = preset.FogSlices;
         Environment.AmbientOcclusion.FullResolution       = preset.FullScreenSpace;
         Environment.AmbientOcclusion.Slices               = preset.AOSlices;

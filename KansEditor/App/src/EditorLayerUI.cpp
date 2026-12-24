@@ -309,7 +309,9 @@ namespace Kans
         if (m_PlayWindow.IsOpen() && !m_Play.IsActive())
             ClosePlayWindow();
         m_ViewportPanel.SetPlaying(m_Play.IsActive());
-        m_ViewportPanel.SetGameInOwnWindow(m_PlayWindow.IsOpen());
+        const auto* playViewport = m_PlayWindow.GetViewport();
+        m_ViewportPanel.SetGameInOwnWindow(m_PlayWindow.IsOpen(),
+            playViewport && !(playViewport->Flags & ImGuiViewportFlags_IsMinimized));
         PrepareViewportInput();
         m_ViewportPanel.SetGridLook(m_Preferences.Get().Grid);
         m_FrameTimes[m_FrameTimeCursor] = ImGui::GetIO().DeltaTime * 1000.0f;

@@ -817,6 +817,13 @@ namespace Kans::RenderHardware
                                  uint32_t firstIndex    = 0,
                                  int32_t  baseVertex    = 0,
                                  uint32_t firstInstance = 0)                                                  = 0;
+        struct CopyRegion { size_t From, To, Bytes; };
+        virtual void CopyBufferRegions(const Handle<Buffer>& source, const Handle<Buffer>& destination,
+                                       const std::vector<CopyRegion>& regions)
+        {
+            for (const auto& r : regions)
+                CopyBuffer(source, r.From, destination, r.To, r.Bytes);
+        }
         virtual void CopyBuffer(const Handle<Buffer>& source,
                                 size_t                sourceOffset,
                                 const Handle<Buffer>& destination,

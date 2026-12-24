@@ -1526,8 +1526,19 @@ void main() {
             uint64_t SceneKey = 0;
             uint32_t LargestSection = 0;
             std::shared_ptr<const ShadowDrawCache::CasterTopology> Topology;
-            Handle<RenderHardware::Buffer> BatchData;
-            std::optional<uint32_t>        BatchTableOffset;
+            struct Group
+            {
+                Bounds Box;
+                uint64_t Sections;
+            };
+            std::vector<Group> Groups;
+            uint64_t CpuSections = 0;
+            struct Table
+            {
+                Handle<RenderHardware::Buffer> BatchData;
+                std::optional<uint32_t> BatchTableOffset;
+            };
+            std::map<std::vector<uint8_t>, Table> Tables;
             uint64_t                                               BoundsRevision = 0;
         };
         std::unordered_map<const std::vector<size_t>*, CasterList> lists;
@@ -1708,6 +1719,24 @@ void main() {
                 }
                 list.BoundsRevision = bounds.Revision;
             }
+            for (auto i : list.Topology->Cpu)
+                list.CpuSections += proxies[i].SectionCount;
+            for (const auto& batch : list.Topology->Gpu.Groups)
+            {
+                Bounds combined = proxies[batch.First].WorldBounds;
+                uint64_t sections = proxies[batch.First].SectionCount;
+                for (auto i : batch.Rest)
+                {
+                    sections += proxies[i].SectionCount;
+                    if (!combined.IsValid() || !proxies[i].WorldBounds.IsValid())
+                    {
+                        combined = {};
+                        continue;
+                    }
+                    combined.Expand(proxies[i].WorldBounds);
+                }
+                list.Groups.push_back({combined, sections});
+            }
             // Compute one density estimate and scene fingerprint for all faces sharing this list.
             if (view.ClusterCulling == ClusterMode::Auto && !selected.empty() && list.Topology->Instances)
             {
@@ -1756,6 +1785,15 @@ void main() {
             return list;
         };
         const auto environmentSampler = frame.Services.GetMaterialEnvironmentSampler();
+        std::map<std::tuple<bool, bool, float, float>, Handle<RenderHardware::Pipeline>> opaquePipelines;
+        std::map<const RenderHardware::Pipeline*, Handle<RenderHardware::BindGroup>> opaqueGroups;
+        const auto alignment = device->GetBufferBindingAlignment(BindingType::UniformBuffer);
+        const auto stride = (sizeof(shadowUniforms) + alignment - 1) / alignment * alignment;
+        UniformRange faceBlock;
+        size_t remainingFaces = 0;
+        size_t pointSlot = 0;
+        bool skippedFace = false, emptyStaticFace = false;
+        std::optional<uint64_t> staticSections;
         auto       recordGeometry     = [&](std::string                            name,
                                             const Handle<RenderHardware::Texture>& texture,
                                             uint32_t                               face,
@@ -1773,10 +1811,63 @@ void main() {
                                             ShadowLightId                          light,
                                             const Scissor*                         border = nullptr) {
             auto& list = prepareList(indices);
+            const auto cullMatrix = border ? ShadowBorderFrustum(matrix, *border, settings.Resolution) : matrix;
+            const Frustum faceFrustum(cullMatrix);
+            std::vector<uint8_t> mask;
+            mask.reserve(list.Groups.size());
+            size_t instances = 0;
+            uint64_t rejected = 0;
+            for (const auto& [box, sections] : list.Groups)
+            {
+                const bool keep = !box.IsValid() || (faceFrustum.Intersects(box) &&
+                    (!point || glm::distance(glm::vec3(position), glm::clamp(glm::vec3(position), box.Min, box.Max)) <= position.w));
+                if (keep)
+                    instances += list.Topology->Gpu.Groups[mask.size()].Count();
+                else
+                    rejected += sections;
+                mask.push_back(keep);
+            }
+            const bool emptyPoint = point && !instances && (staticOnly || !movableExtras) &&
+                std::none_of(list.Topology->Cpu.begin(), list.Topology->Cpu.end(), [&](auto i) {
+                    return faceFrustum.Intersects(proxies[i].WorldBounds);
+                });
+            if (point && staticOnly)
+                emptyStaticFace = emptyPoint;
+            const bool clearOnly = emptyPoint && (!preserveDepth || staticOnly);
+            if (clearOnly)
+                rejected += list.CpuSections;
+            stats.CastersCulled += rejected;
+            view.ShadowStats.CastersCulled += rejected;
+            if (clearOnly)
+            {
+                auto& cleared = shadows->ClearFaces[pointSlot * 6 + face];
+                if (!staticOnly && cleared.lock() == texture)
+                {
+                    skippedFace = true;
+                    return GraphPass {};
+                }
+                if (!staticOnly)
+                    cleared = texture;
+                RenderingDesc clear;
+                clear.Depth.Target = texture;
+                clear.Depth.Subresource.Face = face;
+                clear.Depth.Load = LoadOp::Clear;
+                PreparedGraphicsCommands empty;
+                empty.BeginRendering(clear);
+                empty.EndRendering();
+                auto target = graph.ImportTexture(name, texture);
+                auto pass = std::move(empty).AddPass(graph, std::move(name), {{target, GraphAccess::DepthReadWrite}}, 0);
+                if (pass)
+                    graph.OrderAfter(pass, pass - 1);
+                return pass;
+            }
+            if (point)
+                shadows->ClearFaces[pointSlot * 6 + face].reset();
+            auto& table = list.Tables[mask];
             std::vector<ShadowClusterInput> candidates;
             std::vector<size_t> ends;
             auto& work = point ? frame.Stats.PointFaces : spot ? frame.Stats.Spots : frame.Stats.Cascades;
-            const bool eligible = list.Topology->Instances && poolGeometry;
+            const bool eligible = instances && poolGeometry;
             bool clustered = eligible && view.ClusterCulling == ClusterMode::On;
             std::shared_ptr<uint32_t> lowSamples;
             if (view.ClusterCulling == ClusterMode::Auto)
@@ -1806,7 +1897,7 @@ void main() {
             }
             if (clustered)
             {
-                candidates.reserve(list.Topology->Instances);
+                candidates.reserve(instances);
                 const auto append = [&](size_t i) {
                     const auto& entry = prepared[i];
                     auto& mesh = *entry.Mesh;
@@ -1828,6 +1919,7 @@ void main() {
                 {
                     for (auto index : submission)
                     {
+                        if (!mask[index]) continue;
                         auto& batch = list.Topology->Gpu.Groups[index];
                         append(batch.First);
                         for (auto instance : batch.Rest)
@@ -1836,7 +1928,7 @@ void main() {
                     ends.push_back(candidates.size());
                 }
             }
-            if (!clustered && list.Topology->Instances && !triedShadowBatch)
+            if (!clustered && instances && !triedShadowBatch)
             {
                 const auto views = (dirEnabled ? directional.Cascades * 2u : 0u) + spots.size() + selected.size() * 6;
                 shadowBatch = frame.GpuCulling->BeginShadowBatch(
@@ -1846,7 +1938,7 @@ void main() {
             KANS_PROFILE_SCOPE("Record shadow geometry");
             KANS_PROFILE_TEXT(name.data(), name.size());
             const auto           recordStart = RenderClockMilliseconds();
-            const auto    cullMatrix = border ? ShadowBorderFrustum(matrix, *border, settings.Resolution) : matrix;
+
             PreparedGraphicsCommands preparedCommands;
             auto*                    commands = &preparedCommands;
             if (list.Topology->Geometry)
@@ -1898,7 +1990,18 @@ void main() {
             data.CameraPosition     = glm::vec4(view.Scene.sceneCamera.Position, 1);
             data.ShadowPass         = {point ? 2.0f : 1.0f, settings.ConstantBias, settings.SlopeBias, 0};
             data.ShadowPassPosition = position;
-            const auto frameUpload  = frame.AllocateUniforms(*commands, sizeof(data));
+            if (!remainingFaces)
+            {
+                remainingFaces = selected.size() * 6 + spots.size() + directional.Cascades;
+                if (!remainingFaces)
+                    remainingFaces = 1;
+                opaqueGroups.clear();
+                faceBlock = frame.AllocateUniforms(stride * remainingFaces);
+            }
+            commands->Retain(frame.UniformStorage);
+            const auto frameUpload = faceBlock;
+            faceBlock.Offset += stride;
+            --remainingFaces;
             auto       buffer       = frameUpload.Buffer;
             buffer->Write(frameUpload.Offset, &data, sizeof(data));
             std::vector<GraphUse> uses;
@@ -1913,11 +2016,11 @@ void main() {
             };
             GpuMeshCullPass cull;
             ShadowClusterDraw expanded;
-            if (!clustered && list.Topology->Instances)
+            if (!clustered && instances)
                 cull = shadowBatch ?
                            frame.GpuCulling->PrepareShadowView(
-                               *device, list.Topology->Instances, *shadowBatch, list.BatchTableOffset.has_value()) :
-                           frame.GpuCulling->Prepare(*device, list.Topology->Instances, bool(list.BatchData));
+                               *device, instances, *shadowBatch, table.BatchTableOffset.has_value()) :
+                           frame.GpuCulling->Prepare(*device, instances, bool(table.BatchData));
             ShadowDrawCache::CpuPass temporary;
             // Scrolled borders are transient projections and can occur twice for a single cascade.
             const bool keepPreparation   = shadows->DrawPreparation && !border;
@@ -2226,7 +2329,8 @@ void main() {
                     for (const auto& image : bindings->Images)
                         sample(image);
             };
-            Handle<RenderHardware::Pipeline> opaquePipeline;
+            auto& opaquePipeline = opaquePipelines[{point, list.Topology->DoubleSidedOpaque,
+                                                    settings.ConstantBias, settings.SlopeBias}];
             const auto drawOpaque = [&](const PreparedCaster& entry, const GpuMeshCullPass::Draw& draw) {
                 if (!opaquePipeline)
                 {
@@ -2247,12 +2351,13 @@ void main() {
                     desc.Rasterizer.Cull = list.Topology->DoubleSidedOpaque ? CullMode::None : CullMode::Back;
                     desc.Rasterizer.DepthBiasConstant = settings.ConstantBias;
                     desc.Rasterizer.DepthBiasSlope    = settings.SlopeBias;
-                    opaquePipeline                    = frame.Services.CachedPipeline(desc);
-                    commands->Retain(frame.UniformStorage);
+                    opaquePipeline = frame.Services.CachedPipeline(desc);
                 }
                 commands->BindPipeline(opaquePipeline);
                 const auto& layout = opaquePipeline->GetDesc().GroupLayouts[0];
-                const auto  group  = frame.UniformStorage->Group(*device, {layout, {{0, buffer, 0, sizeof(data)}}});
+                auto& group = opaqueGroups[opaquePipeline.get()];
+                if (!group)
+                    group = frame.UniformStorage->Group(*device, {layout, {{0, buffer, 0, sizeof(data)}}});
                 const auto  offset = uint32_t(frameUpload.Offset);
                 commands->BindGroup(group, &offset, 1);
                 const auto& mesh     = *entry.Mesh;
@@ -2306,6 +2411,7 @@ void main() {
                 };
                 for (auto index : submission)
                 {
+                    if (!mask[index]) continue;
                     VisitLodBatches(list.Topology->Gpu.Groups[index], lodOf, [&](const auto& batch) {
                         const auto& entry = prepared[batch.First];
                         if (!first || draw.Commands == cull.MaxDrawCount())
@@ -2386,7 +2492,7 @@ void main() {
             const double recordMilliseconds = RenderClockMilliseconds() - recordStart;
             if (!cull.Empty() && shadowBatch)
                 frame.GpuCulling->AddShadowView(
-                    *shadowBatch, std::move(cull), cullMatrix, uses, name, list.BatchTableOffset);
+                    *shadowBatch, std::move(cull), cullMatrix, uses, name, table.BatchTableOffset);
             else if (!cull.Empty())
                 frame.GpuCulling->Schedule(graph,
                                            *device,
@@ -2398,7 +2504,7 @@ void main() {
                                            DrawCategory::Shadow,
                                            GraphTexture(-1),
                                            glm::mat4(1),
-                                           &list.BatchData);
+                                           &table.BatchData);
             auto pass =
                 std::move(preparedCommands).AddPass(graph, std::move(name), std::move(uses), recordMilliseconds);
             if (pass)
@@ -2444,6 +2550,7 @@ void main() {
                           ShadowLightId                          light,
                           ShadowLightMotion                      motion,
                           const ShadowCascade*                   directionalCascade = nullptr) {
+            skippedFace = false;
             ShadowPassStatistics stats {name, point, cascade, face};
             KANS_FRAME_STAT(stats.Light = light.first;)
             const StaticShadowKey viewKey {frame.World.GetIdentity(),
@@ -2485,6 +2592,11 @@ void main() {
                     stats.CacheBypassed = true;
                     KANS_FRAME_STAT(stats.CacheMissReason = ShadowCacheMissReason::LightMoved;)
                     ++view.ShadowStats.CacheMisses;
+                }
+                if (skippedFace)
+                {
+                    view.ShadowStats.PerPass.push_back(stats);
+                    return;
                 }
             }
             else
@@ -2627,6 +2739,7 @@ void main() {
                                                   {x, y, 0, 0, resolution, resolution},
                                                   false);
                         }
+                        cache.Empty = point && emptyStaticFace;
                         cache.Casters         = stats.CastersDrawn;
                         cache.CasterCullFrame = gpuShadows ? frame.GpuCulling->Frame() : 0;
                         cache.CullName        = name;
@@ -2643,7 +2756,40 @@ void main() {
                     ++work.Cached;
                     stats.CacheHit      = true;
                     stats.CachedCasters = cache.Casters;
+                    if (point && cache.Empty)
+                    {
+                        if (!staticSections)
+                        {
+                            staticSections = 0;
+                            for (auto i : staticCasters)
+                                *staticSections += proxies[i].SectionCount;
+                        }
+                        stats.CastersCulled += *staticSections;
+                        view.ShadowStats.CastersCulled += *staticSections;
+                    }
                     ++view.ShadowStats.CacheHits;
+                }
+                const bool culled = !movableExtras && movableBoundsKnown && !Frustum(matrix).Intersects(movableBounds);
+                const bool overlay = (!movableCasters.empty() && !culled) || movableExtras;
+                if (culled)
+                {
+                    stats.CastersCulled += movableSections;
+                    view.ShadowStats.CastersCulled += movableSections;
+                }
+                if (point)
+                {
+                    auto& cleared = shadows->ClearFaces[pointSlot * 6 + face];
+                    if (cache.Empty && (stats.CacheHit || stats.CacheUpdated) && !overlay)
+                    {
+                        if (cleared.lock() == texture)
+                        {
+                            view.ShadowStats.PerPass.push_back(stats);
+                            return;
+                        }
+                        cleared = texture;
+                    }
+                    else
+                        cleared.reset();
                 }
                 if (!stats.CacheScrolled && !(spot && stats.CacheUpdated))
                     firstLive = lastLive = copyDepth(name + " cache copy",
@@ -2653,13 +2799,7 @@ void main() {
                                                      {sourceX, sourceY, x, y, resolution, resolution},
                                                      clearLive);
                 const auto before = stats.CastersDrawn;
-                const bool culled = !movableExtras && movableBoundsKnown && !Frustum(matrix).Intersects(movableBounds);
-                if (culled)
-                {
-                    stats.CastersCulled += movableSections;
-                    view.ShadowStats.CastersCulled += movableSections;
-                }
-                if ((!movableCasters.empty() && !culled) || movableExtras)
+                if (overlay)
                     lastLive = recordGeometry(name,
                                               texture,
                                               face,
@@ -2721,8 +2861,15 @@ void main() {
                 }
             }
         }
+        static const auto pointNames = [] {
+            std::array<std::string, 24> names;
+            for (size_t i = 0; i < names.size(); ++i)
+                names[i] = "Point shadow " + std::to_string(i / 6) + " face " + std::to_string(i % 6);
+            return names;
+        }();
         for (uint32_t slot = 0; slot < selected.size(); ++slot)
         {
+            pointSlot = slot;
             KANS_PROFILE_SCOPE("Point light shadow setup");
             ++view.ShadowStats.ShadowedLights;
             auto        index    = selected[slot];
@@ -2744,7 +2891,7 @@ void main() {
                                         device->GetCoordinateConventions());
             const auto id = LightId(UniqueShadowEntity(view.Scene.pointLights, index, EnginePointLightLimit), index);
             for (uint32_t face = 0; face < 6; ++face)
-                record("Point shadow " + std::to_string(slot) + " face " + std::to_string(face),
+                record(pointNames[slot * 6 + face],
                        shadows->Points[slot],
                        face,
                        0,

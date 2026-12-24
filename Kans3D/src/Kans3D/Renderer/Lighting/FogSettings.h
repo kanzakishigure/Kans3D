@@ -16,7 +16,7 @@ namespace Kans
         float     StartDistance = 0;
         float     VolumetricFogDistance = 64;
         // Pixel footprint at render resolution: 1280x720 gives 160x90x64.
-        uint32_t    GridPixelSize = 8, DepthSlices = 64;
+        uint32_t    GridPixelSize = 16, DepthSlices = 64;
         float       HistoryWeight = .9f;
         bool        Noise         = false;
         bool        FollowWind    = false;

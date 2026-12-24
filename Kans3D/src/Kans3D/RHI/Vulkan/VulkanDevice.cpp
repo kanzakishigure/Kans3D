@@ -564,6 +564,12 @@ namespace Kans::RenderHardware
                     vmaDestroyBuffer(allocator, Native, Alloc);
                     throw;
                 }
+                if (Has(Desc.Usage, BufferUsage::AccelerationStructureInput))
+                {
+                    VkBufferDeviceAddressInfo address {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
+                    address.buffer = Native;
+                    DeviceAddress = vkGetBufferDeviceAddress(Memory.Owner->Native.Logical, &address);
+                }
                 NameObject(*Memory.Owner, VK_OBJECT_TYPE_BUFFER, (uint64_t)Native, Desc.DebugName);
                 ++Memory.Owner->BufferCreations;
                 Mapped = info.pMappedData;
@@ -572,14 +578,8 @@ namespace Kans::RenderHardware
                     Memory.Owner->Native.MeshAllocationBytes += info.size;
                 KANS_PROFILE_ALLOC(Alloc, info.size, VmaProfilerPool);
             }
-            uint64_t GetDeviceAddress() const override
-            {
-                if (!Has(Desc.Usage, BufferUsage::AccelerationStructureInput))
-                    return 0;
-                VkBufferDeviceAddressInfo info {VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO};
-                info.buffer = Native;
-                return vkGetBufferDeviceAddress(Memory.Owner->Native.Logical, &info);
-            }
+            uint64_t DeviceAddress = 0;
+            uint64_t GetDeviceAddress() const override { return DeviceAddress; }
             const BufferDesc& GetDesc() const override { return Desc; }
             bool              IsReadbackReady() const override
             {
@@ -2470,6 +2470,35 @@ namespace Kans::RenderHardware
             }
 #include "VulkanCompute.inl"
 #include "VulkanBuilds.inl"
+            void CopyBufferRegions(const Handle<Buffer>& source, const Handle<Buffer>& destination,
+                                   const std::vector<CopyRegion>& regions) override
+            {
+                Outside();
+                auto s = Cast<VKBuffer>(source, Owner), d = Cast<VKBuffer>(destination, Owner);
+                if (s == d || d->Desc.Memory == MemoryUsage::Readback)
+                    return CommandList::CopyBufferRegions(source, destination, regions);
+                Require(Has(s->Desc.Usage, BufferUsage::CopySource) && Has(d->Desc.Usage, BufferUsage::CopyDestination),
+                        "Buffer copy usage mismatch");
+                std::vector<VkBufferCopy> copies;
+                copies.reserve(regions.size());
+                for (const auto& r : regions)
+                {
+                    Range(s->Desc.Bytes, r.From, r.Bytes);
+                    Range(d->Desc.Bytes, r.To, r.Bytes);
+                    if (r.Bytes)
+                        copies.push_back({r.From, r.To, r.Bytes});
+                }
+                if (copies.empty())
+                    return;
+                RecordBarrierCommand([s, d, copies = std::move(copies)](Execution& e) {
+                    e.Use(*s, TransferRead);
+                    e.Use(*d, TransferWrite);
+                    e.FlushBarriers();
+                    if (e.Native)
+                        vkCmdCopyBuffer(e.Native, s->Native, d->Native, uint32_t(copies.size()), copies.data());
+                });
+                Mark(d);
+            }
             void CopyBuffer(const Handle<Buffer>& source,
                             size_t                from,
                             const Handle<Buffer>& destination,

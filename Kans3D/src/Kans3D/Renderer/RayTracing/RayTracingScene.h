@@ -192,6 +192,7 @@ namespace Kans
         std::vector<GeometryRecord>                                   m_Geometries;
         std::vector<RenderHardware::Handle<RenderHardware::Texture>>  m_Images;
         RenderHardware::Handle<RenderHardware::BindGroup>             m_Materials;
+        std::vector<glm::mat4> m_PreviousTransforms, m_NormalMatrices;
         std::vector<Record>                                           m_Records;
         std::vector<RenderHardware::RayTracingInstance>               m_Instances;
         RenderHardware::Handle<RenderHardware::AccelerationStructure> m_Top;

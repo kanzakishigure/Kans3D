@@ -93,8 +93,9 @@ namespace Kans
         void SetPlaying(bool playing) { m_Playing = playing; }
         // Play runs in a New Editor Window: this viewport keeps the editor camera and leaves the
         // scene's viewport size to that window.
-        void SetGameInOwnWindow(bool own)
+        void SetGameInOwnWindow(bool own, bool visible = true)
         {
+            m_PlayVisible = own && visible;
             if (own != m_GameInOwnWindow)
                 m_Size = {0, 0}; // Re-applies this panel's size to the scene once the window closes.
             m_GameInOwnWindow = own;
@@ -280,6 +281,8 @@ namespace Kans
         bool m_GameClick = false;
         Navigation m_Navigation = Navigation::None;
         bool       m_Playing = false, m_UseEditorCameraInPlay = false, m_PreviewSceneCamera = false;
+        DockedViewportRefresh m_Refresh;
+        bool m_PlayVisible = false;
         bool       m_GameInOwnWindow = false, m_GameView = false;
         ViewportImageRect m_Image;
         std::function<void()>                     m_OpenPreferences;

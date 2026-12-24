@@ -136,6 +136,13 @@ struct BuildInputs
 
 struct VKStructure final : AccelerationStructure
 {
+    struct InstanceCache
+    {
+        RayTracingInstance Fields;
+        std::weak_ptr<AccelerationStructure> Bottom;
+    };
+    std::vector<InstanceCache> PreviousInstances;
+    std::vector<VkAccelerationStructureInstanceKHR> PackedInstances;
     std::shared_ptr<VKBuffer>                Storage;
     Allocation                               Memory;
     std::shared_ptr<BuildArena>              Arena;

@@ -99,9 +99,21 @@ void BuildTopLevel(const Handle<AccelerationStructure>&   handle,
     Require(target->Top() && instances.size() <= std::get<TopLevelDesc>(target->Desc).MaxInstances,
             "Invalid top level or instance count");
     Require(!update || instances.size() == target->InstanceCount, "Changed instance layout");
-    std::vector<VkAccelerationStructureInstanceKHR> data;
-    for (const auto& instance : instances)
+    auto& data = target->PackedInstances;
+    data.resize(instances.size());
+    target->PreviousInstances.resize(instances.size());
+    for (size_t i = 0; i < instances.size(); ++i)
     {
+        const auto& instance = instances[i];
+        auto& cached = target->PreviousInstances[i];
+        auto& old = cached.Fields;
+        if (instance.BottomLevel && cached.Bottom.lock() == instance.BottomLevel && old.CustomIndex == instance.CustomIndex &&
+            old.Mask == instance.Mask && old.DisableTriangleCull == instance.DisableTriangleCull &&
+            old.FlipFacing == instance.FlipFacing && old.ForceOpaque == instance.ForceOpaque &&
+            old.ForceNoOpaque == instance.ForceNoOpaque &&
+            old.ShaderBindingTableRecordOffset == instance.ShaderBindingTableRecordOffset &&
+            !std::memcmp(old.Transform, instance.Transform, sizeof(instance.Transform)))
+            continue;
         auto bottom = Cast<VKStructure>(instance.BottomLevel, Owner);
         Require(!bottom->Top() && bottom->Serial && instance.ShaderBindingTableRecordOffset < (1u << 24) &&
                     instance.CustomIndex < (1u << 24) &&
@@ -125,7 +137,10 @@ void BuildTopLevel(const Handle<AccelerationStructure>&   handle,
         address.accelerationStructure = bottom->Native;
         item.accelerationStructureReference =
             KANS_RT(*Owner, vkGetAccelerationStructureDeviceAddressKHR)(Owner->Native.Logical, &address);
-        data.push_back(item);
+        data[i] = item;
+        cached.Bottom = instance.BottomLevel;
+        old = instance;
+        old.BottomLevel.reset();
     }
     auto inputs                                               = std::make_shared<BuildInputs>(Owner, target->Desc);
     inputs->Geometry[0].geometry.instances.data.deviceAddress = target->Arena->Upload(Owner, data);

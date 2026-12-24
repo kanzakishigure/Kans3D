@@ -22,7 +22,7 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Texture> Depth;
         StaticShadowKey                                 Key;
         uint64_t                                        Casters = 0, CasterCullFrame = 0;
-        bool                                            Valid   = false;
+        bool                                            Valid   = false, Empty = false;
         bool                                            Spot         = false;
         uint64_t                                        LastSelected = 0;
         std::string                                     CullName;
@@ -70,6 +70,7 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Sampler>                         Compare, Raw, CookieSampler;
         RenderHardware::Handle<RenderHardware::Texture>                         Spots, Cookies;
         std::map<std::string, RenderHardware::Handle<RenderHardware::Pipeline>> DepthPipelines;
+        std::array<std::weak_ptr<RenderHardware::Texture>, 24> ClearFaces;
         std::map<std::string, StaticShadowCache>                                StaticCaches;
         std::map<const RenderHardware::Texture*, StaticShadowImage>             StaticImages;
         SpotShadowSelection                                                     SpotSelection;

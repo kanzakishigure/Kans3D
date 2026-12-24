@@ -97,7 +97,9 @@ namespace Kans
             return 0;
         }
 
-        MeshBuild Describe(const RenderView&                          view,
+        using FrameMaterials = std::unordered_map<const GpuMaterialBindings*, std::shared_ptr<BindlessMaterial>>;
+        MeshBuild Describe(FrameMaterials&                            materials,
+                           const RenderView&                          view,
                            uint8_t                                    level,
                            const GpuMesh&                             mesh,
                            const std::shared_ptr<StaticGeometry>&     pool,
@@ -167,6 +169,16 @@ namespace Kans
                 row.Wetness      = view.Environment.SurfaceWetness;
                 uint32_t index = UINT32_MAX;
                 bool walk = false;
+                const auto resolveMaterial = [&]() -> std::shared_ptr<BindlessMaterial> {
+                    if (!assets || !shader || !binding)
+                        return {};
+                    if (draw.Parameters || it != view.MaterialResources.end())
+                        return assets->GetBindlessMaterial(*shader, *binding, 0);
+                    auto& cached = materials[binding];
+                    if (!cached)
+                        cached = assets->GetBindlessMaterial(*shader, *binding, 0);
+                    return cached;
+                };
                 if (indirect && binding && !binding->Defaults.empty())
                 {
                     // Instance snapshots contain the resolved bytes. Reflection belongs to the base binding.
@@ -180,7 +192,7 @@ namespace Kans
                         const auto& bytes = binding->Defaults.at(slot.Block).Bytes;
                         std::memcpy(value, bytes.data() + slot.Offset, slot.Components * sizeof(float));
                     }
-                    if (auto surface = assets && shader && IsStandardShader(binding->Shader) ? assets->GetBindlessMaterial(*shader, *binding, 0) : nullptr)
+                    if (auto surface = IsStandardShader(binding->Shader) ? resolveMaterial() : nullptr)
                     {
                         index = surface->Index;
                         walk = mode == MaterialAlphaMode::Opaque && (surface->Features & StandardSubsurface) != 0;
@@ -226,9 +238,7 @@ namespace Kans
                             binding = assets->GetInstanceMaterialBindings(*binding, draw.Parameters);
                         shader = binding ? assets->GetShader(binding->Shader) : nullptr;
                     }
-                    auto material = mapped           ? mapped :
-                                    assets && shader ? assets->GetBindlessMaterial(*shader, *binding, 0) :
-                                                       nullptr;
+                    auto material = mapped ? mapped : resolveMaterial();
                     if (material)
                     {
                         row.AlphaMaterial = material->Index;
@@ -391,7 +401,7 @@ namespace Kans
         // Section indices refer to this preparation, even if a graph is retried in one device frame.
         const auto generation = ++m_Preparation;
         m_Stats               = {};
-        m_Instances.clear();
+        KANS_PROFILE_SCOPE("Prepare ray tracing scene");
         size_t hitCount = 0;
         if (!m_TextureRows)
             m_TextureRows = std::make_shared<TextureRows>();
@@ -403,7 +413,7 @@ namespace Kans
         m_Materials.reset();
         m_Images.clear();
         m_MaterialHash = 14695981039346656037ull;
-        std::vector<glm::mat4> normals;
+        auto& normals = m_NormalMatrices;
         std::vector<Bottom*>   builds, compactions;
         struct Update
         {
@@ -432,6 +442,7 @@ namespace Kans
         const bool indirect = reference || gi || view.Environment.Reflections.Method == ReflectionMethod::RayTraced;
         if (gi)
             gi->Changes.clear();
+        FrameMaterials materials;
         DrawLevels levels;
         if (!reference)
             for (const auto& draw : view.Draws)
@@ -467,7 +478,7 @@ namespace Kans
             const bool whole = end == begin + 1 && !proxy.Section && !stream && !world.GetAssetManager();
             const auto firstHit = hitCount;
             const uint8_t level = levels.empty() || mesh->Lods.empty() ? 0 : DrawLevel(view, levels, proxy);
-            auto       build    = Describe(view,
+            auto       build    = Describe(materials, view,
                                            level,
                                            *mesh,
                                            pool,
@@ -698,8 +709,12 @@ namespace Kans
             leases.push_back(bottom.Indices);
             if (bottom.PoolLease)
                 leases.push_back(bottom.PoolLease);
-            RH::RayTracingInstance instance;
-            instance.BottomLevel = bottom.Structure;
+            const auto row = m_Records.size();
+            if (row == m_Instances.size())
+                m_Instances.emplace_back();
+            auto& instance = m_Instances[row];
+            if (instance.BottomLevel != bottom.Structure)
+                instance.BottomLevel = bottom.Structure;
             // One record per section per pass. The geometry stride is one, visibility
             // reuses the same any-hit with SkipClosestHit. BLASes can be instanced
             // with entirely different material lists.
@@ -708,9 +723,11 @@ namespace Kans
             // Vulkan accepts any common bit. Non-casters must not retain the geometry bits.
             instance.ForceNoOpaque = reference && !proxy.CastShadows;
             instance.Mask        = proxy.CastShadows ? bottom.Mask : 4;
-            for (int row = 0; row < 3; ++row)
-                for (int column = 0; column < 4; ++column)
-                    instance.Transform[row][column] = proxy.Transform[column][row];
+            const bool moved = row >= m_PreviousTransforms.size() || m_PreviousTransforms[row] != proxy.Transform;
+            if (moved)
+                for (int axis = 0; axis < 3; ++axis)
+                    for (int column = 0; column < 4; ++column)
+                        instance.Transform[axis][column] = proxy.Transform[column][axis];
             m_Records.push_back(
                 {uint32_t(entity), uint32_t(entity >> 32), uint32_t(m_Geometries.size()), bottom.FirstSlot});
             // Any cut-out section can be reached from another section of this instance.
@@ -729,13 +746,22 @@ namespace Kans
                 Surfaces.push_back({proxy.Transform, data});
             }
             m_Geometries.insert(m_Geometries.end(), bottom.Records.begin(), bottom.Records.end());
-            normals.push_back(glm::transpose(glm::inverse(proxy.Transform)));
+            if (row == normals.size())
+            {
+                m_PreviousTransforms.push_back(proxy.Transform);
+                normals.push_back(glm::transpose(glm::inverse(proxy.Transform)));
+            }
+            else if (moved)
+            {
+                m_PreviousTransforms[row] = proxy.Transform;
+                normals[row] = glm::transpose(glm::inverse(proxy.Transform));
+            }
             if (gi)
             {
                 // Record both swept endpoints, including objects outside the camera frustum.
                 DynamicGIStorage::GeometryState next {proxy.Transform, build.LocalBounds.Transformed(proxy.Transform),
                     version, streamVersion, mesh->GeometryIdentity().get()};
-                auto index = m_Instances.size();
+                auto index = row;
                 if (index == gi->Geometry.size())
                 {
                     gi->Geometry.push_back(next);
@@ -753,8 +779,8 @@ namespace Kans
                     old = next;
                 }
             }
-            m_Instances.push_back(instance);
         }
+        m_Instances.resize(m_Records.size());
         if (assets && assets->Deformations && assets->Deformations->Serial == serial)
         {
             m_Deformations                = assets->Deformations;
@@ -812,6 +838,8 @@ namespace Kans
                 gi->Changes.push_back(gi->Geometry.back().Box);
                 gi->Geometry.pop_back();
             }
+        normals.resize(m_Instances.size());
+        m_PreviousTransforms.resize(m_Instances.size());
         m_Hits.resize(hitCount);
         if (!reference)
             m_MaterialHash = 1;

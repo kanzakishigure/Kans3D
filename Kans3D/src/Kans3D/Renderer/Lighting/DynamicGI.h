@@ -95,5 +95,16 @@ namespace Kans
         glm::ivec3                                              Scroll {};
         std::vector<GeometryState> Geometry;
         std::vector<Bounds> Changes;
+        std::vector<glm::ivec4> Cells;
+        std::vector<glm::vec3> Positions;
+        void CollectClears(bool updateComponents, std::vector<uint32_t>& clear);
+        static auto PrepareGrids(Buffer source, Buffer atlas, std::vector<RenderHardware::CommandList::CopyRegion> regions)
+        {
+            return [source, atlas, regions = std::move(regions)](auto& context) {
+                context.Commands.CopyBufferRegions(source, atlas, regions);
+            };
+        }
+        static std::vector<RenderHardware::CommandList::CopyRegion> ClearRegions(std::vector<uint32_t>& clear,
+                                                                                 uint32_t resetCount);
     };
 } // namespace Kans

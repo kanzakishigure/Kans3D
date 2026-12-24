@@ -50,6 +50,33 @@ namespace Kans
     bool        operator==(const ViewportOptions& a, const ViewportOptions& b);
     inline bool operator!=(const ViewportOptions& a, const ViewportOptions& b) { return !(a == b); }
 
+    struct DockedViewportRefresh
+    {
+        bool Valid = false;
+        glm::uvec2 Size {};
+        glm::mat4 Camera {1};
+        ViewportOptions Options;
+        GridSettings Grid;
+
+        bool Update(bool playVisible, bool hovered, glm::uvec2 size, const glm::mat4& camera,
+                    const ViewportOptions& options, const GridSettings& grid)
+        {
+            if (!playVisible)
+            {
+                Valid = false;
+                return true;
+            }
+            if (Valid && !hovered && size == Size && camera == Camera && options == Options &&
+                grid.Enabled == Grid.Enabled && grid.CellSize == Grid.CellSize && grid.MajorEvery == Grid.MajorEvery &&
+                grid.MinorColor == Grid.MinorColor && grid.MajorColor == Grid.MajorColor &&
+                grid.XAxisColor == Grid.XAxisColor && grid.YAxisColor == Grid.YAxisColor &&
+                grid.ZAxisColor == Grid.ZAxisColor && grid.LineWidth == Grid.LineWidth && grid.FadeDistance == Grid.FadeDistance)
+                return false;
+            *this = {true, size, camera, options, grid};
+            return true;
+        }
+    };
+
     // Per-project editor view state in <project>/Cache/Editor/ViewState.yaml: the viewport options
     // (one set for the project) and the editor camera of each scene, keyed like the Hierarchy's
     // eye column (EditorVisibilityStore::SceneKey). A missing, unreadable or partly broken file
