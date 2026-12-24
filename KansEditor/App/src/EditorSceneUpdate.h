@@ -19,7 +19,10 @@ namespace Kans
             if (play.IsActive())
                 play.Update(scene, ts);
             else
+            {
+                scene.PumpLoad(std::chrono::steady_clock::now() + std::chrono::milliseconds(2));
                 m_PreviewStep = ts;
+            }
         }
 
         void Preview(const MajorTabs& tabs, Scene& scene, VideoPreviewSession& video, const glm::vec3& camera)

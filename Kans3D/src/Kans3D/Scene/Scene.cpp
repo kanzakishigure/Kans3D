@@ -343,7 +343,7 @@ namespace Kans
         m_RenderWorld->m_UIRecords.clear();
         m_VfxWorld->SetPrewarmDevice({});
         m_RenderWorld->RayMaterials.reset();
-        m_QueueRayMaterials = false;
+        m_QueueRayMaterials.reset();
         m_PrefabAssets = assets;
         m_LoadRequests.Items.clear();
         m_QueuedPrefabProducts.clear();
@@ -366,7 +366,7 @@ namespace Kans
     }
     size_t SceneLoadState::PendingCount() const
     {
-        return Prefabs.size() + PendingVfx + PendingRayMaterials +
+        return Prefabs.size() + PendingVfx + PreparingRayMaterials + PendingRayMaterials +
                std::count_if(Assets.Items.begin(), Assets.Items.end(), [](const auto& item) { return !item.second; });
     }
 
@@ -393,13 +393,23 @@ namespace Kans
         return message;
     }
 
+    struct Scene::RayPreparation
+    {
+        std::vector<AssetID> IDs;
+        std::set<AssetID> Seen;
+        std::shared_ptr<RayMaterialPrewarm> Snapshot = std::make_shared<RayMaterialPrewarm>();
+    };
+
     SceneLoadState Scene::GetLoadState() const
     {
         SceneLoadState state;
         if (m_PrefabAssets)
             m_PrefabAssets->RefreshLoadRequests(m_LoadRequests);
         state.Assets = m_LoadRequests;
-        state.PendingRayMaterials = m_RenderWorld->RayMaterials ? m_RenderWorld->RayMaterials->Pending.load() + m_QueueRayMaterials : 0;
+        state.PreparingRayMaterials = bool(m_QueueRayMaterials);
+        state.PendingRayMaterials = m_RenderWorld->RayMaterials ? m_RenderWorld->RayMaterials->Pending.load() : 0;
+        if (m_QueueRayMaterials)
+            state.PendingRayMaterials += m_QueueRayMaterials->Snapshot->Pending.load();
         state.PendingVfx = m_VfxWorld->PendingPrewarm();
         state.VfxError   = m_VfxWorld->PrewarmError();
         for (const auto handle : m_PendingPrefabs)
@@ -419,6 +429,7 @@ namespace Kans
         return state;
     }
 
+
     void Scene::QueueReferencedProducts(const std::vector<AssetID>* prepared)
     {
         if (!m_PrefabAssets)
@@ -428,7 +439,12 @@ namespace Kans
         const auto roots      = prepared ? *prepared : GetReferencedAssets();
         m_PrefabAssets->RequestProducts(roots);
         m_VfxWorld->QueuePrewarm(roots);
-        m_QueueRayMaterials = m_RenderWorld->RayMaterials && !roots.empty();
+        m_QueueRayMaterials.reset();
+        if (m_RenderWorld->RayMaterials && !roots.empty())
+        {
+            m_QueueRayMaterials = std::make_shared<RayPreparation>();
+            m_QueueRayMaterials->IDs = roots;
+        }
     }
 
     void Scene::BeginLoad(std::shared_ptr<RenderHardware::Device> device,
@@ -458,23 +474,23 @@ namespace Kans
             return;
         if (m_PrefabExpansion != m_PrefabLoadExpansion)
             QueueReferencedProducts();
-        if (m_QueueRayMaterials)
+        if (m_QueueRayMaterials && std::chrono::steady_clock::now() < deadline)
         {
             auto state = GetLoadState();
-            if (state.Assets.Items.empty() && state.Prefabs.empty())
+            if (state.Prefabs.empty() && !m_RenderWorld->RayMaterials->Pending.load() &&
+                std::none_of(state.Assets.Items.begin(), state.Assets.Items.end(), [](const auto& item) { return !item.second; }))
             {
-                m_QueueRayMaterials = false;
                 if (auto device = m_RenderWorld->RayMaterials->Device.lock())
                 {
-                    // A view may still be linking a previous snapshot.
-                    auto prepared = std::make_shared<RayMaterialPrewarm>();
+                    auto prepared = m_QueueRayMaterials->Snapshot;
                     prepared->Device = device;
                     auto registry = m_PrefabAssets->GetRegistry();
-                    auto ids = GetReferencedAssets();
-                    std::set<AssetID> seen;
-                    std::vector<RayTracingScene::MaterialHit> materials;
+                    auto& ids = m_QueueRayMaterials->IDs;
+                    auto& seen = m_QueueRayMaterials->Seen;
                     while (!ids.empty())
                     {
+                        if (std::chrono::steady_clock::now() >= deadline)
+                            return;
                         auto id = ids.back();
                         ids.pop_back();
                         if (!seen.insert(id).second) continue;
@@ -498,11 +514,13 @@ namespace Kans
                         prepared->Programs.emplace(id, row.Program);
                         if (!standard && row.Program->RaySurfaceSource.empty()) continue;
                         row.Dither = data.Render.AlphaMode == MaterialAlphaMode::Dithered;
-                        materials.push_back(std::move(row));
+                        RayTracingScene::Prewarm(*device, {row}, prepared);
                     }
-                    RayTracingScene::Prewarm(*device, materials, prepared);
+                    if (prepared->Groups.empty())
+                        RayTracingScene::Prewarm(*device, {}, prepared);
                     m_RenderWorld->RayMaterials = std::move(prepared);
                 }
+                m_QueueRayMaterials.reset();
             }
         }
         if (m_VfxWorld->PendingPrewarm())

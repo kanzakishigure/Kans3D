@@ -753,6 +753,8 @@ namespace Kans
         ImGui::Separator();
         const bool owned  = entity.HasComponent<PrefabOwnedComponent>();
         const bool single = m_Selection.Size() <= 1;
+        if (DrawAlignment)
+            DrawAlignment();
         if (ImGui::MenuItem(Label(ICON_FA_PEN, "Rename").c_str(), "F2", false, !owned && single))
             StartRename(entity);
         if (ImGui::MenuItem(Label(ICON_FA_CLONE, "Duplicate").c_str(), "Ctrl+D"))

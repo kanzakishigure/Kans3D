@@ -8,6 +8,8 @@ namespace Kans
     // Scene view camera orbiting a focus point. Navigation functions take mouse
     // deltas in pixels and times in seconds; the input mapping lives in the
     // editor's viewport. Rotation is yaw (around +Y) then pitch.
+    struct Bounds;
+    class SceneCamera;
     class EditorCamera : public Camera
     {
     public:
@@ -55,6 +57,7 @@ namespace Kans
         void SetOrthographic(bool orthographic);
         // Adopts an externally edited view matrix, keeping the focus distance.
         void SetViewMatrix(const glm::mat4& view);
+        void AlignPose(const glm::mat4& world, const Bounds& bounds, SceneCamera* projection);
         // Turns around the focus to a yaw and pitch (radians; pitch is clamped short of straight up/down).
         void SetRotation(float yaw, float pitch);
         float GetYaw() const { return m_Yaw; }

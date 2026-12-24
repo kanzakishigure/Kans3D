@@ -471,7 +471,7 @@ namespace Kans
                     prepared->Groups.emplace(entry);
         }
         current             = std::move(prepared);
-        m_QueueRayMaterials = false;
+        m_QueueRayMaterials.reset();
     }
 
     bool Scene::AllowScriptCreation()

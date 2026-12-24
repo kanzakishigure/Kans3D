@@ -485,6 +485,9 @@ namespace Kans
                 return *error;
             m_MaterialThumbnails->Publish(*m_Assets->GetRegistry(), m_PropertiesPanel.AssetChoices(), EditorAssetTarget);
             AudioSystem::ReloadProjectBusLayout(m_ProjectConfig, *m_Assets, std::get<ProductChangeSet>(changed));
+            const auto& products = std::get<ProductChangeSet>(changed);
+            if (m_ActiveScene && !m_Play.IsActive() && (!products.Added.empty() || !products.Modified.empty()))
+                m_ActiveScene->BeginLoad({}, false);
             return std::monostate {};
         }
         auto provider = LooseFileAssetProvider::Open(m_AssetImports->GetProductDirectory());
@@ -1279,6 +1282,81 @@ namespace Kans
         m_HierarchyPanel.SetSelected(entity);
     }
 
+    static Bounds SceneViewBounds(Scene& scene)
+    {
+        Bounds bounds;
+        for (Entity root : scene.GetRootEntities())
+            bounds.Expand(scene.GetWorldBounds(root));
+        return bounds;
+    }
+
+    static void AlignView(ViewportPanel& panel, Scene& scene, Entity entity, const Bounds& bounds)
+    {
+        auto* projection = entity.HasComponent<CameraComponent>() ?
+                               &entity.GetComponent<CameraComponent>().SceneCamera : nullptr;
+        panel.GetCamera().AlignPose(scene.GetWorldTransform(entity), bounds, projection);
+        panel.SetCameraState({panel.GetCamera().GetState()});
+    }
+
+    void EditorLayer::UpdateFirstView()
+    {
+        if (!m_PendingView)
+            return;
+        const auto& pending = *m_PendingView;
+        if (m_Play.IsActive() || pending.Version != m_History.Version() ||
+            std::chrono::steady_clock::now() >= pending.Deadline || pending.Initial != m_ViewportPanel.GetCameraState())
+        {
+            m_PendingView.reset();
+            return;
+        }
+        const Bounds bounds = SceneViewBounds(*m_ActiveScene);
+        if (!bounds.IsValid())
+            return;
+        if (auto camera = m_ActiveScene->GetCameraEntity())
+            AlignView(m_ViewportPanel, *m_ActiveScene, camera, bounds);
+        else
+        {
+            auto& view = m_ViewportPanel.GetCamera();
+            view.SetRotation(pending.Direction.Yaw, pending.Direction.Pitch);
+            view.Focus(bounds.Center(), bounds.Radius() < 0.5f ? 0.5f : bounds.Radius());
+        }
+        m_PendingView.reset();
+    }
+
+    bool EditorLayer::CanAlign(bool moveEntity)
+    {
+        Entity entity = m_HierarchyPanel.GetSelected();
+        if (!m_ActiveScene || m_Play.IsActive() || !entity || m_HierarchyPanel.SelectionSize() != 1 ||
+            !entity.HasComponent<TransformComponent>())
+            return false;
+        if (!moveEntity)
+            return true;
+        if (entity.HasComponent<PrefabOwnedComponent>() || m_Viewport->HiddenInEditor().count(entity.GetUUID()))
+            return false;
+        Entity parent = m_ActiveScene->GetParent(entity);
+        return !parent || std::abs(glm::determinant(glm::mat3(m_ActiveScene->GetWorldTransform(parent)))) > 1e-10f;
+    }
+
+    void EditorLayer::AlignSelection(bool moveEntity)
+    {
+        if (!CanAlign(moveEntity))
+            return;
+        m_PendingView.reset();
+        Entity entity = m_HierarchyPanel.GetSelected();
+        if (!moveEntity)
+        {
+            AlignView(m_ViewportPanel, *m_ActiveScene, entity, SceneViewBounds(*m_ActiveScene));
+            return;
+        }
+        m_History.Record(*m_ActiveScene);
+        const auto world = m_ActiveScene->GetWorldTransform(entity);
+        auto aligned = glm::inverse(m_ViewportPanel.GetCamera().GetViewMatrix());
+        for (int axis = 0; axis < 3; ++axis)
+            aligned[axis] *= glm::length(glm::vec3(world[axis]));
+        m_ActiveScene->SetWorldTransform(entity, aligned);
+        m_History.Record(*m_ActiveScene);
+    }
+
     std::variant<std::monostate, AssetError> EditorLayer::ActivateScene(Ref<Scene> scene, std::filesystem::path path)
     {
         KANS_PROFILE_SCOPE("Activate scene");
@@ -1303,12 +1381,12 @@ namespace Kans
         m_UIDesignerScene.reset();
         m_ActiveScene = std::move(scene);
         auto visibilityKey = EditorVisibilityStore::ProjectKey(path, KansFileSystem::GetProjectRoot());
-        // The editor camera is kept under the same key as the Hierarchy's eye column. A scene
-        // opened for the first time keeps the current view.
-        if (m_ViewState)
-            if (const auto camera =
-                    m_ViewState->BindScene(EditorVisibilityStore::SceneKey(*m_ActiveScene, visibilityKey)))
-                m_ViewportPanel.SetCameraState(*camera);
+        m_PendingView.reset();
+        const auto saved = m_ViewState ?
+            m_ViewState->BindScene(EditorVisibilityStore::SceneKey(*m_ActiveScene, visibilityKey)) : std::nullopt;
+        const bool firstView = !path.empty() && path != m_ScenePath && !saved;
+        if (saved)
+            m_ViewportPanel.SetCameraState(*saved);
         m_Viewport->SetScene(m_ActiveScene, std::move(visibilityKey));
         m_HierarchyPanel.SetScene(m_ActiveScene);
         m_ViewportPanel.SetContext(m_ActiveScene, m_Viewport.get());
@@ -1318,6 +1396,16 @@ namespace Kans
         std::error_code timeError;
         m_SceneDiskTime = std::filesystem::last_write_time(m_ScenePath, timeError);
         m_History.Reset(*m_ActiveScene);
+        if (firstView)
+        {
+            const auto direction = m_ViewportPanel.GetCamera().GetState();
+            m_ViewportPanel.SetCameraState({EditorCamera().GetState()});
+            if (auto camera = m_ActiveScene->GetCameraEntity())
+                AlignView(m_ViewportPanel, *m_ActiveScene, camera, {});
+            m_PendingView = PendingView {m_ViewportPanel.GetCameraState(), direction,
+                                        std::chrono::steady_clock::now() + std::chrono::seconds(5), m_History.Version()};
+            UpdateFirstView();
+        }
         m_EditPending = false;
         return std::monostate {};
     }

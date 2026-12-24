@@ -505,6 +505,17 @@ namespace Kans
         Scope<ViewportClient> m_Viewport;
         // The scenes' editor cameras and the viewport options, under Cache/Editor/ViewState.yaml.
         Scope<EditorViewStateStore> m_ViewState;
+        struct PendingView
+        {
+            EditorViewCamera Initial;
+            EditorCamera::State Direction;
+            std::chrono::steady_clock::time_point Deadline;
+            uint64_t Version;
+        };
+        std::optional<PendingView> m_PendingView;
+        void UpdateFirstView();
+        bool CanAlign(bool moveEntity);
+        void AlignSelection(bool moveEntity);
         // Per-user editor preferences (next to the recent projects list) and their window.
         EditorPreferencesStore m_Preferences;
         EditorPreferencesPanel m_PreferencesPanel;

@@ -25,7 +25,14 @@ namespace Kans
                              InProcessHubOpener                             openHubInProcess) :
         Layer("EditorLayer"), m_ProjectFile(std::move(projectFile)), m_Placements(std::move(placements)),
         m_OpenHubInProcess(std::move(openHubInProcess))
-    {}
+    {
+        m_HierarchyPanel.DrawAlignment = [this] {
+            if (ImGui::MenuItem("Align view to selected", nullptr, false, CanAlign(false)))
+                AlignSelection(false);
+            if (ImGui::MenuItem("Align selected to view", nullptr, false, CanAlign(true)))
+                AlignSelection(true);
+        };
+    }
 
     void EditorLayer::OnAttach()
     {
@@ -457,7 +464,10 @@ namespace Kans
         const uint64_t loads      = m_Play.GetSceneLoadCount();
         const bool     wasPlaying = m_Play.IsActive();
         const UUID     selected   = m_HierarchyPanel.GetSelected() ? m_HierarchyPanel.GetSelected().GetUUID() : UUID(0);
+        if (wasPlaying)
+            m_PendingView.reset();
         m_SceneUpdate.Update(m_Play, *m_ActiveScene, ts);
+        UpdateFirstView();
         if (wasPlaying && !m_Play.IsActive() && !m_Play.GetLastUpdateError().empty())
         {
             m_HierarchyPanel.SetSelected(selected ? m_ActiveScene->GetEntityByUUID(selected) : Entity {});

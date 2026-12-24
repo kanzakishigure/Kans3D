@@ -1926,6 +1926,8 @@ namespace Kans
             case Item::FrameSelected:
                 if (DrawItem(entry, false, bool(m_Hierarchy.GetSelected())))
                     FocusSelection();
+                if (m_Hierarchy.DrawAlignment)
+                    m_Hierarchy.DrawAlignment();
                 break;
             case Item::GameView:
                 toggle(m_GameView);

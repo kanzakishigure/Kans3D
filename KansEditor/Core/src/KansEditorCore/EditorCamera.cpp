@@ -1,6 +1,8 @@
 #include "kspch.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
 #include "KansEditorCore/EditorCamera.h"
+#include "Kans3D/Core/Math/Bounds.h"
+#include "Kans3D/Renderer/Camera/SceneCamera.h"
 #include <cmath>
 #include <tuple>
 #include <glm/gtc/constants.hpp>
@@ -13,7 +15,7 @@ namespace Kans
     {
         constexpr float RotateSpeed = 0.005f; // Radians per pixel.
         constexpr float MinDistance = 0.05f;
-        constexpr float PitchLimit  = glm::half_pi<float>() - 0.001f;
+        constexpr float PitchLimit  = glm::half_pi<float>() - 0.00001f;
     } // namespace
 
     EditorCamera::EditorCamera(float verticalFovDegrees, float nearClip, float farClip) :
@@ -29,6 +31,52 @@ namespace Kans
         m_Width  = width;
         m_Height = height;
         UpdateProjection();
+    }
+
+    void EditorCamera::AlignPose(const glm::mat4& world, const Bounds& bounds, SceneCamera* projection)
+    {
+        const glm::vec3 position(world[3]);
+        const auto direction = glm::normalize(-glm::vec3(world[2]));
+        const float horizontal = std::hypot(direction.x, direction.z);
+        State state = GetState();
+        state.Yaw = horizontal < 1e-6f ? 0.f : std::atan2(-direction.x, -direction.z);
+        state.Pitch = glm::clamp(std::atan2(direction.y, horizontal), -PitchLimit, PitchLimit);
+        if (projection)
+            state.Orthographic = projection->GetProjectionType() == SceneCamera::ProjectionType::Orthographic;
+        state.Distance = 10.f;
+        if (projection && state.Orthographic)
+            state.Distance = projection->GetOrthographicSize() / (2.f * std::tan(m_Fov * 0.5f));
+        else if (bounds.IsValid())
+        {
+            float entry = -FLT_MAX, exitDistance = FLT_MAX;
+            for (int axis = 0; axis < 3; ++axis)
+            {
+                if (std::abs(direction[axis]) < 1e-7f)
+                {
+                    if (position[axis] < bounds.Min[axis] || position[axis] > bounds.Max[axis])
+                    {
+                        exitDistance = -1.f;
+                        break;
+                    }
+                    continue;
+                }
+                float a = (bounds.Min[axis] - position[axis]) / direction[axis];
+                float b = (bounds.Max[axis] - position[axis]) / direction[axis];
+                if (a > b)
+                    std::swap(a, b);
+                if (a > entry)
+                    entry = a;
+                if (b < exitDistance)
+                    exitDistance = b;
+            }
+            if (exitDistance >= entry && exitDistance > 0.f)
+                state.Distance = glm::clamp(entry > 0.f ? entry : exitDistance, 1.f, m_Far * 0.5f);
+        }
+        state.Distance = glm::clamp(state.Distance, MinDistance, m_Far * 0.5f);
+        state.Focus = position + (glm::angleAxis(state.Yaw, glm::vec3(0, 1, 0)) *
+                                  glm::angleAxis(state.Pitch, glm::vec3(1, 0, 0)) *
+                                  glm::vec3(0, 0, -1)) * state.Distance;
+        SetState(state);
     }
 
     glm::vec3 EditorCamera::Forward() const

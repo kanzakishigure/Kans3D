@@ -37,6 +37,7 @@ namespace Kans
         // Entity (also after it was deleted).
         std::unordered_map<uint64_t, double> ToolHighlights;
         Entity GetSelected() const;
+        std::function<void()> DrawAlignment;
         // Selects only this entity and reveals it in the tree.
         void SetSelected(Entity entity);
         // Ctrl-click: adds the entity to the selection or removes it.
