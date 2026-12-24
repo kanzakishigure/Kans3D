@@ -86,10 +86,19 @@ namespace Kans
 
         void DrawToolbar();
         void DrawEntity(Entity entity);
+        struct RowLook
+        {
+            ImVec2 Top, Bottom; // Corners of the row, over the full width of the panel.
+            float  Left;        // Where the row's level starts.
+            bool   Parent, Open, Selected, Hovered;
+            bool   OnPath; // Holds the primary selected entity, at any depth.
+        };
+        // Background, guide lines and arrow of a row.
+        void PaintRow(const RowLook& row, ImVec4 text);
         void DrawCreateItems(Entity parent);
         void DrawEntityMenu(Entity entity);
-        // Drop target over the last item: reparent or reorder entities, or place files.
-        void AcceptDrop(Entity target);
+        // Drop target over the last item: reparent or reorder entities, or place files. The mark starts at `level`.
+        void AcceptDrop(Entity target, float level = 0.0f);
         void HandleKeyboard();
         // The eye button at the right end of a row; `hovered` shows it on visible entities.
         void DrawEye(Entity entity, ImVec2 rowMin, ImVec2 rowMax, bool hovered);
@@ -124,6 +133,14 @@ namespace Kans
         size_t                             m_HiddenCount = 0;
         std::vector<UUID>                  m_Order;     // Entities as drawn, for arrow keys.
         std::vector<UUID>                  m_LastOrder; // Last frame's, for Shift ranges.
+        struct Level
+        {
+            float X; // Centre of the parent's arrow.
+            bool  OnPath;
+        };
+        std::vector<Level>                 m_Levels;            // The open parents of the row being drawn.
+        std::vector<UUID>                  m_Path;              // Parents of the primary selected entity.
+        bool                               m_PathAhead = false; // Rows down to that entity are still to be drawn.
         UUID                               m_MenuEntity     = 0;
         bool                               m_OpenEntityMenu = false;
         bool                               m_OpenCreateMenu = false;

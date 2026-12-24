@@ -1,4 +1,3 @@
-#include "Kans3D/ImGui/EditorTheme.h"
 #include "HierarchyPanel.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -31,6 +30,18 @@ namespace Kans
 
         // The most telling component decides the icon.
         const char* IconFor(Entity entity) { return ComponentRegistry::Get().IconFor(entity); }
+
+        ImVec4 Faded(ImVec4 color, float alpha) { return {color.x, color.y, color.z, color.w * alpha}; }
+
+        // Rows touch each other, so that the guide lines run through; the gap between items goes into their height.
+        ImVec2 RowPadding()
+        {
+            return {EditorTheme::Px(4.0f), EditorTheme::Px(2.0f) + EditorTheme::Px(EditorTheme::Space1) * 0.5f};
+        }
+        constexpr float LevelStep  = 20.0f; // Indentation of a level.
+        constexpr float IconColumn = 20.0f; // Icons are centred in it, so that the names of a level line up.
+        // Width of the arrow's cell; it is also what the tree node takes as a click on its arrow.
+        float ArrowCell() { return ImGui::GetFontSize() + RowPadding().x * 2.0f; }
 
         std::string Label(const char* icon, const char* text) { return std::string(icon) + "  " + text; }
     } // namespace
@@ -238,6 +249,13 @@ namespace Kans
         if (!m_Order.empty())
             m_LastOrder = m_Order;
         m_Order.clear();
+        m_Levels.clear();
+        m_Path.clear();
+        if (const Entity selected = GetSelected())
+            for (Entity parent = m_Scene->GetParent(selected); parent; parent = m_Scene->GetParent(parent))
+                m_Path.push_back(parent.GetUUID());
+        m_PathAhead = !m_Path.empty();
+        ImGui::PushStyleVar(ImGuiStyleVar_IndentSpacing, EditorTheme::Px(LevelStep));
         std::vector<Entity> persistent;
         for (Entity root : roots)
         {
@@ -253,6 +271,7 @@ namespace Kans
                 "Persistent", filtering || (m_Reveal && m_Scene->IsPersistent(m_Scene->GetEntityByUUID(m_Reveal)))))
             for (Entity root : persistent)
                 DrawEntity(root);
+        ImGui::PopStyleVar();
         m_Reveal = 0;
         if (roots.empty())
             ImGui::TextDisabled("The scene is empty. Right-click to create an entity.");
@@ -380,10 +399,8 @@ namespace Kans
         const auto& name      = entity.GetComponent<TagComponent>().Tag;
         m_Order.push_back(id);
 
-        ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanAvailWidth |
+        ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanFullWidth |
                                    ImGuiTreeNodeFlags_FramePadding | ImGuiTreeNodeFlags_AllowOverlap;
-        if (m_Selection.Contains(id))
-            flags |= ImGuiTreeNodeFlags_Selected;
         // A node whose children are all filtered out draws as a leaf.
         if (std::none_of(children.begin(), children.end(), [&](Entity child) {
                 return filtering ? m_Matches[uint64_t(child.GetUUID())] : m_Shown[uint64_t(child.GetUUID())];
@@ -396,7 +413,6 @@ namespace Kans
 
         const bool renaming = id == m_Renaming;
         const bool direct   = !filtering || Lowercase(name).find(Lowercase(m_Search.data())) != std::string::npos;
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {4.0f, 2.0f});
         // Prefab instances and their parts are tinted, as their structure comes from the prefab.
         const bool owned  = entity.HasComponent<PrefabOwnedComponent>();
         const bool prefab = owned || entity.HasComponent<PrefabInstanceComponent>();
@@ -419,17 +435,51 @@ namespace Kans
             else
                 ToolHighlights.erase(found);
         }
-        ImGui::PushStyleColor(ImGuiCol_Text, text);
+        // The tree node handles the input; PaintRow draws the row.
+        const float left = ImGui::GetCursorScreenPos().x;
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, RowPadding());
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {ImGui::GetStyle().ItemSpacing.x, 0.0f});
+        for (auto color : {ImGuiCol_Text, ImGuiCol_Header, ImGuiCol_HeaderHovered, ImGuiCol_HeaderActive})
+            ImGui::PushStyleColor(color, IM_COL32_BLACK_TRANS);
         if (CaptureControls::Items && !(flags & ImGuiTreeNodeFlags_Leaf))
             CaptureControls::Record(name.c_str(), ImGui::GetID(reinterpret_cast<void*>(uintptr_t(uint64_t(id)))));
-        const bool open = ImGui::TreeNodeEx(reinterpret_cast<void*>(uintptr_t(uint64_t(id))),
-                                            flags,
-                                            "%s  %s",
-                                            IconFor(entity),
-                                            renaming ? "" : name.c_str());
-        ImGui::PopStyleColor();
-        ImGui::PopStyleVar();
+        const bool open = ImGui::TreeNodeEx(
+            reinterpret_cast<void*>(uintptr_t(uint64_t(id))), flags, "%s  %s", IconFor(entity), name.c_str());
+        ImGui::PopStyleColor(4);
+        ImGui::PopStyleVar(2);
         const ImVec2 rowMin = ImGui::GetItemRectMin(), rowMax = ImGui::GetItemRectMax();
+        const float  iconX = left + ArrowCell(), nameX = iconX + EditorTheme::Px(IconColumn + EditorTheme::Space1);
+        const bool   onPath = std::find(m_Path.begin(), m_Path.end(), id) != m_Path.end();
+        const bool   parent = !(flags & ImGuiTreeNodeFlags_Leaf);
+        const bool   hovered =
+            ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && ImGui::IsMouseHoveringRect(rowMin, rowMax);
+        if (ImGui::IsItemVisible())
+        {
+            const float nameEnd = m_Visibility ? rowMax.x - (rowMax.y - rowMin.y) : rowMax.x - EditorTheme::Px(4.0f);
+            PaintRow({rowMin, rowMax, left, parent, open, m_Selection.Contains(id), hovered, onPath}, text);
+            Widgets::CenterGlyph(IconFor(entity),
+                                 {iconX, rowMin.y},
+                                 {iconX + EditorTheme::Px(IconColumn), rowMax.y},
+                                 ImGui::GetColorU32(prefab || !direct ? text : Faded(text, 0.7f)));
+            if (!renaming && nameEnd > nameX)
+            {
+                const ImVec2 size = ImGui::CalcTextSize(name.c_str(), name.c_str() + name.size());
+                ImGui::PushStyleColor(ImGuiCol_Text, text);
+                ImGui::RenderTextEllipsis(ImGui::GetWindowDrawList(),
+                                          {nameX, rowMin.y + RowPadding().y},
+                                          {nameEnd, rowMax.y},
+                                          nameEnd,
+                                          name.c_str(),
+                                          name.c_str() + name.size(),
+                                          &size);
+                ImGui::PopStyleColor();
+                if (nameX + size.x > nameEnd && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+                    ImGui::SetTooltip("%s", name.c_str());
+            }
+        }
+        // The accent leads down to the primary selected entity, or to the closed row that holds it.
+        if (id == m_Selection.Primary() || (onPath && !open))
+            m_PathAhead = false;
 
         if (ImGui::IsItemClicked(ImGuiMouseButton_Left) && !ImGui::IsItemToggledOpen())
         {
@@ -457,13 +507,13 @@ namespace Kans
             ImGui::Text("%s  %s", IconFor(entity), name.c_str());
             ImGui::EndDragDropSource();
         }
-        AcceptDrop(entity);
+        AcceptDrop(entity, iconX);
 
         if (renaming)
         {
             // Edit the name in place, after the icon.
-            ImGui::SameLine(ImGui::GetItemRectMin().x - ImGui::GetWindowPos().x + ImGui::GetTreeNodeToLabelSpacing() +
-                            ImGui::CalcTextSize(IconFor(entity)).x + 8.0f);
+            const ImVec2 next = ImGui::GetCursorScreenPos();
+            ImGui::SetCursorScreenPos({nameX - ImGui::GetStyle().FramePadding.x, rowMin.y});
             if (m_RenameFocus)
             {
                 ImGui::SetKeyboardFocusHere();
@@ -479,20 +529,55 @@ namespace Kans
                 m_Renaming = 0;
             else if (submitted || ImGui::IsItemDeactivated())
                 CommitRename();
+            ImGui::SetCursorScreenPos(next);
         }
         if (m_Visibility)
-            DrawEye(entity,
-                    rowMin,
-                    rowMax,
-                    ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) &&
-                        ImGui::IsMouseHoveringRect(rowMin, rowMax));
+            DrawEye(entity, rowMin, rowMax, hovered);
 
         if (!open)
             return;
+        m_Levels.push_back({left + ArrowCell() * 0.5f, onPath});
         for (Entity child : children)
             if (filtering ? m_Matches[uint64_t(child.GetUUID())] : m_Shown[uint64_t(child.GetUUID())])
                 DrawEntity(child);
+        m_Levels.pop_back();
         ImGui::TreePop();
+    }
+
+    // The look of the property groups: an open parent is a band one step lighter than the panel that starts at its
+    // level, and its children step in beside a guide line.
+    void HierarchyPanel::PaintRow(const RowLook& row, ImVec4 text)
+    {
+        using EditorTheme::Px;
+        const auto&  p    = EditorTheme::Colors();
+        auto*        draw = ImGui::GetWindowDrawList();
+        const float  end  = row.Bottom.y - 1.0f; // A hairline of the panel between the bands of two rows.
+        const ImVec2 full {row.Top.x, row.Top.y};
+        const auto   fill = [&](ImVec2 from, ImVec4 color) {
+            draw->AddRectFilled(from, {row.Bottom.x, end}, ImGui::GetColorU32(color), Px(3.0f));
+        };
+        if (row.Selected)
+            fill(full, p.Selection);
+        else if (row.Parent && row.Open)
+            fill({row.Left, row.Top.y}, p.Raised);
+        if (row.OnPath && !row.Selected)
+            fill({row.Left, row.Top.y}, Faded(p.Accent, row.Open ? 0.10f : 0.22f));
+        if (row.Hovered)
+            fill(full, row.Selected ? ImVec4(1, 1, 1, 0.05f) : Faded(p.Hover, 0.6f));
+
+        const float width = std::max(1.0f, IM_ROUND(Px(2.0f)));
+        for (const Level& level : m_Levels)
+        {
+            const float x = IM_ROUND(level.X - width * 0.5f);
+            draw->AddRectFilled({x, row.Top.y},
+                                {x + width, row.Bottom.y},
+                                ImGui::GetColorU32(level.OnPath && m_PathAhead ? p.Accent : p.Pressed));
+        }
+        if (row.Parent)
+            Widgets::CenterGlyph(row.Open ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT,
+                                 {row.Left, row.Top.y},
+                                 {row.Left + ArrowCell(), row.Bottom.y},
+                                 ImGui::GetColorU32(row.Hovered ? text : Faded(p.TextDim, text.w)));
     }
 
     void HierarchyPanel::DrawEye(Entity entity, ImVec2 rowMin, ImVec2 rowMax, bool hovered)
@@ -534,7 +619,7 @@ namespace Kans
             eye == Eye::Visible ? ICON_FA_EYE : ICON_FA_EYE_SLASH, min, max, ImGui::GetColorU32(color));
     }
 
-    void HierarchyPanel::AcceptDrop(Entity target)
+    void HierarchyPanel::AcceptDrop(Entity target, float level)
     {
         if (!ImGui::BeginDragDropTarget())
             return;
@@ -559,11 +644,13 @@ namespace Kans
             {
                 ImDrawList* draw = ImGui::GetWindowDrawList();
                 if (place == DropPlace::Into)
-                    draw->AddRect(min, max, DropColor, 3.0f, 0, 2.0f);
+                    draw->AddRect({level, min.y}, {max.x - 1.0f, max.y - 1.0f}, DropColor, 3.0f, 0, 2.0f);
                 else
                 {
                     const float y = place == DropPlace::Before ? min.y : max.y;
-                    draw->AddLine({min.x, y}, {max.x, y}, DropColor, 2.0f);
+                    // The line starts at the level the entity goes to.
+                    draw->AddLine({level, y}, {max.x, y}, DropColor, 2.0f);
+                    draw->AddCircleFilled({level, y}, EditorTheme::Px(3.5f), DropColor);
                 }
             }
             if (valid && payload->IsDelivery())
