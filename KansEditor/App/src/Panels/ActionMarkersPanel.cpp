@@ -7,6 +7,7 @@
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
+#include "UI/AssetChoiceFilter.h"
 #include "UI/PropertyGrid.h"
 
 namespace Kans
@@ -202,21 +203,22 @@ namespace Kans
         std::string clip = m_Document.Get().Clip.ToString();
         for (const auto& choice : m_Choices)
             if (choice.ID == m_Document.Get().Clip)
-                clip = Stem(choice);
+                clip = choice.Name;
         ImGui::TextDisabled(
             "Clip %s%s%s", clip.c_str(), m_Document.Get().Slot.empty() ? "" : ", slot ", m_Document.Get().Slot.c_str());
         auto        id      = m_Document.Get().RetargetProfile;
         std::string profile = "Animator profile";
         for (auto& choice : m_Choices)
             if (choice.ID == id)
-                profile = Stem(choice);
+                profile = choice.Name;
         if (ImGui::BeginCombo("Retarget", profile.c_str()))
         {
+            const auto matches = AssetChoiceFilter();
             if (ImGui::Selectable("Animator profile", !id.IsValid()))
                 id = {};
             for (auto& choice : m_Choices)
-                if (choice.Type == AssetType::RetargetProfile &&
-                    ImGui::Selectable(Stem(choice).c_str(), choice.ID == id))
+                if (choice.Type == AssetType::RetargetProfile && matches(choice.Name) &&
+                    ImGui::Selectable(choice.Name.c_str(), choice.ID == id))
                     id = choice.ID;
             ImGui::EndCombo();
         }

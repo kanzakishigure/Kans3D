@@ -514,6 +514,10 @@ namespace Kans
         ImGuiWindow* host = ImGui::GetCurrentWindow();
         m_LayoutTop       = (host->Flags & ImGuiWindowFlags_MenuBar) ? host->MenuBarRect().Max.y : host->Pos.y;
         m_StatusBarTop    = host->Pos.y + host->Size.y - StatusBarHeight();
+        // The dock space already reserves the bar. Its screen-fixed buttons must
+        // leave the host's layout cursor and scrollable content bounds unchanged.
+        const ImVec2 cursor = host->DC.CursorPos;
+        const ImVec2 bounds = host->DC.CursorMaxPos;
         ImGui::SetCursorScreenPos(
             {host->Pos.x + Px(6.0f), m_StatusBarTop + (StatusBarHeight() - Px(26.0f)) * 0.5f});
         for (const auto& id : m_Drawers)
@@ -543,6 +547,8 @@ namespace Kans
         if (!ScriptStatus.empty() && Widgets::TextButton(ICON_FA_GEAR, ScriptStatus.c_str(), nullptr, false))
             ShowDrawer(ScriptConsole);
         ImGui::NewLine();
+        host->DC.CursorPos    = cursor;
+        host->DC.CursorMaxPos = bounds;
     }
 
     void PanelManager::ToggleDrawer(const std::string& id)

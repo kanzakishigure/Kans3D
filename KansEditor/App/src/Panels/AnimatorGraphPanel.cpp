@@ -8,6 +8,7 @@
 #include "Kans3D/Scene/Scene.h"
 #include "Components/ComponentEditors.h"
 #include "UI/EditorIcons.h"
+#include "UI/AssetChoiceFilter.h"
 #include "UI/PropertyGrid.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Animation/AnimationProduct.h"
@@ -74,11 +75,12 @@ namespace Kans
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::BeginCombo(id, current.c_str(), ImGuiComboFlags_HeightLarge))
         {
+            const auto matches = AssetChoiceFilter();
             if (ImGui::Selectable("(none)", !motion.InlineClip && !clip.IsValid()))
                 clip = {}, changed = true;
             m_Boxes.ClearClip = ImGui::GetCurrentContext()->LastItemData.Rect;
             for (const auto& choice : m_Editor.Choices)
-                if (choice.Type == AssetType::AnimationClip)
+                if (choice.Type == AssetType::AnimationClip && matches(choice.Name))
                 {
                     if (ImGui::Selectable(choice.Name.c_str(), !motion.InlineClip && choice.ID == clip))
                         clip = choice.ID, changed = true;
@@ -96,10 +98,11 @@ namespace Kans
         ImGui::PushID(id);
         if (ImGui::BeginCombo("Retarget", profile.c_str()))
         {
+            const auto matches = AssetChoiceFilter();
             if (ImGui::Selectable("Animator profile", !motion.RetargetProfile.IsValid()))
                 motion.RetargetProfile = {}, changed = true;
             for (auto& choice : m_Editor.Choices)
-                if (choice.Type == AssetType::RetargetProfile &&
+                if (choice.Type == AssetType::RetargetProfile && matches(choice.Name) &&
                     ImGui::Selectable(choice.Name.c_str(), choice.ID == motion.RetargetProfile))
                     motion.RetargetProfile = choice.ID, changed = true;
             ImGui::EndCombo();

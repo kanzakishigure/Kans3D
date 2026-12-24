@@ -28,6 +28,7 @@
 #include "KansEditorCore/EditorProgress.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
+#include "UI/AssetChoiceFilter.h"
 #include "UI/PropertyGrid.h"
 
 namespace Kans
@@ -4115,8 +4116,9 @@ namespace Kans
         ImGui::PushID(label);
         if (ImGui::BeginCombo("##asset", current.c_str(), ImGuiComboFlags_HeightLarge))
         {
+            const auto matches = AssetChoiceFilter();
             for (const auto& choice : m_Choices)
-                if (choice.Type == type && ImGui::Selectable(choice.Name.c_str(), choice.ID == id))
+                if (choice.Type == type && matches(choice.Name) && ImGui::Selectable(choice.Name.c_str(), choice.ID == id))
                     id = choice.ID, changed = true;
             ImGui::EndCombo();
         }

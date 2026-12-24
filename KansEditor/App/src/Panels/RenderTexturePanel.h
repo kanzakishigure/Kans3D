@@ -1,5 +1,7 @@
 #pragma once
 #include <filesystem>
+#include <vector>
+#include "KansEditorCore/EditorAssetChoice.h"
 #include "Kans3D/Asset/Runtime/RenderTexture.h"
 #include "Kans3D/Renderer/Resource/RenderAssetCache.h"
 namespace Kans
@@ -10,6 +12,13 @@ namespace Kans
     {
     public:
         void Bind(EditorAssetImportService* service) { m_Service = service; }
+        void SetAssetChoices(const std::vector<EditorAssetChoice>& choices)
+        {
+            m_Materials.clear();
+            for (const auto& choice : choices)
+                if (choice.Type == AssetType::Material)
+                    m_Materials.push_back(choice);
+        }
         void SetResources(std::shared_ptr<RenderAssetCache> cache) { m_Cache = std::move(cache); }
         bool Open(const std::filesystem::path&);
         void Draw(const Scene* scene = nullptr);
@@ -22,6 +31,7 @@ namespace Kans
         AssetID TextureID() const;
 
     private:
+        std::vector<EditorAssetChoice>    m_Materials;
         EditorAssetImportService*         m_Service = nullptr;
         std::shared_ptr<RenderAssetCache> m_Cache;
         std::filesystem::path             m_File;

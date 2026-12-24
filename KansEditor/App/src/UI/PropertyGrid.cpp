@@ -31,6 +31,7 @@ namespace Kans::PropertyGrid
             bool  Dragged       = false;
             // Filter.
             std::string Filter;
+            bool        CardMatch = false, HiddenCard = false, Matched = false;
             bool        ModifiedOnly = false;
             bool        LastRowShown = true;
             // Current grid.
@@ -51,6 +52,7 @@ namespace Kans::PropertyGrid
             int RowIndex = 0; // Rows so far in the current group or grid, for separators.
             struct Frame
             {
+                bool    TitleMatch = false;
                 ImGuiID ID       = 0;
                 int     Modified = 0, Shown = 0, RowIndex = 0;
                 float   Indent = 0, GuideX = 0, BodyTop = 0;
@@ -146,10 +148,34 @@ namespace Kans::PropertyGrid
 
     void SetFilter(const std::string& text, bool modifiedOnly)
     {
+        g.Matched      = false;
         g.Filter       = text;
         g.ModifiedOnly = modifiedOnly;
     }
     void ClearFilter() { SetFilter({}, false); }
+    bool HasMatches() { return g.Matched; }
+
+    static bool TitleMatches(const char* title)
+    {
+        return !g.Filter.empty() && Contains(std::string(title, ImGui::FindRenderedTextEnd(title)).c_str(), g.Filter);
+    }
+
+    // A heading precedes its rows. A collapsed parent can also hide a filter
+    // change from its groups, so only reuse counts from the previous frame.
+    static bool Hidden(ImGuiStorage* storage, ImGuiID shownID, bool titleMatch)
+    {
+        if (!IsFiltering() || (titleMatch && !g.ModifiedOnly))
+            return false;
+        const auto key = ImGui::GetID("##query");
+        const int query = int(ImHashData(g.Filter.data(), g.Filter.size(), g.ModifiedOnly));
+        const auto frameKey = ImGui::GetID("##filterFrame");
+        const int frame = ImGui::GetFrameCount();
+        const bool current = storage->GetInt(frameKey) == frame - 1 && storage->GetInt(key) == query;
+        storage->SetInt(frameKey, frame);
+        storage->SetInt(key, query);
+        return current && storage->GetInt(shownID, 1) == 0;
+    }
+
     bool IsFiltering() { return !g.Filter.empty() || g.ModifiedOnly; }
 
     // ---------------------------------------------------------------------- cards
@@ -161,10 +187,13 @@ namespace Kans::PropertyGrid
         const ImGuiID openID    = ImGui::GetID("##open");
         const ImGuiID shownID   = ImGui::GetID("##shown");
         bool          open      = storage->GetBool(openID, options.DefaultOpen);
-        // While filtering, a card whose rows all failed the filter last frame keeps only its header.
-        const bool    empty     = IsFiltering() && storage->GetInt(shownID, 1) == 0;
-        g.CardID                = shownID;
-        g.CardShown             = 0;
+        g.CardMatch = TitleMatches(title);
+        g.HiddenCard = Hidden(storage, shownID, g.CardMatch);
+        if (g.HiddenCard)
+            return false;
+        open |= IsFiltering();
+        g.CardID = shownID;
+        g.CardShown = g.CardMatch && !g.ModifiedOnly;
         g.CardOverridden        = options.Overridden;
         // The gap between cards goes before the card, so after EndCard() the card is the last item.
         if (ImGui::GetCursorPosY() > ImGui::GetStyle().WindowPadding.y + 1.0f)
@@ -192,7 +221,7 @@ namespace Kans::PropertyGrid
             ImGui::GetWindowDrawList()->AddRectFilled({top.x - Px(6.0f), top.y - Px(2.0f)},
                                                       {top.x + width + Px(6.0f), top.y + headerHeight - Px(4.0f)},
                                                       ImGui::GetColorU32(Faded(EditorTheme::Colors().Hover, 0.6f)), Px(5.0f));
-        if (clicked && !empty)
+        if (clicked && !IsFiltering())
         {
             open = !open;
             storage->SetBool(openID, open);
@@ -203,9 +232,9 @@ namespace Kans::PropertyGrid
         const auto&  p     = EditorTheme::Colors();
         const float  textY = top.y + (headerHeight - Px(4.0f) - ImGui::GetFontSize()) * 0.5f;
         const ImU32  dim   = ImGui::GetColorU32(p.TextDim);
-        const ImU32  text  = ImGui::GetColorU32(empty ? p.TextOff : p.Text);
+        const ImU32  text  = ImGui::GetColorU32(p.Text);
         float        x     = top.x;
-        draw->AddText({x, textY}, dim, open && !empty ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT);
+        draw->AddText({x, textY}, dim, open ? ICON_FA_CHEVRON_DOWN : ICON_FA_CHEVRON_RIGHT);
         x += ImGui::GetFontSize() + Px(6.0f);
         ImGui::PushFont(Bold(), 0.0f);
         draw->AddText({x, textY}, text, label.c_str());
@@ -234,21 +263,23 @@ namespace Kans::PropertyGrid
         ImGui::SetCursorScreenPos({top.x, top.y + headerHeight});
         ImGui::Dummy({0, 0});
 
-        g.CardBody = open && !empty;
+        g.CardBody = open;
         return g.CardBody;
     }
 
     void EndCard()
     {
-        auto* storage = ImGui::GetStateStorage();
-        if (g.CardBody)
+        if (g.HiddenCard)
         {
-            storage->SetInt(g.CardID, g.CardShown);
-            ImGui::Dummy({0, Px(2.0f)});
+            ImGui::PopID();
+            return;
         }
-        else if (!IsFiltering())
-            storage->SetInt(g.CardID, 1); // Recount once filtering starts again.
+        if (g.CardBody)
+            ImGui::Dummy({0, Px(2.0f)});
         ImGui::EndChild();
+        ImGui::GetStateStorage()->SetInt(g.CardID, g.CardShown);
+        g.Matched |= g.CardShown > 0;
+        g.CardMatch = false;
         // The child is drawn above its parent, so its outline goes on the parent's list.
         const ImVec2 min  = ImGui::GetItemRectMin(), max = ImGui::GetItemRectMax();
         auto*        draw = ImGui::GetWindowDrawList();
@@ -316,31 +347,20 @@ namespace Kans::PropertyGrid
         bool          open       = storage->GetBool(openID, defaultOpen);
         if (toggled)
             *toggled = false;
-        // While filtering every group opens, and one that matched nothing last frame keeps
-        // only its rows (no heading), so it can show up again when they match.
         const bool filtering = IsFiltering();
-        const bool heading   = !filtering || storage->GetInt(shownID, 1) > 0;
-        if (filtering)
-            open = true;
-        if (!heading)
+        const bool match = g.CardMatch || (!g.Groups.empty() && g.Groups.back().TitleMatch) || TitleMatches(title);
+        if (Hidden(storage, shownID, match))
         {
-            g.HeadingMax  = g.HeadingMin; // No heading this time.
-            g.NextTrailer = 0.0f;
-            if (enabled && !*enabled)
-            {
-                ImGui::PopID();
-                return false;
-            }
-            OpenFrame(false);
-            g.RowIndex      = 0;
-            g.GroupModified = 0;
-            g.GroupShown    = 0;
-            Begin(title);
-            g.GroupID = modifiedID;
-            return true;
+            g.HeadingMax = g.HeadingMin;
+            g.NextTrailer = 0;
+            ImGui::PopID();
+            return false;
         }
-
+        open |= filtering;
         OpenFrame(true);
+        g.Groups.back().TitleMatch = match;
+        if (match && !g.ModifiedOnly)
+            ++g.CardShown;
         const float  trailer = g.NextTrailer;
         g.NextTrailer        = 0.0f;
         const auto&  p      = EditorTheme::Colors();
@@ -351,7 +371,7 @@ namespace Kans::PropertyGrid
         const ImVec2 at = ImGui::GetCursorScreenPos();
         CaptureControls::Record(title, openID);
         ImGui::SetNextItemAllowOverlap();
-        if (ImGui::InvisibleButton("##heading", {width, height}))
+        if (ImGui::InvisibleButton("##heading", {width, height}) && !filtering)
         {
             open = !open;
             storage->SetBool(openID, open);
@@ -398,7 +418,7 @@ namespace Kans::PropertyGrid
         ImGui::Dummy({0, Px(2.0f)});
         g.Groups.back().BodyTop = ImGui::GetCursorScreenPos().y;
 
-        if (!open || (enabled && !*enabled))
+        if (!open || (g.Filter.empty() && enabled && !*enabled))
         {
             CloseFrame();
             ImGui::PopID();
@@ -407,7 +427,7 @@ namespace Kans::PropertyGrid
         g.RowIndex      = 0;
         g.GroupID       = 0;
         g.GroupModified = 0;
-        g.GroupShown    = 0;
+        g.GroupShown    = match && !g.ModifiedOnly;
         Begin(title);
         g.GroupID = modifiedID;
         return true;
@@ -504,8 +524,9 @@ namespace Kans::PropertyGrid
         bool shown = true;
         if (IsFiltering())
             shown = !label[0] ? g.LastRowShown :
-                                (g.Filter.empty() || Contains(label, g.Filter) ||
-                                 (options.SearchName && Contains(options.SearchName, g.Filter)) || options.Expanded) &&
+                                (g.Filter.empty() || g.CardMatch || (!g.Groups.empty() && g.Groups.back().TitleMatch) ||
+                                 Contains(label, g.Filter) ||
+                                 (options.SearchName && Contains(options.SearchName, g.Filter))) &&
                                 (!g.ModifiedOnly || modified || options.Expanded);
         if (options.Visible) *options.Visible = shown;
         g.LastRowShown = shown;

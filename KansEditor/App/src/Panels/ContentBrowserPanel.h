@@ -8,6 +8,7 @@
 #include <vector>
 #include "KansEditorCore/Audio/AudioPreviewCache.h"
 #include "KansEditorCore/Audio/AudioSpatialEditing.h"
+#include "KansEditorCore/EditorAssetChoice.h"
 #include "KansEditorCore/EditorPanel.h"
 #include "KansEditorCore/Panels/ContentBrowser/AssetFileOperations.h"
 #include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
@@ -46,6 +47,12 @@ namespace Kans
         std::optional<ProgressPopupHost> GetProgressHost() const;
 
         // Double-clicked or opened file.
+        void SetProductNames(const std::vector<EditorAssetChoice>& choices)
+        {
+            m_ProductNames.clear();
+            for (const auto& choice : choices)
+                m_ProductNames.emplace(choice.ID, choice.Name);
+        }
         void SetOpenFileCallback(PathCallback callback) { m_OpenFile = std::move(callback); }
         std::function<std::string(const std::filesystem::path&, const std::string&)> CreateScript;
         // "Create > Material" in a folder.
@@ -328,6 +335,7 @@ namespace Kans
 
         // ---- asset state ----
         std::unordered_map<std::string, SourceStatus> m_Sources; // By normalized absolute path.
+        std::unordered_map<AssetID, std::string> m_ProductNames;
         Ref<const AssetRegistry>                      m_Registry;
         uint64_t                                      m_SourcesGeneration = ~uint64_t(0);
         double                                        m_SourcesTime       = 0.0;

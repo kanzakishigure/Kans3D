@@ -1,3 +1,4 @@
+#include "KansEditorCore/AssetChoiceNames.h"
 #include "CaptureControls.h"
 #include "Components/ComponentEditors.h"
 #include "UI/PropertyGrid.h"
@@ -459,7 +460,9 @@ namespace Kans
         if (!snapshot)
             snapshot = m_AssetImports->GetRuntimeAssetRegistry();
         auto choices = CollectAssetChoices(*snapshot);
+        m_ContentBrowserPanel.SetProductNames(choices);
         m_MaterialEditor.SetAssetChoices(choices);
+        m_RenderTexturePanel.SetAssetChoices(choices);
         m_Controllers.Choices = choices;
         m_TimelinePanel.SetAssetChoices(choices);
         m_UIDesigner.SetAssetChoices(choices);
@@ -532,46 +535,7 @@ namespace Kans
     std::vector<EditorAssetChoice> EditorLayer::CollectAssetChoices(const AssetRegistry& registry) const
     {
         KANS_PROFILE_SCOPE("Collect editor asset choices");
-        std::unordered_map<SourceAssetID, std::filesystem::path> sources;
-        bool                                                     listed = false;
-        if (auto  all  = m_AssetImports->GetSources();
-            auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&all))
-        {
-            listed = true;
-            for (const auto& source : *list)
-                if (source.Exists)
-                    sources.emplace(source.sourceAssetID, source.Path.GetPath());
-        }
-        std::vector<EditorAssetChoice> choices;
-        for (const auto& record : registry.GetAllProducts())
-        {
-            if (record.Target != EditorAssetTarget)
-                continue;
-            const AssetID     id = record.Metadata.assetID;
-            EditorAssetChoice choice;
-            choice.ID        = id;
-            choice.Type      = record.Metadata.Type;
-            const auto found = sources.find(id.GetSourceID());
-            if (found != sources.end())
-            {
-                std::error_code error;
-                const auto physical = m_AssetImports->ResolveSourcePath(AssetPath(found->second));
-                choice.SourcePath = std::filesystem::weakly_canonical(physical, error);
-                choice.Name       = found->second.generic_u8string();
-            }
-            else if (listed)
-                continue; // Products left behind by a deleted or moved source are not offered.
-            else
-                choice.Name = id.GetSourceID().ToString();
-            // Products other than a source's main Model are distinguished by LocalID; an audio file has one clip.
-            if (choice.Type != AssetType::Model && choice.Type != AssetType::AudioClip &&
-                choice.Type != AssetType::AudioEvent && choice.Type != AssetType::AudioAttenuation &&
-                choice.Type != AssetType::MusicSet)
-                choice.Name += " #" + std::to_string(id.GetLocalID());
-            choices.push_back(std::move(choice));
-        }
-        std::sort(choices.begin(), choices.end(), [](const auto& a, const auto& b) { return a.Name < b.Name; });
-        return choices;
+        return BuildAssetChoices(*m_AssetImports, registry);
     }
 
     std::string EditorLayer::AudioEventName(AssetID event) const

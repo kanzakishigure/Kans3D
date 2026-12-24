@@ -2,6 +2,7 @@
 #include "../CaptureControls.h"
 #include "Components/ComponentEditors.h"
 #include "VolumeShell.h"
+#include "LightHelpers.h"
 #include <glm/gtc/packing.hpp>
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/Lighting/DynamicGI.h"
@@ -811,11 +812,12 @@ namespace Kans
             }
         }
         draw->PushClipRect(m_Min, m_Max, true);
-        std::function<void(Entity)> visit = [&](Entity entity) {
+        std::function<void(Entity, bool)> visit = [&](Entity entity, bool parentSelected) {
             if (hidden.count(entity.GetUUID()))
                 return;
+            const bool drawLight = ShowLightHelpers(m_ShowVolumes, m_Hierarchy.IsSelected(entity), parentSelected);
             for (Entity child : m_Scene->GetChildren(entity))
-                visit(child);
+                visit(child, drawLight);
             if (entity.GetUUID() == selected && entity.HasComponent<VolumeComponent>())
                 DrawVolumeShell(entity.GetComponent<VolumeComponent>(), m_Scene->GetWorldTransform(entity),
                                 [&](glm::vec3 a, glm::vec3 b, bool outer) {
@@ -994,14 +996,27 @@ namespace Kans
                 for (const auto& edge : edges)
                     segment(corners[edge[0]], corners[edge[1]], color);
             }
-            if (entity.HasComponent<DirLightComponent>())
+            if (drawLight && entity.HasComponent<DirLightComponent>())
             {
                 // The light's direction, rotated with the entity.
                 glm::vec3 direction = entity.GetComponent<DirLightComponent>().Direction;
                 direction = glm::length(direction) > 1e-4f ? glm::normalize(glm::mat3(world) * direction) : glm::vec3(0, -1, 0);
                 segment(origin, origin + direction * 1.5f, color);
             }
-            if (entity.HasComponent<SpotLightComponent>())
+            if (drawLight && entity.HasComponent<PointLightComponent>())
+            {
+                const float range = entity.GetComponent<PointLightComponent>().Range;
+                const glm::mat3 axes(1.f);
+                for (int axis = 0; axis < 3 && range > 0; ++axis)
+                {
+                    auto point = [&](float angle) {
+                        return origin + range * (axes[axis] * std::cos(angle) + axes[(axis + 1) % 3] * std::sin(angle));
+                    };
+                    for (int i = 0; i < 64; ++i)
+                        segment(point(i * LightPi / 32), point((i + 1) * LightPi / 32), color);
+                }
+            }
+            if (drawLight && entity.HasComponent<SpotLightComponent>())
             {
                 const auto& spot = entity.GetComponent<SpotLightComponent>();
                 glm::vec3   aim  = -glm::vec3(world[2]);
@@ -1028,7 +1043,7 @@ namespace Kans
                     }
                 }
             }
-            if (entity.HasComponent<AreaLightComponent>())
+            if (drawLight && entity.HasComponent<AreaLightComponent>())
             {
                 const auto& light = entity.GetComponent<AreaLightComponent>();
                 auto [right, up]  = AreaLightAxes(world);
@@ -1069,7 +1084,7 @@ namespace Kans
             m_Icons.emplace_back(center, entity.GetUUID());
         };
         for (Entity entity : m_Scene->GetRootEntities())
-            visit(entity);
+            visit(entity, false);
         draw->PopClipRect();
     }
 

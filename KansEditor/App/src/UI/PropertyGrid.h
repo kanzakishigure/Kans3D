@@ -15,11 +15,11 @@
 namespace Kans::PropertyGrid
 {
     // ---- Filtering (set by the panel around its cards) ----
-    // Rows whose label does not contain `text` (any case), or that are unmodified
-    // while `modifiedOnly` is set, are skipped.
+    // Text matches a card, group or row. The modified-only toggle also applies to matching rows.
     void SetFilter(const std::string& text, bool modifiedOnly);
     void ClearFilter();
     bool IsFiltering();
+    bool HasMatches();
 
     // ---- Cards ----
     struct CardOptions

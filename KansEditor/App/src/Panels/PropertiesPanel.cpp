@@ -95,7 +95,11 @@ namespace Kans
         DrawSearch();
         PropertyGrid::SetFilter(m_Search, m_ModifiedOnly);
         if (ImGui::BeginChild("##Cards", {0, 0}, ImGuiChildFlags_None))
+        {
             DrawContents(assetListingGeneration);
+            if (PropertyGrid::IsFiltering() && !PropertyGrid::HasMatches())
+                ImGui::TextDisabled("No properties match");
+        }
         ImGui::EndChild();
         auto payload = ImGui::GetDragDropPayload();
         if (selected && DropScript && payload && payload->IsDataType("asset_payload"))
@@ -115,7 +119,7 @@ namespace Kans
 
     void PropertiesPanel::DrawSearch()
     {
-        // Search filters rows by label; the toggle keeps only rows that differ from their default.
+        // The toggle keeps only rows that differ from their default.
         const float toggle = ImGui::GetFrameHeight();
         ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - toggle - ImGui::GetStyle().ItemSpacing.x);
         ImGui::InputTextWithHint("##Search", ICON_FA_MAGNIFYING_GLASS "  Search properties", &m_Search);
@@ -139,18 +143,24 @@ namespace Kans
                 DrawSceneSettings(*scene, assetListingGeneration);
                 DrawPostProcess(*scene);
             }
+            if (!m_Search.empty())
+                return;
             ImGui::Spacing();
             ImGui::TextDisabled("Select an entity in the hierarchy to edit its components.");
             return;
         }
-        DrawHeader(entity);
-        DrawPrefabPart(entity);
-        ImGui::Spacing();
+        if (m_Search.empty())
+        {
+            DrawHeader(entity);
+            DrawPrefabPart(entity);
+            ImGui::Spacing();
+        }
         for (const auto& component : ComponentRegistry::Get().Entries())
             if (component.Has(entity))
                 DrawSection(entity, component);
         ImGui::Spacing();
-        DrawAddComponent(entity);
+        if (m_Search.empty())
+            DrawAddComponent(entity);
     }
 
     void PropertiesPanel::DrawSceneSettings(Scene& scene, uint64_t assetListingGeneration)
@@ -787,6 +797,9 @@ namespace Kans
     {
         if (!material.IsValid())
             return "(default)";
+        for (const auto& choice : m_AssetChoices)
+            if (choice.ID == material)
+                return choice.Name;
         std::string name = material.ToString();
         if (m_Assets)
         {
@@ -796,9 +809,6 @@ namespace Kans
             else if (status.State == AssetLoadState::Loading)
                 name = "(loading)";
         }
-        for (const auto& choice : m_AssetChoices)
-            if (choice.ID == material)
-                return name + "  [" + choice.SourcePath.filename().u8string() + "]";
         return name;
     }
 
@@ -844,7 +854,7 @@ namespace Kans
         {
             if (choice.Type != AssetType::Material)
                 continue;
-            const auto name = MaterialName(choice.ID);
+            const auto& name = choice.Name;
             if (!ContainsIgnoreCase(name, m_AssetFilter.data()))
                 continue;
             ImGui::PushID(choice.ID.ToString().c_str());

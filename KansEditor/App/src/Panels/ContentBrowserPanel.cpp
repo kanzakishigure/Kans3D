@@ -1809,9 +1809,9 @@ namespace Kans
                 if (record.Target == EditorAssetTarget && !record.IsMeshAlias() &&
                     record.Metadata.assetID.GetSourceID() == source.sourceAssetID)
                 {
-                    ImGui::BulletText("%s  #%llu",
-                                      ProductTypeName(record.Metadata.Type),
-                                      static_cast<unsigned long long>(record.Metadata.assetID.GetLocalID()));
+                    const auto name = m_ProductNames.find(record.Metadata.assetID);
+                    ImGui::BulletText("%s  %s", ProductTypeName(record.Metadata.Type),
+                                      name == m_ProductNames.end() ? "" : name->second.c_str());
                     // A skeleton product's menu: a ragdoll generated on it (opens the ragdoll editor).
                     if (record.Metadata.Type != AssetType::Skeleton)
                         continue;

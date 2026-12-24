@@ -9,6 +9,7 @@
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "KansEditorCore/Video/VideoEditing.h"
+#include "UI/AssetChoiceFilter.h"
 #include "UI/PropertyGrid.h"
 namespace Kans
 {
@@ -106,33 +107,24 @@ namespace Kans
                 PropertyGrid::Text("Material", "Not used: a Video Player writes the frames", true);
             else if (PropertyGrid::Row("Material"))
             {
-                const auto registry = m_Service ? m_Service->GetRuntimeAssetRegistry() : nullptr;
-                const auto label    = m_Values.Material.IsValid() ? m_Values.Material.ToString() : std::string("None");
+                auto label = m_Values.Material.IsValid() ? m_Values.Material.ToString() : std::string("None");
+                for (const auto& choice : m_Materials)
+                    if (choice.ID == m_Values.Material)
+                        label = choice.Name;
                 if (ImGui::BeginCombo("##material", label.c_str()))
                 {
+                    const auto matches = AssetChoiceFilter();
                     if (ImGui::Selectable("None", !m_Values.Material.IsValid()))
                     {
                         m_Values.Material = {};
                         m_Dirty           = true;
                     }
-                    if (registry)
-                        for (const auto& p : registry->GetAllProducts())
-                            if (p.Metadata.Type == AssetType::Material)
-                            {
-                                std::string name = p.Metadata.assetID.ToString();
-                                if (auto sources = m_Service->GetSources();
-                                    std::holds_alternative<std::vector<SourceAssetMetadata>>(sources))
-                                    for (const auto& source : std::get<std::vector<SourceAssetMetadata>>(sources))
-                                        if (source.sourceAssetID == p.Metadata.assetID.GetSourceID())
-                                            name = source.Path.ToString();
-                                ImGui::PushID(p.Metadata.assetID.ToString().c_str());
-                                if (ImGui::Selectable(name.c_str(), p.Metadata.assetID == m_Values.Material))
-                                {
-                                    m_Values.Material = p.Metadata.assetID;
-                                    m_Dirty           = true;
-                                }
-                                ImGui::PopID();
-                            }
+                    for (const auto& choice : m_Materials)
+                        if (matches(choice.Name) && ImGui::Selectable(choice.Name.c_str(), choice.ID == m_Values.Material))
+                        {
+                            m_Values.Material = choice.ID;
+                            m_Dirty = true;
+                        }
                     ImGui::EndCombo();
                 }
             }
