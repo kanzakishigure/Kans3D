@@ -14,15 +14,17 @@ namespace Kans
         return "Saved; building...";
     }
 
-    std::variant<std::monostate, AssetError>
-    StartSavedSource(EditorAssetImportService& service, const std::filesystem::path& file, bool rebuildDependents)
+    std::filesystem::path CanonicalFile(const std::filesystem::path& file)
     {
-        const auto canonical = [](const std::filesystem::path& path) {
-            std::error_code error;
-            auto            result = std::filesystem::weakly_canonical(path, error);
-            return error ? path : result;
-        };
-        const auto target = canonical(file);
+        std::error_code error;
+        auto            result = std::filesystem::weakly_canonical(file, error);
+        return error ? file : result;
+    }
+
+    std::variant<SourceAssetMetadata, AssetError> FindSource(EditorAssetImportService&    service,
+                                                             const std::filesystem::path& file)
+    {
+        const auto target = CanonicalFile(file);
         // A new file is not a source until the sources are scanned again.
         for (int attempt = 0; attempt < 2; ++attempt)
         {
@@ -36,14 +38,21 @@ namespace Kans
             if (auto error = std::get_if<AssetError>(&sources))
                 return *error;
             for (const auto& source : std::get<std::vector<SourceAssetMetadata>>(sources))
-                if (source.Exists && canonical(service.ResolveSourcePath(source.Path)) == target)
-                {
-                    AssetBuildOptions options;
-                    options.Target = EditorAssetTarget;
-                    options.RebuildDependents = rebuildDependents;
-                    return service.Start(source.sourceAssetID, options);
-                }
+                if (source.Exists && CanonicalFile(service.ResolveSourcePath(source.Path)) == target)
+                    return source;
         }
-        return AssetError {AssetErrorCode::NotFound, "The file is not a project asset."};
+        return AssetError {AssetErrorCode::NotFound, file.filename().u8string() + " is not a project asset."};
+    }
+
+    std::variant<std::monostate, AssetError>
+    StartSavedSource(EditorAssetImportService& service, const std::filesystem::path& file, bool rebuildDependents)
+    {
+        const auto source = FindSource(service, file);
+        if (const auto* error = std::get_if<AssetError>(&source))
+            return *error;
+        AssetBuildOptions options;
+        options.Target            = EditorAssetTarget;
+        options.RebuildDependents = rebuildDependents;
+        return service.Start(std::get<SourceAssetMetadata>(source).sourceAssetID, options);
     }
 } // namespace Kans

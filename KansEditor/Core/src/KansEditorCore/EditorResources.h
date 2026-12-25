@@ -29,6 +29,7 @@ namespace Kans
         inline static Ref<Texture2D> TimelineFileIcon;
         inline static Ref<Texture2D> ActionFileIcon;
         inline static Ref<Texture2D> ExpressionFileIcon;
+        inline static Ref<Texture2D> VfxFileIcon;
         inline static Ref<Texture2D> FileIcon;
 
         inline static Ref<Texture2D> BorderShadow;

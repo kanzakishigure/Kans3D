@@ -1,4 +1,5 @@
 #include "MusicSetEditorPanel.h"
+#include "UI/AssetChoiceRow.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
@@ -283,7 +284,10 @@ namespace Kans
         const auto path = Canonical(file);
         for (const auto& choice : m_Clips)
             if (Canonical(choice.SourcePath) == path)
+            {
+                AssetChoiceImport::Get().Use(choice);
                 return choice.ID;
+            }
         return {};
     }
 
@@ -314,18 +318,18 @@ namespace Kans
     bool MusicSetEditorPanel::ClipCombo(const char* id, AssetID& clip, const char* none)
     {
         const auto* current = FindClip(clip);
-        std::string preview = current        ? Stem(current->Name) :
+        std::string preview = current        ? AssetChoiceImport::Get().Label(*current, Stem(current->Name)) :
                               clip.IsValid() ? std::string(ICON_FA_TRIANGLE_EXCLAMATION " (missing)") :
                                                std::string(none);
         bool        changed = false;
         if (ImGui::BeginCombo(id, preview.c_str(), ImGuiComboFlags_HeightLarge))
         {
             if (m_Clips.empty())
-                ImGui::TextDisabled("No imported AudioClips");
+                ImGui::TextDisabled("No audio files in the project");
             for (const auto& choice : m_Clips)
             {
                 ImGui::PushID(choice.ID.ToString().c_str());
-                if (ImGui::Selectable(Stem(choice.Name).c_str(), choice.ID == clip))
+                if (AssetChoiceRow(choice, Stem(choice.Name), choice.ID == clip))
                 {
                     changed = choice.ID != clip;
                     clip    = choice.ID;

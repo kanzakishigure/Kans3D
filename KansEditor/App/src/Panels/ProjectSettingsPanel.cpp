@@ -1,4 +1,5 @@
 #include "ProjectSettingsPanel.h"
+#include "UI/AssetChoiceRow.h"
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
@@ -288,7 +289,8 @@ namespace Kans
                 for (const auto& choice : m_HRTFs)
                     if (choice.ID == values.HRTF)
                         current = &choice;
-                const std::string preview = current ? std::filesystem::u8path(current->Name).stem().u8string() :
+                const std::string preview = current ? AssetChoiceImport::Get().Label(
+                                                          *current, std::filesystem::u8path(current->Name).stem().u8string()) :
                                             values.HRTF.IsValid() ?
                                                       std::string(ICON_FA_TRIANGLE_EXCLAMATION " (missing)") :
                                                       std::string("Built-in");
@@ -302,7 +304,7 @@ namespace Kans
                     for (const auto& choice : m_HRTFs)
                     {
                         ImGui::PushID(choice.ID.ToString().c_str());
-                        if (ImGui::Selectable(std::filesystem::u8path(choice.Name).stem().u8string().c_str(),
+                        if (AssetChoiceRow(choice, std::filesystem::u8path(choice.Name).stem().u8string(),
                                               choice.ID == values.HRTF) &&
                             choice.ID != values.HRTF)
                             values.HRTF = choice.ID, changed = true;
@@ -312,7 +314,7 @@ namespace Kans
                         ImGui::PopID();
                     }
                     if (m_HRTFs.empty())
-                        ImGui::TextDisabled("Import a .sofa file to add one");
+                        ImGui::TextDisabled("Add a .sofa file to the project to choose one");
                     ImGui::EndCombo();
                 }
                 if (PropertyGrid::RowReset(hrtfModified))

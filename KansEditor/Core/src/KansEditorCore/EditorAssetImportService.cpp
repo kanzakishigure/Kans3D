@@ -151,6 +151,7 @@ namespace Kans
             job->Progress         = {source, m_Snapshot.SourcePath, 0, 1, false, {}};
         }
         m_Job             = job;
+        m_JobSources      = m_Project->GetSourceAssetDatabase().GetAllSources();
         m_Future          = std::async(std::launch::async, [project = m_Project.get(), source, options]() {
             try
             {
@@ -401,6 +402,16 @@ namespace Kans
         if (auto error = CheckIdle())
             return *error;
         return m_Project->GetSourceAssetDatabase().GetAllSources();
+    }
+
+    std::vector<SourceAssetMetadata> EditorAssetImportService::GetKnownSources() const
+    {
+        return m_Future.valid() ? m_JobSources : m_Project->GetSourceAssetDatabase().GetAllSources();
+    }
+
+    std::variant<ImporterRegistry, AssetError> EditorAssetImportService::CreateImporters() const
+    {
+        return m_Project->GetPluginHost().CreateImporters();
     }
 
     std::variant<std::monostate, AssetError> EditorAssetImportService::RefreshSources()

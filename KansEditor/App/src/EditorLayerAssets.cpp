@@ -229,6 +229,7 @@ namespace Kans
                 OpenImporter(path);
         });
         // Its Refresh rescans the sources, then refreshes the published products.
+        m_ContentBrowserPanel.SetMovedCallback([this](const auto& from, const auto& to) { FileMoved(from, to); });
         m_ContentBrowserPanel.SetRefreshProductsCallback([this] { Record(RefreshProductAssets()); });
         m_ContentBrowserPanel.SetCreateMaterialCallback(
             [this](const std::filesystem::path& directory) { CreateMaterial(directory); });
@@ -396,7 +397,21 @@ namespace Kans
         m_ContentBrowserPanel.SetCreateVfxEmitterCallback([this](const std::filesystem::path& directory) {
             m_VfxSystemCreate.OpenEmitter(directory, [this] { return ProjectVfxAssets(AssetType::VfxEmitter); });
         });
-        m_ContentBrowserPanel.SetImportCallback([this](const std::filesystem::path& path) { ImportSource(path); });
+        m_ContentBrowserPanel.SetImportCallback(
+            [this](const std::vector<std::filesystem::path>& files) { m_SceneAssetImports.Request(files); });
+        AssetChoiceImport::Get().Import  = [this](const auto& file) { m_SceneAssetImports.Request({file}); };
+        AssetChoiceImport::Get().StateOf = [this](const auto& file) {
+            return m_AssetImports ? m_SceneAssetImports.StateOf(*m_AssetImports, file) : AssetChoiceImport::State {};
+        };
+        m_SceneAssetImports.Intercept = [this](const SourceAssetMetadata& source) {
+            // A point cache needs its mesh first.
+            const auto mesh = source.Import.Settings.find("pc2.mesh");
+            if (source.Import.Importer != "PointCacheImporter" ||
+                (mesh != source.Import.Settings.end() && !mesh->second.empty()))
+                return false;
+            OpenImporter(m_AssetImports->ResolveSourcePath(source.Path));
+            return true;
+        };
         m_ContentBrowserPanel.SetImportSettingsCallback(
             [this](const std::filesystem::path& path) { OpenImporter(path); });
         m_ContentBrowserPanel.SetExtractMaterialsCallback(
@@ -441,7 +456,7 @@ namespace Kans
             if (file.extension() == ".cs")
                 DropScript(file, parent);
             else
-                PlaceAsset(file, parent);
+                DropAssets(file, parent);
         });
         CORE_INFO("Opened project '{}'", m_AssetImports->GetConfig().Name);
         // Re-import products built by older importers (up-to-date sources are only
@@ -449,6 +464,7 @@ namespace Kans
         AssetBuildOptions options;
         options.Target = EditorAssetTarget;
         Record(m_AssetImports->StartOutdated(options));
+        m_SceneAssetImports.CollectProject(*m_AssetImports);
         return std::nullopt;
     }
 
@@ -459,7 +475,12 @@ namespace Kans
             return AssetError {AssetErrorCode::NotFound, "Project/scene renderer is unavailable"};
         if (!snapshot)
             snapshot = m_AssetImports->GetRuntimeAssetRegistry();
-        auto choices = CollectAssetChoices(*snapshot);
+        auto& pickers = AssetChoiceImport::Get();
+        auto  choices = BuildAssetChoices(*m_AssetImports, *snapshot, &pickers.Files);
+        pickers.Missing.clear();
+        for (const auto& choice : choices)
+            if (!choice.Imported)
+                pickers.Missing.emplace(choice.ID, choice.SourcePath);
         m_ContentBrowserPanel.SetProductNames(choices);
         m_MaterialEditor.SetAssetChoices(choices);
         m_RenderTexturePanel.SetAssetChoices(choices);
@@ -477,6 +498,11 @@ namespace Kans
             if (choice.Type == AssetType::AudioEvent)
                 m_AudioEventNames[choice.ID] = std::filesystem::u8path(choice.Name).stem().u8string();
         m_PropertiesPanel.SetAssetChoices(std::move(choices));
+        for (auto* system : m_VfxSystems.Documents())
+        {
+            system->SetEmitterResolver(ProjectEmitterResolver());
+            system->RefreshModules();
+        }
         m_PropertiesPanel.InvalidateEnvironmentMaps();
         if (m_Assets)
         {
@@ -564,13 +590,14 @@ namespace Kans
             for (const auto& choice : choices)
                 if (choice.Type == AssetType::AudioClip && choice.SourcePath == path)
                 {
+                    AssetChoiceImport::Get().Use(choice);
                     clips.push_back(choice.ID);
                     break;
                 }
         }
         if (clips.empty())
             return Record(
-                AssetError {AssetErrorCode::NotFound, "Import the audio files before making an event of them"});
+                AssetError {AssetErrorCode::NotFound, "These audio files are not in the project"});
         // A name no file and no open document uses (a deleted file's tab may still be open).
         auto created = m_AudioEvents.CreateEvent(
             files.front().parent_path(), files.front().stem().u8string(), AudioEventEditing::FromClips(clips));
@@ -582,6 +609,27 @@ namespace Kans
         if (!m_AudioEvents.LastError().empty())
             Record(AssetError {AssetErrorCode::InvalidData, m_AudioEvents.LastError()});
         m_ContentBrowserPanel.Reveal(file);
+    }
+
+    void EditorLayer::FileMoved(const std::filesystem::path& from, const std::filesystem::path& to)
+    {
+        for (auto* window : AssetEditors())
+            window->FileMoved(from, to);
+        const auto follow = [&](auto& panel) {
+            if (const auto file = Browser::FollowMove(panel.GetFile(), from, to))
+                panel.SetFile(*file);
+        };
+        follow(m_ActionMarkersPanel);
+        follow(m_AudioAttenuationPanel);
+        follow(m_AudioMixerPanel);
+        follow(m_MaterialParameterCollectionPanel);
+        follow(m_MusicSetPanel);
+        follow(m_PhysicsMaterialPanel);
+        follow(m_RenderTexturePanel);
+        m_TimelinePanel.FileMoved(from, to);
+        for (auto* path : {&m_Retarget.Path, &m_VolumePath, &m_ScenePath})
+            if (const auto file = Browser::FollowMove(*path, from, to))
+                *path = *file;
     }
 
     void EditorLayer::OpenRetarget(const std::filesystem::path& path)
@@ -699,13 +747,14 @@ namespace Kans
                 for (const auto& choice : choices)
                     if (choice.Type == AssetType::AudioClip && choice.SourcePath == path)
                     {
+                        AssetChoiceImport::Get().Use(choice);
                         ids.push_back(choice.ID);
                         break;
                     }
             }
             if (ids.empty())
                 return Record(
-                    AssetError {AssetErrorCode::NotFound, "Import the audio files before making a music set of them"});
+                    AssetError {AssetErrorCode::NotFound, "These audio files are not in the project"});
             stem = clips.front().stem().u8string();
             data = MusicSetEditing::FromClips(ids, stem);
         }
@@ -765,6 +814,14 @@ namespace Kans
             PlaceAudio(file, parent, position);
             return;
         }
+        auto        snapshot = m_AssetImports->GetSnapshot();
+        const auto* state    = std::get_if<EditorAssetImportSnapshot>(&snapshot);
+        // What the file is can be asked once the import in progress is done, e.g. the check at project open.
+        if (m_PendingPlacement || !state || state->State == EditorAssetImportState::Building)
+        {
+            m_Drops.push_back({file, parent ? parent.GetUUID() : UUID(0), position});
+            return;
+        }
         const auto source = FindModelSource(file);
         if (!source)
         {
@@ -775,15 +832,41 @@ namespace Kans
         m_PendingPlacement         = *source;
         m_PendingPlacementParent   = parent ? parent.GetUUID() : UUID(0);
         m_PendingPlacementPosition = position;
-        m_PendingPlacementWaiting  = false;
-        auto snapshot              = m_AssetImports->GetSnapshot();
-        if (const auto* state = std::get_if<EditorAssetImportSnapshot>(&snapshot);
-            state && state->State == EditorAssetImportState::Building)
+        AssetBuildOptions options;
+        options.Target = EditorAssetTarget;
+        auto started   = m_AssetImports->Start(*source, options);
+        if (const auto* failure = std::get_if<AssetError>(&started))
         {
-            m_PendingPlacementWaiting = true; // e.g. the project-open re-import sweep
-            return;
+            Record(*failure);
+            m_PendingPlacement.reset();
         }
-        StartPendingPlacementBuild();
+    }
+
+    void EditorLayer::DropAssets(const std::filesystem::path& file, Entity parent, std::optional<glm::vec3> position)
+    {
+        const auto files = m_ContentBrowserPanel.Dragged(file);
+        if (files.size() == 1)
+            return PlaceAsset(file, parent, position);
+        std::vector<std::filesystem::path> imported;
+        for (const auto& item : files)
+            if (AudioEditing::IsAudioFile(item) || Browser::KindOf(item, false) == Browser::AssetKind::Model)
+                PlaceAsset(item, parent, position);
+            else if (m_ContentBrowserPanel.CanImport(item))
+                imported.push_back(item);
+        m_SceneAssetImports.Request(imported);
+    }
+
+    void EditorLayer::PlaceNextDrop()
+    {
+        if (m_Drops.empty() || !m_AssetImports || !m_ActiveScene || m_PendingPlacement)
+            return;
+        auto snapshot = m_AssetImports->GetSnapshot();
+        if (const auto* state = std::get_if<EditorAssetImportSnapshot>(&snapshot);
+            !state || state->State == EditorAssetImportState::Building)
+            return;
+        const auto drop = std::move(m_Drops.front());
+        m_Drops.pop_front();
+        PlaceAsset(drop.File, m_ActiveScene->GetEntityByUUID(drop.Parent), drop.Position);
     }
 
     void EditorLayer::PlaceAudio(const std::filesystem::path& file, Entity parent, std::optional<glm::vec3> position)
@@ -826,6 +909,11 @@ namespace Kans
                 it = m_PendingAudio.erase(it);
                 continue;
             }
+            if (busy)
+            {
+                ++it; // Imported after the build in progress, which also owns the list of sources.
+                continue;
+            }
             std::optional<SourceAssetID> source;
             std::error_code              error;
             const auto                   dropped = std::filesystem::weakly_canonical(it->File, error);
@@ -842,11 +930,6 @@ namespace Kans
                 it = m_PendingAudio.erase(it);
                 continue;
             }
-            if (busy)
-            {
-                ++it; // Imported after the build in progress.
-                continue;
-            }
             AssetBuildOptions options;
             options.Target = EditorAssetTarget;
             auto started   = m_AssetImports->Start(*source, options);
@@ -859,19 +942,6 @@ namespace Kans
             it->Started = true;
             busy        = true;
             ++it;
-        }
-    }
-
-    void EditorLayer::StartPendingPlacementBuild()
-    {
-        m_PendingPlacementWaiting = false;
-        AssetBuildOptions options;
-        options.Target = EditorAssetTarget;
-        auto started   = m_AssetImports->Start(*m_PendingPlacement, options);
-        if (const auto* failure = std::get_if<AssetError>(&started))
-        {
-            Record(*failure);
-            m_PendingPlacement.reset();
         }
     }
 
@@ -936,20 +1006,16 @@ namespace Kans
         });
     }
 
-    AssetID EditorLayer::FindPublishedMaterial(const std::filesystem::path& file)
+    AssetID EditorLayer::FindMaterial(const std::filesystem::path& file)
     {
-        if (!m_AssetImports)
-            return {};
         std::error_code error;
-        const auto      wanted  = std::filesystem::weakly_canonical(file, error);
-        auto            sources = m_AssetImports->GetSources();
-        if (const auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
-            for (const auto& source : *list)
-                if (std::filesystem::weakly_canonical(m_AssetImports->ResolveSourcePath(source.Path), error) == wanted)
-                    for (const auto& product : m_AssetImports->GetRuntimeAssetRegistry()->GetAllProducts())
-                        if (product.Metadata.assetID.GetSourceID() == source.sourceAssetID &&
-                            product.Metadata.Type == AssetType::Material && product.Target == EditorAssetTarget)
-                            return product.Metadata.assetID;
+        const auto      wanted = std::filesystem::weakly_canonical(file, error);
+        for (const auto& choice : m_PropertiesPanel.AssetChoices())
+            if (choice.Type == AssetType::Material && choice.SourcePath == wanted)
+            {
+                AssetChoiceImport::Get().Use(choice);
+                return choice.ID;
+            }
         return {};
     }
 
@@ -960,10 +1026,10 @@ namespace Kans
             Record(AssetError {AssetErrorCode::InvalidArgument, "Plugin content is read-only"});
             return;
         }
-        const AssetID parent = FindPublishedMaterial(file);
+        const AssetID parent = FindMaterial(file);
         if (!parent.IsValid())
         {
-            Record(AssetError {AssetErrorCode::NotFound, "Import the material before creating an instance of it"});
+            Record(AssetError {AssetErrorCode::NotFound, "This material is not in the project"});
             return;
         }
         if (const auto target = WriteMaterialInstance(parent, file.parent_path(), file.stem().u8string());
@@ -1040,7 +1106,7 @@ namespace Kans
     void EditorLayer::AssignPendingSlotInstances()
     {
         auto assigned = [&](const auto& pending) {
-            const AssetID instance = FindPublishedMaterial(pending.first);
+            const AssetID instance = FindMaterial(pending.first);
             if (!instance.IsValid())
                 return false;
             if (m_ActiveScene)
@@ -1198,7 +1264,9 @@ namespace Kans
             auto refresh = m_AssetImports->RefreshSources();
             if (auto error = std::get_if<AssetError>(&refresh))
                 throw std::runtime_error(error->Message);
-            ImportSource(job.Pending);
+            auto started = StartSavedSource(*m_AssetImports, job.Pending);
+            if (auto error = std::get_if<AssetError>(&started))
+                throw std::runtime_error(error->Message);
         }
         catch (const std::exception& e)
         {
@@ -1219,37 +1287,6 @@ namespace Kans
             m_Progress.Finish(job.Progress, EditorProgressState::Failed, e.what());
             job = {};
         }
-    }
-
-    void EditorLayer::ImportSource(const std::filesystem::path& file)
-    {
-        if (!m_AssetImports)
-            return;
-        auto sources = m_AssetImports->GetSources();
-        if (const auto* error = std::get_if<AssetError>(&sources))
-        {
-            Record(*error);
-            return;
-        }
-        std::error_code error;
-        const auto      target = std::filesystem::weakly_canonical(file, error);
-        const auto&     root   = m_AssetImports->GetConfig().AssetDirectory;
-        for (const auto& source : std::get<std::vector<SourceAssetMetadata>>(sources))
-            if (source.Exists &&
-                std::filesystem::weakly_canonical(m_AssetImports->ResolveSourcePath(source.Path), error) == target)
-            {
-                if (source.Import.Importer == "PointCacheImporter" &&
-                    (!source.Import.Settings.count("pc2.mesh") || source.Import.Settings.at("pc2.mesh").empty()))
-                {
-                    OpenImporter(file);
-                    return;
-                }
-                AssetBuildOptions options;
-                options.Target = EditorAssetTarget;
-                Record(m_AssetImports->Start(source.sourceAssetID, options));
-                return;
-            }
-        Record(AssetError {AssetErrorCode::NotFound, file.filename().u8string() + " is not a project asset"});
     }
 
     void EditorLayer::PlacePendingModel()
@@ -1372,6 +1409,7 @@ namespace Kans
             m_ActiveScene->SetAudioEngine(nullptr); // The new scene takes it on the next update.
         }
         m_PendingAudio.clear(); // Its parents belong to the scene being left.
+        m_Drops.clear();
         FinishClothPaint();
         m_PendingCloth.clear();
         m_VideoPreview.End();
@@ -1749,17 +1787,22 @@ namespace Kans
         std::vector<std::pair<AssetID, std::filesystem::path>> r;
         if (!m_AssetImports)
             return r;
-        auto registry = m_AssetImports->GetRuntimeAssetRegistry();
-        auto listed   = m_AssetImports->GetSources();
-        if (!registry || !std::holds_alternative<std::vector<SourceAssetMetadata>>(listed))
-            return r;
-        const auto& sources = std::get<std::vector<SourceAssetMetadata>>(listed);
-        for (const auto& record : registry->GetAllProducts())
-            if (record.Metadata.Type == type)
-                for (const auto& source : sources)
-                    if (source.sourceAssetID == record.Metadata.assetID.GetSourceID())
-                        r.emplace_back(record.Metadata.assetID, m_AssetImports->ResolveSourcePath(source.Path));
+        // Also files that were never imported, by the ID their import gives them.
+        for (const auto& choice : m_PropertiesPanel.AssetChoices())
+            if (choice.Type == type)
+                r.emplace_back(choice.ID, choice.SourcePath);
         return r;
+    }
+
+    Vfx::EmitterResolver EditorLayer::ProjectEmitterResolver()
+    {
+        // Compiles call it from their thread: it keeps its own list.
+        return [emitters = ProjectVfxAssets(AssetType::VfxEmitter)](AssetID id) {
+            for (const auto& [asset, path] : emitters)
+                if (asset == id || asset.GetSourceID() == id.GetSourceID())
+                    return Vfx::DecodeEmitter(YAML::LoadFile(path.string()));
+            throw std::invalid_argument("Missing VFX emitter " + id.ToString());
+        };
     }
 
     void EditorLayer::OpenVfxSystem(const std::filesystem::path& file)
@@ -1831,12 +1874,7 @@ namespace Kans
                 panel.SetProjectModules([this] { return ProjectVfxAssets(AssetType::VfxModule); });
                 panel.SetProjectEmitters([this] { return ProjectVfxAssets(AssetType::VfxEmitter); });
                 // Parents and referenced emitters: the project's emitter sources, by product ID.
-                panel.SetEmitterResolver([emitters = ProjectVfxAssets(AssetType::VfxEmitter)](AssetID id) {
-                    for (const auto& [asset, path] : emitters)
-                        if (asset == id || asset.GetSourceID() == id.GetSourceID())
-                            return Vfx::DecodeEmitter(YAML::LoadFile(path.string()));
-                    throw std::invalid_argument("Missing VFX emitter " + id.ToString());
-                });
+                panel.SetEmitterResolver(ProjectEmitterResolver());
             }
             // Each editor renders its preview through its own viewport client.
             panel.SetPreviewRenderer([this, client = std::shared_ptr<ViewportClient>()](
@@ -1915,12 +1953,7 @@ namespace Kans
             cached = std::make_unique<VfxSceneDocument>();
             cached->Library.Load(ProjectVfxAssets(AssetType::VfxModule));
             cached->Context.Modules  = &cached->Library;
-            cached->Context.Emitters = [emitters = ProjectVfxAssets(AssetType::VfxEmitter)](AssetID id) {
-                for (const auto& [asset, path] : emitters)
-                    if (asset == id || asset.GetSourceID() == id.GetSourceID())
-                        return Vfx::DecodeEmitter(YAML::LoadFile(path.string()));
-                throw std::invalid_argument("Missing VFX emitter " + id.ToString());
-            };
+            cached->Context.Emitters = ProjectEmitterResolver();
             cached->Written = written;
             if (cached->Document.Open(file))
             {

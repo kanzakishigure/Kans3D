@@ -773,6 +773,11 @@ namespace Kans
             std::error_code error;
             m_Play.SetInitialScene(m_ScenePath);
             m_Play.SetProjectRoot(m_AssetImports ? m_AssetImports->GetConfig().RootDirectory : std::filesystem::current_path(error));
+            if (m_AssetImports)
+                m_Play.SetAssetImport([this](const std::vector<AssetID>& missing) {
+                    auto required = m_SceneAssetImports.Require(*m_AssetImports, missing);
+                    return ScenePlaySession::ImportState {required.Item, std::move(required.Error)};
+                });
         }
         const bool starting = !m_Play.IsActive();
         m_Play.Play(*m_ActiveScene);

@@ -176,6 +176,7 @@ namespace Kans
                 case Browser::AssetKind::Video:
                     return p.TypeTimeline;
                 case Browser::AssetKind::Action:
+                case Browser::AssetKind::VFX:
                     return p.TypeAction;
                 case Browser::AssetKind::RetargetProfile:
                 case Browser::AssetKind::AnimationClip:
@@ -688,6 +689,7 @@ namespace Kans
         DrawStatusBar();
         DrawContextMenus();
         DrawDeleteDialog();
+        DrawExtensionDialog();
     }
 
     void ContentBrowserPanel::DrawDragTooltip()
@@ -782,8 +784,7 @@ namespace Kans
         ImGui::BeginDisabled(importable.empty() || !m_Import);
         if (Widgets::TextButton(ICON_FA_DOWNLOAD, "Import",
                                 importable.empty() ? "Select source files to import" : "Import the selected source files"))
-            for (const auto& item : importable)
-                m_Import(item);
+            m_Import(importable);
         ImGui::EndDisabled();
         ImGui::SameLine(0, Px(12.0f));
 
@@ -1837,7 +1838,7 @@ namespace Kans
             if (ImGui::Button(status->Products ? ICON_FA_ROTATE_RIGHT " Reimport" : ICON_FA_DOWNLOAD " Import",
                               {half, 0.0f}) &&
                 m_Import)
-                m_Import(path);
+                m_Import({path});
             ImGui::SameLine();
             if (ImGui::Button(ICON_FA_GEAR " Settings", {half, 0.0f}) && m_ImportSettings)
                 m_ImportSettings(path);
@@ -1865,6 +1866,12 @@ namespace Kans
     }
 
     // ---------------------------------------------------------------------- menus and dialogs
+
+    std::vector<fs::path> ContentBrowserPanel::Dragged(const fs::path& file) const
+    {
+        const bool selection = std::find(m_DragItems.begin(), m_DragItems.end(), file) != m_DragItems.end();
+        return selection ? m_DragItems : std::vector<fs::path> {file};
+    }
 
     void ContentBrowserPanel::DrawContextMenus()
     {
@@ -1899,7 +1906,7 @@ namespace Kans
                                               status && status->Products ? "Reimport" : "Import")
                                             .c_str()) &&
                         m_Import)
-                        m_Import(targets.front());
+                        m_Import({targets.front()});
                     if (ImGui::MenuItem(Label(ICON_FA_GEAR, "Import Settings...").c_str()) && m_ImportSettings)
                         m_ImportSettings(targets.front());
                     if (targets.front().extension() == ".material" &&
@@ -1930,6 +1937,21 @@ namespace Kans
                                                   .c_str()))
                     ToggleFavorite(targets.front());
                 ImGui::Separator();
+            }
+            else
+            {
+                std::vector<fs::path> importable;
+                std::copy_if(targets.begin(), targets.end(), std::back_inserter(importable), [this](const fs::path& path) {
+                    return CanImport(path);
+                });
+                if (!importable.empty() && m_Import)
+                {
+                    if (ImGui::MenuItem(
+                            Label(ICON_FA_DOWNLOAD, ("Import " + std::to_string(importable.size()) + " files").c_str())
+                                .c_str()))
+                        m_Import(importable);
+                    ImGui::Separator();
+                }
             }
             // Imported audio files: one AudioEvent playing them all.
             if (m_CreateAudioEventFromClips && !folder &&
@@ -2070,6 +2092,39 @@ namespace Kans
         }
     }
 
+    void ContentBrowserPanel::DrawExtensionDialog()
+    {
+        constexpr const char* Title = "Change File Extension##Browser";
+        if (!m_ExtensionItem.empty() && !ImGui::IsPopupOpen(Title))
+            ImGui::OpenPopup(Title);
+        if (!ImGui::BeginPopupModal(Title, nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            return;
+        const std::string extension = m_ExtensionItem.extension().u8string();
+        ImGui::Text("\"%s\" does not end with \"%s\".", m_ExtensionName.c_str(), extension.c_str());
+        ImGui::TextDisabled("With another extension the editor does not know the file as this asset any more.");
+        ImGui::Spacing();
+        const auto finish = [&](std::string name) {
+            const auto item = std::exchange(m_ExtensionItem, {});
+            if (!name.empty())
+                Rename(item, name);
+            ImGui::CloseCurrentPopup();
+        };
+        // Not the key press that ended the rename.
+        const bool answers = !ImGui::IsWindowAppearing();
+        if (ImGui::Button(("Keep " + extension).c_str()) || (answers && ImGui::IsKeyPressed(ImGuiKey_Enter, false)))
+            finish(m_ExtensionName + extension);
+        ImGui::SetItemDefaultFocus();
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, DangerColor);
+        if (ImGui::Button("Change Extension"))
+            finish(m_ExtensionName);
+        ImGui::PopStyleColor();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel") || (answers && ImGui::IsKeyPressed(ImGuiKey_Escape)))
+            finish({});
+        ImGui::EndPopup();
+    }
+
     void ContentBrowserPanel::DrawDeleteDialog()
     {
         if (m_OpenDeleteDialog)
@@ -2194,6 +2249,21 @@ namespace Kans
         const std::string name = m_RenameBuffer.data();
         if (name.empty() || name == item.filename().u8string())
             return;
+        std::error_code error;
+        if (item.has_extension() && !fs::is_directory(item, error) &&
+            Browser::Lowercase(fs::u8path(name).extension().u8string()) !=
+                Browser::Lowercase(item.extension().u8string()))
+        {
+            // Without it the asset is an unknown file: asked before.
+            m_ExtensionItem = item;
+            m_ExtensionName = name;
+            return;
+        }
+        Rename(item, name);
+    }
+
+    void ContentBrowserPanel::Rename(const fs::path& item, const std::string& name)
+    {
         auto renamed = m_Operations.Rename(item, name);
         if (const auto* error = std::get_if<AssetError>(&renamed))
             Report(*error);

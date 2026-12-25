@@ -32,6 +32,12 @@ namespace Kans
         const std::string& Status() const { return m_Loaded ? Panel::Status() : m_Error; }
 
         const std::filesystem::path& GetFile() const override { return m_File; }
+        void                         SetFile(const std::filesystem::path& file) override
+        {
+            m_File = file;
+            if (m_Loaded)
+                Asset().SetFile(file);
+        }
         // An edit still in progress (a value being dragged or typed) is unsaved too.
         bool IsDirty() const override { return m_Loaded && (Asset().IsDirty() || Panel::EditInProgress()); }
         bool Save() override { return m_Loaded && Panel::Save(); }

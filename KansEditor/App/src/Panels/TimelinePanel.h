@@ -50,6 +50,8 @@ namespace Kans
         void LeaveSubsequence();
         void SelectAnimation(size_t track, size_t item);
         void SelectWarp(size_t key);
+        // A file or folder was renamed or moved: the open timeline and those it was entered from follow.
+        void FileMoved(const std::filesystem::path& from, const std::filesystem::path& to);
         void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_Choices = std::move(choices); }
         void SetAssetManager(AssetManager* assets) { m_Assets = assets; }
         void Bind(EditorAssetImportService* service) { m_Service = service; }
@@ -306,7 +308,7 @@ namespace Kans
         void DrawAudioInspector();
         bool BusCombo(std::string& bus);
         // An AudioClip choice for a file dropped from the Content Browser.
-        AssetID AudioChoice(const ImGuiPayload& payload) const;
+        AssetID AudioChoice(const ImGuiPayload& payload);
         // What the editor knows of a clip without playing it: its length and peak envelope.
         const AudioClipData* AudioClipInfo(AssetID clip);
         double               AudioSourceSeconds(AssetID clip);

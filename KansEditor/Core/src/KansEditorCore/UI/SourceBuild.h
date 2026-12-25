@@ -3,10 +3,16 @@
 #include <string>
 #include <variant>
 #include "Kans3D/Asset/AssetError.h"
+#include "Kans3D/Asset/SourceAssetMetaData.h"
 
 namespace Kans
 {
     class EditorAssetImportService;
+    // The absolute path files are compared by.
+    std::filesystem::path CanonicalFile(const std::filesystem::path& file);
+    // The project source of `file`; scans the sources again when it is new.
+    std::variant<SourceAssetMetadata, AssetError> FindSource(EditorAssetImportService&    service,
+                                                             const std::filesystem::path& file);
     std::variant<std::monostate, AssetError> StartSavedSource(EditorAssetImportService& service,
                                                             const std::filesystem::path& file,
                                                             bool rebuildDependents = false);

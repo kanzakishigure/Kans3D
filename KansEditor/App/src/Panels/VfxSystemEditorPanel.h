@@ -82,6 +82,9 @@ namespace Kans
         // The scene viewport toolbar's snapping (the preview's handles use it; Ctrl inverts).
         void SetSnapSettings(std::function<Gizmo::Settings()> settings) { m_SnapSettings = std::move(settings); }
 
+        // The project's modules changed: reads them again (the open search shows them at once).
+        void                                RefreshModules() { Refresh(); }
+
         bool                                Open(const std::filesystem::path& file);
         bool                                IsOpen() const { return m_IsOpen; }
         const std::filesystem::path&        GetFile() const { return m_Document.File(); }

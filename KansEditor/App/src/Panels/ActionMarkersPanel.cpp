@@ -1,4 +1,5 @@
 #include "ActionMarkersPanel.h"
+#include "UI/AssetChoiceRow.h"
 #include <algorithm>
 #include <cstdio>
 #include <fstream>
@@ -210,7 +211,7 @@ namespace Kans
         std::string profile = "Animator profile";
         for (auto& choice : m_Choices)
             if (choice.ID == id)
-                profile = choice.Name;
+                profile = AssetChoiceImport::Get().Label(choice);
         if (ImGui::BeginCombo("Retarget", profile.c_str()))
         {
             const auto matches = AssetChoiceFilter();
@@ -218,7 +219,7 @@ namespace Kans
                 id = {};
             for (auto& choice : m_Choices)
                 if (choice.Type == AssetType::RetargetProfile && matches(choice.Name) &&
-                    ImGui::Selectable(choice.Name.c_str(), choice.ID == id))
+                    AssetChoiceRow(choice, choice.ID == id))
                     id = choice.ID;
             ImGui::EndCombo();
         }
@@ -336,7 +337,7 @@ namespace Kans
         if (status == AudioPayload::Valid)
             preview =
                 std::string(current->Type == AssetType::AudioEvent ? ICON_FA_LAYER_GROUP " " : ICON_FA_MUSIC " ") +
-                Stem(*current);
+                AssetChoiceImport::Get().Label(*current, Stem(*current));
         else if (status == AudioPayload::Empty)
             preview = "(none)";
         else
@@ -363,7 +364,7 @@ namespace Kans
                     any = true;
                     ImGui::PushID(choice.ID.ToString().c_str());
                     const std::string id = choice.ID.ToString();
-                    if (ImGui::Selectable(Stem(choice).c_str(), id == payload) && id != payload)
+                    if (AssetChoiceRow(choice, Stem(choice), id == payload) && id != payload)
                         payload = id, changed = true;
                     m_Boxes.Menu.emplace_back(Stem(choice), LastItem());
                     if (ImGui::IsItemHovered())
@@ -372,7 +373,7 @@ namespace Kans
                 }
             }
             if (!any)
-                ImGui::TextDisabled("No imported AudioClips or AudioEvents");
+                ImGui::TextDisabled("No audio files or AudioEvents in the project");
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered() && !open)
@@ -390,10 +391,11 @@ namespace Kans
                         found = true;
                         if (choice.ID.ToString() != payload)
                             payload = choice.ID.ToString(), changed = true;
+                        AssetChoiceImport::Get().Use(choice);
                         break;
                     }
                 if (!found)
-                    m_Status = "Only imported AudioClips and AudioEvents can be dropped here.";
+                    m_Status = "Only audio files and AudioEvents can be dropped here.";
             }
             ImGui::EndDragDropTarget();
         }

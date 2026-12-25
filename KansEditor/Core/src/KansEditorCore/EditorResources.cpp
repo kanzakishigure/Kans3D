@@ -28,6 +28,7 @@ namespace Kans
         TimelineFileIcon   = LoadTexture("ContentBrowser/Timeline.png");
         ActionFileIcon     = LoadTexture("ContentBrowser/Action.png");
         ExpressionFileIcon = LoadTexture("ContentBrowser/Expression.png");
+        VfxFileIcon        = LoadTexture("ContentBrowser/VFX.png");
         FileIcon           = LoadTexture("ContentBrowser/File.png");
         FolderIcon         = LoadTexture("ContentBrowser/Folder.png");
         FolderOpenIcon     = LoadTexture("ContentBrowser/FolderOpen.png");
@@ -55,6 +56,7 @@ namespace Kans
         TimelineFileIcon.reset();
         ActionFileIcon.reset();
         ExpressionFileIcon.reset();
+        VfxFileIcon.reset();
         FileIcon.reset();
         FolderIcon.reset();
         FolderOpenIcon.reset();
@@ -134,6 +136,10 @@ namespace Kans
             {".timeline", &TimelineFileIcon},
             {".action", &ActionFileIcon},
             {".expression", &ExpressionFileIcon},
+            {".vfxsystem", &VfxFileIcon},
+            {".vfxemitter", &VfxFileIcon},
+            {".vfxmodule", &VfxFileIcon},
+            {".vfxfield", &VfxFileIcon},
             {".physmat", &MaterialFileIcon}, // No physics icon yet: the material one.
             {".cloth", &MeshFileIcon},       // A cloth asset simulates a mesh section.
             {".ragdoll", &ModelFileIcon}};   // A ragdoll asset belongs to a model's skeleton.

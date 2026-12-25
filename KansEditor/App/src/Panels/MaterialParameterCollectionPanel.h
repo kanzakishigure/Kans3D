@@ -13,6 +13,8 @@ namespace Kans
         bool Open(const std::filesystem::path& file);
         bool Save();
         void Draw();
+        const std::filesystem::path& GetFile() const { return m_File; }
+        void SetFile(const std::filesystem::path& file) { m_File = file; } // Renamed or moved.
         bool HasFocus() const { return m_Focused; }
 
     private:

@@ -1,4 +1,5 @@
 #include "../CaptureControls.h"
+#include "UI/AssetChoiceRow.h"
 #include "VfxSystemEditorPanel.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -88,10 +89,13 @@ namespace Kans
             if (choice.SourcePath == file)
             {
                 if (choice.Type == type)
+                {
+                    AssetChoiceImport::Get().Use(choice);
                     return choice.ID;
+                }
                 other = choice.Type;
             }
-        m_Status = other ? *AssetTypeMismatch(type, *other) : file.filename().u8string() + " is not an imported asset";
+        m_Status = other ? *AssetTypeMismatch(type, *other) : file.filename().u8string() + " is not an asset of the project";
         return std::nullopt;
     }
 
@@ -103,7 +107,7 @@ namespace Kans
         if (m_AssetChoices)
             for (const auto& choice : m_AssetChoices())
                 if (choice.ID == asset)
-                    preview = choice.Name;
+                    preview = AssetChoiceImport::Get().Label(choice);
         ImGui::SetNextItemWidth(width);
         if (ImGui::BeginCombo("##asset", preview.c_str(), ImGuiComboFlags_HeightLarge))
         {
@@ -128,9 +132,13 @@ namespace Kans
                     if (!needle.empty() && name.find(needle) == std::string::npos)
                         continue;
                     const bool selected = choice.ID == asset;
-                    if (ImGui::Selectable(choice.Name.c_str(), selected) && !selected)
+                    if (AssetChoiceRow(choice, selected) && !selected)
                         asset = choice.ID, changed = true;
                 }
+            AssetFileRows(type, [&](std::string name) {
+                std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+                return needle.empty() || name.find(needle) != std::string::npos;
+            });
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered())
@@ -421,6 +429,7 @@ namespace Kans
 
     Result VfxSystemEditorPanel::ChooseSearch(const ModuleEntry& entry)
     {
+        AssetChoiceImport::Get().Use(entry.Id);
         const auto handle = Handle();
         Result     r;
         if (m_Search.Dynamic)

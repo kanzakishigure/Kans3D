@@ -98,8 +98,13 @@ namespace Kans
         // "Create > VFX System / VFX Emitter": empty, from a template or inherited from an emitter.
         void SetCreateVfxSystemCallback(PathCallback callback) { m_CreateVfxSystem = std::move(callback); }
         void SetCreateVfxEmitterCallback(PathCallback callback) { m_CreateVfxEmitter = std::move(callback); }
-        // "Import" / "Reimport" of a source file.
-        void SetImportCallback(PathCallback callback) { m_Import = std::move(callback); }
+        // Whether an importer takes the file.
+        bool CanImport(const std::filesystem::path& file) const;
+        // What a drag that carries `file` takes along: the selection it started from, or the file alone.
+        std::vector<std::filesystem::path> Dragged(const std::filesystem::path& file) const;
+        // "Import" / "Reimport" of source files, as one request.
+        using FilesCallback = std::function<void(const std::vector<std::filesystem::path>&)>;
+        void SetImportCallback(FilesCallback callback) { m_Import = std::move(callback); }
         // "Import Settings..." of a source file.
         void SetImportSettingsCallback(PathCallback callback) { m_ImportSettings = std::move(callback); }
         // Thumbnail of a .material file (null while it renders); set by the editor.
@@ -139,6 +144,11 @@ namespace Kans
         // The Refresh button (and the folder menu's Refresh): re-reads the folders, rescans the sources,
         // then refreshes the published products (the callback below).
         void RefreshAll();
+        // A file or folder got another path by a rename or move here.
+        void SetMovedCallback(std::function<void(const std::filesystem::path&, const std::filesystem::path&)> callback)
+        {
+            m_Operations.Moved = std::move(callback);
+        }
         void SetRefreshProductsCallback(std::function<void()> callback) { m_RefreshProducts = std::move(callback); }
         // Opens the file's folder, selects the file, scrolls to it and focuses the panel.
         void Reveal(const std::filesystem::path& file);
@@ -187,7 +197,6 @@ namespace Kans
         void                         GoForward();
         void                         UpdateSources(bool force);
         const SourceStatus*          StatusOf(const std::filesystem::path& file) const;
-        bool                         CanImport(const std::filesystem::path& file) const;
         void                         RebuildVisible();
         std::string                  FolderLabel(const std::filesystem::path& file) const;
         std::vector<std::filesystem::path> VisiblePaths() const;
@@ -209,6 +218,8 @@ namespace Kans
         std::filesystem::path NavigationRoot(const std::filesystem::path& file) const;
         void SyncMounts();
         void DrawDeleteDialog();
+        void DrawExtensionDialog();
+        void Rename(const std::filesystem::path& item, const std::string& name);
         void DrawIcon(const Browser::Entry& entry, ImVec2 min, ImVec2 max);
         void DrawStatusBadge(const Browser::Entry& entry, ImVec2 corner);
         void DrawRenameField(const Browser::Entry& entry, float width);
@@ -256,7 +267,8 @@ namespace Kans
         void SelectAfterChange(const std::vector<std::filesystem::path>& paths);
 
         // ---- callbacks and services ----
-        PathCallback m_OpenFile, m_CreateMaterial, m_Import, m_ImportSettings, m_ExtractMaterials;
+        PathCallback m_OpenFile, m_CreateMaterial, m_ImportSettings, m_ExtractMaterials;
+        FilesCallback m_Import;
         PathCallback m_CreateUI, m_CreateTimeline, m_CreatePhysicsMaterial, m_CreateRagdoll, m_CreateRenderTexture;
         PathCallback m_CreateMaterialParameterCollection;
         PathCallback m_CreateRetarget, m_CreateAudioEvent, m_CreateVolumeProfile, m_CreateAudioAttenuation, m_CreateMusicSet;
@@ -324,6 +336,9 @@ namespace Kans
         std::vector<std::filesystem::path> m_MenuTargets; // Items the open context menu acts on.
         std::filesystem::path              m_MenuFolder;  // Folder for background / tree menus.
         bool                               m_OpenItemMenu = false, m_OpenFolderMenu = false;
+        // A name typed without the file's extension (or with another one), until it is answered.
+        std::filesystem::path              m_ExtensionItem;
+        std::string                        m_ExtensionName;
         std::vector<std::filesystem::path> m_DeleteTargets;
         std::optional<Browser::DeletionPreview> m_DeletePreview;
         bool                               m_OpenDeleteDialog = false;

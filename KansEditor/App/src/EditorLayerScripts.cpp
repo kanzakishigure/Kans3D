@@ -68,13 +68,14 @@ namespace Game
         std::error_code ec;
         if (std::filesystem::exists(project, ec))
             return;
-        auto       file    = ScriptTools::EnsureProject(project, KansFileSystem::GetScriptAssemblyPath().parent_path());
-        const auto example = project.parent_path() / "Rotator.cs";
-        if (!std::filesystem::exists(example, ec))
-            std::ofstream(example, std::ios::binary) << ExampleScript;
-        if (!file)
+        if (const auto error = ScriptTools::CreateProject(project,
+                                                          KansFileSystem::GetScriptAssemblyPath().parent_path(),
+                                                          KansFileSystem::GetAssetFolder(),
+                                                          "Rotator.cs",
+                                                          ExampleScript);
+            !error.empty())
         {
-            Record(AssetError {AssetErrorCode::IoError, "Cannot write " + project.u8string()});
+            Record(AssetError {AssetErrorCode::IoError, error});
             return;
         }
         if (m_Preferences.Get().ScriptEditor == "VS Code")
@@ -82,6 +83,23 @@ namespace Game
         CORE_INFO("Created script project {}", project.u8string());
         LoadProjectScripts();
         BuildScripts();
+    }
+
+    void EditorLayer::OpenProjectScripts()
+    {
+        const auto      project = ScriptProjectPath();
+        std::error_code ec;
+        const bool      sources = ScriptTools::HasSourceFiles(project, KansFileSystem::GetAssetFolder());
+        if (sources && !ScriptEngine::IsInitialized())
+            CORE_ERROR("The C# scripts of this project are not compiled and do not run: C# scripting is unavailable. {}",
+                       ScriptEngine::GetLastError());
+        else if (sources && !std::filesystem::exists(project, ec))
+        {
+            CORE_INFO("This project has C# files but no script project. Creating it and compiling the scripts.");
+            CreateScriptProject();
+            return;
+        }
+        LoadProjectScripts();
     }
 
     void EditorLayer::BindScriptActions()

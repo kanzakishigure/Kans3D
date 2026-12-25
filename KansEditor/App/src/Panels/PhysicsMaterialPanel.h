@@ -23,6 +23,7 @@ namespace Kans
         // Ctrl+S saves the material instead of the scene while the panel has focus.
         bool                         HasFocus() const { return m_Focused; }
         const std::filesystem::path& GetFile() const { return m_File; }
+        void SetFile(const std::filesystem::path& file) { m_File = file; } // Renamed or moved.
         const PhysicsMaterialValues& GetValues() const { return m_Values; }
         const std::string&           GetStatus() const { return m_Status; }
         // Where the Acoustics rows were drawn in the last frame, for UI tests.

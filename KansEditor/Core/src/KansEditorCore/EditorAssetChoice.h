@@ -12,5 +12,8 @@ namespace Kans
         AssetType             Type = AssetType::None;
         std::string           Name;
         std::filesystem::path SourcePath; // Absolute path of the source file.
+        // False for a file nothing was made of yet: ID is the one its asset will have, invalid when only
+        // the import can tell what is inside, as with models.
+        bool Imported = true;
     };
 } // namespace Kans

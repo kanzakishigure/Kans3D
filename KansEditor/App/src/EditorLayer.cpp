@@ -98,7 +98,7 @@ namespace Kans
         m_Startup.Add("Opening the project", 3.0f, [this] { return OpenProject(); });
         m_Startup.Add("Loading project scripts", 1.0f, [this] {
             m_Preferences.Load();
-            LoadProjectScripts();
+            OpenProjectScripts();
             return std::nullopt;
         });
         m_Startup.Add("Loading editor resources", 1.0f, [] {
@@ -198,13 +198,13 @@ namespace Kans
                 if (file.extension() == ".kans")
                     ConfirmDiscard("opening " + file.filename().u8string(), [this, file] { Record(OpenScene(file)); });
                 else if (file.has_extension())
-                    PlaceAsset(file, {}, position);
+                    DropAssets(file, {}, position);
             });
         m_ViewportPanel.SetMaterialDropCallback([this](Entity part, uint32_t slot, const std::filesystem::path& file) {
-            const AssetID material = FindPublishedMaterial(file);
+            const AssetID material = FindMaterial(file);
             if (!material.IsValid())
                 Record(AssetError {AssetErrorCode::InvalidArgument,
-                                   file.filename().u8string() + " is not imported yet; try again once it is."});
+                                   file.filename().u8string() + " is not a material of the project."});
             else if (m_ActiveScene)
                 AssignMaterial(*m_ActiveScene, part, slot, material);
         });
@@ -327,6 +327,7 @@ namespace Kans
         m_AudioPreview.Bind(nullptr, nullptr);
         m_TimelinePanel.SetAudioEngine(nullptr);
         m_PendingAudio.clear();
+        m_Drops.clear();
         // The ragdoll documents' preview scenes and their renderers hold asset leases: every document goes, unsaved or
         // not (the close request has asked).
         m_Ragdolls.Window().DiscardAll();
@@ -418,6 +419,10 @@ namespace Kans
                 Record(*error);
             else if (std::get<bool>(completed))
             {
+                if (const auto done = m_AssetImports->GetSnapshot(); std::holds_alternative<EditorAssetImportSnapshot>(done))
+                    if (const auto& build = std::get<EditorAssetImportSnapshot>(done).Result)
+                        for (const auto& path : build->MissingSources)
+                            CORE_INFO("Import: the file {} no longer exists; what it produced was removed", path);
                 Record(m_Controllers.CompleteBuild());
                 // Dependencies can be published even when the root build fails.
                 Record(RefreshProductAssets());
@@ -426,10 +431,7 @@ namespace Kans
                 AssignPendingRagdolls();
                 m_Controllers.Assign(m_ActiveScene, !m_Play.IsActive(), m_History);
                 AssignPendingVideoTargets();
-                if (m_PendingPlacement && m_PendingPlacementWaiting)
-                    StartPendingPlacementBuild();
-                else
-                    PlacePendingModel();
+                PlacePendingModel();
                 PlacePendingAudio();
                 // The open-time sweep may have discovered previously unknown scene sources. The scene's
                 // references were captured when it opened; serializing it again here froze the editor.
@@ -440,6 +442,7 @@ namespace Kans
         }
 
         PumpProbeBake();
+        PlaceNextDrop();
         Record(m_Controllers.StartNextBuild());
         StartNextAutoImport();
         m_ImportMs = std::chrono::duration<double, std::milli>(EditorLink::Clock::now() - importStart).count();

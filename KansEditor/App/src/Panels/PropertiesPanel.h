@@ -210,6 +210,13 @@ namespace Kans
         std::string                    m_Search;
         bool                           m_ModifiedOnly = false;
         std::array<char, 128>          m_AssetFilter {};
+        struct FilePick
+        {
+            UUID              Entity;
+            unsigned int      Field = 0;
+            EditorAssetChoice File;
+        };
+        std::optional<FilePick>        m_FilePick;
         // Copied component values (Copy/Paste in a section's menu).
         std::type_index m_ClipboardType = typeid(void);
         std::any        m_Clipboard;

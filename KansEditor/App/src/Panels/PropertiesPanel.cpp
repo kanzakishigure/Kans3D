@@ -1,4 +1,5 @@
 #include "KansEditorCore/SceneOperations.h"
+#include "UI/AssetChoiceRow.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
 #include "PropertiesPanel.h"
 #include <imgui.h>
@@ -756,7 +757,29 @@ namespace Kans
         std::string preview = id.IsValid() ? "(missing) " + id.ToString() : "(none)";
         for (const auto& choice : m_AssetChoices)
             if (choice.ID == id)
-                preview = choice.Name;
+                preview = AssetChoiceImport::Get().Label(choice);
+        // A file chosen for what it holds: assigned once its import tells, when there is only one answer.
+        const Entity picked = m_Hierarchy.GetSelected();
+        const auto   field  = ImGui::GetID("##asset");
+        if (m_FilePick && m_FilePick->Entity != (picked ? picked.GetUUID() : UUID(0)))
+            m_FilePick.reset();
+        if (m_FilePick && m_FilePick->Field == field)
+        {
+            preview = AssetChoiceImport::Get().Label(m_FilePick->File);
+            std::vector<AssetID> held;
+            for (const auto& choice : m_AssetChoices)
+                if (choice.Type == type && choice.SourcePath == m_FilePick->File.SourcePath)
+                    held.push_back(choice.ID);
+            if (!held.empty())
+            {
+                if (held.size() == 1)
+                {
+                    changed = held.front() != id;
+                    id      = held.front();
+                }
+                m_FilePick.reset();
+            }
+        }
         if (ImGui::BeginCombo("##asset", preview.c_str(), ImGuiComboFlags_HeightLarge))
         {
             FilterBox(m_AssetFilter);
@@ -766,12 +789,17 @@ namespace Kans
                     (accept && !accept(choice.SourcePath)))
                     continue;
                 const bool selected = choice.ID == id;
-                if (ImGui::Selectable(choice.Name.c_str(), selected) && !selected)
+                if (AssetChoiceRow(choice, selected) && !selected)
                 {
                     id      = choice.ID;
                     changed = true;
+                    m_FilePick.reset();
                 }
             }
+            if (const auto* file = AssetFileRows(type, [&](const std::string& name) {
+                    return ContainsIgnoreCase(name, m_AssetFilter.data()) && !accept;
+                }))
+                m_FilePick = FilePick {picked ? picked.GetUUID() : UUID(0), field, *file};
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered() && id.IsValid())
@@ -787,6 +815,7 @@ namespace Kans
                 {
                     changed = dropped != id;
                     id      = dropped;
+                    AssetChoiceImport::Get().Use(dropped);
                 }
             ImGui::EndDragDropTarget();
         }
@@ -800,7 +829,7 @@ namespace Kans
             return "(default)";
         for (const auto& choice : m_AssetChoices)
             if (choice.ID == material)
-                return choice.Name;
+                return AssetChoiceImport::Get().Label(choice);
         std::string name = material.ToString();
         if (m_Assets)
         {
@@ -859,7 +888,7 @@ namespace Kans
             if (!ContainsIgnoreCase(name, m_AssetFilter.data()))
                 continue;
             ImGui::PushID(choice.ID.ToString().c_str());
-            if (ImGui::Selectable(name.c_str(), choice.ID == current))
+            if (AssetChoiceRow(choice, choice.ID == current))
             {
                 chosen = choice.ID;
                 picked = true;
@@ -939,7 +968,10 @@ namespace Kans
             const auto file =
                 std::filesystem::u8path(std::string(static_cast<const char*>(dragged->Data), dragged->DataSize));
             if (file.extension() == ".material" && ImGui::AcceptDragDropPayload("asset_payload"))
+            {
                 dropped = ChoiceFor(file, AssetType::Material);
+                AssetChoiceImport::Get().Use(dropped);
+            }
         }
         ImGui::EndDragDropTarget();
         return dropped;

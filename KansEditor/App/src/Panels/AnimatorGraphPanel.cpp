@@ -1,4 +1,5 @@
 #include "../CaptureControls.h"
+#include "UI/AssetChoiceRow.h"
 #include "AnimatorGraphPanel.h"
 #include <imgui_internal.h>
 #include <algorithm>
@@ -70,7 +71,7 @@ namespace Kans
         std::string current = motion.InlineClip ? "(inline)" : "(none)";
         for (const auto& choice : m_Editor.Choices)
             if (!motion.InlineClip && choice.ID == clip)
-                current = choice.Name;
+                current = AssetChoiceImport::Get().Label(choice);
         bool changed = false;
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::BeginCombo(id, current.c_str(), ImGuiComboFlags_HeightLarge))
@@ -82,10 +83,11 @@ namespace Kans
             for (const auto& choice : m_Editor.Choices)
                 if (choice.Type == AssetType::AnimationClip && matches(choice.Name))
                 {
-                    if (ImGui::Selectable(choice.Name.c_str(), !motion.InlineClip && choice.ID == clip))
+                    if (AssetChoiceRow(choice, !motion.InlineClip && choice.ID == clip))
                         clip = choice.ID, changed = true;
                     m_Boxes.PickClip = ImGui::GetCurrentContext()->LastItemData.Rect;
                 }
+            AssetFileRows(AssetType::AnimationClip, matches);
             ImGui::EndCombo();
         }
         m_Boxes.Clip = ImGui::GetCurrentContext()->LastItemData.Rect;
@@ -94,7 +96,7 @@ namespace Kans
         std::string profile = "Animator profile";
         for (auto& choice : m_Editor.Choices)
             if (choice.ID == motion.RetargetProfile)
-                profile = choice.Name;
+                profile = AssetChoiceImport::Get().Label(choice);
         ImGui::PushID(id);
         if (ImGui::BeginCombo("Retarget", profile.c_str()))
         {
@@ -103,7 +105,7 @@ namespace Kans
                 motion.RetargetProfile = {}, changed = true;
             for (auto& choice : m_Editor.Choices)
                 if (choice.Type == AssetType::RetargetProfile && matches(choice.Name) &&
-                    ImGui::Selectable(choice.Name.c_str(), choice.ID == motion.RetargetProfile))
+                    AssetChoiceRow(choice, choice.ID == motion.RetargetProfile))
                     motion.RetargetProfile = choice.ID, changed = true;
             ImGui::EndCombo();
         }

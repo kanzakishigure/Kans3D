@@ -93,6 +93,7 @@ namespace Kans
         // file again and clears the history. Every edit of the asset is an undo step once the interaction that
         // made it ends (one drag, one slider edit); the view (resolution, background, preview state, zoom) is not.
         const std::filesystem::path& GetFile() const override { return m_File; }
+        void SetFile(const std::filesystem::path& file) override { m_File = file; }
         bool                         IsDirty() const override { return m_Dirty; }
         bool                         Save() override;
         void                         Revert() override;

@@ -1,4 +1,5 @@
 #include "../CaptureControls.h"
+#include "UI/AssetChoiceRow.h"
 #include "RagdollEditorPanel.h"
 #include <imgui.h>
 #include <algorithm>
@@ -1161,14 +1162,14 @@ namespace Kans
                     std::string current = "Project default";
                     for (const auto& choice : m_Choices)
                         if (choice.ID == b.Material)
-                            current = choice.Name;
+                            current = AssetChoiceImport::Get().Label(choice);
                     if (ImGui::BeginCombo("##material", current.c_str()))
                     {
                         if (ImGui::Selectable("Project default", !b.Material.IsValid()))
                             b.Material = {}, changed = true;
                         for (const auto& choice : m_Choices)
                             if (choice.Type == AssetType::PhysicsMaterial &&
-                                ImGui::Selectable(choice.Name.c_str(), choice.ID == b.Material))
+                                AssetChoiceRow(choice, choice.ID == b.Material))
                                 b.Material = choice.ID, changed = true;
                         ImGui::EndCombo();
                     }

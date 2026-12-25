@@ -1,4 +1,5 @@
 #include "AudioEventEditorPanel.h"
+#include "UI/AssetChoiceRow.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
@@ -208,7 +209,10 @@ namespace Kans
         const auto path = Canonical(file);
         for (const auto& choice : m_Clips)
             if (Canonical(choice.SourcePath) == path)
+            {
+                AssetChoiceImport::Get().Use(choice);
                 return choice.ID;
+            }
         return {};
     }
 
@@ -226,18 +230,18 @@ namespace Kans
     bool AudioEventEditorPanel::ClipCombo(const char* id, AssetID& clip, const char* none)
     {
         const auto* current = FindClip(clip);
-        std::string preview = current        ? std::filesystem::u8path(current->Name).stem().u8string() :
+        std::string preview = current        ? AssetChoiceImport::Get().Label(*current, std::filesystem::u8path(current->Name).stem().u8string()) :
                               clip.IsValid() ? std::string(ICON_FA_TRIANGLE_EXCLAMATION " (missing)") :
                                                std::string(none);
         bool        changed = false;
         if (ImGui::BeginCombo(id, preview.c_str(), ImGuiComboFlags_HeightLarge))
         {
             if (m_Clips.empty())
-                ImGui::TextDisabled("No imported AudioClips");
+                ImGui::TextDisabled("No audio files in the project");
             for (const auto& choice : m_Clips)
             {
                 ImGui::PushID(choice.ID.ToString().c_str());
-                if (ImGui::Selectable(std::filesystem::u8path(choice.Name).stem().u8string().c_str(),
+                if (AssetChoiceRow(choice, std::filesystem::u8path(choice.Name).stem().u8string(),
                                       choice.ID == clip))
                 {
                     changed = choice.ID != clip;
@@ -270,7 +274,7 @@ namespace Kans
         for (const auto& choice : m_Attenuations)
             if (choice.ID == asset)
                 current = &choice;
-        const std::string preview = current         ? std::filesystem::u8path(current->Name).stem().u8string() :
+        const std::string preview = current         ? AssetChoiceImport::Get().Label(*current, std::filesystem::u8path(current->Name).stem().u8string()) :
                                     asset.IsValid() ? std::string(ICON_FA_TRIANGLE_EXCLAMATION " (missing)") :
                                                       std::string("Built-in model");
         bool              changed = false;
@@ -281,7 +285,7 @@ namespace Kans
             for (const auto& choice : m_Attenuations)
             {
                 ImGui::PushID(choice.ID.ToString().c_str());
-                if (ImGui::Selectable(std::filesystem::u8path(choice.Name).stem().u8string().c_str(),
+                if (AssetChoiceRow(choice, std::filesystem::u8path(choice.Name).stem().u8string(),
                                       choice.ID == asset) &&
                     choice.ID != asset)
                     asset = choice.ID, changed = true;
@@ -301,7 +305,10 @@ namespace Kans
                 const auto file = Canonical(PayloadPath(*payload));
                 for (const auto& choice : m_Attenuations)
                     if (Canonical(choice.SourcePath) == file && choice.ID != asset)
+                    {
+                        AssetChoiceImport::Get().Use(choice);
                         asset = choice.ID, changed = true;
+                    }
             }
             ImGui::EndDragDropTarget();
         }

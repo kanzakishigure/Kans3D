@@ -103,6 +103,7 @@ namespace Kans
 
         // ---- AssetEditorDocument ----
         const std::filesystem::path& GetFile() const override { return m_File; }
+        void SetFile(const std::filesystem::path& file) override { m_File = file; }
         // A new ragdoll is named after the stem it will be created as.
         std::string GetName() const override;
         // An edit in progress (a drag, a field, the gizmo, a modal G/R that changed the data) is unsaved too.

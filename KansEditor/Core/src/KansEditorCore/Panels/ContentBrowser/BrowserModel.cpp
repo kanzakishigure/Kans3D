@@ -70,6 +70,10 @@ namespace Kans::Browser
             {".mov", AssetKind::Video},
             {".mkv", AssetKind::Video},
             {".webm", AssetKind::Video},
+            {".vfxsystem", AssetKind::VFX},
+            {".vfxemitter", AssetKind::VFX},
+            {".vfxmodule", AssetKind::VFX},
+            {".vfxfield", AssetKind::VFX},
         };
         const auto found = kinds.find(extension);
         return found == kinds.end() ? AssetKind::Other : found->second;
@@ -107,6 +111,8 @@ namespace Kans::Browser
                 return "Audio HRTF";
             case AssetKind::MusicSet:
                 return "Music Set";
+            case AssetKind::VFX:
+                return "VFX";
             case AssetKind::Font:
                 return "Font";
             case AssetKind::UI:
@@ -375,6 +381,16 @@ namespace Kans::Browser
                 return false;
         }
         return true;
+    }
+
+    std::optional<fs::path> FollowMove(const fs::path& file, const fs::path& from, const fs::path& to)
+    {
+        std::error_code error;
+        const auto      old = fs::weakly_canonical(from, error), path = fs::weakly_canonical(file, error);
+        if (file.empty() || !IsWithin(path, old))
+            return std::nullopt;
+        const auto rest = path.lexically_relative(old);
+        return rest == fs::path(".") ? to : to / rest;
     }
 
     void Selection::Click(const fs::path& item, bool ctrl, bool shift, const std::vector<fs::path>& order)

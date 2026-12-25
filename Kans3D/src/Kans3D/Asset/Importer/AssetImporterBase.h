@@ -1,6 +1,9 @@
 #pragma once
+#include <filesystem>
+#include <optional>
 #include <variant>
 #include "Kans3D/Asset/AssetError.h"
+#include "Kans3D/Asset/AssetType.h"
 #include "ImportContext.h"
 #include "ImportSettingsSchema.h"
 #include "SourceInventory.h"
@@ -33,6 +36,14 @@ namespace Kans
         }
         // Whether Import needs ProductBytes for the referenced Products.
         virtual bool RequiresProductBytes() const { return false; }
+        // The Product every file of this kind has, known before the first import; nothing when the
+        // contents decide, as with models.
+        struct RootProduct
+        {
+            std::string Key;
+            AssetType   Type = AssetType::None;
+        };
+        virtual std::optional<RootProduct> GetRootProduct(const std::filesystem::path&) const { return {}; }
         // Reports other inputs so the coordinator can build them first and track
         // them for rebuilds. StagingDirectory and resolved inputs are not set.
         [[nodiscard]] virtual std::variant<ImportInputs, AssetError> DiscoverInputs(const ImportContext&) const

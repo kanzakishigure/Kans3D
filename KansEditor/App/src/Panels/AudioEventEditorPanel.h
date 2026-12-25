@@ -90,6 +90,7 @@ namespace Kans
         const AudioEventEditing::EventDocument& GetDocument() const { return m_Document; }
         AudioEventPreview&                      GetPreview() { return m_Preview; }
         const std::filesystem::path&            GetFile() const { return m_File; }
+        void SetFile(const std::filesystem::path& file) { m_File = file; } // Renamed or moved.
         const std::filesystem::path&            GetNewDirectory() const { return m_NewDirectory; }
         const std::string&                      GetStatus() const { return m_Status; }
         // Volume range, pitch range, start offset: the refused value's reason, if any.

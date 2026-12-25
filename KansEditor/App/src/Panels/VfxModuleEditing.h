@@ -26,6 +26,7 @@ namespace Kans::VfxModuleEditing
         Module&                    Data() { return m_Module; }
         const Module&              Data() const { return m_Module; }
         const std::filesystem::path& File() const { return m_File; }
+        void                         SetFile(std::filesystem::path file) { m_File = std::move(file); }
         bool                       ReadOnly() const { return m_ReadOnly; }
 
         // Canonical YAML of the module, as Save writes it.

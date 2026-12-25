@@ -50,6 +50,7 @@ namespace Kans
         // AssetEditorDocument: the file, saving (false when the file could not be written), Revert (reloads the
         // file), the undo history, and the inner panels' contents.
         const std::filesystem::path& GetFile() const override { return m_File; }
+        void SetFile(const std::filesystem::path& file) override { m_File = file; }
         bool                         IsDirty() const override { return m_Dirty; }
         bool                         Save() override;
         void                         Revert() override { Open(m_File); }

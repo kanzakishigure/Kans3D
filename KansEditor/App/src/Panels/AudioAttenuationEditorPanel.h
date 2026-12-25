@@ -45,6 +45,7 @@ namespace Kans
         AudioAttenuationEditing::AttenuationDocument&       GetDocument() { return m_Document; }
         const AudioAttenuationEditing::AttenuationDocument& GetDocument() const { return m_Document; }
         const std::filesystem::path&                        GetFile() const { return m_File; }
+        void SetFile(const std::filesystem::path& file) { m_File = file; } // Renamed or moved.
         const std::string&                                  GetStatus() const { return m_Status; }
 
         // The curve shown in the graph and its visible range.

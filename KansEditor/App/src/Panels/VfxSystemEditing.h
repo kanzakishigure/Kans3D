@@ -89,6 +89,7 @@ namespace Kans::VfxSystemEditing
         const System& Data() const { return m_System; }
         Mode          GetMode() const { return m_Mode; }
         const std::filesystem::path& File() const { return m_File; }
+        void                         SetFile(std::filesystem::path file) { m_File = std::move(file); }
         bool                         ReadOnly() const { return m_ReadOnly; }
 
         // Canonical YAML as Save writes it (the emitter alone in emitter mode).

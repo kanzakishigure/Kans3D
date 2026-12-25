@@ -36,6 +36,7 @@ namespace Kans
         ActionMarkerEditing::ActionDocument&       GetDocument() { return m_Document; }
         const ActionMarkerEditing::ActionDocument& GetDocument() const { return m_Document; }
         const std::filesystem::path&               GetFile() const { return m_File; }
+        void SetFile(const std::filesystem::path& file) { m_File = file; } // Renamed or moved.
         const std::string&                         GetStatus() const { return m_Status; }
 
         // Where the last frame drew each control (screen space), for tooltips and UI tests.

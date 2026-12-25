@@ -1,4 +1,6 @@
 #include "../CaptureControls.h"
+#include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
+#include "UI/AssetChoiceRow.h"
 #include "TimelinePanel.h"
 #include "../UI/CurveEditor.h"
 #include "Kans3D/Timeline/TimelinePatternPhase.h"
@@ -265,13 +267,29 @@ namespace Kans
         return m_Waveforms[key] = TimelineAudioEditing::EnvelopeColumns(info->Waveform, seconds, from, to, columns);
     }
 
-    AssetID TimelinePanel::AudioChoice(const ImGuiPayload& payload) const
+    // A clip is laid out by its length, which a file that was never imported does not tell: choosing one
+    // imports it with the menu left open, then it can be added.
+    static bool MenuChoice(const EditorAssetChoice& choice)
+    {
+        if (choice.Imported)
+            return ImGui::MenuItem(choice.Name.c_str());
+        AssetChoiceRow(choice, false, ImGuiSelectableFlags_DontClosePopups);
+        return false;
+    }
+
+    AssetID TimelinePanel::AudioChoice(const ImGuiPayload& payload)
     {
         const auto file =
             Canonical(std::filesystem::u8path(std::string(static_cast<const char*>(payload.Data), payload.DataSize)));
         for (const auto& choice : m_Choices)
             if (choice.Type == AssetType::AudioClip && Canonical(choice.SourcePath) == file)
-                return choice.ID;
+            {
+                if (choice.Imported)
+                    return choice.ID;
+                AssetChoiceImport::Get().Use(choice);
+                m_Status = "Importing " + choice.Name + "; drop it again when it is imported";
+                return {};
+            }
         return {};
     }
 
@@ -475,6 +493,18 @@ namespace Kans
         Single({});
         m_Time = m_Scroll = 0;
         Load();
+    }
+
+    void TimelinePanel::FileMoved(const std::filesystem::path& from, const std::filesystem::path& to)
+    {
+        const auto follow = [&](std::filesystem::path& file) {
+            if (const auto moved = Browser::FollowMove(file, from, to))
+                file = *moved;
+        };
+        follow(m_File);
+        follow(m_PendingFile);
+        for (auto& parent : m_Parents)
+            follow(parent.File);
     }
 
     Ref<const TimelineAsset> TimelinePanel::ChildAsset(AssetID id) const
@@ -2209,7 +2239,7 @@ namespace Kans
                 Changed();
             }
             for (auto& choice : m_Choices)
-                if (choice.Type == AssetType::Timeline && ImGui::MenuItem(choice.Name.c_str()))
+                if (choice.Type == AssetType::Timeline && MenuChoice(choice))
                     AddSubsequence(choice.ID);
             ImGui::EndPopup();
         }
@@ -4001,7 +4031,7 @@ namespace Kans
                     if (ImGui::BeginMenu(ICON_FA_PLUS "  Add clip here"))
                     {
                         for (const auto& choice : m_Choices)
-                            if (choice.Type == AssetType::AnimationClip && ImGui::MenuItem(choice.Name.c_str()))
+                            if (choice.Type == AssetType::AnimationClip && MenuChoice(choice))
                             {
                                 double length = 1;
                                 if (m_Assets)
@@ -4016,6 +4046,7 @@ namespace Kans
                                 m_Data.Animations[row.Track].Clips.push_back(clip);
                                 Changed();
                             }
+                        AssetFileRows(AssetType::AnimationClip, [](const std::string&) { return true; });
                         ImGui::EndMenu();
                     }
                     break;
@@ -4034,7 +4065,7 @@ namespace Kans
                             if (choice.Type == AssetType::AudioClip)
                             {
                                 any = true;
-                                if (ImGui::MenuItem(choice.Name.c_str()))
+                                if (MenuChoice(choice))
                                     AddAudioClip(row.Track, choice.ID, t);
                             }
                         if (!any)
@@ -4111,15 +4142,16 @@ namespace Kans
         std::string current = id.IsValid() ? id.ToString() : "(none)";
         for (const auto& choice : m_Choices)
             if (choice.ID == id)
-                current = choice.Name;
+                current = AssetChoiceImport::Get().Label(choice);
         bool changed = false;
         ImGui::PushID(label);
         if (ImGui::BeginCombo("##asset", current.c_str(), ImGuiComboFlags_HeightLarge))
         {
             const auto matches = AssetChoiceFilter();
             for (const auto& choice : m_Choices)
-                if (choice.Type == type && matches(choice.Name) && ImGui::Selectable(choice.Name.c_str(), choice.ID == id))
+                if (choice.Type == type && matches(choice.Name) && AssetChoiceRow(choice, choice.ID == id))
                     id = choice.ID, changed = true;
+            AssetFileRows(type, matches);
             ImGui::EndCombo();
         }
         ImGui::PopID();
@@ -4591,7 +4623,7 @@ namespace Kans
                                 std::string label = c.Preset.IsValid() ? "Unavailable" : "Inline";
                                 for (auto& choice : m_Choices)
                                     if (choice.ID == c.Preset)
-                                        label = choice.Name;
+                                        label = AssetChoiceImport::Get().Label(choice);
                                 ImGui::SetNextItemWidth(-FLT_MIN);
                                 if (ImGui::BeginCombo("##preset", label.c_str()))
                                 {
@@ -4607,7 +4639,7 @@ namespace Kans
                                         if (choice.Type == AssetType::Timeline && choice.ID != m_Asset)
                                             if (auto source = ChildAsset(choice.ID);
                                                 source && source->GetData().PatternPreset &&
-                                                ImGui::Selectable(choice.Name.c_str(), choice.ID == c.Preset))
+                                                AssetChoiceRow(choice, choice.ID == c.Preset))
                                                 c.Preset = choice.ID, changed = true;
                                     ImGui::EndCombo();
                                 }

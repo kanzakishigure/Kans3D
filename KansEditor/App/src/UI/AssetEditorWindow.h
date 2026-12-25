@@ -30,6 +30,8 @@ namespace Kans
 
     public:
         virtual const std::filesystem::path& GetFile() const = 0;
+        // Its file has another path now (renamed or moved in the Content Browser); edits and history stay.
+        virtual void SetFile(const std::filesystem::path& file) = 0;
         // The tab's name: the file's name without its extension.
         virtual std::string GetName() const { return GetFile().stem().u8string(); }
         virtual bool        IsDirty() const = 0;
@@ -243,6 +245,8 @@ namespace Kans
         std::optional<AssetEditorHost> HostOf(const std::filesystem::path& file) const;
         // In either host.
         AssetEditorDocument* Find(const std::filesystem::path& file) const;
+        // A file or folder was renamed or moved: the documents of the files go on with the new paths.
+        void                 FileMoved(const std::filesystem::path& from, const std::filesystem::path& to);
         bool                 IsOpen() const { return !m_Documents.empty(); }
         size_t               DocumentCount() const { return m_Documents.size(); }
         AssetEditorDocument& GetDocument(size_t index) const { return *m_Documents[index]; }

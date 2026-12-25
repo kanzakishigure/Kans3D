@@ -1,4 +1,5 @@
 #include "RenderTexturePanel.h"
+#include "UI/AssetChoiceRow.h"
 #include <imgui.h>
 #include <fstream>
 #include <sstream>
@@ -110,7 +111,7 @@ namespace Kans
                 auto label = m_Values.Material.IsValid() ? m_Values.Material.ToString() : std::string("None");
                 for (const auto& choice : m_Materials)
                     if (choice.ID == m_Values.Material)
-                        label = choice.Name;
+                        label = AssetChoiceImport::Get().Label(choice);
                 if (ImGui::BeginCombo("##material", label.c_str()))
                 {
                     const auto matches = AssetChoiceFilter();
@@ -120,7 +121,7 @@ namespace Kans
                         m_Dirty           = true;
                     }
                     for (const auto& choice : m_Materials)
-                        if (matches(choice.Name) && ImGui::Selectable(choice.Name.c_str(), choice.ID == m_Values.Material))
+                        if (matches(choice.Name) && AssetChoiceRow(choice, choice.ID == m_Values.Material))
                         {
                             m_Values.Material = choice.ID;
                             m_Dirty = true;

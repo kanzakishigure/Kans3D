@@ -22,6 +22,7 @@ namespace Kans
             explicit StartPage(std::string title) : m_Title(std::move(title)) {}
             bool IsStartPage() const override { return true; }
             const std::filesystem::path& GetFile() const override { return m_Empty; }
+            void SetFile(const std::filesystem::path&) override {}
             std::string GetName() const override { return m_Title; }
             bool IsDirty() const override { return false; }
             bool Save() override { return false; }
@@ -955,6 +956,14 @@ namespace Kans
         preferences.AssetEditorLastHosts[m_Config.Kind] = host;
         m_Preferences->Set(preferences);
         (void)m_Preferences->Flush(); // A failed write keeps the host for this session.
+    }
+
+    void AssetEditorWindow::FileMoved(const std::filesystem::path& from, const std::filesystem::path& to)
+    {
+        for (const auto* list : {&m_Documents, &m_MainDocuments})
+            for (const auto& document : *list)
+                if (const auto file = Browser::FollowMove(document->GetFile(), from, to))
+                    document->SetFile(*file);
     }
 
     AssetEditorDocument* AssetEditorWindow::Find(const std::filesystem::path& file) const

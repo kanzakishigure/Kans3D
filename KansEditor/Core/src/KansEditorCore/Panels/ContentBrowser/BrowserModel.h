@@ -1,4 +1,5 @@
 #pragma once
+#include <optional>
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
@@ -39,6 +40,7 @@ namespace Kans::Browser
         AudioAttenuation,
         AudioHRTF,
         MusicSet,
+        VFX,
         Other,
     };
     constexpr int AssetKindCount = int(AssetKind::Other) + 1;
@@ -104,10 +106,10 @@ namespace Kans::Browser
 
     struct Filter
     {
-        static_assert(AssetKindCount == 24, "Every kind starts shown: extend Kinds below.");
+        static_assert(AssetKindCount == 25, "Every kind starts shown: extend Kinds below.");
         std::string Text; // Case-insensitive substring of the name.
         bool        Kinds[AssetKindCount] = {true, true, true, true, true, true, true, true, true, true, true,
-                                             true, true, true, true, true, true, true, true, true, true, true, true, true};
+                                             true, true, true, true, true, true, true, true, true, true, true, true, true, true};
 
         // False: no type filter, every type is shown and nothing is checked. True: only the
         // checked types are shown (Select all checks every type, so unchecking one excludes it).
@@ -150,6 +152,8 @@ namespace Kans::Browser
     [[nodiscard]] bool ValidName(const std::string& name);
     // True when `path` is `ancestor` or inside it.
     [[nodiscard]] bool IsWithin(const fs::path& path, const fs::path& ancestor);
+    // Where a file is after `from`, itself or a folder above it, was renamed or moved to `to`; none when it stays.
+    [[nodiscard]] std::optional<fs::path> FollowMove(const fs::path& file, const fs::path& from, const fs::path& to);
 
     // Multi-selection with a range anchor, in the order items are displayed.
     class Selection

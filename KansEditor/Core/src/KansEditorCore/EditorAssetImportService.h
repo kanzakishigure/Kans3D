@@ -69,6 +69,10 @@ namespace Kans
         [[nodiscard]] std::variant<ImportSettingsSchema, AssetError>
         GetSettingsSchema(const std::string& importerName) const;
         [[nodiscard]] std::variant<std::vector<SourceAssetMetadata>, AssetError> GetSources() const;
+        // Like GetSources, but while a build runs the list from its start instead of an error.
+        std::vector<SourceAssetMetadata>                                         GetKnownSources() const;
+        // Importers with those of the plugins. Works while a build runs.
+        std::variant<ImporterRegistry, AssetError>                               CreateImporters() const;
         [[nodiscard]] std::variant<std::monostate, AssetError>                   RefreshSources();
         [[nodiscard]] std::variant<std::monostate, AssetError>          MoveSourceAsset(SourceAssetID    source,
                                                                                         const AssetPath& destination);
@@ -123,6 +127,7 @@ namespace Kans
             std::optional<AssetError>       FirstError;
         };
         Scope<Project>                                               m_Project;
+        std::vector<SourceAssetMetadata>                             m_JobSources;
         ProjectConfig                                                m_Config;
         std::map<std::string, std::filesystem::path>                 m_ContentMounts;
         std::set<std::string>                                        m_ReadOnlyMounts;

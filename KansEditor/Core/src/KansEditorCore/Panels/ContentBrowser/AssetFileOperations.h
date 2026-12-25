@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <optional>
 #include <variant>
 #include <vector>
@@ -27,6 +28,9 @@ namespace Kans::Browser
         explicit AssetFileOperations(EditorAssetImportService* service = nullptr) : m_Service(service) {}
         void SetService(EditorAssetImportService* service) { m_Service = service; }
         bool IsAvailable() const { return m_Service != nullptr; }
+
+        // Called for each file or folder that Rename or Move has given another path: open documents follow it.
+        std::function<void(const fs::path& from, const fs::path& to)> Moved;
 
         // Absolute, normalized asset folder.
         fs::path AssetRoot() const;

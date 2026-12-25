@@ -1,4 +1,5 @@
 #include "../CaptureControls.h"
+#include "UI/AssetChoiceRow.h"
 #include "MaterialShaderDiagnostic.h"
 #include "MaterialEditorPanel.h"
 #include <fstream>
@@ -177,7 +178,7 @@ namespace Kans
             return "Kans3D/SixWaySmoke";
         for (const auto& choice : m_Choices)
             if (choice.ID == id)
-                return choice.Name;
+                return AssetChoiceImport::Get().Label(choice);
         return id.ToString();
     }
 
@@ -509,17 +510,23 @@ namespace Kans
                     const float start = ImGui::GetCursorPosX();
                     if (ImGui::Selectable(
                             "##choice", choice.ID == current, ImGuiSelectableFlags_AllowOverlap, {0, Row}))
+                    {
+                        AssetChoiceImport::Get().Use(choice);
                         SetTexture(name, choice.ID);
+                    }
                     // Thumbnail and name are drawn over the selectable row.
                     ImGui::SameLine(start);
                     DrawThumbnail(choice.ID, Row);
                     ImGui::SameLine();
                     ImGui::AlignTextToFramePadding();
-                    ImGui::TextUnformatted(choice.Name.c_str());
+                    if (choice.Imported)
+                        ImGui::TextUnformatted(choice.Name.c_str());
+                    else
+                        ImGui::TextDisabled("%s", AssetChoiceImport::Get().Label(choice).c_str());
                     ImGui::PopID();
                 }
             if (matches.empty())
-                ImGui::TextDisabled("No imported textures match.");
+                ImGui::TextDisabled("No textures match.");
             ImGui::EndCombo();
         }
         ImGui::EndGroup();
@@ -541,10 +548,10 @@ namespace Kans
     void MaterialEditorPanel::AssignDroppedFile(const std::string& slot, const std::filesystem::path& file)
     {
         const auto dropped = Canonical(file);
-        // Already imported: use its Texture Product.
         for (const auto& choice : m_Choices)
             if (choice.Type == AssetType::Texture && choice.SourcePath == dropped)
             {
+                AssetChoiceImport::Get().Use(choice);
                 SetTexture(slot, choice.ID);
                 return;
             }
@@ -778,7 +785,7 @@ namespace Kans
             {
                 if (choice.Type != AssetType::Material || choice.ID == m_Source.Parent)
                     continue;
-                if (ImGui::Selectable(choice.Name.c_str(), false))
+                if (AssetChoiceRow(choice, false))
                 {
                     // An instance stores only overrides: start from none.
                     m_Source.Parent = choice.ID;
@@ -1322,7 +1329,7 @@ namespace Kans
             }
             for (const auto& choice : m_Choices)
                 if (choice.Type == AssetType::Shader &&
-                    ImGui::Selectable(choice.Name.c_str(), choice.ID == m_Source.Shader))
+                    AssetChoiceRow(choice, choice.ID == m_Source.Shader))
                 {
                     m_Source.Shader = choice.ID;
                     m_Dirty         = true;
@@ -1330,7 +1337,7 @@ namespace Kans
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Shaders appear here once imported. Import a .shaderprog (surface or vertex + fragment)\n"
+            ImGui::SetTooltip("Shaders of the project appear here. Add a .shaderprog (surface or vertex + fragment)\n"
                               "that follows the material contract, e.g. assets/shaders/Toon/Toon.shaderprog.");
         if (IsStandardShader(shownShader) && PropertyGrid::Row("Shader variant"))
         {

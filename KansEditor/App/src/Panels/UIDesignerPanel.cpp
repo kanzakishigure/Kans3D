@@ -1,4 +1,6 @@
 #include "../CaptureControls.h"
+#include "UI/AssetChoiceFilter.h"
+#include "UI/AssetChoiceRow.h"
 #include "UIDesignerPanel.h"
 #include <imgui_internal.h>
 #include <algorithm>
@@ -1200,15 +1202,16 @@ namespace Kans
         std::string   current = value.empty() ? "(none)" : value;
         for (const auto& choice : m_Choices)
             if (choice.ID == id)
-                current = choice.Name;
+                current = AssetChoiceImport::Get().Label(choice);
         bool changed = false;
         ImGui::PushID(label);
         if (ImGui::BeginCombo("##asset", current.c_str(), ImGuiComboFlags_HeightLarge))
         {
+            const auto matches = AssetChoiceFilter();
             if (ImGui::Selectable("(none)", value.empty()))
                 value.clear(), changed = true;
             for (const auto& choice : m_Choices)
-                if (choice.Type == type && ImGui::Selectable(choice.Name.c_str(), choice.ID == id))
+                if (choice.Type == type && matches(choice.Name) && AssetChoiceRow(choice, choice.ID == id))
                     value = choice.ID.ToString(), changed = true;
             ImGui::EndCombo();
         }

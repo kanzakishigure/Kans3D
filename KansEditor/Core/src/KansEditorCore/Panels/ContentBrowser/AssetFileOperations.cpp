@@ -91,8 +91,13 @@ namespace Kans::Browser
             return Failure(AssetErrorCode::DuplicatePath, to.filename().u8string() + " already exists");
         if (!fs::is_directory(from, error))
             if (const auto source = FindSource(from))
+            {
                 // The project moves the file and its sidecar together, with a journal.
-                return m_Service->MoveSourceAsset(source->sourceAssetID, m_Service->LogicalSourcePath(Normal(to)));
+                auto moved = m_Service->MoveSourceAsset(source->sourceAssetID, m_Service->LogicalSourcePath(Normal(to)));
+                if (Moved && std::holds_alternative<std::monostate>(moved))
+                    Moved(from, to);
+                return moved;
+            }
         // Folders keep the sidecars next to their files; a rescan then finds every
         // source at its new path with the same identity.
         fs::rename(from, to, error);
@@ -100,6 +105,8 @@ namespace Kans::Browser
             fs::rename(Sidecar(from), Sidecar(to), error);
         if (error)
             return Failure(AssetErrorCode::IoError, "Cannot move " + from.filename().u8string() + ": " + error.message());
+        if (Moved)
+            Moved(from, to);
         return std::monostate {};
     }
 

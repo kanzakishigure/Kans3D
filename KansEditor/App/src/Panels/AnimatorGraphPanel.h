@@ -22,6 +22,7 @@ namespace Kans
         static constexpr auto Details = "ControllerDetails";
 
         const std::filesystem::path& GetFile() const override { return m_File; }
+        void SetFile(const std::filesystem::path& file) override { m_File = file; }
         bool IsLoaded() const { return !m_History.empty(); }
         bool IsDirty() const override { return m_Holder || m_Index != m_Saved; }
         bool CanUndo() const override { return m_Holder || m_Index > 0; }

@@ -312,7 +312,7 @@ namespace Kans
         for (const auto& choice : choices)
         {
             ++state.Counts.SourceVisits;
-            if (choice.Type != AssetType::Material)
+            if (choice.Type != AssetType::Material || !choice.Imported)
                 continue;
             if (!choice.SourcePath.empty())
                 state.Paths.emplace(choice.SourcePath, choice.ID);

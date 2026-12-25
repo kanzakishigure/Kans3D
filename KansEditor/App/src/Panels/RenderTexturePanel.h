@@ -26,6 +26,7 @@ namespace Kans
         bool IsDirty() const { return m_Dirty; }
         bool HasFocus() const { return m_Focused; }
         const std::filesystem::path&      GetFile() const { return m_File; }
+        void SetFile(const std::filesystem::path& file) { m_File = file; } // Renamed or moved.
         const RenderTextureSpecification& GetValues() const { return m_Values; }
         // The open file's published Texture (invalid until it is imported or without a project).
         AssetID TextureID() const;

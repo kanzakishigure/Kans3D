@@ -39,6 +39,12 @@ namespace Kans
         {
             return IsOpen() && !IsNew() ? AudioEventEditorPanel::GetFile() : m_Requested;
         }
+        void SetFile(const std::filesystem::path& file) override
+        {
+            if (IsOpen() && !IsNew())
+                AudioEventEditorPanel::SetFile(file);
+            m_Requested = file;
+        }
         std::string GetName() const override { return IsNew() ? m_Name : AssetEditorDocument::GetName(); }
         // Each edit applies as it is made (a drag, a typed value): an edit in progress is unsaved too, and so is an entry
         // being dragged to another row.

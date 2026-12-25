@@ -74,6 +74,7 @@ namespace Kans
         const MusicSetEditing::MusicSetDocument& GetDocument() const { return m_Document; }
         MusicSetPreview&                         GetPreview() { return m_Preview; }
         const std::filesystem::path&             GetFile() const { return m_File; }
+        void SetFile(const std::filesystem::path& file) { m_File = file; } // Renamed or moved.
         const std::string&                       GetStatus() const { return m_Status; }
         // The issues of the set as edited (with clip lengths when known), as the last frame computed them.
         const std::vector<MusicSetEditing::Issue>& GetIssues() const { return m_Issues; }

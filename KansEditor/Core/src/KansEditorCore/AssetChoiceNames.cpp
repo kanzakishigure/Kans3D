@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "AssetChoiceNames.h"
 #include "EditorAssetImportService.h"
+#include "Kans3D/Asset/Importer/LocalIDMap.h"
 #include <charconv>
 #include <cctype>
 #include <unordered_set>
@@ -74,28 +75,29 @@ namespace Kans
         std::sort(choices.begin(), choices.end(), [](const auto& a, const auto& b) { return NaturalLess(a.Name, b.Name); });
     }
 
-    std::vector<EditorAssetChoice> BuildAssetChoices(const EditorAssetImportService& imports, const AssetRegistry& registry)
+    std::vector<EditorAssetChoice> BuildAssetChoices(const EditorAssetImportService& imports,
+                                                     const AssetRegistry&            registry,
+                                                     std::vector<EditorAssetChoice>* files)
     {
         std::unordered_map<SourceAssetID, std::filesystem::path> sources;
         std::unordered_map<AssetID, std::string> names;
-        bool listed = false;
-        if (auto  all  = imports.GetSources();
-            auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&all))
-        {
-            listed = true;
-            for (const auto& source : *list)
-                if (source.Exists)
-                {
-                    sources.emplace(source.sourceAssetID, source.Path.GetPath());
-                    for (const auto& [key, local] : source.LocalIDs)
-                        if (auto name = ProductNameFromKey(key); !name.empty())
-                            names.emplace(AssetID(source.sourceAssetID, local), name);
-                }
-        }
+        const auto known = imports.GetKnownSources();
+        for (const auto& source : known)
+            if (source.Exists)
+            {
+                sources.emplace(source.sourceAssetID, source.Path.GetPath());
+                for (const auto& [key, local] : source.LocalIDs)
+                    if (auto name = ProductNameFromKey(key); !name.empty())
+                        names.emplace(AssetID(source.sourceAssetID, local), name);
+            }
         std::vector<EditorAssetChoice> choices;
         const auto products = registry.GetAllProducts();
         choices.reserve(products.size());
         std::unordered_map<SourceAssetID, size_t> counts;
+        const auto physical = [&imports](const std::filesystem::path& path) {
+            std::error_code error;
+            return std::filesystem::weakly_canonical(imports.ResolveSourcePath(AssetPath(path)), error);
+        };
         for (const auto& record : products)
             if (record.Target == EditorAssetTarget)
                 ++counts[record.Metadata.assetID.GetSourceID()];
@@ -108,17 +110,10 @@ namespace Kans
             choice.ID        = id;
             choice.Type      = record.Metadata.Type;
             const auto found = sources.find(id.GetSourceID());
-            if (found != sources.end())
-            {
-                std::error_code error;
-                const auto physical = imports.ResolveSourcePath(AssetPath(found->second));
-                choice.SourcePath = std::filesystem::weakly_canonical(physical, error);
-                choice.Name       = found->second.generic_u8string();
-            }
-            else if (listed)
+            if (found == sources.end())
                 continue; // Products left behind by a deleted or moved source are not offered.
-            else
-                choice.Name = id.GetSourceID().ToString();
+            choice.SourcePath = physical(found->second);
+            choice.Name       = found->second.generic_u8string();
             if (counts.at(id.GetSourceID()) > 1)
             {
                 if (auto it = names.find(id); it != names.end())
@@ -130,6 +125,36 @@ namespace Kans
             }
             choices.push_back(std::move(choice));
         }
+        if (files)
+            files->clear();
+        const auto importers = imports.CreateImporters();
+        if (const auto* registered = std::get_if<ImporterRegistry>(&importers))
+            for (const auto& source : known)
+            {
+                if (!source.Exists || counts.count(source.sourceAssetID))
+                    continue;
+                const auto importer = registered->Resolve(source.Path.GetPath(), source.Import.Importer);
+                if (std::holds_alternative<AssetError>(importer))
+                    continue;
+                EditorAssetChoice choice;
+                choice.Imported   = false;
+                choice.SourcePath = physical(source.Path.GetPath());
+                choice.Name       = source.Path.ToString();
+                if (const auto root =
+                        std::get<RegisteredImporter>(importer).Importer->GetRootProduct(source.Path.GetPath()))
+                {
+                    const auto ids = AllocateLocalIDs(source.LocalIDs, {root->Key});
+                    if (std::holds_alternative<AssetError>(ids))
+                        continue;
+                    choice.ID   = AssetID(source.sourceAssetID, std::get<LocalIDMap>(ids).at(root->Key));
+                    choice.Type = root->Type;
+                    choices.push_back(std::move(choice));
+                }
+                else if (files)
+                    files->push_back(std::move(choice));
+            }
+        if (files)
+            SortAssetChoices(*files);
         SortAssetChoices(choices);
         return choices;
     }

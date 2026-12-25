@@ -176,6 +176,8 @@ namespace Kans
         // Content Browser: a new .audioattenuation (the built-in Inverse model) in `directory`, opened in its editor.
         RetargetEditor m_Retarget;
         void OpenRetarget(const std::filesystem::path&);
+        // Every open document and the open scene follow a file or folder renamed or moved in the Content Browser.
+        void FileMoved(const std::filesystem::path& from, const std::filesystem::path& to);
         void DrawRetarget();
         AssetID CreateVolumeProfile(const std::filesystem::path& directory, bool inlineEdit = false);
         void OpenVolumeProfile(const std::filesystem::path& file, bool inlineEdit = false);
@@ -209,9 +211,11 @@ namespace Kans
         // The source of a model file in the project, if it is one.
         std::optional<SourceAssetID>             FindModelSource(const std::filesystem::path& file);
         void                                     PlacePendingModel();
-        void                                     StartPendingPlacementBuild();
-        // Builds the source of `file` (content browser "Import" / "Reimport").
-        void                                     ImportSource(const std::filesystem::path& file);
+        // A file dropped with the rest of its selection: what can stand in the scene is placed, the rest imported.
+        void                                     DropAssets(const std::filesystem::path& file,
+                                                            Entity                       parent   = {},
+                                                            std::optional<glm::vec3>     position = {});
+        void                                     PlaceNextDrop();
         // Writes a model's embedded materials to editable .material files next to it
         // (in a Materials folder), makes the model use them and rebuilds it.
         void                                     ExtractMaterials(const std::filesystem::path& file);
@@ -291,6 +295,7 @@ namespace Kans
         void                               DrawVfxDialogs();
         // Project products of `type` with their source files.
         std::vector<std::pair<AssetID, std::filesystem::path>> ProjectVfxAssets(AssetType type);
+        Vfx::EmitterResolver ProjectEmitterResolver();
         // The scene viewport's handles for particle entities, and the read-only copies of the
         // systems they show while no system editor has them open (reloaded when the file changes).
         VfxGizmos::SceneHandles m_VfxSceneHandles;
@@ -305,7 +310,7 @@ namespace Kans
         void BindVfxSceneHandles();
         VfxGizmos::SceneHandles::Source VfxSceneSource(AssetID system, bool forEditing);
         // Published Material of a .material source, or invalid.
-        AssetID                                  FindPublishedMaterial(const std::filesystem::path& file);
+        AssetID                                  FindMaterial(const std::filesystem::path& file);
         // Content-browser thumbnail of a .material file: rendered a few per frame,
         // re-rendered when the material is rebuilt. Null until ready.
         Ref<Texture2D> MaterialThumbnail(const std::filesystem::path& file, uint32_t size);
@@ -314,12 +319,17 @@ namespace Kans
         Scope<MaterialPreviewRenderer>                          m_MaterialPreview, m_ThumbnailRenderer;
         AssetID                                  FindPublishedModel(SourceAssetID source) const;
         std::optional<SourceAssetID>             m_PendingPlacement;
+        struct Drop
+        {
+            std::filesystem::path    File;
+            UUID                     Parent;
+            std::optional<glm::vec3> Position;
+        };
+        std::deque<Drop> m_Drops; // Dropped while something was imported or placed.
         // Instances created from slot rows, assigned to their slots when their build is published.
         std::vector<std::pair<std::filesystem::path, SlotParts>> m_PendingSlotInstances;
         UUID                                     m_PendingPlacementParent = 0;
         std::optional<glm::vec3>                 m_PendingPlacementPosition;
-        // Dropped while another build ran: build it once that build completes.
-        bool                                     m_PendingPlacementWaiting = false;
         // Sources imported without being asked, one build after another: assets the open
         // scene references that were never imported (e.g. the materials of a scene copied
         // into the project) and every shader program, so it can be picked in materials.
@@ -429,6 +439,8 @@ namespace Kans
         std::filesystem::path ScriptProjectPath() const;
         std::filesystem::path ScriptAssemblyPath() const;
         void                  CreateScriptProject();
+        // At start: creates the script project when the project has C# files without one, then loads it.
+        void                  OpenProjectScripts();
         void                  BuildScripts();
         void                  PollScriptBuild();
         void                  LoadProjectScripts(bool explicitBuild = false);
