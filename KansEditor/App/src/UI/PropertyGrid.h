@@ -42,10 +42,12 @@ namespace Kans::PropertyGrid
     // (`toggled` reports a click). Returns true when the rows are shown: then call EndGroup().
     bool BeginGroup(const char* title, bool* enabled = nullptr, bool* toggled = nullptr, bool defaultOpen = true);
     void EndGroup();
-    // Keeps `width` free at the right end of the next group heading (for the owner's own buttons).
-    // What the groups show belongs to `key` from now on (the selected entity). A closed group counts its modified rows
-    // again when that changes and after the user has done something; it draws nothing for it.
+    // What the groups show belongs to `key` (the selected entity) until ClearSubject(). There a closed group counts its
+    // modified rows again when that changes and after the user has done something: BeginGroup() then returns true and
+    // the rows run without being drawn. Everywhere else the rows of a closed group do not run.
     void SetSubject(uint64_t key);
+    void ClearSubject();
+    // Keeps `width` free at the right end of the next group heading (for the owner's own buttons).
     void SetNextGroupTrailer(float width);
     // The screen rectangle of the last group heading drawn (for owners drawing over it).
     bool LastGroupHeading(ImVec2& min, ImVec2& max);

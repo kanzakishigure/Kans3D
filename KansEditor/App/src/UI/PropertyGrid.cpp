@@ -65,8 +65,10 @@ namespace Kans::PropertyGrid
             std::vector<Frame> Groups;
             int                Counting = 0; // Groups around the current row that are only counted.
             // Counts of closed groups are kept while this stays the same.
-            int      Generation = 1, GenerationFrame = -1;
-            uint64_t Subject    = 0;
+            int           Generation = 1, GenerationFrame = -1;
+            ImGuiContext* Context    = nullptr; // Whose frame that was.
+            uint64_t      Subject    = 0;
+            bool          HasSubject = false; // Between SetSubject() and ClearSubject().
             // The last group heading drawn, and room kept free at the next heading's right end.
             ImVec2 HeadingMin, HeadingMax;
             float  NextTrailer = 0.0f;
@@ -144,14 +146,26 @@ namespace Kans::PropertyGrid
                     {x, f.NoteEnd.y}, ImGui::GetColorU32(EditorTheme::Colors().AccentHover), note);
         }
 
-        // Whether closed groups have to count again: their values change by what the user does, wherever that is.
-        void UpdateGeneration()
+        // Forgets what is open: an exception can leave a frame inside a group.
+        void Restart()
         {
-            const int frame = ImGui::GetFrameCount();
-            if (g.GenerationFrame == frame)
+            g.Groups.clear();
+            g.Counting = g.Depth = 0;
+            g.HasSubject         = false;
+        }
+
+        // At everything that opens a scope; the first one of a frame starts afresh and finds out whether closed
+        // groups have to count again: their values change by what the user does, wherever that is.
+        void UpdateFrame()
+        {
+            const int   frame   = ImGui::GetFrameCount();
+            auto* const context = ImGui::GetCurrentContext();
+            if (g.GenerationFrame == frame && g.Context == context)
                 return;
-            const bool next   = g.GenerationFrame == frame - 1;
+            Restart();
+            const bool next   = g.GenerationFrame == frame - 1 && g.Context == context;
             g.GenerationFrame = frame;
+            g.Context         = context;
             static bool acted = false; // In the frame before: its effects can come after the panel was drawn.
             const auto& io    = ImGui::GetIO();
             bool        acts  = !next;
@@ -250,6 +264,7 @@ namespace Kans::PropertyGrid
 
     bool BeginCard(const char* id, const char* icon, const char* title, const CardOptions& options)
     {
+        UpdateFrame();
         ImGui::PushID(id);
         auto*         storage   = ImGui::GetStateStorage();
         const ImGuiID openID    = ImGui::GetID("##open");
@@ -407,13 +422,16 @@ namespace Kans::PropertyGrid
 
     void SetSubject(uint64_t key)
     {
+        UpdateFrame();
         g.Generation += key != g.Subject;
-        g.Subject = key;
+        g.Subject    = key;
+        g.HasSubject = true;
     }
+    void ClearSubject() { g.HasSubject = false; }
 
     bool BeginGroup(const char* title, bool* enabled, bool* toggled, bool defaultOpen)
     {
-        UpdateGeneration();
+        UpdateFrame();
         ImGui::PushID(title);
         auto*         storage    = ImGui::GetStateStorage();
         const ImGuiID openID     = ImGui::GetID("##open");
@@ -497,9 +515,10 @@ namespace Kans::PropertyGrid
 
         if (!open || (g.Filter.empty() && enabled && !*enabled))
         {
-            // What the caller adds to the heading needs a live window: such a group shows a count only while it is
-            // known. A list of matches runs only the rows it can show.
-            const bool counted = storage->GetInt(countedID) == g.Generation;
+            // Without a subject the caller does not expect its rows to run while closed: the count is the one from
+            // when the group was open. What the caller adds to the heading needs a live window: such a group shows a
+            // count only while it is known. A list of matches runs only the rows it can show.
+            const bool counted = !g.HasSubject || storage->GetInt(countedID) == g.Generation;
             if (counted || trailer > 0 || IsFiltering())
             {
                 const int modified = counted ? storage->GetInt(modifiedID, 0) : 0;
@@ -553,6 +572,7 @@ namespace Kans::PropertyGrid
 
     bool Begin(const char* id, float labelWidth)
     {
+        UpdateFrame();
         ImGui::PushID(id);
         if (g.Depth++ > 0)
             return true; // Nested grids share the outer one's columns.
@@ -924,6 +944,7 @@ namespace Kans::PropertyGrid
 
     void StartRecording()
     {
+        Restart();
         g.Recorded.clear();
         g.Recording = true;
     }

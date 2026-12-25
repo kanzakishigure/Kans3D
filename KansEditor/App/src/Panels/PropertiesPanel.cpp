@@ -116,6 +116,7 @@ namespace Kans
                 ImGui::EndDragDropTarget();
             }
         }
+        PropertyGrid::ClearSubject();
         PropertyGrid::ClearFilter();
     }
 
