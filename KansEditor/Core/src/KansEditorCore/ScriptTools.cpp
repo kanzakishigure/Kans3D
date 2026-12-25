@@ -190,6 +190,71 @@ namespace Kans::ScriptTools
         fs::create_directories(project.parent_path(), ec);
         return !ec && Save(project, ProjectFile(core));
     }
+    std::string IncludeAssets(const Path& project, const Path& assets)
+    {
+        if (assets.empty() || assets == project.parent_path())
+            return {};
+        std::ifstream input(project, std::ios::binary);
+        std::string   xml(std::istreambuf_iterator<char>(input), {});
+        input.close();
+        std::error_code ec;
+        auto prefix   = Xml(assets.lexically_relative(project.parent_path()).generic_u8string()) + "/";
+        auto glob     = prefix + "**/*.cs";
+        auto oldItem  = "<Compile Include=\"" + glob + "\" />";
+        auto previous = xml.find(oldItem);
+        if (xml.find(glob) == xml.npos || previous != xml.npos)
+        {
+            auto end = xml.rfind("</Project>");
+            if (end == xml.npos)
+                return "Invalid script project";
+            auto excludes = prefix + "**/bin/**;" + prefix + "**/obj/**";
+            auto scripts  = project.parent_path().lexically_relative(assets);
+            if (!scripts.empty() && *scripts.begin() != "..")
+                excludes += ";" + prefix + Xml(scripts.generic_u8string()) + "/**/*.cs";
+            auto item = "<Compile Include=\"" + glob + "\" Exclude=\"" + excludes + "\" />";
+            if (previous != xml.npos)
+                xml.replace(previous, oldItem.size(), item);
+            else
+                xml.insert(end, "  <ItemGroup>\n    " + item + "\n  </ItemGroup>\n");
+            auto temp = project;
+            temp += ".kans.tmp";
+            if (!Save(temp, xml))
+                return "Cannot include asset scripts";
+            fs::rename(temp, project, ec);
+            if (ec)
+                return "Cannot update script project";
+        }
+        return {};
+    }
+    bool HasSourceFiles(const Path& project, const Path& assets)
+    {
+        for (const auto& root : {project.parent_path(), assets})
+        {
+            std::error_code ec;
+            for (fs::recursive_directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec))
+            {
+                const auto name = it->path().filename();
+                if (name == "bin" || name == "obj")
+                    it.disable_recursion_pending();
+                else if (name.extension() == ".cs" && it->is_regular_file(ec))
+                    return true;
+            }
+        }
+        return false;
+    }
+    std::string CreateProject(const Path&        project,
+                              const Path&        core,
+                              const Path&        assets,
+                              const std::string& exampleFile,
+                              const std::string& example)
+    {
+        const bool sources = HasSourceFiles(project, assets);
+        if (!EnsureProject(project, core))
+            return "Cannot write " + project.u8string();
+        if (!sources && !Save(project.parent_path() / fs::u8path(exampleFile), example))
+            return "Cannot write " + (project.parent_path() / fs::u8path(exampleFile)).u8string();
+        return IncludeAssets(project, assets);
+    }
     std::string Create(const Path&        project,
                        const Path&        core,
                        const Path&        assets,
@@ -223,35 +288,9 @@ namespace Kans::ScriptTools
             ns.erase(0, ns.find_first_not_of(" \t\r\n"));
             ns.erase(ns.find_last_not_of(" \t\r\n") + 1);
         }
-        if (!assets.empty() && assets != project.parent_path() && folder != project.parent_path())
-        {
-            auto prefix   = Xml(assets.lexically_relative(project.parent_path()).generic_u8string()) + "/";
-            auto glob     = prefix + "**/*.cs";
-            auto oldItem  = "<Compile Include=\"" + glob + "\" />";
-            auto previous = xml.find(oldItem);
-            if (xml.find(glob) == xml.npos || previous != xml.npos)
-            {
-                auto end = xml.rfind("</Project>");
-                if (end == xml.npos)
-                    return "Invalid script project";
-                auto excludes = prefix + "**/bin/**;" + prefix + "**/obj/**";
-                auto scripts  = project.parent_path().lexically_relative(assets);
-                if (!scripts.empty() && *scripts.begin() != "..")
-                    excludes += ";" + prefix + Xml(scripts.generic_u8string()) + "/**/*.cs";
-                auto item = "<Compile Include=\"" + glob + "\" Exclude=\"" + excludes + "\" />";
-                if (previous != xml.npos)
-                    xml.replace(previous, oldItem.size(), item);
-                else
-                    xml.insert(end, "  <ItemGroup>\n    " + item + "\n  </ItemGroup>\n");
-                auto temp = project;
-                temp += ".kans.tmp";
-                if (!Save(temp, xml))
-                    return "Cannot include asset scripts";
-                fs::rename(temp, project, ec);
-                if (ec)
-                    return "Cannot update script project";
-            }
-        }
+        if (folder != project.parent_path())
+            if (error = IncludeAssets(project, assets); !error.empty())
+                return error;
         qualified = ns.empty() ? name : ns + "." + name;
         auto code = (ns.empty() ? std::string() : "namespace " + ns + ";\n\n") + "public class " + name +
                     " : global::Kans.Script\n{\n    public float Speed = 1f;\n\n    protected override void Start()\n    {\n    }\n\n    protected "

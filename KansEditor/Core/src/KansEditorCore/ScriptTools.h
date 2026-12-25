@@ -28,6 +28,17 @@ namespace Kans::ScriptTools
                              const Names&       existing,
                              std::string&       qualified);
     bool              EnsureProject(const Path& project, const Path& core);
+    // Makes the project compile the C# files of the asset folder too. Returns the error, or nothing.
+    std::string       IncludeAssets(const Path& project, const Path& assets);
+    // Whether the folder of the script project or the asset folder holds C# files.
+    bool              HasSourceFiles(const Path& project, const Path& assets);
+    // Creates the script project for the files that are there; without any it starts with the example
+    // (file name and code). Returns the error, or nothing.
+    std::string       CreateProject(const Path&        project,
+                                    const Path&        core,
+                                    const Path&        assets,
+                                    const std::string& exampleFile,
+                                    const std::string& example);
     std::vector<UUID> DropTargets(Entity row, const std::vector<UUID>& selection, bool inspector);
     void
     Attach(Scene& scene, SceneHistory& history, const std::vector<UUID>& ids, const std::string& name, bool playing);
