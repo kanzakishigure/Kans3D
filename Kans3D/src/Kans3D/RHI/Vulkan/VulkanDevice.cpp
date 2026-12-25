@@ -317,7 +317,9 @@ namespace Kans::RenderHardware
                     else
                         result = std::exchange(InjectedSubmitFailure, VK_SUCCESS);
                 }
-                if (result != VK_SUCCESS)
+                if (result == VK_SUCCESS)
+                    Native.TrackSubmit({fence, wait.semaphore, wait.value, fence ? "frame: " + PendingPassNames : PendingPassNames});
+                else
                 {
                     SubmitError = fmt::format("Vulkan queue submit failed{} ({})",
                                               result == VK_ERROR_DEVICE_LOST ? " with VK_ERROR_DEVICE_LOST" : "",
@@ -3593,6 +3595,7 @@ namespace Kans::RenderHardware
                     }
                     commands = VK_NULL_HANDLE;
                     ++context.QueueSubmits;
+                    context.TrackSubmit({VK_NULL_HANDLE, VK_NULL_HANDLE, 0, fmt::format("upload {}", value)});
                     Owner->UploadWait = value;
                     for (auto* access : written)
                         *access = TransferWrite;
@@ -3867,6 +3870,7 @@ namespace Kans::RenderHardware
                 Owner->SubmitPending();
                 KANS_PROFILE_SCOPE("Vulkan device idle wait");
                 Check(vkDeviceWaitIdle(Owner->Native.Logical));
+                Owner->Native.PendingSubmits.clear();
                 Owner->Retire();
             }
             uintptr_t GetImGuiTextureID(const Handle<Texture>& texture, const SamplerDesc* sampling) const override
@@ -4334,6 +4338,12 @@ namespace Kans::RenderHardware::VulkanTestProbes
         owner->CheckThread();
         std::lock_guard lock(owner->PipelineDiagnostics);
         owner->FailPipeline = std::move(nameSubstring);
+    }
+    PresentationResults& InjectPresentation(const Device& device)
+    {
+        const auto& state = dynamic_cast<const VKDevice&>(device).GetState();
+        state.CheckThread();
+        return state.Native.Injected;
     }
     void FailNextQueueSubmit(const Device& device, VkResult result)
     {

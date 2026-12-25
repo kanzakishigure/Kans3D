@@ -1,6 +1,7 @@
 #include "kspch.h"
 // GLFW exposes its surface API only when Vulkan declarations are present.
 #define GLFW_INCLUDE_VULKAN
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -58,6 +59,22 @@ namespace Kans::RenderHardware::VulkanDetail
             {
                 extensions.push_back(VK_KHR_SURFACE_EXTENSION_NAME);
                 extensions.push_back(VK_EXT_HEADLESS_SURFACE_EXTENSION_NAME);
+            }
+            const char* const surfaceFences[] = {VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME,
+                                                 VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME};
+            bool              surfaceMaintenance = Options.NativeWindow || Options.HeadlessSurface;
+            if (surfaceMaintenance)
+            {
+                uint32_t count = 0;
+                Check(vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr));
+                std::vector<VkExtensionProperties> available(count);
+                Check(vkEnumerateInstanceExtensionProperties(nullptr, &count, available.data()));
+                for (const char* name : surfaceFences)
+                    surfaceMaintenance &= std::any_of(available.begin(), available.end(), [name](const auto& extension) {
+                        return std::strcmp(extension.extensionName, name) == 0;
+                    });
+                if (surfaceMaintenance)
+                    extensions.insert(extensions.end(), std::begin(surfaceFences), std::end(surfaceFences));
             }
             bool debugUtils = Options.Validation;
 #ifndef KS_DIST
@@ -303,6 +320,23 @@ namespace Kans::RenderHardware::VulkanDetail
                 enabledExtensions.push_back(lineExtension);
             if (Surface)
                 enabledExtensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+            VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT presentation {
+                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+            if (surfaceMaintenance &&
+                std::any_of(deviceExtensions.begin(), deviceExtensions.end(), [](const auto& extension) {
+                    return std::strcmp(extension.extensionName, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME) == 0;
+                }))
+            {
+                VkPhysicalDeviceFeatures2 support {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &presentation};
+                vkGetPhysicalDeviceFeatures2(Physical, &support);
+                PresentFences = presentation.swapchainMaintenance1;
+                if (PresentFences)
+                {
+                    presentation.pNext = enabled12.pNext;
+                    enabled12.pNext    = &presentation;
+                    enabledExtensions.push_back(VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME);
+                }
+            }
             DriverMemoryBudget =
                 std::any_of(deviceExtensions.begin(), deviceExtensions.end(), [](const auto& extension) {
                     return std::strcmp(extension.extensionName, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) == 0;
@@ -525,6 +559,55 @@ namespace Kans::RenderHardware::VulkanDetail
         }
     }
 #endif
+    void Context::TrackSubmit(PendingSubmit submit) const
+    {
+        // Standalone devices retire by idle waits; the newest entries are the ones a report needs.
+        constexpr size_t limit = 64;
+        if (PendingSubmits.size() == limit)
+            PendingSubmits.pop_front();
+        PendingSubmits.push_back(std::move(submit));
+    }
+    void Context::CompleteSubmits(VkFence fence) const
+    {
+        const auto last = std::find_if(
+            PendingSubmits.rbegin(), PendingSubmits.rend(), [fence](const auto& submit) { return submit.Fence == fence; });
+        PendingSubmits.erase(PendingSubmits.begin(), last.base());
+    }
+    VkResult Context::WaitFenceFor(VkFence fence, uint64_t nanoseconds) const
+    {
+        if (!Injected.FenceWaits.empty())
+        {
+            const auto result = Injected.FenceWaits.front();
+            Injected.FenceWaits.pop_front();
+            if (result != VK_SUCCESS)
+                return result;
+        }
+        return vkWaitForFences(Logical, 1, &fence, VK_TRUE, nanoseconds);
+    }
+    void Context::ReportStall(const char* wait) const
+    {
+        std::string report = fmt::format("The wait for {} takes longer than {} s and goes on. Unfinished submissions:",
+                                         wait,
+                                         StallNanoseconds / 1'000'000'000);
+        for (const auto& submit : PendingSubmits)
+        {
+            report += "\n  " + (submit.Work.empty() ? std::string("unnamed work") : submit.Work);
+            if (submit.Wait && submit.WaitValue)
+            {
+                uint64_t reached = 0;
+                vkGetSemaphoreCounterValue(Logical, submit.Wait, &reached);
+                report += fmt::format("; waits for upload {} (reached {})", submit.WaitValue, reached);
+            }
+            else if (submit.Wait)
+                report += fmt::format("; waits for image semaphore {:#x}", uint64_t(submit.Wait));
+            if (submit.Fence)
+                report += vkGetFenceStatus(Logical, submit.Fence) == VK_SUCCESS ? "; fence signalled" : "; fence open";
+        }
+        report += "\nWindows:";
+        for (const auto& window : PresentationWindows)
+            report += "\n  " + window.second();
+        CORE_ERROR("{0}", report);
+    }
     Context::~Context() { Destroy(); }
     void Context::Destroy()
     {

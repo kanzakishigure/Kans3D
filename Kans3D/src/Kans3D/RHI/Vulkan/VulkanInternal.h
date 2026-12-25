@@ -2,11 +2,16 @@
 #include <vulkan/vulkan.h>
 #include <vk_mem_alloc.h>
 #include <chrono>
+#include <deque>
 #include <functional>
+#include <map>
+#include <optional>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include "Kans3D/Core/Debug/Profiler.h"
 #include "VulkanDevice.h"
+#include "VulkanTestProbes.h"
 #ifdef TRACY_ENABLE
 #include <tracy/TracyVulkan.hpp>
 #endif
@@ -82,10 +87,42 @@ namespace Kans::RenderHardware::VulkanDetail
             return result;
         }
 #endif
+        // A submission the queue accepted and no wait has confirmed yet, kept for the report of a wait that stalls.
+        struct PendingSubmit
+        {
+            VkFence     Fence     = VK_NULL_HANDLE;
+            VkSemaphore Wait      = VK_NULL_HANDLE;
+            uint64_t    WaitValue = 0; // Of a timeline semaphore; 0 for the image semaphore of a swapchain.
+            std::string Work;
+        };
+        mutable std::deque<PendingSubmit> PendingSubmits;
+        // Describes every window with a swapchain; the owner of the entry removes it.
+        mutable std::map<const void*, std::function<std::string()>> PresentationWindows;
+        // Longest silent wait for a frame; the stall is logged once and the wait goes on.
+        static constexpr uint64_t StallNanoseconds = 5'000'000'000;
+        mutable VulkanTestProbes::PresentationResults Injected;
+        // VK_EXT_swapchain_maintenance1: a present reports when its semaphore and its swapchain are free again.
+        bool PresentFences = false;
+
+        void TrackSubmit(PendingSubmit submit) const;
+        // The fence signalled: its submission and all earlier ones are done.
+        void CompleteSubmits(VkFence fence) const;
+        void ReportStall(const char* wait) const;
+        VkResult WaitFenceFor(VkFence fence, uint64_t nanoseconds) const;
         void WaitFence(VkFence fence) const
         {
             KANS_PROFILE_SCOPE("Vulkan fence wait");
-            auto wait = [&] { return vkWaitForFences(Logical, 1, &fence, VK_TRUE, UINT64_MAX); };
+            auto wait = [&] {
+                auto result = WaitFenceFor(fence, StallNanoseconds);
+                if (result == VK_TIMEOUT)
+                {
+                    ReportStall("a frame");
+                    result = WaitFenceFor(fence, UINT64_MAX);
+                }
+                if (result == VK_SUCCESS)
+                    CompleteSubmits(fence);
+                return result;
+            };
 #ifndef KS_DIST
             Check(MeasureWait(&DeviceFrameCounters::FenceWaitNanoseconds, wait));
 #else

@@ -1,5 +1,6 @@
 #pragma once
 #include <vulkan/vulkan.h>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include "Kans3D/RHI/RHI.h"
@@ -60,5 +61,12 @@ namespace Kans::RenderHardware::VulkanTestProbes
     // Test-only injection at the native pipeline creation boundary; empty disables it.
     void SetPipelineFailure(const Device& device, std::string nameSubstring);
     void FailNextQueueSubmit(const Device& device, VkResult result);
+    // Results the next native calls report, in order. An acquire that reports no image does not reach the driver, so
+    // nothing signals its semaphore; a present reaches the driver, which consumes its semaphore whatever it reports.
+    struct PresentationResults
+    {
+        std::deque<VkResult> FenceWaits, Acquires, Presents;
+    };
+    PresentationResults& InjectPresentation(const Device& device);
     void EmitValidationError(const Device& device, const char* message);
 } // namespace Kans::RenderHardware::VulkanTestProbes
