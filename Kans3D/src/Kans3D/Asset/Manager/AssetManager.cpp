@@ -43,7 +43,7 @@ namespace Kans
             else
             {
                 if (found->second.Type == type)
-                    it->second = found->second.Error;
+                    it->second = IsExpected(id, found->second) ? std::nullopt : found->second.Error;
                 else if (!it->second)
                     it->second = AssetError {AssetErrorCode::InvalidArgument, "Asset type changed while loading"};
                 ++it;
@@ -98,6 +98,23 @@ namespace Kans
             RequestUntyped(id, type);
         for (const auto& [id, type] : resources)
             RequestUntyped(id, type);
+    }
+
+    void AssetManager::SetExpectedSources(std::set<SourceAssetID> sources)
+    {
+        std::lock_guard lock(m_Mutex);
+        const auto      before = std::exchange(m_Expected, std::move(sources));
+        // What was awaited and will not come has failed now: for whoever keeps the state by the change revision too.
+        for (const auto& [id, entry] : m_Entries)
+            if (before.count(id.GetSourceID()) && !m_Expected.count(id.GetSourceID()) &&
+                entry.State == AssetLoadState::Failed && entry.Error && entry.Error->Code == AssetErrorCode::NotFound)
+                NotifyChange(id);
+    }
+
+    bool AssetManager::IsExpected(AssetID id, const Entry& entry) const
+    {
+        return entry.State == AssetLoadState::Failed && entry.Error && entry.Error->Code == AssetErrorCode::NotFound &&
+               m_Expected.count(id.GetSourceID());
     }
 
     std::vector<AssetID> AssetChangeObserver::Drain()
@@ -489,6 +506,8 @@ namespace Kans
                                            "Asset " + id.ToString() + " has a different type than requested"};
                 return status;
             }
+            else if (IsExpected(id, found->second))
+                return status; // Loading.
             else
             {
                 status.State = found->second.State;

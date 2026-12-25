@@ -5,6 +5,7 @@
 #include <condition_variable>
 #include <deque>
 #include <map>
+#include <set>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -139,6 +140,10 @@ namespace Kans
         Ref<const AssetRegistry>                                 GetRegistry() const;
         const std::string&                                       GetTarget() const { return m_Target; }
 
+        // Sources whose import is still to come: a Product of theirs that the Registry lacks is loading, not failed. The
+        // next Registry, or a list without the source, decides.
+        void SetExpectedSources(std::set<SourceAssetID> sources);
+
         std::shared_ptr<AssetChangeObserver> ObserveChanges();
         uint64_t GetChangeRevision() const { return m_ChangeRevision.load(std::memory_order_acquire); }
         void   Unload(AssetID id);
@@ -167,6 +172,7 @@ namespace Kans
         AssetLoadStatus<Asset>                     RequestUntyped(AssetID id, AssetType type);
         AssetLoadStatus<Asset>                     RequestEntry(AssetID id, AssetType type);
         Ref<const Asset>                           GetLoadedUntyped(AssetID id, AssetType type) const;
+        bool IsExpected(AssetID id, const Entry& entry) const; // m_Mutex held
         // Starts a load under m_Mutex; returns the ticket identifying this attempt.
         uint64_t                                   BeginLoad(AssetID id, AssetType type);
         void                                       RunLoad(AssetID id, uint64_t ticket);
@@ -181,6 +187,7 @@ namespace Kans
         ProfilerConditionVariable                m_Changed;
         Ref<const AssetRegistry>                 m_Registry;
         std::unordered_map<AssetID, Entry>       m_Entries;
+        std::set<SourceAssetID>                  m_Expected;
         std::deque<std::pair<AssetID, uint64_t>> m_Queue;
         std::vector<std::thread>                 m_Workers;
         uint64_t                                 m_NextTicket = 0;
