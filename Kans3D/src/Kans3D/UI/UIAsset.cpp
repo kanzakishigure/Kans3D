@@ -1,7 +1,9 @@
 #include "kspch.h"
 #include "UIAsset.h"
+#include <algorithm>
 #include <cmath>
 #include <functional>
+#include <map>
 #include <set>
 namespace Kans
 {
@@ -136,6 +138,18 @@ namespace Kans
                 w.Properties.remove("Color");
                 migrated.insert(w.ID);
             }
+            // Older UI Designer files say these two in words that nothing read.
+            const auto rename = [&](const char* before, bool when, const char* name, const char* value) {
+                if (!w.Properties.IsMap() || !w.Properties[before])
+                    return;
+                if (w.Properties[before].as<bool>(!when) == when && !w.Properties[name])
+                    w.Properties[name] = value;
+                w.Properties.remove(before);
+            };
+            if (w.Type == UIWidgetType::Text || w.Type == UIWidgetType::InputField)
+                rename("Wrap", false, "Overflow", "Overflow");
+            if (w.Type == UIWidgetType::InputField)
+                rename("Password", true, "ContentType", "Password");
             if (n["Children"])
             {
                 if (!n["Children"].IsSequence())
@@ -161,165 +175,111 @@ namespace Kans
                 n["Children"].push_back(WriteWidget(c));
             return n;
         }
+        using PropertyCheck = std::function<void(const UIWidget&, const std::string&, const YAML::Node&)>;
+        // Every property a widget can have, with the check of its value.
+        const std::map<std::string, PropertyCheck>& PropertyChecks()
+        {
+            static const auto checks = [] {
+                std::map<std::string, PropertyCheck> all;
+                const auto add = [&](std::initializer_list<const char*> names, PropertyCheck check) {
+                    for (const auto* name : names)
+                        all.emplace(name, check);
+                };
+                const auto choice = [&](const char* name, std::vector<std::string> values) {
+                    all.emplace(name, [values](const UIWidget&, const std::string& p, const YAML::Node& v) {
+                        const auto value = v.as<std::string>();
+                        if (std::find(values.begin(), values.end(), value) == values.end())
+                            throw std::runtime_error("Invalid " + p + ": " + value);
+                    });
+                };
+                add({"Interactable", "BlockPointer", "IsOn", "WholeNumbers", "Horizontal", "Vertical", "Inertia",
+                     "Multiline", "IgnoreLayout", "ControlWidth", "ControlHeight", "ForceExpandWidth",
+                     "ForceExpandHeight", "FitWidth", "FitHeight", "ClipChildren", "PreserveAspect"},
+                    [](const UIWidget&, const std::string&, const YAML::Node& v) { (void)v.as<bool>(); });
+                add({"Min", "Max", "Value", "Step", "WheelSpeed", "TransitionDuration", "Spacing", "MinWidth",
+                     "MinHeight", "PreferredWidth", "PreferredHeight", "FlexibleWidth", "FlexibleHeight"},
+                    [](const UIWidget&, const std::string& p, const YAML::Node& v) {
+                        if (!std::isfinite(v.as<float>()))
+                            throw std::runtime_error("Non-finite " + p);
+                    });
+                add({"CharacterLimit", "ConstraintCount"},
+                    [](const UIWidget&, const std::string& p, const YAML::Node& v) {
+                        if (v.as<int>() < 0)
+                            throw std::runtime_error("Negative " + p);
+                    });
+                add({"ScrollPosition", "CellSize", "ChildAlignment", "ShadowOffset"},
+                    [](const UIWidget&, const std::string& p, const YAML::Node& v) {
+                        if (!Finite({UIVec2(v), 0, 0}))
+                            throw std::runtime_error("Non-finite " + p);
+                    });
+                add({"Padding", "TextColor", "Color", "BackgroundColor", "UVRect", "Borders", "OutlineColor",
+                     "ShadowColor"},
+                    [](const UIWidget&, const std::string& p, const YAML::Node& v) {
+                        if (!Finite(UIVec4(v)))
+                            throw std::runtime_error("Non-finite " + p);
+                    });
+                add({"Opacity", "Size", "LineSpacing", "LetterSpacing", "OutlineWidth", "ShadowSoftness",
+                     "MinimumSize"},
+                    [](const UIWidget&, const std::string& p, const YAML::Node& v) {
+                        auto f = v.as<float>();
+                        if (!std::isfinite(f) || (p != "LetterSpacing" && f < 0) || (p == "Opacity" && f > 1))
+                            throw std::runtime_error("Invalid numeric property: " + p);
+                    });
+                add({"Group", "NavUp", "NavDown", "NavLeft", "NavRight", "Fill", "Check", "Handle", "Viewport",
+                     "Content", "Placeholder", "MaskCharacter", "Text", "Language"},
+                    [](const UIWidget&, const std::string&, const YAML::Node& v) { (void)v.as<std::string>(); });
+                const PropertyCheck reference = [](const UIWidget&, const std::string& p, const YAML::Node& v) {
+                    auto s = v.as<std::string>();
+                    if (!s.empty() && s != AssetID().ToString() && !AssetID::FromString(s).IsValid())
+                        throw std::runtime_error("Invalid asset reference: " + p);
+                };
+                add({"Texture", "Font", "UI"}, reference);
+                add({"States"}, [reference](const UIWidget& w, const std::string&, const YAML::Node& v) {
+                    if (!v.IsMap())
+                        throw std::runtime_error("States must be a map");
+                    for (auto state : v)
+                    {
+                        if (!state.second.IsMap())
+                            throw std::runtime_error("Visual state must be a map");
+                        if (state.second["Color"] && !Finite(UIVec4(state.second["Color"])))
+                            throw std::runtime_error("Non-finite state color");
+                        if (state.second["Texture"])
+                            reference(w, "Texture", state.second["Texture"]);
+                    }
+                });
+                add({"Overrides"}, [](const UIWidget&, const std::string&, const YAML::Node& v) {
+                    if (!v.IsMap())
+                        throw std::runtime_error("Overrides must be a map");
+                });
+                choice("Direction", {"LeftToRight", "RightToLeft", "BottomToTop", "TopToBottom"});
+                choice("Movement", {"Clamped", "Elastic"});
+                choice("ContentType", {"Any", "Integer", "Decimal", "Alphanumeric", "Password"});
+                choice("Layout", {"None", "Horizontal", "Vertical", "Grid"});
+                choice("Constraint", {"Columns", "Rows"});
+                choice("DrawMode", {"Simple", "Sliced", "Tiled"});
+                choice("HorizontalAlignment", {"Left", "Center", "Right"});
+                choice("VerticalAlignment", {"Top", "Center", "Bottom"});
+                choice("Overflow", {"Overflow", "Wrap", "Ellipsis", "ShrinkToFit"});
+                return all;
+            }();
+            return checks;
+        }
         void CheckProperty(const UIWidget& w, const std::string& p, const YAML::Node& v, bool strict)
         {
-            auto type = w.Type;
-            if (p == "Interactable" || p == "BlockPointer" || p == "IsOn" || p == "WholeNumbers" || p == "Horizontal" ||
-                p == "Vertical" || p == "Inertia" || p == "Multiline" || p == "IgnoreLayout" || p == "ControlWidth" ||
-                p == "ControlHeight" || p == "ForceExpandWidth" || p == "ForceExpandHeight" || p == "FitWidth" ||
-                p == "FitHeight")
-            {
-                v.as<bool>();
-                return;
-            }
-            if (p == "Min" || p == "Max" || p == "Value" || p == "Step" || p == "WheelSpeed" ||
-                p == "TransitionDuration" || p == "Spacing" || p == "MinWidth" || p == "MinHeight" ||
-                p == "PreferredWidth" || p == "PreferredHeight" || p == "FlexibleWidth" || p == "FlexibleHeight")
-            {
-                if (!std::isfinite(v.as<float>()))
-                    throw std::runtime_error("Non-finite " + p);
-                return;
-            }
-            if (p == "CharacterLimit" || p == "ConstraintCount")
-            {
-                if (v.as<int>() < 0)
-                    throw std::runtime_error("Negative " + p);
-                return;
-            }
-            if (p == "ScrollPosition" || p == "CellSize" || p == "ChildAlignment")
-            {
-                if (!Finite({UIVec2(v), 0, 0}))
-                    throw std::runtime_error("Non-finite " + p);
-                return;
-            }
-            if (p == "Padding")
-            {
-                if (!Finite(UIVec4(v)))
-                    throw std::runtime_error("Non-finite padding");
-                return;
-            }
-            if (p == "States")
-            {
-                if (!v.IsMap())
-                    throw std::runtime_error("States must be a map");
-                for (auto state : v)
-                {
-                    if (!state.second.IsMap())
-                        throw std::runtime_error("Visual state must be a map");
-                    if (state.second["Color"] && !Finite(UIVec4(state.second["Color"])))
-                        throw std::runtime_error("Non-finite state color");
-                    if (state.second["Texture"])
-                        CheckProperty(w, "Texture", state.second["Texture"], true);
-                }
-                return;
-            }
-            if (p == "Group" || p == "NavUp" || p == "NavDown" || p == "NavLeft" || p == "NavRight" || p == "Fill" ||
-                p == "Check" || p == "Handle" || p == "Viewport" || p == "Content" || p == "Placeholder" || p == "MaskCharacter")
-            {
-                v.as<std::string>();
-                return;
-            }
-
-            if (p == "TextColor" || p == "Color" || p == "BackgroundColor" || p == "UVRect" || p == "Borders" ||
-                p == "OutlineColor" || p == "ShadowColor")
-            {
-                if (!Finite(UIVec4(v)))
-                    throw std::runtime_error("Non-finite colour/vector");
-                return;
-            }
-            if (p == "ShadowOffset")
-            {
-                if (!Finite({UIVec2(v), 0, 0}))
-                    throw std::runtime_error("Non-finite offset");
-                return;
-            }
-            if (p == "Opacity" || p == "Size" || p == "LineSpacing" || p == "LetterSpacing" || p == "OutlineWidth" ||
-                p == "ShadowSoftness" || p == "MinimumSize")
-            {
-                auto f = v.as<float>();
-                if (!std::isfinite(f) || (p != "LetterSpacing" && f < 0) || (p == "Opacity" && f > 1))
-                    throw std::runtime_error("Invalid numeric property: " + p);
-                return;
-            }
-            if (p == "ClipChildren" || p == "PreserveAspect")
-            {
-                v.as<bool>();
-                return;
-            }
-            if (p == "Texture" || p == "Font" || p == "UI")
-            {
-                auto s = v.as<std::string>();
-                if (!s.empty() && s != AssetID().ToString() && !AssetID::FromString(s).IsValid())
-                    throw std::runtime_error("Invalid asset reference: " + p);
-                return;
-            }
-            if (p == "Text" || p == "Language")
-            {
-                v.as<std::string>();
-                return;
-            }
-            auto choice = [&](std::initializer_list<const char*> values) {
-                auto s = v.as<std::string>();
-                for (auto x : values)
-                    if (s == x)
-                        return;
-                throw std::runtime_error("Invalid " + p + ": " + s);
-            };
-            if (p == "Direction")
-            {
-                choice({"LeftToRight", "RightToLeft", "BottomToTop", "TopToBottom"});
-                return;
-            }
-            if (p == "Movement")
-            {
-                choice({"Clamped", "Elastic"});
-                return;
-            }
-            if (p == "ContentType")
-            {
-                choice({"Any", "Integer", "Decimal", "Alphanumeric", "Password"});
-                return;
-            }
-            if (p == "Layout")
-            {
-                choice({"None", "Horizontal", "Vertical", "Grid"});
-                return;
-            }
-            if (p == "Constraint")
-            {
-                choice({"Columns", "Rows"});
-                return;
-            }
-            if (p == "DrawMode")
-            {
-                choice({"Simple", "Sliced", "Tiled"});
-                return;
-            }
-            if (p == "HorizontalAlignment")
-            {
-                choice({"Left", "Center", "Right"});
-                return;
-            }
-            if (p == "VerticalAlignment")
-            {
-                choice({"Top", "Center", "Bottom"});
-                return;
-            }
-            if (p == "Overflow")
-            {
-                choice({"Overflow", "Wrap", "Ellipsis", "ShrinkToFit"});
-                return;
-            }
-            if (p == "Overrides" && type == UIWidgetType::UIInstance)
-            {
-                if (!v.IsMap())
-                    throw std::runtime_error("Overrides must be a map");
-                return;
-            }
-            if (strict)
+            const auto check = PropertyChecks().find(p);
+            if (check != PropertyChecks().end() && (p != "Overrides" || w.Type == UIWidgetType::UIInstance))
+                check->second(w, p, v);
+            else if (strict)
                 throw std::runtime_error("Unknown property: " + p);
         }
     } // namespace
+    std::vector<std::string> UIPropertyNames()
+    {
+        std::vector<std::string> names;
+        for (const auto& [name, check] : PropertyChecks())
+            names.push_back(name);
+        return names;
+    }
     std::variant<std::monostate, AssetError> ValidateUI(const UIData& d)
     {
         try

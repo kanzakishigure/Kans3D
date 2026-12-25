@@ -476,6 +476,7 @@ namespace Kans
             }
             case UIWidgetType::ScrollView: {
                 w                 = Make(type, named("ScrollView"), {400, 300});
+                w.Properties["Color"] = UIEncode(DefaultFill(type));
                 UIWidget viewport = Make(UIWidgetType::Panel, "Viewport", {0, 0});
                 viewport.ID       = id + 1;
                 Stretch(viewport);
@@ -490,11 +491,21 @@ namespace Kans
                 w.Properties["Content"]  = "Viewport/Content";
                 break;
             }
-            case UIWidgetType::InputField:
-                w                           = Make(type, named("InputField"), {320, 56});
-                w.Properties["Placeholder"] = "Enter text...";
+            case UIWidgetType::InputField: {
+                w = Make(type, named("InputField"), {320, 56});
+                w.Properties["Color"]       = UIEncode(DefaultFill(type));
+                w.Properties["Placeholder"] = "Placeholder";
                 w.Properties["Size"]        = 24;
+                // Shown while the field is empty.
+                UIWidget placeholder = Make(UIWidgetType::Text, "Placeholder", {0, 0});
+                placeholder.ID       = id + 1;
+                Stretch(placeholder);
+                placeholder.Properties["Text"]  = "Enter text...";
+                placeholder.Properties["Size"]  = 24;
+                placeholder.Properties["Color"] = UIEncode(glm::vec4(1, 1, 1, .45f));
+                w.Children.push_back(placeholder);
                 break;
+            }
             case UIWidgetType::UIInstance:
                 w = Make(type, named("UI"), {400, 300});
                 break;
@@ -1349,49 +1360,108 @@ namespace Kans
 
     void UIDesignerPanel::DrawProperties(UIWidget& w)
     {
+        // The name of a row is the name of the property. A row resets to `fallback`, which is what the property is while
+        // it is not set.
         bool       changed = false;
         auto&      props   = w.Properties;
+        const auto is      = [&](const char* name, const char* value, const char* fallback) {
+            return UIProperty<std::string>(w, name, fallback) == value;
+        };
         const auto number =
             [&](const char* name, float fallback, float speed, float lower, float upper, const char* format = "%.2f") {
                 float value = UIProperty<float>(w, name, fallback);
-                if (PropertyGrid::Float(name, value, speed, lower, upper, format))
+                if (PropertyGrid::Float(name, value, speed, lower, upper, format, &fallback))
                     props[name] = value, changed = true;
             };
+        // A number that comes from somewhere else (`from`) while it is not set.
+        const auto automatic = [&](const char* name, float from, float speed, const char* format, const char* hint) {
+            const bool set = props[name].IsDefined();
+            if (!PropertyGrid::Row(name, hint, set))
+                return;
+            float value = UIProperty<float>(w, name, from);
+            ImGui::PushID(name);
+            if (ImGui::DragFloat("##value", &value, speed, 0, 1e5f, set ? format : "Automatic", ImGuiSliderFlags_AlwaysClamp))
+                props[name] = value, changed = true;
+            if (PropertyGrid::RowReset(set))
+                props.remove(name), changed = true;
+            ImGui::PopID();
+        };
+        const auto numbers = [&](const char* name,
+                                 int         count,
+                                 glm::vec4   fallback,
+                                 float       speed,
+                                 float       lower,
+                                 float       upper,
+                                 const char* format,
+                                 const char* hint) {
+            glm::vec4  value = count == 2 ? glm::vec4(UIVec2(props[name], glm::vec2(fallback)), 0, 0) : UIVec4(props[name], fallback);
+            const bool modified = count == 2 ? glm::vec2(value) != glm::vec2(fallback) : value != fallback;
+            if (!PropertyGrid::Row(name, hint, modified))
+                return;
+            ImGui::PushID(name);
+            bool edited = ImGui::DragScalarN("##value",
+                                             ImGuiDataType_Float,
+                                             &value.x,
+                                             count,
+                                             speed,
+                                             &lower,
+                                             &upper,
+                                             format,
+                                             ImGuiSliderFlags_AlwaysClamp);
+            if (PropertyGrid::RowReset(modified))
+                value = fallback, edited = true;
+            ImGui::PopID();
+            if (edited)
+                props[name] = count == 2 ? UIEncode(glm::vec2(value)) : UIEncode(value), changed = true;
+        };
         const auto integer = [&](const char* name, int fallback, int lower, int upper) {
             int value = UIProperty<int>(w, name, fallback);
-            if (PropertyGrid::Int(name, value, lower, upper))
+            if (PropertyGrid::Int(name, value, lower, upper, &fallback))
                 props[name] = value, changed = true;
         };
         const auto flag = [&](const char* name, bool fallback) {
             bool value = UIProperty<bool>(w, name, fallback);
-            if (PropertyGrid::Checkbox(name, value))
+            if (PropertyGrid::Checkbox(name, value, &fallback))
                 props[name] = value, changed = true;
         };
-        const auto text = [&](const char* name, bool multiline = false) {
-            std::string value = UIProperty<std::string>(w, name, "");
-            if (!PropertyGrid::Row(name))
+        const auto text = [&](const char* name, const char* fallback = "", const char* hint = nullptr) {
+            std::string value    = UIProperty<std::string>(w, name, fallback);
+            const bool  modified = value != fallback;
+            if (!PropertyGrid::Row(name, hint, modified))
                 return;
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            const bool edited = multiline ? ImGui::InputTextMultiline((std::string("##") + name).c_str(),
-                                                                      &value,
-                                                                      {-FLT_MIN, ImGui::GetTextLineHeight() * 3.5f}) :
-                                            ImGui::InputText((std::string("##") + name).c_str(), &value);
+            ImGui::PushID(name);
+            bool edited = ImGui::InputText("##value", &value);
+            if (PropertyGrid::RowReset(modified))
+                value = fallback, edited = true;
+            ImGui::PopID();
             if (edited)
                 props[name] = value, changed = true;
         };
-        const auto color = [&](const char* name, glm::vec4 fallback) {
-            glm::vec4 value = UIVec4(props[name], fallback);
-            if (PropertyGrid::Color4(name, value))
+        // What the widget says: content, which has no default to go back to.
+        const auto content = [&](bool multiline) {
+            if (!PropertyGrid::Row("Text"))
+                return;
+            std::string value = UIProperty<std::string>(w, "Text", "");
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (multiline ? ImGui::InputTextMultiline("##Text", &value, {-FLT_MIN, ImGui::GetTextLineHeight() * 3.5f}) :
+                            ImGui::InputText("##Text", &value))
+                props["Text"] = value, changed = true;
+        };
+        const auto color = [&](const char* name, glm::vec4 fallback, std::optional<glm::vec4> reset = {}) {
+            glm::vec4       value = UIVec4(props[name], fallback);
+            const glm::vec4 back  = reset.value_or(fallback);
+            if (PropertyGrid::Color4(name, value, &back))
                 props[name] = UIEncode(value), changed = true;
         };
         const auto choice = [&](const char* name, std::initializer_list<const char*> options) {
             const auto               current = UIProperty<std::string>(w, name, *options.begin());
             std::vector<const char*> items(options);
-            int                      index = 0;
+            const int                fallback = 0;
+            int                      index    = 0;
             for (int i = 0; i < int(items.size()); ++i)
                 if (current == items[size_t(i)])
                     index = i;
-            if (PropertyGrid::Combo(name, items.data(), int(items.size()), index))
+            if (PropertyGrid::Combo(name, items.data(), int(items.size()), index, &fallback))
             {
                 if (std::string(name) == "Direction")
                     SetControlProperty(name, YAML::Node(items[size_t(index)]));
@@ -1401,7 +1471,7 @@ namespace Kans
         };
         const auto asset = [&](const char* name, AssetType type) {
             std::string value = UIProperty<std::string>(w, name, "");
-            if (AssetCombo(name, type, value))
+            if (AssetCombo(name, type, value, !value.empty()))
             {
                 if (value.empty())
                     props.remove(name);
@@ -1410,49 +1480,81 @@ namespace Kans
                 changed = true;
             }
         };
-        const auto part = [&](const char* key) {
-            if (!PropertyGrid::Row(key))
+        // One of the widgets of `list` by its path.
+        const auto widget = [&](const char* key, const std::vector<std::string>& list, const char* fallback, const char* hint) {
+            const auto current  = UIProperty<std::string>(w, key, fallback);
+            const bool modified = current != fallback;
+            if (!PropertyGrid::Row(key, hint, modified))
                 return;
-            auto current = UIProperty<std::string>(w, key, "");
+            const bool gone = !current.empty() && std::find(list.begin(), list.end(), current) == list.end();
+            const auto shown = current.empty() ? std::string("(none)") : gone ? current + "  (no such widget)" : current;
             ImGui::PushID(key);
-            if (ImGui::BeginCombo("##part", current.empty() ? "(none)" : current.c_str()))
+            if (ImGui::BeginCombo("##part", shown.c_str(), ImGuiComboFlags_HeightLarge))
             {
-                if (ImGui::Selectable("(none)", current.empty()))
+                Picker::Filter();
+                if (!*fallback && Picker::None("(none)", current.empty()))
                     SetControlProperty(key, YAML::Node(""));
-                const auto list = [&](auto&& self, const UIWidget& parent, const std::string& prefix) -> void {
-                    for (const auto& child : parent.Children)
-                    {
-                        auto path = prefix + child.Name;
-                        if (ImGui::Selectable(path.c_str(), path == current))
-                            SetControlProperty(key, YAML::Node(path));
-                        self(self, child, path + "/");
-                    }
-                };
-                list(list, w, "");
+                for (const auto& path : list)
+                    if (Picker::Matches(path) && Picker::Row(path.c_str(), path == current))
+                        SetControlProperty(key, YAML::Node(path));
                 ImGui::EndCombo();
             }
+            if (PropertyGrid::RowReset(modified))
+                SetControlProperty(key, YAML::Node(""));
             ImGui::PopID();
+        };
+        const auto part = [&](const char* key, const char* fallback = "") {
+            std::vector<std::string> list;
+            const auto               collect = [&](auto&& self, const UIWidget& parent, const std::string& prefix) -> void {
+                for (const auto& child : parent.Children)
+                {
+                    list.push_back(prefix + child.Name);
+                    self(self, child, list.back() + "/");
+                }
+            };
+            collect(collect, w, "");
+            widget(key, list, fallback, "A child of this widget");
+        };
+        // A picture or a plain colour; how the picture is laid out matters only with one.
+        const auto picture = [&](const char* tint, glm::vec4 fallback, std::optional<glm::vec4> reset = {}) {
+            color(tint, fallback, reset);
+            asset("Texture", AssetType::Texture);
+            bool pictured = !UIProperty<std::string>(w, "Texture", "").empty();
+            if (const auto states = std::as_const(props)["States"])
+                for (const auto& state : states)
+                    pictured |= state.second["Texture"].IsDefined();
+            if (!pictured)
+                return;
+            choice("DrawMode", {"Simple", "Sliced", "Tiled"});
+            if (is("DrawMode", "Sliced", "Simple"))
+                numbers("Borders", 4, glm::vec4(0), 0.5f, 0, 16384, "%.0f",
+                        "Left, top, right and bottom edge in pixels of the picture; they keep their size");
+            numbers("UVRect", 4, {0, 0, 1, 1}, 0.005f, -100, 100, "%.2f",
+                    "The part of the picture that is shown: left, bottom, right, top (the whole picture is 0, 0, 1, 1)");
+            flag("PreserveAspect", false);
         };
         const auto textStyle = [&]() {
             asset("Font", AssetType::Font);
             number("Size", 16, 0.5f, 1, 500, "%.0f px");
             choice("HorizontalAlignment", {"Left", "Center", "Right"});
             choice("VerticalAlignment", {"Top", "Center", "Bottom"});
-            flag("Wrap", true);
+            // An input field of one line scrolls sideways.
+            if (w.Type != UIWidgetType::InputField || UIProperty<bool>(w, "Multiline", false))
+            {
+                choice("Overflow", {"Wrap", "Overflow", "Ellipsis", "ShrinkToFit"});
+                if (is("Overflow", "ShrinkToFit", "Wrap"))
+                    number("MinimumSize", 4, 0.5f, 1, 500, "%.0f px");
+            }
             number("LineSpacing", 1, 0.01f, 0.1f, 5);
             // These are parts of the text's size, as in the Text component.
             using namespace SceneFields;
             number("LetterSpacing", 0, 0.005f, TextLetterSpacing.Lower, TextLetterSpacing.Upper, "%.3f em");
+            text("Language", "", "Language of the text (ja, zh-Hant, ...), for characters that languages write differently");
             number("OutlineWidth", 0, 0.002f, TextOutlineWidth.Lower, TextOutlineWidth.Upper, "%.3f em");
             color("OutlineColor", {0, 0, 0, 1});
             color("ShadowColor", {0, 0, 0, 0});
-            glm::vec2 offset = UIVec2(props["ShadowOffset"]);
-            if (PropertyGrid::Row("ShadowOffset", "To the right and up, in em (parts of the text's size)"))
-            {
-                ImGui::SetNextItemWidth(-FLT_MIN);
-                if (ImGui::DragFloat2("##shadowOffset", &offset.x, 0.002f, -1.0f, 1.0f, "%.3f em", ImGuiSliderFlags_AlwaysClamp))
-                    props["ShadowOffset"] = UIEncode(offset), changed = true;
-            }
+            numbers("ShadowOffset", 2, glm::vec4(0), 0.002f, -1, 1, "%.3f em",
+                    "To the right and up, in em (parts of the text's size)");
             number("ShadowSoftness", 0, 0.002f, TextShadowSoftness.Lower, TextShadowSoftness.Upper, "%.3f em");
         };
         if (PropertyGrid::BeginGroup(TypeName(w.Type)))
@@ -1464,51 +1566,61 @@ namespace Kans
                     asset("Texture", AssetType::Texture);
                     break;
                 case UIWidgetType::Image:
-                    color("Color", {1, 1, 1, 1});
-                    asset("Texture", AssetType::Texture);
-                    flag("PreserveAspect", false);
+                    picture("Color", glm::vec4(1));
                     break;
                 case UIWidgetType::Text:
-                    text("Text", true);
+                    content(true);
                     color("Color", {1, 1, 1, 1});
                     textStyle();
                     break;
                 case UIWidgetType::Button:
-                    color("Color", DefaultFill(w.Type));
-                    asset("Texture", AssetType::Texture);
-                    flag("Interactable", true);
+                    picture("Color", glm::vec4(1), DefaultFill(w.Type));
                     break;
                 case UIWidgetType::Toggle:
                     flag("IsOn", false);
-                    text("Group");
+                    text("Group", "", "Of the toggles with the same group one is on");
                     part("Check");
-                    color("Color", DefaultFill(w.Type));
-                    flag("Interactable", true);
+                    picture("Color", glm::vec4(1), DefaultFill(w.Type));
                     break;
                 case UIWidgetType::Slider:
                     number("Min", 0, 0.01f, -1e6f, 1e6f);
                     number("Max", 1, 0.01f, -1e6f, 1e6f);
                     number("Value", 0, 0.01f, -1e6f, 1e6f);
                     flag("WholeNumbers", false);
+                    automatic("Step",
+                              UIProperty<bool>(w, "WholeNumbers", false) ?
+                                  1.0f :
+                                  (UIProperty<float>(w, "Max", 1) - UIProperty<float>(w, "Min", 0)) / 10,
+                              0.01f,
+                              "%.3f",
+                              "How far an arrow key moves the value; a tenth of the range (1 for whole numbers) while it is "
+                              "not set");
                     choice("Direction", {"LeftToRight", "RightToLeft", "BottomToTop", "TopToBottom"});
                     part("Fill");
                     part("Handle");
-                    flag("Interactable", true);
+                    picture("Color", glm::vec4(1), glm::vec4(0)); // Its track is a child.
                     break;
                 case UIWidgetType::ScrollView:
-                    text("Viewport");
-                    text("Content");
+                    part("Viewport");
+                    part("Content", "Content");
                     flag("Horizontal", false);
                     flag("Vertical", true);
+                    numbers("ScrollPosition", 2, glm::vec4(0), 0.005f, 0, 1, "%.2f",
+                            "Where it starts: 0, 0 is the left and the top, 1, 1 the right and the bottom");
+                    choice("Movement", {"Clamped", "Elastic"});
+                    flag("Inertia", false);
                     number("WheelSpeed", 30, 1, 0, 1000);
+                    picture("Color", glm::vec4(1), DefaultFill(w.Type));
                     break;
                 case UIWidgetType::InputField:
-                    text("Text");
-                    text("Placeholder");
+                    content(UIProperty<bool>(w, "Multiline", false));
+                    part("Placeholder");
                     integer("CharacterLimit", 0, 0, 100000);
                     flag("Multiline", false);
-                    flag("Password", false);
-                    color("Color", DefaultFill(w.Type));
+                    choice("ContentType", {"Any", "Integer", "Decimal", "Alphanumeric", "Password"});
+                    if (is("ContentType", "Password", "Any"))
+                        text("MaskCharacter", reinterpret_cast<const char*>(u8"\u25CF"), "Shown instead of each character");
+                    picture("Color", glm::vec4(1), DefaultFill(w.Type));
                     color("TextColor", {1, 1, 1, 1});
                     textStyle();
                     break;
@@ -1516,9 +1628,34 @@ namespace Kans
                     asset("UI", AssetType::UI);
                     break;
             }
+            if (w.Type != UIWidgetType::UIInstance)
+                flag("Interactable", UIInteractive(w.Type));
             PropertyGrid::EndGroup();
         }
-        if (UIInteractive(w.Type) && w.Type != UIWidgetType::ScrollView && PropertyGrid::BeginGroup("States"))
+        const auto selectable = [](const UIWidget& other) {
+            return UIProperty<bool>(other, "Interactable", UIInteractive(other.Type));
+        };
+        // The arrow keys move the value of a slider and the caret of an input field instead.
+        if (selectable(w) && w.Type != UIWidgetType::Slider && w.Type != UIWidgetType::InputField &&
+            PropertyGrid::BeginGroup("Navigation", nullptr, nullptr, false))
+        {
+            std::vector<std::string> list;
+            const auto collect = [&](auto&& self, const std::vector<UIWidget>& widgets, const std::string& prefix) -> void {
+                for (const auto& other : widgets)
+                {
+                    const auto path = prefix + other.Name;
+                    if (other.ID != w.ID && selectable(other))
+                        list.push_back(path);
+                    self(self, other.Children, path + "/");
+                }
+            };
+            collect(collect, m_Data.Widgets, "");
+            for (const auto* key : {"NavUp", "NavDown", "NavLeft", "NavRight"})
+                widget(key, list, "", "The widget that this arrow key goes to; the nearest one in that direction without it");
+            PropertyGrid::EndGroup();
+        }
+        if (selectable(w) && w.Type != UIWidgetType::ScrollView && w.Type != UIWidgetType::UIInstance &&
+            PropertyGrid::BeginGroup("States"))
         {
             number("TransitionDuration", 0, 0.01f, 0, 2, "%.2f s");
             const glm::vec4 white(1);
@@ -1538,14 +1675,56 @@ namespace Kans
             }
             PropertyGrid::EndGroup();
         }
-        // Children placed by a layout instead of their own rectangles.
-        if (PropertyGrid::BeginGroup("Layout", nullptr, nullptr, props["Layout"].IsDefined()))
+        // Children placed by a layout instead of their own rectangles, and what the widget says to the layout it is in.
+        UIWidget* parent = nullptr;
+        Find(w.ID, nullptr, &parent);
+        const auto layout  = UIProperty<std::string>(w, "Layout", "None");
+        const auto outside = parent ? UIProperty<std::string>(*parent, "Layout", "None") : std::string("None");
+        const auto fits    = [](const UIWidget& of) {
+            return UIProperty<bool>(of, "FitWidth", false) || UIProperty<bool>(of, "FitHeight", false);
+        };
+        const bool lines = layout == "Horizontal" || layout == "Vertical", inLines = outside == "Horizontal" || outside == "Vertical";
+        if (PropertyGrid::BeginGroup("Layout", nullptr, nullptr, props["Layout"].IsDefined() || outside != "None"))
         {
             choice("Layout", {"None", "Horizontal", "Vertical", "Grid"});
-            number("Spacing", 0, 0.5f, 0, 1000, "%.0f px");
+            if (layout != "None" || fits(w))
+                numbers("Padding", 4, glm::vec4(0), 0.5f, 0, 10000, "%.0f", "Left, top, right and bottom, in pixels");
+            if (layout != "None")
+            {
+                number("Spacing", 0, 0.5f, 0, 1000, "%.0f px");
+                numbers("ChildAlignment", 2, glm::vec4(0), 0.01f, 0, 1, "%.2f",
+                        "Where the children are in the space that is left: 0, 0 is the left and the top, 0.5, 0.5 the middle, "
+                        "1, 1 the right and the bottom");
+            }
+            if (layout == "Grid")
+            {
+                choice("Constraint", {"Columns", "Rows"});
+                integer("ConstraintCount", 1, 1, 1000);
+                numbers("CellSize", 2, glm::vec4(100), 0.5f, 0, 10000, "%.0f px", "Width and height of a child");
+            }
+            if (lines)
+            {
+                flag("ControlWidth", true);
+                flag("ControlHeight", true);
+                flag("ForceExpandWidth", false);
+                flag("ForceExpandHeight", false);
+            }
             flag("FitWidth", false);
             flag("FitHeight", false);
-            flag("IgnoreLayout", false);
+            if (inLines || fits(w))
+            {
+                number("MinWidth", 0, 0.5f, 0, 1e5f, "%.0f px");
+                number("MinHeight", 0, 0.5f, 0, 1e5f, "%.0f px");
+                automatic("PreferredWidth", w.Rect.Size.x, 0.5f, "%.0f px", "The size of what is in it while it is not set");
+                automatic("PreferredHeight", w.Rect.Size.y, 0.5f, "%.0f px", "The size of what is in it while it is not set");
+            }
+            if (inLines)
+            {
+                number("FlexibleWidth", 0, 0.01f, 0, 1000);
+                number("FlexibleHeight", 0, 0.01f, 0, 1000);
+            }
+            if (parent && (outside != "None" || fits(*parent)))
+                flag("IgnoreLayout", false);
             PropertyGrid::EndGroup();
         }
         if (PropertyGrid::BeginGroup("Display", nullptr, nullptr, false))

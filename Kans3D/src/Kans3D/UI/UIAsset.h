@@ -100,6 +100,8 @@ namespace Kans
     std::string                              DumpUISource(const UIData&);
     std::variant<std::monostate, AssetError> ValidateUI(const UIData&);
     std::map<AssetID, AssetType>             UIDependencies(const UIData&);
+    // Every property that the widgets know (the UI Designer has a row for each).
+    std::vector<std::string>                 UIPropertyNames();
     // Applies a typed property (or common Visible/Enabled/Rect); reports invalid names/values.
     std::variant<std::monostate, AssetError> UISetProperty(UIWidget&, const std::string&, const YAML::Node&);
     TextLayoutRequest                        UITextRequest(const UIWidget&, glm::vec2 size, float pixelScale);
