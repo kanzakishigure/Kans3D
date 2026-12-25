@@ -9,6 +9,7 @@
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
+#include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/Audio/AudioSpatialEditing.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
@@ -211,7 +212,7 @@ namespace Kans
             if (Scene* scene = m_Scene ? m_Scene() : nullptr)
                 if (Entity entity = scene->GetEntityByUUID(UUID(owner.Entity)))
                 {
-                    std::snprintf(out, size, "%s", entity.GetComponent<TagComponent>().Tag.c_str());
+                    std::snprintf(out, size, "%s", EntityLabel(entity).c_str());
                     return;
                 }
             std::snprintf(out, size, "Entity %" PRIu64, owner.Entity);

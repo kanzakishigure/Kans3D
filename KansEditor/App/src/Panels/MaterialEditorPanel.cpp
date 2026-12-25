@@ -145,7 +145,7 @@ namespace Kans
         m_Dirty = m_CommittedText != m_SavedText;
     }
 
-    void MaterialEditorPanel::Create(const std::filesystem::path& directory)
+    void MaterialEditorPanel::Create(const std::filesystem::path& directory, const std::string& stem)
     {
         if (m_Service && m_Service->IsReadOnly(directory))
         {
@@ -155,7 +155,7 @@ namespace Kans
         std::filesystem::path file;
         for (int index = 0; index < 1000; ++index)
         {
-            file = directory / ("NewMaterial" + (index ? std::to_string(index) : std::string()) + ".material");
+            file = directory / std::filesystem::u8path(stem + (index ? std::to_string(index) : std::string()) + ".material");
             std::error_code error;
             if (!std::filesystem::exists(file, error))
                 break;
@@ -469,47 +469,26 @@ namespace Kans
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::BeginCombo("##texture", preview.c_str(), ImGuiComboFlags_HeightLarge))
         {
-            if (ImGui::IsWindowAppearing())
-            {
-                m_TextureFilter.clear();
-                ImGui::SetKeyboardFocusHere();
-            }
-            char filter[256] = {};
-            m_TextureFilter.copy(filter, sizeof(filter) - 1);
-            ImGui::SetNextItemWidth(-1);
-            if (ImGui::InputTextWithHint("##filter", "Search", filter, sizeof(filter)))
-                m_TextureFilter = filter;
-            std::string needle(m_TextureFilter);
-            std::transform(needle.begin(), needle.end(), needle.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
-
+            Picker::Filter();
             std::vector<const EditorAssetChoice*> matches;
             for (const auto& choice : m_Choices)
-            {
-                if (choice.Type != AssetType::Texture)
-                    continue;
-                std::string haystack(choice.Name);
-                std::transform(haystack.begin(), haystack.end(), haystack.begin(), [](unsigned char c) {
-                    return static_cast<char>(std::tolower(c));
-                });
-                if (haystack.find(needle) != std::string::npos)
+                if (choice.Type == AssetType::Texture && Picker::Matches(choice.Name))
                     matches.push_back(&choice);
-            }
-            if (ImGui::Selectable("(none)", !current.IsValid()))
+            if (Picker::None("(none)", !current.IsValid()))
                 SetTexture(name, {});
             // Only visible rows load thumbnails.
             constexpr float  Row = 28.0f;
             ImGuiListClipper clipper;
             clipper.Begin(static_cast<int>(matches.size()), Row + ImGui::GetStyle().ItemSpacing.y);
+            if (!matches.empty())
+                clipper.IncludeItemByIndex(0); // Enter picks it also while the list is scrolled.
             while (clipper.Step())
                 for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
                 {
                     const auto& choice = *matches[i];
                     ImGui::PushID(i);
                     const float start = ImGui::GetCursorPosX();
-                    if (ImGui::Selectable(
-                            "##choice", choice.ID == current, ImGuiSelectableFlags_AllowOverlap, {0, Row}))
+                    if (Picker::Row("##choice", choice.ID == current, ImGuiSelectableFlags_AllowOverlap, {0, Row}))
                     {
                         AssetChoiceImport::Get().Use(choice);
                         SetTexture(name, choice.ID);
@@ -684,6 +663,7 @@ namespace Kans
 
     bool MaterialEditorPanel::OverrideMarker(bool overridden)
     {
+        ImGui::AlignTextToFramePadding(); // On the line of the label and of the value's text.
         ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
         ImGui::PushStyleColor(ImGuiCol_Text,
                               overridden ? ImVec4(0.35f, 0.7f, 1.0f, 1.0f) : ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));

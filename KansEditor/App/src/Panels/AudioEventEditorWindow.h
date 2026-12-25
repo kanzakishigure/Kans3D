@@ -26,11 +26,14 @@ namespace Kans
             return AudioEventEditorPanel::Open(file);
         }
         // A new event to be written in `directory`; until then its tab names `pending` (no file on disk) and `name`.
-        void BeginNew(const std::filesystem::path& directory, std::filesystem::path pending, std::string name)
+        void BeginNew(const std::filesystem::path& directory,
+                      const std::string&           stem,
+                      std::filesystem::path        pending,
+                      std::string                  name)
         {
             m_Requested = std::move(pending);
             m_Name      = std::move(name);
-            AudioEventEditorPanel::OpenNew(directory);
+            AudioEventEditorPanel::OpenNew(directory, stem);
         }
         bool IsLoaded() const { return IsOpen(); }
 
@@ -108,7 +111,7 @@ namespace Kans
         AudioEventDocument* OpenInBackground(const std::filesystem::path& file);
         // A new event in a tab of its own ("New Audio Event"): its first valid Save writes NewAudioEvent*.audioevent in
         // `directory` and the tab becomes that file's document. Closed untouched, it asks nothing.
-        AudioEventDocument* OpenNew(const std::filesystem::path& directory);
+        AudioEventDocument* OpenNew(const std::filesystem::path& directory, const std::string& stem = "NewAudioEvent");
         const std::string&  LastError() const { return m_LastError; }
         AudioEventDocument* Find(const std::filesystem::path& file) const;
         // Each open document, in either host.

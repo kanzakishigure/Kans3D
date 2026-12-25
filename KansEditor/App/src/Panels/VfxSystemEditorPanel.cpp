@@ -13,7 +13,9 @@
 #include "UI/CurveEditor.h"
 #include "UI/EditorIcons.h"
 #include "UI/GradientEditor.h"
+#include "UI/NumberField.h"
 #include "UI/PropertyGrid.h"
+#include "UI/VfxChoice.h"
 
 namespace Kans
 {
@@ -111,34 +113,18 @@ namespace Kans
         ImGui::SetNextItemWidth(width);
         if (ImGui::BeginCombo("##asset", preview.c_str(), ImGuiComboFlags_HeightLarge))
         {
-            if (ImGui::IsWindowAppearing())
-            {
-                m_AssetFilter.clear();
-                ImGui::SetKeyboardFocusHere();
-            }
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::InputTextWithHint("##filter", ICON_FA_MAGNIFYING_GLASS "  Filter", &m_AssetFilter);
-            if (ImGui::Selectable("None", !asset.IsValid()) && asset.IsValid())
+            Picker::Filter();
+            if (Picker::None("None", !asset.IsValid()) && asset.IsValid())
                 asset = {}, changed = true;
-            std::string needle = m_AssetFilter;
-            std::transform(needle.begin(), needle.end(), needle.begin(), [](unsigned char c) { return char(std::tolower(c)); });
             if (m_AssetChoices)
                 for (const auto& choice : m_AssetChoices())
-                {
-                    if (choice.Type != type)
-                        continue;
-                    std::string name = choice.Name;
-                    std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-                    if (!needle.empty() && name.find(needle) == std::string::npos)
-                        continue;
-                    const bool selected = choice.ID == asset;
-                    if (AssetChoiceRow(choice, selected) && !selected)
-                        asset = choice.ID, changed = true;
-                }
-            AssetFileRows(type, [&](std::string name) {
-                std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-                return needle.empty() || name.find(needle) != std::string::npos;
-            });
+                    if (choice.Type == type && Picker::Matches(choice.Name))
+                    {
+                        const bool selected = choice.ID == asset;
+                        if (AssetChoiceRow(choice, selected) && !selected)
+                            asset = choice.ID, changed = true;
+                    }
+            AssetFileRows(type, Picker::Matches);
             ImGui::EndCombo();
         }
         if (ImGui::IsItemHovered())
@@ -172,7 +158,7 @@ namespace Kans
         }
         Refresh();
         m_IsOpen     = true;
-        m_Framed     = false;
+        m_Overview.Refit();
         m_Status     = m_Document.ReadOnly() ? "Built-in template: read-only." : "";
         const auto& s = m_Document.Data();
         m_Selected = m_Document.GetMode() == Mode::Emitter ? std::string(EmitterModeHandle) :
@@ -201,6 +187,17 @@ namespace Kans
     {
         m_Library.Load(m_ProjectModules ? m_ProjectModules() : std::vector<std::pair<AssetID, fs::path>> {});
         m_Context.Modules = &m_Library;
+    }
+
+    void VfxSystemEditorPanel::RefreshAssets()
+    {
+        Refresh();
+        if (m_Compile.valid())
+            m_DiscardCompile = true;
+        else if (m_CompileFailure.empty())
+            return;
+        m_CompiledRevision = size_t(-1);
+        m_PreviewKey       = {size_t(-1), 0};
     }
 
     NodeCanvas::Graph VfxSystemEditorPanel::BuildOverview() const
@@ -558,12 +555,13 @@ namespace Kans
             m_PendingRevision = m_SeenRevision;
             m_PendingSystem   = m_Document.Data();
             m_Compile         = std::async(std::launch::async, [system = m_Document.Data(), modules = m_Library.Resolver(),
-                                                        emitters = m_Context.ResolveEmitter(), gate = m_CompileGate] {
+                                                        emitters = m_Context.ResolveEmitter(), meshes = m_Context.Meshes,
+                                                        skeletons = m_Context.Skeletons, gate = m_CompileGate] {
                 if (gate)
                     gate();
                 try
                 {
-                    return Vfx::Compile(system, emitters, modules);
+                    return Vfx::Compile(system, emitters, modules, {}, meshes, skeletons);
                 }
                 catch (const std::exception& e)
                 {
@@ -614,10 +612,11 @@ namespace Kans
         {
             m_PreviewCompileKey = key;
             m_PreviewCompile    = std::async(std::launch::async, [system = m_Preview->Masked(m_CompiledSystem),
-                                                               modules = m_Library.Resolver(), emitters = m_Context.ResolveEmitter()] {
+                                                               modules = m_Library.Resolver(), emitters = m_Context.ResolveEmitter(),
+                                                               meshes = m_Context.Meshes, skeletons = m_Context.Skeletons] {
                 try
                 {
-                    return Vfx::Compile(system, emitters, modules);
+                    return Vfx::Compile(system, emitters, modules, {}, meshes, skeletons);
                 }
                 catch (const std::exception& e)
                 {
@@ -875,6 +874,7 @@ namespace Kans
             ImGui::TextColored(palette.Danger, ICON_FA_TRIANGLE_EXCLAMATION "  %zu error%s", errors, errors == 1 ? "" : "s");
         else
             ImGui::TextColored(palette.Success, warnings ? "Compiles (%zu warnings)" : "Compiles", warnings);
+        UpdateSavedStatus(m_Service, m_Document.File(), m_Status);
         if (!m_Status.empty())
         {
             ImGui::SameLine();
@@ -885,13 +885,12 @@ namespace Kans
     void VfxSystemEditorPanel::DrawOverview(float width, float height)
     {
         const auto graph = BuildOverview();
-        if (!m_Framed)
-        {
-            auto& view = m_Overview.GetView();
-            view.Size  = {width, height};
-            m_Overview.FrameAll(graph);
-            m_Framed = true;
-        }
+        // The first emitter of an empty system comes into view too.
+        const size_t emitters = m_Document.Data().Emitters.size();
+        if (emitters && !m_ShownEmitters)
+            m_Overview.Refit();
+        m_ShownEmitters = emitters;
+        m_Overview.Fit(graph, {width, height});
         NodeCanvas::Draw("##overview", graph, m_Overview, *this, {width, height});
         // A single selected node chooses the stack.
         const auto& selection = m_Overview.Selection();
@@ -904,26 +903,16 @@ namespace Kans
         using Vfx::Type;
         ImGui::PushID(id);
         bool changed = false;
-        if (spec && kind == Type::Int && !spec->EnumNames.empty())
-        {
-            const auto& names = spec->EnumNames;
-            int         index = std::clamp(value.Integer, 0, int(names.size()) - 1);
-            if (ImGui::BeginCombo("##e", names[size_t(index)].c_str()))
-            {
-                for (size_t k = 0; k < names.size(); ++k)
-                    if (ImGui::Selectable(names[k].c_str(), int(k) == value.Integer))
-                        value.Integer = int(k), changed = true;
-                ImGui::EndCombo();
-            }
-        }
+        if (spec && !spec->EnumNames.empty())
+            changed = VfxChoice::Combo("##e", value, spec->EnumNames);
         else
             switch (kind)
             {
                 case Type::Float:
                     if (spec && spec->Range)
-                        changed = ImGui::SliderFloat("##v", &value.Data.x, spec->Range->x, spec->Range->y, "%.3g");
+                        changed = NumberField::Slider("##v", &value.Data.x, spec->Range->x, spec->Range->y);
                     else
-                        changed = ImGui::DragFloat("##v", &value.Data.x, 0.01f, 0, 0, "%.3g");
+                        changed = NumberField::Drag("##v", &value.Data.x);
                     if (changed)
                         value.Data = glm::vec4(value.Data.x);
                     break;
@@ -941,15 +930,15 @@ namespace Kans
                     break;
                 }
                 case Type::Vec2:
-                    changed = ImGui::DragFloat2("##v", &value.Data.x, 0.01f, 0, 0, "%.3g");
+                    changed = NumberField::Drag("##v", &value.Data.x, 2);
                     break;
                 case Type::Vec3:
                 case Type::Position:
-                    changed = ImGui::DragFloat3("##v", &value.Data.x, 0.01f, 0, 0, "%.3g");
+                    changed = NumberField::Drag("##v", &value.Data.x, 3);
                     break;
                 case Type::Vec4:
                 case Type::Quat:
-                    changed = ImGui::DragFloat4("##v", &value.Data.x, 0.01f, 0, 0, "%.3g");
+                    changed = NumberField::Drag("##v", &value.Data.x, 4);
                     break;
                 case Type::Color:
                     changed = ImGui::ColorEdit4("##v", &value.Data.x, ImGuiColorEditFlags_Float);
@@ -1210,7 +1199,7 @@ namespace Kans
         using EditorTheme::Px;
         const auto& palette = EditorTheme::Colors();
         const auto* info    = m_Library.Find(use.Script);
-        const auto  name    = info ? info->Name : m_Library.NameOf(use.Script);
+        const auto  name    = info ? ShownName(info->Name) : m_Library.NameOf(use.Script);
         const auto  origin  = ModuleOrigin(h, use.Guid);
         const auto  handle  = h.Guid;
         ImGui::PushID(use.Guid.c_str());
@@ -1353,7 +1342,7 @@ namespace Kans
             path.push_back(spec.Name);
             const auto current    = GetInput(use, path);
             const bool overridden = depth == 0 && InputOverridden(h, use.Guid, spec.Name);
-            const bool modified   = LayerOf(h) == Layer::Own || ModuleOrigin(h, use.Guid) == Origin::Added ? current.has_value() : overridden;
+            const bool modified   = LayerOf(h) == Layer::Own || ModuleOrigin(h, use.Guid) == Origin::Added ? InputModified(module, spec.Name, current) : overridden;
             ImGui::PushID(spec.Name.c_str());
             std::string error;
             for (const auto& d : m_Diagnostics)
@@ -1361,7 +1350,7 @@ namespace Kans
                     ((depth == 0 && d.Input == spec.Name && d.Nested.empty()) ||
                      (depth == 1 && !prefix.empty() && d.Input == prefix[0] && d.Nested == spec.Name)))
                     error = d.Message;
-            const std::string label = (error.empty() ? "" : ICON_FA_CIRCLE_EXCLAMATION " ") + Short(spec.Name);
+            const std::string label = (error.empty() ? "" : ICON_FA_CIRCLE_EXCLAMATION " ") + ShownName(spec.Name);
             if (PropertyGrid::Row(label.c_str(), error.empty() ? Vfx::TypeName(spec.Kind) : error.c_str(), modified))
             {
                 const bool highlighted = m_Highlight.Use == use.Guid && m_Highlight.Input == spec.Name && m_Now < m_Highlight.Until;
@@ -1388,7 +1377,7 @@ namespace Kans
                 }
                 else if (current && current->Kind == Vfx::InputKind::DynamicInput)
                 {
-                    if (ImGui::Button(("f(x)  " + m_Library.NameOf(current->Script)).c_str(), {width, 0}))
+                    if (ImGui::Button(("f(x)  " + ShownName(m_Library.NameOf(current->Script))).c_str(), {width, 0}))
                         ImGui::OpenPopup("##inputmenu");
                 }
                 else if (info.Interface == "Curve" || info.Interface == "Gradient")
@@ -1441,13 +1430,13 @@ namespace Kans
                 {
                     auto binding = current && current->Kind == Vfx::InputKind::DataInterface ? current->Interface : Vfx::InterfaceBinding {};
                     binding.Kind = "Grid3D";
-                    std::string label2 = binding.Source.empty() ? "Choose a grid" : Short(binding.Source) + " · " + binding.Channel;
+                    std::string label2 = binding.Source.empty() ? "Choose a grid" : ShownName(binding.Source) + " · " + binding.Channel;
                     if (ImGui::BeginCombo("##grid", label2.c_str()))
                     {
                         for (const auto& [name, grid] : e.DataInterfaces)
                             if (grid.Kind == "Grid3D")
                                 for (const auto& attribute : grid.GridAttributes)
-                                    if (ImGui::Selectable((Short(name) + " · " + attribute.Name).c_str(),
+                                    if (ImGui::Selectable((ShownName(name) + " · " + attribute.Name).c_str(),
                                                           binding.Source == name && binding.Channel == attribute.Name))
                                     {
                                         auto chosen        = grid;
@@ -1541,7 +1530,8 @@ namespace Kans
                         if (ImGui::Button((spaceSpec->EnumNames[size_t(std::clamp(spaceValue, 0, 1))] + "##space").c_str(), {Px(60.0f), 0}))
                         {
                             Vfx::Input input;
-                            input.Literal = Vfx::Value::Int(1 - std::clamp(spaceValue, 0, 1));
+                            input.Literal         = Vfx::Value::Int(1 - std::clamp(spaceValue, 0, 1));
+                            input.Literal.Kind    = spaceSpec->Kind;
                             set(spacePath, input, false);
                         }
                     }
@@ -1596,7 +1586,7 @@ namespace Kans
             if (current && current->Kind == Vfx::InputKind::DynamicInput && depth < 6)
                 if (const auto* nested = m_Library.Find(current->Script))
                 {
-                    if (PropertyGrid::BeginGroup(("f(x) " + nested->Name).c_str()))
+                    if (PropertyGrid::BeginGroup(("f(x) " + ShownName(nested->Name)).c_str()))
                     {
                         DrawInputs(h, e, ref, use, nested->Data, path, depth + 1);
                         PropertyGrid::EndGroup();
@@ -1731,14 +1721,14 @@ namespace Kans
                 if (PropertyGrid::Row("Iterate over", "Particles, or every cell of a Grid3D data interface"))
                 {
                     ImGui::SetNextItemWidth(-FLT_MIN);
-                    const std::string current = stage.Source == Vfx::IterationSource::Particles ? "Particles" : "Grid3D " + Short(stage.DataInterface);
+                    const std::string current = stage.Source == Vfx::IterationSource::Particles ? "Particles" : "Grid3D " + ShownName(stage.DataInterface);
                     if (ImGui::BeginCombo("##source", current.c_str()))
                     {
                         if (ImGui::Selectable("Particles", stage.Source == Vfx::IterationSource::Particles))
                             settings.Source = Vfx::IterationSource::Particles, edit(false);
                         for (const auto& [diName, binding] : e.DataInterfaces)
                             if (binding.Kind == "Grid3D" &&
-                                ImGui::Selectable(("Grid3D " + Short(diName)).c_str(), stage.DataInterface == diName))
+                                ImGui::Selectable(("Grid3D " + ShownName(diName)).c_str(), stage.DataInterface == diName))
                                 settings.Source = Vfx::IterationSource::DataInterface, settings.DataInterface = diName, edit(false);
                         ImGui::EndCombo();
                     }
@@ -1786,7 +1776,7 @@ namespace Kans
                     return AddSimulationStage(x, c, handle, "ParticleStage", Vfx::IterationSource::Particles, {}, 1);
                 });
             for (const auto& [diName, binding] : e.DataInterfaces)
-                if (binding.Kind == "Grid3D" && ImGui::MenuItem(("Over grid " + Short(diName)).c_str()))
+                if (binding.Kind == "Grid3D" && ImGui::MenuItem(("Over grid " + ShownName(diName)).c_str()))
                     Apply([&](Vfx::System& x, const Context& c) {
                         return AddSimulationStage(x, c, handle, "GridStage", Vfx::IterationSource::DataInterface, diName, 1);
                     });
@@ -2009,7 +1999,7 @@ namespace Kans
         ImGui::TextDisabled("drag one onto an input to link it");
         const auto row = [&](const ParameterInfo& p) {
             ImGui::PushID(p.Name.c_str());
-            ImGui::Selectable(Short(p.Name).c_str(), false, ImGuiSelectableFlags_AllowOverlap, {Px(150.0f), 0});
+            ImGui::Selectable(ShownName(p.Name).c_str(), false, ImGuiSelectableFlags_AllowOverlap, {Px(150.0f), 0});
             if (ImGui::BeginDragDropSource())
             {
                 ImGui::SetDragDropPayload(ParameterPayload, p.Name.data(), p.Name.size());
@@ -2145,7 +2135,7 @@ namespace Kans
         for (const auto& [name, binding] : e.DataInterfaces)
         {
             ImGui::PushID(name.c_str());
-            if (PropertyGrid::BeginGroup((Short(name) + " \xC2\xB7 " + binding.Kind).c_str(), nullptr, nullptr, false))
+            if (PropertyGrid::BeginGroup((ShownName(name) + " \xC2\xB7 " + binding.Kind).c_str(), nullptr, nullptr, false))
             {
                 auto       b    = binding;
                 const auto edit = [&](bool continuous) {
@@ -2266,7 +2256,7 @@ namespace Kans
                 catch (const std::exception&)
                 {}
             if (!d.Input.empty())
-                where += " \xE2\x80\xBA " + Short(d.Input) + (d.Nested.empty() ? "" : " \xE2\x80\xBA " + Short(d.Nested));
+                where += " \xE2\x80\xBA " + ShownName(d.Input) + (d.Nested.empty() ? "" : " \xE2\x80\xBA " + ShownName(d.Nested));
             ImGui::PushID(int(i));
             ImGui::PushStyleColor(ImGuiCol_Text, d.Warning ? palette.Warning : palette.Danger);
             const std::string line = std::string(d.Warning ? ICON_FA_TRIANGLE_EXCLAMATION : ICON_FA_CIRCLE_XMARK) + "  " + where + ": " + d.Message;
@@ -2282,22 +2272,7 @@ namespace Kans
 
     void VfxSystemEditorPanel::FramePreview()
     {
-        Bounds b;
-        if (auto* instance = m_Preview->Instance())
-        {
-            if (instance->FixedBounds)
-                b.Expand(instance->FixedBounds->Transformed(instance->OwnerTransform()));
-            for (const auto& e : instance->Emitters())
-            {
-                Bounds own = e.Compiled->Settings.FixedBounds.value_or(e.DynamicBounds);
-                b.Expand(e.Compiled->Settings.SimulationSpace == Vfx::Space::Local ? own.Transformed(instance->OwnerTransform()) : own);
-            }
-        }
-        if (!b.IsValid())
-        {
-            b.Expand(glm::vec3(-1, 0, -1));
-            b.Expand(glm::vec3(1, 2, 1));
-        }
+        const Bounds b = m_Preview->FocusBounds();
         m_PreviewCamera.Focus(b.Center(), std::max(0.5f, b.Radius()));
         m_PreviewFramed = true;
     }
@@ -2624,8 +2599,8 @@ namespace Kans
                         draw->AddRectFilled(p0, {p0.x + cell, p0.y + cell}, c);
                     }
                 char label[128];
-                std::snprintf(label, sizeof(label), "%s %c=%d  [%.3g, %.3g]", slice->View.Attribute.c_str(), "XYZ"[axis], slice->View.Index,
-                              slice->Min, slice->Max);
+                std::snprintf(label, sizeof(label), "%s %c=%d  [%s, %s]", slice->View.Attribute.c_str(), "XYZ"[axis], slice->View.Index,
+                              NumberField::Text(slice->Min, 3).c_str(), NumberField::Text(slice->Max, 3).c_str());
                 draw->AddText({at.x, at.y - ImGui::GetTextLineHeight() - Px(2.0f)}, IM_COL32(230, 230, 230, 255), label);
             }
         }
@@ -2813,7 +2788,7 @@ namespace Kans
                 const auto at         = p.UserOverrides().find(param.Name);
                 const bool overridden = at != p.UserOverrides().end();
                 Vfx::Value value      = overridden ? at->second : param.Default.value_or(Zero(param.Kind));
-                if (PropertyGrid::Row(Short(param.Name).c_str(), "A value for the preview only; the asset keeps its default", overridden))
+                if (PropertyGrid::Row(ShownName(param.Name).c_str(), "A value for the preview only; the asset keeps its default", overridden))
                 {
                     ImGui::SetNextItemWidth(-FLT_MIN);
                     if (ValueEditor("##value", value, param.Kind, &param))
@@ -2996,7 +2971,7 @@ namespace Kans
                     if (v.Kind == Vfx::Type::Int || v.Kind == Vfx::Type::Bool)
                         ImGui::Text("%d", v.Integer);
                     else
-                        ImGui::Text("%.4g", VfxPreview::ComponentOf(v, k));
+                        ImGui::TextUnformatted(NumberField::Text(VfxPreview::ComponentOf(v, k), 4).c_str());
                 }
             }
             ImGui::EndTable();
@@ -3025,7 +3000,7 @@ namespace Kans
             ImGui::SetKeyboardFocusHere();
             m_Search.Focus = false;
         }
-        ImGui::TextDisabled("%s", m_Search.Dynamic ? ("Dynamic input for " + Short(m_Search.Path.back())).c_str() :
+        ImGui::TextDisabled("%s", m_Search.Dynamic ? ("Dynamic input for " + ShownName(m_Search.Path.back())).c_str() :
                                                      ("Add module to " + std::string(StageTitle(m_Search.Stack.Kind))).c_str());
         ImGui::SetNextItemWidth(-FLT_MIN);
         const bool enter = ImGui::InputTextWithHint("##query", "Search modules", &m_Search.Query, ImGuiInputTextFlags_EnterReturnsTrue);
@@ -3049,7 +3024,7 @@ namespace Kans
                 ImGui::SeparatorText(category.c_str());
             }
             ImGui::PushID(int(i));
-            if (ImGui::Selectable(r.Name.c_str(), int(i) == m_Search.Highlight))
+            if (ImGui::Selectable(ShownName(r.Name).c_str(), int(i) == m_Search.Highlight))
                 chosen = r;
             ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().TextDim);
             ImGui::TextWrapped("%s", r.Description.c_str());
@@ -3086,7 +3061,7 @@ namespace Kans
             m_CurveEdit.Open = false;
             return;
         }
-        ImGui::Text("%s  %s", m_CurveEdit.IsGradient ? ICON_FA_PALETTE : ICON_FA_CHART_LINE, Short(m_CurveEdit.Path.back()).c_str());
+        ImGui::Text("%s  %s", m_CurveEdit.IsGradient ? ICON_FA_PALETTE : ICON_FA_CHART_LINE, ShownName(m_CurveEdit.Path.back()).c_str());
         ImGui::BeginDisabled(ReadOnly());
         if (m_CurveEdit.IsGradient)
         {

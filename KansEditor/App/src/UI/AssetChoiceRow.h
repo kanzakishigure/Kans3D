@@ -2,6 +2,7 @@
 #include <imgui.h>
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "KansEditorCore/AssetChoiceImport.h"
+#include "UI/Picker.h"
 
 namespace Kans
 {
@@ -12,12 +13,12 @@ namespace Kans
                                ImGuiSelectableFlags     flags = 0)
     {
         if (choice.Imported)
-            return ImGui::Selectable(name.c_str(), selected, flags);
+            return Picker::Row(name.c_str(), selected, flags);
         const auto& imports = AssetChoiceImport::Get();
         ImGui::PushID(choice.Name.c_str());
         ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().TextDim);
         // The label changes while it is imported; the ID does not.
-        const bool chosen = ImGui::Selectable((imports.Label(choice, name) + "###choice").c_str(), selected, flags);
+        const bool chosen = Picker::Row((imports.Label(choice, name) + "###choice").c_str(), selected, flags);
         ImGui::PopStyleColor();
         ImGui::PopID();
         if (chosen)

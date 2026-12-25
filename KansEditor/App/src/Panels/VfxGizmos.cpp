@@ -6,6 +6,7 @@
 #include <set>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include "UI/NumberField.h"
 
 namespace Kans::VfxGizmos
 {
@@ -61,6 +62,7 @@ namespace Kans::VfxGizmos
                 return Vfx::Value::Vector({0, 0, 0, 1}, t);
             return Vfx::Value::Vector({}, t);
         }
+        std::string Number(float value) { return NumberField::Text(value, 3); }
         std::string Format(const char* format, ...)
         {
             char    text[160];
@@ -493,7 +495,7 @@ namespace Kans::VfxGizmos
         m_Declared.push_back({id, kind, use, input, m_Editable});
         WireBox(frame, c, h);
         const glm::vec3 size = h * 2.0f;
-        Write(r, edit(c, h), Format("%s %.3g \xC3\x97 %.3g \xC3\x97 %.3g m", label, size.x, size.y, size.z));
+        Write(r, edit(c, h), std::string(label) + " " + Number(size.x) + " \xC3\x97 " + Number(size.y) + " \xC3\x97 " + Number(size.z) + " m");
         return {c, h};
     }
 
@@ -562,7 +564,7 @@ namespace Kans::VfxGizmos
             const auto id = Id(guid, input, part);
             const auto r  = context.Linear(id, h, value);
             declared(id, Kind::Length, input);
-            Write(r, set({{input, Vfx::Value::Float(value)}}), Format("%s %.3g %s", label, value, units));
+            Write(r, set({{input, Vfx::Value::Float(value)}}), std::string(label) + " " + Number(value) + " " + units);
             return value;
         };
         const auto point = [&](const std::string& input, glm::vec3 local, const glm::mat4& frame, Kind kind, Vfx::Type type,
@@ -594,7 +596,7 @@ namespace Kans::VfxGizmos
             const auto r     = context.Point(id, h, world);
             declared(id, kind, input);
             const glm::vec3 moved = Point(glm::inverse(frame), world);
-            Write(r, set({{input, vec3(moved, type)}}), Format("%s (%.3g, %.3g, %.3g) %s", label, moved.x, moved.y, moved.z, units));
+            Write(r, set({{input, vec3(moved, type)}}), std::string(label) + " (" + Number(moved.x) + ", " + Number(moved.y) + ", " + Number(moved.z) + ") " + units);
             return moved;
         };
 
@@ -619,7 +621,7 @@ namespace Kans::VfxGizmos
                 declared(id, Kind::Sphere, "Module.Radius");
                 for (const auto& [u, v] : {std::pair<glm::vec3, glm::vec3> {{1, 0, 0}, {0, 1, 0}}, {{0, 1, 0}, {0, 0, 1}}, {{0, 0, 1}, {1, 0, 0}}})
                     Circle(owner, glm::vec3(0), u, v, r0);
-                Write(r, set({{"Module.Radius", Vfx::Value::Float(r0)}}), Format("Radius %.3g m", r0));
+                Write(r, set({{"Module.Radius", Vfx::Value::Float(r0)}}), "Radius " + Number(r0) + " m");
             }
             else if (shape->Integer == 1)
             {
@@ -682,7 +684,7 @@ namespace Kans::VfxGizmos
                 declared(id, Kind::Sphere, "Module.Radius");
                 for (const auto& [u, v] : {std::pair<glm::vec3, glm::vec3> {{1, 0, 0}, {0, 1, 0}}, {{0, 1, 0}, {0, 0, 1}}, {{0, 0, 1}, {1, 0, 0}}})
                     Circle(sim, c, u, v, r0);
-                Write(r, set({{"Module.Radius", Vfx::Value::Float(r0)}}), Format("Radius %.3g m", r0));
+                Write(r, set({{"Module.Radius", Vfx::Value::Float(r0)}}), "Radius " + Number(r0) + " m");
             }
             return;
         }

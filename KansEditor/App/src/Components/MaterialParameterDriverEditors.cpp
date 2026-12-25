@@ -4,44 +4,66 @@
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
+#include "Kans3D/Scene/ComponentRegistry.h"
+#include "KansEditorCore/EntityNames.h"
 #include "UI/EditorIcons.h"
+#include "UI/Picker.h"
 #include "UI/PropertyGrid.h"
 
 namespace Kans::ComponentEditors
 {
     namespace
     {
-        void ListEntities(Scene&                             scene,
-                          Entity                             entity,
-                          int                                depth,
-                          uint64_t&                          id,
-                          bool&                              changed,
-                          const std::function<bool(Entity)>& accept)
+        // The names of the parents, outermost first: they tell the many entities called "Joint" apart.
+        std::string PathOf(const Scene& scene, Entity entity)
         {
-            const uint64_t uuid = uint64_t(entity.GetUUID());
-            if (!accept || accept(entity))
+            std::string path;
+            for (Entity parent = scene.GetParent(entity); parent; parent = scene.GetParent(parent))
+                path = EntityLabel(parent) + (path.empty() ? "" : " / " + path);
+            return path;
+        }
+        struct EntityList
+        {
+            Scene&                             In;
+            const std::function<bool(Entity)>& Accept;
+            uint64_t&                          Chosen;
+            bool                               Changed = false;
+            size_t                             Rows = 0, Hidden = 0;
+
+            void Add(Entity entity, bool parts)
             {
-                ImGui::PushID(reinterpret_cast<const void*>(uuid));
-                ImGui::Indent(float(depth) * 10.0f);
-                const auto& name = entity.GetComponent<TagComponent>().Tag;
-                if (ImGui::Selectable(name.c_str(), id == uuid))
-                    id = uuid, changed = true;
-                // The parent tells entities of the same name apart, as the root and a node of a model.
-                const Entity      parent = scene.GetParent(entity);
-                const std::string owner  = parent ? "in " + parent.GetComponent<TagComponent>().Tag : std::string();
+                Row(entity, parts);
+                for (Entity child : In.GetChildren(entity))
+                    Add(child, parts);
+            }
+            void Row(Entity entity, bool parts)
+            {
+                const uint64_t id   = uint64_t(entity.GetUUID());
+                const auto     name = EntityLabel(entity);
+                if ((Accept && !Accept(entity)) || !Picker::Matches(name))
+                    return;
+                // The inner nodes of a model; the chosen one always shows.
+                if (!parts && id != Chosen && entity.HasComponent<PrefabOwnedComponent>())
+                {
+                    ++Hidden;
+                    return;
+                }
+                ++Rows;
+                const auto path = PathOf(In, entity);
+                ImGui::PushID(reinterpret_cast<const void*>(uintptr_t(id)));
+                const auto label = std::string(ComponentRegistry::Get().IconFor(entity)) + "  " + name;
+                if (Picker::Row((label + "###entity").c_str(), Chosen == id))
+                    Chosen = id, Changed = true;
                 if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
-                    ImGui::SetTooltip("%s  %s", name.c_str(), owner.c_str());
-                if (parent)
+                    ImGui::SetTooltip("%s%s%s", path.c_str(), path.empty() ? "" : " / ", name.c_str());
+                if (!path.empty())
                 {
                     ImGui::SameLine();
-                    ImGui::TextDisabled("%s", owner.c_str());
+                    ImGui::TextDisabled("%s", path.c_str());
                 }
-                ImGui::Unindent(float(depth) * 10.0f);
                 ImGui::PopID();
             }
-            for (Entity child : scene.GetChildren(entity))
-                ListEntities(scene, child, depth + 1, id, changed, accept);
-        }
+        };
 
         bool InputParameter(std::string& value)
         {
@@ -66,13 +88,11 @@ namespace Kans::ComponentEditors
                      const std::function<bool(Entity)>& accept,
                      const char*                        none,
                      const char*                        refused,
-                     ImGuiTextFilter*                   search,
                      float                              reserve)
     {
         Entity      target  = scene && id ? scene->GetEntityByUUID(UUID(id)) : Entity {};
-        std::string current = !id ? none : target ? target.GetComponent<TagComponent>().Tag : "(missing)";
-        if (const Entity parent = target ? scene->GetParent(target) : Entity {};
-            parent && parent.GetComponent<TagComponent>().Tag == current)
+        std::string current = !id ? none : target ? EntityLabel(target) : "(missing)";
+        if (const Entity parent = target ? scene->GetParent(target) : Entity {}; parent && EntityLabel(parent) == current)
             current += " (in " + current + ")";
         if (target && accept && !accept(target))
             current += refused;
@@ -88,26 +108,27 @@ namespace Kans::ComponentEditors
              ImGui::GetTextLineHeightWithSpacing() * 20 - style.ItemSpacing.y + style.WindowPadding.y * 2});
         if (ImGui::BeginCombo("##entity", current.c_str()))
         {
-            static ImGuiTextFilter shared; // One list is open at a time.
-            if (!search)
-                search = &shared;
-            if (ImGui::IsWindowAppearing())
-            {
-                search->Clear();
-                ImGui::SetKeyboardFocusHere();
-            }
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::InputTextWithHint("##Search", "Search hierarchy", search->InputBuf, sizeof(search->InputBuf)))
-                search->Build();
-            ImGui::Separator();
-            if (ImGui::Selectable(none, id == 0))
+            static bool parts = false; // As it was left in the last list.
+            Picker::Filter();
+            if (Picker::None(none, id == 0))
                 id = 0, changed = true;
             if (scene)
+            {
+                EntityList list {*scene, accept, id};
                 for (Entity root : scene->GetRootEntities())
-                    ListEntities(*scene, root, 0, id, changed, [&](Entity e) {
-                        return (!accept || accept(e)) &&
-                               search->PassFilter(e.GetComponent<TagComponent>().Tag.c_str());
-                    });
+                    list.Add(root, parts);
+                changed |= list.Changed;
+                if (!list.Rows)
+                    ImGui::TextDisabled(list.Hidden ? "Only parts of models match" :
+                                        Picker::Empty() ? "The scene has none" : "Nothing matches");
+                if (list.Hidden || parts)
+                {
+                    ImGui::Separator();
+                    ImGui::Checkbox("Parts of models", &parts);
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("Also lists the nodes inside models and prefabs");
+                }
+            }
             ImGui::EndCombo();
         }
         if (ImGui::BeginDragDropTarget())
@@ -130,10 +151,9 @@ namespace Kans::ComponentEditors
                      uint64_t&                          id,
                      Scene*                             scene,
                      const std::function<bool(Entity)>& accept,
-                     const char*                        none,
-                     ImGuiTextFilter*                   search)
+                     const char*                        none)
     {
-        return PropertyGrid::Row(label) && EntityCombo(label, id, scene, accept, none, "", search);
+        return PropertyGrid::Row(label) && EntityCombo(label, id, scene, accept, none);
     }
 
     bool EntityActionField(const char* label, uint64_t& id, Scene* scene, const char* action)
@@ -142,7 +162,7 @@ namespace Kans::ComponentEditors
             return false;
         const auto& style   = ImGui::GetStyle();
         float       reserve = ImGui::CalcTextSize(action).x + 2 * style.FramePadding.x + style.ItemSpacing.x;
-        EntityCombo(label, id, scene, {}, "(none)", "", nullptr, reserve);
+        EntityCombo(label, id, scene, {}, "(none)", "", reserve);
         ImGui::SameLine();
         ImGui::BeginDisabled(!scene || !id || !scene->GetEntityByUUID(UUID(id)));
         bool pressed = ImGui::Button(action);

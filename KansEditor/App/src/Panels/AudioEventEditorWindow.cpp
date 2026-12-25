@@ -121,19 +121,20 @@ namespace Kans
         return static_cast<AudioEventDocument*>(&shown);
     }
 
-    AudioEventDocument* AudioEventEditorWindow::OpenNew(const std::filesystem::path& directory)
+    AudioEventDocument* AudioEventEditorWindow::OpenNew(const std::filesystem::path& directory, const std::string& stem)
     {
         m_LastError.clear();
         // Until its first Save the tab names no file on disk: a name of its own, never a file's.
-        std::string           name    = "New Audio Event";
-        std::filesystem::path pending = directory / "NewAudioEvent.audioevent (new)";
+        const std::string     base    = stem == "NewAudioEvent" ? std::string("New Audio Event") : stem;
+        std::string           name    = base;
+        std::filesystem::path pending = directory / std::filesystem::u8path(stem + ".audioevent (new)");
         for (int i = 2; Find(pending); ++i)
         {
-            name    = "New Audio Event " + std::to_string(i);
-            pending = directory / std::filesystem::u8path("NewAudioEvent.audioevent (new " + std::to_string(i) + ")");
+            name    = base + " " + std::to_string(i);
+            pending = directory / std::filesystem::u8path(stem + ".audioevent (new " + std::to_string(i) + ")");
         }
         auto document = Make();
-        document->BeginNew(directory, pending, name);
+        document->BeginNew(directory, stem, pending, name);
         return static_cast<AudioEventDocument*>(&m_Window.Open(std::move(document)));
     }
 

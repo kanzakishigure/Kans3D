@@ -96,6 +96,7 @@ namespace Kans::PhysicsEditing
     // MinimumSize (and capsule half heights at or above zero).
     inline constexpr float MinimumSize = 0.001f;
 
+    // Of every mesh of the entity and of all entities below it, in the entity's own space.
     Bounds MeshBounds(Scene& scene, Entity entity);
     void   FitToMesh(Physics::Box& shape, const Bounds& bounds);
     void   FitToMesh(Physics::Sphere& shape, const Bounds& bounds);
@@ -134,7 +135,8 @@ namespace Kans::PhysicsEditing
     std::optional<AssetError>                       SavePhysicsMaterialFile(const std::filesystem::path& file,
                                                                             const PhysicsMaterialValues& values);
     // Writes "NewPhysicsMaterial.physmat" (numbered when taken) with default values; the file, or the error.
-    std::variant<std::filesystem::path, AssetError> CreatePhysicsMaterialFile(const std::filesystem::path& directory);
+    std::variant<std::filesystem::path, AssetError> 
+    CreatePhysicsMaterialFile(const std::filesystem::path& directory, const std::string& stem = "NewPhysicsMaterial");
 
     // ---- Project settings ----
 

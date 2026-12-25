@@ -13,6 +13,7 @@
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "UI/EditorIcons.h"
+#include "UI/NumberField.h"
 #include "UI/PropertyGrid.h"
 
 namespace Kans
@@ -281,16 +282,26 @@ namespace Kans
             m_Error = error.message();
             return;
         }
-        ReloadSources();
-        for (const auto& source : m_Sources)
+        for (const bool registered : {true, false})
         {
-            const auto full = m_Service->ResolveSourcePath(source.Path);
-            error.clear();
-            if (source.Exists && !source.Missing && std::filesystem::equivalent(full, absolute, error) && !error)
+            // A file that appeared a moment ago is registered now.
+            if (!registered)
+                if (const auto refreshed = m_Service->RefreshSources(); const auto* busy = std::get_if<AssetError>(&refreshed))
+                {
+                    m_Error = busy->Message;
+                    return;
+                }
+            ReloadSources();
+            for (const auto& source : m_Sources)
             {
-                Select(source);
-                m_Error.clear();
-                return;
+                const auto full = m_Service->ResolveSourcePath(source.Path);
+                error.clear();
+                if (source.Exists && !source.Missing && std::filesystem::equivalent(full, absolute, error) && !error)
+                {
+                    Select(source);
+                    m_Error.clear();
+                    return;
+                }
             }
         }
         m_Error = "File is not a registered source. Place it under the project asset directory and scan sources.";
@@ -1002,8 +1013,7 @@ namespace Kans
             else
             {
                 float number = std::strtof(value.c_str(), nullptr);
-                if (ImGui::DragFloat(
-                        "##value", &number, float(setting.Step.value_or(0.01)), float(min), float(max), "%.6g") &&
+                if (NumberField::Drag("##value", &number, 1, float(setting.Step.value_or(0.01)), float(min), float(max)) &&
                     std::isfinite(number))
                     m_Draft.Set(key, Number(number));
             }

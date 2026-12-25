@@ -104,7 +104,10 @@ namespace
             auto*    scene = ui.GetScene();
             if (id && scene && !scene->GetEntityByUUID(UUID(id)))
                 id = 0;
-            if (!EntityField(label.c_str(), id, scene))
+            const auto wanted  = type.substr(4);
+            const auto classes = meta.is_object() ? meta.value("classes", ScriptTools::Names {}) : ScriptTools::Names {};
+            if (!EntityField(label.c_str(), id, scene,
+                             [&](Entity entity) { return ScriptTools::CanReference(entity, wanted, classes); }, "(none)"))
                 return false;
             value = id ? FieldJson {{"$entity", id}, {"slot", 0}} : FieldJson(nullptr);
             return true;

@@ -36,6 +36,13 @@ namespace Kans::ParticleSystemEditing
                                         const Vfx::Value& value);
     ParticleSystemComponent ResetOverride(ParticleSystemComponent, const Vfx::CompiledSystem&, const std::string& name);
 
+    // A new entity named `name` (the system's file name) that plays `system`; placed as PlaceEntity does.
+    Entity PlaceParticleSystem(Scene&                   scene,
+                               AssetID                  system,
+                               const std::string&       name,
+                               Entity                   parent   = {},
+                               std::optional<glm::vec3> position = {});
+
     // The compiled system the entity's component names: the running instance's, or the loaded asset.
     Ref<const VfxSystemAsset> ResolveSystem(Scene&, Entity, AssetManager*);
 

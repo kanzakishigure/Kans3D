@@ -262,11 +262,11 @@ namespace Kans::ComponentEditors
         });
     }
 
-    std::filesystem::path NewVolumeProfileFile(const std::filesystem::path& directory)
+    std::filesystem::path NewVolumeProfileFile(const std::filesystem::path& directory, const std::string& stem)
     {
-        auto file = directory / "NewVolume.volume";
+        auto file = directory / std::filesystem::u8path(stem + ".volume");
         for (int i = 1; std::filesystem::exists(file); ++i)
-            file = directory / ("NewVolume" + std::to_string(i) + ".volume");
+            file = directory / std::filesystem::u8path(stem + std::to_string(i) + ".volume");
         if (!(std::ofstream(file) << "{}\n"))
             return {};
         return file;
@@ -803,9 +803,7 @@ namespace Kans::ComponentEditors
                     ImGui::SetTooltip("Enable this script");
                 ImGui::SameLine();
                 ImGui::SetNextItemWidth(-3.0f * (size + gap));
-                if (ImGui::BeginCombo("##ClassList",
-                                      entry.ClassName.empty() ? "Select..." : entry.ClassName.c_str(),
-                                      ImGuiComboFlags_HeightLarge))
+                if (ScriptClassCombo("##ClassList", entry.ClassName))
                 {
                     auto name = PickScript(ui, classes, entry.ClassName, entry.InstanceID);
                     if (!name.empty())

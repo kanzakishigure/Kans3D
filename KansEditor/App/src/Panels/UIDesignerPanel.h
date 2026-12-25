@@ -113,6 +113,11 @@ namespace Kans
         void     Select(uint64_t id) { m_Selected = id; }
         uint64_t Selected() const { return m_Selected; }
         bool     DeleteSelected();
+        // A widget with everything below it. The copy goes next to the selected widget (to the root without one), gets
+        // a free name there and is selected. What was copied can be pasted into every open document.
+        bool     CopySelected() const;
+        uint64_t Paste();
+        uint64_t DuplicateSelected();
         void     SetControlProperty(const char* key, const YAML::Node& value, const char* state = nullptr);
         // Moves the selected widget by `delta` canvas pixels (or resizes its bottom-right corner).
         void MoveSelected(glm::vec2 delta, bool resize = false);
@@ -159,6 +164,9 @@ namespace Kans
         size_t RedoDepth() const { return m_RedoStack.size(); }
 
     private:
+        uint64_t Insert(UIWidget widget);
+        // Ctrl+C, X, V and D of the canvas and of the widget tree.
+        void HandleClipboardKeys();
         UIWidget* Find(uint64_t id, std::vector<UIWidget>** siblings = nullptr, UIWidget** parent = nullptr);
         const UIRuntimeWidget* RuntimeOf(uint64_t id);
         glm::vec4              ParentBounds(uint64_t id);

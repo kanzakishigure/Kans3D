@@ -17,6 +17,7 @@
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Components.h"
+#include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/Audio/AudioEditing.h"
 #include "KansEditorCore/DropPlacement.h"
 #include "KansEditorCore/Gizmo/ViewCube.h"
@@ -526,7 +527,7 @@ namespace Kans
             ImGui::SetTooltip("%s  " ICON_FA_ARROW_LEFT "  %s\n%s",
                               name.c_str(),
                               material.c_str(),
-                              part.GetComponent<TagComponent>().Tag.c_str());
+                              EntityLabel(part).c_str());
         }
         else
             ImGui::SetTooltip("Drop %s on a model part to use it there", material.c_str());
@@ -2006,7 +2007,7 @@ namespace Kans
                     {
                         auto light = m_Scene->GetEntityByUUID(UUID(ids[m_Client->ShadowMaskSlice % ids.size()]));
                         if (light)
-                            ImGui::SetTooltip("%s (select again for next light)", light.GetComponent<TagComponent>().Tag.c_str());
+                            ImGui::SetTooltip("%s (select again for next light)", EntityLabel(light).c_str());
                     }
                 }
                 ImGui::EndDisabled();

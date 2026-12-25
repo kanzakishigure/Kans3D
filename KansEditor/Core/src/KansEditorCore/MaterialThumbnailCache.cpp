@@ -312,7 +312,7 @@ namespace Kans
         for (const auto& choice : choices)
         {
             ++state.Counts.SourceVisits;
-            if (choice.Type != AssetType::Material || !choice.Imported)
+            if (!HasThumbnail(choice.Type) || !choice.Imported)
                 continue;
             if (!choice.SourcePath.empty())
                 state.Paths.emplace(choice.SourcePath, choice.ID);
@@ -327,7 +327,8 @@ namespace Kans
                 // A new version: keep showing the previous picture until the new one is loaded or rendered.
                 entry.Texture = old->second.CardTexture ? old->second.CardTexture : old->second.Texture;
             entry.Visible = false;
-            if (entry.Size < entry.Wanted)
+            // An effect is only started to show it.
+            if (entry.Size < entry.Wanted && choice.Type == AssetType::Material)
                 state.Preload.push_back(&entry);
         }
         state.Prune = true;

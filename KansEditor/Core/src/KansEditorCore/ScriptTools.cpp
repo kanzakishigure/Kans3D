@@ -3,7 +3,11 @@
 #include "Kans3D/Script/ScriptEngine.h"
 #include <hb.h>
 #include <fstream>
+#include <map>
+#include "Kans3D/Animation/DeformationComponents.h"
+#include "Kans3D/Physics/PhysicsComponents.h"
 #include "Kans3D/Scene/Entity.h"
+#include "Kans3D/UI/UIComponents.h"
 namespace Kans::ScriptTools
 {
     namespace fs = std::filesystem;
@@ -11,11 +15,10 @@ namespace Kans::ScriptTools
     {
         std::string           Xml(std::string value);
         constexpr const char* ScriptAssemblyName = "GameScripts";
-        // References the engine API and its class-registry generator next to this editor build.
-        // KansScriptCoreDir can be overridden on the command line (dotnet build -p:KansScriptCoreDir=...).
-        std::string ProjectFile(const std::filesystem::path& engineScripts)
+        // References the engine API and its class-registry generator next to the editor. KansScriptCoreDir comes from
+        // Directory.Build.props (LocalProps) or the command line (dotnet build -p:KansScriptCoreDir=...).
+        std::string ProjectFile()
         {
-            const auto dir = Xml(engineScripts.generic_u8string());
             return "<Project Sdk=\"Microsoft.NET.Sdk\">\n"
                    "  <PropertyGroup>\n"
                    "    <TargetFramework>net10.0</TargetFramework>\n"
@@ -27,9 +30,6 @@ namespace Kans::ScriptTools
                    "    <AssemblyName>" +
                    std::string(ScriptAssemblyName) +
                    "</AssemblyName>\n"
-                   "    <KansScriptCoreDir Condition=\"'$(KansScriptCoreDir)' == ''\">" +
-                   dir +
-                   "</KansScriptCoreDir>\n"
                    "  </PropertyGroup>\n"
                    "  <ItemGroup>\n"
                    "    <Compile Remove=\"obj/KansSources/**/*.cs\" />\n"
@@ -39,6 +39,25 @@ namespace Kans::ScriptTools
                    "    </Reference>\n"
                    "    <Analyzer Include=\"$(KansScriptCoreDir)/KansScriptCore.Generators.dll\" />\n"
                    "  </ItemGroup>\n"
+                   "</Project>\n";
+        }
+
+        constexpr const char* LocalPropsMark = "Written by Kans3D when it opens the project";
+        // The settings of this computer. A build finds only the closest file of this name: it goes on with the next above.
+        std::string LocalProps(const std::filesystem::path& engineScripts)
+        {
+            return "<Project>\n"
+                   "  <!-- " +
+                   std::string(LocalPropsMark) +
+                   ": the engine on this computer. Do not share this file. -->\n"
+                   "  <PropertyGroup>\n"
+                   "    <KansOuterProps>$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', "
+                   "'$(MSBuildThisFileDirectory)../'))</KansOuterProps>\n"
+                   "    <KansScriptCoreDir Condition=\"'$(KansScriptCoreDir)' == ''\">" +
+                   Xml(engineScripts.generic_u8string()) +
+                   "</KansScriptCoreDir>\n"
+                   "  </PropertyGroup>\n"
+                   "  <Import Project=\"$(KansOuterProps)\" Condition=\"'$(KansOuterProps)' != ''\" />\n"
                    "</Project>\n";
         }
 
@@ -64,6 +83,11 @@ namespace Kans::ScriptTools
             for (auto& ch : text)
                 ch = char(std::tolower((unsigned char)ch));
             return text;
+        }
+        std::string Read(const Path& file)
+        {
+            std::ifstream input(file, std::ios::binary);
+            return {std::istreambuf_iterator<char>(input), {}};
         }
         bool Save(const Path& file, const std::string& data)
         {
@@ -182,13 +206,164 @@ namespace Kans::ScriptTools
         });
         return names;
     }
+    bool CanReference(Entity entity, const std::string& type, const Names& classes)
+    {
+        using Test = bool (*)(Entity);
+        // The names of the C# components, where one stands for several native ones too.
+        static const std::map<std::string, std::vector<Test>> native = [] {
+            std::map<std::string, std::vector<Test>> r;
+#define KANS_REFERENCE(Name, Type) r["Kans." #Name].push_back([](Entity e) { return e.HasComponent<Type>(); });
+            KANS_REFERENCE(ScriptComponent, ScriptComponent)
+            KANS_REFERENCE(Script, ScriptComponent)
+            KANS_REFERENCE(TimelinePlayer, TimelinePlayerComponent)
+            KANS_REFERENCE(CharacterController, CharacterControllerComponent)
+            KANS_REFERENCE(Joint, JointComponent)
+            KANS_REFERENCE(Rigidbody, RigidBodyComponent)
+            KANS_REFERENCE(BoxCollider, BoxColliderComponent)
+            KANS_REFERENCE(SphereCollider, SphereColliderComponent)
+            KANS_REFERENCE(CapsuleCollider, CapsuleColliderComponent)
+            KANS_REFERENCE(MeshCollider, MeshColliderComponent)
+            KANS_REFERENCE(Collider, BoxColliderComponent)
+            KANS_REFERENCE(Collider, SphereColliderComponent)
+            KANS_REFERENCE(Collider, CapsuleColliderComponent)
+            KANS_REFERENCE(Collider, MeshColliderComponent)
+            KANS_REFERENCE(ParticleSystem, ParticleSystemComponent)
+            KANS_REFERENCE(Ragdoll, RagdollComponent)
+            KANS_REFERENCE(Vehicle, VehicleComponent)
+            KANS_REFERENCE(ForceField, ForceFieldComponent)
+            KANS_REFERENCE(WindZone, WindZoneComponent)
+            KANS_REFERENCE(Cloth, ClothComponent)
+            KANS_REFERENCE(SpringBone, SpringBoneComponent)
+            KANS_REFERENCE(MotionCollider, MotionColliderComponent)
+            KANS_REFERENCE(Animator, AnimatorComponent)
+            KANS_REFERENCE(AudioSource, AudioSourceComponent)
+            KANS_REFERENCE(AudioListener, AudioListenerComponent)
+            KANS_REFERENCE(AudioReverbZone, AudioReverbZoneComponent)
+            KANS_REFERENCE(MusicSetPlayer, MusicSetPlayerComponent)
+            KANS_REFERENCE(Camera, CameraComponent)
+            KANS_REFERENCE(DirectionalLight, DirLightComponent)
+            KANS_REFERENCE(PointLight, PointLightComponent)
+            KANS_REFERENCE(SpotLight, SpotLightComponent)
+            KANS_REFERENCE(AreaLight, AreaLightComponent)
+            KANS_REFERENCE(Light, DirLightComponent)
+            KANS_REFERENCE(Light, PointLightComponent)
+            KANS_REFERENCE(Light, SpotLightComponent)
+            KANS_REFERENCE(Light, AreaLightComponent)
+            KANS_REFERENCE(MeshRenderer, MeshComponent)
+            KANS_REFERENCE(MeshRenderer, EditableMeshComponent)
+            KANS_REFERENCE(VideoPlayer, VideoPlayerComponent)
+            KANS_REFERENCE(Volume, VolumeComponent)
+            KANS_REFERENCE(ReflectionProbe, ReflectionProbeComponent)
+            KANS_REFERENCE(IrradianceVolume, IrradianceVolumeComponent)
+            KANS_REFERENCE(FogVolume, FogVolumeComponent)
+            KANS_REFERENCE(IK, IKComponent)
+            KANS_REFERENCE(ShapeKeys, ShapeKeysComponent)
+            KANS_REFERENCE(AimConstraint, AimConstraintComponent)
+            KANS_REFERENCE(MultiParentConstraint, MultiParentConstraintComponent)
+            KANS_REFERENCE(PoseDriver, PoseDriverComponent)
+            KANS_REFERENCE(SurfaceAnchor, SurfaceAnchorComponent)
+            KANS_REFERENCE(GeometryCache, GeometryCacheComponent)
+            KANS_REFERENCE(MaterialParameterDrivers, MaterialParameterDriversComponent)
+            KANS_REFERENCE(TextRenderer, TextComponent)
+            KANS_REFERENCE(SpriteRenderer, SpriteRendererComponent)
+            KANS_REFERENCE(UIScreenComponent, UIScreenComponent)
+            KANS_REFERENCE(UIWorldComponent, UIWorldComponent)
+            KANS_REFERENCE(UISurfaceComponent, UIScreenComponent)
+            KANS_REFERENCE(UISurfaceComponent, UIWorldComponent)
+            KANS_REFERENCE(VisualComponent, TextComponent)
+            KANS_REFERENCE(VisualComponent, SpriteRendererComponent)
+            KANS_REFERENCE(VisualComponent, UIScreenComponent)
+            KANS_REFERENCE(VisualComponent, UIWorldComponent)
+#undef KANS_REFERENCE
+            return r;
+        }();
+        if (const auto at = native.find(type); at != native.end())
+            return std::any_of(at->second.begin(), at->second.end(), [&](Test owns) { return owns(entity); });
+        if (type.rfind("Kans.", 0) == 0)
+            return true; // An entity, its transform, any component.
+        if (!entity.HasComponent<ScriptComponent>())
+            return false;
+        const auto& scripts = entity.GetComponent<ScriptComponent>().Entries;
+        return std::any_of(scripts.begin(), scripts.end(), [&](const ScriptEntry& script) {
+            return script.ClassName == type || std::find(classes.begin(), classes.end(), script.ClassName) != classes.end();
+        });
+    }
     bool EnsureProject(const Path& project, const Path& core)
     {
         std::error_code ec;
         if (fs::exists(project, ec))
             return fs::is_regular_file(project, ec);
         fs::create_directories(project.parent_path(), ec);
-        return !ec && Save(project, ProjectFile(core));
+        if (ec || !Save(project, ProjectFile()))
+            return false;
+        (void)PointToEngine(project, core); // Opening the scripts of the project says why when it could not.
+        return true;
+    }
+    std::string PointToEngine(const Path& project, const Path& core, std::vector<std::string>* changed)
+    {
+        const auto      props = project.parent_path() / "Directory.Build.props";
+        std::error_code ec;
+        const auto      access = fs::status(project, ec).permissions();
+        if (ec || (access & fs::perms::owner_write) == fs::perms::none)
+            return {};
+        const auto written = [&](const Path& file) {
+            if (changed)
+                changed->push_back(file.filename().u8string());
+        };
+        const bool      exists  = fs::exists(props, ec);
+        const auto      current = Read(props), wanted = LocalProps(core);
+        if (exists && current.find(LocalPropsMark) == current.npos)
+        {
+            if (current.find("KansScriptCoreDir") != current.npos)
+                return {}; // The project says itself where the engine is.
+            return props.u8string() + " is not written by the editor and is left as it is. Builds outside of the editor "
+                                      "need the property KansScriptCoreDir with the folder " +
+                   core.u8string();
+        }
+        // An unchanged file keeps its time: it counts as an input of the script build.
+        if (current != wanted)
+        {
+            if (!Save(props, wanted))
+                return "Cannot write " + props.u8string();
+            written(props);
+        }
+        const auto ignore = project.parent_path() / ".gitignore";
+        auto       rules  = Read(ignore);
+        if (("\n" + rules).find("\nDirectory.Build.props") == rules.npos)
+        {
+            if (rules.empty())
+                rules = "bin/\nobj/\n";
+            else if (rules.back() != '\n')
+                rules += '\n';
+            if (!Save(ignore, rules + "Directory.Build.props\n"))
+                return "Cannot write " + ignore.u8string();
+            written(ignore);
+        }
+        // Earlier editors wrote the folder into the project file.
+        auto       xml   = Read(project);
+        const auto start = xml.find("<KansScriptCoreDir Condition=\"'$(KansScriptCoreDir)' == ''\">");
+        const std::string close = "</KansScriptCoreDir>";
+        const auto stop = start == xml.npos ? xml.npos : xml.find(close, start);
+        if (stop != xml.npos)
+        {
+            const auto line = xml.find_last_not_of(" \t", start - 1) + 1;
+            auto       next = stop + close.size();
+            if (xml.compare(next, 2, "\r\n") == 0)
+                next += 2;
+            else if (xml.compare(next, 1, "\n") == 0)
+                ++next;
+            xml.erase(line, next - line);
+            auto temp = project;
+            temp += ".kans.tmp";
+            if (Save(temp, xml))
+                fs::rename(temp, project, ec);
+            else
+                ec = std::make_error_code(std::errc::io_error);
+            if (ec)
+                return "Cannot update " + project.u8string();
+            written(project);
+        }
+        return {};
     }
     std::string IncludeAssets(const Path& project, const Path& assets)
     {

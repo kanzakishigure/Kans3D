@@ -244,14 +244,6 @@ namespace Kans
         });
     }
 
-    void EditorLayer::CreateMaterial(const std::filesystem::path& directory)
-    {
-        const auto error = m_MaterialEditor.Create(directory);
-        m_ContentBrowserPanel.Refresh();
-        if (error)
-            Record(AssetError {AssetErrorCode::IoError, *error});
-    }
-
     // ------------------------------------------------------------------ frame
 
     void EditorLayer::OnImGuiRender()
@@ -390,6 +382,7 @@ namespace Kans
                                      IM_COL32_WHITE, IM_COL32_BLACK, IM_COL32(0, 0, 0, 48));
             ImGui::GetIO().MouseDrawCursor = false;
         }
+        WatchAssetFolder();
         UpdateMaterialThumbnails();
         TrackSceneEdits();
         auto start = EditorLink::Clock::now();
@@ -753,7 +746,7 @@ namespace Kans
             }
             return;
         }
-        if (!m_ActiveScene)
+        if (!m_ActiveScene || (!m_Play.IsActive() && WaitForSceneImports(false)))
             return;
         m_TimelinePanel.StopPreview(); // Play starts from the scene as saved, not a previewed frame.
         m_AudioPreview.Stop();         // The scene's own sources take over.
@@ -795,6 +788,57 @@ namespace Kans
             m_PlayWindow.Open(PlacePlayWindow(m_Preferences.Get(), desktopPosition, desktopSize));
         }
         m_FocusGame = m_Play.IsActive() && !m_PlayWindow.IsOpen();
+    }
+
+    bool EditorLayer::WaitForSceneImports(bool simulate)
+    {
+        if (m_WaitingPlay)
+        {
+            CancelWaitingPlay();
+            return true;
+        }
+        const size_t pending = m_AssetImports ? m_SceneAssetImports.PendingOfScene(*m_AssetImports) : 0;
+        if (!pending)
+            return false;
+        auto& waiting    = m_WaitingPlay.emplace();
+        waiting.Owner    = m_ActiveScene;
+        waiting.Simulate = simulate;
+        waiting.Total    = waiting.Pending = pending;
+        waiting.Progress = m_Progress.Begin(EditorProgressCategory::Import,
+                                            simulate ? "Simulate waits for the assets of the scene" :
+                                                       "Play waits for the assets of the scene",
+                                            [this] { CancelWaitingPlay(); });
+        return true;
+    }
+
+    void EditorLayer::CancelWaitingPlay()
+    {
+        if (!m_WaitingPlay)
+            return;
+        m_Progress.Finish(m_WaitingPlay->Progress, EditorProgressState::Cancelled);
+        m_WaitingPlay.reset();
+    }
+
+    void EditorLayer::PumpWaitingPlay()
+    {
+        if (!m_WaitingPlay)
+            return;
+        auto& waiting = *m_WaitingPlay;
+        if (!m_AssetImports || m_Play.IsActive() || waiting.Owner.lock() != m_ActiveScene)
+            return CancelWaitingPlay();
+        const size_t pending = m_SceneAssetImports.PendingOfScene(*m_AssetImports);
+        waiting.Pending      = pending;
+        waiting.Total        = std::max(waiting.Total, pending);
+        m_Progress.Update(waiting.Progress,
+                          std::to_string(pending) + (pending == 1 ? " file left" : " files left"),
+                          waiting.Total - pending,
+                          waiting.Total);
+        if (pending)
+            return;
+        m_Progress.Finish(waiting.Progress, EditorProgressState::Succeeded);
+        const bool simulate = waiting.Simulate;
+        m_WaitingPlay.reset();
+        simulate ? StartSimulate() : StartPlay();
     }
 
     void EditorLayer::OpenEditorPreferences(EditorPreferencesPanel::Page page)
@@ -886,7 +930,7 @@ namespace Kans
             m_SceneFileError = "Finish or cancel tests before simulation";
             return;
         }
-        if (!m_ActiveScene || m_Play.IsActive())
+        if (!m_ActiveScene || m_Play.IsActive() || WaitForSceneImports(true))
             return;
         m_TimelinePanel.StopPreview();
         m_AudioPreview.Stop();
@@ -941,7 +985,9 @@ namespace Kans
         using State = ScenePlaySession::State;
         const State state = m_Play.GetState();
         float       right = position.x;
-        switch (Widgets::TransportControls(position, state != State::Edit, state == State::Paused, &right))
+        // While Play waits for imports its button stops the waiting.
+        const bool waiting = m_WaitingPlay && !m_WaitingPlay->Simulate;
+        switch (Widgets::TransportControls(position, state != State::Edit || waiting, state == State::Paused, &right))
         {
             case Widgets::Transport::PlayStop:
                 if (state == State::Edit)
@@ -960,14 +1006,14 @@ namespace Kans
         }
         // Simulate (as in Unreal): physics, animation and timelines run without scripts, from
         // the edit state that Stop restores. Selection and editing stay available.
-        const bool simulating = m_Play.IsSimulating();
+        const bool simulating = m_Play.IsSimulating() || (m_WaitingPlay && m_WaitingPlay->Simulate);
         right                 = Widgets::Pill({right + EditorTheme::Px(EditorTheme::Space2), position.y}, [&] {
             const char* tip = simulating           ? "Stop simulating and restore the scene" :
                               state == State::Edit ? "Simulate: run physics without scripts" :
                                                      "Stop playing to simulate";
             if (ToolButton("##Simulate", ICON_FA_ATOM, tip, simulating, state == State::Edit || simulating))
             {
-                if (simulating)
+                if (m_Play.IsSimulating())
                     StopPlay();
                 else
                     StartSimulate();

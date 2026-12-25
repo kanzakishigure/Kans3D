@@ -75,6 +75,7 @@ namespace Kans
     void MaterialParameterCollectionPanel::Draw()
     {
         m_Focused = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
+        UpdateSavedStatus(m_Service, m_File, m_Status);
         if (!m_Status.empty())
             ImGui::TextColored(EditorTheme::Colors().TextDim, "%s", m_Status.c_str());
         if (m_File.empty())

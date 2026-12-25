@@ -2,6 +2,7 @@
 #include <algorithm>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Scene/Scene.h"
+#include "KansEditorCore/EntityCreation.h"
 
 namespace Kans::ParticleSystemEditing
 {
@@ -62,6 +63,14 @@ namespace Kans::ParticleSystemEditing
         c.UserParameters = Vfx::MatchUserParameters(system, c.UserParameters);
         c.UserParameters.erase(name);
         return c;
+    }
+
+    Entity PlaceParticleSystem(
+        Scene& scene, AssetID system, const std::string& name, Entity parent, std::optional<glm::vec3> position)
+    {
+        Entity entity = PlaceEntity(scene, name, parent, position);
+        entity.AddComponent<ParticleSystemComponent>().System = system;
+        return entity;
     }
 
     Ref<const VfxSystemAsset> ResolveSystem(Scene& scene, Entity e, AssetManager* assets)

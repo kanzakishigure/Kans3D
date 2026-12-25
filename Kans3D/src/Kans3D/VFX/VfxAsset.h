@@ -120,7 +120,7 @@ namespace Kans::Vfx
         Type                     Kind = Type::Float;
         std::optional<Value>     Default;
         std::optional<glm::vec2> Range;
-        // Display names of an int input's values 0..N-1 (editor and stack UI only).
+        // Display names of an int input's values 0..N-1, or of a bool input's off and on (editor and stack UI only).
         std::vector<std::string> EnumNames;
     };
     struct GridAttribute

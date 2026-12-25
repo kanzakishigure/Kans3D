@@ -115,6 +115,8 @@ namespace Kans
         });
         m_Startup.Add("Loading project assets", 2.0f, [this] {
             Record(m_StartupAssets = RefreshProductAssets());
+            if (!OffscreenSession::Current)
+                m_AssetFolder.Open(KansFileSystem::GetAssetFolder());
             return std::nullopt;
         });
         m_Startup.Add("Opening the startup scene", 3.0f, [this] {
@@ -201,7 +203,7 @@ namespace Kans
                     DropAssets(file, {}, position);
             });
         m_ViewportPanel.SetMaterialDropCallback([this](Entity part, uint32_t slot, const std::filesystem::path& file) {
-            const AssetID material = FindMaterial(file);
+            const AssetID material = FindAsset(file, AssetType::Material);
             if (!material.IsValid())
                 Record(AssetError {AssetErrorCode::InvalidArgument,
                                    file.filename().u8string() + " is not a material of the project."});
@@ -265,7 +267,7 @@ namespace Kans
         m_Controllers.Window().UninstallSettingsHandler();
         m_ContentBrowserPanel.Bind(nullptr);
         m_ContentBrowserPanel.SetOpenFileCallback({});
-        m_ContentBrowserPanel.SetCreateMaterialCallback({});
+        m_ContentBrowserPanel.NewAssets.clear();
         m_ContentBrowserPanel.SetImportCallback({});
         m_ContentBrowserPanel.SetImportSettingsCallback({});
         m_ContentBrowserPanel.SetExtractMaterialsCallback({});
@@ -350,6 +352,7 @@ namespace Kans
                 m_MaterialPreview->SetResources({}, {});
             if (m_ThumbnailRenderer)
                 m_ThumbnailRenderer->SetResources({}, {});
+            m_VfxThumbnails.reset();
             m_Viewport->SetAssetManager(nullptr);
             m_ViewportPanel.SetAssetManager(nullptr);
             m_PropertiesPanel.SetAssetManager(nullptr);
@@ -445,6 +448,7 @@ namespace Kans
         PlaceNextDrop();
         Record(m_Controllers.StartNextBuild());
         StartNextAutoImport();
+        PumpWaitingPlay();
         m_ImportMs = std::chrono::duration<double, std::milli>(EditorLink::Clock::now() - importStart).count();
 
         // The scene plays through the application's engine (silent when no device opened). Its

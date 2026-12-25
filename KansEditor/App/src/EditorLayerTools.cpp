@@ -164,6 +164,71 @@ namespace Kans
         }
     }
 
+    nlohmann::json EditorLayer::PlayTool(const std::string&          op,
+                                         const nlohmann::json&       args,
+                                         uint64_t                    request,
+                                         EditorLink::Clock::duration elapsed,
+                                         std::string&                label)
+    {
+        using J     = nlohmann::json;
+        auto& scene = *m_ActiveScene;
+        if (op == "play_start")
+        {
+            if (m_ToolStartRequest != request)
+            {
+                if (m_Play.IsActive())
+                    throw std::runtime_error("Play already active");
+                if (!scene.GetCameraEntity())
+                    throw std::runtime_error("No camera. Create a camera before Play");
+                if (m_Scripts.Building())
+                    return J(J::value_t::discarded);
+                if (!m_WaitingPlay) // Else asking again would give it up.
+                    StartPlay();
+                m_ToolStartRequest = request;
+            }
+            if (m_WaitingPlay && elapsed > std::chrono::seconds(20))
+                throw std::runtime_error("Play waits for the import of " + std::to_string(m_WaitingPlay->Pending) +
+                                         (m_WaitingPlay->Pending == 1 ? " file" : " files") +
+                                         " of the scene and starts then. Follow it with play_state, or give it up with "
+                                         "play_stop");
+            if (m_Scripts.WaitingForPlay() || m_WaitingPlay || (m_Play.IsActive() && !m_Play.GetFrameCount()))
+                return J(J::value_t::discarded);
+            if (!m_Play.IsActive())
+                throw std::runtime_error("Play stopped. " + m_Scripts.FirstError + m_Play.GetLastUpdateError());
+            label = "Started Play";
+        }
+        else if (op == "play_stop" && m_WaitingPlay)
+        {
+            CancelWaitingPlay();
+            label = "Gave up the Play that waited for imports";
+        }
+        else if (op != "play_state")
+        {
+            if (!m_Play.IsActive())
+                throw std::runtime_error("Play stopped. Call play_start first");
+            if (op == "play_stop")
+            {
+                StopPlay();
+                label = "Stopped Play and restored scene";
+            }
+            else if (op == "play_step")
+            {
+                SceneOperations::Advance(m_Play, scene, args.value("frames", 1));
+                label = "Advanced Play to frame " + std::to_string(m_Play.GetFrameCount());
+            }
+            else
+            {
+                if ((op == "play_pause") != (m_Play.GetState() == ScenePlaySession::State::Paused))
+                    TogglePause();
+                label = op == "play_pause" ? "Paused Play" : "Resumed Play";
+            }
+        }
+        J result = SceneOperations::PlayState(m_Play, m_ScenePath.generic_u8string());
+        if (m_WaitingPlay)
+            result["waitingForImports"] = m_WaitingPlay->Pending;
+        return result;
+    }
+
     void EditorLayer::PumpTools()
     {
         using J      = nlohmann::json;
@@ -570,47 +635,9 @@ namespace Kans
                 else if (op == "play_state" || op == "play_start" || op == "play_stop" ||
                          op == "play_pause" || op == "play_resume" || op == "play_step")
                 {
-                    if (op == "play_start")
-                    {
-                        if (m_ToolStartRequest != user.Request)
-                        {
-                            if (m_Play.IsActive())
-                                throw std::runtime_error("Play already active");
-                            if (!scene.GetCameraEntity())
-                                throw std::runtime_error("No camera. Create a camera before Play");
-                            if (m_Scripts.Building())
-                                return J(J::value_t::discarded);
-                            StartPlay();
-                            m_ToolStartRequest = user.Request;
-                        }
-                        if (m_Scripts.WaitingForPlay() || (m_Play.IsActive() && !m_Play.GetFrameCount()))
-                            return J(J::value_t::discarded);
-                        if (!m_Play.IsActive())
-                            throw std::runtime_error("Play stopped. " + m_Scripts.FirstError + m_Play.GetLastUpdateError());
-                        row.Label = "Started Play";
-                    }
-                    else if (op != "play_state")
-                    {
-                        if (!m_Play.IsActive())
-                            throw std::runtime_error("Play stopped. Call play_start first");
-                        if (op == "play_stop")
-                        {
-                            StopPlay();
-                            row.Label = "Stopped Play and restored scene";
-                        }
-                        else if (op == "play_step")
-                        {
-                            SceneOperations::Advance(m_Play, scene, args.value("frames", 1));
-                            row.Label = "Advanced Play to frame " + std::to_string(m_Play.GetFrameCount());
-                        }
-                        else
-                        {
-                            if ((op == "play_pause") != (m_Play.GetState() == ScenePlaySession::State::Paused))
-                                TogglePause();
-                            row.Label = op == "play_pause" ? "Paused Play" : "Resumed Play";
-                        }
-                    }
-                    result = SceneOperations::PlayState(m_Play, m_ScenePath.generic_u8string());
+                    result = PlayTool(op, args, user.Request, elapsed, row.Label);
+                    if (result.is_discarded())
+                        return result;
                 }
                 else if (op == "selection" || op == "select" || op == "focus")
                 {

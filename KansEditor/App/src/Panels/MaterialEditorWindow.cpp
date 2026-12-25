@@ -84,11 +84,11 @@ namespace Kans
         return static_cast<MaterialEditorPanel&>(m_Window.Open(std::move(document)));
     }
 
-    std::optional<std::string> MaterialEditorWindow::Create(const std::filesystem::path& directory)
+    std::optional<std::string> MaterialEditorWindow::Create(const std::filesystem::path& directory, const std::string& stem)
     {
         auto document = std::make_unique<MaterialEditorPanel>();
         Apply(*document);
-        document->Create(directory);
+        document->Create(directory, stem);
         if (document->GetFile().empty())
             return document->GetStatus();
         m_Window.Open(std::move(document));

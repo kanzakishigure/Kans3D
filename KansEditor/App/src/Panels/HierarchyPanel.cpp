@@ -9,6 +9,7 @@
 #include "Kans3D/Scene/SceneClipboard.h"
 #include "../CaptureControls.h"
 #include "Components/ComponentRegistry.h"
+#include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/EditorVisibilityStore.h"
 #include "KansEditorCore/Panels/HierarchyVisibility.h"
 #include "UI/EditorIcons.h"
@@ -383,10 +384,17 @@ namespace Kans
         return shown;
     }
 
+    // By the name that is shown, and by the stored one that scripts and scene files use.
+    bool HierarchyPanel::MatchesSearch(Entity entity) const
+    {
+        const auto needle = Lowercase(m_Search.data());
+        const auto finds  = [&](const std::string& name) { return Lowercase(name).find(needle) != std::string::npos; };
+        return finds(EntityLabel(entity)) || finds(entity.GetComponent<TagComponent>().Tag);
+    }
+
     bool HierarchyPanel::UpdateMatches(Entity entity)
     {
-        bool matches = Lowercase(entity.GetComponent<TagComponent>().Tag).find(Lowercase(m_Search.data())) !=
-                       std::string::npos;
+        bool matches = MatchesSearch(entity);
         for (Entity child : m_Scene->GetChildren(entity))
             matches |= UpdateMatches(child);
         m_Matches[uint64_t(entity.GetUUID())] = matches;
@@ -398,7 +406,7 @@ namespace Kans
         const UUID  id        = entity.GetUUID();
         const auto  children  = m_Scene->GetChildren(entity);
         const bool  filtering = m_Search[0] != 0;
-        const auto& name      = entity.GetComponent<TagComponent>().Tag;
+        const auto  name      = EntityLabel(entity);
         m_Order.push_back(id);
 
         ImGuiTreeNodeFlags flags = ImGuiTreeNodeFlags_OpenOnArrow | ImGuiTreeNodeFlags_SpanFullWidth |
@@ -414,7 +422,7 @@ namespace Kans
             ImGui::SetNextItemOpen(true);
 
         const bool renaming = id == m_Renaming;
-        const bool direct   = !filtering || Lowercase(name).find(Lowercase(m_Search.data())) != std::string::npos;
+        const bool direct   = !filtering || MatchesSearch(entity);
         // Prefab instances and their parts are tinted, as their structure comes from the prefab.
         const bool owned  = entity.HasComponent<PrefabOwnedComponent>();
         const bool prefab = owned || entity.HasComponent<PrefabInstanceComponent>();
@@ -444,7 +452,7 @@ namespace Kans
         for (auto color : {ImGuiCol_Text, ImGuiCol_Header, ImGuiCol_HeaderHovered, ImGuiCol_HeaderActive})
             ImGui::PushStyleColor(color, IM_COL32_BLACK_TRANS);
         if (CaptureControls::Items && !(flags & ImGuiTreeNodeFlags_Leaf))
-            CaptureControls::Record(name.c_str(), ImGui::GetID(reinterpret_cast<void*>(uintptr_t(uint64_t(id)))));
+            CaptureControls::Record(entity.GetComponent<TagComponent>().Tag.c_str(), ImGui::GetID(reinterpret_cast<void*>(uintptr_t(uint64_t(id)))));
         const bool open = ImGui::TreeNodeEx(
             reinterpret_cast<void*>(uintptr_t(uint64_t(id))), flags, "%s  %s", IconFor(entity), name.c_str());
         ImGui::PopStyleColor(4);

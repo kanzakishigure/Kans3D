@@ -200,6 +200,12 @@ namespace Kans::NodeCanvas
         void Update(const Graph& graph, const Input& input, Host& host);
         void FrameSelection(const Graph& graph);
         void FrameAll(const Graph& graph);
+        // The next Fit frames the whole graph again.
+        void Refit() { m_Fitted = false; }
+        // Frames the graph when a canvas of `size` shows it for the first time, and again while the canvas gets another
+        // size (a docked panel has its own only after some frames) and nobody moved the view. A graph that is not readable
+        // at `readable` zoom starts at its top-left corner instead.
+        void Fit(const Graph& graph, glm::vec2 size, float readable = 0);
         // Focuses the view on one node (diagnostics) and flashes one of its pins.
         void FocusNode(const Graph& graph, const std::string& node, const std::string& pin = {});
 
@@ -229,7 +235,8 @@ namespace Kans::NodeCanvas
         static std::string Key(const PinRef& p);
         void               Release(const Graph& graph, const Input& input, Host& host);
 
-        View                  m_View;
+        View                  m_View, m_FittedView; // What Fit set last.
+        bool                  m_Fitted = false;
         std::set<std::string> m_Selected, m_SelectedComments;
         Drag                  m_Drag = Drag::None;
         glm::vec2             m_Mouse {0}, m_PressMouse {0};

@@ -2,6 +2,7 @@
 #include "Kans3D/Animation/DeformationComponents.h"
 #include "Kans3D/Physics/PhysicsComponents.h"
 #include "Kans3D/Scene/ComponentRegistry.h"
+#include "Kans3D/Scene/Scene.h"
 #include "Kans3D/UI/UIComponents.h"
 namespace Kans
 {
@@ -32,6 +33,21 @@ namespace Kans
         }
 
     } // namespace ComponentEditors
+    Entity
+    PlaceEntity(Scene& scene, const std::string& name, Entity parent, std::optional<glm::vec3> position)
+    {
+        Entity entity = scene.CreateEntity(name);
+        if (parent)
+            scene.SetParent(entity, parent);
+        if (position)
+        {
+            glm::mat4 world = scene.GetWorldTransform(entity);
+            world[3]        = glm::vec4(*position, 1.0f);
+            scene.SetWorldTransform(entity, world);
+        }
+        return entity;
+    }
+
     void ResetEditorText(Entity e)
     {
         e.PatchComponent<TextComponent>([](auto& c) {
@@ -106,6 +122,12 @@ namespace Kans
             {typeid(AudioListenerComponent),
              "Audio Listener",
              [](Entity e) { e.AddComponent<AudioListenerComponent>(); }},
+            {typeid(AudioReverbZoneComponent),
+             "Reverb Zone",
+             [](Entity e) { e.AddComponent<AudioReverbZoneComponent>(); }},
+            {typeid(ParticleSystemComponent),
+             "Particle System",
+             [](Entity e) { e.AddComponent<ParticleSystemComponent>(); }},
             {typeid(WindZoneComponent),
              "Wind Zone",
              [](Entity e) { e.AddComponent<WindZoneComponent>().Strength = 1.0f; }},

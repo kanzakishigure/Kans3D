@@ -711,7 +711,7 @@ namespace Kans::VfxModuleEditing
                 p.Kind = kind;
                 if (p.Default)
                     p.Default = Zero(kind);
-                if (kind != Type::Int)
+                if (kind != Type::Int && !(kind == Type::Bool && p.EnumNames.size() == 2))
                     p.EnumNames.clear();
                 p.Range.reset();
             }

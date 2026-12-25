@@ -28,6 +28,10 @@ namespace Kans::ScriptTools
                              const Names&       existing,
                              std::string&       qualified);
     bool              EnsureProject(const Path& project, const Path& core);
+    // Writes the engine folder of this computer into Directory.Build.props beside the project, which git ignores, so that
+    // the project file is the same on every computer. Returns the reason when it did not, or nothing. A read-only project
+    // is left as it is. `changed` gets the names of the files that were written.
+    std::string       PointToEngine(const Path& project, const Path& core, std::vector<std::string>* changed = nullptr);
     // Makes the project compile the C# files of the asset folder too. Returns the error, or nothing.
     std::string       IncludeAssets(const Path& project, const Path& assets);
     // Whether the folder of the script project or the asset folder holds C# files.
@@ -39,6 +43,9 @@ namespace Kans::ScriptTools
                                     const Path&        assets,
                                     const std::string& exampleFile,
                                     const std::string& example);
+    // Whether a script field of the type ("Kans.AudioSource", "Game.Door") can hold something of the entity. `classes`: the
+    // script classes of that type and the ones derived from it.
+    bool              CanReference(Entity entity, const std::string& type, const Names& classes);
     std::vector<UUID> DropTargets(Entity row, const std::vector<UUID>& selection, bool inspector);
     void
     Attach(Scene& scene, SceneHistory& history, const std::vector<UUID>& ids, const std::string& name, bool playing);

@@ -10,6 +10,11 @@ Inputs:
   Default:
     Type: int
     Value: 0
+  Enum:
+  - Sphere
+  - Box
+  - Cone
+  - Disc
 - Name: Module.Radius
   Type: float
   Default:

@@ -21,4 +21,7 @@ namespace Kans
     std::string BuildSavedSource(EditorAssetImportService*    service,
                                  const std::filesystem::path& file,
                                  bool                         rebuildDependents = false);
+    // Turns the status of a started build into its end once the build is over: "Saved." or why it failed. Every
+    // other status stays. Editors call it before they draw their status.
+    void UpdateSavedStatus(const EditorAssetImportService* service, const std::filesystem::path& file, std::string& status);
 } // namespace Kans

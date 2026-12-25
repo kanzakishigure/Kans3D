@@ -1,4 +1,5 @@
 #include "../CaptureControls.h"
+#include "KansEditorCore/EntityNames.h"
 #include "UI/AssetChoiceRow.h"
 #include "AnimatorGraphPanel.h"
 #include <imgui_internal.h>
@@ -9,7 +10,6 @@
 #include "Kans3D/Scene/Scene.h"
 #include "Components/ComponentEditors.h"
 #include "UI/EditorIcons.h"
-#include "UI/AssetChoiceFilter.h"
 #include "UI/PropertyGrid.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Animation/AnimationProduct.h"
@@ -65,7 +65,7 @@ namespace Kans
         layer.States[state].EditorPosition = glm::vec2(p.x, p.y);
     }
 
-    bool AnimationControllerDocument::ClipCombo(const char* id, AnimationMotion& motion)
+    bool AnimationControllerDocument::ClipCombo(const char* id, const char* label, AnimationMotion& motion)
     {
         AssetID& clip = motion.Clip;
         std::string current = motion.InlineClip ? "(inline)" : "(none)";
@@ -73,21 +73,21 @@ namespace Kans
             if (!motion.InlineClip && choice.ID == clip)
                 current = AssetChoiceImport::Get().Label(choice);
         bool changed = false;
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::BeginCombo(id, current.c_str(), ImGuiComboFlags_HeightLarge))
+        ImGui::PushID(id);
+        if (PropertyGrid::Row(label) && ImGui::BeginCombo("##clip", current.c_str(), ImGuiComboFlags_HeightLarge))
         {
-            const auto matches = AssetChoiceFilter();
-            if (ImGui::Selectable("(none)", !motion.InlineClip && !clip.IsValid()))
+            Picker::Filter();
+            if (Picker::None("(none)", !motion.InlineClip && !clip.IsValid()))
                 clip = {}, changed = true;
             m_Boxes.ClearClip = ImGui::GetCurrentContext()->LastItemData.Rect;
             for (const auto& choice : m_Editor.Choices)
-                if (choice.Type == AssetType::AnimationClip && matches(choice.Name))
+                if (choice.Type == AssetType::AnimationClip && Picker::Matches(choice.Name))
                 {
                     if (AssetChoiceRow(choice, !motion.InlineClip && choice.ID == clip))
                         clip = choice.ID, changed = true;
                     m_Boxes.PickClip = ImGui::GetCurrentContext()->LastItemData.Rect;
                 }
-            AssetFileRows(AssetType::AnimationClip, matches);
+            AssetFileRows(AssetType::AnimationClip, Picker::Matches);
             ImGui::EndCombo();
         }
         m_Boxes.Clip = ImGui::GetCurrentContext()->LastItemData.Rect;
@@ -97,14 +97,13 @@ namespace Kans
         for (auto& choice : m_Editor.Choices)
             if (choice.ID == motion.RetargetProfile)
                 profile = AssetChoiceImport::Get().Label(choice);
-        ImGui::PushID(id);
-        if (ImGui::BeginCombo("Retarget", profile.c_str()))
+        if (PropertyGrid::Row("Retarget profile") && ImGui::BeginCombo("##retarget", profile.c_str()))
         {
-            const auto matches = AssetChoiceFilter();
-            if (ImGui::Selectable("Animator profile", !motion.RetargetProfile.IsValid()))
+            Picker::Filter();
+            if (Picker::None("Animator profile", !motion.RetargetProfile.IsValid()))
                 motion.RetargetProfile = {}, changed = true;
             for (auto& choice : m_Editor.Choices)
-                if (choice.Type == AssetType::RetargetProfile && matches(choice.Name) &&
+                if (choice.Type == AssetType::RetargetProfile && Picker::Matches(choice.Name) &&
                     AssetChoiceRow(choice, choice.ID == motion.RetargetProfile))
                     motion.RetargetProfile = choice.ID, changed = true;
             ImGui::EndCombo();
@@ -152,11 +151,15 @@ namespace Kans
     }
 
     std::variant<std::filesystem::path, AssetError>
-    AnimationControllerEditorWindow::Create(const std::filesystem::path& directory, const Ref<Scene>& scene, Entity entity)
+    AnimationControllerEditorWindow::Create(const std::filesystem::path& directory,
+                                            const Ref<Scene>&            scene,
+                                            Entity                       entity,
+                                            std::string                  stem)
     {
         if (Service && Service->IsReadOnly(directory))
             return AssetError {AssetErrorCode::InvalidArgument, "Plugin content is read-only"};
-        std::string stem = entity ? entity.GetComponent<TagComponent>().Tag : "NewAnimationController";
+        if (entity)
+            stem = entity.GetComponent<TagComponent>().Tag;
         for (char& c : stem)
             if (std::string("\\/:*?\"<>|").find(c) != std::string::npos)
                 c = '_';
@@ -496,7 +499,7 @@ namespace Kans
         m_Boxes.DebugLabel = last();
         ImGui::SameLine();
         ImGui::SetNextItemWidth(EditorTheme::Px(155.0f));
-        if (ImGui::BeginCombo("##debug", current ? current.GetComponent<TagComponent>().Tag.c_str() : "None"))
+        if (ImGui::BeginCombo("##debug", current ? EntityLabel(current).c_str() : "None"))
         {
             m_Boxes.Characters.clear();
             if (ImGui::Selectable("None", !current))
@@ -505,7 +508,7 @@ namespace Kans
             for (Entity e : Characters())
             {
                 ImGui::PushID(std::to_string(uint64_t(e.GetUUID())).c_str());
-                if (ImGui::Selectable(e.GetComponent<TagComponent>().Tag.c_str(), e == current))
+                if (ImGui::Selectable(EntityLabel(e).c_str(), e == current))
                     Debug(e.GetUUID());
                 m_Boxes.Characters.emplace_back(e.GetUUID(), last());
                 ImGui::PopID();
@@ -570,7 +573,12 @@ namespace Kans
                     {
                         for (const auto& p : m_Data.Parameters)
                             if (auto value = player->GetParameter(p.Name))
-                                PropertyGrid::Text(p.Name.c_str(), std::to_string(*value));
+                            {
+                                const bool flag = p.Type == AnimationParameterType::Bool || p.Type == AnimationParameterType::Trigger;
+                                char       text[64];
+                                std::snprintf(text, sizeof(text), p.Type == AnimationParameterType::Int ? "%.0f" : "%.3f", *value);
+                                PropertyGrid::Text(p.Name.c_str(), flag ? (*value != 0 ? "On" : "Off") : text);
+                            }
                         PropertyGrid::EndGroup();
                     }
         }
@@ -938,11 +946,9 @@ namespace Kans
         std::vector<uint32_t> removedChildren;
         if (PropertyGrid::BeginGroup("Motion"))
         {
-            PropertyGrid::BeginFree();
             auto& motion = controller.Motions[state.Motion];
             const char* types[] = {"Clip", "1D blend tree", "2D blend tree"};
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            if (ImGui::BeginCombo("##motiontype", types[int(motion.Type)]))
+            if (PropertyGrid::Row("Type") && ImGui::BeginCombo("##motiontype", types[int(motion.Type)]))
             {
                 for (int type = 0; type < 3; ++type)
                 {
@@ -965,52 +971,52 @@ namespace Kans
             }
             m_Boxes.MotionType = ImGui::GetCurrentContext()->LastItemData.Rect;
             if (motion.Type == AnimationMotionType::Clip)
-                changed |= ClipCombo("##clip", motion);
+                changed |= ClipCombo("##clip", "Clip", motion);
             else
             {
                 // Blend tree: parameters and children (each child is its own clip motion).
                 const auto parameterCombo = [&](const char* label, std::string& name) {
-                    ImGui::SetNextItemWidth(-FLT_MIN);
                     bool picked = false;
-                    if (ImGui::BeginCombo(label, name.empty() ? "(parameter)" : name.c_str()))
+                    ImGui::PushID(label);
+                    if (PropertyGrid::Row(label) && ImGui::BeginCombo("##parameter", name.empty() ? "(parameter)" : name.c_str()))
                     {
                         for (const auto& p : controller.Parameters)
                             if (p.Type == AnimationParameterType::Float && ImGui::Selectable(p.Name.c_str(), p.Name == name))
                                 name = p.Name, picked = true;
                         ImGui::EndCombo();
                     }
+                    ImGui::PopID();
                     return picked;
                 };
-                changed |= parameterCombo("##px", motion.ParameterX);
-                if (motion.Type == AnimationMotionType::Blend2D)
-                    changed |= parameterCombo("##py", motion.ParameterY);
+                const bool planar = motion.Type == AnimationMotionType::Blend2D;
+                changed |= parameterCombo(planar ? "Parameter X" : "Parameter", motion.ParameterX);
+                if (planar)
+                    changed |= parameterCombo("Parameter Y", motion.ParameterY);
                 for (size_t c = 0; c < motion.Children.size(); ++c)
                 {
                     auto& child = motion.Children[c];
                     ImGui::PushID(int(c));
                     if (child.Motion < controller.Motions.size())
-                        changed |= ClipCombo("##childclip", controller.Motions[child.Motion]);
-                    if (motion.Type == AnimationMotionType::Blend1D)
-                    {
-                        ImGui::SetNextItemWidth(120);
-                        changed |= ImGui::DragFloat("Threshold", &child.Threshold, 0.01f);
-                    }
-                    else
-                    {
-                        ImGui::SetNextItemWidth(160);
-                        changed |= ImGui::DragFloat2("Position", &child.Position.x, 0.01f);
-                    }
+                        changed |= ClipCombo(
+                            "##childclip", ("Clip " + std::to_string(c + 1)).c_str(), controller.Motions[child.Motion]);
+                    PropertyGrid::Row(planar ? "Position" : "Threshold",
+                                      planar ? "Where the parameters play only this clip" :
+                                               "Parameter value that plays only this clip");
+                    const float remove = ImGui::GetFrameHeight();
+                    ImGui::SetNextItemWidth(-(remove + ImGui::GetStyle().ItemSpacing.x));
+                    changed |= planar ? ImGui::DragFloat2("##position", &child.Position.x, 0.01f) :
+                                        ImGui::DragFloat("##threshold", &child.Threshold, 0.01f);
                     ImGui::SameLine();
-                    if (ImGui::SmallButton(ICON_FA_TRASH))
+                    if (ImGui::Button(ICON_FA_TRASH, {remove, remove}))
                     {
                         removedChildren.push_back(child.Motion);
                         motion.Children.erase(motion.Children.begin() + long(c)), --c, changed = true;
                     }
                     m_Boxes.RemoveMotion = ImGui::GetCurrentContext()->LastItemData.Rect;
-                    ImGui::Separator();
                     ImGui::PopID();
                 }
-                if (ImGui::SmallButton(ICON_FA_PLUS " Motion"))
+                PropertyGrid::BeginFree();
+                if (ImGui::Button(ICON_FA_PLUS "  Motion", {-FLT_MIN, 0}))
                 {
                     controller.Motions.push_back({});
                     // `motion` may have moved with the vector; reach it again by index.
@@ -1020,8 +1026,8 @@ namespace Kans
                     changed = true;
                 }
                 m_Boxes.AddMotion = ImGui::GetCurrentContext()->LastItemData.Rect;
+                PropertyGrid::EndFree();
             }
-            PropertyGrid::EndFree();
             PropertyGrid::EndGroup();
         }
         if (!removedChildren.empty())
@@ -1167,18 +1173,45 @@ namespace Kans
                 int type = int(p.Type);
                 ImGui::SetNextItemWidth(avail * 0.3f);
                 if (ImGui::Combo("##type", &type, types, 4))
+                {
                     p.Type = AnimationParameterType(type), changed = true;
+                    // The value stays one the new type can hold.
+                    p.Default = p.Type == AnimationParameterType::Int     ? std::round(p.Default) :
+                                p.Type == AnimationParameterType::Bool    ? double(p.Default != 0) :
+                                p.Type == AnimationParameterType::Trigger ? 0.0 :
+                                                                            p.Default;
+                }
                 ImGui::SameLine();
+                const float column = ImGui::GetCursorPosX();
                 ImGui::SetNextItemWidth(avail * 0.25f);
-                float value = float(p.Default);
-                if (p.Type != AnimationParameterType::Trigger && ImGui::DragFloat("##default", &value, 0.01f))
-                    p.Default = value, changed = true;
+                switch (p.Type)
+                {
+                    case AnimationParameterType::Float: {
+                        float value = float(p.Default);
+                        if (ImGui::DragFloat("##default", &value, 0.01f))
+                            p.Default = value, changed = true;
+                        break;
+                    }
+                    case AnimationParameterType::Int: {
+                        int value = int(std::lround(p.Default));
+                        if (ImGui::DragInt("##default", &value, 0.1f))
+                            p.Default = value, changed = true;
+                        break;
+                    }
+                    case AnimationParameterType::Bool: {
+                        bool value = p.Default != 0;
+                        if (ImGui::Checkbox("##default", &value))
+                            p.Default = value, changed = true;
+                        break;
+                    }
+                    case AnimationParameterType::Trigger: // Never set at the start.
+                        ImGui::Dummy({avail * 0.25f, ImGui::GetFrameHeight()});
+                        break;
+                }
                 m_Boxes.DefaultValue = ImGui::GetCurrentContext()->LastItemData.Rect;
-                if (p.Type == AnimationParameterType::Trigger)
-                    ImGui::Dummy({avail * 0.25f, ImGui::GetFrameHeight()});
-                if (ImGui::IsItemHovered())
+                if (p.Type != AnimationParameterType::Trigger && ImGui::IsItemHovered())
                     ImGui::SetTooltip("Default value");
-                ImGui::SameLine();
+                ImGui::SameLine(column + avail * 0.25f + spacing);
                 if (ImGui::Button(ICON_FA_TRASH, {remove, remove}))
                     controller.Parameters.erase(controller.Parameters.begin() + long(i)), --i, changed = true;
                 m_Boxes.RemoveParameter = ImGui::GetCurrentContext()->LastItemData.Rect;

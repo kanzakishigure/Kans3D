@@ -206,10 +206,8 @@ namespace Kans
         HierarchyPanel&                m_Hierarchy;
         std::vector<EditorAssetChoice> m_AssetChoices;
         AssetManager*                  m_Assets = nullptr;
-        std::array<char, 128>          m_ComponentFilter {};
         std::string                    m_Search;
         bool                           m_ModifiedOnly = false;
-        std::array<char, 128>          m_AssetFilter {};
         struct FilePick
         {
             UUID              Entity;

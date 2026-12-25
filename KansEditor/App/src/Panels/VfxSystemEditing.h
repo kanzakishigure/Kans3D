@@ -68,6 +68,10 @@ namespace Kans::VfxSystemEditing
     {
         const ModuleLibrary*  Modules = nullptr;
         Vfx::EmitterResolver  Emitters; // Parents and referenced emitters (may throw).
+        // The meshes of mesh renderers and of mesh sampling, and their skeletons (throw for a missing one). Compiles
+        // call them from their thread.
+        Vfx::MeshResolver     Meshes {};
+        Vfx::SkeletonResolver Skeletons {};
         Vfx::ModuleResolver   ResolveModule() const;
         Vfx::EmitterResolver  ResolveEmitter() const;
     };
@@ -170,9 +174,13 @@ namespace Kans::VfxSystemEditing
         // Grid3D, VectorField, Mesh, Events, EmitterParticles or ForceFields; empty for values.
         std::string           Interface;
         Vfx::InterfaceBinding DefaultBinding; // The module's own table for Sample inputs.
-        std::string           SpaceInput;     // An int input choosing this position's space.
+        std::string           SpaceInput;     // An input with two names (Local, World) choosing this position's space.
     };
     std::vector<InputInfo> ModuleInputs(const Vfx::Module&);
+    // A name as the editor shows it: without its namespace, words apart ("Module.RadiusOverride" is "Radius Override").
+    std::string ShownName(const std::string& name);
+    // Whether an input is set to something else than its module's default.
+    bool InputModified(const Vfx::Module&, const std::string& input, const std::optional<Vfx::Input>& current);
     // The result type of a dynamic input or function; nothing without a result node.
     std::optional<Type> ResultType(const Vfx::Module&);
     // Inputs a new use starts with: literals for value inputs, the module's table for curves.

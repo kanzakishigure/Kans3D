@@ -4,6 +4,7 @@
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Scene/Components.h"
 #include "ComponentEditors.h"
+#include "KansEditorCore/EntityNames.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
 
@@ -173,7 +174,7 @@ namespace Kans::ComponentEditors
                     ImGui::TextColored(i == selected && v.Weight > 0 ? EditorTheme::Colors().Accent :
                                                                        EditorTheme::Colors().Text,
                                        "%s",
-                                       target ? target.GetComponent<TagComponent>().Tag.c_str() : "Unassigned");
+                                       target ? EntityLabel(target).c_str() : "Unassigned");
                     ImGui::SameLine();
                     bool remove = ImGui::SmallButton(ICON_FA_TRASH " Remove");
                     PropertyGrid::EndFree();

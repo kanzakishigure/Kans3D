@@ -1,4 +1,5 @@
 #include "../CaptureControls.h"
+#include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
 #include "UI/AssetChoiceRow.h"
 #include "TimelinePanel.h"
@@ -30,7 +31,6 @@
 #include "KansEditorCore/EditorProgress.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
-#include "UI/AssetChoiceFilter.h"
 #include "UI/PropertyGrid.h"
 
 namespace Kans
@@ -857,7 +857,7 @@ namespace Kans
             {
                 auto& v = sources[index];
                 if (auto target = scene->GetEntityByUUID(v.Entity))
-                    return target.GetComponent<TagComponent>().Tag + (v.Joint.empty() ? "" : " / " + v.Joint);
+                    return EntityLabel(target) + (v.Joint.empty() ? "" : " / " + v.Joint);
             }
         }
         return "Source " + std::to_string(index + 1);
@@ -1755,33 +1755,41 @@ namespace Kans
         if (!m_Status.empty())
             ImGui::TextWrapped("%s", m_Status.c_str());
     }
+    namespace
+    {
+        // The property tracks whose values are radians.
+        bool IsAngle(const std::string& path) { return path == "Transform.Rotation"; }
+    } // namespace
     void TimelinePanel::DrawBatch()
     {
         if (!PropertyGrid::BeginGroup("Selection"))
             return;
         PropertyGrid::Text("Items", std::to_string(m_Items.size()), true);
-        auto fields = [&](const char* label, const std::vector<TimelineKey*>& keys, int count) {
+        auto fields = [&](const char* label, const std::vector<TimelineKey*>& keys, int count, bool angles = false) {
             if (keys.empty() || !count || !PropertyGrid::Row(label))
                 return;
             ImGui::PushID(label);
+            const float unit     = angles ? glm::degrees(1.0f) : 1.0f;
             const float spacing  = EditorTheme::Px(4);
             const float field    = (ImGui::GetContentRegionAvail().x - (count - 1) * spacing) / count;
             const ImU32 colors[] = {
                 IM_COL32(222, 82, 74, 255), IM_COL32(104, 186, 92, 255), IM_COL32(72, 132, 232, 255), IM_COL32_WHITE};
             for (int c = 0; c < count; ++c)
             {
-                float v     = keys.front()->Value[c];
-                bool  mixed = std::any_of(keys.begin(), keys.end(), [&](auto k) { return k->Value[c] != v; });
+                float v     = keys.front()->Value[c] * unit;
+                bool  mixed = std::any_of(
+                    keys.begin(), keys.end(), [&](auto k) { return k->Value[c] != keys.front()->Value[c]; });
                 if (c)
                     ImGui::SameLine(0, spacing);
                 ImGui::SetNextItemWidth(field);
                 {
                     ImGui::PushID(c);
                     ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, mixed);
-                    if (ImGui::DragFloat("##value", &v, .01f, 0, 0, mixed ? "---" : "%.3f"))
+                    if (ImGui::DragFloat(
+                            "##value", &v, angles ? .5f : .01f, 0, 0, mixed ? "---" : angles ? "%.2f°" : "%.3f"))
                     {
                         for (auto k : keys)
-                            k->Value[c] = v;
+                            k->Value[c] = v / unit;
                         Changed();
                     }
                     if (count > 1)
@@ -1801,7 +1809,8 @@ namespace Kans
             ImGui::PopID();
         };
         std::vector<TimelineKey*> values, position, rotation, scale;
-        int                       count = 4;
+        int                       count  = 4;
+        bool                      angles = true; // Every selected property key is an angle.
         std::map<size_t, int>     widths;
         for (auto s : m_Items)
             if (s.Kind == RowKind::Property)
@@ -1810,7 +1819,8 @@ namespace Kans
                 auto [entry, inserted] = widths.emplace(s.Track, 0);
                 if (inserted)
                     entry->second = PropertyWidth(track);
-                count = std::min(count, entry->second);
+                count  = std::min(count, entry->second);
+                angles = angles && IsAngle(track.Path);
                 values.push_back(&track.Curve.Keys[s.Item]);
             }
             else if (s.Kind == RowKind::Transform)
@@ -1823,9 +1833,9 @@ namespace Kans
                 if (auto k = KeyAt(track.Scale, s.Time))
                     scale.push_back(k);
             }
-        fields("Value", values, count);
+        fields("Value", values, count, angles);
         fields("Position", position, 3);
-        fields("Rotation", rotation, 3);
+        fields("Rotation", rotation, 3, true);
         fields("Scale", scale, 3);
         PropertyGrid::Float("Scale", m_ScaleBy, .01f, .01f, 100.f, "%.3fx");
         if (PropertyGrid::Row("") && ImGui::Button("Apply scale"))
@@ -2397,6 +2407,7 @@ namespace Kans
         RecordToolbarItem("Frame rate");
         LockedTooltip(locked);
         ImGui::EndDisabled();
+        UpdateSavedStatus(m_Service, m_File, m_Status);
         if (open && !m_Status.empty())
         {
             ImGui::SameLine();
@@ -2628,7 +2639,7 @@ namespace Kans
                     label = std::string(b.Kind == TimelineBindingKind::Spawnable ? ICON_FA_CUBES : ICON_FA_CUBE) +
                             "  " + b.Name +
                             (b.Kind == TimelineBindingKind::Spawnable ? "" :
-                             entity ? "  (" + entity.GetComponent<TagComponent>().Tag + ")" :
+                             entity ? "  (" + EntityLabel(entity) + ")" :
                                       "  (unbound)");
                     break;
                 }
@@ -4147,11 +4158,11 @@ namespace Kans
         ImGui::PushID(label);
         if (ImGui::BeginCombo("##asset", current.c_str(), ImGuiComboFlags_HeightLarge))
         {
-            const auto matches = AssetChoiceFilter();
+            Picker::Filter();
             for (const auto& choice : m_Choices)
-                if (choice.Type == type && matches(choice.Name) && AssetChoiceRow(choice, choice.ID == id))
+                if (choice.Type == type && Picker::Matches(choice.Name) && AssetChoiceRow(choice, choice.ID == id))
                     id = choice.ID, changed = true;
-            AssetFileRows(type, matches);
+            AssetFileRows(type, Picker::Matches);
             ImGui::EndCombo();
         }
         ImGui::PopID();
@@ -4471,14 +4482,18 @@ namespace Kans
             if (PropertyGrid::Float(label, v, 0.01f, 0.0f, float(m_Data.Length), "%.3f s"))
                 value = std::clamp(double(v), 0.0, m_Data.Length), changed = true;
         };
-        const auto curveKey = [&](TimelineKey& key, int channels) {
-            float values[4] {key.Value.x, key.Value.y, key.Value.z, key.Value.w};
-            if (PropertyGrid::Row("Value"))
-            {
+        const auto curveKey = [&](TimelineKey& key, int channels, bool angles = false) {
+            // Angles are stored in radians and shown in degrees.
+            const float unit = angles ? glm::degrees(1.0f) : 1.0f, step = angles ? 0.5f : 0.01f;
+            const auto  row  = [&](const char* label, const char* id, glm::vec4& value, const char* format) {
+                glm::vec4 shown = value * unit;
+                if (!PropertyGrid::Row(label))
+                    return;
                 ImGui::SetNextItemWidth(-FLT_MIN);
-                if (ImGui::DragScalarN("##value", ImGuiDataType_Float, values, channels, 0.01f))
-                    key.Value = {values[0], values[1], values[2], values[3]}, changed = true;
-            }
+                if (ImGui::DragScalarN(id, ImGuiDataType_Float, &shown.x, channels, step, nullptr, nullptr, format))
+                    value = shown / unit, changed = true;
+            };
+            row("Value", "##value", key.Value, angles ? "%.2f°" : nullptr);
             const char* modes[] {"Constant", "Linear", "Bezier"};
             int         mode = int(key.Interpolation);
             if (PropertyGrid::Combo("Interpolation", modes, 3, mode))
@@ -4486,20 +4501,8 @@ namespace Kans
             if (key.Interpolation == TimelineInterpolation::Bezier)
             {
                 // Slopes (value per second) leaving this key and arriving at it.
-                float out[4] {key.OutTangent.x, key.OutTangent.y, key.OutTangent.z, key.OutTangent.w};
-                float in[4] {key.InTangent.x, key.InTangent.y, key.InTangent.z, key.InTangent.w};
-                if (PropertyGrid::Row("Out slope"))
-                {
-                    ImGui::SetNextItemWidth(-FLT_MIN);
-                    if (ImGui::DragScalarN("##out", ImGuiDataType_Float, out, channels, 0.01f))
-                        key.OutTangent = {out[0], out[1], out[2], out[3]}, changed = true;
-                }
-                if (PropertyGrid::Row("In slope"))
-                {
-                    ImGui::SetNextItemWidth(-FLT_MIN);
-                    if (ImGui::DragScalarN("##in", ImGuiDataType_Float, in, channels, 0.01f))
-                        key.InTangent = {in[0], in[1], in[2], in[3]}, changed = true;
-                }
+                row("Out slope", "##out", key.OutTangent, angles ? "%.2f°/s" : nullptr);
+                row("In slope", "##in", key.InTangent, angles ? "%.2f°/s" : nullptr);
             }
         };
         auto  number = [&](const char* label, double& value, float low, float high) {
@@ -4507,7 +4510,7 @@ namespace Kans
             if (PropertyGrid::Float(label, v, .01f, low, high, "%.4f"))
                 value = std::clamp(v, low, high), changed = true;
         };
-        auto patternEditor = [&](TimelinePattern* pattern, int width, double phase) {
+        auto patternEditor = [&](TimelinePattern* pattern, int width, double phase, bool angles = false) {
             if (PropertyGrid::BeginGroup("Distribution"))
             {
                 number(m_Data.PatternPreset ? "Period" : m_Data.Tempo.empty() ? "Seconds" : "Beats", pattern->Period, .001f, 10000);
@@ -4546,7 +4549,7 @@ namespace Kans
                         (!m_PatternKey || keys[m_PatternKey - 1].Time < pos) &&
                         (m_PatternKey + 1 == keys.size() || pos < keys[m_PatternKey + 1].Time))
                         key.Time = pos, changed = true;
-                    curveKey(key, width);
+                    curveKey(key, width, angles);
                     if (keys.size() > 1 && PropertyGrid::Row("") && ImGui::Button(ICON_FA_TRASH " Remove key"))
                         keys.erase(keys.begin() + m_PatternKey), changed = true;
                     PropertyGrid::EndGroup();
@@ -4712,7 +4715,7 @@ namespace Kans
                             double phase = TimelineRange{c.Start, c.End}.Contains(t, m_Data.Length) ?
                                 TimelinePatternPhase(c, *pattern, m_Data.Tempo, t, pattern->Phase(0, members.size())) : -1;
                             ImGui::BeginDisabled(c.Preset.IsValid());
-                            patternEditor(pattern, members.empty() ? 4 : PropertyWidth({members.front(), track.Path}), phase);
+                            patternEditor(pattern, members.empty() ? 4 : PropertyWidth({members.front(), track.Path}), phase, IsAngle(track.Path));
                             ImGui::EndDisabled();
                             if (asset)
                                 pattern = nullptr;
@@ -4883,7 +4886,7 @@ namespace Kans
                                 {
                                     uint64_t id = section.Entities.count(key) ? uint64_t(section.Entities.at(key)) : 0;
                                     if (ComponentEditors::EntityField(
-                                            "Entity", id, GetScene(), {}, "(none)", &m_EntitySearch))
+                                            "Entity", id, GetScene(), {}, "(none)"))
                                     {
                                         if (id)
                                             section.Entities[key] = id;
@@ -4953,7 +4956,7 @@ namespace Kans
                             {
                                 ImGui::PushID(i);
                                 PropertyGrid::Text(names[i], "", true);
-                                curveKey(*key, 3);
+                                curveKey(*key, 3, i == 1);
                                 ImGui::PopID();
                             }
                         PropertyGrid::EndGroup();
@@ -4971,7 +4974,7 @@ namespace Kans
                             if (const auto* p = GetScene()->FindMaterialParameter(names->first, names->second);
                                 p && p->Type == MaterialParameterType::Scalar)
                                 components = 1;
-                        curveKey(key, components);
+                        curveKey(key, components, IsAngle(track.Path));
                         PropertyGrid::EndGroup();
                     }
                     break;

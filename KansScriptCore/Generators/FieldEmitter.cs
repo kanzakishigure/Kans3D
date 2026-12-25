@@ -17,6 +17,7 @@ namespace Kans.Generators
             private static readonly DiagnosticDescriptor PublicField = Unsupported(DiagnosticSeverity.Warning);
 #pragma warning restore RS2008
             private int index;
+            private INamedTypeSymbol[] registered = [];
             private readonly StringBuilder metadata = new();
 
             // JSON in generated comments is available to the editor without loading the assembly.
@@ -52,6 +53,7 @@ namespace Kans.Generators
 
             public void Emit(INamedTypeSymbol[] types)
             {
+                registered = types;
                 source.Append("#nullable disable\n");
                 var table = new StringBuilder("public ScriptField[] Fields(string name) => name switch {\n");
                 foreach (var type in types)
@@ -128,6 +130,19 @@ namespace Kans.Generators
             private static readonly SymbolDisplayFormat GenericDeclaration = SymbolDisplayFormat.FullyQualifiedFormat
                 .WithGenericsOptions(SymbolDisplayGenericsOptions.IncludeTypeParameters | SymbolDisplayGenericsOptions.IncludeTypeConstraints);
 
+            // The script classes a reference of this type can hold, for the lists of the editor.
+            private string Classes(INamedTypeSymbol wanted)
+            {
+                bool script = false;
+                for (var b = wanted.BaseType; b != null; b = b.BaseType) script |= b.ToDisplayString() == "Kans.Script";
+                if (!script) return "";
+                return string.Concat(registered.Where(c => {
+                    for (INamedTypeSymbol? b = c; b != null; b = b.BaseType)
+                        if (b.ToDisplayString() == wanted.ToDisplayString().TrimEnd('?')) return true;
+                    return false;
+                }).Select(c => "," + Quote(c.ToDisplayString())));
+            }
+
             private string? Codec(ITypeSymbol t, int depth)
             {
                 if (depth > 8 || t.DeclaredAccessibility == Accessibility.Private) return null;
@@ -159,7 +174,7 @@ namespace Kans.Generators
                         ".ToString()},n=>" + (type=="Kans.AssetHandle"?read:$"new {vt}({read})") + ")";
                 }
                 for (var b = named; b != null; b = b.BaseType)
-                    if (b.ToDisplayString().TrimEnd('?') is "Kans.Entity" or "Kans.Component") return $"ScriptField.Reference<{vt}>(\"ref:{type}\")";
+                    if (b.ToDisplayString().TrimEnd('?') is "Kans.Entity" or "Kans.Component") return $"ScriptField.Reference<{vt}>(\"ref:{type}\"{Classes(named)})";
                 if (Attr(t,"Serializable").Any() && !named.IsAbstract && named.InstanceConstructors.Any(c=>c.Parameters.Length==0 && c.DeclaredAccessibility==Accessibility.Public))
                     return $"ScriptField.Record<{vt}>({Quote(type)},{Members(named,depth+1)})";
                 return null;

@@ -8,7 +8,9 @@
 #include "Panels/VfxGizmos.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
 #include "UI/EditorIcons.h"
+#include "UI/NumberField.h"
 #include "UI/PropertyGrid.h"
+#include "UI/VfxChoice.h"
 
 namespace Kans
 {
@@ -20,19 +22,21 @@ namespace Kans
         bool ValueField(const char* id, Vfx::Value& v, const Vfx::Parameter& spec, float width)
         {
             ImGui::SetNextItemWidth(width);
+            if (!spec.EnumNames.empty())
+                return VfxChoice::Combo(id, v, spec.EnumNames);
             const float lo = spec.Range ? spec.Range->x : 0.0f, hi = spec.Range ? spec.Range->y : 0.0f;
             switch (v.Kind)
             {
                 case Vfx::Type::Float:
-                    return ImGui::DragFloat(id, &v.Data.x, 0.01f, lo, hi);
+                    return NumberField::Drag(id, &v.Data.x, 1, 0.01f, lo, hi);
                 case Vfx::Type::Vec2:
-                    return ImGui::DragFloat2(id, &v.Data.x, 0.01f, lo, hi);
+                    return NumberField::Drag(id, &v.Data.x, 2, 0.01f, lo, hi);
                 case Vfx::Type::Vec3:
                 case Vfx::Type::Position:
-                    return ImGui::DragFloat3(id, &v.Data.x, 0.01f, lo, hi);
+                    return NumberField::Drag(id, &v.Data.x, 3, 0.01f, lo, hi);
                 case Vfx::Type::Vec4:
                 case Vfx::Type::Quat:
-                    return ImGui::DragFloat4(id, &v.Data.x, 0.01f, lo, hi);
+                    return NumberField::Drag(id, &v.Data.x, 4, 0.01f, lo, hi);
                 case Vfx::Type::Color: {
                     // A swatch with its picker, then the values dimmed.
                     const bool changed = ImGui::ColorEdit4(id, &v.Data.x,
@@ -50,20 +54,6 @@ namespace Kans
                     return true;
                 }
                 default:
-                    if (!spec.EnumNames.empty())
-                    {
-                        int index = std::clamp(v.Integer, 0, int(spec.EnumNames.size()) - 1);
-                        if (ImGui::BeginCombo(id, spec.EnumNames[size_t(index)].c_str()))
-                        {
-                            bool changed = false;
-                            for (int i = 0; i < int(spec.EnumNames.size()); ++i)
-                                if (ImGui::Selectable(spec.EnumNames[size_t(i)].c_str(), i == index))
-                                    v.Integer = i, changed = true;
-                            ImGui::EndCombo();
-                            return changed;
-                        }
-                        return false;
-                    }
                     return ImGui::DragInt(id, &v.Integer, 0.2f, int(lo), int(hi));
             }
         }
@@ -170,8 +160,7 @@ namespace Kans
                 for (const auto& row : params.Rows)
                 {
                     ImGui::PushID(row.Spec.Name.c_str());
-                    const auto  dot   = row.Spec.Name.find('.');
-                    const auto  label = dot == std::string::npos ? row.Spec.Name : row.Spec.Name.substr(dot + 1);
+                    const auto label = VfxSystemEditing::ShownName(row.Spec.Name);
                     if (PropertyGrid::Row(label.c_str(), "Override the system's default for this instance", row.Overridden))
                     {
                         bool overridden = row.Overridden;

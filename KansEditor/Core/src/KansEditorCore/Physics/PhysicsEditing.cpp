@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/matrix_transform.hpp>
@@ -20,8 +21,15 @@ namespace Kans::PhysicsEditing
 {
     Bounds MeshBounds(Scene& scene, Entity entity)
     {
-        auto mesh = scene.ResolveMesh(entity);
-        return mesh ? mesh->GetData().LocalBounds : Bounds {};
+        Bounds                                         bounds;
+        std::function<void(Entity, const glm::mat4&)> visit = [&](Entity part, const glm::mat4& local) {
+            if (auto mesh = scene.ResolveMesh(part))
+                bounds.Expand(mesh->GetData().LocalBounds.Transformed(local));
+            for (Entity child : scene.GetChildren(part))
+                visit(child, local * child.GetComponent<TransformComponent>().GetTransform());
+        };
+        visit(entity, glm::mat4(1.0f));
+        return bounds;
     }
 
     static glm::vec3 FitOffset(Physics::ShapeOffset& offset, const Bounds& bounds)
@@ -479,11 +487,12 @@ namespace Kans::PhysicsEditing
         return std::nullopt;
     }
 
-    std::variant<std::filesystem::path, AssetError> CreatePhysicsMaterialFile(const std::filesystem::path& directory)
+    std::variant<std::filesystem::path, AssetError> 
+    CreatePhysicsMaterialFile(const std::filesystem::path& directory, const std::string& stem)
     {
-        auto file = directory / "NewPhysicsMaterial.physmat";
+        auto file = directory / std::filesystem::u8path(stem + ".physmat");
         for (int i = 2; std::filesystem::exists(file); ++i)
-            file = directory / ("NewPhysicsMaterial" + std::to_string(i) + ".physmat");
+            file = directory / std::filesystem::u8path(stem + std::to_string(i) + ".physmat");
         if (auto error = SavePhysicsMaterialFile(file, {}))
             return *error;
         return file;

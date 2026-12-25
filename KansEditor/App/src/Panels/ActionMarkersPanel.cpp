@@ -8,7 +8,6 @@
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
-#include "UI/AssetChoiceFilter.h"
 #include "UI/PropertyGrid.h"
 
 namespace Kans
@@ -185,6 +184,7 @@ namespace Kans
             Edit([time](ActionData& next) { AddMarker(next, time, AudioMarker); });
         }
         m_Boxes.Add = LastItem();
+        UpdateSavedStatus(m_Service, m_File, m_Status);
         if (!m_Status.empty())
         {
             ImGui::SameLine();
@@ -214,11 +214,11 @@ namespace Kans
                 profile = AssetChoiceImport::Get().Label(choice);
         if (ImGui::BeginCombo("Retarget", profile.c_str()))
         {
-            const auto matches = AssetChoiceFilter();
-            if (ImGui::Selectable("Animator profile", !id.IsValid()))
+            Picker::Filter();
+            if (Picker::None("Animator profile", !id.IsValid()))
                 id = {};
             for (auto& choice : m_Choices)
-                if (choice.Type == AssetType::RetargetProfile && matches(choice.Name) &&
+                if (choice.Type == AssetType::RetargetProfile && Picker::Matches(choice.Name) &&
                     AssetChoiceRow(choice, choice.ID == id))
                     id = choice.ID;
             ImGui::EndCombo();

@@ -44,6 +44,10 @@ namespace Kans
         // reading the scene again: for a sweep's completion, which adds sources, not references.
         std::variant<std::monostate, AssetError> Rematch(EditorAssetImportService& service);
         std::variant<std::monostate, AssetError> StartNext(EditorAssetImportService& service);
+        // The sources that are still to be imported, the one being built included.
+        std::set<SourceAssetID> Expected(const EditorAssetImportService& service);
+        // How many of them the scene of the last Collect uses.
+        size_t                                   PendingOfScene(const EditorAssetImportService& service);
         size_t                                   PendingCount() const { return m_Requests.size() + m_AutoImports.size(); }
         bool                                     Empty() const { return m_Requests.empty() && m_AutoImports.empty(); }
 
@@ -80,6 +84,9 @@ namespace Kans
         std::variant<std::monostate, AssetError> StartRequest(EditorAssetImportService& service);
         void                                     Started(const EditorAssetImportService& service, SourceAssetID source);
         std::deque<std::filesystem::path> m_Requests;
+        // The sources of the requests Expected saw last.
+        std::deque<std::filesystem::path> m_MatchedRequests;
+        std::set<SourceAssetID>           m_RequestSources;
         std::filesystem::path             m_StartedRequest; // Empty for the import of a scene's asset.
         std::map<std::filesystem::path, std::string> m_RequestErrors;
         std::deque<SourceAssetID>         m_AutoImports;

@@ -1,4 +1,5 @@
 #include "VfxSystemEditing.h"
+#include "Components/ScriptFieldWidgets.h"
 #include <algorithm>
 #include <cmath>
 #include <fstream>
@@ -684,11 +685,11 @@ namespace Kans::VfxSystemEditing
             }
             r.push_back(std::move(info));
         }
-        // A position input with an int "...Space" input next to it gets that as its space toggle.
+        // A position input with a named "...Space" input next to it gets that as its space toggle.
         for (auto& info : r)
             if (info.Spec.Kind == Type::Position || info.Spec.Kind == Type::Vec3)
                 for (const auto& other : r)
-                    if (other.Spec.Kind == Type::Int && other.Spec.EnumNames.size() == 2 &&
+                    if (other.Spec.EnumNames.size() == 2 &&
                         (other.Spec.Name == info.Spec.Name + "Space" || (info.Spec.Kind == Type::Position && other.Spec.Name == "Module.Space")))
                         info.SpaceInput = other.Spec.Name;
         return r;
@@ -727,6 +728,27 @@ namespace Kans::VfxSystemEditing
             r[info.Spec.Name] = std::move(input);
         }
         return r;
+    }
+
+    std::string ShownName(const std::string& name)
+    {
+        const auto dot = name.find('.');
+        return ComponentEditors::ScriptLabel(dot == std::string::npos ? name : name.substr(dot + 1));
+    }
+
+    bool InputModified(const Vfx::Module& m, const std::string& name, const std::optional<Input>& current)
+    {
+        if (!current)
+            return false;
+        const auto defaults = DefaultInputs(m);
+        const auto at       = defaults.find(name);
+        if (at == defaults.end())
+        {
+            const auto spec = std::find_if(m.Inputs.begin(), m.Inputs.end(), [&](const auto& p) { return p.Name == name; });
+            // Without a default of its own a value starts at zero.
+            return spec == m.Inputs.end() || current->Kind != InputKind::Literal || current->Literal != Zero(spec->Kind);
+        }
+        return !Same(*current, at->second);
     }
 
     std::optional<Vfx::Input> GetInput(const ModuleUse& use, const InputPath& path)
@@ -2148,6 +2170,13 @@ namespace Kans::VfxSystemEditing
             if (std::find(v.begin(), v.end(), s) == v.end())
                 v.push_back(s);
         }
+        // Attributes whose default changes nothing (a factor of one, no rotation): a particle needs no module to set them.
+        bool Neutral(const std::string& name)
+        {
+            static const std::set<std::string> names {"Particles.Alive", "Particles.Scale",           "Particles.SpriteSize",
+                                                      "Particles.Color", "Particles.MeshOrientation", "Particles.Mass"};
+            return names.count(name) > 0;
+        }
         // Writes and reads of one use: Set and Get nodes of its script, and its linked inputs.
         void Scan(Known& known, const Context& ctx, const ModuleUse& use, bool enabled)
         {
@@ -2245,13 +2274,13 @@ namespace Kans::VfxSystemEditing
         {
             if (p.Namespace.empty())
                 continue;
-            // Renderers and stage conditions read their bindings' defaults on purpose; modules do not.
+            // Renderers and stage conditions read their bindings' defaults on purpose; modules do not, but for the
+            // attributes that work without a writer.
             const bool moduleReads = std::any_of(p.Readers.begin(), p.Readers.end(), [](const std::string& r) {
                 return !(r.size() >= 9 && r.compare(r.size() - 9, 9, " renderer") == 0) &&
                        !(r.size() >= 7 && r.compare(r.size() - 7, 7, "(stage)") == 0);
             });
-            if (p.Namespace == "Particles" && p.Writers.empty() && moduleReads && name != "Particles.UniqueID" &&
-                name != "Particles.Alive")
+            if (p.Namespace == "Particles" && p.Writers.empty() && moduleReads && name != "Particles.UniqueID" && !Neutral(name))
                 p.Warning = "Read but never written: it keeps its default";
             r.push_back(p);
         }
@@ -2595,7 +2624,7 @@ namespace Kans::VfxSystemEditing
     {
         try
         {
-            return Vfx::Compile(s, ctx.ResolveEmitter(), ctx.ResolveModule(), asset).Errors;
+            return Vfx::Compile(s, ctx.ResolveEmitter(), ctx.ResolveModule(), asset, ctx.Meshes, ctx.Skeletons).Errors;
         }
         catch (const std::exception& e)
         {

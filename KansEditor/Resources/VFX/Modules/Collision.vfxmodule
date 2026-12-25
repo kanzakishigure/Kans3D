@@ -3,14 +3,17 @@ AssetID: 91b2c00000000001:0000000000000001
 Usage: Module
 AllowedStages: 32
 Category: Built-in
-Description: 'Collision: place after SolveForcesAndVelocity. Mode: 0 SceneQueries,
-  1 DepthBuffer, 2 AnalyticShapes. Negative RadiusOverride uses renderer size.'
+Description: 'Collision: place after SolveForcesAndVelocity. Negative RadiusOverride uses renderer size.'
 Inputs:
 - Name: Module.Mode
   Type: int
   Default:
     Type: int
     Value: 2
+  Enum:
+  - Scene Queries
+  - Depth Buffer
+  - Analytic Shapes
 - Name: Module.Restitution
   Type: float
   Default:

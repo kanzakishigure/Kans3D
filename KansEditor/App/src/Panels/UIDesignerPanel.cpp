@@ -1,5 +1,4 @@
 #include "../CaptureControls.h"
-#include "UI/AssetChoiceFilter.h"
 #include "UI/AssetChoiceRow.h"
 #include "UIDesignerPanel.h"
 #include <imgui_internal.h>
@@ -14,6 +13,7 @@
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Text/FontSystem.h"
 #include "Kans3D/Scene/Scene.h"
+#include "Kans3D/Scene/SceneFields.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
@@ -534,6 +534,94 @@ namespace Kans
         return true;
     }
 
+    namespace
+    {
+        std::optional<UIWidget> CopiedWidget;
+
+        void Renumber(UIWidget& widget, uint64_t& next)
+        {
+            widget.ID = next++;
+            for (auto& child : widget.Children)
+                Renumber(child, next);
+        }
+
+        // "Button2" becomes the first of "Button3", "Button4", ... that no sibling has.
+        std::string FreeWidgetName(const std::vector<UIWidget>& siblings, const std::string& name)
+        {
+            const auto taken = [&](const std::string& candidate) {
+                return std::any_of(siblings.begin(), siblings.end(), [&](const auto& w) { return w.Name == candidate; });
+            };
+            if (!taken(name))
+                return name;
+            const auto  digits = name.find_last_not_of("0123456789") + 1;
+            const auto  stem   = name.substr(0, digits);
+            const auto  tail   = name.substr(digits);
+            uint64_t    number = !tail.empty() && tail.size() < 10 ? std::stoull(tail) + 1 : 2;
+            while (taken(stem + std::to_string(number)))
+                ++number;
+            return stem + std::to_string(number);
+        }
+    } // namespace
+
+    uint64_t UIDesignerPanel::Insert(UIWidget widget)
+    {
+        TrackEdits(); // Each of these edits is an undo step of its own (a canvas drag is one).
+        std::vector<UIWidget>* siblings = nullptr;
+        UIWidget*              selected = Find(m_Selected, &siblings);
+        auto&                  target   = selected ? *siblings : m_Data.Widgets;
+        const auto             at       = selected ? selected - target.data() + 1 : std::ptrdiff_t(target.size());
+        uint64_t               next     = MaxID(m_Data.Widgets) + 1;
+        const uint64_t         id       = next;
+        Renumber(widget, next);
+        // Beside the original, not hidden exactly on it.
+        const auto covers = [&](const UIWidget& w) {
+            return w.Rect.AnchorsMin == widget.Rect.AnchorsMin && w.Rect.AnchorsMax == widget.Rect.AnchorsMax &&
+                   w.Rect.Position == widget.Rect.Position && w.Rect.Offsets == widget.Rect.Offsets;
+        };
+        while (std::any_of(target.begin(), target.end(), covers))
+        {
+            widget.Rect.Position += glm::vec2(20);
+            widget.Rect.Offsets += glm::vec4(20, 20, -20, -20);
+        }
+        widget.Name = FreeWidgetName(target, widget.Name);
+        target.insert(target.begin() + at, std::move(widget));
+        m_Selected = id;
+        Changed();
+        TrackEdits();
+        return id;
+    }
+
+    bool UIDesignerPanel::CopySelected() const
+    {
+        const UIWidget* selected = const_cast<UIDesignerPanel*>(this)->Find(m_Selected);
+        if (selected)
+            CopiedWidget = *selected;
+        return selected != nullptr;
+    }
+
+    uint64_t UIDesignerPanel::Paste() { return CopiedWidget ? Insert(*CopiedWidget) : 0; }
+
+    uint64_t UIDesignerPanel::DuplicateSelected()
+    {
+        const UIWidget* selected = Find(m_Selected);
+        return selected ? Insert(*selected) : 0;
+    }
+
+    void UIDesignerPanel::HandleClipboardKeys()
+    {
+        const auto& io = ImGui::GetIO();
+        if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) || io.WantTextInput || !io.KeyCtrl)
+            return;
+        if (ImGui::IsKeyPressed(ImGuiKey_C, false))
+            CopySelected();
+        else if (ImGui::IsKeyPressed(ImGuiKey_X, false) && CopySelected())
+            DeleteSelected();
+        else if (ImGui::IsKeyPressed(ImGuiKey_V, false))
+            Paste();
+        else if (ImGui::IsKeyPressed(ImGuiKey_D, false))
+            DuplicateSelected();
+    }
+
     void UIDesignerPanel::MoveSelected(glm::vec2 delta, bool resize)
     {
         TrackEdits(); // Each of these edits is an undo step of its own (a canvas drag is one).
@@ -618,6 +706,7 @@ namespace Kans
 
     void UIDesignerPanel::DrawWidgetTree()
     {
+        HandleClipboardKeys();
         DrawTree(m_Data.Widgets);
         // Dropping a widget on empty space moves it to the root.
         const ImVec2 rest = ImGui::GetContentRegionAvail();
@@ -684,6 +773,7 @@ namespace Kans
         DrawBackgroundChoice();
         ImGui::SameLine();
         DrawStateChoice();
+        UpdateSavedStatus(m_Service, m_File, m_Status);
         if (!m_Status.empty())
         {
             ImGui::SameLine();
@@ -778,6 +868,7 @@ namespace Kans
     void UIDesignerPanel::DrawTree(std::vector<UIWidget>& widgets)
     {
         std::optional<std::pair<uint64_t, int>> move; // Widget and direction among its siblings.
+        uint64_t (UIDesignerPanel::*edit)() = nullptr;    // Done after the loop: it adds widgets to the list.
         for (auto& w : widgets)
         {
             ImGui::PushID(reinterpret_cast<const void*>(uintptr_t(w.ID)));
@@ -818,6 +909,13 @@ namespace Kans
                 if (ImGui::MenuItem(ICON_FA_ARROW_DOWN "  Move down"))
                     move = {w.ID, 1};
                 ImGui::Separator();
+                if (ImGui::MenuItem(ICON_FA_CLONE "  Duplicate", "Ctrl+D"))
+                    edit = &UIDesignerPanel::DuplicateSelected;
+                if (ImGui::MenuItem(ICON_FA_COPY "  Copy", "Ctrl+C"))
+                    CopySelected();
+                if (ImGui::MenuItem(ICON_FA_PASTE "  Paste", "Ctrl+V", false, CopiedWidget.has_value()))
+                    edit = &UIDesignerPanel::Paste;
+                ImGui::Separator();
                 if (ImGui::MenuItem(ICON_FA_TRASH "  Delete", "Del"))
                     move = {w.ID, 0};
                 ImGui::EndPopup();
@@ -828,9 +926,11 @@ namespace Kans
                 ImGui::TreePop();
             }
             ImGui::PopID();
-            if (move)
+            if (move || edit)
                 break;
         }
+        if (edit)
+            (this->*edit)();
         if (!move)
             return;
         auto [id, direction] = *move;
@@ -1077,6 +1177,7 @@ namespace Kans
                     }
             }
         }
+        HandleClipboardKeys();
         // Keyboard: arrows nudge (Shift: 10 px), Delete removes.
         if (ImGui::IsWindowFocused() && m_Selected)
         {
@@ -1207,11 +1308,11 @@ namespace Kans
         ImGui::PushID(label);
         if (ImGui::BeginCombo("##asset", current.c_str(), ImGuiComboFlags_HeightLarge))
         {
-            const auto matches = AssetChoiceFilter();
-            if (ImGui::Selectable("(none)", value.empty()))
+            Picker::Filter();
+            if (Picker::None("(none)", value.empty()))
                 value.clear(), changed = true;
             for (const auto& choice : m_Choices)
-                if (choice.Type == type && matches(choice.Name) && AssetChoiceRow(choice, choice.ID == id))
+                if (choice.Type == type && Picker::Matches(choice.Name) && AssetChoiceRow(choice, choice.ID == id))
                     value = choice.ID.ToString(), changed = true;
             ImGui::EndCombo();
         }
@@ -1339,7 +1440,20 @@ namespace Kans
             choice("VerticalAlignment", {"Top", "Center", "Bottom"});
             flag("Wrap", true);
             number("LineSpacing", 1, 0.01f, 0.1f, 5);
-            number("LetterSpacing", 0, 0.1f, -50, 50);
+            // These are parts of the text's size, as in the Text component.
+            using namespace SceneFields;
+            number("LetterSpacing", 0, 0.005f, TextLetterSpacing.Lower, TextLetterSpacing.Upper, "%.3f em");
+            number("OutlineWidth", 0, 0.002f, TextOutlineWidth.Lower, TextOutlineWidth.Upper, "%.3f em");
+            color("OutlineColor", {0, 0, 0, 1});
+            color("ShadowColor", {0, 0, 0, 0});
+            glm::vec2 offset = UIVec2(props["ShadowOffset"]);
+            if (PropertyGrid::Row("ShadowOffset", "To the right and up, in em (parts of the text's size)"))
+            {
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::DragFloat2("##shadowOffset", &offset.x, 0.002f, -1.0f, 1.0f, "%.3f em", ImGuiSliderFlags_AlwaysClamp))
+                    props["ShadowOffset"] = UIEncode(offset), changed = true;
+            }
+            number("ShadowSoftness", 0, 0.002f, TextShadowSoftness.Lower, TextShadowSoftness.Upper, "%.3f em");
         };
         if (PropertyGrid::BeginGroup(TypeName(w.Type)))
         {

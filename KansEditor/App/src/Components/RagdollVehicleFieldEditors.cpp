@@ -12,6 +12,7 @@
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
+#include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/Physics/RagdollEditing.h"
 #include "KansEditorCore/Physics/VehicleFieldEditing.h"
 #include "UI/CurveEditor.h"
@@ -137,49 +138,11 @@ namespace Kans::ComponentEditors
         {
             if (!PropertyGrid::Row(label, "A child of the vehicle that turns and steers with the wheel", uint64_t(id) != 0))
                 return false;
-            Entity target = scene && uint64_t(id) ? scene->GetEntityByUUID(id) : Entity {};
-            std::string current =
-                !uint64_t(id) ? "(none)" : target ? target.GetComponent<TagComponent>().Tag : "(missing)";
-            if (target && scene && !scene->IsDescendantOf(target, owner))
-                current += "  (not a child)";
-            bool changed = false;
-            ImGui::PushID(label);
-            if (ImGui::BeginCombo("##child", current.c_str(), ImGuiComboFlags_HeightLarge))
-            {
-                if (ImGui::Selectable("(none)", !uint64_t(id)))
-                    id = 0, changed = true;
-                if (scene)
-                {
-                    std::function<void(Entity, int)> visit = [&](Entity e, int depth) {
-                        for (Entity child : scene->GetChildren(e))
-                        {
-                            const uint64_t uuid = uint64_t(child.GetUUID());
-                            ImGui::PushID(&uuid);
-                            const std::string name =
-                                std::string(size_t(depth) * 2, ' ') + child.GetComponent<TagComponent>().Tag;
-                            if (ImGui::Selectable(name.c_str(), child.GetUUID() == id))
-                                id = child.GetUUID(), changed = true;
-                            ImGui::PopID();
-                            visit(child, depth + 1);
-                        }
-                    };
-                    visit(owner, 0);
-                }
-                ImGui::EndCombo();
-            }
-            if (ImGui::BeginDragDropTarget())
-            {
-                if (const auto* payload = ImGui::AcceptDragDropPayload("entity_payload");
-                    payload && payload->DataSize == sizeof(uint64_t))
-                {
-                    const UUID dropped(*static_cast<const uint64_t*>(payload->Data));
-                    Entity     e = scene ? scene->GetEntityByUUID(dropped) : Entity {};
-                    if (e && scene->IsDescendantOf(e, owner))
-                        id = dropped, changed = true;
-                }
-                ImGui::EndDragDropTarget();
-            }
-            ImGui::PopID();
+            uint64_t   chosen  = uint64_t(id);
+            const auto child   = [&](Entity e) { return scene->IsDescendantOf(e, owner); };
+            const bool changed = EntityCombo(label, chosen, scene, child, "(none)", "  (not a child)");
+            if (changed)
+                id = UUID(chosen);
             return changed;
         }
 
@@ -478,7 +441,7 @@ namespace Kans::ComponentEditors
         {
             std::string name = "Wheel " + std::to_string(index);
             if (Entity visual = scene && uint64_t(w.Visual) ? scene->GetEntityByUUID(w.Visual) : Entity {})
-                name += "  " + visual.GetComponent<TagComponent>().Tag;
+                name += "  " + EntityLabel(visual);
             return name + "  (axle " + std::to_string(w.Axle) + ")";
         }
     } // namespace

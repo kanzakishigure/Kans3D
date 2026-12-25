@@ -1,9 +1,13 @@
 #pragma once
+#include <optional>
+#include <string>
 #include <typeindex>
 #include <vector>
+#include <glm/glm.hpp>
+#include "Kans3D/Scene/Entity.h"
 namespace Kans
 {
-    class Entity;
+    class Scene;
     struct ComponentEntry;
     struct EntityPreset
     {
@@ -11,6 +15,12 @@ namespace Kans
         const char*     Name;
         void (*Create)(Entity);
     };
+    // A new entity for something dropped on the scene, under `parent` (may be null), at the world `position` when
+    // given (else the parent's origin).
+    Entity PlaceEntity(Scene&                   scene,
+                       const std::string&       name,
+                       Entity                   parent   = {},
+                       std::optional<glm::vec3> position = {});
     void                             ResetEditorText(Entity);
     void                             ResetEditorSprite(Entity);
     void                             ResetEditorVideo(Entity);

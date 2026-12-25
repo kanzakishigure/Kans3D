@@ -25,6 +25,9 @@ Inputs:
   Default:
     Type: int
     Value: 0
+  Enum:
+  - Complete
+  - Kill
 Nodes:
 - Guid: 16c66647-8489-5927-87ea-24cee423b360
   Op: Get

@@ -521,6 +521,7 @@ namespace Kans
         if (ToolButton(ICON_FA_ROTATE_RIGHT "##redo", "Redo (Ctrl+Y)", m_Document.CanRedo()))
             Redo();
         m_Boxes.Redo = LastItem();
+        UpdateSavedStatus(m_Service, m_File, m_Status);
         if (!m_Status.empty())
         {
             ImGui::SameLine();
@@ -1004,7 +1005,7 @@ namespace Kans
                 if (const AssetID dropped = ClipAt(PayloadPath(*payload)); dropped.IsValid())
                     Edit([index, dropped](MusicSetData& next) { AddLayer(next.Segments[index], dropped); });
                 else
-                    m_Status = "Only imported audio files can be stems.";
+                    m_Status = "Only audio files of the project can be stems.";
             }
             ImGui::EndDragDropTarget();
         }

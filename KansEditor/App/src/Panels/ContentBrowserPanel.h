@@ -54,27 +54,22 @@ namespace Kans
                 m_ProductNames.emplace(choice.ID, choice.Name);
         }
         void SetOpenFileCallback(PathCallback callback) { m_OpenFile = std::move(callback); }
-        std::function<std::string(const std::filesystem::path&, const std::string&)> CreateScript;
-        // "Create > Material" in a folder.
-        void SetCreateMaterialCallback(PathCallback callback) { m_CreateMaterial = std::move(callback); }
-        // "Create > UI" and "Create > Timeline" in a folder.
-        void SetCreateUICallback(PathCallback callback) { m_CreateUI = std::move(callback); }
-        void SetCreateTimelineCallback(PathCallback callback) { m_CreateTimeline = std::move(callback); }
-        // "Create > Audio Event" in a folder, and "Create Audio Event" of selected audio files.
-        void SetCreateAudioEventCallback(PathCallback callback) { m_CreateAudioEvent = std::move(callback); }
-        void SetCreateControllerCallback(PathCallback callback) { m_CreateController = std::move(callback); }
-        // "Create > Audio Attenuation" in a folder.
-        void SetCreateRetargetCallback(PathCallback callback){m_CreateRetarget=std::move(callback);}
-        void SetCreateVolumeProfileCallback(PathCallback callback)
+        // An entry of the Add menu. The new item first appears in the folder with its name open for editing; with the name
+        // confirmed, Create writes the file and opens its editor. Escape leaves nothing behind.
+        struct NewAsset
         {
-            m_CreateVolumeProfile = std::move(callback);
-        }
-        void SetCreateAudioAttenuationCallback(PathCallback callback)
-        {
-            m_CreateAudioAttenuation = std::move(callback);
-        }
-        // "Create > Music Set" in a folder (an empty set), and one segment with the selected audio files as stems.
-        void SetCreateMusicSetCallback(PathCallback callback) { m_CreateMusicSet = std::move(callback); }
+            const char* Icon;
+            std::string Label, Stem, Extension;
+            // Returns why the asset could not be made; the name then stays open.
+            std::function<std::string(const std::filesystem::path& folder, const std::string& stem)> Create;
+            // Optional, draws what has to be chosen before the name; true when it is chosen. May set the stem.
+            std::function<bool(std::string& stem)> Choose;
+            // Instead of the above: a dialog of its own that asks for the name.
+            PathCallback Dialog;
+        };
+        std::vector<NewAsset> NewAssets;
+        // Creates the asset with the first free name in the current folder, without asking for one.
+        void CreateHere(const std::string& extension);
         void SetCreateMusicSetFromClipsCallback(std::function<void(const std::vector<std::filesystem::path>&)> callback)
         {
             m_CreateMusicSetFromClips = std::move(callback);
@@ -84,20 +79,6 @@ namespace Kans
         {
             m_CreateAudioEventFromClips = std::move(callback);
         }
-        void SetCreateMaterialParameterCollectionCallback(std::function<void(const std::filesystem::path&)> callback)
-        {
-            m_CreateMaterialParameterCollection = std::move(callback);
-        }
-        void SetCreateRenderTextureCallback(std::function<void(const std::filesystem::path&)> callback)
-        {
-            m_CreateRenderTexture = std::move(callback);
-        }
-        void SetCreatePhysicsMaterialCallback(PathCallback callback) { m_CreatePhysicsMaterial = std::move(callback); }
-        // "Create > VFX Module": asks for its name, usage and stages.
-        void SetCreateVfxModuleCallback(PathCallback callback) { m_CreateVfxModule = std::move(callback); }
-        // "Create > VFX System / VFX Emitter": empty, from a template or inherited from an emitter.
-        void SetCreateVfxSystemCallback(PathCallback callback) { m_CreateVfxSystem = std::move(callback); }
-        void SetCreateVfxEmitterCallback(PathCallback callback) { m_CreateVfxEmitter = std::move(callback); }
         // Whether an importer takes the file.
         bool CanImport(const std::filesystem::path& file) const;
         // What a drag that carries `file` takes along: the selection it started from, or the file alone.
@@ -132,7 +113,6 @@ namespace Kans
         const std::filesystem::path& GetCurrentFolder() const { return m_Current; }
         bool ThumbnailsPending() const { return m_Thumbnails.Pending(); }
         void OpenSource(const std::filesystem::path& path) { m_OpenFile(path); }
-        void CreateUI() { m_CreateUI(m_Current); Refresh(); }
         // The selected files and folders (absolute paths).
         std::vector<std::filesystem::path> GetSelectedFiles() const
         {
@@ -250,9 +230,17 @@ namespace Kans
         // Index of m_ScrollTo in the listing, or -1; ScrolledTo scrolls to the last item and clears it.
         int  ScrollTarget() const;
         void ScrolledTo();
-        void        ScriptMenu(const std::filesystem::path& folder);
-        bool        m_NewScript = false;
-        std::string m_ScriptError;
+        // The entries of the Add menu, and the popup of an entry that needs a choice first.
+        void DrawNewAssets(const std::filesystem::path& folder);
+        void DrawNewAssetChoice();
+        void StartNew(const NewAsset& asset, const std::filesystem::path& folder, const std::string& stem);
+        std::string CreateNew(const NewAsset& asset, const std::filesystem::path& folder, std::string name);
+        // The item that has no file yet: m_Renaming is its path until the name is confirmed.
+        std::optional<NewAsset> m_Draft;
+        std::string             m_DraftError;
+        std::optional<NewAsset> m_Choosing;
+        std::filesystem::path   m_ChoosingFolder;
+        bool                    m_OpenChoice = false;
         void StartRename(const std::filesystem::path& item);
         void CommitRename();
         void RequestDelete(std::vector<std::filesystem::path> items);
@@ -267,16 +255,12 @@ namespace Kans
         void SelectAfterChange(const std::vector<std::filesystem::path>& paths);
 
         // ---- callbacks and services ----
-        PathCallback m_OpenFile, m_CreateMaterial, m_ImportSettings, m_ExtractMaterials;
+        PathCallback m_OpenFile, m_ImportSettings, m_ExtractMaterials;
         FilesCallback m_Import;
-        PathCallback m_CreateUI, m_CreateTimeline, m_CreatePhysicsMaterial, m_CreateRagdoll, m_CreateRenderTexture;
-        PathCallback m_CreateMaterialParameterCollection;
-        PathCallback m_CreateRetarget, m_CreateAudioEvent, m_CreateVolumeProfile, m_CreateAudioAttenuation, m_CreateMusicSet;
-        PathCallback m_CreateController;
+        PathCallback m_CreateRagdoll;
         std::function<void(const std::vector<std::filesystem::path>&)> m_CreateAudioEventFromClips,
             m_CreateMusicSetFromClips;
         std::function<void(AssetID)> m_CreateRagdollFromSkeleton;
-        PathCallback              m_CreateVfxModule, m_CreateVfxSystem, m_CreateVfxEmitter;
         MaterialThumbnailProvider m_MaterialThumbnail;
         PathCallback              m_CreateInstance;
         std::function<void(const std::string&)> m_ReportError;

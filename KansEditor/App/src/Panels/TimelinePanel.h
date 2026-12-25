@@ -343,7 +343,6 @@ namespace Kans
             double                               Cursor = 0;
         };
         std::map<std::vector<size_t>, ChildAudio> m_ChildAudio;
-        ImGuiTextFilter                           m_EntitySearch;
         struct ChildPreview
         {
             std::filesystem::path           File;

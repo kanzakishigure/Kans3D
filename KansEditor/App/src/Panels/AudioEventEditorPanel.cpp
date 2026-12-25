@@ -110,13 +110,14 @@ namespace Kans
         return true;
     }
 
-    void AudioEventEditorPanel::OpenNew(const std::filesystem::path& directory)
+    void AudioEventEditorPanel::OpenNew(const std::filesystem::path& directory, const std::string& stem)
     {
         m_Preview.Reset();
         EndEdit(false);
         m_Opened = true;
         m_File.clear();
         m_NewDirectory = directory;
+        m_NewStem      = stem;
         // Untouched, it has nothing to save (closing it asks nothing).
         m_Document.Reset({}, true);
         m_Status = NewEventHint;
@@ -138,8 +139,8 @@ namespace Kans
             // A new event: the first name free on disk that no other open document uses.
             std::error_code error;
             for (int i = 1; file.empty() || std::filesystem::exists(file, error) || (m_Taken && m_Taken(file)); ++i)
-                file = m_NewDirectory / std::filesystem::u8path(i == 1 ? std::string("NewAudioEvent.audioevent") :
-                                                                         "NewAudioEvent " + std::to_string(i) + ".audioevent");
+                file = m_NewDirectory / std::filesystem::u8path(m_NewStem + (i == 1 ? "" : " " + std::to_string(i)) +
+                                                                ".audioevent");
         }
         if (m_Service && m_Service->IsReadOnly(file))
         {
@@ -582,6 +583,7 @@ namespace Kans
         if (ToolButton(ICON_FA_ROTATE_RIGHT "##redo", "Redo (Ctrl+Y)", m_Document.CanRedo()))
             Redo();
         m_Boxes.Redo = LastItem();
+        UpdateSavedStatus(m_Service, m_File, m_Status);
         if (!m_Status.empty())
         {
             ImGui::SameLine();
@@ -861,7 +863,7 @@ namespace Kans
                 if (const AssetID dropped = ClipAt(PayloadPath(*payload)); dropped.IsValid())
                     Edit([dropped](AudioEventData& next) { AddEntry(next, dropped); });
                 else
-                    m_Status = "Only imported audio files can be added.";
+                    m_Status = "Only audio files of the project can be added.";
             }
             ImGui::EndDragDropTarget();
         }

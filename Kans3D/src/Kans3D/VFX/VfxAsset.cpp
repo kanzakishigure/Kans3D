@@ -100,7 +100,8 @@ namespace Kans::Vfx
                 if (x["Enum"])
                 {
                     p.EnumNames = x["Enum"].as<std::vector<std::string>>();
-                    Check(p.Kind == Type::Int, "VFX enum input requires int: " + p.Name);
+                    Check(p.Kind == Type::Int || (p.Kind == Type::Bool && p.EnumNames.size() == 2),
+                          "VFX enum input requires int, or bool with two names: " + p.Name);
                 }
                 r.push_back(p);
             }

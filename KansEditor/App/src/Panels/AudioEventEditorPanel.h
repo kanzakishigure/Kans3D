@@ -54,7 +54,7 @@ namespace Kans
         // starts over; nothing is saved.
         bool Open(const std::filesystem::path& file);
         // A new event to be saved as `directory`/NewAudioEvent.audioevent once it has a clip.
-        void OpenNew(const std::filesystem::path& directory);
+        void OpenNew(const std::filesystem::path& directory, const std::string& stem = "NewAudioEvent");
         // Writes the file when the event is valid; false (with the reason in the status) otherwise. An edit in
         // progress ends first and is written.
         bool Save();
@@ -169,6 +169,7 @@ namespace Kans
         bool                                                m_PendingContinuous = false;
         bool                                                m_PendingFromHolder = false; // Made by the gesture's control.
         std::filesystem::path                               m_File, m_NewDirectory;
+        std::string                                         m_NewStem;
         bool                                                m_Opened = false;
         ImGuiID                                             m_EditHolder = 0; // The control holding the open gesture.
         int                                                 m_ShownFrame = -1, m_PreviewFrame = -1;

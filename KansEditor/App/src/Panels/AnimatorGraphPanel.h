@@ -72,7 +72,7 @@ namespace Kans
         static ImVec2 NodePosition(const AnimationLayer& layer, size_t state);
         static void   MoveNode(AnimationLayer& layer, size_t state, ImVec2 delta);
 
-        bool ClipCombo(const char* id, AnimationMotion& motion);
+        bool ClipCombo(const char* id, const char* label, AnimationMotion& motion);
 
         AnimationControllerEditorWindow& m_Editor;
         std::filesystem::path m_File;
@@ -99,7 +99,8 @@ namespace Kans
         AnimationControllerDocument* Open(const std::filesystem::path& file, bool focus = true);
         AnimationControllerDocument* OpenInBackground(const std::filesystem::path& file) { return Open(file, false); }
         std::variant<std::filesystem::path, AssetError> Create(const std::filesystem::path& directory,
-                                                              const Ref<Scene>& scene = {}, Entity entity = {});
+                                                              const Ref<Scene>& scene = {}, Entity entity = {},
+                                                              std::string stem = "NewAnimationController");
         void Assign(const Ref<Scene>& scene, bool editing, SceneHistory& history);
         std::string QueueBuild(const std::filesystem::path& file);
         std::variant<std::monostate, AssetError> StartNextBuild();

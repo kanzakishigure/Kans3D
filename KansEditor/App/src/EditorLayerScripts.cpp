@@ -137,7 +137,7 @@ namespace Game
             }
             return error;
         };
-        m_ContentBrowserPanel.CreateScript = [create](const auto& folder, const auto& name) {
+        m_CreateScriptFile = [create](const auto& folder, const auto& name) {
             std::string qualified;
             return create(folder, name, qualified);
         };
@@ -323,6 +323,22 @@ namespace Game
         m_Console.ReplaceDiagnostics(clear);
         const auto project     = ScriptProjectPath();
         const auto core        = KansFileSystem::GetScriptAssemblyPath().parent_path();
+        std::error_code missing;
+        if (!OffscreenSession::Current && std::filesystem::exists(project, missing) &&
+            !(m_AssetImports && m_AssetImports->IsReadOnly(project)))
+        {
+            std::vector<std::string> changed;
+            const auto               reason = ScriptTools::PointToEngine(project, core, &changed);
+            std::string              files;
+            for (const auto& file : changed)
+                files += (files.empty() ? "" : ", ") + file;
+            if (!files.empty())
+                CORE_INFO("Script project: wrote {}. The folder of this editor is in Directory.Build.props, which is not "
+                          "for version control; the project file is the same on every computer.",
+                          files);
+            if (!reason.empty())
+                CORE_WARN("{}", reason);
+        }
         m_Panels.ScriptConsole = PanelID::Console;
         m_Console.OpenSource   = [this](const auto& d) { OpenScript(d.File, d.Line, d.Column); };
         ScriptSession::Hooks hooks;

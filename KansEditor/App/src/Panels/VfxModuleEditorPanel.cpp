@@ -11,7 +11,9 @@
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
+#include "UI/NumberField.h"
 #include "UI/PropertyGrid.h"
+#include "UI/VfxChoice.h"
 
 namespace Kans
 {
@@ -61,7 +63,7 @@ namespace Kans
             return false;
         }
         m_IsOpen     = true;
-        m_Framed     = false;
+        m_Canvas.Refit();
         m_Status     = m_Document.ReadOnly() ? "Built-in module: read-only." : "";
         m_Canvas.ClearSelection();
         m_Diagnostics.clear();
@@ -543,20 +545,8 @@ namespace Kans
         const ImVec2 avail = ImGui::GetContentRegionAvail();
         const ImVec2 size {std::max(avail.x, Px(100.0f)), std::max(avail.y, Px(100.0f))};
         const auto   graph = BuildGraph();
-        if (!m_Framed)
-        {
-            // Fit the graph, but stay readable: a large graph opens at its top-left corner.
-            auto& view = m_Canvas.GetView();
-            view.Size  = {size.x, size.y};
-            m_Canvas.FrameAll(graph);
-            glm::vec2 lowest, highest;
-            if (view.Zoom < 0.6f && NodeCanvas::Bounds(graph, {}, lowest, highest))
-            {
-                view.Zoom = 0.6f;
-                view.Pan  = glm::vec2(40) - lowest * view.Zoom;
-            }
-            m_Framed = true;
-        }
+        if (avail.x >= Px(100.0f) && avail.y >= Px(100.0f))
+            m_Canvas.Fit(graph, {size.x, size.y}, 0.6f);
         NodeCanvas::DrawOptions options;
         options.PinValue = [this](const NodeCanvas::Node& node, const NodeCanvas::Pin& pin, float width) {
             auto* n = FindNode(m_Document.Data(), node.Id);
@@ -646,6 +636,7 @@ namespace Kans
             ImGui::TextColored(palette.Danger, ICON_FA_TRIANGLE_EXCLAMATION "  %zu error%s", errors, errors == 1 ? "" : "s");
         else
             ImGui::TextColored(palette.Success, "Compiles");
+        UpdateSavedStatus(m_Service, m_Document.File(), m_Status);
         if (!m_Status.empty())
         {
             ImGui::SameLine();
@@ -661,22 +652,13 @@ namespace Kans
         bool changed = false;
         if (kind != Type::Bool && kind != Type::Color)
             ImGui::SetNextItemWidth(width);
-        if (names && kind == Type::Int)
-        {
-            int index = std::clamp(value.Integer, 0, int(names->size()) - 1);
-            if (ImGui::BeginCombo("##e", (*names)[size_t(index)].c_str()))
-            {
-                for (size_t k = 0; k < names->size(); ++k)
-                    if (ImGui::Selectable((*names)[k].c_str(), int(k) == value.Integer))
-                        value.Integer = int(k), changed = true;
-                ImGui::EndCombo();
-            }
-        }
+        if (names)
+            changed = VfxChoice::Combo("##e", value, *names);
         else
             switch (kind)
             {
                 case Type::Float:
-                    changed = ImGui::DragFloat("##v", &value.Data.x, 0.01f, 0, 0, "%.3g");
+                    changed = NumberField::Drag("##v", &value.Data.x);
                     if (changed)
                         value.Data = glm::vec4(value.Data.x);
                     break;
@@ -691,15 +673,15 @@ namespace Kans
                     break;
                 }
                 case Type::Vec2:
-                    changed = ImGui::DragFloat2("##v", &value.Data.x, 0.01f, 0, 0, "%.2g");
+                    changed = NumberField::Drag("##v", &value.Data.x, 2);
                     break;
                 case Type::Vec3:
                 case Type::Position:
-                    changed = ImGui::DragFloat3("##v", &value.Data.x, 0.01f, 0, 0, "%.2g");
+                    changed = NumberField::Drag("##v", &value.Data.x, 3);
                     break;
                 case Type::Vec4:
                 case Type::Quat:
-                    changed = ImGui::DragFloat4("##v", &value.Data.x, 0.01f, 0, 0, "%.2g");
+                    changed = NumberField::Drag("##v", &value.Data.x, 4);
                     break;
                 case Type::Color:
                     changed = ImGui::ColorEdit4("##v", &value.Data.x, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_Float);
@@ -781,16 +763,16 @@ namespace Kans
                     {
                         ImGui::SameLine();
                         ImGui::SetNextItemWidth(-1);
-                        if (ImGui::DragFloat2("##range", &p.Range->x, 0.01f))
+                        if (NumberField::Drag("##range", &p.Range->x, 2))
                             p.Range->y = std::max(p.Range->y, p.Range->x), m_ValueEdit = true;
                     }
-                    if (p.Kind == Vfx::Type::Int)
+                    if (p.Kind == Vfx::Type::Int || p.Kind == Vfx::Type::Bool)
                     {
                         std::string names;
                         for (const auto& n : p.EnumNames)
                             names += (names.empty() ? "" : ",") + n;
                         ImGui::SetNextItemWidth(-1);
-                        if (ImGui::InputTextWithHint("##enum", "Enum names, comma separated", &names,
+                        if (ImGui::InputTextWithHint("##enum", p.Kind == Vfx::Type::Bool ? "Names of off and on, comma separated" : "Enum names, comma separated", &names,
                                                      ImGuiInputTextFlags_EnterReturnsTrue))
                         {
                             p.EnumNames.clear();
@@ -798,6 +780,8 @@ namespace Kans
                             for (std::string item; std::getline(list, item, ',');)
                                 if (!item.empty())
                                     p.EnumNames.push_back(item);
+                            if (p.Kind == Vfx::Type::Bool && p.EnumNames.size() != 2)
+                                p.EnumNames.clear(); // A flag has a name for off and one for on, or none.
                             Edited();
                         }
                     }

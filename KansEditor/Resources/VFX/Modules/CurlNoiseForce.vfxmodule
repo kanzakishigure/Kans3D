@@ -41,6 +41,9 @@ Inputs:
   Default:
     Type: bool
     Value: true
+  Enum:
+  - Local
+  - World
 Nodes:
 - Guid: 2c796b78-ede3-5d07-8ce8-fb3a0f6ef05d
   Op: Input

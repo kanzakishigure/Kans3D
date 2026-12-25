@@ -279,6 +279,26 @@ namespace Kans::NodeCanvas
             m_View.Frame(min, max);
     }
 
+    void Controller::Fit(const Graph& graph, glm::vec2 size, float readable)
+    {
+        constexpr float Smallest = 40; // A canvas nobody sees yet (a panel that is being docked).
+        if (size.x < Smallest || size.y < Smallest)
+            return;
+        const bool moved = m_View.Pan != m_FittedView.Pan || m_View.Zoom != m_FittedView.Zoom;
+        if (m_Fitted && (moved || size == m_FittedView.Size))
+            return;
+        m_View.Size = size;
+        FrameAll(graph);
+        glm::vec2 lowest, highest;
+        if (m_View.Zoom < readable && Bounds(graph, {}, lowest, highest))
+        {
+            m_View.Zoom = readable;
+            m_View.Pan  = glm::vec2(40) - lowest * readable;
+        }
+        m_FittedView = m_View;
+        m_Fitted     = true;
+    }
+
     void Controller::FocusNode(const Graph& graph, const std::string& node, const std::string& pin)
     {
         SetSelection({node});

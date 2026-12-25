@@ -7,6 +7,7 @@
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Scene/Scene.h"
 #include "UI/EditorIcons.h"
+#include "UI/NumberField.h"
 #include "UI/Widgets.h"
 
 namespace Kans
@@ -350,7 +351,7 @@ namespace Kans
             if (visible[p])
             {
                 char text[64];
-                std::snprintf(text, sizeof(text), "#%u  %.4g", p, values[p]);
+                std::snprintf(text, sizeof(text), "#%u  %s", p, NumberField::Text(values[p], 4).c_str());
                 draw->AddText({screen[p].x + EditorTheme::Px(10.0f), screen[p].y - EditorTheme::Px(18.0f)},
                               IM_COL32(255, 255, 255, 255), text);
             }
@@ -453,9 +454,9 @@ namespace Kans
                                                   Color(Edit::HeatColor(float(i) / 16.0f)));
                 }
                 ImGui::Dummy({width, height});
-                ImGui::Text("%.4g", low);
+                ImGui::TextUnformatted(NumberField::Text(low, 4).c_str());
                 ImGui::SameLine(width - ImGui::CalcTextSize("0000000").x);
-                ImGui::Text("%.4g", high);
+                ImGui::TextUnformatted(NumberField::Text(high, 4).c_str());
             }
             ImGui::Checkbox("Max distance", &m_ShowMaxDistance);
             ImGui::SameLine();

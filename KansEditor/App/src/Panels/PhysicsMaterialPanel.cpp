@@ -67,6 +67,7 @@ namespace Kans
             m_Dirty  = false;
         }
         ImGui::EndDisabled();
+        UpdateSavedStatus(m_Service, m_File, m_Status);
         if (!m_Status.empty())
         {
             ImGui::SameLine();

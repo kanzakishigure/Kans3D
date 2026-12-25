@@ -1,3 +1,4 @@
+#include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/ColliderFields.h"
 #include <imgui.h>
 #include <cfloat>
@@ -553,7 +554,7 @@ namespace Kans::ComponentEditors
         // What BodyA = 0 resolves to, shown in its picker.
         std::string autoBody = "Auto (no rigid body up from here)";
         if (Entity resolved = scene ? PhysicsEditing::AutoBodyA(*scene, entity) : Entity {})
-            autoBody = "Auto: " + resolved.GetComponent<TagComponent>().Tag;
+            autoBody = "Auto: " + EntityLabel(resolved);
         EditComponent<JointComponent>(entity, [&](JointComponent& c) {
             bool        changed = false;
             const char* types[] = {"Fixed", "Hinge", "Slider", "Spherical", "Distance", "D6 (configurable)"};

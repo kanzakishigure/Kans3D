@@ -9,6 +9,7 @@
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Scene/Scene.h"
+#include "Kans3D/VFX/VfxWorld.h"
 #include "ComponentEditors.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
@@ -330,6 +331,79 @@ namespace Kans::ComponentEditors
             PropertyGrid::EndGroup();
             return changed;
         }
+
+        bool SetParameter(Animator& player, const AnimationParameter& p, double value)
+        {
+            switch (p.Type)
+            {
+                case AnimationParameterType::Float: return player.SetFloat(p.Name, float(value));
+                case AnimationParameterType::Int: return player.SetInt(p.Name, int(std::lround(value)));
+                case AnimationParameterType::Bool: return player.SetBool(p.Name, value != 0);
+                case AnimationParameterType::Trigger:
+                    return value != 0 ? player.SetTrigger(p.Name) : player.ResetTrigger(p.Name);
+            }
+            return false;
+        }
+
+        // The row of a parameter by its type; `reset` is the value the row goes back to.
+        bool ParameterRow(const AnimationParameter& p, double& value, const double* reset)
+        {
+            bool changed = false;
+            switch (p.Type)
+            {
+                case AnimationParameterType::Float: {
+                    float       shown = float(value);
+                    const float start = reset ? float(*reset) : 0.0f;
+                    if ((changed = PropertyGrid::Float(
+                             p.Name.c_str(), shown, 0.01f, 0.0f, 0.0f, "%.3f", reset ? &start : nullptr)))
+                        value = shown;
+                    break;
+                }
+                case AnimationParameterType::Int: {
+                    int       shown = int(std::lround(value));
+                    const int start = reset ? int(std::lround(*reset)) : 0;
+                    if ((changed = PropertyGrid::Int(p.Name.c_str(), shown, INT_MIN, INT_MAX, reset ? &start : nullptr)))
+                        value = shown;
+                    break;
+                }
+                case AnimationParameterType::Bool:
+                case AnimationParameterType::Trigger: {
+                    bool       shown = value != 0;
+                    const bool start = reset && *reset != 0;
+                    if ((changed = PropertyGrid::Checkbox(p.Name.c_str(), shown, reset ? &start : nullptr)))
+                        value = shown;
+                    break;
+                }
+            }
+            return changed;
+        }
+
+        void LiveParameter(Animator& player, const AnimationParameter& p)
+        {
+            double value = player.GetParameter(p.Name).value_or(p.Default);
+            if (p.Type == AnimationParameterType::Trigger)
+            {
+                if (PropertyGrid::Row(p.Name.c_str()) && ImGui::Button(value != 0 ? "Set" : "Fire"))
+                    player.SetTrigger(p.Name);
+            }
+            else if (ParameterRow(p, value, nullptr))
+                SetParameter(player, p, value);
+        }
+
+        void StartParameter(AnimatorComponent& a, const AnimationParameter& p)
+        {
+            const auto stored = a.Parameters.find(p.Name);
+            double     value  = stored == a.Parameters.end() ? p.Default : stored->second;
+            if (!ParameterRow(p, value, &p.Default))
+                return;
+            const bool flag = p.Type == AnimationParameterType::Bool || p.Type == AnimationParameterType::Trigger;
+            if (flag ? (value != 0) == (p.Default != 0) : float(value) == float(p.Default)) // Follows the controller again.
+                a.Parameters.erase(p.Name);
+            else
+                a.Parameters[p.Name] = value;
+            if (a.Player && a.Player->IsPrepared())
+                SetParameter(*a.Player, p, value); // The preview shows it at once.
+        }
     } // namespace
 
     void DrawAnimator(Entity entity, ComponentUI& ui)
@@ -438,10 +512,13 @@ namespace Kans::ComponentEditors
         if (!controller || controller->Layers.empty())
             return;
 
-        // What the animator is doing now (play mode or preview), with live parameter values.
-        if (a.Player && a.Player->IsPrepared() && PropertyGrid::BeginGroup("Status"))
+        // What the animator is doing now (play mode or preview). In play mode the parameters are the live values; outside
+        // it they are the ones this entity starts with, over the defaults of the controller.
+        const bool playing  = scene && scene->GetVfxWorld().IsPlaying();
+        const bool prepared = a.Player && a.Player->IsPrepared();
+        if ((prepared || !playing) && PropertyGrid::BeginGroup("Status"))
         {
-            const auto& layers = a.Player->GetLayers();
+            const auto layers = prepared ? a.Player->GetLayers() : std::vector<AnimatorLayerStatus> {};
             for (size_t i = 0; i < layers.size() && i < controller->Layers.size(); ++i)
             {
                 const auto& layer  = controller->Layers[i];
@@ -466,7 +543,7 @@ namespace Kans::ComponentEditors
                 ImGui::PopID();
             }
             // One-shot actions playing in the slots, over the layers above.
-            for (const auto& action : a.Player->GetActions())
+            for (const auto& action : prepared ? a.Player->GetActions() : std::vector<AnimatorActionStatus> {})
             {
                 if (!action.Playing || !PropertyGrid::Row(("Slot " + action.Slot).c_str()))
                     continue;
@@ -484,36 +561,13 @@ namespace Kans::ComponentEditors
                     ImGui::SetTooltip("Bar: the action's weight over the layer");
                 ImGui::PopID();
             }
-            // Live values of the running animator; their defaults are edited in the graph window.
             for (const auto& p : controller->Parameters)
             {
                 ImGui::PushID(p.Name.c_str());
-                const float current = float(a.Player->GetParameter(p.Name).value_or(p.Default));
-                switch (p.Type)
-                {
-                    case AnimationParameterType::Float: {
-                        float value = current;
-                        if (PropertyGrid::Float(p.Name.c_str(), value, 0.01f))
-                            a.Player->SetFloat(p.Name, value);
-                        break;
-                    }
-                    case AnimationParameterType::Int: {
-                        int value = int(std::lround(current));
-                        if (PropertyGrid::Int(p.Name.c_str(), value, INT_MIN, INT_MAX))
-                            a.Player->SetInt(p.Name, value);
-                        break;
-                    }
-                    case AnimationParameterType::Bool: {
-                        bool value = current != 0;
-                        if (PropertyGrid::Checkbox(p.Name.c_str(), value))
-                            a.Player->SetBool(p.Name, value);
-                        break;
-                    }
-                    case AnimationParameterType::Trigger:
-                        if (PropertyGrid::Row(p.Name.c_str()) && ImGui::Button(current != 0 ? "Set" : "Fire"))
-                            a.Player->SetTrigger(p.Name);
-                        break;
-                }
+                if (playing)
+                    LiveParameter(*a.Player, p);
+                else
+                    StartParameter(a, p);
                 ImGui::PopID();
             }
             PropertyGrid::EndGroup();

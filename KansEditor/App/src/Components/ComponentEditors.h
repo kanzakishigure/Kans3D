@@ -36,7 +36,8 @@ namespace Kans::ComponentEditors
     void DrawDirectionalLight(Entity entity, ComponentUI& ui);
     void DrawPointLight(Entity entity, ComponentUI& ui);
     void DrawVolume(Entity entity, ComponentUI& ui);
-    std::filesystem::path NewVolumeProfileFile(const std::filesystem::path& directory);
+    std::filesystem::path NewVolumeProfileFile(const std::filesystem::path& directory,
+                                               const std::string&           stem = "NewVolume");
     bool DrawVolumeProfilePicker(AssetID& id, const std::function<void()>& picker,
                                  const std::function<AssetID()>& create);
     void DrawVolumeProfile(VolumeProfileData& data, ComponentUI& ui);
@@ -219,8 +220,7 @@ namespace Kans::ComponentEditors
                             uint64_t&                          id,
                             Scene*                             scene,
                             const std::function<bool(Entity)>& accept,
-                            const char*                        none,
-                            ImGuiTextFilter*                   search = nullptr);
+                            const char*                        none);
     // The value cell of such a row, for rows with their own label. `refused` follows the name of a chosen entity that
     // `accept` does not take.
     bool        EntityCombo(const char*                        label,
@@ -229,7 +229,6 @@ namespace Kans::ComponentEditors
                             const std::function<bool(Entity)>& accept,
                             const char*                        none,
                             const char*                        refused = "",
-                            ImGuiTextFilter*                   search  = nullptr,
                             float                              reserve = 0);
     const char* ShapeName(ShapeType type);
     // Adds a generated shape resting on the ground plane at the entity's position.

@@ -66,6 +66,11 @@ namespace Kans
         void SetProjectModules(AssetList list) { m_ProjectModules = std::move(list); }
         void SetProjectEmitters(AssetList list) { m_ProjectEmitters = std::move(list); }
         void SetEmitterResolver(Vfx::EmitterResolver resolve) { m_Context.Emitters = std::move(resolve); }
+        void SetMeshResolvers(Vfx::MeshResolver meshes, Vfx::SkeletonResolver skeletons)
+        {
+            m_Context.Meshes    = std::move(meshes);
+            m_Context.Skeletons = std::move(skeletons);
+        }
         void SetModuleFallback(Vfx::ModuleResolver resolve) { m_Library.SetFallback(std::move(resolve)); }
         // Where "Duplicate to project" writes; what opens a copy and what opens a module file.
         void SetProjectDirectory(std::filesystem::path directory) { m_ProjectDirectory = std::move(directory); }
@@ -83,7 +88,8 @@ namespace Kans
         void SetSnapSettings(std::function<Gizmo::Settings()> settings) { m_SnapSettings = std::move(settings); }
 
         // The project's modules changed: reads them again (the open search shows them at once).
-        void                                RefreshModules() { Refresh(); }
+        // The project's assets changed: reads the modules again and compiles again what failed for want of one.
+        void                                RefreshAssets();
 
         bool                                Open(const std::filesystem::path& file);
         bool                                IsOpen() const { return m_IsOpen; }
@@ -272,7 +278,8 @@ namespace Kans
         NodeCanvas::Controller           m_Overview;
         std::map<std::string, glm::vec2> m_Positions;
         std::string                      m_Selected;
-        bool        m_IsOpen = false, m_Framed = false, m_ValueEdit = false;
+        bool        m_IsOpen = false, m_ValueEdit = false;
+        size_t      m_ShownEmitters = 0; // What the overview drew last.
         ImGuiID     m_EditHolder = 0; // The control holding the continuous edit.
         std::string m_Status;
 
@@ -348,7 +355,6 @@ namespace Kans
         bool                                     m_ShowHandles = true, m_LockBounds = false, m_SwallowRight = false;
         std::function<Gizmo::Settings()>         m_SnapSettings;
         AssetChoices                             m_AssetChoices;
-        std::string                              m_AssetFilter;
         std::vector<VfxSystemEditing::StackDiagnostic> m_Diagnostics;
     };
 

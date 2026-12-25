@@ -26,7 +26,8 @@ namespace Kans
         // Opens the material in a tab of the window (or focuses its tab when it is open).
         MaterialEditorPanel& Open(const std::filesystem::path& file);
         // Creates a new engine PBR material in `directory` and opens it; the reason when it could not.
-        std::optional<std::string> Create(const std::filesystem::path& directory);
+        std::optional<std::string> Create(const std::filesystem::path& directory,
+                                          const std::string&           stem = "NewMaterial");
         MaterialEditorPanel*       Find(const std::filesystem::path& file) const;
         MaterialEditorPanel*       Active() const;
         MaterialEditorPanel&       GetDocument(size_t index) const;

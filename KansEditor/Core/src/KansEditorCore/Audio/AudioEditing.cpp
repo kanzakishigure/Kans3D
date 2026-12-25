@@ -6,6 +6,7 @@
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "KansEditorCore/Audio/AudioAttenuationEditing.h"
+#include "KansEditorCore/EntityCreation.h"
 
 namespace Kans::AudioEditing
 {
@@ -97,16 +98,8 @@ namespace Kans::AudioEditing
                             Entity                   parent,
                             std::optional<glm::vec3> position)
     {
-        Entity entity = scene.CreateEntity(name.empty() ? "Audio Source" : name);
-        if (parent)
-            scene.SetParent(entity, parent);
+        Entity entity = PlaceEntity(scene, name.empty() ? "Audio Source" : name, parent, position);
         entity.AddComponent<AudioSourceComponent>().Clip = clip;
-        if (position)
-        {
-            glm::mat4 world = scene.GetWorldTransform(entity);
-            world[3]        = glm::vec4(*position, 1.0f);
-            scene.SetWorldTransform(entity, world);
-        }
         return entity;
     }
 

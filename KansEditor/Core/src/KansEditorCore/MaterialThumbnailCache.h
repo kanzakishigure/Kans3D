@@ -7,9 +7,14 @@ namespace Kans
 {
     class AssetRegistry;
 
+    // Rendered pictures of materials, particle systems and emitters.
     class MaterialThumbnailCache
     {
     public:
+        static bool HasThumbnail(AssetType type)
+        {
+            return type == AssetType::Material || type == AssetType::VfxSystem || type == AssetType::VfxEmitter;
+        }
         using Render = std::function<std::vector<uint8_t>(AssetID, uint32_t)>;
         explicit MaterialThumbnailCache(std::filesystem::path cacheDirectory);
         ~MaterialThumbnailCache();

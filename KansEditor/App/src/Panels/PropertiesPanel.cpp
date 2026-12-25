@@ -1,3 +1,4 @@
+#include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/SceneOperations.h"
 #include "UI/AssetChoiceRow.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
@@ -52,27 +53,6 @@ namespace Kans
                 return std::nullopt;
             }
             return destination.lexically_relative(KansFileSystem::GetProjectRoot());
-        }
-
-
-        bool ContainsIgnoreCase(const std::string& text, const char* needle)
-        {
-            std::string a(text), b(needle);
-            std::transform(a.begin(), a.end(), a.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-            std::transform(b.begin(), b.end(), b.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-            return a.find(b) != std::string::npos;
-        }
-
-        // Search box at the top of a popup or combo list.
-        void FilterBox(std::array<char, 128>& filter)
-        {
-            if (ImGui::IsWindowAppearing())
-            {
-                filter.fill(0);
-                ImGui::SetKeyboardFocusHere();
-            }
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::InputTextWithHint("##filter", ICON_FA_MAGNIFYING_GLASS " Search", filter.data(), filter.size());
         }
     } // namespace
 
@@ -550,17 +530,22 @@ namespace Kans
             }
         }
         ImGui::SameLine();
-        char name[256] = {};
-        tag.copy(name, sizeof(name) - 1);
+        char       name[256] = {};
+        const auto label     = EntityLabel(entity);
+        // A part of a mesh shows what it is; its stored name is the key it is found by.
+        const bool key = label != tag;
+        label.copy(name, sizeof(name) - 1);
         ImGui::SetNextItemWidth(-FLT_MIN);
-        if (ImGui::InputText("##Name", name, sizeof(name)))
+        if (ImGui::InputText("##Name", name, sizeof(name), key ? ImGuiInputTextFlags_ReadOnly : 0) && !key)
             tag = name;
+        if (key && ImGui::IsItemHovered())
+            ImGui::SetTooltip("%s", tag.c_str());
         // With several entities selected, Properties edits the primary one (the last clicked).
         if (ImGui::IsItemActive())
             Editing = {uint64_t(entity.GetUUID()), "TagComponent", ImGui::GetFrameCount()};
         if (const size_t count = m_Hierarchy.SelectionSize(); count > 1)
             ImGui::TextColored(EditorTheme::Colors().AccentHover, ICON_FA_LAYER_GROUP "  %zu selected  |  editing %s", count,
-                               tag.c_str());
+                               label.c_str());
         if (entity.HasComponent<IDComponent>())
         {
             const auto id = std::to_string(static_cast<uint64_t>(entity.GetUUID()));
@@ -664,8 +649,7 @@ namespace Kans
         ImGui::SetNextWindowSizeConstraints({width, 0.0f}, {width, height});
         if (!ImGui::BeginPopup("##AddComponent"))
             return;
-        FilterBox(m_ComponentFilter);
-        if (ImGui::IsWindowAppearing() || ImGui::IsItemEdited())
+        if (Picker::Filter() || ImGui::IsWindowAppearing())
             ScriptError.clear();
         // Grouped by category, in the order the categories first appear.
         std::vector<std::string> categories;
@@ -677,7 +661,7 @@ namespace Kans
             bool heading = false;
             for (const auto& c : components)
             {
-                if (c.Category != category || !addable(c) || !ContainsIgnoreCase(c.Name, m_ComponentFilter.data()))
+                if (c.Category != category || !addable(c) || !Picker::Matches(c.Name))
                     continue;
                 if (!heading)
                 {
@@ -685,7 +669,7 @@ namespace Kans
                     ImGui::TextDisabled("%s", category.c_str());
                     heading = true;
                 }
-                if (ImGui::Selectable((std::string(c.Icon) + "  " + c.Name).c_str()))
+                if (Picker::Row((std::string(c.Icon) + "  " + c.Name).c_str(), false))
                 {
                     if (!PhysicsEditing::AddPrimitiveCollider(*GetScene(), entity, c.Type))
                         c.Add(entity);
@@ -697,10 +681,10 @@ namespace Kans
         {
             ImGui::Separator();
             ImGui::TextDisabled("Scripts");
-            if (auto name = ScriptList(ScriptClasses(), m_ComponentFilter.data(), {}); !name.empty())
+            if (auto name = ScriptList(ScriptClasses(), Picker::Text(), {}); !name.empty())
                 AddScript(name);
         }
-        if(NewScript)NewScriptItem(*this,m_ComponentFilter.data());
+        if(NewScript)NewScriptItem(*this,Picker::Text());
         ImGui::EndPopup();
     }
 
@@ -718,7 +702,7 @@ namespace Kans
         if (!root)
             return;
         ImGui::Spacing();
-        ImGui::TextDisabled(ICON_FA_CUBES "  Part of %s", root.GetComponent<TagComponent>().Tag.c_str());
+        ImGui::TextDisabled(ICON_FA_CUBES "  Part of %s", EntityLabel(root).c_str());
         ImGui::SameLine();
         if (ImGui::SmallButton("Select instance"))
             m_Hierarchy.SetSelected(root);
@@ -783,10 +767,10 @@ namespace Kans
         }
         if (ImGui::BeginCombo("##asset", preview.c_str(), ImGuiComboFlags_HeightLarge))
         {
-            FilterBox(m_AssetFilter);
+            Picker::Filter();
             for (const auto& choice : m_AssetChoices)
             {
-                if ((type != AssetType::None && choice.Type != type) || !ContainsIgnoreCase(choice.Name, m_AssetFilter.data()) ||
+                if ((type != AssetType::None && choice.Type != type) || !Picker::Matches(choice.Name) ||
                     (accept && !accept(choice.SourcePath)))
                     continue;
                 const bool selected = choice.ID == id;
@@ -798,7 +782,7 @@ namespace Kans
                 }
             }
             if (const auto* file = AssetFileRows(type, [&](const std::string& name) {
-                    return ContainsIgnoreCase(name, m_AssetFilter.data()) && !accept;
+                    return Picker::Matches(name) && !accept;
                 }))
                 m_FilePick = FilePick {picked ? picked.GetUUID() : UUID(0), field, *file};
             ImGui::EndCombo();
@@ -874,8 +858,8 @@ namespace Kans
                               MaterialName(imported).c_str());
         if (!open)
             return false;
-        FilterBox(m_AssetFilter);
-        if (ImGui::Selectable(("Imported: " + MaterialName(imported)).c_str(), !overridden))
+        Picker::Filter();
+        if (Picker::None(("Imported: " + MaterialName(imported)).c_str(), !overridden))
         {
             chosen = {};
             picked = true;
@@ -886,7 +870,7 @@ namespace Kans
             if (choice.Type != AssetType::Material)
                 continue;
             const auto& name = choice.Name;
-            if (!ContainsIgnoreCase(name, m_AssetFilter.data()))
+            if (!Picker::Matches(name))
                 continue;
             ImGui::PushID(choice.ID.ToString().c_str());
             if (AssetChoiceRow(choice, choice.ID == current))

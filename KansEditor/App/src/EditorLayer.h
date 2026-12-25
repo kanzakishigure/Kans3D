@@ -1,5 +1,7 @@
 #pragma once
 #include "KansEditorCore/MaterialThumbnailCache.h"
+#include "KansEditorCore/VfxThumbnail.h"
+#include "KansEditorCore/AssetFolderWatch.h"
 #include <array>
 #include <deque>
 #include <future>
@@ -172,6 +174,8 @@ namespace Kans
         // The name the Stats panel shows for a published AudioEvent; empty for any other ID.
         std::string AudioEventName(AssetID event) const;
         // Content Browser: a new AudioEvent playing the selected audio files, opened in its editor.
+        // The AudioClip of each audio file, in this order; those never imported are imported now.
+        std::vector<AssetID> AudioClipsOf(const std::vector<std::filesystem::path>& files);
         void CreateAudioEventFromClips(const std::vector<std::filesystem::path>& files);
         // Content Browser: a new .audioattenuation (the built-in Inverse model) in `directory`, opened in its editor.
         RetargetEditor m_Retarget;
@@ -185,12 +189,13 @@ namespace Kans
         std::filesystem::path m_VolumePath;
         VolumeProfileData m_VolumeProfile;
         std::string m_VolumeStatus;
-        void CreateAudioAttenuation(const std::filesystem::path& directory);
+        // Fills the Add menu of the Content Browser.
+        void AddNewAssets();
         // Content Browser: a new .musicset (empty, or one segment with the selected audio files as stems),
         // opened in the Music Set editor.
         void CreateMusicSet(const std::filesystem::path&              directory,
                             const std::vector<std::filesystem::path>& clips = {});
-        // Adds a dropped model to the scene, importing it first if needed.
+        // Adds a dropped model, sound or VFX system to the scene, importing it first if needed.
         // `parent` (may be null) receives the placed model entity; `position`
         // (world space) is where it goes, the parent's origin otherwise.
         void PlaceAsset(const std::filesystem::path& file, Entity parent = {}, std::optional<glm::vec3> position = {});
@@ -296,6 +301,18 @@ namespace Kans
         // Project products of `type` with their source files.
         std::vector<std::pair<AssetID, std::filesystem::path>> ProjectVfxAssets(AssetType type);
         Vfx::EmitterResolver ProjectEmitterResolver();
+        // Meshes and skeletons for a compile on its own thread. With `import`, files that were never imported are:
+        // the systems compile again when that is done.
+        std::pair<Vfx::MeshResolver, Vfx::SkeletonResolver> ProjectMeshResolvers(bool import);
+        void RefreshVfxEditors(); // After a change of the project's assets.
+        struct WantedAssets
+        {
+            std::mutex        Mutex;
+            std::set<AssetID> IDs;
+        };
+        std::shared_ptr<WantedAssets> m_VfxWanted = std::make_shared<WantedAssets>();
+        void ImportVfxAssets();
+        std::map<AssetID, std::filesystem::file_time_type> m_VfxAsked; // Once per version of the mesh's file.
         // The scene viewport's handles for particle entities, and the read-only copies of the
         // systems they show while no system editor has them open (reloaded when the file changes).
         VfxGizmos::SceneHandles m_VfxSceneHandles;
@@ -309,13 +326,20 @@ namespace Kans
         std::map<std::filesystem::path, std::unique_ptr<VfxSceneDocument>> m_VfxSceneDocuments;
         void BindVfxSceneHandles();
         VfxGizmos::SceneHandles::Source VfxSceneSource(AssetID system, bool forEditing);
-        // Published Material of a .material source, or invalid.
-        AssetID                                  FindMaterial(const std::filesystem::path& file);
+        // The asset of `type` a source file makes, or invalid; a file that was never imported is imported now.
+        AssetID                                  FindAsset(const std::filesystem::path& file, AssetType type);
         // Content-browser thumbnail of a .material file: rendered a few per frame,
         // re-rendered when the material is rebuilt. Null until ready.
         Ref<Texture2D> MaterialThumbnail(const std::filesystem::path& file, uint32_t size);
         void UpdateMaterialThumbnails();
+        // Files that appear in the asset folder or leave it, from outside too: listed, registered as sources, and scripts
+        // among them built.
+        void             WatchAssetFolder();
+        AssetFolderWatch m_AssetFolder;
+        bool             m_RegisterSources = false; // Waiting for a running import.
+        std::future<Vfx::CompileResult> CompileVfxThumbnail(AssetID id, AssetType type);
         Scope<MaterialThumbnailCache> m_MaterialThumbnails;
+        Scope<VfxThumbnailRenderer>   m_VfxThumbnails;
         Scope<MaterialPreviewRenderer>                          m_MaterialPreview, m_ThumbnailRenderer;
         AssetID                                  FindPublishedModel(SourceAssetID source) const;
         std::optional<SourceAssetID>             m_PendingPlacement;
@@ -408,6 +432,18 @@ namespace Kans
         void StartPlay();
         // Simulate: physics without scripts, restored on stop like play.
         void StartSimulate();
+        // Play and Simulate wait for the imports of the assets the scene uses. True while they wait; asking again gives up.
+        bool WaitForSceneImports(bool simulate);
+        void PumpWaitingPlay();
+        void CancelWaitingPlay();
+        struct WaitingPlay
+        {
+            std::weak_ptr<Scene> Owner;
+            bool                 Simulate = false;
+            size_t               Total    = 0, Pending = 0;
+            EditorProgressID     Progress = 0;
+        };
+        std::optional<WaitingPlay> m_WaitingPlay;
         void StopPlay();
         void TogglePause();
         // Returns the right edge of the controls (Play, Simulate and the Play options menu).
@@ -426,7 +462,6 @@ namespace Kans
         VfxSystemEditing::SystemDocument* ViewportVfxDocument();
         void OpenImporter(const std::filesystem::path& file);
         void OpenMaterial(const std::filesystem::path& file);
-        void CreateMaterial(const std::filesystem::path& directory);
         // A UI asset in the UI Designer (a major tab or its window; focused when it is open); false when it cannot be
         // read (the reason goes to the console).
         bool OpenUIAsset(const std::filesystem::path& file);
@@ -484,10 +519,19 @@ namespace Kans
         ScriptBuild::Result m_ToolBuild;
         uint64_t m_ToolBuildRequest = 0;
         uint64_t m_ToolStartRequest = 0;
+        // The play_ operations of the editor tools; a discarded value: not finished. A client waits half a minute at most,
+        // so Play that waits longer for imports is answered with that.
+        nlohmann::json PlayTool(const std::string&          op,
+                                const nlohmann::json&       args,
+                                uint64_t                    request,
+                                EditorLink::Clock::duration elapsed,
+                                std::string&                label);
         bool m_ToolReloaded = false;
         ScriptTools::Index m_ScriptSources;
         bool m_AttachHint=false;
         void BindScriptActions();
+        std::function<std::string(const std::filesystem::path&, const std::string&)> m_CreateScriptFile;
+        AssetID m_NewActionClip; // Chosen for the action that is being created.
         void DropScript(const std::filesystem::path& path,Entity target,bool inspector=false);
         void OpenScript(const std::filesystem::path& file, int line=1, int column=1);
         void DrawProjectTests();

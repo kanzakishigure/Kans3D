@@ -152,6 +152,8 @@ namespace Kans::VfxPreview
         float    FixedStep() const { return m_FixedStep; }
         void     SetDuration(double seconds);
         double   Duration() const { return m_Duration; }
+        // What a camera frames to show the effect as it is now.
+        Bounds   FocusBounds() const;
         bool     Loop = true;
         // The camera position (distance culling) and frame refresh: colliders, fields and the sun.
         glm::vec3 Camera {0, 0, 5};

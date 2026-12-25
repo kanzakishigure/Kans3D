@@ -236,7 +236,9 @@ namespace Kans
 
         auto& reverbZone =
             registry.Register<AudioReverbZoneComponent>("Audio Reverb Zone", ICON_FA_HEADPHONES, "Audio");
-        reverbZone.Draw      = DrawAudioReverbZone;
+        reverbZone.Draw = DrawAudioReverbZone;
+        ConfigureCreation(reverbZone);
+        reverbZone.CreateOrder = 2;
         auto& listener       = registry.Register<AudioListenerComponent>("Audio Listener", ICON_FA_HEADPHONES, "Audio");
         listener.IconRank    = 7;
         listener.Draw        = DrawAudioListener;
@@ -324,6 +326,8 @@ namespace Kans
             registry.Register<ParticleSystemComponent>("Particle System", ICON_FA_WAND_MAGIC_SPARKLES, "Rendering");
         particles.IconRank = 9;
         particles.Draw     = DrawParticleSystem;
+        ConfigureCreation(particles);
+        particles.CreateOrder = 7;
 
         auto& script    = registry.Register<ScriptComponent>("Script", ICON_FA_CODE, "Scripting");
         script.IconRank = 7;

@@ -44,7 +44,7 @@ namespace Kans
         // Loads a material for editing.
         void Open(const std::filesystem::path& file);
         // Creates a new engine PBR material in `directory` and loads it (no file and a status when it cannot).
-        void Create(const std::filesystem::path& directory);
+        void Create(const std::filesystem::path& directory, const std::string& stem = "NewMaterial");
         const std::string& GetStatus() const { return m_Status; }
 
         // AssetEditorDocument: the file, saving (false when the file could not be written), Revert (reloads the
@@ -135,7 +135,6 @@ namespace Kans
         std::unordered_map<AssetID, Thumbnail> m_Thumbnails;
         // Texture slot waiting for a dropped source to finish importing.
         std::optional<std::pair<std::string, SourceAssetID>> m_PendingTexture;
-        std::string                                          m_TextureFilter;
 
         // Live preview: re-rendered when the source, view or shader changes, or while incomplete.
         MaterialPreviewRenderer*                        m_Preview      = nullptr;

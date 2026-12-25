@@ -181,7 +181,8 @@ namespace Kans.Interop
                 ["bits"] = new JsonArray(values.Select(s => (JsonNode?)JsonValue.Create(s)).ToArray()) });
         }
 
-        public static FieldCodec<T> Reference<T>(string type) where T : class =>
+        // `classes`: the script classes of this type, for the lists of the editor.
+        public static FieldCodec<T> Reference<T>(string type, params string[] classes) where T : class =>
             new(type, item => {
                 var owner = item as Entity ?? (item as Component)?.Entity;
                 if (owner?.IsValid != true) return null;
@@ -195,6 +196,7 @@ namespace Kans.Interop
                     var all = new List<T>();
                     owner.GetComponents(all);
                     return all.Find(x => (x as Script)?.InstanceID == slot) ?? owner.GetComponent<T>()!;
-                });
+                }, classes.Length == 0 ? null : new JsonObject {
+                    ["classes"] = new JsonArray(classes.Select(c => (JsonNode?)JsonValue.Create(c)).ToArray()) });
     }
 }

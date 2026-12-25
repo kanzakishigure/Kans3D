@@ -146,7 +146,7 @@ namespace Kans
 
         VfxModuleEditing::ModuleDocument m_Document;
         NodeCanvas::Controller           m_Canvas;
-        bool                             m_IsOpen = false, m_Focused = false, m_Framed = false;
+        bool                             m_IsOpen = false, m_Focused = false;
         bool                             m_ValueEdit = false; // An inline value is being edited.
         ImGuiID                          m_EditHolder = 0;    // The control holding it.
         std::string                      m_Status;

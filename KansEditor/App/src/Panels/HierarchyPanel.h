@@ -106,6 +106,7 @@ namespace Kans
         // Saves the visibility preferences after a change.
         void VisibilityChanged();
         // Marks entities whose name or descendants match the search.
+        bool MatchesSearch(Entity entity) const;
         bool UpdateMatches(Entity entity);
         // Marks entities the display filter shows: not hidden themselves, or with a shown descendant.
         bool UpdateShown(Entity entity);

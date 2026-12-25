@@ -12,6 +12,7 @@
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
+#include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/Physics/SecondaryMotionEditing.h"
 #include "UI/CurveEditor.h"
 #include "UI/EditorIcons.h"
@@ -263,7 +264,7 @@ namespace Kans::ComponentEditors
             return changed;
         }
 
-        std::string BoneName(Entity e) { return e ? e.GetComponent<TagComponent>().Tag : std::string("(missing)"); }
+        std::string BoneName(Entity e) { return e ? EntityLabel(e) : std::string("(missing)"); }
 
         // ---------------------------------------------------------------- spring chains
 

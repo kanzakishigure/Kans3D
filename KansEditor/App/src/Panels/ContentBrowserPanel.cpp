@@ -146,6 +146,13 @@ namespace Kans
             return space;
         }
 
+        // Files whose thumbnail is a rendered picture of their asset.
+        bool IsRendered(const std::filesystem::path& file)
+        {
+            const auto extension = file.extension();
+            return extension == ".material" || extension == ".vfxsystem" || extension == ".vfxemitter";
+        }
+
         ImVec4 KindColor(Browser::AssetKind kind)
         {
             const auto& p = EditorTheme::Colors();
@@ -465,22 +472,12 @@ namespace Kans
         m_SourcesTime       = now;
         m_Registry          = registry;
 
-        const auto read = [&] {
-            m_Sources.clear();
-            auto sources = m_Service->GetSources();
-            if (const auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
-                for (const auto& source : *list)
-                    if (source.Exists)
-                        m_Sources[Key(Normal(m_Service->ResolveSourcePath(source.Path)))] = {source, 0};
-        };
-        read();
-        // New files in the shown folder are registered as sources (when no import runs).
-        if (listingChanged && std::any_of(m_Visible.begin(), m_Visible.end(), [&](const Entry& entry) {
-                return !entry.Directory && !m_Sources.count(Key(entry.Path));
-            }))
-            if (std::holds_alternative<std::monostate>(m_Service->RefreshSources()))
-                read();
-
+        m_Sources.clear();
+        auto sources = m_Service->GetSources();
+        if (const auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
+            for (const auto& source : *list)
+                if (source.Exists)
+                    m_Sources[Key(Normal(m_Service->ResolveSourcePath(source.Path)))] = {source, 0};
         if (m_Registry)
         {
             std::unordered_map<SourceAssetID, size_t> products;
@@ -559,8 +556,9 @@ namespace Kans
         if (changed || sort)
             Browser::SortEntries(m_Library, m_SortKey, m_Ascending);
         m_Visible.clear();
-        if (m_NewScript)
-            m_Visible.push_back({m_Renaming, m_Renaming.filename().u8string(), ".cs"});
+        if (m_Draft)
+            m_Visible.push_back({m_Renaming, m_Renaming.filename().u8string(), m_Draft->Extension, false,
+                                 Browser::KindOf(m_Renaming, false)});
         for (const auto& entry : m_Library)
             if (m_Filter.Matches(entry))
                 m_Visible.push_back(entry);
@@ -690,6 +688,7 @@ namespace Kans
         DrawContextMenus();
         DrawDeleteDialog();
         DrawExtensionDialog();
+        DrawNewAssetChoice();
     }
 
     void ContentBrowserPanel::DrawDragTooltip()
@@ -726,53 +725,21 @@ namespace Kans
         if (Widgets::TextButton(
                 ICON_FA_PLUS, "Add", "Create in this folder", false, !m_Service || !m_Service->IsReadOnly(m_Current)))
             ImGui::OpenPopup("##Add");
+        {
+            // Below its button, or above it where it does not fit; it scrolls when neither side is high enough.
+            const auto*  viewport = ImGui::GetWindowViewport();
+            const ImVec2 low = ImGui::GetItemRectMin(), high = ImGui::GetItemRectMax();
+            const float  above  = low.y - viewport->WorkPos.y;
+            const float  below  = viewport->WorkPos.y + viewport->WorkSize.y - high.y;
+            const float  height = (NewAssets.size() + 1) * ImGui::GetTextLineHeightWithSpacing() +
+                                 2 * ImGui::GetStyle().WindowPadding.y;
+            const bool   down   = height <= below || below >= above;
+            ImGui::SetNextWindowPos({low.x, down ? high.y : low.y}, ImGuiCond_Always, {0, down ? 0.0f : 1.0f});
+            ImGui::SetNextWindowSizeConstraints({0, 0}, {FLT_MAX, std::max(down ? below : above, Px(60.0f))});
+        }
         if (ImGui::BeginPopup("##Add"))
         {
-            if (ImGui::MenuItem(Label(ICON_FA_FOLDER_PLUS, "Folder").c_str()))
-                NewFolder(m_Current);
-            if (ImGui::MenuItem(
-                    Label(ICON_FA_IMAGE, "Render Texture").c_str(), nullptr, false, bool(m_CreateRenderTexture)))
-                m_CreateRenderTexture(m_Current), Refresh();
-            ScriptMenu(m_Current);
-            if (ImGui::MenuItem(Label(ICON_FA_PALETTE, "Material").c_str(), nullptr, false, bool(m_CreateMaterial)))
-                m_CreateMaterial(m_Current);
-            if (ImGui::MenuItem(Label(ICON_FA_SLIDERS, "Material Parameter Collection").c_str(),
-                                nullptr,
-                                false,
-                                bool(m_CreateMaterialParameterCollection)))
-                m_CreateMaterialParameterCollection(m_Current), Refresh();
-            if (ImGui::MenuItem(Label(ICON_FA_DESKTOP, "UI").c_str(), nullptr, false, bool(m_CreateUI)))
-                m_CreateUI(m_Current), Refresh();
-            if (ImGui::MenuItem(Label(ICON_FA_FILM, "Timeline").c_str(), nullptr, false, bool(m_CreateTimeline)))
-                m_CreateTimeline(m_Current), Refresh();
-            if (ImGui::MenuItem(
-                    Label(ICON_FA_LAYER_GROUP, "Audio Event").c_str(), nullptr, false, bool(m_CreateAudioEvent)))
-                m_CreateAudioEvent(m_Current);
-            if (ImGui::MenuItem(Label(ICON_FA_PERSON_RUNNING, "Animation Controller").c_str(), nullptr, false, bool(m_CreateController)))
-                m_CreateController(m_Current);
-            if (ImGui::MenuItem(Label(ICON_FA_BONE, "Retarget Profile").c_str(), nullptr, false, bool(m_CreateRetarget)))
-                m_CreateRetarget(m_Current), Refresh();
-            if (ImGui::MenuItem(Label(ICON_FA_CUBE, "Volume Profile").c_str(),
-                                nullptr,
-                                false,
-                                bool(m_CreateVolumeProfile)))
-                m_CreateVolumeProfile(m_Current), Refresh();
-            if (ImGui::MenuItem(Label(ICON_FA_CHART_LINE, "Audio Attenuation").c_str(),
-                                nullptr,
-                                false,
-                                bool(m_CreateAudioAttenuation)))
-                m_CreateAudioAttenuation(m_Current), Refresh();
-            if (ImGui::MenuItem(Label(ICON_FA_MUSIC, "Music Set").c_str(), nullptr, false, bool(m_CreateMusicSet)))
-                m_CreateMusicSet(m_Current), Refresh();
-            if (ImGui::MenuItem(
-                    Label(ICON_FA_ATOM, "Physics Material").c_str(), nullptr, false, bool(m_CreatePhysicsMaterial)))
-                m_CreatePhysicsMaterial(m_Current), Refresh();
-            if (ImGui::MenuItem(Label(ICON_FA_WAND_MAGIC_SPARKLES, "VFX System").c_str(), nullptr, false, bool(m_CreateVfxSystem)))
-                m_CreateVfxSystem(m_Current);
-            if (ImGui::MenuItem(Label(ICON_FA_WAND_MAGIC_SPARKLES, "VFX Emitter").c_str(), nullptr, false, bool(m_CreateVfxEmitter)))
-                m_CreateVfxEmitter(m_Current);
-            if (ImGui::MenuItem(Label(ICON_FA_DIAGRAM_PROJECT, "VFX Module").c_str(), nullptr, false, bool(m_CreateVfxModule)))
-                m_CreateVfxModule(m_Current);
+            DrawNewAssets(m_Current);
             ImGui::EndPopup();
         }
         ImGui::SameLine();
@@ -1416,7 +1383,7 @@ namespace Kans
         Ref<Texture2D> texture = entry.Directory ? EditorResources::FolderIcon : nullptr;
         if (!entry.Directory && Browser::ThumbnailCache::Supports(entry.Path))
             texture = m_Thumbnails.Get(entry.Path, entry.Modified, max.x - min.x <= 32.0f ? 64u : 192u);
-        else if (!entry.Directory && m_MaterialThumbnail && entry.Path.extension() == ".material")
+        else if (!entry.Directory && m_MaterialThumbnail && IsRendered(entry.Path))
             texture = m_MaterialThumbnail(entry.Path, 128);
         if (!texture)
             texture = entry.Directory ? EditorResources::FolderIcon : EditorResources::GetFileIcon(entry.Path);
@@ -1455,11 +1422,9 @@ namespace Kans
 
     void ContentBrowserPanel::DrawRenameField(const Entry& entry, float width)
     {
-        if (m_RenameFocus)
-        {
+        const bool focusing = std::exchange(m_RenameFocus, false);
+        if (focusing)
             ImGui::SetKeyboardFocusHere();
-            m_RenameFocus = false;
-        }
         ImGui::SetNextItemWidth(width);
         // Activation selects everything; the callback then narrows the selection
         // to the name without its extension, once.
@@ -1479,21 +1444,22 @@ namespace Kans
                                                 ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackAlways,
                                                 select,
                                                 &m_RenameSelection);
-        if (m_NewScript && ImGui::IsItemEdited())
-            m_ScriptError.clear();
-        if (m_NewScript && !m_ScriptError.empty() && (ImGui::IsItemActive() || ImGui::IsItemHovered()))
-            ImGui::SetTooltip("%s", m_ScriptError.c_str());
+        if (m_Draft && ImGui::IsItemEdited())
+            m_DraftError.clear();
+        if (m_Draft && !m_DraftError.empty() && (ImGui::IsItemActive() || ImGui::IsItemHovered()))
+            ImGui::SetTooltip("%s", m_DraftError.c_str());
         if ((ImGui::IsItemActive() || ImGui::IsItemDeactivated()) && ImGui::IsKeyPressed(ImGuiKey_Escape))
         {
-            if (m_NewScript)
+            if (m_Draft)
             {
-                m_NewScript = false;
+                m_Draft.reset();
                 Refresh();
             }
             m_Renaming.clear();
             return;
         }
-        if (submitted || ImGui::IsItemDeactivated())
+        // A refused name gets the focus back: that it lost it with Enter does not commit it again.
+        if (submitted || (!focusing && ImGui::IsItemDeactivated()))
             CommitRename();
         (void)entry;
     }
@@ -1694,7 +1660,7 @@ namespace Kans
         Ref<Texture2D> visual;
         if (!entry.Directory && Browser::ThumbnailCache::Supports(path))
             visual = m_Thumbnails.Get(path, entry.Modified, 512);
-        else if (!entry.Directory && m_MaterialThumbnail && path.extension() == ".material")
+        else if (!entry.Directory && m_MaterialThumbnail && IsRendered(path))
             visual = m_MaterialThumbnail(path, 256);
         if (visual)
         {
@@ -1896,7 +1862,7 @@ namespace Kans
                             Open(entry);
                 if (!folder)
                     EditorMenus::DrawSections(EditorMenus::BrowserAsset().Sections, [&](const EditorMenus::Entry& command) {
-                        if (EditorMenus::DrawItem(command))
+                        if (ImGui::MenuItem(Label(command.Icon, command.Label).c_str())) // As its neighbours.
                             Reveal(targets.front());
                     });
                 if (!folder && CanImport(targets.front()))
@@ -1953,12 +1919,9 @@ namespace Kans
                     ImGui::Separator();
                 }
             }
-            // Imported audio files: one AudioEvent playing them all.
+            // Audio files: one AudioEvent playing them all. Those not imported yet are imported for it.
             if (m_CreateAudioEventFromClips && !folder &&
-                std::all_of(targets.begin(), targets.end(), [this](const fs::path& target) {
-                    const auto* status = StatusOf(target);
-                    return AudioEditing::IsAudioFile(target) && status && status->Products;
-                }))
+                std::all_of(targets.begin(), targets.end(), [](const fs::path& target) { return AudioEditing::IsAudioFile(target); }))
             {
                 if (ImGui::MenuItem(Label(ICON_FA_LAYER_GROUP, "Create Audio Event from selection").c_str()))
                     m_CreateAudioEventFromClips(targets), Refresh();
@@ -2002,45 +1965,7 @@ namespace Kans
             const auto folder = m_MenuFolder;
             if (ImGui::BeginMenu(Label(ICON_FA_PLUS, "Create").c_str(), !m_Service || !m_Service->IsReadOnly(folder)))
             {
-                if (ImGui::MenuItem(Label(ICON_FA_FOLDER_PLUS, "Folder").c_str()))
-                    NewFolder(folder);
-                if (ImGui::MenuItem(Label(ICON_FA_IMAGE, "Render Texture").c_str()) && m_CreateRenderTexture)
-                    m_CreateRenderTexture(folder), Refresh();
-                ScriptMenu(folder);
-                if (ImGui::MenuItem(Label(ICON_FA_PALETTE, "Material").c_str()) && m_CreateMaterial)
-                {
-                    m_CreateMaterial(folder);
-                    Refresh();
-                }
-                if (ImGui::MenuItem(Label(ICON_FA_SLIDERS, "Material Parameter Collection").c_str(),
-                                    nullptr,
-                                    false,
-                                    bool(m_CreateMaterialParameterCollection)))
-                    m_CreateMaterialParameterCollection(folder), Refresh();
-                if (ImGui::MenuItem(Label(ICON_FA_DESKTOP, "UI").c_str()) && m_CreateUI)
-                    m_CreateUI(folder), Refresh();
-                if (ImGui::MenuItem(Label(ICON_FA_FILM, "Timeline").c_str()) && m_CreateTimeline)
-                    m_CreateTimeline(folder), Refresh();
-                if (ImGui::MenuItem(Label(ICON_FA_LAYER_GROUP, "Audio Event").c_str()) && m_CreateAudioEvent)
-                    m_CreateAudioEvent(folder);
-                if (ImGui::MenuItem(Label(ICON_FA_PERSON_RUNNING, "Animation Controller").c_str()) && m_CreateController)
-                    m_CreateController(folder);
-                if (ImGui::MenuItem(Label(ICON_FA_BONE, "Retarget Profile").c_str(), nullptr, false, bool(m_CreateRetarget)))
-                    m_CreateRetarget(folder), Refresh();
-                if (ImGui::MenuItem(Label(ICON_FA_CUBE, "Volume Profile").c_str()) && m_CreateVolumeProfile)
-                    m_CreateVolumeProfile(folder), Refresh();
-                if (ImGui::MenuItem(Label(ICON_FA_CHART_LINE, "Audio Attenuation").c_str()) && m_CreateAudioAttenuation)
-                    m_CreateAudioAttenuation(folder), Refresh();
-                if (ImGui::MenuItem(Label(ICON_FA_MUSIC, "Music Set").c_str()) && m_CreateMusicSet)
-                    m_CreateMusicSet(folder), Refresh();
-                if (ImGui::MenuItem(Label(ICON_FA_ATOM, "Physics Material").c_str()) && m_CreatePhysicsMaterial)
-                    m_CreatePhysicsMaterial(folder), Refresh();
-                if (ImGui::MenuItem(Label(ICON_FA_WAND_MAGIC_SPARKLES, "VFX System").c_str()) && m_CreateVfxSystem)
-                    m_CreateVfxSystem(folder);
-                if (ImGui::MenuItem(Label(ICON_FA_WAND_MAGIC_SPARKLES, "VFX Emitter").c_str()) && m_CreateVfxEmitter)
-                    m_CreateVfxEmitter(folder);
-                if (ImGui::MenuItem(Label(ICON_FA_DIAGRAM_PROJECT, "VFX Module").c_str()) && m_CreateVfxModule)
-                    m_CreateVfxModule(folder);
+                DrawNewAssets(folder);
                 ImGui::EndMenu();
             }
             if (ImGui::MenuItem(Label(ICON_FA_PASTE, "Paste").c_str(), "Ctrl+V", false, hasClipboard))
@@ -2192,24 +2117,97 @@ namespace Kans
             m_OpenFile(entry.Path);
     }
 
-    void ContentBrowserPanel::ScriptMenu(const fs::path& folder)
+    void ContentBrowserPanel::DrawNewAssets(const fs::path& folder)
     {
-        if (!ImGui::MenuItem(Label(ICON_FA_CODE, "C# Script").c_str(), nullptr, false, bool(CreateScript)))
+        if (ImGui::MenuItem(Label(ICON_FA_FOLDER_PLUS, "Folder").c_str()))
+            NewFolder(folder);
+        for (const auto& asset : NewAssets)
+        {
+            if (!ImGui::MenuItem(Label(asset.Icon, (asset.Label + (asset.Dialog || asset.Choose ? "..." : "")).c_str()).c_str()))
+                continue;
+            if (asset.Dialog)
+                asset.Dialog(folder);
+            else if (asset.Choose)
+                m_Choosing = asset, m_ChoosingFolder = folder, m_OpenChoice = true;
+            else
+                StartNew(asset, folder, asset.Stem);
+        }
+    }
+
+    void ContentBrowserPanel::DrawNewAssetChoice()
+    {
+        if (!m_Choosing)
             return;
+        constexpr const char* Popup = "##NewAssetChoice";
+        if (std::exchange(m_OpenChoice, false))
+            ImGui::OpenPopup(Popup);
+        const auto* viewport = ImGui::GetWindowViewport();
+        ImGui::SetNextWindowSizeConstraints({EditorTheme::Px(280.0f), 0}, {FLT_MAX, viewport->WorkSize.y * 0.6f});
+        if (!ImGui::BeginPopup(Popup))
+        {
+            m_Choosing.reset(); // Clicked away.
+            return;
+        }
+        std::string stem = m_Choosing->Stem;
+        if (m_Choosing->Choose(stem))
+        {
+            const auto asset = *std::exchange(m_Choosing, {});
+            ImGui::CloseCurrentPopup();
+            StartNew(asset, m_ChoosingFolder, stem);
+        }
+        ImGui::EndPopup();
+    }
+
+    static fs::path FreeName(const fs::path& folder, const std::string& stem, const std::string& extension)
+    {
+        auto            file = folder / fs::u8path(stem + extension);
+        std::error_code error;
+        for (unsigned i = 2; fs::exists(file, error); ++i)
+            file = folder / fs::u8path(stem + std::to_string(i) + extension);
+        return file;
+    }
+
+    void ContentBrowserPanel::StartNew(const NewAsset& asset, const fs::path& folder, const std::string& stem)
+    {
+        CommitRename();
         Navigate(folder);
-        auto            draft = folder / "NewScript.cs";
-        std::error_code ec;
-        for (unsigned i = 1; fs::exists(draft, ec); ++i)
-            draft = folder / ("NewScript" + std::to_string(i) + ".cs");
-        StartRename(draft);
-        m_NewScript = true;
-        m_ScriptError.clear();
+        StartRename(FreeName(folder, stem, asset.Extension));
+        m_Draft = asset;
+        m_DraftError.clear();
         m_ScrollTo = m_Renaming;
         Refresh();
     }
 
+    std::string ContentBrowserPanel::CreateNew(const NewAsset& asset, const fs::path& folder, std::string name)
+    {
+        const auto& extension = asset.Extension;
+        if (name.size() >= extension.size() &&
+            Browser::Lowercase(name.substr(name.size() - extension.size())) == Browser::Lowercase(extension))
+            name.resize(name.size() - extension.size());
+        std::error_code error;
+        if (!Browser::ValidName(name))
+            return "A file cannot have this name";
+        if (fs::exists(folder / fs::u8path(name + extension), error))
+            return name + extension + " exists already";
+        return asset.Create(folder, name);
+    }
+
+    void ContentBrowserPanel::CreateHere(const std::string& extension)
+    {
+        for (const auto& asset : NewAssets)
+            if (asset.Extension == extension && asset.Create)
+            {
+                const auto file = FreeName(m_Current, asset.Stem, extension);
+                if (const auto error = CreateNew(asset, m_Current, file.stem().u8string()); !error.empty())
+                    Report({AssetErrorCode::InvalidArgument, error});
+                Refresh();
+                return;
+            }
+    }
+
     void ContentBrowserPanel::StartRename(const fs::path& item)
     {
+        m_Draft.reset();
         m_Renaming = item;
         m_RenameBuffer.fill(0);
         const auto name = item.filename().u8string();
@@ -2228,19 +2226,20 @@ namespace Kans
     {
         if (m_Renaming.empty())
             return;
-        if (m_NewScript)
+        if (m_Draft)
         {
-            std::string name = m_RenameBuffer.data();
-            if (name.size() >= 3 && name.substr(name.size() - 3) == ".cs")
-                name.resize(name.size() - 3);
-            m_ScriptError = CreateScript(m_Renaming.parent_path(), name);
-            if (!m_ScriptError.empty())
+            // Creating can open editors and navigate: the browser is out of the rename before.
+            const auto asset  = *std::exchange(m_Draft, {});
+            const auto draft  = std::exchange(m_Renaming, {});
+            const auto folder = draft.parent_path();
+            m_DraftError      = CreateNew(asset, folder, m_RenameBuffer.data());
+            if (!m_DraftError.empty())
             {
+                m_Draft       = asset;
+                m_Renaming    = draft;
                 m_RenameFocus = true;
                 return;
             }
-            m_NewScript = false;
-            m_Renaming.clear();
             Refresh();
             return;
         }

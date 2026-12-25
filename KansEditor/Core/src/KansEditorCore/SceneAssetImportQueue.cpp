@@ -243,6 +243,35 @@ namespace Kans
         }
     }
 
+    std::set<SourceAssetID> SceneAssetImportQueue::Expected(const EditorAssetImportService& service)
+    {
+        std::set<SourceAssetID> sources(m_AutoImports.begin(), m_AutoImports.end());
+        if (m_Started.IsValid())
+            sources.insert(m_Started);
+        // References that were not matched against the sources yet: an import runs.
+        if (m_CollectPending)
+            for (auto source : m_Referenced)
+                if (!m_Published.count(source) && !m_Failures.count(source) && !m_AutoImported.count(source))
+                    sources.insert(source);
+        if (m_MatchedRequests != m_Requests)
+        {
+            m_MatchedRequests = m_Requests;
+            m_RequestSources.clear();
+            for (const auto& [id, source] : m_Sources)
+                if (!m_Requests.empty() && Requested(service.ResolveSourcePath(source.Path)))
+                    m_RequestSources.insert(id);
+        }
+        sources.insert(m_RequestSources.begin(), m_RequestSources.end());
+        return sources;
+    }
+
+    size_t SceneAssetImportQueue::PendingOfScene(const EditorAssetImportService& service)
+    {
+        const auto expected = Expected(service);
+        return size_t(std::count_if(
+            expected.begin(), expected.end(), [this](SourceAssetID source) { return m_Referenced.count(source) != 0; }));
+    }
+
     void SceneAssetImportQueue::Request(const std::vector<std::filesystem::path>& files)
     {
         for (const auto& file : files)

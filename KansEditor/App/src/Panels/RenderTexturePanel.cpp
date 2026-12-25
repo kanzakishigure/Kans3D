@@ -10,7 +10,6 @@
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "KansEditorCore/Video/VideoEditing.h"
-#include "UI/AssetChoiceFilter.h"
 #include "UI/PropertyGrid.h"
 namespace Kans
 {
@@ -98,6 +97,7 @@ namespace Kans
             m_Dirty  = false;
         }
         ImGui::EndDisabled();
+        UpdateSavedStatus(m_Service, m_File, m_Status);
         if (!m_Status.empty())
             ImGui::TextDisabled("%s", m_Status.c_str());
         const bool video = m_Values.Update == RenderTextureUpdate::Video;
@@ -114,14 +114,14 @@ namespace Kans
                         label = AssetChoiceImport::Get().Label(choice);
                 if (ImGui::BeginCombo("##material", label.c_str()))
                 {
-                    const auto matches = AssetChoiceFilter();
-                    if (ImGui::Selectable("None", !m_Values.Material.IsValid()))
+                    Picker::Filter();
+                    if (Picker::None("None", !m_Values.Material.IsValid()))
                     {
                         m_Values.Material = {};
                         m_Dirty           = true;
                     }
                     for (const auto& choice : m_Materials)
-                        if (matches(choice.Name) && AssetChoiceRow(choice, choice.ID == m_Values.Material))
+                        if (Picker::Matches(choice.Name) && AssetChoiceRow(choice, choice.ID == m_Values.Material))
                         {
                             m_Values.Material = choice.ID;
                             m_Dirty = true;

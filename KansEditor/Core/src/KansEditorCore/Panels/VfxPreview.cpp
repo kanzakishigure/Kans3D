@@ -225,6 +225,27 @@ namespace Kans::VfxPreview
         return nullptr;
     }
 
+    Bounds Session::FocusBounds() const
+    {
+        Bounds b;
+        if (auto* instance = Instance())
+        {
+            if (instance->FixedBounds)
+                b.Expand(instance->FixedBounds->Transformed(instance->OwnerTransform()));
+            for (const auto& e : instance->Emitters())
+            {
+                Bounds own = e.Compiled->Settings.FixedBounds.value_or(e.DynamicBounds);
+                b.Expand(e.Compiled->Settings.SimulationSpace == Vfx::Space::Local ? own.Transformed(instance->OwnerTransform()) : own);
+            }
+        }
+        if (!b.IsValid())
+        {
+            b.Expand(glm::vec3(-1, 0, -1));
+            b.Expand(glm::vec3(1, 2, 1));
+        }
+        return b;
+    }
+
     bool Session::SetProduct(Vfx::CompiledSystem product)
     {
         auto asset     = CreateRef<VfxSystemAsset>(std::move(product));
