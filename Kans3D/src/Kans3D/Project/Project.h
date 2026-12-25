@@ -66,6 +66,8 @@ namespace Kans
         // and warnings for failed sources. Its Disposition says whether anything
         // published, not whether every source succeeded. Single-source builds leave this empty.
         std::vector<AssetBuildResult> CheckedSources;
+        // BuildPublishedAssets: files that no longer exist, whose Products were removed. Not failures.
+        std::vector<std::string> MissingSources;
     };
 
     struct SourceAssetDeletionPlan

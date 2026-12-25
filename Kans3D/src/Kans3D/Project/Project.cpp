@@ -294,6 +294,8 @@ namespace Kans
         auto published = BuildPublishedAssets(options);
         if (const auto* error = std::get_if<AssetError>(&published))
             return *error;
+        for (const auto& path : std::get<AssetBuildGraphResult>(published).MissingSources)
+            CORE_WARN("Cook: the source {} is missing and is left out", path);
         for (const auto& warning : std::get<AssetBuildGraphResult>(published).Root.Warnings)
             if (warning.rfind("Source build failed:", 0) == 0 || warning.rfind("Skipped dependent ", 0) == 0)
                 return AssetError {AssetErrorCode::InvalidData, warning};
@@ -476,16 +478,35 @@ namespace Kans
             return AssetError {AssetErrorCode::Cancelled, "Published source check cancelled"};
         // Snapshot the roots before publishing anything. Dependencies discovered
         // during the session are still built recursively, with shared memoization.
-        std::set<SourceAssetID> sources;
+        std::set<SourceAssetID> sources, missing;
         for (const auto& record : GetRuntimeAssetRegistry()->GetAllProducts())
             if (record.Target == options.Target)
                 sources.insert(record.Metadata.assetID.GetSourceID());
+        AssetBuildGraphResult result;
+        // Files deleted while the project was closed: what they produced goes first, so that nothing keeps
+        // using it and nothing waits for it. A source that still names one of them fails on its own.
+        for (auto it = sources.begin(); it != sources.end();)
+        {
+            const auto metadata = m_SourceAssetDatabase.FindByID(*it);
+            if (metadata.IsValid() && metadata.Exists)
+            {
+                ++it;
+                continue;
+            }
+            auto removed = m_ProductStore->RemoveSource(*it);
+            if (auto* error = std::get_if<AssetError>(&removed))
+                return std::move(*error);
+            result.MissingSources.push_back(metadata.IsValid() ? metadata.Path.ToString() : it->ToString());
+            result.Root.Warnings.push_back("Missing source: " + result.MissingSources.back() +
+                                           "; its products were removed");
+            missing.insert(*it);
+            it = sources.erase(it);
+        }
         session.Tracked = sources;
         // Preserve last-good dependent publications when a published dependency
         // fails, just as RebuildDependents does for a single-root session.
         for (auto source : sources)
             session.Dependents[source] = m_ProductStore->FindDependents(source, options.Target);
-        AssetBuildGraphResult result;
         result.Root.Disposition = AssetBuildDisposition::UpToDate;
         for (auto source : sources)
         {
@@ -497,6 +518,8 @@ namespace Kans
         }
         for (const auto& [source, error] : session.Failed)
         {
+            if (missing.count(source))
+                continue; // Reported above.
             const auto metadata = m_SourceAssetDatabase.FindByID(source);
             const auto path     = metadata.IsValid() ? metadata.Path.ToString() : source.ToString();
             result.Root.Warnings.push_back("Source build failed: " + path + ": " + error.Message);
@@ -594,7 +617,9 @@ namespace Kans
         }
         auto metadata = m_SourceAssetDatabase.FindByID(id);
         if (!metadata.IsValid() || !metadata.Exists)
-            return AssetError {AssetErrorCode::NotFound, "Source " + id.ToString() + " is unknown or Missing"};
+            return AssetError {AssetErrorCode::NotFound,
+                               "Source " + (metadata.IsValid() ? metadata.Path.ToString() + " " : std::string()) +
+                                   id.ToString() + " is unknown or Missing"};
         const auto file     = SourceFile(metadata);
         auto       selected = session.Importers.Resolve(file, metadata.Import.Importer);
         if (auto* error = std::get_if<AssetError>(&selected))
