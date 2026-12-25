@@ -198,45 +198,11 @@ namespace Kans::ComponentEditors
         {
             if (!PropertyGrid::Row(label, tooltip, uint64_t(id) != 0))
                 return false;
-            Entity      target  = scene && uint64_t(id) ? scene->GetEntityByUUID(id) : Entity {};
-            std::string current = !uint64_t(id) ? zero : target ? target.GetComponent<TagComponent>().Tag : "(missing)";
-            if (target && !target.HasComponent<RigidBodyComponent>())
-                current += "  (no rigid body)";
-            bool changed = false;
-            ImGui::PushID(label);
-            if (ImGui::BeginCombo("##body", current.c_str(), ImGuiComboFlags_HeightLarge))
-            {
-                if (ImGui::Selectable(zero.c_str(), !uint64_t(id)))
-                    id = 0, changed = true;
-                if (scene)
-                {
-                    ImGui::Separator();
-                    // Every entity with a rigid body, in hierarchy order.
-                    std::function<void(Entity)> visit = [&](Entity e) {
-                        if (e.HasComponent<RigidBodyComponent>())
-                        {
-                            const uint64_t uuid = uint64_t(e.GetUUID());
-                            ImGui::PushID(&uuid);
-                            if (ImGui::Selectable(e.GetComponent<TagComponent>().Tag.c_str(), e.GetUUID() == id))
-                                id = e.GetUUID(), changed = true;
-                            ImGui::PopID();
-                        }
-                        for (Entity child : scene->GetChildren(e))
-                            visit(child);
-                    };
-                    for (Entity root : scene->GetRootEntities())
-                        visit(root);
-                }
-                ImGui::EndCombo();
-            }
-            if (ImGui::BeginDragDropTarget())
-            {
-                if (const auto* payload = ImGui::AcceptDragDropPayload("entity_payload");
-                    payload && payload->DataSize == sizeof(uint64_t))
-                    id = UUID(*static_cast<const uint64_t*>(payload->Data)), changed = true;
-                ImGui::EndDragDropTarget();
-            }
-            ImGui::PopID();
+            uint64_t   chosen  = uint64_t(id);
+            const auto body    = [](Entity e) { return e.HasComponent<RigidBodyComponent>(); };
+            const bool changed = EntityCombo(label, chosen, scene, body, zero.c_str(), "  (no rigid body)");
+            if (changed)
+                id = UUID(chosen);
             return changed;
         }
 

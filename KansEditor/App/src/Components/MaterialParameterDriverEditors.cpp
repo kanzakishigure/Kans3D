@@ -60,20 +60,23 @@ namespace Kans::ComponentEditors
         return EntityField(label, id, scene, {}, "(none)");
     }
 
-    static bool EntityCombo(const char*                        label,
-                            uint64_t&                          id,
-                            Scene*                             scene,
-                            const std::function<bool(Entity)>& accept,
-                            const char*                        none,
-                            ImGuiTextFilter*                   search,
-                            float                              reserve)
+    bool EntityCombo(const char*                        label,
+                     uint64_t&                          id,
+                     Scene*                             scene,
+                     const std::function<bool(Entity)>& accept,
+                     const char*                        none,
+                     const char*                        refused,
+                     ImGuiTextFilter*                   search,
+                     float                              reserve)
     {
         Entity      target  = scene && id ? scene->GetEntityByUUID(UUID(id)) : Entity {};
         std::string current = !id ? none : target ? target.GetComponent<TagComponent>().Tag : "(missing)";
         if (const Entity parent = target ? scene->GetParent(target) : Entity {};
             parent && parent.GetComponent<TagComponent>().Tag == current)
             current += " (in " + current + ")";
-        bool        changed = false;
+        if (target && accept && !accept(target))
+            current += refused;
+        bool changed = false;
         ImGui::PushID(label);
         // Keep the grid's width when it already reserved space for row controls.
         if (reserve > 0) ImGui::SetNextItemWidth(-reserve);
@@ -130,7 +133,7 @@ namespace Kans::ComponentEditors
                      const char*                        none,
                      ImGuiTextFilter*                   search)
     {
-        return PropertyGrid::Row(label) && EntityCombo(label, id, scene, accept, none, search, 0);
+        return PropertyGrid::Row(label) && EntityCombo(label, id, scene, accept, none, "", search);
     }
 
     bool EntityActionField(const char* label, uint64_t& id, Scene* scene, const char* action)
@@ -139,7 +142,7 @@ namespace Kans::ComponentEditors
             return false;
         const auto& style   = ImGui::GetStyle();
         float       reserve = ImGui::CalcTextSize(action).x + 2 * style.FramePadding.x + style.ItemSpacing.x;
-        EntityCombo(label, id, scene, {}, "(none)", nullptr, reserve);
+        EntityCombo(label, id, scene, {}, "(none)", "", nullptr, reserve);
         ImGui::SameLine();
         ImGui::BeginDisabled(!scene || !id || !scene->GetEntityByUUID(UUID(id)));
         bool pressed = ImGui::Button(action);
