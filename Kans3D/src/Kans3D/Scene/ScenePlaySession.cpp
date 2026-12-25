@@ -523,6 +523,10 @@ namespace Kans
         bool                                   Ready     = false;
         size_t                                 Peak      = 0;
         float                                  Progress  = 0;
+        float                                  LoadStart = 0; // Progress when the assets began to load.
+        std::vector<AssetID>                   Roots;
+        size_t                                 Missing   = 0; // Roots the import had to bring when it began.
+        bool                                   Loading   = false;
         size_t                                 Remaining = 0;
         std::chrono::duration<double>          Idle {};
         std::optional<SceneSnapshot>           Snapshot;
@@ -563,66 +567,83 @@ namespace Kans
                 auto decoded = SceneSerializer::DeserializeChecked(file);
                 if (auto* error = std::get_if<AssetError>(&decoded))
                     return fail(error->Message);
-                m_Load->Next = std::get<Ref<Scene>>(std::move(decoded));
+                m_Load->Next  = std::get<Ref<Scene>>(std::move(decoded));
+                m_Load->Roots = m_Load->Next->GetReferencedAssets();
             }
             auto& job = *m_Load;
             if (!job.Ready)
             {
                 job.Idle += std::chrono::duration<double>(std::max(0.0, seconds));
-                if (!job.Next || !job.Ticket)
+                if (!job.Next)
                 {
-                    std::vector<AssetID> roots;
-                    if (job.Ticket)
+                    if (job.Read.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
                     {
-                        if (job.Read.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+                        auto stage = job.Stage->load();
+                        if (stage != job.LastStage)
                         {
-                            auto stage = job.Stage->load();
-                            if (stage != job.LastStage)
-                            {
-                                job.LastStage = stage;
-                                job.Idle      = {};
-                                ScriptEngine::SceneEvent(1, job.Ticket, .05f * stage, "", "");
-                            }
-                            if (job.Idle >= m_LoadTimeout)
-                                return fail("Scene read timed out");
-                            return;
+                            job.LastStage = stage;
+                            job.Idle      = {};
+                            ScriptEngine::SceneEvent(1, job.Ticket, .05f * stage, "", "");
                         }
-                        auto prepared = job.Read.get();
-                        if (!prepared.Error.empty())
-                            return fail(prepared.Error);
-                        if (prepared.PluginDocument)
-                        {
-                            auto decoded = SceneSerializer::DeserializeNodeChecked(*prepared.PluginDocument);
-                            if (auto* error = std::get_if<AssetError>(&decoded))
-                                return fail(error->Message);
-                            prepared.Next  = std::get<Ref<Scene>>(std::move(decoded));
-                            prepared.Roots = prepared.Next->GetReferencedAssets();
-                        }
-                        job.Next     = std::move(prepared.Next);
-                        job.Snapshot = std::move(prepared.Snapshot);
-                        roots        = std::move(prepared.Roots);
+                        if (job.Idle >= m_LoadTimeout)
+                            return fail("Scene read timed out");
+                        return;
                     }
-                    else
-                        roots = job.Next->GetReferencedAssets();
+                    auto prepared = job.Read.get();
+                    if (!prepared.Error.empty())
+                        return fail(prepared.Error);
+                    if (prepared.PluginDocument)
+                    {
+                        auto decoded = SceneSerializer::DeserializeNodeChecked(*prepared.PluginDocument);
+                        if (auto* error = std::get_if<AssetError>(&decoded))
+                            return fail(error->Message);
+                        prepared.Next  = std::get<Ref<Scene>>(std::move(decoded));
+                        prepared.Roots = prepared.Next->GetReferencedAssets();
+                    }
+                    job.Next     = std::move(prepared.Next);
+                    job.Snapshot = std::move(prepared.Snapshot);
+                    job.Roots    = std::move(prepared.Roots);
+                    job.Progress = .15f;
+                }
+                if (!job.Loading)
+                {
                     auto* assets = scene.GetAssetManager();
                     // An editor scene without a manager can introduce new import roots.
                     // Its first activation is what queues the source import.
                     if (assets)
                     {
-                        auto registry = assets->GetRegistry();
-                        for (auto id : roots)
+                        auto                 registry = assets->GetRegistry();
+                        std::vector<AssetID> missing;
+                        for (auto id : job.Roots)
                             if (!IsBuiltinAsset(id) && !registry->Find(id, assets->GetTarget()))
-                                return fail("Missing asset " + id.ToString());
+                                missing.push_back(id);
+                        if (!missing.empty())
+                        {
+                            if (!m_AssetImport)
+                                return fail("Missing asset " + missing.front().ToString());
+                            const auto state = m_AssetImport(missing);
+                            if (!state.Error.empty())
+                                return fail(state.Error);
+                            // The import reports its own failures; a long one is no stalled load.
+                            job.Idle        = {};
+                            job.Missing     = std::max(job.Missing, missing.size());
+                            const auto done = float(job.Missing - missing.size()) + std::clamp(state.Item, 0.f, 1.f);
+                            job.Progress    = std::max(job.Progress, .15f + .35f * done / float(job.Missing));
+                            if (job.Ticket)
+                                ScriptEngine::SceneEvent(1, job.Ticket, job.Progress, "", "");
+                            return;
+                        }
                     }
                     job.Next->SetPrefabAssetManager(assets);
                     auto& running                        = scene.GetRenderWorld();
                     auto& incoming                       = job.Next->GetRenderWorld();
                     incoming.Settings.RayTracing.Enabled = running.Settings.RayTracing.Enabled;
                     auto device = running.RayMaterials ? running.RayMaterials->Device.lock() : nullptr;
-                    job.Next->BeginLoad(device, true, &roots);
+                    job.Next->BeginLoad(device, true, &job.Roots);
+                    job.Loading = true;
                     job.Peak = job.Remaining = job.Next->GetLoadState().PendingCount();
                     job.Idle                 = {};
-                    job.Progress             = .2f;
+                    job.LoadStart = job.Progress = std::max(job.Progress, .2f);
                     if (job.Ticket)
                     {
                         ScriptEngine::SceneEvent(1, job.Ticket, job.Progress, "", "");
@@ -652,7 +673,8 @@ namespace Kans
                     {
                         job.Peak = std::max(job.Peak, remaining);
                         if (job.Peak)
-                            job.Progress = std::max(job.Progress, .9f - .7f * float(remaining) / float(job.Peak));
+                            job.Progress = std::max(
+                                job.Progress, .9f - (.9f - job.LoadStart) * float(remaining) / float(job.Peak));
                         ScriptEngine::SceneEvent(1, job.Ticket, job.Progress, "", "");
                         return;
                     }

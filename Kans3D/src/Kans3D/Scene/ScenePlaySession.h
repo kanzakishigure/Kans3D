@@ -1,5 +1,6 @@
 #pragma once
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <vector>
 #include <deque>
@@ -8,6 +9,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include "Kans3D/Asset/Asset.h"
 #include "Kans3D/Core/TimeStep.h"
 #include "Kans3D/UI/UIInput.h"
 #include "SceneSnapshot.h"
@@ -69,6 +71,16 @@ namespace Kans
         SwitchTimes                  GetSwitchTimes() const { return m_Times; }
         void SetProjectRoot(std::filesystem::path root) { m_ProjectRoot = std::move(root); }
         const std::filesystem::path& GetProjectRoot() const { return m_ProjectRoot; }
+        // Imports what a requested scene needs and the project has not imported yet. Called every frame with the assets
+        // still missing, until there are none or an Error ends the switch. Without it (an exported game) a missing
+        // asset fails the switch at once.
+        struct ImportState
+        {
+            float       Item = 0; // How much of the current import is done, 0 to 1.
+            std::string Error;
+        };
+        using AssetImport = std::function<ImportState(const std::vector<AssetID>& missing)>;
+        void SetAssetImport(AssetImport import) { m_AssetImport = std::move(import); }
         // The scene loaded last during this session (project-relative; empty: still the edited one).
         const std::string& GetLoadedScene() const { return m_LoadedScene; }
         uint64_t           GetSceneLoadCount() const { return m_SceneLoads; }
@@ -103,6 +115,7 @@ namespace Kans
         std::shared_ptr<Pending>            m_Load;
         SwitchTimes                         m_Times;
         std::filesystem::path               m_InitialScene;
+        AssetImport                         m_AssetImport;
         void Reset();
         bool         UpdateSession(Scene& scene, TimeStep ts);
         void FeedScriptMouse(bool simulated);
