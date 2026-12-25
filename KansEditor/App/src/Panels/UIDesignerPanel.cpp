@@ -71,7 +71,9 @@ namespace Kans
             return ICON_FA_SQUARE;
         }
 
-        // The colour a widget shows when its Color property is not set.
+        const glm::vec4 NewPanelFill {.1f, .1f, .12f, .85f};
+
+        // The colour of a new widget.
         glm::vec4 DefaultFill(UIWidgetType type)
         {
             switch (type)
@@ -411,7 +413,7 @@ namespace Kans
         {
             case UIWidgetType::Panel:
                 w                               = Make(type, named("Panel"), {400, 300});
-                w.Properties["BackgroundColor"] = UIEncode(glm::vec4(.1f, .1f, .12f, .85f));
+                w.Properties["BackgroundColor"] = UIEncode(NewPanelFill);
                 break;
             case UIWidgetType::Image:
                 w = Make(type, named("Image"), {200, 200});
@@ -1473,6 +1475,11 @@ namespace Kans
             std::string value = UIProperty<std::string>(w, name, "");
             if (AssetCombo(name, type, value, !value.empty()))
             {
+                // The colour of a panel tints its picture: the dark one of a new panel would hide it.
+                if (w.Type == UIWidgetType::Panel && std::string(name) == "Texture" && !value.empty() &&
+                    !props["Texture"].IsDefined())
+                    if (const auto tint = UIVec4(props["BackgroundColor"]); tint == NewPanelFill || tint.a == 0)
+                        props["BackgroundColor"] = UIEncode(glm::vec4(1));
                 if (value.empty())
                     props.remove(name);
                 else
@@ -1562,8 +1569,8 @@ namespace Kans
             switch (w.Type)
             {
                 case UIWidgetType::Panel:
-                    color("BackgroundColor", {0, 0, 0, 0});
-                    asset("Texture", AssetType::Texture);
+                    // Without a colour nothing is drawn; a picture alone keeps its own colours.
+                    picture("BackgroundColor", glm::vec4(UIProperty<std::string>(w, "Texture", "").empty() ? 0.f : 1.f));
                     break;
                 case UIWidgetType::Image:
                     picture("Color", glm::vec4(1));

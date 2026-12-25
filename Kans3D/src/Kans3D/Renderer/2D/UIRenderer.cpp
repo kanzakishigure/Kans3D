@@ -81,6 +81,11 @@ void main() {
     }
     if(outputColor.a<=.001) discard;
 })";
+        // The widgets that draw their Texture; without one, a plain colour.
+        bool Pictured(UIWidgetType type)
+        {
+            return type == UIWidgetType::Panel || type == UIWidgetType::Image || UIInteractive(type);
+        }
         template<class F>
         void Walk(const std::vector<UIRuntimeWidget>& nodes, F&& f)
         {
@@ -147,8 +152,7 @@ void main() {
             if (preview)
                 ui.Instance->ApplyStaticVisualState(preview->Override);
             Walk(ui.Instance->Widgets(), [&](const auto& w) {
-                if (w.Visible && (w.Data.Type == UIWidgetType::Image || UIInteractive(w.Data.Type)) && assets &&
-                    !preview)
+                if (w.Visible && Pictured(w.Data.Type) && assets && !preview)
                 {
                     auto id = w.HasVisualTexture ? w.VisualTexture :
                                                    AssetID::FromString(UIProperty<std::string>(w.Data, "Texture", ""));
@@ -238,16 +242,18 @@ void main() {
             if (!w.Visible)
                 return;
             const auto& p = w.Data.Properties;
-            if (w.Data.Type == UIWidgetType::Panel)
+            const bool  pictured = Pictured(w.Data.Type), panel = w.Data.Type == UIWidgetType::Panel;
+            const auto  id       = !pictured          ? AssetID() :
+                                   w.HasVisualTexture ? w.VisualTexture :
+                                                        AssetID::FromString(UIProperty<std::string>(w.Data, "Texture", ""));
+            if (panel && !id.IsValid())
             {
                 auto c = UIVec4(p["BackgroundColor"]) * w.Tint;
                 if (c.a > 0)
                     quad(w, {0, 0, w.Size.x, w.Size.y}, {0, 0, 1, 1}, c, m_White, m_WhiteSampler, {});
             }
-            else if (w.Data.Type == UIWidgetType::Image || UIInteractive(w.Data.Type))
+            else if (pictured)
             {
-                auto id      = w.HasVisualTexture ? w.VisualTexture :
-                                                    AssetID::FromString(UIProperty<std::string>(w.Data, "Texture", ""));
                 const bool trackTexture = preview && id.IsValid();
                 const bool ready =
                     trackTexture && assets && assets->GetAssetManager().Request<TextureAsset>(id).IsReady();
@@ -269,7 +275,8 @@ void main() {
                     sampler = cached;
                 }
                 glm::vec2 texSize = image ? glm::vec2(image->GetWidth(), image->GetHeight()) : glm::vec2(1);
-                auto      uv = UIVec4(p["UVRect"], {0, 0, 1, 1}), color = UIVec4(p["Color"], glm::vec4(1)) * w.Tint;
+                auto      uv    = UIVec4(p["UVRect"], {0, 0, 1, 1});
+                const auto color = UIVec4(p[panel ? "BackgroundColor" : "Color"], glm::vec4(1)) * w.Tint;
                 auto      mode = UIProperty<std::string>(w.Data, "DrawMode", "Simple");
                 std::swap(uv.y, uv.w); // Image UVRect is min/max in the engine bottom-left texture convention.
                 glm::vec2 min(0), max = w.Size, source = texSize * glm::abs(glm::vec2(uv.z - uv.x, uv.w - uv.y));
