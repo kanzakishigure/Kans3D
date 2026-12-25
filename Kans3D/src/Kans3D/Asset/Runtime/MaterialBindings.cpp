@@ -105,23 +105,19 @@ namespace Kans
                     for (const auto& resource : stage.Bindings)
                         if (resource.Set == assignment.Set && resource.Binding == assignment.Binding)
                             block = &resource;
-                // Old Standard products omit the layer fields. Supply nonzero roughness defaults
-                // before an instance can enable either layer with only a strength or colour override.
+                // Standard products leave out the fields of layers they do not use. These have the shader's defaults, so
+                // that an instance can turn a layer on with its strength alone.
                 if (data.Shader == StandardShaderID())
                     for (uint32_t index = 0; index < block->Members.size(); ++index)
                     {
-                        const auto& name = block->Members[index].Name;
-                        if (name != "SubsurfaceRadius" && name != "SubsurfaceScale" &&
-                            name != "ClearcoatRoughness" && name != "SheenRoughness" &&
-                            name != "TransmissionColor" && name != "TransmissionStrength")
-                            continue;
-                        if (std::none_of(values.begin(), values.end(), [index](const auto& write) {
+                        const auto& defaults = GetStandardShader().ParameterDefaults;
+                        const auto  found    = defaults.find(block->Members[index].Name);
+                        if (found != defaults.end() &&
+                            std::none_of(values.begin(), values.end(), [index](const auto& write) {
                                 return write.Path.front().Member == index;
                             }))
-                        {
-                            const auto& defaults = GetStandardShader().ParameterDefaults.at(name);
-                            values.push_back({{{index, 0}}, std::vector<float>(defaults.begin(), defaults.end())});
-                        }
+                            values.push_back(
+                                {{{index, 0}}, std::vector<float>(found->second.begin(), found->second.end())});
                     }
                 auto packed = PackShaderUniformBlock(*block, values, size);
                 if (const auto* error = std::get_if<AssetError>(&packed))
