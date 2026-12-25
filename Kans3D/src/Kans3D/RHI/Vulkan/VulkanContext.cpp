@@ -189,6 +189,9 @@ namespace Kans::RenderHardware::VulkanDetail
                             continue;
                         Physical    = physical;
                         Properties  = properties;
+                        // A software driver needs seconds for an ordinary frame.
+                        if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+                            StallNanoseconds = 600'000'000'000;
                         QueueFamily = i;
                         TimestampValidBits = queues[i].timestampValidBits;
                         break;
@@ -584,6 +587,11 @@ namespace Kans::RenderHardware::VulkanDetail
         }
         return vkWaitForFences(Logical, 1, &fence, VK_TRUE, nanoseconds);
     }
+    void Context::LogError(const std::string& message)
+    {
+        if (Log::GetCoreLogger())
+            CORE_ERROR("{0}", message);
+    }
     void Context::ReportStall(const char* wait) const
     {
         std::string report = fmt::format("The wait for {} takes longer than {} s and goes on. Unfinished submissions:",
@@ -606,7 +614,7 @@ namespace Kans::RenderHardware::VulkanDetail
         report += "\nWindows:";
         for (const auto& window : PresentationWindows)
             report += "\n  " + window.second();
-        CORE_ERROR("{0}", report);
+        LogError(report);
     }
     Context::~Context() { Destroy(); }
     void Context::Destroy()

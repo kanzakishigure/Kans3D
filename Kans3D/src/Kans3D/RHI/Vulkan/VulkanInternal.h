@@ -99,7 +99,7 @@ namespace Kans::RenderHardware::VulkanDetail
         // Describes every window with a swapchain; the owner of the entry removes it.
         mutable std::map<const void*, std::function<std::string()>> PresentationWindows;
         // Longest silent wait for a frame; the stall is logged once and the wait goes on.
-        static constexpr uint64_t StallNanoseconds = 5'000'000'000;
+        uint64_t StallNanoseconds = 5'000'000'000;
         mutable VulkanTestProbes::PresentationResults Injected;
         // VK_EXT_swapchain_maintenance1: a present reports when its semaphore and its swapchain are free again.
         bool PresentFences = false;
@@ -108,6 +108,8 @@ namespace Kans::RenderHardware::VulkanDetail
         // The fence signalled: its submission and all earlier ones are done.
         void CompleteSubmits(VkFence fence) const;
         void ReportStall(const char* wait) const;
+        // Library users and tests may run without a logger.
+        static void LogError(const std::string& message);
         VkResult WaitFenceFor(VkFence fence, uint64_t nanoseconds) const;
         void WaitFence(VkFence fence) const
         {

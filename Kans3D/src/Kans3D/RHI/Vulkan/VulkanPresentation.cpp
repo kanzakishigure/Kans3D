@@ -194,7 +194,7 @@ namespace Kans::RenderHardware
                 const auto         result = vkWaitForFences(C.Logical, 1, &image.Presented, VK_TRUE, limit);
                 if (result == VK_TIMEOUT)
                 {
-                    CORE_ERROR("A present did not finish within one second: {0}", Describe());
+                    Context::LogError("A present did not finish within one second: " + Describe());
                     return false;
                 }
                 Check(result);
@@ -414,7 +414,7 @@ namespace Kans::RenderHardware
                     return result == VK_SUCCESS ? reported : result;
                 };
                 auto wait = [&] {
-                    auto result = acquire(Context::StallNanoseconds);
+                    auto result = acquire(C.StallNanoseconds);
                     if (result == VK_TIMEOUT)
                     {
                         C.ReportStall("a window image");
@@ -451,7 +451,7 @@ namespace Kans::RenderHardware
                 }
                 catch (const std::exception& error)
                 {
-                    CORE_ERROR("Cannot release the acquired window image: {0}", error.what());
+                    Context::LogError(std::string("Cannot release the acquired window image: ") + error.what());
                 }
             }
             void Render(ImDrawData* data)
