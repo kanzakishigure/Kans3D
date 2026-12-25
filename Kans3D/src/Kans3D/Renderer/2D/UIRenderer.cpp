@@ -48,7 +48,18 @@ vec3 linearColor(vec3 c) { return mix(c/12.92,pow((max(c,vec3(0))+.055)/1.055,ve
 vec4 tint(vec4 c) { return vec4(d.Flags.x>0 ? linearColor(c.rgb) : c.rgb,c.a); }
 // Stay half a texel inside the glyph so bilinear taps never mix in a neighbouring glyph's channels.
 vec4 inner() { vec2 h=.5/vec2(textureSize(image,0)); return vec4(rect.xy+h,rect.zw-h); }
-float sdf(vec2 p) { vec4 r=inner(); vec2 q=clamp(p,r.xy,r.zw); return texture(image,q).a-length((p-q)*vec2(textureSize(image,0)))/metrics.x; }
+float sdf(vec2 p) { vec4 r=inner(); vec2 q=clamp(p,r.xy,r.zw); return textureLod(image,q,0).a-length((p-q)*vec2(textureSize(image,0)))/metrics.x; }
+// The shadow at a point of the picture; the softness is in em.
+float shadowAt(vec2 p, float range, float softness)
+{
+    float disc=msdfShadowDisc(metrics.x,softness*metrics.y);
+    float edge=min(softness*metrics.y/metrics.x,.5)*range;
+    if(disc<=0) return msdfSoftShadow(sdf(p),range,0,edge);
+    float sum=0;
+    for(int i=0;i<MSDF_SHADOW_TAPS;++i)
+        sum+=msdfSoftShadow(sdf(p+msdfShadowTap(i,disc)/vec2(textureSize(image,0))),range,0,edge);
+    return sum/float(MSDF_SHADOW_TAPS);
+}
 void main() {
     if (any(lessThan(canvasPosition,d.Clip.xy)) || any(greaterThanEqual(canvasPosition,d.Clip.zw))) discard;
     vec4 c=tint(color);
@@ -63,7 +74,7 @@ void main() {
         if(any(lessThan(uv,rect.xy)) || any(greaterThan(uv,rect.zw))) fill=0;
         distance.a=sdf(uv);
         float edge=effects.x>0 ? msdfOutline(distance,range,effects.x*pixelsPerEm) : 0;
-        float shade=msdfSoftShadow(sdf(uv-effects.zw*metrics.y/vec2(textureSize(image,0))),range,0,effects.y*pixelsPerEm);
+        float shade=tint(shadow).a>0 ? shadowAt(uv-effects.zw*metrics.y/vec2(textureSize(image,0)),range,effects.y) : 0;
         vec4 o=tint(outline), s=tint(shadow);
         float fa=fill*c.a, oa=edge*o.a*(1-fa), sa=shade*s.a*(1-fa)*(1-edge*o.a), a=fa+oa+sa;
         outputColor=vec4(a>0 ? (c.rgb*fa+o.rgb*oa+s.rgb*sa)/a : vec3(0),a*metrics.w);
@@ -336,8 +347,9 @@ void main() {
                         continue;
                     auto& atlas = *found->second;
                     auto  size  = w.Text.SizeUsed;
-                    auto  extra =
-                        (glm::abs(style.Shadow.Offset) + glm::vec2(style.Shadow.Softness + style.Outline.Width)) * size;
+                    auto  shadow = style.Shadow.Color.a > 0 ? glm::abs(style.Shadow.Offset) + glm::vec2(style.Shadow.Softness) :
+                                                              glm::vec2(0);
+                    auto  extra  = (shadow + glm::vec2(style.Outline.Width)) * size;
                     float emUV     = float(q.Font->GetData().Settings.GlyphSize) / GlyphAtlas::PageSize;
                     auto  texExtra = extra / std::max(.001f, size) * emUV;
                     quad(w,

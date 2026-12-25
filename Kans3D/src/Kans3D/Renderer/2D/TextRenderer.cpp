@@ -46,7 +46,18 @@ float sdf(vec2 p)
     vec4 r = inner();
     vec2 clampedUV = clamp(p, r.xy, r.zw);
     // Extend the alpha distance beyond the glyph padding without reading a neighbouring glyph.
-    return texture(atlas, clampedUV).a - length((p-clampedUV) * vec2(textureSize(atlas, 0))) / metrics.x;
+    return textureLod(atlas, clampedUV, 0).a - length((p-clampedUV) * vec2(textureSize(atlas, 0))) / metrics.x;
+}
+// The shadow at a point of the picture; the softness is in em.
+float shadowAt(vec2 p, float range, float softness)
+{
+    float disc=msdfShadowDisc(metrics.x,softness*metrics.y);
+    float edge=min(softness*metrics.y/metrics.x,.5)*range;
+    if(disc<=0) return msdfSoftShadow(sdf(p),range,0,edge);
+    float sum=0;
+    for(int i=0;i<MSDF_SHADOW_TAPS;++i)
+        sum+=msdfSoftShadow(sdf(p+msdfShadowTap(i,disc)/vec2(textureSize(atlas,0))),range,0,edge);
+    return sum/float(MSDF_SHADOW_TAPS);
 }
 void main(){
     float range=msdfScreenPixelRange(uv,vec2(textureSize(atlas,0)),metrics.x);
@@ -56,7 +67,7 @@ void main(){
     if(any(lessThan(uv,rect.xy))||any(greaterThan(uv,rect.zw))) fill=0;
     sampleDistance.a=sdf(uv);
     float outline=d.Effects.x>0 ? msdfOutline(sampleDistance,range,d.Effects.x*pixelsPerEm) : 0;
-    float shadow=msdfSoftShadow(sdf(uv-d.Effects.zw*metrics.y/vec2(textureSize(atlas,0))),range,0,d.Effects.y*pixelsPerEm);
+    float shadow=d.Shadow.a>0 ? shadowAt(uv-d.Effects.zw*metrics.y/vec2(textureSize(atlas,0)),range,d.Effects.y) : 0;
     float fa=fill*color.a, oa=outline*d.Outline.a*(1-fa), sa=shadow*d.Shadow.a*(1-fa)*(1-outline*d.Outline.a);
     float a=fa+oa+sa;
     if(a<=0.001) discard;
@@ -134,7 +145,8 @@ void main(){
             const auto&     c        = text.Style;
             const float     size     = text.Layout->Get().SizeUsed;
             const float     emUV     = float(q.Font->GetData().Settings.GlyphSize) / GlyphAtlas::PageSize;
-            const glm::vec2 extra = (glm::abs(c.Shadow.Offset) + glm::vec2(c.Shadow.Softness + c.Outline.Width)) * size;
+            const glm::vec2 shadow = c.Shadow.Color.a > 0 ? glm::abs(c.Shadow.Offset) + glm::vec2(c.Shadow.Softness) : glm::vec2(0);
+            const glm::vec2 extra  = (shadow + glm::vec2(c.Outline.Width)) * size;
             const glm::vec2 min(q.Position.x - extra.x, q.Position.w - extra.y),
                 max(q.Position.z + extra.x, q.Position.y + extra.y);
             const glm::vec2 uvMin = glm::vec2(q.UV.x, q.UV.w) - extra / size * emUV;

@@ -19,4 +19,12 @@ float msdfSoftShadow(float alphaSDF, float screenPixelRange, float spread, float
     float distancePx = (alphaSDF - 0.5) * screenPixelRange + spread;
     return smoothstep(-max(softness, 0.5), max(softness, 0.5), distancePx);
 }
+// How far the shadow of a glyph reaches, in texels of its picture: the picture holds distances up to half its range.
+// A softer shadow is the average of this one over a disc, so that it fades out instead of filling the picture.
+const int MSDF_SHADOW_TAPS = 48;
+float msdfShadowDisc(float pixelRange, float softness) { return max(softness - 0.5 * pixelRange, 0.0); }
+vec2 msdfShadowTap(int index, float disc) {
+    float angle = float(index) * 2.39996323;
+    return disc * sqrt((float(index) + 0.5) / float(MSDF_SHADOW_TAPS)) * vec2(cos(angle), sin(angle));
+}
 #endif
