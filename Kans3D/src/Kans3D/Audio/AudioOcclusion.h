@@ -133,6 +133,8 @@ namespace Kans
         glm::vec3 Start {0}, End {0};
         uint64_t  Emitter   = 0;
         uint32_t  LayerMask = UINT32_MAX;
+        uint64_t  Listener  = 0;  // The entity heard from.
+        glm::vec3 Source {0};     // The emitter's position; End is a point of its volume.
     };
 
     struct AudioOcclusionHit

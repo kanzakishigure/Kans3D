@@ -29,6 +29,12 @@ namespace Kans
         QueryTriggerInteraction Triggers      = QueryTriggerInteraction::UseGlobal;
         UUID                    IgnoreEntity  = 0; // The entity and every collider belonging to its body are excluded.
         bool                    IncludeStatic = true, IncludeDynamic = true, IncludeKinematic = true;
+        // Colliders with one of these points inside are excluded. A triangle mesh has no inside.
+        const glm::vec3* IgnoreAround      = nullptr;
+        size_t           IgnoreAroundCount = 0;
+        // Refuses single colliders by their entity and that of their body; it must not change the world.
+        bool (*Accept)(const void* context, UUID collider, UUID body) = nullptr;
+        const void* AcceptContext                                     = nullptr;
     };
     struct RaycastHit
     {

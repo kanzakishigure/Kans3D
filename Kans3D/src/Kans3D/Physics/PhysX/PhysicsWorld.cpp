@@ -1920,6 +1920,15 @@ namespace Kans
                 if (dynamic && (dynamic->getRigidBodyFlags() & PxRigidBodyFlag::eKINEMATIC ? !Filter.IncludeKinematic :
                                                                                              !Filter.IncludeDynamic))
                     return PxQueryHitType::eNONE;
+                if (Filter.Accept && !Filter.Accept(Filter.AcceptContext,
+                                                    uint64_t(reinterpret_cast<uintptr_t>(shape->userData)),
+                                                    uint64_t(reinterpret_cast<uintptr_t>(actor->userData))))
+                    return PxQueryHitType::eNONE;
+                for (size_t point = 0; point < Filter.IgnoreAroundCount; ++point)
+                    if (PxGeometryQuery::pointDistance(Px(Filter.IgnoreAround[point]),
+                                                       shape->getGeometry(),
+                                                       PxShapeExt::getGlobalPose(*shape, *actor)) == 0)
+                        return PxQueryHitType::eNONE;
                 return SingleHit ? PxQueryHitType::eBLOCK : PxQueryHitType::eTOUCH;
             }
             physx::PxQueryHitType::Enum postFilter(const physx::PxFilterData&,

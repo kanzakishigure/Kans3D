@@ -294,6 +294,28 @@ namespace Kans
                      filter.LayerMask    = ray.LayerMask;
                      filter.IgnoreEntity = ray.Emitter;
                      filter.Triggers     = QueryTriggerInteraction::Ignore;
+                     // Neither the listener nor the source is hidden by what it is made of or stands in.
+                     const std::array<glm::vec3, 2> inside {ray.Start, ray.Source};
+                     filter.IgnoreAround      = inside.data();
+                     filter.IgnoreAroundCount = inside.size();
+                     struct Ends
+                     {
+                         const Scene* World;
+                         Entity       Emitter, Listener;
+                     };
+                     auto*      scene = static_cast<Scene*>(context);
+                     const Ends ends {scene, scene->GetEntityByUUID(ray.Emitter), scene->GetEntityByUUID(ray.Listener)};
+                     filter.AcceptContext = &ends;
+                     filter.Accept        = [](const void* data, UUID collider, UUID body) {
+                         const auto& [world, emitter, listener] = *static_cast<const Ends*>(data);
+                         for (const UUID id : {collider, body})
+                             if (const Entity owner = world->GetEntityByUUID(id))
+                                 for (const Entity end : {emitter, listener})
+                                     if (end && (owner == end || world->IsDescendantOf(owner, end) ||
+                                                 world->IsDescendantOf(end, owner)))
+                                         return false;
+                         return true;
+                     };
                      std::array<BoundedRaycastHit, MaxAudioTransmissionHits> hits;
                      const auto                                              delta = ray.End - ray.Start;
                      const size_t                                            count = world->RaycastBounded(

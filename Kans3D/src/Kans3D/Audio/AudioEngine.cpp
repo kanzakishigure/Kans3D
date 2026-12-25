@@ -2740,7 +2740,9 @@ namespace Kans
                         work.Ray             = {Listeners[voice.Listener].Position,
                                                 position,
                                                 voice.Desc.Owner.Entity,
-                                                settings.OcclusionLayerMask};
+                                                settings.OcclusionLayerMask,
+                                                Listeners[voice.Listener].Identity,
+                                                position};
                         const auto axis      = UnitVector(position - work.Ray.Start, {0, 0, -1});
                         const auto reference = std::abs(axis.y) < .9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0);
                         work.Right           = UnitVector(glm::cross(axis, reference), {1, 0, 0});
