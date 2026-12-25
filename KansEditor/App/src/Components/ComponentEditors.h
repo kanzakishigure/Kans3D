@@ -230,6 +230,15 @@ namespace Kans::ComponentEditors
                             const char*                        none,
                             const char*                        refused = "",
                             float                              reserve = 0);
+    // The value cell of a script's field that holds an entity by what is on it: a component `type` or a script (`classes`
+    // are the ones that derive from it). With several such scripts on the entity a second list says which; slot 0 is the
+    // first.
+    bool        ScriptReferenceCombo(const char*                     label,
+                                     uint64_t&                       id,
+                                     uint64_t&                       slot,
+                                     Scene*                          scene,
+                                     const std::string&              type,
+                                     const std::vector<std::string>& classes);
     const char* ShapeName(ShapeType type);
     // Adds a generated shape resting on the ground plane at the entity's position.
     void CreateShape(Entity entity, ShapeType type);

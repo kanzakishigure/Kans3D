@@ -100,16 +100,13 @@ namespace
         auto&      meta = info["meta"];
         if (type.rfind("ref:", 0) == 0)
         {
-            uint64_t id    = value.is_null() ? 0 : value.at("$entity").get<uint64_t>();
-            auto*    scene = ui.GetScene();
-            if (id && scene && !scene->GetEntityByUUID(UUID(id)))
-                id = 0;
-            const auto wanted  = type.substr(4);
+            uint64_t   id      = value.is_null() ? 0 : value.at("$entity").get<uint64_t>();
+            uint64_t   slot    = value.is_null() ? 0 : value.value("slot", uint64_t(0));
             const auto classes = meta.is_object() ? meta.value("classes", ScriptTools::Names {}) : ScriptTools::Names {};
-            if (!EntityField(label.c_str(), id, scene,
-                             [&](Entity entity) { return ScriptTools::CanReference(entity, wanted, classes); }, "(none)"))
+            if (!PropertyGrid::Row(label.c_str()) ||
+                !ScriptReferenceCombo(label.c_str(), id, slot, ui.GetScene(), type.substr(4), classes))
                 return false;
-            value = id ? FieldJson {{"$entity", id}, {"slot", 0}} : FieldJson(nullptr);
+            value = id ? FieldJson {{"$entity", id}, {"slot", slot}} : FieldJson(nullptr);
             return true;
         }
         if (value.is_object() && value.contains("$asset"))

@@ -281,12 +281,17 @@ namespace Kans::ScriptTools
             return std::any_of(at->second.begin(), at->second.end(), [&](Test owns) { return owns(entity); });
         if (type.rfind("Kans.", 0) == 0)
             return true; // An entity, its transform, any component.
-        if (!entity.HasComponent<ScriptComponent>())
-            return false;
-        const auto& scripts = entity.GetComponent<ScriptComponent>().Entries;
-        return std::any_of(scripts.begin(), scripts.end(), [&](const ScriptEntry& script) {
-            return script.ClassName == type || std::find(classes.begin(), classes.end(), script.ClassName) != classes.end();
-        });
+        return !ReferencedScripts(entity, type, classes).empty();
+    }
+    std::vector<const ScriptEntry*> ReferencedScripts(Entity entity, const std::string& type, const Names& classes)
+    {
+        std::vector<const ScriptEntry*> scripts;
+        if (entity.HasComponent<ScriptComponent>() && (type == "Kans.Script" || type.rfind("Kans.", 0) != 0))
+            for (const auto& script : entity.GetComponent<ScriptComponent>().Entries)
+                if (type == "Kans.Script" || script.ClassName == type ||
+                    std::find(classes.begin(), classes.end(), script.ClassName) != classes.end())
+                    scripts.push_back(&script);
+        return scripts;
     }
     bool EnsureProject(const Path& project, const Path& core)
     {

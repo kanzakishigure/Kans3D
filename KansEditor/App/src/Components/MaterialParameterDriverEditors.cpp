@@ -1,11 +1,13 @@
 #include <imgui.h>
 #include <algorithm>
+#include <cmath>
 #include "ComponentEditors.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/Scene/ComponentRegistry.h"
 #include "KansEditorCore/EntityNames.h"
+#include "KansEditorCore/ScriptTools.h"
 #include "UI/EditorIcons.h"
 #include "UI/Picker.h"
 #include "UI/PropertyGrid.h"
@@ -133,12 +135,16 @@ namespace Kans::ComponentEditors
         }
         if (ImGui::BeginDragDropTarget())
         {
-            if (const auto* payload = ImGui::AcceptDragDropPayload("entity_payload");
-                payload && payload->DataSize == sizeof(uint64_t))
+            if (const auto* payload = ImGui::GetDragDropPayload();
+                payload && payload->IsDataType("entity_payload") && payload->DataSize == sizeof(uint64_t))
             {
                 const uint64_t dropped = *static_cast<const uint64_t*>(payload->Data);
                 Entity         entity  = scene ? scene->GetEntityByUUID(UUID(dropped)) : Entity {};
-                if (!accept || (entity && accept(entity)))
+                if (accept && !(entity && accept(entity)))
+                    ImGui::SetTooltip("%s%s",
+                                      entity ? EntityLabel(entity).c_str() : "(missing)",
+                                      *refused ? refused : "  (cannot be used here)");
+                else if (ImGui::AcceptDragDropPayload("entity_payload"))
                     id = dropped, changed = true;
             }
             ImGui::EndDragDropTarget();
@@ -154,6 +160,52 @@ namespace Kans::ComponentEditors
                      const char*                        none)
     {
         return PropertyGrid::Row(label) && EntityCombo(label, id, scene, accept, none);
+    }
+
+    bool ScriptReferenceCombo(const char*                     label,
+                              uint64_t&                       id,
+                              uint64_t&                       slot,
+                              Scene*                          scene,
+                              const std::string&              type,
+                              const std::vector<std::string>& classes)
+    {
+        const auto  shortName = [](const std::string& name) { return name.substr(name.rfind('.') + 1); };
+        const auto  refused   = "  (no " + shortName(type) + ")";
+        const auto  accept    = [&](Entity entity) { return ScriptTools::CanReference(entity, type, classes); };
+        const auto  target    = scene && id ? scene->GetEntityByUUID(UUID(id)) : Entity {};
+        const auto  scripts   = target ? ScriptTools::ReferencedScripts(target, type, classes) :
+                                         std::vector<const ScriptEntry*> {};
+        const bool  several   = scripts.size() > 1;
+        const float width     = ImGui::CalcItemWidth(), gap = ImGui::GetStyle().ItemInnerSpacing.x;
+        const float second    = several ? std::floor(width * 0.45f) : 0.0f;
+        const float reserve   = several ? ImGui::GetContentRegionAvail().x - width + second + gap : 0.0f;
+        if (EntityCombo(label, id, scene, accept, "(none)", refused.c_str(), reserve))
+        {
+            slot = 0;
+            return true;
+        }
+        if (!several)
+            return false;
+        // The number is the one that the script has on its card.
+        const auto& all  = target.GetComponent<ScriptComponent>().Entries;
+        const auto  name = [&](const ScriptEntry* script) {
+            return shortName(script->ClassName) + "  (Script " + std::to_string(script - all.data() + 1) + ")";
+        };
+        const auto chosen = std::find_if(scripts.begin(), scripts.end(), [&](const auto* s) { return s->InstanceID == slot; });
+        const auto* current = chosen == scripts.end() ? scripts.front() : *chosen;
+        bool        changed = false;
+        ImGui::SameLine(0, gap);
+        ImGui::SetNextItemWidth(second);
+        ImGui::PushID(label);
+        if (ImGui::BeginCombo("##script", name(current).c_str()))
+        {
+            for (const auto* script : scripts)
+                if (ImGui::Selectable(name(script).c_str(), script == current) && script->InstanceID != slot)
+                    slot = script->InstanceID, changed = true;
+            ImGui::EndCombo();
+        }
+        ImGui::PopID();
+        return changed;
     }
 
     bool EntityActionField(const char* label, uint64_t& id, Scene* scene, const char* action)

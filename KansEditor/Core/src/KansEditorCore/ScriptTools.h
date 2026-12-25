@@ -46,6 +46,8 @@ namespace Kans::ScriptTools
     // Whether a script field of the type ("Kans.AudioSource", "Game.Door") can hold something of the entity. `classes`: the
     // script classes of that type and the ones derived from it.
     bool              CanReference(Entity entity, const std::string& type, const Names& classes);
+    // The scripts of the entity that such a field can hold; none for a component of the engine.
+    std::vector<const ScriptEntry*> ReferencedScripts(Entity entity, const std::string& type, const Names& classes);
     std::vector<UUID> DropTargets(Entity row, const std::vector<UUID>& selection, bool inspector);
     void
     Attach(Scene& scene, SceneHistory& history, const std::vector<UUID>& ids, const std::string& name, bool playing);
