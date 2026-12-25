@@ -1,5 +1,7 @@
 #include <imgui.h>
+#include <algorithm>
 #include "ComponentEditors.h"
+#include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "UI/EditorIcons.h"
@@ -21,8 +23,19 @@ namespace Kans::ComponentEditors
             {
                 ImGui::PushID(reinterpret_cast<const void*>(uuid));
                 ImGui::Indent(float(depth) * 10.0f);
-                if (ImGui::Selectable(entity.GetComponent<TagComponent>().Tag.c_str(), id == uuid))
+                const auto& name = entity.GetComponent<TagComponent>().Tag;
+                if (ImGui::Selectable(name.c_str(), id == uuid))
                     id = uuid, changed = true;
+                // The parent tells entities of the same name apart, as the root and a node of a model.
+                const Entity      parent = scene.GetParent(entity);
+                const std::string owner  = parent ? "in " + parent.GetComponent<TagComponent>().Tag : std::string();
+                if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))
+                    ImGui::SetTooltip("%s  %s", name.c_str(), owner.c_str());
+                if (parent)
+                {
+                    ImGui::SameLine();
+                    ImGui::TextDisabled("%s", owner.c_str());
+                }
                 ImGui::Unindent(float(depth) * 10.0f);
                 ImGui::PopID();
             }
@@ -57,31 +70,40 @@ namespace Kans::ComponentEditors
     {
         Entity      target  = scene && id ? scene->GetEntityByUUID(UUID(id)) : Entity {};
         std::string current = !id ? none : target ? target.GetComponent<TagComponent>().Tag : "(missing)";
+        if (const Entity parent = target ? scene->GetParent(target) : Entity {};
+            parent && parent.GetComponent<TagComponent>().Tag == current)
+            current += " (in " + current + ")";
         bool        changed = false;
         ImGui::PushID(label);
         // Keep the grid's width when it already reserved space for row controls.
         if (reserve > 0) ImGui::SetNextItemWidth(-reserve);
-        if (ImGui::BeginCombo("##entity", current.c_str(), ImGuiComboFlags_HeightLarge))
+        // Long names end at the edge of the list (their tooltip shows them) instead of widening it.
+        const auto& style = ImGui::GetStyle();
+        ImGui::SetNextWindowSizeConstraints(
+            {0, 0},
+            {std::max(ImGui::CalcItemWidth(), EditorTheme::Px(420.0f)),
+             ImGui::GetTextLineHeightWithSpacing() * 20 - style.ItemSpacing.y + style.WindowPadding.y * 2});
+        if (ImGui::BeginCombo("##entity", current.c_str()))
         {
-            if (search)
+            static ImGuiTextFilter shared; // One list is open at a time.
+            if (!search)
+                search = &shared;
+            if (ImGui::IsWindowAppearing())
             {
-                if (ImGui::IsWindowAppearing())
-                {
-                    search->Clear();
-                    ImGui::SetKeyboardFocusHere();
-                }
-                ImGui::SetNextItemWidth(-FLT_MIN);
-                if (ImGui::InputTextWithHint("##Search", "Search hierarchy", search->InputBuf, sizeof(search->InputBuf)))
-                    search->Build();
-                ImGui::Separator();
+                search->Clear();
+                ImGui::SetKeyboardFocusHere();
             }
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::InputTextWithHint("##Search", "Search hierarchy", search->InputBuf, sizeof(search->InputBuf)))
+                search->Build();
+            ImGui::Separator();
             if (ImGui::Selectable(none, id == 0))
                 id = 0, changed = true;
             if (scene)
                 for (Entity root : scene->GetRootEntities())
                     ListEntities(*scene, root, 0, id, changed, [&](Entity e) {
                         return (!accept || accept(e)) &&
-                               (!search || search->PassFilter(e.GetComponent<TagComponent>().Tag.c_str()));
+                               search->PassFilter(e.GetComponent<TagComponent>().Tag.c_str());
                     });
             ImGui::EndCombo();
         }

@@ -120,6 +120,7 @@ namespace Kans
         EntitySelection m_Selection;
         UUID            m_Reveal = 0; // Expand the tree down to this entity once.
         FileDrop   m_FileDrop;
+        UUID       m_Pressed = 0; // The row under a press that has not become a drag.
 
         UUID                  m_Renaming = 0;
         std::array<char, 256> m_RenameBuffer {};

@@ -272,6 +272,8 @@ namespace Kans
             for (Entity root : persistent)
                 DrawEntity(root);
         ImGui::PopStyleVar();
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+            m_Pressed = 0; // Released while its row was not shown.
         m_Reveal = 0;
         if (roots.empty())
             ImGui::TextDisabled("The scene is empty. Right-click to create an entity.");
@@ -485,9 +487,9 @@ namespace Kans
         {
             if (m_Renaming != id)
                 CommitRename();
+            // Selected on release: the row may be dragged to a field of the selected entity.
+            m_Pressed         = id;
             const ImGuiIO& io = ImGui::GetIO();
-            // Shift ranges use last frame's order: entities below this one are not drawn yet.
-            m_Selection.Click(id, io.KeyCtrl, io.KeyShift, m_LastOrder);
             if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && !owned && !io.KeyCtrl && !io.KeyShift)
                 StartRename(entity);
         }
@@ -499,13 +501,21 @@ namespace Kans
             m_MenuEntity     = id;
             m_OpenEntityMenu = true;
         }
-        // A prefab part stays where the prefab puts it; it cannot be moved out.
-        if (!owned && ImGui::BeginDragDropSource())
+        // A prefab part can be dragged to a field; AcceptDrop keeps it where the prefab puts it.
+        if (ImGui::BeginDragDropSource())
         {
+            m_Pressed = 0;
             const uint64_t payload = uint64_t(id);
             ImGui::SetDragDropPayload(EntityPayload, &payload, sizeof(payload));
             ImGui::Text("%s  %s", IconFor(entity), name.c_str());
             ImGui::EndDragDropSource();
+        }
+        if (m_Pressed == id && !ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        {
+            const ImGuiIO& io = ImGui::GetIO();
+            // Shift ranges use last frame's order: entities below this one are not drawn yet.
+            m_Selection.Click(id, io.KeyCtrl, io.KeyShift, m_LastOrder);
+            m_Pressed = 0;
         }
         AcceptDrop(entity, iconX);
 
@@ -638,8 +648,12 @@ namespace Kans
         if (const auto* payload = ImGui::AcceptDragDropPayload(EntityPayload, flags))
         {
             Entity dragged = m_Scene->GetEntityByUUID(UUID(*static_cast<const uint64_t*>(payload->Data)));
-            // An entity cannot move into (or next to an entity inside) its own subtree.
-            const bool valid = dragged && dragged != target && !(target && m_Scene->IsDescendantOf(target, dragged));
+            // An entity cannot move into (or next to an entity inside) its own subtree, a prefab part not at all.
+            const bool part  = dragged && dragged.HasComponent<PrefabOwnedComponent>();
+            const bool valid = dragged && !part && dragged != target &&
+                               !(target && m_Scene->IsDescendantOf(target, dragged));
+            if (part && dragged != target)
+                ImGui::SetTooltip("A part of a prefab stays where the prefab puts it");
             if (valid && target)
             {
                 ImDrawList* draw = ImGui::GetWindowDrawList();
