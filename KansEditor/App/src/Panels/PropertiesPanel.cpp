@@ -94,6 +94,7 @@ namespace Kans
         }
         DrawSearch();
         PropertyGrid::SetFilter(m_Search, m_ModifiedOnly);
+        PropertyGrid::SetSubject(uint64_t(owner));
         if (ImGui::BeginChild("##Cards", {0, 0}, ImGuiChildFlags_None))
         {
             DrawContents(assetListingGeneration);

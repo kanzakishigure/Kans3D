@@ -43,6 +43,9 @@ namespace Kans::PropertyGrid
     bool BeginGroup(const char* title, bool* enabled = nullptr, bool* toggled = nullptr, bool defaultOpen = true);
     void EndGroup();
     // Keeps `width` free at the right end of the next group heading (for the owner's own buttons).
+    // What the groups show belongs to `key` from now on (the selected entity). A closed group counts its modified rows
+    // again when that changes and after the user has done something; it draws nothing for it.
+    void SetSubject(uint64_t key);
     void SetNextGroupTrailer(float width);
     // The screen rectangle of the last group heading drawn (for owners drawing over it).
     bool LastGroupHeading(ImVec2& min, ImVec2& max);

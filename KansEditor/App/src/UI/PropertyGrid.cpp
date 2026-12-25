@@ -43,7 +43,7 @@ namespace Kans::PropertyGrid
             // Value cell of the current row (window-local x).
             float ValueRight = 0.0f;
             // Counts for the open group and card, stored when they end.
-            ImGuiID GroupID = 0, CardID = 0;
+            ImGuiID CardID = 0;
             int     GroupModified = 0, GroupShown = 0, CardShown = 0;
             bool    CardBody      = false;
             ImVec2  CardMin;
@@ -53,11 +53,20 @@ namespace Kans::PropertyGrid
             struct Frame
             {
                 bool    TitleMatch = false;
-                ImGuiID ID       = 0;
                 int     Modified = 0, Shown = 0, RowIndex = 0;
                 float   Indent = 0, GuideX = 0, BodyTop = 0;
+                // Its heading, for the count at the right end.
+                ImVec2 NoteEnd;
+                float  TitleRight = 0;
+                // A closed group whose rows are only counted; the window's state from before.
+                bool   Counting = false, SkipItems = false;
+                ImVec2 CursorPos, CursorPosPrevLine, CursorMaxPos, IdealMaxPos;
             };
             std::vector<Frame> Groups;
+            int                Counting = 0; // Groups around the current row that are only counted.
+            // Counts of closed groups are kept while this stays the same.
+            int      Generation = 1, GenerationFrame = -1;
+            uint64_t Subject    = 0;
             // The last group heading drawn, and room kept free at the next heading's right end.
             ImVec2 HeadingMin, HeadingMax;
             float  NextTrailer = 0.0f;
@@ -111,7 +120,6 @@ namespace Kans::PropertyGrid
         {
             g.Groups.emplace_back();
             auto& f    = g.Groups.back();
-            f.ID       = g.GroupID;
             f.Modified = g.GroupModified;
             f.Shown    = g.GroupShown;
             f.RowIndex = g.RowIndex;
@@ -121,6 +129,67 @@ namespace Kans::PropertyGrid
                 f.GuideX = ImGui::GetCursorScreenPos().x + Px(5.0f);
                 ImGui::Indent(f.Indent);
             }
+        }
+
+        void DrawModifiedNote(int modified)
+        {
+            const auto& f = g.Groups.back();
+            if (!modified || g.Counting > int(f.Counting))
+                return;
+            char note[32];
+            std::snprintf(note, sizeof(note), "%d modified", modified);
+            // Left out where it would cover the title.
+            if (const float x = f.NoteEnd.x - ImGui::CalcTextSize(note).x; x > f.TitleRight + Px(8.0f))
+                ImGui::GetWindowDrawList()->AddText(
+                    {x, f.NoteEnd.y}, ImGui::GetColorU32(EditorTheme::Colors().AccentHover), note);
+        }
+
+        // Whether closed groups have to count again: their values change by what the user does, wherever that is.
+        void UpdateGeneration()
+        {
+            const int frame = ImGui::GetFrameCount();
+            if (g.GenerationFrame == frame)
+                return;
+            const bool next   = g.GenerationFrame == frame - 1;
+            g.GenerationFrame = frame;
+            static bool acted = false; // In the frame before: its effects can come after the panel was drawn.
+            const auto& io    = ImGui::GetIO();
+            bool        acts  = !next;
+            for (bool released : io.MouseReleased)
+                acts |= released;
+            for (int key = ImGuiKey_NamedKey_BEGIN; key < ImGuiKey_GamepadStart && !acts; ++key)
+                acts = ImGui::IsKeyPressed(ImGuiKey(key));
+            g.Generation += acts || acted;
+            acted = acts;
+        }
+
+        void BeginCounting()
+        {
+            auto* window = ImGui::GetCurrentWindow();
+            auto& f      = g.Groups.back();
+            f.Counting   = true;
+            ++g.Counting;
+            f.SkipItems         = window->SkipItems;
+            f.CursorPos         = window->DC.CursorPos;
+            f.CursorPosPrevLine = window->DC.CursorPosPrevLine;
+            f.CursorMaxPos      = window->DC.CursorMaxPos;
+            f.IdealMaxPos       = window->DC.IdealMaxPos;
+            window->SkipItems   = true;
+            ImGui::PushClipRect(f.CursorPos, f.CursorPos, true);
+            // What the rows ask about the last item is not about the heading.
+            ImGui::GetCurrentContext()->LastItemData = {};
+        }
+
+        void EndCounting()
+        {
+            auto*       window = ImGui::GetCurrentWindow();
+            const auto& f      = g.Groups.back();
+            ImGui::PopClipRect();
+            window->SkipItems            = f.SkipItems;
+            window->DC.CursorPos         = f.CursorPos;
+            window->DC.CursorPosPrevLine = f.CursorPosPrevLine;
+            window->DC.CursorMaxPos      = f.CursorMaxPos;
+            window->DC.IdealMaxPos       = f.IdealMaxPos;
         }
 
         void CloseFrame()
@@ -136,7 +205,6 @@ namespace Kans::PropertyGrid
                                                         ImGui::GetColorU32(EditorTheme::Colors().Pressed),
                                                         Px(2.0f));
             }
-            g.GroupID       = f.ID;
             g.GroupModified = f.Modified;
             g.GroupShown    = f.Shown;
             g.RowIndex      = f.RowIndex;
@@ -337,16 +405,32 @@ namespace Kans::PropertyGrid
         return open;
     }
 
+    void SetSubject(uint64_t key)
+    {
+        g.Generation += key != g.Subject;
+        g.Subject = key;
+    }
+
     bool BeginGroup(const char* title, bool* enabled, bool* toggled, bool defaultOpen)
     {
+        UpdateGeneration();
         ImGui::PushID(title);
         auto*         storage    = ImGui::GetStateStorage();
         const ImGuiID openID     = ImGui::GetID("##open");
         const ImGuiID modifiedID = ImGui::GetID("##modified");
         const ImGuiID shownID    = ImGui::GetID("##shown");
+        const ImGuiID countedID  = ImGui::GetID("##counted");
         bool          open       = storage->GetBool(openID, defaultOpen);
         if (toggled)
             *toggled = false;
+        if (g.Counting) // Inside a closed group: nothing of it is drawn.
+        {
+            OpenFrame(false);
+            g.GroupModified = g.GroupShown = 0;
+            Begin(title);
+            g.NextTrailer = 0;
+            return true;
+        }
         const bool filtering = IsFiltering();
         const bool match = g.CardMatch || (!g.Groups.empty() && g.Groups.back().TitleMatch) || TitleMatches(title);
         if (Hidden(storage, shownID, match))
@@ -404,32 +488,36 @@ namespace Kans::PropertyGrid
         draw->AddText({x, textY}, ImGui::GetColorU32(enabled && !*enabled ? p.TextDim : p.Text), title, titleEnd);
         const float titleRight = x + ImGui::CalcTextSize(title, titleEnd).x;
         ImGui::PopFont();
-        // "N modified" from last frame's rows, at the right end (left out where it would cover the title).
-        if (const int modified = storage->GetInt(modifiedID, 0))
-        {
-            char note[32];
-            std::snprintf(note, sizeof(note), "%d modified", modified);
-            const float w     = ImGui::CalcTextSize(note).x;
-            const float noteX = at.x + width - w - Px(4.0f) - trailer;
-            if (noteX > titleRight + Px(8.0f))
-                draw->AddText({noteX, textY}, ImGui::GetColorU32(p.AccentHover), note);
-        }
+        // "N modified" at the right end: drawn once the rows are counted.
+        g.Groups.back().NoteEnd    = {at.x + width - Px(4.0f) - trailer, textY};
+        g.Groups.back().TitleRight = titleRight;
         ImGui::SetCursorScreenPos({top.x, at.y + height});
         ImGui::Dummy({0, Px(2.0f)});
         g.Groups.back().BodyTop = ImGui::GetCursorScreenPos().y;
 
         if (!open || (g.Filter.empty() && enabled && !*enabled))
         {
-            CloseFrame();
-            ImGui::PopID();
-            return false;
+            // What the caller adds to the heading needs a live window: such a group shows a count only while it is
+            // known. A list of matches runs only the rows it can show.
+            const bool counted = storage->GetInt(countedID) == g.Generation;
+            if (counted || trailer > 0 || IsFiltering())
+            {
+                const int modified = counted ? storage->GetInt(modifiedID, 0) : 0;
+                DrawModifiedNote(modified);
+                CloseFrame();
+                g.GroupModified += modified;
+                ImGui::PopID();
+                return false;
+            }
+            g.GroupModified = g.GroupShown = 0;
+            BeginCounting();
+            Begin(title);
+            return true;
         }
         g.RowIndex      = 0;
-        g.GroupID       = 0;
         g.GroupModified = 0;
         g.GroupShown    = match && !g.ModifiedOnly;
         Begin(title);
-        g.GroupID = modifiedID;
         return true;
     }
 
@@ -444,12 +532,15 @@ namespace Kans::PropertyGrid
     void EndGroup()
     {
         End();
-        if (g.GroupID)
-        {
-            auto* storage = ImGui::GetStateStorage();
-            storage->SetInt(g.GroupID, g.GroupModified);
+        auto* storage = ImGui::GetStateStorage();
+        storage->SetInt(ImGui::GetID("##modified"), g.GroupModified);
+        storage->SetInt(ImGui::GetID("##counted"), g.Generation);
+        if (g.Groups.back().Counting)
+            EndCounting();
+        else if (!g.Counting)
             storage->SetInt(ImGui::GetID("##shown"), g.GroupShown);
-        }
+        DrawModifiedNote(g.GroupModified);
+        g.Counting -= g.Groups.back().Counting;
         // A nested group's rows also count for the group around it.
         const int shown = g.GroupShown, modified = g.GroupModified;
         CloseFrame();
@@ -519,6 +610,13 @@ namespace Kans::PropertyGrid
     {
         const auto options = NextRow;
         NextRow = {};
+        if (g.Counting)
+        {
+            g.GroupModified += modified;
+            if (options.Visible)
+                *options.Visible = false;
+            return false;
+        }
         if (options.Tooltip) tooltip = options.Tooltip;
         // Continuation rows (empty label) follow the row they belong to.
         bool shown = true;
