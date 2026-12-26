@@ -683,6 +683,8 @@ namespace Kans
         {
             YAML::Node v;
             v["Child"]    = s.Child.ToString();
+            if (s.Row)
+                v["Row"] = s.Row;
             v["Start"]    = s.Start;
             v["End"]      = s.End;
             v["TrimIn"]   = s.TrimIn;
@@ -938,6 +940,7 @@ namespace Kans
         {
             TimelineSubsequence s;
             s.Child   = ID(v["Child"]);
+            s.Row     = Get(v, "Row", uint64_t(0));
             s.Start   = v["Start"].as<double>();
             s.End     = v["End"].as<double>();
             s.TrimIn  = Get(v, "TrimIn", 0.0);

@@ -52,6 +52,7 @@ namespace Kans
         std::string           TakeTime() const;
         TakeSettings          Recorder;
         std::function<void()> ShowRecorder, ShowTimeline;
+        std::function<std::vector<std::filesystem::path>(const std::filesystem::path&)> DraggedFiles;
         void RememberEditScene(Scene& scene) { m_Take.RememberScene(scene); }
         void SetProgress(EditorProgress* value) { m_Progress = value; }
         // Edits the timeline of `owner`, an entity with a Timeline Player.
@@ -154,6 +155,8 @@ namespace Kans
             std::vector<float> ListRows, TimeRows;
             ImRect             BatchValue, TimingButton, Magnet, PatternProperty, PatternCurve, EditPreset;
             double             DragDelta = 0;
+            std::string        DropHint;
+            ImRect             AnimateEntity, AddTimeline;
             std::string        Readout;
             bool               MissingTempo = false;
             bool               MixedValue   = false;
@@ -421,7 +424,26 @@ namespace Kans
         std::vector<std::filesystem::path> m_Files;
         std::vector<UUID>                  m_Selection;
         bool                               m_Pinned = false;
-        std::string                        m_Filter, m_Notice;
+        std::string                                    m_Filter, m_Notice, m_FileNotice;
+        std::optional<std::filesystem::file_time_type> m_CheckedChange;
+        double                                         m_NoticeUntil = 0;
+        void                                           Notice(std::string message);
+        struct SectionDrop
+        {
+            double  Time     = 0;
+            size_t  Track    = SIZE_MAX;
+            UUID    EntityID = 0;
+            AssetID Child;
+        };
+        std::optional<SectionDrop> m_DropMenu;
+        void                       DrawSectionDrop(const std::vector<Row>& rows, float rowHeight);
+        void                       BindDropped(Entity entity);
+        std::string InsertSections(const std::vector<TimelineSubsequence>& sections, size_t track, bool commit);
+        std::string PlaceSections(const SectionDrop&                drop,
+                                  const std::vector<AssetID>&       files,
+                                  std::vector<TimelineSubsequence>& sections,
+                                  bool                              commit);
+        void        Reload(bool refresh);
         Visit                              Current() const;
         void                               Remember();
         void                               Navigate(bool forward);
@@ -466,7 +488,7 @@ namespace Kans
         };
         mutable std::map<AssetID, ChildPreview> m_ChildPreviews;
         std::vector<Parent>                       m_Parents;
-        Ref<const TimelineAsset>                  ChildAsset(AssetID) const;
+        Ref<const TimelineAsset>                  ChildAsset(AssetID, std::string* reason = nullptr) const;
         AnimationValidation                       CheckTree() const;
         std::optional<size_t>                     m_Enter;
         AssetID               m_Asset;

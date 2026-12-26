@@ -700,7 +700,8 @@ namespace Kans
             m_Dragging = false;
             return;
         }
-        if (!m_Dragging || !payload->Data || payload->DataSize <= 0)
+        if (!m_Dragging || !payload->Data || payload->DataSize <= 0 ||
+            (GImGui->DragDropAcceptFlagsCurr & ImGuiDragDropFlags_AcceptNoPreviewTooltip))
             return;
         const std::string text(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
         const fs::path    dragged = fs::u8path(text);

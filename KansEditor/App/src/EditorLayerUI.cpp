@@ -124,6 +124,7 @@ namespace Kans
             spec(
                 PanelID::TakeRecorder, "Take Recorder", ICON_FA_CIRCLE, PanelCategory::Scene, PanelDock::Bottom, false),
             [this] { m_TimelinePanel.DrawTakeRecorder(); });
+        m_TimelinePanel.DraggedFiles = [this](const auto& file) { return m_ContentBrowserPanel.Dragged(file); };
         m_TimelinePanel.ShowRecorder = [this] { m_Panels.Open(PanelID::TakeRecorder); };
         m_TimelinePanel.ShowTimeline = [this] { m_Panels.Open(PanelID::Timeline); };
         m_TimelinePanel.ConfirmSwitch = [this](bool all, std::function<void()> next) {

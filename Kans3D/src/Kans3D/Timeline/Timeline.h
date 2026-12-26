@@ -162,6 +162,8 @@ namespace Kans
         TimelineCurve Warp;
         std::map<std::string,std::string> Bindings;
         std::map<std::string,UUID> Entities;
+        // Zero preserves the original layout, one row per section.
+        uint64_t Row = 0;
         double Elapsed(double) const;
         std::optional<double> Local(double time, double length, double parentLength = -1) const;
     };
