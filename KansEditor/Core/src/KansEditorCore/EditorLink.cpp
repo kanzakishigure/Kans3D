@@ -226,7 +226,7 @@ namespace Kans
 #endif
         }
     };
-    EditorLink::EditorLink(const fs::path& root) : Data(new Impl)
+    EditorLink::EditorLink(const fs::path& root, const fs::path& project) : Data(new Impl)
     {
         auto& d = *Data;
         d.Path  = File(root);
@@ -239,7 +239,10 @@ namespace Kans
         d.Listener = Listen(d.Address);
         if (d.Listener == Invalid)
             throw std::runtime_error("Cannot listen for local tools");
-        Publish(d.Path, Json {{"address", d.Address}, {"token", d.Token}}.dump());
+        Json record = {{"address", d.Address}, {"token", d.Token}};
+        if (!project.empty())
+            record["project"] = fs::canonical(project).generic_u8string();
+        Publish(d.Path, record.dump());
     }
     EditorLink::~EditorLink()
     {
@@ -447,7 +450,7 @@ namespace Kans
         ~Impl() { Close(Pipe); }
     };
     EditorConnection::~EditorConnection() = default;
-    EditorConnection::EditorConnection(const fs::path& root, bool required) : Data(new Impl)
+    EditorConnection::EditorConnection(const fs::path& root, bool required, const fs::path& project) : Data(new Impl)
     {
         auto record = Discover(File(root));
         if (record.is_discarded() && fs::exists(File(root)))
@@ -456,6 +459,10 @@ namespace Kans
         {
             Data->Token = record["token"].get<std::string>();
             Data->Pipe  = Connect(record["address"].get<std::string>());
+            if (Connected() && !project.empty() &&
+                (!record.contains("project") ||
+                 fs::u8path(record.at("project").get<std::string>()) != fs::canonical(project)))
+                throw std::runtime_error("The editor has a different project open. Reopen " + project.u8string());
         }
         if (required && !Connected())
             throw std::runtime_error("Editor unavailable or stale discovery file");

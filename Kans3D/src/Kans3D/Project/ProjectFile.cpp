@@ -212,7 +212,16 @@ namespace Kans
         }
     }
 
-    std::optional<AssetError> SaveProjectFile(const fs::path& kproj, const ProjectFile& project)
+    bool IsProjectFileName(const fs::path& path)
+    {
+        auto extension = path.extension().u8string();
+        for (auto& c : extension)
+            if (c >= 'A' && c <= 'Z')
+                c = char(c - 'A' + 'a');
+        return extension == ".kproj";
+    }
+
+    std::optional<AssetError> SaveProjectFile(const fs::path& kproj, const ProjectFile& project, ProjectFileMode mode)
     {
         if (auto error = Validate(kproj, project))
             return error;
@@ -284,7 +293,7 @@ namespace Kans
             out << YAML::EndMap;
         }
         out << YAML::EndMap;
-        return ProjectYaml::Save(kproj, out);
+        return ProjectYaml::Save(kproj, out, mode == ProjectFileMode::Create);
     }
 
     std::variant<fs::path, AssetError> FindProjectFile(const fs::path& directory)
@@ -293,7 +302,7 @@ namespace Kans
         {
             fs::path found;
             for (const auto& entry : fs::directory_iterator(directory))
-                if (entry.path().extension() == ".kproj" && entry.is_regular_file())
+                if (IsProjectFileName(entry.path()) && entry.is_regular_file())
                 {
                     if (!found.empty())
                         return ProjectYaml::Error(AssetErrorCode::InvalidData, directory, "Multiple .kproj files");
@@ -307,6 +316,29 @@ namespace Kans
         {
             return ProjectYaml::Error(AssetErrorCode::IoError, directory, e.what());
         }
+    }
+
+    std::optional<AssetError> ProjectAncestorProblem(const fs::path& root)
+    {
+        std::error_code error;
+        const auto      resolved = fs::weakly_canonical(root, error);
+        if (error)
+            return ProjectYaml::Error(AssetErrorCode::IoError, root, error.message());
+        for (auto parent = resolved.parent_path(); !parent.empty(); parent = parent.parent_path())
+        {
+            if (fs::is_directory(parent, error))
+            {
+                const auto  found   = FindProjectFile(parent);
+                const auto* failure = std::get_if<AssetError>(&found);
+                if (!failure || failure->Code == AssetErrorCode::InvalidData)
+                    return ProjectYaml::Error(AssetErrorCode::InvalidArgument,
+                                              root,
+                                              "This folder is inside the project at " + parent.generic_u8string());
+            }
+            if (parent == parent.parent_path())
+                break;
+        }
+        return std::nullopt;
     }
 
     ProjectConfig MakeProjectConfig(const fs::path& root, const ProjectFile& project)
@@ -349,6 +381,8 @@ namespace Kans
             auto       project         = std::get<ProjectFile>(loaded);
             const auto sourceRoot      = fs::canonical(templateDir);
             const auto destinationRoot = fs::weakly_canonical(fs::absolute(target));
+            if (auto error = ProjectAncestorProblem(destinationRoot))
+                return *error;
             // Copying a template into itself would recursively copy the new destination forever.
             auto relative = destinationRoot.lexically_relative(sourceRoot);
             if (!relative.empty() && *relative.begin() != "..")
@@ -369,6 +403,8 @@ namespace Kans
             for (fs::recursive_directory_iterator it(sourceRoot), end; it != end; ++it)
             {
                 const auto local = it->path().lexically_relative(sourceRoot);
+                if (local == ".kans-project.lock")
+                    continue;
                 if (it->is_directory() && (local == cache || local == "Scripts/bin" || local == "Scripts/obj"))
                 {
                     it.disable_recursion_pending();

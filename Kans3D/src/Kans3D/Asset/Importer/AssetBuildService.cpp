@@ -280,9 +280,10 @@ namespace Kans
 
             StageDirectory stage;
             fs::create_directories(workRoot);
-            stage.Path = workRoot / ("stage-" + SourceAssetID::Generate().ToString());
-            if (!fs::create_directory(stage.Path))
+            auto candidate = workRoot / ("stage-" + SourceAssetID::Generate().ToString());
+            if (!fs::create_directory(candidate))
                 return AssetError {AssetErrorCode::IoError, "Cannot create import staging directory"};
+            stage.Path = std::move(candidate);
             ImportContext context;
             context.SourceID         = source;
             context.SourceFile       = inputs.SourceFile;

@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Core/Utilities/YamlFields.h"
 #include "TimelineProduct.h"
 #include "TimelinePatternPhase.h"
 #include "Kans3D/Scene/TransformConstraints.h"
@@ -1257,6 +1258,8 @@ namespace Kans
             if (docs.size() != 1)
                 throw std::runtime_error("Timeline requires one document");
             auto n = docs[0];
+            if (n.IsMap() && (n.size() != 3 || !n["magic"] || !n["version"]))
+                YamlFields::Check(n, {"magic", "version", "data"});
             if (!n.IsMap() || n.size() != 3 || n["magic"].as<std::string>() != "KTLN")
                 throw std::runtime_error("Invalid Timeline product header");
             const auto version = n["version"].as<int>();

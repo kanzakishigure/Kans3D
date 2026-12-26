@@ -201,6 +201,7 @@ namespace Kans
         const SourceAssetDatabase&   GetSourceAssetDatabase() const { return m_SourceAssetDatabase; }
         // 最近一次打开、刷新或修改过程中产生的警告。
         const std::vector<AssetError>& GetAssetWarnings() const { return m_AssetWarnings; }
+        const std::map<std::string, AssetError>& GetScanFailures() const { return m_ScanFailures; }
 
     private:
         struct BuildSession;
@@ -209,7 +210,7 @@ namespace Kans
         void                                       DiscoverPluginMounts();
         std::variant<std::monostate, AssetError>   ScanAssets();
         std::variant<std::monostate, AssetError>   SaveSourceCache() const;
-        std::variant<std::monostate, AssetError>   RecoverInterruptedMove();
+        std::variant<std::monostate, AssetError>   RecoverInterruptedMove(std::vector<std::filesystem::path>& excluded);
         std::variant<AssetBuildResult, AssetError> BuildSource(SourceAssetID id, BuildSession& session);
         std::variant<AssetBuildResult, AssetError> BuildSourceOnce(SourceAssetID id, BuildSession& session);
         std::variant<SourceAssetID, AssetError>    FindSourceByFile(const std::filesystem::path& file) const;
@@ -223,6 +224,7 @@ namespace Kans
         std::filesystem::path   m_SourceAssetCachePath;
         SourceAssetDatabase     m_SourceAssetDatabase;
         std::vector<AssetError> m_AssetWarnings;
+        std::map<std::string, AssetError>            m_ScanFailures;
         Scope<ProductStoreLock> m_Lock;
         Scope<ProductStore>     m_ProductStore;
         FileDigestCache         m_Digests;

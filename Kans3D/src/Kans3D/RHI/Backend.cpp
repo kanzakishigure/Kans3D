@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Backend.h"
+#include "FrameCapture.h"
 #include "DeviceLost.h"
 #include "Vulkan/VulkanDevice.h"
 #include "Vulkan/VulkanPresentation.h"
@@ -29,7 +30,7 @@ namespace Kans::RenderHardware
                                                 value.substr(first, value.find_last_not_of(" \t\r\n") - first + 1);
         };
         Backend       result = Backend::Vulkan;
-        std::ifstream input(configPath);
+        std::ifstream input(std::filesystem::u8path(configPath));
         std::string   line;
         bool          warnedLegacy = false;
         while (std::getline(input, line))
@@ -80,8 +81,7 @@ namespace Kans::RenderHardware
                 if (pathSeen)
                     throw std::invalid_argument("Duplicate --frame-capture option");
                 result.Path = argument.substr(16);
-                if (result.Path.empty())
-                    throw std::invalid_argument("Empty --frame-capture path");
+                CheckFrameCapturePath(result.Path);
                 pathSeen = true;
             }
             if (argument.rfind("--frame-capture-after=", 0) == 0)

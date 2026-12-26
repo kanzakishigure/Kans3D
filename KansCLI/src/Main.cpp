@@ -7,6 +7,7 @@
 #include "Kans3D/Core/Log/Log.h"
 #include "KansEditorCore/Launcher/EditorProcess.h"
 #include "KansEditorCore/Launcher/LauncherModel.h"
+#include "KansEditorCore/SceneQueries.h"
 #include "KansEditorCore/Profiling/BenchmarkProgress.h"
 #include "KansEditorCore/Profiling/BenchmarkRun.h"
 
@@ -138,9 +139,13 @@ namespace Kans::CLI
             {
                 if (mode != Mode::Headless)
                 {
-                    auto full = fs::absolute(path);
-                    Link      = std::make_unique<EditorConnection>(fs::is_directory(full) ? full : full.parent_path(),
-                                                                   mode == Mode::Editor);
+                    const auto selection = Launcher::ResolveSelection(path);
+                    if (const auto* error = std::get_if<AssetError>(&selection))
+                        throw std::runtime_error(error->Message);
+                    if (!std::holds_alternative<fs::path>(selection))
+                        throw std::runtime_error("No project file in " + path.u8string());
+                    Project = fs::canonical(std::get<fs::path>(selection));
+                    Link    = std::make_unique<EditorConnection>(Project.parent_path(), mode == Mode::Editor, Project);
                     if (Link->Connected())
                         return;
                     Link.reset();
@@ -170,6 +175,21 @@ namespace Kans::CLI
                         auto file = fs::u8path(args.value("out", "capture.png"));
                         if (file.extension() != ".png")
                             throw std::invalid_argument("Choose a .png output file");
+                        std::vector<Json> requests;
+                        for (size_t i = 0; i < times.size(); ++i)
+                        {
+                            const auto path = times.size() == 1 ?
+                                                  file :
+                                                  file.parent_path() / fs::u8path(file.stem().u8string() + "-" +
+                                                                                  std::to_string(i) + ".png");
+                            requests.push_back({{"scene", "@open"},
+                                                {"size", args.value("size", "1280x720")},
+                                                {"time", 0},
+                                                {"out", fs::absolute(path).generic_u8string()},
+                                                {"strictRayMaterials", args.value("strictRayMaterials", false)}});
+                            CheckArguments(Definition(Tool::RenderFrame), requests.back());
+                        }
+                        SceneQueries::CheckPictureFiles(requests);
                         const bool pause = Link && args.contains("times") && current.at("active") && !current.at("paused");
                         auto control = [&](const char* op) { return Invoke(Tool::Operation, {{"name", op}}); };
                         if (pause)
@@ -188,18 +208,13 @@ namespace Kans::CLI
                                         throw std::runtime_error("Timed out waiting for capture");
                                     current = state();
                                 }
-                                auto path = times.size() == 1 ? file :
-                                    file.parent_path() / fs::u8path(file.stem().u8string() + "-" + std::to_string(shots.size()) + ".png");
-                                Json request = {{"scene", "@open"}, {"size", args.value("size", "1280x720")},
-                                                {"time", 0}, {"out", path.generic_u8string()}};
-                                request["strictRayMaterials"] = args.value("strictRayMaterials", false);
-                                CheckArguments(Definition(Tool::RenderFrame), request);
+                                auto& request           = requests.at(shots.size());
                                 request["snapshotOnly"] = true;
                                 request["snapshotTime"] = current.at("time");
                                 auto shot = Link ? Link->Call("capture",
                                                               {{"size", request.at("size")},
                                                                {"strictRayMaterials", request.at("strictRayMaterials")},
-                                                               {"out", fs::absolute(path).generic_u8string()}},
+                                                               {"out", request.at("out")}},
                                                               Access == OperationAccess::Read) :
                                                    Invoke(Tool::RenderFrame, request);
                                 if (shot.contains("error"))
@@ -305,7 +320,19 @@ namespace Kans::CLI
                 Backend backend(fs::u8path(subcommand), true, access, mode);
                 Json    rows = Json::array();
                 for (auto& call : calls)
+                {
                     rows.push_back(backend.Invoke(Tool::Operation, call));
+                    const auto& row = rows.back();
+                    if (row.contains("error") ||
+                        (call.at("name") == "script_build" &&
+                         (!row.value("compiled", false) || !row.value("reloaded", false))) ||
+                        (call.at("name") == "test_run" && row.at("failed") != 0))
+                    {
+                        auto failure       = Error("operation_failed", call.at("name").get<std::string>() + " failed");
+                        failure["results"] = std::move(rows);
+                        return failure;
+                    }
+                }
                 return {{"results", rows}};
             }
             if (command == "mcp")

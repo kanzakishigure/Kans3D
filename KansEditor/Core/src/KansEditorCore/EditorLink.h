@@ -53,7 +53,7 @@ namespace Kans
         }
         using Handler = std::function<Json(Client&, const std::string&, const Json&, Clock::duration)>;
         static std::string EncodeResult(const Json& result);
-        explicit EditorLink(const std::filesystem::path& root);
+        explicit EditorLink(const std::filesystem::path& root, const std::filesystem::path& project = {});
         ~EditorLink();
         // Scripted capture uses the same frame queue, access checks and activity list.
         void SubmitLocal(std::string client, std::string op, Json args, std::function<void(Json)> complete);
@@ -69,7 +69,9 @@ namespace Kans
     class EditorConnection
     {
     public:
-        explicit EditorConnection(const std::filesystem::path& root, bool required);
+        explicit EditorConnection(const std::filesystem::path& root,
+                                  bool                         required,
+                                  const std::filesystem::path& project = {});
         ~EditorConnection();
         bool           Connected() const;
         std::string    Name = "KansCLI";

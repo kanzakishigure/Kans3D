@@ -102,27 +102,34 @@ namespace Kans
         return true;
     }
 
-    std::variant<AssetScanResult, AssetError> AssetScanner::Scan(const std::filesystem::path& assetRoot, bool readOnly)
+    std::variant<AssetScanResult, AssetError>
+    AssetScanner::Scan(const fs::path& assetRoot, bool readOnly, const std::vector<fs::path>& excluded)
     {
         if (assetRoot.empty())
             return Error(AssetErrorCode::InvalidArgument, assetRoot, "Empty asset root");
         std::error_code ec;
-        const auto      root = fs::canonical(assetRoot, ec);
+        auto            root = fs::canonical(assetRoot, ec);
         if (ec)
             return Error(ec == std::errc::no_such_file_or_directory ? AssetErrorCode::NotFound :
                                                                       AssetErrorCode::IoError,
                          assetRoot,
                          ec.message());
+#ifdef _WIN32
+        // canonical can strip the extended path prefix needed by long children.
+        if (assetRoot.native().rfind(L"\\\\?\\", 0) == 0 && root.native().rfind(L"\\\\?\\", 0) != 0)
+            root = root.native().rfind(L"\\\\", 0) == 0 ? L"\\\\?\\UNC\\" + root.native().substr(2) :
+                                                          L"\\\\?\\" + root.native();
+#endif
         const bool directory = fs::is_directory(root, ec);
         if (ec)
             return Error(AssetErrorCode::IoError, root, ec.message());
         if (!directory)
             return Error(AssetErrorCode::InvalidArgument, root, "Asset root must be a directory");
-        return ScanNode(root, readOnly);
+        return ScanNode(root, readOnly, excluded);
     }
 
-    std::variant<AssetScanResult, AssetError> AssetScanner::ScanNode(const std::filesystem::path& assetRoot,
-                                                                     bool                         readOnly)
+    std::variant<AssetScanResult, AssetError>
+    AssetScanner::ScanNode(const fs::path& assetRoot, bool readOnly, const std::vector<fs::path>& excluded)
     {
         AssetScanResult                  result;
         std::vector<fs::directory_entry> files;
@@ -157,6 +164,8 @@ namespace Kans
         std::unordered_map<SourceAssetID, size_t> occurrences;
         for (const auto& file : files)
         {
+            if (std::find(excluded.begin(), excluded.end(), file.path()) != excluded.end())
+                continue;
             auto loaded = ReadSource(file, assetRoot, readOnly);
             if (const auto* error = std::get_if<AssetError>(&loaded))
             {
@@ -180,7 +189,10 @@ namespace Kans
             }
             auto registered = result.Database.RegisterSource(metadata);
             if (const auto* error = std::get_if<AssetError>(&registered))
+            {
                 result.Errors.push_back(Error(error->Code, path, error->Message));
+                result.Skipped.push_back(metadata.Path);
+            }
         }
         return result;
     }

@@ -59,8 +59,7 @@ namespace Kans::CLI
     private:
         Json ProjectInfo();
         Json AssetsList(const Json& arguments) const;
-        Json AssetsImport(const Json& arguments);
-        Json Build(const std::vector<SourceAssetID>& sources, bool force, bool verifyProducts);
+        Json Build(const std::vector<SourceAssetID>& sources, const Json& request = Json::object());
         void Reload(Tool tool);
         Json LoadSceneSources(const Scene& scene);
         void SaveImportFailures() const;

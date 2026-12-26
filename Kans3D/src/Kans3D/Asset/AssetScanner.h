@@ -15,7 +15,7 @@ namespace Kans
         SourceAssetDatabase Database;
         // Recoverable per-file errors. Messages must identify the affected path.
         std::vector<AssetError> Errors;
-        // Files that exist but could not be read; they are absent from Database.
+        // One path per error, in the same order. These files are absent from Database.
         std::vector<AssetPath> Skipped;
     };
 
@@ -30,12 +30,15 @@ namespace Kans
         // Skips dotfiles, symlinks, .kmeta sidecars and .kmeta.tmp-* files, and
         // directories named Cache, Intermediate or Products (case-insensitive).
         // Created sidecars persist even if a later part of the scan fails.
-        [[nodiscard]] static std::variant<AssetScanResult, AssetError> Scan(const std::filesystem::path& assetRoot,
-                                                                            bool readOnly = false);
+        [[nodiscard]] static std::variant<AssetScanResult, AssetError>
+        Scan(const std::filesystem::path&              assetRoot,
+             bool                                      readOnly = false,
+             const std::vector<std::filesystem::path>& excluded = {});
 
     private:
-        static std::variant<AssetScanResult, AssetError> ScanNode(const std::filesystem::path& assetRoot,
-                                                                  bool                         readOnly);
+        static std::variant<AssetScanResult, AssetError> ScanNode(const std::filesystem::path&              assetRoot,
+                                                                  bool                                      readOnly,
+                                                                  const std::vector<std::filesystem::path>& excluded);
     };
 
 } // namespace Kans

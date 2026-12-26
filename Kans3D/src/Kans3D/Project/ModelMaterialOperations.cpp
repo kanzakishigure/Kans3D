@@ -200,12 +200,12 @@ namespace Kans
                 std::vector<std::byte> output(text.size());
                 std::memcpy(output.data(), text.data(), text.size());
                 const auto name = stem + "_" + FileStem(slot.DisplayName);
-                auto       file = destination / (name + ".material");
+                auto       file = destination / std::filesystem::u8path(name + ".material");
                 for (size_t suffix = 1;
                      std::filesystem::exists(std::filesystem::symlink_status(file)) ||
-                     std::filesystem::exists(std::filesystem::symlink_status(file.string() + ".kmeta"));
+                     std::filesystem::exists(std::filesystem::symlink_status(std::filesystem::path(file) += ".kmeta"));
                      ++suffix)
-                    file = destination / (name + "_" + std::to_string(suffix) + ".material");
+                    file = destination / std::filesystem::u8path(name + "_" + std::to_string(suffix) + ".material");
                 auto written = WriteProductFile(file, output); // Exclusive create; never overwrites.
                 if (const auto* error = std::get_if<AssetError>(&written))
                 {

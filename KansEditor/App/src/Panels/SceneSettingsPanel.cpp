@@ -30,8 +30,8 @@ namespace Kans
             }
             auto destination = directory / map.filename();
             if (fs::exists(destination, ec))
-                destination = directory / (map.stem().string() + "-" + SourceAssetID::Generate().ToString() +
-                                           map.extension().string());
+                destination = directory / fs::u8path(map.stem().u8string() + "-" +
+                                                     SourceAssetID::Generate().ToString() + map.extension().u8string());
             fs::copy_file(map, destination, ec);
             if (ec)
             {

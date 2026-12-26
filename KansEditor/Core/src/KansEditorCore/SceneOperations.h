@@ -65,6 +65,11 @@ namespace Kans
         static std::string    ComponentKey(std::type_index type);
         static const Json&    Catalog();
         Json                  Call(const std::string& name, const Json& args);
+        static Json                    Uses(const std::filesystem::path&         root,
+                                            const std::filesystem::path&         assets,
+                                            const std::map<std::string, Scene*>& open,
+                                            const Json&                          args,
+                                            const std::function<Json()>&         assetRows);
         static Json Apply(SceneDocument& document, const std::string& name, const Json& args, OperationAccess level);
         static Json
         Apply(Scene& scene, SceneHistory& history, const std::string& name, const Json& args, OperationAccess level,

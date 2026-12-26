@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ScriptTools.h"
+#include "Kans3D/Core/FileSystem/ToolOutput.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include <hb.h>
 #include <fstream>
@@ -88,13 +89,6 @@ namespace Kans::ScriptTools
         {
             std::ifstream input(file, std::ios::binary);
             return {std::istreambuf_iterator<char>(input), {}};
-        }
-        bool Save(const Path& file, const std::string& data)
-        {
-            std::ofstream output(file, std::ios::binary);
-            output << data;
-            output.close();
-            return bool(output);
         }
     } // namespace
     std::string LoadProject(const Path& project, const Path& assembly, bool playing, Index& sources)
@@ -299,7 +293,7 @@ namespace Kans::ScriptTools
         if (fs::exists(project, ec))
             return fs::is_regular_file(project, ec);
         fs::create_directories(project.parent_path(), ec);
-        if (ec || !Save(project, ProjectFile()))
+        if (ec || SaveToolText(project, ProjectFile(), true))
             return false;
         (void)PointToEngine(project, core); // Opening the scripts of the project says why when it could not.
         return true;
@@ -328,8 +322,8 @@ namespace Kans::ScriptTools
         // An unchanged file keeps its time: it counts as an input of the script build.
         if (current != wanted)
         {
-            if (!Save(props, wanted))
-                return "Cannot write " + props.u8string();
+            if (auto failure = SaveToolText(props, wanted, !exists))
+                return failure->Message;
             written(props);
         }
         const auto ignore = project.parent_path() / ".gitignore";
@@ -340,8 +334,8 @@ namespace Kans::ScriptTools
                 rules = "bin/\nobj/\n";
             else if (rules.back() != '\n')
                 rules += '\n';
-            if (!Save(ignore, rules + "Directory.Build.props\n"))
-                return "Cannot write " + ignore.u8string();
+            if (auto failure = SaveToolText(ignore, rules + "Directory.Build.props\n"))
+                return failure->Message;
             written(ignore);
         }
         // Earlier editors wrote the folder into the project file.
@@ -358,14 +352,8 @@ namespace Kans::ScriptTools
             else if (xml.compare(next, 1, "\n") == 0)
                 ++next;
             xml.erase(line, next - line);
-            auto temp = project;
-            temp += ".kans.tmp";
-            if (Save(temp, xml))
-                fs::rename(temp, project, ec);
-            else
-                ec = std::make_error_code(std::errc::io_error);
-            if (ec)
-                return "Cannot update " + project.u8string();
+            if (auto failure = SaveToolText(project, xml))
+                return failure->Message;
             written(project);
         }
         return {};
@@ -377,7 +365,6 @@ namespace Kans::ScriptTools
         std::ifstream input(project, std::ios::binary);
         std::string   xml(std::istreambuf_iterator<char>(input), {});
         input.close();
-        std::error_code ec;
         auto prefix   = Xml(assets.lexically_relative(project.parent_path()).generic_u8string()) + "/";
         auto glob     = prefix + "**/*.cs";
         auto oldItem  = "<Compile Include=\"" + glob + "\" />";
@@ -396,13 +383,8 @@ namespace Kans::ScriptTools
                 xml.replace(previous, oldItem.size(), item);
             else
                 xml.insert(end, "  <ItemGroup>\n    " + item + "\n  </ItemGroup>\n");
-            auto temp = project;
-            temp += ".kans.tmp";
-            if (!Save(temp, xml))
-                return "Cannot include asset scripts";
-            fs::rename(temp, project, ec);
-            if (ec)
-                return "Cannot update script project";
+            if (auto failure = SaveToolText(project, xml))
+                return failure->Message;
         }
         return {};
     }
@@ -431,7 +413,7 @@ namespace Kans::ScriptTools
         const bool sources = HasSourceFiles(project, assets);
         if (!EnsureProject(project, core))
             return "Cannot write " + project.u8string();
-        if (!sources && !Save(project.parent_path() / fs::u8path(exampleFile), example))
+        if (!sources && SaveToolText(project.parent_path() / fs::u8path(exampleFile), example, true))
             return "Cannot write " + (project.parent_path() / fs::u8path(exampleFile)).u8string();
         return IncludeAssets(project, assets);
     }
@@ -475,7 +457,7 @@ namespace Kans::ScriptTools
         auto code = (ns.empty() ? std::string() : "namespace " + ns + ";\n\n") + "public class " + name +
                     " : global::Kans.Script\n{\n    public float Speed = 1f;\n\n    protected override void Start()\n    {\n    }\n\n    protected "
                     "override void Update()\n    {\n        Transform.Rotate(new global::Kans.Vector3(0, Speed * global::Kans.Time.DeltaTime, 0));\n    }\n}\n";
-        if (!Save(file, code))
+        if (SaveToolText(file, code, true))
             return "Cannot create script file";
         return {};
     }

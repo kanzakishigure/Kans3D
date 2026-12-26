@@ -1,4 +1,5 @@
 #include <Kans3D.h>
+#include <Kans3D/RHI/Backend.h>
 #include <Kans3D/Core/FileSystem/FileSystem.h>
 
 #include <algorithm>
@@ -146,10 +147,11 @@ private:
 };
 Kans::Application* Kans::createApplication(int argc, char** argv)
 {
-    const auto               utf8 = EditorProcess::Arguments(argc, argv);
-    std::vector<const char*> pointers;
-    for (const auto& argument : utf8)
-        pointers.push_back(argument.c_str());
+    auto               utf8 = EditorProcess::Arguments(argc, argv);
+    std::vector<char*> pointers;
+    for (auto& argument : utf8)
+        pointers.push_back(argument.data());
+    RenderHardware::SetStartupArguments(int(pointers.size()), pointers.data());
     const auto executableDir = KansFileSystem::GetExecutableDirectory();
     const auto currentDir = std::filesystem::current_path();
     const auto editorRoot = KansFileSystem::FindEditorRoot(executableDir, currentDir);
@@ -186,7 +188,7 @@ Kans::Application* Kans::createApplication(int argc, char** argv)
 
     ApplicationSpecification spec;
     spec.Name         = "Kans3D-Editor";
-    spec.ConfigPath   = (absoluteEditorRoot / "KansEditor.ini").string();
+    spec.ConfigPath   = (absoluteEditorRoot / "KansEditor.ini").u8string();
     spec.Width        = uint32_t(std::max(size.Width, 1));
     spec.Height       = uint32_t(std::max(size.Height, 1));
     spec.Fullscreen   = false;

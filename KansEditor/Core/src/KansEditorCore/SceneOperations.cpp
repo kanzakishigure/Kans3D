@@ -4,6 +4,7 @@
 #include "Kans3D/Audio/AudioEngine.h"
 #include "Physics/PhysicsEditing.h"
 #include "ScriptTools.h"
+#include "Kans3D/Core/FileSystem/ToolOutput.h"
 #include "Kans3D/UI/UIAsset.h"
 #include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Script/ScriptEngine.h"
@@ -1718,7 +1719,12 @@ namespace Kans
                 }
                 else if (next.is_array())
                 {
-                    auto index = a.at("index").get<size_t>();
+                    auto listIndex = [&](const J& value) {
+                        Require(value.is_number_integer() && value >= 0 && value.get<uint64_t>() <= SIZE_MAX,
+                                path + " needs a whole number starting at 0");
+                        return value.get<size_t>();
+                    };
+                    auto index = listIndex(a.at("index"));
                     Require(index < next.size() || (op == "insert" && index == next.size()),
                             path + " index out of bounds");
                     if (op == "insert")
@@ -1729,7 +1735,7 @@ namespace Kans
                         next.erase(index);
                         if (op == "reorder")
                         {
-                            auto to = a.at("to").get<size_t>();
+                            auto to = listIndex(a.at("to"));
                             Require(to <= next.size(), "Invalid destination");
                             next.insert(next.begin() + to, item);
                         }
@@ -2252,10 +2258,8 @@ namespace Kans
         auto source = SerializeUISource(data);
         if (auto error = std::get_if<AssetError>(&source))
             throw std::invalid_argument(error->Message);
-        std::ofstream output(file, std::ios::binary);
-        output << std::get<std::string>(source);
-        output.close();
-        Require(bool(output), "Cannot write UI file");
+        if (auto failure = SaveToolText(file, std::get<std::string>(source), true))
+            throw std::runtime_error(failure->Message);
         return {{"file", file.generic_u8string()}};
     }
 
@@ -3327,6 +3331,54 @@ namespace Kans
         };
     }
 
+    J SceneOperations::Uses(const fs::path&                      root,
+                            const fs::path&                      assets,
+                            const std::map<std::string, Scene*>& open,
+                            const J&                             args,
+                            const std::function<J()>&            assetRows)
+    {
+        Check("uses", args, OperationAccess::Read);
+        auto id = args.at("asset").get<std::string>();
+        if (!AssetID::FromString(id).IsValid())
+        {
+            Require(bool(assetRows), "Project asset source unavailable");
+            id = MatchAssets(assetRows(), "asset", {{"asset", id}}).at(0).at("id").get<std::string>();
+        }
+        Require(AssetID::FromString(id).IsValid(), "Expected imported product id");
+        J    usages = J::array(), errors = J::array();
+        auto collect = [&](const std::string& scenePath, Scene& scene) {
+            auto found = Execute(scene, "uses", {{"asset", id}});
+            for (auto& path : found.at("references"))
+                usages.push_back({{"scene", scenePath}, {"path", path}});
+        };
+        for (auto& [scenePath, document] : open)
+            collect(scenePath, *document);
+        if (!assets.empty() && fs::exists(assets))
+            for (const auto& entry : fs::recursive_directory_iterator(assets))
+            {
+                if (entry.path().extension() != ".kans" || !entry.is_regular_file())
+                    continue;
+                auto file     = fs::canonical(entry.path());
+                auto relative = file.lexically_relative(root);
+                if (relative.empty() || *relative.begin() == "..")
+                    continue;
+                auto key = relative.generic_u8string();
+                if (open.count(key))
+                    continue;
+                auto result = SceneSerializer::DeserializeChecked(file);
+                if (auto failure = std::get_if<AssetError>(&result))
+                    errors.push_back({{"scene", key}, {"error", failure->Message}});
+                else
+                    collect(key, *std::get<Ref<Scene>>(result));
+            }
+        std::stable_sort(usages.begin(), usages.end(), [](const J& left, const J& right) {
+            return left.at("scene") < right.at("scene");
+        });
+        auto page      = Page(args, "references", std::move(usages));
+        page["errors"] = errors;
+        return page;
+    }
+
     J SceneOperations::Call(const std::string& name, const J& args)
     {
         Check(name, args, Level);
@@ -3489,7 +3541,7 @@ namespace Kans
             }
             return WithLog(PlayState(Play, Selected), LogPosition);
         }
-        if (Play.IsActive() && name != "search" && name != "describe" && name != "list")
+        if (Play.IsActive() && name != "search" && name != "describe" && name != "list" && name != "uses")
         {
             Require(name == "read" || name == "write" || name == "find" || name == "fields",
                     "Stop Play before " + name);
@@ -3528,39 +3580,10 @@ namespace Kans
         }
         if (name == "uses")
         {
-            auto id = args.at("asset").get<std::string>();
-            if (!AssetID::FromString(id).IsValid())
-                id = Call("asset", {{"asset", id}}).at("id").get<std::string>();
-            Require(AssetID::FromString(id).IsValid(), "Expected imported product id");
-            J    usages = J::array(), errors = J::array();
-            auto collect = [&](const std::string& scenePath, Scene& scene) {
-                auto found = Execute(scene, "uses", {{"asset", id}});
-                for (auto& path : found.at("references"))
-                    usages.push_back({{"scene", scenePath}, {"path", path}});
-            };
-            for (auto& [scenePath, document] : Documents)
-                collect(scenePath, *document.Current);
-            if (!AssetDirectory.empty() && fs::exists(AssetDirectory))
-                for (const auto& entry : fs::recursive_directory_iterator(AssetDirectory))
-                {
-                    if (entry.path().extension() != ".kans" || !entry.is_regular_file())
-                        continue;
-                    auto file     = fs::canonical(entry.path());
-                    auto relative = file.lexically_relative(Root);
-                    if (relative.empty() || *relative.begin() == "..")
-                        continue;
-                    auto key = relative.generic_u8string();
-                    if (Documents.count(key))
-                        continue;
-                    auto result = SceneSerializer::DeserializeChecked(file);
-                    if (auto failure = std::get_if<AssetError>(&result))
-                        errors.push_back({{"scene", key}, {"error", failure->Message}});
-                    else
-                        collect(key, *std::get<Ref<Scene>>(result));
-                }
-            auto page      = Page(args, "references", std::move(usages));
-            page["errors"] = errors;
-            return page;
+            std::map<std::string, Scene*> open;
+            for (auto& [key, document] : Documents)
+                open.emplace(key, document.Current.get());
+            return Uses(Root, AssetDirectory, open, args, AssetRows);
         }
         if (name == "asset" || name == "assets" || name == "text" || name == "place")
         {

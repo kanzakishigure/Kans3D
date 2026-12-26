@@ -14,6 +14,17 @@ namespace Kans
     std::filesystem::path GetUserCacheDirectory()
     {
         // KANS_USER_CACHE=off disables the per-user caches (test isolation); an absolute path replaces the folder.
+#ifdef _WIN32
+        if (const auto* overridden = _wgetenv(L"KANS_USER_CACHE"); overridden && *overridden)
+        {
+            if (std::wstring_view(overridden) == L"off")
+                return {};
+            if (const auto path = std::filesystem::path(overridden); path.is_absolute())
+                return path;
+        }
+        if (const auto* appData = _wgetenv(L"LOCALAPPDATA"); appData && std::filesystem::path(appData).is_absolute())
+            return std::filesystem::path(appData) / "Kans3D" / "Cache";
+#else
         if (const auto* overridden = std::getenv("KANS_USER_CACHE"); overridden && *overridden)
         {
             if (std::string_view(overridden) == "off")
@@ -21,10 +32,6 @@ namespace Kans
             if (const auto path = std::filesystem::u8path(overridden); path.is_absolute())
                 return path;
         }
-#ifdef _WIN32
-        if (const auto* appData = _wgetenv(L"LOCALAPPDATA"); appData && std::filesystem::path(appData).is_absolute())
-            return std::filesystem::path(appData) / "Kans3D" / "Cache";
-#else
         if (const auto* xdg = std::getenv("XDG_CACHE_HOME"); xdg && std::filesystem::path(xdg).is_absolute())
             return std::filesystem::path(xdg) / "Kans3D";
         if (const auto* home = std::getenv("HOME"); home && std::filesystem::path(home).is_absolute())

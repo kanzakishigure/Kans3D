@@ -39,9 +39,9 @@ namespace Kans
         const auto backend = RenderHardware::ResolveStartupBackend(spec.ConfigPath);
         const auto capture = RenderHardware::GetStartupFrameCapture();
         if (!capture.Path.empty())
-            m_CapturePath = std::filesystem::absolute(capture.Path).string();
+            m_CapturePath = std::filesystem::absolute(std::filesystem::u8path(capture.Path)).u8string();
         m_CaptureAfter = capture.AfterFrames;
-        KansFileSystem::Init(spec.ConfigPath);
+        KansFileSystem::Init(std::filesystem::u8path(spec.ConfigPath));
 
         CORE_INFO("Application [{:>8}]  is Create :", spec.Name);
         KANS_PROFILE_FUNCTION();

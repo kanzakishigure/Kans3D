@@ -1,5 +1,9 @@
 #pragma once
 #include "SceneOperations.h"
+namespace Kans
+{
+    struct RenderView;
+}
 namespace Kans::SceneQueries
 {
     using Json   = nlohmann::json;
@@ -12,6 +16,8 @@ namespace Kans::SceneQueries
                   const std::shared_ptr<RenderHardware::Device>&,
                   const std::map<SourceAssetID, std::string>&);
     using SourcePath = std::function<std::string(SourceAssetID)>;
+    void       CheckPictureFiles(const std::vector<Json>& requests, const fs::path& scene = {});
+    RenderView CaptureView(Scene& scene, glm::uvec2 size);
     Json Render(Scene&,
                 AssetManager&,
                 const Json&,

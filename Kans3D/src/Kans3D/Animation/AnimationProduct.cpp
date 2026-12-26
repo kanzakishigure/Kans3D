@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Core/Utilities/YamlFields.h"
 #include "AnimationProduct.h"
 #include <array>
 #include <cmath>
@@ -266,6 +267,8 @@ namespace Kans
             auto docs = YAML::LoadAll(std::string(reinterpret_cast<const char*>(data), size));
             Require(docs.size() == 1);
             auto root = docs.front();
+            if (root.IsMap() && (root.size() != 3 || !root["magic"] || !root["version"]))
+                YamlFields::Check(root, {"magic", "version", "data"});
             Require(root.IsMap() && root.size() == 3 && root["magic"].as<std::string>() == magic);
             Require(root["version"].as<unsigned>() == 1 || root["version"].as<unsigned>() == 2);
             return root["data"];

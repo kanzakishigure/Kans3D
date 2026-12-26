@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Project.h"
+#include <fstream>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/AssetScanner.h"
 #include "Kans3D/Asset/Product/TextureProduct.h"
@@ -24,6 +25,33 @@ namespace Kans
         {
             std::error_code error;
             return fs::symlink_status(path, error).type() != fs::file_type::not_found;
+        }
+
+        // Both the project and the product store must be locked before reclaiming work.
+        void CleanImportStages(const fs::path& work, std::vector<AssetError>& warnings)
+        {
+            std::error_code error;
+            const auto      status = fs::symlink_status(work, error);
+            if (status.type() == fs::file_type::not_found)
+                return;
+            if (fs::is_directory(status))
+                for (fs::directory_iterator it(work, error), end; !error && it != end; it.increment(error))
+                {
+                    const auto name = it->path().filename().u8string();
+                    if (name.size() != 22 || name.rfind("stage-", 0) != 0)
+                        continue;
+                    const auto id = SourceAssetID::FromString(name.substr(6));
+                    if (!id.IsValid() || id.ToString() != name.substr(6))
+                        continue;
+                    std::error_code cleanup;
+                    if (fs::is_directory(it->symlink_status(cleanup)))
+                        fs::remove_all(it->path(), cleanup);
+                    if (cleanup)
+                        warnings.emplace_back(AssetErrorCode::IoError,
+                                              it->path().u8string() + ": " + cleanup.message());
+                }
+            if (error)
+                warnings.emplace_back(AssetErrorCode::IoError, work.u8string() + ": " + error.message());
         }
 
         // The Product a source is referenced by when another source names its file.
@@ -68,6 +96,9 @@ namespace Kans
         Discovery Discover(Project& project, SourceAssetID id) const
         {
             auto metadata = project.m_SourceAssetDatabase.FindByID(id);
+            if (auto failure = project.m_ScanFailures.find(metadata.Path.ToString());
+                failure != project.m_ScanFailures.end())
+                return failure->second;
             if (!metadata.IsValid() || !metadata.Exists)
                 return AssetError {AssetErrorCode::NotFound,
                                    "Source " + (metadata.IsValid() ? metadata.Path.ToString() + " " : std::string()) +
@@ -193,17 +224,13 @@ namespace Kans
             if (!RelativePathWithin(project->m_SourceAssetCachePath, resolved.AssetDirectory).empty())
                 return AssetError {AssetErrorCode::InvalidArgument,
                                    "Source asset cache must be outside the asset directory"};
-            fs::create_directories(resolved.CacheDirectory);
-
-            auto lock = ProductStoreLock::Acquire(resolved.CacheDirectory / "project.lock");
+            auto lock = ProductStoreLock::Acquire(resolved.RootDirectory / ".kans-project.lock");
             if (auto* error = std::get_if<AssetError>(&lock))
                 return AssetError {error->Code, "Project is in use by another process: " + error->Message};
             project->m_Lock = std::get<Scope<ProductStoreLock>>(std::move(lock));
+            fs::create_directories(resolved.CacheDirectory);
 
             project->DiscoverPluginMounts();
-            auto recovered = project->RecoverInterruptedMove();
-            if (auto* error = std::get_if<AssetError>(&recovered))
-                project->m_AssetWarnings.push_back(std::move(*error));
             auto cached = SourceAssetDatabaseSerializer::Load(project->m_SourceAssetCachePath, resolved.AssetDirectory);
             if (auto* error = std::get_if<AssetError>(&cached))
             {
@@ -217,6 +244,7 @@ namespace Kans
             if (auto* error = std::get_if<AssetError>(&store))
                 return std::move(*error);
             project->m_ProductStore = std::get<Scope<ProductStore>>(std::move(store));
+            CleanImportStages(resolved.CacheDirectory / "ImportWork", project->m_AssetWarnings);
             for (const auto& warning : project->m_ProductStore->GetWarnings())
                 project->m_AssetWarnings.push_back(warning);
 
@@ -265,13 +293,24 @@ namespace Kans
     std::variant<std::monostate, AssetError> Project::ScanAssets()
     {
         KANS_PROFILE_SCOPE("Scan project source assets");
-        auto scanned = AssetScanner::Scan(m_Config.AssetDirectory);
+        std::vector<fs::path> excluded;
+        auto                  recovered = RecoverInterruptedMove(excluded);
+        if (auto* error = std::get_if<AssetError>(&recovered))
+            m_AssetWarnings.push_back(*error);
+        auto scanned = AssetScanner::Scan(m_Config.AssetDirectory, false, excluded);
         if (auto* error = std::get_if<AssetError>(&scanned))
             return std::move(*error);
         auto& scan = std::get<AssetScanResult>(scanned);
         // Unreadable or conflicting files are skipped; the rest of the project stays usable.
-        for (auto& error : scan.Errors)
-            m_AssetWarnings.push_back(std::move(error));
+        m_ScanFailures.clear();
+        auto recordFailures = [&](const AssetScanResult& result, const std::string& prefix) {
+            for (size_t i = 0; i < result.Errors.size(); ++i)
+            {
+                m_AssetWarnings.push_back(result.Errors[i]);
+                m_ScanFailures.emplace(prefix + result.Skipped.at(i).ToString(), result.Errors[i]);
+            }
+        };
+        recordFailures(scan, "");
 
         // Reconcile by identity: a source that disappeared stays registered as
         // Missing so references to it can be restored when it comes back.
@@ -289,15 +328,14 @@ namespace Kans
         for (const auto& [prefix, directory] : m_ContentMounts)
         {
             const auto name    = prefix.substr(8);
-            auto       mounted = AssetScanner::Scan(directory, !m_Plugins.Plugins.at(name).ProjectOwned);
+            auto       mounted = AssetScanner::Scan(directory, !m_Plugins.Plugins.at(name).ProjectOwned, excluded);
             if (const auto* error = std::get_if<AssetError>(&mounted))
             {
                 m_AssetWarnings.push_back(*error);
                 continue;
             }
             auto& content = std::get<AssetScanResult>(mounted);
-            for (const auto& error : content.Errors)
-                m_AssetWarnings.push_back(error);
+            recordFailures(content, prefix + "/");
             for (auto source : content.Database.GetAllSources())
             {
                 source.Path     = AssetPath(fs::u8path(prefix) / source.Path.GetPath());
@@ -311,7 +349,7 @@ namespace Kans
             if (candidate.Contains(previous.sourceAssetID))
                 continue;
             // A file that could not be read this time keeps its previous record.
-            if (std::find(scan.Skipped.begin(), scan.Skipped.end(), previous.Path) != scan.Skipped.end())
+            if (m_ScanFailures.count(previous.Path.ToString()))
             {
                 auto kept = candidate.RegisterSource(previous);
                 if (auto* error = std::get_if<AssetError>(&kept))
@@ -479,6 +517,19 @@ namespace Kans
     {
         if (IsReadOnly(metadata.Path))
             return m_SourceAssetDatabase.UpdateSource(metadata);
+        if (auto failure = m_ScanFailures.find(metadata.Path.ToString()); failure != m_ScanFailures.end())
+            return failure->second;
+        const auto loaded = SourceAssetMetaSerializer::Load(Sidecar(SourceFile(metadata)), metadata.Path);
+        if (const auto* error = std::get_if<AssetError>(&loaded))
+            return *error;
+        const auto& current  = std::get<SourceAssetMetadata>(loaded);
+        const auto  previous = m_SourceAssetDatabase.FindByID(metadata.sourceAssetID);
+        if (current.sourceAssetID != metadata.sourceAssetID)
+            return AssetError {AssetErrorCode::DuplicateID, "Source sidecar identity changed; refresh first"};
+        if (current.Import.Settings != previous.Import.Settings ||
+            current.Import.Importer != previous.Import.Importer || current.LocalIDs != previous.LocalIDs)
+            return AssetError {AssetErrorCode::InvalidData,
+                               metadata.Path.ToString() + ": Settings changed. Refresh first."};
         auto saved = SourceAssetMetaSerializer::Save(Sidecar(SourceFile(metadata)), metadata);
         if (auto* error = std::get_if<AssetError>(&saved))
             return std::move(*error);
@@ -500,11 +551,6 @@ namespace Kans
         if (IsReadOnly(metadata.Path))
             return AssetError {AssetErrorCode::InvalidArgument,
                                "Plugin content is read-only: " + metadata.Path.ToString()};
-        auto loaded = SourceAssetMetaSerializer::Load(Sidecar(SourceFile(metadata)), metadata.Path);
-        if (auto* error = std::get_if<AssetError>(&loaded))
-            return std::move(*error);
-        if (std::get<SourceAssetMetadata>(loaded).sourceAssetID != id)
-            return AssetError {AssetErrorCode::DuplicateID, "Source sidecar identity changed; refresh first"};
         metadata.Import      = configuration;
         metadata.MetaVersion = 3;
         auto saved           = SaveSidecar(metadata);
@@ -963,7 +1009,7 @@ namespace Kans
             metadata.MetaVersion = 3;
             auto saved           = SaveSidecar(metadata);
             if (auto* error = std::get_if<AssetError>(&saved))
-                m_AssetWarnings.push_back(std::move(*error));
+                return *error;
         }
         // The coordinator attaches the final snapshot after the last publication.
         result.Registry.reset();
@@ -1097,7 +1143,8 @@ namespace Kans
         {
             YAML::Emitter out;
             out << YAML::BeginMap << YAML::Key << "from" << YAML::Value << metadata.Path.ToString() << YAML::Key << "to"
-                << YAML::Value << destination.ToString() << YAML::EndMap;
+                << YAML::Value << destination.ToString() << YAML::Key << "id" << YAML::Value << id.ToString()
+                << YAML::EndMap;
             const std::string      text = out.c_str();
             std::vector<std::byte> bytes(text.size());
             std::memcpy(bytes.data(), text.data(), text.size());
@@ -1111,12 +1158,18 @@ namespace Kans
             fs::rename(Sidecar(from), Sidecar(to), error);
             if (error)
             {
-                std::error_code ignored;
-                fs::rename(to, from, ignored);
+                std::error_code rollback;
+                fs::rename(to, from, rollback);
+                if (rollback)
+                    return AssetError {AssetErrorCode::IoError,
+                                       "Cannot restore " + from.u8string() + ": " + rollback.message() +
+                                           ". The move will be retried."};
             }
         }
-        std::error_code ignored;
-        fs::remove(journal, ignored);
+        std::error_code cleanup;
+        fs::remove(journal, cleanup);
+        if (cleanup)
+            m_AssetWarnings.emplace_back(AssetErrorCode::IoError, journal.u8string() + ": " + cleanup.message());
         if (error)
             return AssetError {AssetErrorCode::IoError, "Cannot move source: " + error.message()};
 
@@ -1129,24 +1182,40 @@ namespace Kans
         return std::monostate {};
     }
 
-    std::variant<std::monostate, AssetError> Project::RecoverInterruptedMove()
+    std::variant<std::monostate, AssetError> Project::RecoverInterruptedMove(std::vector<fs::path>& excluded)
     {
         const auto journal = m_Config.CacheDirectory / "source-move.yaml";
         if (!Exists(journal))
             return std::monostate {};
         try
         {
-            const auto      node = YAML::LoadFile(journal.string());
+            std::ifstream input(journal);
+            const auto    node = YAML::Load(input);
+            input.close();
             const AssetPath fromPath(fs::u8path(node["from"].as<std::string>()));
             const AssetPath toPath(fs::u8path(node["to"].as<std::string>()));
-            if (fromPath.IsValid() && toPath.IsValid())
-            {
-                const auto from = ResolveSourcePath(fromPath);
-                const auto to   = ResolveSourcePath(toPath);
-                // The source moved but its sidecar did not: move the sidecar too.
-                if (Exists(to) && !Exists(from) && Exists(Sidecar(from)) && !Exists(Sidecar(to)))
-                    fs::rename(Sidecar(from), Sidecar(to));
-            }
+            if (!fromPath.IsValid() || !toPath.IsValid())
+                throw std::runtime_error("Invalid source paths in " + journal.u8string());
+            const auto from  = ResolveSourcePath(fromPath);
+            const auto to    = ResolveSourcePath(toPath);
+            excluded         = {from, to};
+            const bool moved = Exists(to);
+            if (moved == Exists(from) || Exists(Sidecar(from)) == Exists(Sidecar(to)) ||
+                (!moved && !Exists(Sidecar(from))) || IsReadOnly(fromPath) || IsReadOnly(toPath))
+                throw std::runtime_error("Check the source and .kmeta files for " + fromPath.ToString() + " and " +
+                                         toPath.ToString());
+            const bool atDestination = Exists(Sidecar(to));
+            const auto loaded =
+                SourceAssetMetaSerializer::Load(Sidecar(atDestination ? to : from), atDestination ? toPath : fromPath);
+            if (const auto* error = std::get_if<AssetError>(&loaded))
+                throw std::runtime_error(error->Message);
+            const auto expected = node["id"] ? SourceAssetID::FromString(node["id"].as<std::string>()) :
+                                               m_SourceAssetDatabase.FindIDByPath(fromPath);
+            if (expected.IsValid() && expected != std::get<SourceAssetMetadata>(loaded).sourceAssetID)
+                throw std::runtime_error("The source ID changed for " + fromPath.ToString());
+            if (moved && !atDestination)
+                fs::rename(Sidecar(from), Sidecar(to));
+            excluded.clear();
             fs::remove(journal);
             return std::monostate {};
         }

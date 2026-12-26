@@ -23,7 +23,7 @@ namespace Kans::Launcher
         {
             std::error_code ec;
             for (fs::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec))
-                if (it->path().extension() == ".kproj" && it->is_regular_file(ec))
+                if (IsProjectFileName(it->path()) && it->is_regular_file(ec))
                     return true;
             return false;
         }
@@ -61,16 +61,7 @@ namespace Kans::Launcher
                              root,
                              "This folder holds other projects (" + names + "); open one of them instead");
             }
-            for (auto parent = root.parent_path(); !parent.empty(); parent = parent.parent_path())
-            {
-                if (HoldsProjectFile(parent))
-                    return Error(AssetErrorCode::InvalidArgument,
-                                 root,
-                                 "This folder is inside the project at " + parent.generic_u8string());
-                if (parent == parent.parent_path())
-                    break;
-            }
-            return std::nullopt;
+            return ProjectAncestorProblem(root);
         }
     } // namespace
 
@@ -95,16 +86,16 @@ namespace Kans::Launcher
         }
         if (!fs::is_regular_file(path, ec))
             return Error(AssetErrorCode::NotFound, path, "Not found");
-        if (path.extension() != ".kproj")
+        if (!IsProjectFileName(path))
             return Error(AssetErrorCode::InvalidArgument, path, "Not a project file (.kproj)");
         // Opening one of several project files in a folder would be ambiguous about its assets.
-        auto unique = FindProjectFile(path.parent_path());
+        const auto file   = fs::absolute(path).lexically_normal();
+        auto       unique = FindProjectFile(file.parent_path());
         if (auto* error = std::get_if<AssetError>(&unique))
             return *error;
         auto loaded = LoadProjectFile(path);
         if (auto* error = std::get_if<AssetError>(&loaded))
             return *error;
-        const auto file = fs::absolute(path).lexically_normal();
         if (auto problem = NestingProblem(file.parent_path()))
             return *problem;
         return file;
@@ -119,16 +110,19 @@ namespace Kans::Launcher
         auto existing = FindProjectFile(root);
         if (std::holds_alternative<fs::path>(existing))
             return Error(AssetErrorCode::InvalidArgument, root, "The folder already has a project file");
+        std::error_code ec;
+        if (const auto& error = std::get<AssetError>(existing);
+            error.Code != AssetErrorCode::NotFound && fs::exists(root, ec))
+            return error;
         if (auto problem = NestingProblem(root))
             return *problem;
         ProjectFile project;
         project.Name = name;
-        std::error_code ec;
         fs::create_directories(root / project.AssetDirectory, ec);
         if (ec)
             return Error(AssetErrorCode::IoError, root / project.AssetDirectory, ec.message());
         const auto file = root / fs::u8path(name + ".kproj");
-        if (auto error = SaveProjectFile(file, project))
+        if (auto error = SaveProjectFile(file, project, ProjectFileMode::Create))
             return *error;
         return file;
     }
@@ -173,6 +167,8 @@ namespace Kans::Launcher
             return "A non-empty folder with this name already exists.";
         if (fs::exists(location, ec) && !fs::is_directory(location, ec))
             return "The location is a file, not a folder.";
+        if (auto problem = ProjectAncestorProblem(target))
+            return problem->Message;
         return std::nullopt;
     }
 
@@ -181,7 +177,9 @@ namespace Kans::Launcher
         for (int i = 1;; ++i)
         {
             auto name = i == 1 ? base : base + std::to_string(i);
-            if (!NewProjectProblem(location, name))
+            std::error_code ec;
+            const auto      target = location / fs::u8path(name);
+            if (!fs::exists(target, ec) || (fs::is_directory(target, ec) && fs::is_empty(target, ec)))
                 return name;
             if (i > 999)
                 return base;
@@ -204,8 +202,8 @@ namespace Kans::Launcher
     fs::path HomeDirectory()
     {
 #ifdef _WIN32
-        if (const auto* profile = std::getenv("USERPROFILE"); profile && *profile)
-            return fs::u8path(profile);
+        if (const auto* profile = _wgetenv(L"USERPROFILE"); profile && *profile)
+            return fs::path(profile);
 #else
         if (const auto* home = std::getenv("HOME"); home && *home)
             return fs::u8path(home);

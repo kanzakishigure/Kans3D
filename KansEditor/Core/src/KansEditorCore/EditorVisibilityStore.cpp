@@ -122,7 +122,7 @@ namespace Kans
     }
     std::string EditorVisibilityStore::NormalizeKey(std::string key)
     {
-        return key.empty() ? key : std::filesystem::path(key).lexically_normal().generic_u8string();
+        return key.empty() ? key : std::filesystem::u8path(key).lexically_normal().generic_u8string();
     }
     std::string EditorVisibilityStore::SceneKey(const Scene& scene, std::string key)
     {

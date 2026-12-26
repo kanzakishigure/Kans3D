@@ -2,6 +2,7 @@
 #include <fstream>
 #include "../../../../Kans3D/vendor/json/single_include/nlohmann/json.hpp"
 #include "ScriptTools.h"
+#include "Kans3D/Core/FileSystem/ToolOutput.h"
 
 namespace Kans::ScriptTools
 {
@@ -96,15 +97,7 @@ namespace Kans::ScriptTools
                             prefix + nl + "  \"" + key + "\": [" + nl + "    " + item + nl + "  ]" +
                                 (doc.empty() ? nl : ","));
             }
-            auto temp = path;
-            temp += ".kans.tmp";
-            std::ofstream output(temp, std::ios::binary);
-            output << text;
-            output.close();
-            if (!output)
-                return false;
-            std::filesystem::rename(temp, path, ec);
-            return !ec;
+            return !SaveToolText(path, text);
         }
     } // namespace
     Names ConfigureCode(const Path& root)

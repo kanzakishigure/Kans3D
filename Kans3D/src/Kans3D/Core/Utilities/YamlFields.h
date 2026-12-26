@@ -49,8 +49,21 @@ namespace Kans::YamlFields
                 best    = distance;
             }
         }
-        if (closest)
+        if (closest && best <= name.size() / 3)
             message += ". Did you mean '" + std::string(closest) + "'?";
+        else if (closest)
+        {
+            message += ". Allowed keys include ";
+            size_t count = 0;
+            for (const char* candidate : allowed)
+            {
+                if (count == 8)
+                    break;
+                if (count++)
+                    message += ", ";
+                message += candidate;
+            }
+        }
         return message;
     }
 

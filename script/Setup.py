@@ -348,12 +348,20 @@ def check_vulkan_sdk():
 
 # ---------------------------------------------------------------- dependency tables
 
-def linux_dependencies():
+def linux_compilers(preset):
+    if preset == "linux-clang":
+        packages = {"pacman": "clang", "apt": "clang", "dnf": "clang"}
+        return [Dependency(name, has_program(name), packages) for name in ("clang", "clang++")]
+    packages = {"pacman": "gcc", "apt": "g++", "dnf": "gcc-c++"}
+    return [Dependency(name, has_program(name), packages) for name in ("gcc", "g++")]
+
+
+def linux_dependencies(preset):
     return [
         Dependency("Git", has_program("git"), {"pacman": "git", "apt": "git", "dnf": "git"}),
         Dependency("CMake", check_cmake, {"pacman": "cmake", "apt": "cmake", "dnf": "cmake"}),
         Dependency("Ninja", has_program("ninja"), {"pacman": "ninja", "apt": "ninja-build", "dnf": "ninja-build"}),
-        Dependency("GCC (g++)", has_program("g++"), {"pacman": "gcc", "apt": "g++", "dnf": "gcc-c++"}),
+        *linux_compilers(preset),
         Dependency("pkg-config", has_program("pkg-config"), {"pacman": "pkgconf", "apt": "pkg-config", "dnf": "pkgconf-pkg-config"}),
         Dependency("Vulkan loader and headers", check_pkgconfig("vulkan"),
                    {"pacman": "vulkan-icd-loader vulkan-headers", "apt": "libvulkan-dev", "dnf": "vulkan-loader-devel vulkan-headers"}),
@@ -502,15 +510,24 @@ def dependency_commands(manager, dependencies):
     return commands
 
 
-def run_install(commands, windows):
+def run_install(commands):
     for command in commands:
         print(bold(f"$ {command}"))
         if subprocess.call(command, shell=True) != 0:
             print(red(f"Failed: {command}"))
             return False
-    if windows:
-        print(yellow("Open a new terminal so PATH and VULKAN_SDK changes take effect, then run Setup again."))
     return True
+
+
+def build_command(preset, tests):
+    # The default build includes all enabled test executables and their fixtures.
+    targets = [] if tests else ["--target", "KansEditor"]
+    return ["cmake", "--build", f"build/{preset}", "--config", "Debug", *targets,
+            "--parallel", str(os.cpu_count() or 2)]
+
+
+def missing_required(dependencies):
+    return [d.name for d in dependencies if d.required and not d.check()[0]]
 
 
 def configure(preset, build, cli=True, tests=False):
@@ -533,10 +550,9 @@ def configure(preset, build, cli=True, tests=False):
     if subprocess.call(command, cwd=ROOT) != 0:
         return False
     if build:
-        jobs = str(os.cpu_count() or 2)
-        print(bold(f"$ cmake --build build/{preset} --config Debug --target KansEditor --parallel {jobs}"))
-        if subprocess.call(["cmake", "--build", f"build/{preset}", "--config", "Debug", "--target", "KansEditor",
-                            "--parallel", jobs], cwd=ROOT) != 0:
+        command = build_command(preset, tests)
+        print(bold("$ " + " ".join(command)))
+        if subprocess.call(command, cwd=ROOT) != 0:
             return False
     return True
 
@@ -580,7 +596,7 @@ def interactive(prompts, preset, tests, build, cli):
     Option = prompts.Option
     selected = None
     while True:
-        dependencies = windows_dependencies() if windows else linux_dependencies()
+        dependencies = windows_dependencies() if windows else linux_dependencies(preset)
         dependencies = [d for d in dependencies if tests or not d.tests_only]
         rows = sorted(((d,) + tuple(d.check()) for d in dependencies), key=lambda r: (r[1], not r[0].required))
         missing = [d for d, ok, _ in rows if not ok]
@@ -595,7 +611,8 @@ def interactive(prompts, preset, tests, build, cli):
             print("\033[2J\033[H", end="")
         print_status(rows, manager, tests)
 
-        configure_text = f"cmake --preset {preset}" + (" and build KansEditor" if build else "")
+        build_label = "KansEditor and tests" if tests else "KansEditor"
+        configure_text = f"cmake --preset {preset}" + (f" and build {build_label}" if build else "")
         options = []
         if missing:
             options.append(Option(f"Choose what to install ({len(chosen)} of {len(missing)} selected)",
@@ -609,7 +626,7 @@ def interactive(prompts, preset, tests, build, cli):
                               True, "preset"))
         options.append(Option(f"Tests: {'on' if tests else 'off'}", "pull the tests repository and build the tests",
                               True, "tests"))
-        options.append(Option(f"Build after configure: {'on' if build else 'off'}", "KansEditor, Debug",
+        options.append(Option(f"Build after configure: {'on' if build else 'off'}", f"{build_label}, Debug",
                               True, "build"))
         options.append(Option(f"KansCLI: {'on' if cli else 'off'}", "command-line tool and MCP server for AI tools",
                               True, "cli"))
@@ -628,9 +645,9 @@ def interactive(prompts, preset, tests, build, cli):
                 selected = set(picked)
         elif action == "install":
             print()
-            ok = run_install(commands, windows)
-            if ok and windows:
-                return 0
+            ok = run_install(commands)
+            if ok and windows and missing_required(dependencies):
+                print(yellow("If PATH or VULKAN_SDK changed, reopen the terminal and run Setup again."))
             print(green("Install finished.") if ok else red("Install failed; see the output above."))
             pause()
         elif action == "configure":
@@ -658,7 +675,7 @@ def main():
     parser.add_argument("--yes", action="store_true", help="install everything missing without asking")
     parser.add_argument("--tests", action="store_true",
                         help="pull the tests repository, its dependencies and build the tests (off by default)")
-    parser.add_argument("--build", action="store_true", help="build KansEditor (Debug) after configuring")
+    parser.add_argument("--build", action="store_true", help="build KansEditor and enabled tests (Debug) after configuring")
     parser.add_argument("--no-cli", action="store_true", help="leave KansCLI out of the build")
     parser.add_argument("--preset", help="CMake configure preset (default: linux-gcc / windows-msvc)")
     parser.add_argument("--non-interactive", action="store_true", help="no menu, even in a terminal")
@@ -678,7 +695,7 @@ def main():
             sys.exit(interactive(prompts, preset, args.tests, args.build, not args.no_cli))
         print(yellow("Interactive menu needs Python 3.10+; using the plain mode.\n"))
 
-    dependencies = windows_dependencies() if windows else linux_dependencies()
+    dependencies = windows_dependencies() if windows else linux_dependencies(preset)
     dependencies = [d for d in dependencies if args.tests or not d.tests_only]
     manager = package_manager()
 
@@ -695,6 +712,11 @@ def main():
     print(f"  {green('OK      ') if submodules_ok else red('MISSING ')} {'Git submodules':<30} {detail}")
 
     if args.check:
+        if args.build:
+            print("Planned build: " + " ".join(build_command(preset, args.tests)))
+        if windows and preset in ("linux-clang", "linux-gcc"):
+            print("This preset requires Linux and " + ", ".join(d.name for d in linux_compilers(preset)))
+            sys.exit(1)
         required_missing = [d for d in missing if d.required] or ([] if submodules_ok else ["submodules"])
         sys.exit(1 if required_missing else 0)
 
@@ -706,14 +728,14 @@ def main():
         for command in commands:
             print(f"  {command}")
         if ask("Run them now?", args.yes):
-            if not run_install(commands, windows):
+            if not run_install(commands):
                 sys.exit(1)
-            if windows:
-                sys.exit(0)
 
-    still_missing = [d.name for d in dependencies if d.required and not d.check()[0]]
+    still_missing = missing_required(dependencies)
     if still_missing:
         print("\nStill missing: " + ", ".join(still_missing) + ". Configure skipped.")
+        if windows:
+            print("If PATH or VULKAN_SDK changed, reopen the terminal and run Setup again.")
         sys.exit(1)
     if not configure(preset, args.build, not args.no_cli, args.tests):
         sys.exit(1)

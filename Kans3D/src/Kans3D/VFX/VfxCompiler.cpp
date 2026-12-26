@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Core/Utilities/YamlFields.h"
 #include "VfxCompiler.h"
 #include "Kans3D/Core/Math/SurfaceSample.h"
 #include <iomanip>
@@ -4639,6 +4640,8 @@ namespace Kans::Vfx
     }
     CompiledSystem DecodeProduct(const YAML::Node& n)
     {
+        if (n.IsMap() && !n["VfxProductVersion"])
+            YamlFields::Check(n, {"VfxProductVersion", "Settings", "TickOrder", "Programs", "Emitters"});
         if (n["VfxProductVersion"].as<int>() != 3)
             throw std::invalid_argument("Unsupported VFX product version; reimport with VFX product version 3");
         CompiledSystem p;

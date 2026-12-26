@@ -18,6 +18,7 @@
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/HeadlessPlayback.h"
 #include "KansEditorCore/ImageMeasurements.h"
+#include "Kans3D/Core/FileSystem/ToolPicture.h"
 
 #define STB_IMAGE_WRITE_STATIC
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -277,6 +278,29 @@ namespace Kans::SceneQueries
         return answer;
     }
 
+    void CheckPictureFiles(const std::vector<Json>& requests, const fs::path& scene)
+    {
+        std::vector<fs::path> inputs, outputs;
+        if (!scene.empty())
+            inputs.push_back(scene);
+        for (const auto& request : requests)
+        {
+            auto file = fs::absolute(fs::u8path(request.at("out").get<std::string>())).lexically_normal();
+            outputs.push_back(file);
+            if (request.contains("reference"))
+            {
+                inputs.push_back(fs::u8path(request.at("reference").get<std::string>()));
+                file += ".diff.png";
+                outputs.push_back(file);
+            }
+        }
+        for (const auto& file : outputs)
+        {
+            CheckPngOutput(file, inputs);
+            inputs.push_back(file);
+        }
+    }
+
     Json WritePng(RH::Device& device, ViewTarget& target, glm::uvec2 size, const fs::path& file, const Json& arguments)
     {
         const size_t stride = size_t(size.x) * 4;
@@ -293,15 +317,7 @@ namespace Kans::SceneQueries
                                  pixels.begin() + (y + 1) * stride,
                                  pixels.begin() + (size.y - 1 - y) * stride);
         auto save = [&](const fs::path& destination, const void* data) {
-            std::ofstream output(destination, std::ios::binary);
-            const auto    write = [](void* context, void* data, int count) {
-                static_cast<std::ofstream*>(context)->write(static_cast<const char*>(data), count);
-            };
-            if (!output || !stbi_write_png_to_func(write, &output, int(size.x), int(size.y), 4, data, int(stride)))
-                throw std::runtime_error("Cannot write PNG " + destination.u8string());
-            output.close();
-            if (!output)
-                throw std::runtime_error("Cannot write PNG " + destination.u8string());
+            SavePngOutput(destination, stbi_write_png_to_func, int(size.x), int(size.y), 4, data, int(stride));
         };
         Json stats;
         auto rgba = reinterpret_cast<const uint8_t*>(pixels.data());
@@ -330,6 +346,15 @@ namespace Kans::SceneQueries
         return stats;
     }
 
+    RenderView CaptureView(Scene& scene, glm::uvec2 size)
+    {
+        RenderView view;
+        ApplyProjectSpotShadows(view);
+        view.Viewport          = size;
+        view.Scene.PostProcess = scene.GetPostProcessSettings();
+        return view;
+    }
+
     Json Render(Scene&                             scene,
                 AssetManager&                      assets,
                 const Json&                        arguments,
@@ -337,6 +362,7 @@ namespace Kans::SceneQueries
                 bool                               windowDevice,
                 const SourcePath&                  sourcePath)
     {
+        CheckPictureFiles({arguments});
         const auto       dimensions = arguments["size"].get<std::string>();
         const glm::uvec2 size {unsigned(std::stoul(dimensions)),
                                unsigned(std::stoul(dimensions.substr(dimensions.find('x') + 1)))};
@@ -398,12 +424,10 @@ namespace Kans::SceneQueries
         }
         const auto transform = scene.GetWorldTransform(camera);
         auto       renderer  = Renderer::Acquire(device);
-        RenderView view;
-        view.Viewport                     = size;
+        auto       view                   = CaptureView(scene, size);
         view.Quality                      = quality;
         view.Time                         = arguments.value("snapshotTime", float(time));
         view.FrameTimeDelta               = TimeStep(Step);
-        view.Scene.PostProcess            = scene.GetPostProcessSettings();
         auto projection = camera.GetComponent<CameraComponent>().SceneCamera;
         if (live)
         {

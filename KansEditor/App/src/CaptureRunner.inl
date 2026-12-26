@@ -1,4 +1,6 @@
 #include <chrono>
+#include "Kans3D/Core/FileSystem/ToolPicture.h"
+#include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "Kans3D/Asset/Importer/ImporterRegistry.h"
 #include <fstream>
@@ -46,12 +48,8 @@ namespace Kans
         std::filesystem::remove(m_CaptureFile);
         auto file = m_CaptureFile;
         file.replace_extension(".png");
-        std::ofstream png(file, std::ios::binary);
-        auto          write = [](void* out, void* data, int n) {
-            static_cast<std::ofstream*>(out)->write(static_cast<char*>(data), n);
-        };
-        if (!stbi_write_png_to_func(write, &png, w, h, 3, pixels.data(), w * 3) || !png.flush())
-            throw std::runtime_error("Cannot save window capture");
+        CheckPngOutput(file, {});
+        SavePngOutput(file, stbi_write_png_to_func, w, h, 3, pixels.data(), w * 3);
         return file;
     }
 
@@ -408,13 +406,9 @@ namespace Kans
             device->WaitIdle();
             auto pixels = buffer->Read(0, bytes);
             std::filesystem::create_directories((output / file).parent_path());
-            std::ofstream png(output / file, std::ios::binary);
-            auto          write = [](void* out, void* data, int n) {
-                static_cast<std::ofstream*>(out)->write(static_cast<char*>(data), n);
-            };
-            if (!stbi_write_png_to_func(write, &png, width, height, 4, pixels.data() + 4 * (y * w + x), 4 * w) ||
-                !png.flush())
-                throw std::runtime_error("cannot write " + file.u8string());
+            CheckPngOutput(output / file, {});
+            SavePngOutput(
+                output / file, stbi_write_png_to_func, width, height, 4, pixels.data() + 4 * (y * w + x), 4 * w);
             CORE_INFO("Captured {} rect {} {} {} {}", file.u8string(), x, y, width, height);
             if (editor->m_Viewport)
             {
@@ -925,7 +919,7 @@ namespace Kans
                 if (steps[0]["type"] != "openProject")
                     throw std::runtime_error("step 0 expected openProject first");
                 auto project = fs::canonical(script.parent_path() / fs::u8path(steps[0]["path"].get<std::string>()));
-                if (project.extension() != ".kproj")
+                if (!IsProjectFileName(project))
                     throw std::runtime_error("expected .kproj");
                 runner.original = project.parent_path();
                 // Never let output files become part of the project, even via an existing junction.
@@ -934,7 +928,9 @@ namespace Kans
                     runner.index = n;
                     if (steps[n]["type"] != "capture")
                         continue;
-                    auto file = fs::weakly_canonical(runner.output / fs::u8path(steps[n]["file"].get<std::string>()));
+                    auto destination = runner.output / fs::u8path(steps[n]["file"].get<std::string>());
+                    CheckPngOutput(destination, {script, project});
+                    auto file     = fs::weakly_canonical(destination);
                     auto relative = file.lexically_relative(runner.original);
                     if (!relative.empty() && *relative.begin() != "..")
                         throw std::runtime_error("step " + std::to_string(n) + " output inside project");
@@ -963,7 +959,7 @@ namespace Kans
                 OffscreenSession::Current = &runner.session;
                 ApplicationSpecification spec;
                 spec.Name                 = "KansEditor Capture";
-                spec.ConfigPath           = (fs::current_path() / "KansEditor.ini").string();
+                spec.ConfigPath           = (fs::current_path() / "KansEditor.ini").u8string();
                 spec.Width                = 320;
                 spec.Height               = 200;
                 spec.ShowFatalErrorDialog = false;

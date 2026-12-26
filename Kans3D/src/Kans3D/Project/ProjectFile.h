@@ -40,9 +40,17 @@ namespace Kans
 
     // Usable as a folder and file name on every platform (no separators or Windows-reserved characters).
     bool IsValidProjectName(const std::string& name);
+    bool                      IsProjectFileName(const std::filesystem::path& path);
+    std::optional<AssetError> ProjectAncestorProblem(const std::filesystem::path& root);
+    enum class ProjectFileMode
+    {
+        Save,
+        Create
+    };
     [[nodiscard]] std::variant<ProjectFile, AssetError> LoadProjectFile(const std::filesystem::path& kproj);
     [[nodiscard]] std::optional<AssetError>             SaveProjectFile(const std::filesystem::path& kproj,
-                                                                        const ProjectFile&           project);
+                                                                        const ProjectFile&           project,
+                                                                        ProjectFileMode              mode = ProjectFileMode::Save);
     [[nodiscard]] std::variant<std::filesystem::path, AssetError>
                   FindProjectFile(const std::filesystem::path& directory);
     ProjectConfig MakeProjectConfig(const std::filesystem::path& root, const ProjectFile& project);

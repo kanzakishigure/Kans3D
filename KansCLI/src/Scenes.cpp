@@ -18,6 +18,24 @@ namespace Kans::CLI
     {
         auto queryStart = Clock::now();
         const auto file = m_Session.ResolveScene(fs::u8path(arguments.at("scene").get<std::string>()));
+        std::vector<Json> requests;
+        if (tool == Tool::RenderFrame)
+        {
+            Json base = arguments;
+            base.erase("views");
+            requests.push_back(base);
+            if (arguments.contains("views"))
+                for (const auto& item : arguments.at("views"))
+                {
+                    if (!item.is_object() || !item.contains("out") || item.contains("views") || item.contains("scene"))
+                        throw std::invalid_argument("Each additional view requires out and inherits scene");
+                    auto request = base;
+                    request.update(item);
+                    CheckArguments(Definition(tool), request);
+                    requests.push_back(std::move(request));
+                }
+            SceneQueries::CheckPictureFiles(requests, file);
+        }
         std::variant<Ref<Scene>, AssetError> loaded;
         auto running = arguments.value("snapshotOnly", false) ? m_Operations.RunningScene() : Ref<Scene>{};
         if (running)
@@ -115,18 +133,6 @@ namespace Kans::CLI
                                        {"draw_and_save", Millis(Clock::now() - acquired).count()}};
             }
             return result;
-        }
-        Json base = arguments;
-        base.erase("views");
-        std::vector<Json> requests {base};
-        for (auto& item : arguments.at("views"))
-        {
-            if (!item.is_object() || !item.contains("out") || item.contains("views") || item.contains("scene"))
-                throw std::invalid_argument("Each additional view requires out and inherits scene");
-            auto request = base;
-            request.update(item);
-            CheckArguments(Definition(tool), request);
-            requests.push_back(request);
         }
         auto initial = scene->Capture();
         Json answer;

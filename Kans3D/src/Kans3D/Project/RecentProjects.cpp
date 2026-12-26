@@ -1,4 +1,5 @@
 #include "RecentProjects.h"
+#include "ProjectFile.h"
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -57,7 +58,7 @@ namespace Kans
                     RecentProjectEntry entry {fs::u8path(item["ProjectFile"].as<std::string>()),
                                               item["Name"].as<std::string>(),
                                               item["LastOpened"].as<int64_t>()};
-                    if (entry.ProjectFile.empty() || entry.Name.empty() || entry.ProjectFile.extension() != ".kproj")
+                    if (entry.ProjectFile.empty() || entry.Name.empty() || !IsProjectFileName(entry.ProjectFile))
                         continue;
                     entry.ProjectFile = Identity(entry.ProjectFile);
                     m_Entries.push_back(std::move(entry));
@@ -138,14 +139,16 @@ namespace Kans
     fs::path RecentProjects::DefaultStorageFile()
     {
 #ifdef _WIN32
-        if (const auto* appdata = std::getenv("APPDATA"); appdata && *appdata)
-            return fs::u8path(appdata) / "Kans3D/recent-projects.yaml";
+        if (const auto* appdata = _wgetenv(L"APPDATA"); appdata && *appdata)
+            return fs::path(appdata) / "Kans3D/recent-projects.yaml";
+        if (const auto* home = _wgetenv(L"HOME"); home && *home)
+            return fs::path(home) / ".config/Kans3D/recent-projects.yaml";
 #else
         if (const auto* config = std::getenv("XDG_CONFIG_HOME"); config && *config)
             return fs::u8path(config) / "Kans3D/recent-projects.yaml";
-#endif
         if (const auto* homeDirectory = std::getenv("HOME"); homeDirectory && *homeDirectory)
             return fs::u8path(homeDirectory) / ".config/Kans3D/recent-projects.yaml";
+#endif
         return fs::path(".config/Kans3D/recent-projects.yaml");
     }
 } // namespace Kans

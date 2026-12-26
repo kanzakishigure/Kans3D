@@ -67,7 +67,7 @@ namespace Kans::Player
     fs::path FindProject(const Options& options, const fs::path& executableDirectory)
     {
         auto path = options.Project.empty() ? executableDirectory : fs::absolute(options.Project);
-        if (fs::is_regular_file(path) && path.extension() == ".kproj")
+        if (fs::is_regular_file(path) && IsProjectFileName(path))
             return path;
         auto found = FindProjectFile(path);
         if (auto error = std::get_if<AssetError>(&found))

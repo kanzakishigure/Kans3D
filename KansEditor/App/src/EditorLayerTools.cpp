@@ -256,7 +256,7 @@ namespace Kans
         {
             try
             {
-                m_Tools = std::make_unique<EditorLink>(m_ProjectConfig.RootDirectory);
+                m_Tools = std::make_unique<EditorLink>(m_ProjectConfig.RootDirectory, m_ProjectFile);
             }
             catch (const std::exception& e)
             {
@@ -482,6 +482,18 @@ namespace Kans
                     else
                         result["snapshot"] = YAML::Dump(SceneSerializer::SerializeNode(scene));
                 }
+                else if (op == "uses")
+                {
+                    if (!m_AssetImports)
+                        throw std::runtime_error("Asset service unavailable");
+                    const auto& config = m_AssetImports->GetConfig();
+                    result             = SceneOperations::Uses(
+                        config.RootDirectory,
+                        config.AssetDirectory,
+                        {{m_ScenePath.lexically_relative(config.RootDirectory).generic_u8string(), &scene}},
+                        args,
+                        [this] { return m_AssetImports->ReferenceAssets(); });
+                }
                 else if (op == "assets_list")
                 {
                     if (!m_AssetImports)
@@ -492,35 +504,16 @@ namespace Kans
                 {
                     if (!m_AssetImports)
                         throw std::runtime_error("Asset service unavailable");
-                    auto refreshed = m_AssetImports->RefreshSources();
-                    if (auto* error = std::get_if<AssetError>(&refreshed))
-                        throw std::runtime_error(error->Message);
-                    AssetBuildOptions options;
-                    options.Target         = EditorAssetTarget;
-                    options.Force          = args.value("force", false);
-                    options.VerifyProducts = true;
-                    std::variant<std::monostate, AssetError> started;
-                    if (args.value("all", false))
-                        started = m_AssetImports->StartOutdated(options);
-                    else
+                    if (user.Pending->empty())
                     {
-                        const auto& paths = args.at("paths");
-                        if (paths.size() != 1)
-                            throw std::runtime_error("Import one path at a time or request all");
-                        auto sources = m_AssetImports->GetSources();
-                        if (auto* error = std::get_if<AssetError>(&sources))
+                        auto started = m_AssetImports->StartToolImport(args, user.Pending);
+                        if (const auto* error = std::get_if<AssetError>(&started))
                             throw std::runtime_error(error->Message);
-                        auto& rows  = std::get<std::vector<SourceAssetMetadata>>(sources);
-                        auto  found = std::find_if(rows.begin(), rows.end(), [&](auto& source) {
-                            return source.Path.ToString() == paths.at(0);
-                        });
-                        if (found == rows.end())
-                            throw std::runtime_error("Unknown source");
-                        started = m_AssetImports->Start(found->sourceAssetID, options);
+                        return J(J::value_t::discarded);
                     }
-                    if (auto* error = std::get_if<AssetError>(&started))
-                        throw std::runtime_error(error->Message);
-                    result["state"] = "started";
+                    result = std::move(*user.Pending);
+                    if (result.contains("error"))
+                        row.Error = result.at("error").at("message").get<std::string>();
                 }
                 else if (op == "capture")
                 {
@@ -579,7 +572,7 @@ namespace Kans
                         }
                         m_CaptureFile = m_ProjectConfig.RootDirectory / "Cache" /
                                         ("capture-" + std::to_string(uint64_t(UUID {})) + ".ppm");
-                        RenderHardware::RequestFrameCapture(Application::Get().GetWindow(), m_CaptureFile.string());
+                        RenderHardware::RequestFrameCapture(Application::Get().GetWindow(), m_CaptureFile.u8string());
                         m_CaptureRequest = user.Request;
                         return J(J::value_t::discarded);
                     }

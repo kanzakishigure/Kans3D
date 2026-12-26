@@ -189,8 +189,7 @@ namespace Kans
             // Own an exclusively created directory beside the destination.
             for (int attempt = 0; attempt < 8; ++attempt)
             {
-                auto candidate = metaPath;
-                candidate += ".tmp-" + SourceAssetID::Generate().ToString();
+                auto candidate = metaPath.parent_path() / (".kmeta.tmp-" + SourceAssetID::Generate().ToString());
                 if (std::filesystem::create_directory(candidate))
                 {
                     temporary.Directory = std::move(candidate);

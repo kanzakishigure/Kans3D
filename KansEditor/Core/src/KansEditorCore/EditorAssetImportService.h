@@ -86,10 +86,21 @@ namespace Kans
         nlohmann::json                                                           ReferenceAssets() const;
         nlohmann::json ListAssets(const nlohmann::json& arguments) const;
         static void ReportProgress(const AssetSourceProgress& progress);
+        static bool           CanImport(const ImporterRegistry& importers, const SourceAssetMetadata& source);
+        static nlohmann::json Import(Project&                   project,
+                                     const nlohmann::json&      request,
+                                     AssetBuildOptions          options,
+                                     std::vector<SourceAssetID> selected = {},
+                                     AssetBuildGraphResult*     summary  = nullptr);
+        std::variant<std::monostate, AssetError> StartToolImport(const nlohmann::json&           request,
+                                                                 std::shared_ptr<nlohmann::json> reply);
         static std::vector<SourceAssetMetadata> SortedSources(const Project& project);
         static nlohmann::json ListAssets(Project& project, const nlohmann::json& arguments,
                                          const std::map<SourceAssetID, std::string>& failures);
-        static bool Stale(const Project& project, const SourceAssetMetadata& source, const ProductBuildRecord& build);
+        static bool                              Stale(const Project&             project,
+                                                       const SourceAssetMetadata& source,
+                                                       const ProductBuildRecord&  build,
+                                                       const ImporterRegistry&    importers);
         // Like GetSources, but while a build runs the list from its start instead of an error.
         std::vector<SourceAssetMetadata>                                         GetKnownSources() const;
         // Importers with those of the plugins. Works while a build runs.
@@ -134,7 +145,10 @@ namespace Kans
         explicit EditorAssetImportService(Scope<Project> project);
         std::optional<AssetError> CheckOwner() const;
         std::optional<AssetError> CheckIdle() const;
-        std::variant<std::monostate, AssetError> StartJob(SourceAssetID source, AssetBuildOptions options);
+        std::variant<std::monostate, AssetError> StartJob(SourceAssetID                   source,
+                                                          AssetBuildOptions               options,
+                                                          std::shared_ptr<nlohmann::json> request = {},
+                                                          std::shared_ptr<nlohmann::json> reply   = {});
         struct Extraction
         {
             std::map<std::string, std::string> Overrides;
@@ -154,8 +168,10 @@ namespace Kans
             AssetSourceProgress             Progress;
             std::optional<PublicationPhase> Phase;
             std::optional<AssetError>       FirstError;
+            std::shared_ptr<nlohmann::json> Report, Reply;
         };
         Scope<Project>                                               m_Project;
+        std::map<SourceAssetID, std::string>                         m_ToolFailures;
         std::vector<SourceAssetMetadata>                             m_JobSources;
         ProjectConfig                                                m_Config;
         std::map<std::string, std::filesystem::path>                 m_ContentMounts;
