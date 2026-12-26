@@ -556,12 +556,12 @@ namespace Kans::ScriptUI
                     return i->SetText(child->Path, text ? text : "") ? 1 : -1;
                 }
                 const std::string nativeName = p == "FontSize" ? "Size" : p;
-                const bool        str        = p == "Text" || p == "Texture";
+                const bool        str        = p == "Text" || p == "Texture" || p == "CornerMode";
                 const bool        flag       = p == "Visible" || p == "Enabled" || p == "Interactable" || p == "IsOn";
                 const bool        integer    = p == "CharacterLimit";
-                const bool        vector4    = p == "Color" || p == "UVRect";
+                const bool        vector4    = p == "Color" || p == "UVRect" || p == "CornerRadius" || p == "BorderColor";
                 const bool        vector2    = p == "ScrollPosition";
-                const bool scalar = p == "Opacity" || p == "FontSize" || p == "Value" || p == "Min" || p == "Max";
+                const bool scalar = p == "BorderWidth" || p == "Opacity" || p == "FontSize" || p == "Value" || p == "Min" || p == "Max";
                 if (!str && !flag && !integer && !vector4 && !vector2 && !scalar)
                     return -1;
                 if (write)
@@ -594,10 +594,11 @@ namespace Kans::ScriptUI
                 else if (integer)
                     v->Integer = UIProperty<int>(w->Data, nativeName, 0);
                 else if (str)
-                    return Copy(UIProperty<std::string>(w->Data, nativeName, ""), text, capacity);
+                    return Copy(UIProperty<std::string>(w->Data, nativeName, p == "CornerMode" ? "Fixed" : ""), text, capacity);
                 else if (vector4)
                     Store(*v,
-                          UIVec4(w->Data.Properties[nativeName], p == "UVRect" ? glm::vec4(0, 0, 1, 1) : glm::vec4(1)));
+                          UIVec4(w->Data.Properties[nativeName], p == "UVRect" ? glm::vec4(0, 0, 1, 1) :
+                                 p == "CornerRadius" ? glm::vec4(0) : glm::vec4(1)));
                 else if (vector2)
                     Store(*v, UIVec2(w->Data.Properties[nativeName]));
                 else

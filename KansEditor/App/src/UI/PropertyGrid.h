@@ -72,6 +72,7 @@ namespace Kans::PropertyGrid
     bool Int(const char* label, int& value, int min, int max, const int* reset = nullptr);
     bool Checkbox(const char* label, bool& value, const bool* reset = nullptr);
     bool Color3(const char* label, glm::vec3& value, const glm::vec3* reset = nullptr);
+    bool Color4Value(glm::vec4& value, bool modified);
     bool Color4(const char* label, glm::vec4& value, const glm::vec4* reset = nullptr);
     bool InputText(const char* label, std::string& value);
     bool Combo(const char* label, const char* const items[], int count, int& index, const int* reset = nullptr);

@@ -100,7 +100,11 @@ void main() {
                 views.front().Instance = m_Snapshot;
                 UIRenderer::StaticPreview preview;
                 preview.Override    = effective.StateOverride ? &*effective.StateOverride : nullptr;
-                m_ResourcesComplete = m_UI->Prepare(views, m_Assets.get(), effective.Size, &preview);
+                const auto layout = glm::max(effective.LayoutSize.value_or(effective.Size), glm::uvec2(1));
+                const auto scale = glm::vec2(effective.Size) / glm::vec2(layout);
+                views.front().Transform[0][0] = scale.x;
+                views.front().Transform[1][1] = scale.y;
+                m_ResourcesComplete = m_UI->Prepare(views, m_Assets.get(), layout, &preview);
                 m_Dependencies      = std::move(preview.Dependencies);
                 m_StreamedTextures  = std::move(preview.StreamedTextures);
                 m_PendingGlyphs     = preview.PendingGlyphs;

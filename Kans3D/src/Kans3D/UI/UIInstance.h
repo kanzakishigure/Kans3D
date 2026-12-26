@@ -21,6 +21,16 @@ namespace Kans
             return WidgetPath == other.WidgetPath && State == other.State;
         }
     };
+    struct UIShape
+    {
+        glm::vec4 CornerRadius {0};
+        float HalfHeight = 0; // Weight during a fade, resolved after aspect fitting.
+        float BorderWidth = 0;
+        glm::vec4 BorderColor {1};
+
+        static UIShape Read(const YAML::Node& properties, const YAML::Node& state = {});
+        glm::vec4 Radii(glm::vec2 size, float pixelScale) const;
+    };
     struct UIRuntimeWidget
     {
         UIWidget Data;
@@ -40,6 +50,7 @@ namespace Kans
         bool                  HasVisualTexture = false;
         std::string           VisualState;
         glm::vec4             FadeFrom {1}, FadeTo {1};
+        UIShape               Shape, ShapeFrom, ShapeTo;
         float                 FadeTime = 0;
         uint32_t              Caret = 0, Anchor = 0;
         std::string           EditOriginal, Composition; // Reserved for a later IME composition pipeline.

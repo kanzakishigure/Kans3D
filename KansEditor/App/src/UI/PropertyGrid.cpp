@@ -822,13 +822,18 @@ namespace Kans::PropertyGrid
         return changed;
     }
 
+    bool Color4Value(glm::vec4& value, bool modified)
+    {
+        return ColorField(glm::value_ptr(value), 4, modified);
+    }
+
     bool Color4(const char* label, glm::vec4& value, const glm::vec4* reset)
     {
         const bool modified = reset && value != *reset;
         if (!Row(label, nullptr, modified))
             return false;
         ImGui::PushID(label);
-        bool changed = ColorField(glm::value_ptr(value), 4, modified);
+        bool changed = Color4Value(value, modified);
         if (ResetButton(modified))
         {
             value   = *reset;

@@ -54,9 +54,11 @@ namespace Kans
         glm::uvec2                     Size {256, 256};
         UIPreviewBackground::Value     Background;
         std::optional<UIStateOverride> StateOverride;
+        // The designer can show a fixed pixel canvas at a different display resolution.
+        std::optional<glm::uvec2>      LayoutSize;
         bool                           operator==(const UIPreviewOptions& other) const
         {
-            return Size == other.Size && Background == other.Background && StateOverride == other.StateOverride;
+            return Size == other.Size && LayoutSize == other.LayoutSize && Background == other.Background && StateOverride == other.StateOverride;
         }
     };
 

@@ -538,6 +538,21 @@ namespace Kans
                 if (type == "openAssetEditor")
                 {
                     LayoutAsset(s, path);
+                    if (s.contains("widgetID"))
+                    {
+                        auto* designer = e.m_UIDesigner.Find(path);
+                        const auto id = s.at("widgetID").get<uint64_t>();
+                        const auto contains = [&](auto&& self, const std::vector<UIWidget>& widgets) -> bool {
+                            for (const auto& widget : widgets)
+                                if (widget.ID == id || self(self, widget.Children))
+                                    return true;
+                            return false;
+                        };
+                        if (!designer || !contains(contains, designer->Data().Widgets))
+                            throw std::runtime_error("missing UI Designer widget " + std::to_string(id));
+                        designer->Select(id);
+                        Frame(2);
+                    }
                     return;
                 }
             }

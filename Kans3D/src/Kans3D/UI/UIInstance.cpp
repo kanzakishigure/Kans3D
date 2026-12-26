@@ -202,6 +202,9 @@ namespace Kans
                     w.VisualState      = state.VisualState;
                     w.FadeFrom         = state.FadeFrom;
                     w.FadeTo           = state.FadeTo;
+                    w.Shape            = state.Shape;
+                    w.ShapeFrom        = state.ShapeFrom;
+                    w.ShapeTo          = state.ShapeTo;
                     w.FadeTime         = state.FadeTime;
                     w.HasVisualTexture = state.HasVisualTexture;
                     w.VisualTexture    = state.VisualTexture;

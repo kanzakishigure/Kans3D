@@ -520,7 +520,19 @@ namespace Kans
             states["Hovered"]["Color"] = UIEncode(glm::vec4(1.2f, 1.2f, 1.2f, 1));
             states["Pressed"]["Color"] = UIEncode(glm::vec4(.75f, .75f, .75f, 1));
             states["Disabled"]["Color"] = UIEncode(glm::vec4(1, 1, 1, .5f));
+        }
+        if (type == UIWidgetType::Button || type == UIWidgetType::Toggle || type == UIWidgetType::Slider ||
+            type == UIWidgetType::InputField)
+        {
+            w.Properties["CornerRadius"] = UIEncode(glm::vec4(6));
+            w.Properties["BorderWidth"] = 1;
+            w.Properties["BorderColor"] = UIEncode(glm::vec4(.6f, .7f, .85f, .65f));
             w.Properties["TransitionDuration"] = .1f;
+            auto states = w.Properties["States"];
+            states["Hovered"]["BorderColor"] = UIEncode(glm::vec4(.55f, .82f, 1, 1));
+            states["Selected"]["BorderColor"] = UIEncode(glm::vec4(.3f, .65f, 1, 1));
+            states["Pressed"]["BorderWidth"] = 2;
+            states["Disabled"]["BorderColor"] = UIEncode(glm::vec4(.6f, .7f, .85f, .25f));
         }
         w.ID              = id;
         UIWidget* parent  = Find(m_Selected);
@@ -1038,19 +1050,16 @@ namespace Kans
         }
         if (!m_Preview)
             m_Preview = std::make_unique<UIPreviewRenderer>(m_Renderer, m_PreviewAssets);
-        // Scaling with the screen size scales the layout with the image, so the image can have the
-        // canvas's pixels on screen; constant pixel sizes lay out as the canvas only at its resolution.
-        glm::vec2 pixels = m_Resolution;
-        if (m_Data.ScaleMode == UIScaleMode::ScaleWithScreenSize)
-        {
-            const ImVec2 dpi = ImGui::GetIO().DisplayFramebufferScale;
-            pixels *= zoom * glm::vec2(dpi.x > 0 ? dpi.x : 1.0f, dpi.y > 0 ? dpi.y : 1.0f);
-        }
+        // Render at display density so the shader derivatives measure a displayed pixel at every zoom.
+        const ImVec2 dpi = ImGui::GetIO().DisplayFramebufferScale;
+        glm::vec2 pixels = m_Resolution * zoom * glm::vec2(dpi.x > 0 ? dpi.x : 1.f, dpi.y > 0 ? dpi.y : 1.f);
         // At most 4096 pixels a side, keeping the aspect (as the preview does), for the scene image too.
         pixels = glm::max(glm::round(pixels * std::min(1.0f, MaxPreviewSide / std::max(pixels.x, pixels.y))),
                           glm::vec2(1));
         UIPreviewOptions options;
         options.Size = glm::uvec2(pixels);
+        if (m_Data.ScaleMode == UIScaleMode::ConstantPixelSize)
+            options.LayoutSize = glm::uvec2(m_Resolution);
         switch (Background())
         {
             case Backdrop::Scene: {
@@ -1342,8 +1351,8 @@ namespace Kans
             return;
         auto& props = widget->Properties;
         const std::string name(key);
-        const bool clear = name == "Color" ? UIVec4(value) == glm::vec4(1) :
-                           value.as<std::string>() == (name == "Direction" ? "LeftToRight" : "");
+        const bool clear = value.IsNull() || (name == "Color" && UIVec4(value) == glm::vec4(1)) ||
+                           (value.IsScalar() && value.as<std::string>() == (name == "Direction" ? "LeftToRight" : ""));
         auto block = state ? props["States"][state] : props;
         if (clear)
         {
@@ -1639,6 +1648,88 @@ namespace Kans
                 flag("Interactable", UIInteractive(w.Type));
             PropertyGrid::EndGroup();
         }
+        const bool hasShape = w.Type == UIWidgetType::Panel || w.Type == UIWidgetType::Image ||
+                              (UIInteractive(w.Type) && w.Type != UIWidgetType::ScrollView);
+        const auto shapeRows = [&](const char* state) {
+            const YAML::Node base   = props;
+            const YAML::Node states = base["States"];
+            const YAML::Node block  = !state ? base : states ? states[state] : YAML::Node();
+            const auto       row    = [&](const char* key, const char* hint, auto draw) {
+                const bool set = block && block[key];
+                if (!PropertyGrid::Row(key, hint, set))
+                    return;
+                ImGui::PushID(key);
+                const YAML::Node value = set ? block[key] : base[key];
+                YAML::Node       result;
+                const bool       edited = draw(value, result);
+                if (PropertyGrid::RowReset(set))
+                    SetControlProperty(key, YAML::Node(), state);
+                else if (edited)
+                    SetControlProperty(key, result, state);
+                ImGui::PopID();
+            };
+            row("CornerRadius",
+                "Top left, top right, bottom right, bottom left",
+                [](const YAML::Node& value, YAML::Node& result) {
+                    auto        radius  = UIVec4(value);
+                    const auto  key     = ImGui::GetID("linked");
+                    auto        storage = ImGui::GetStateStorage();
+                    bool        linked  = storage->GetBool(key, true) && radius == glm::vec4(radius.x);
+                    const float side    = ImGui::GetFrameHeight();
+                    ImGui::SetNextItemWidth(ImGui::CalcItemWidth() - side - ImGui::GetStyle().ItemSpacing.x);
+                    const float lower = 0, upper = 16384;
+                    bool        edited = ImGui::DragScalarN("##radius",
+                                                     ImGuiDataType_Float,
+                                                     &radius.x,
+                                                     linked ? 1 : 4,
+                                                     .25f,
+                                                     &lower,
+                                                     &upper,
+                                                     linked ? "%.1f" : "%.0f",
+                                                     ImGuiSliderFlags_AlwaysClamp);
+                    ImGui::SameLine();
+                    ImGui::PushStyleColor(ImGuiCol_Button,
+                                          linked ? EditorTheme::Colors().Selection : ImVec4(0, 0, 0, 0));
+                    if (ImGui::Button(linked ? ICON_FA_LINK "##link" : ICON_FA_LINK_SLASH "##link", {side, side}))
+                    {
+                        linked = !linked;
+                        storage->SetBool(key, linked);
+                        edited |= linked && radius != glm::vec4(radius.x);
+                    }
+                    ImGui::PopStyleColor();
+                    if (ImGui::IsItemHovered())
+                        ImGui::SetTooltip("%s", linked ? "Edit corners separately" : "Use top left for all corners");
+                    if (edited)
+                        result = UIEncode(linked ? glm::vec4(radius.x) : radius);
+                    return edited;
+                });
+            row("CornerMode", nullptr, [](const YAML::Node& value, YAML::Node& result) {
+                int mode = value && value.as<std::string>() == "HalfHeight";
+                if (!ImGui::Combo("##mode", &mode, "Fixed\0HalfHeight\0"))
+                    return false;
+                result = mode ? "HalfHeight" : "Fixed";
+                return true;
+            });
+            row("BorderWidth", nullptr, [](const YAML::Node& value, YAML::Node& result) {
+                float width = value ? value.as<float>() : 0;
+                if (!ImGui::DragFloat("##width", &width, .1f, 0, 16384, "%.1f px", ImGuiSliderFlags_AlwaysClamp))
+                    return false;
+                result = width;
+                return true;
+            });
+            row("BorderColor", nullptr, [&](const YAML::Node& value, YAML::Node& result) {
+                auto rgba = UIVec4(value, glm::vec4(1));
+                if (!PropertyGrid::Color4Value(rgba, block && block["BorderColor"]))
+                    return false;
+                result = UIEncode(rgba);
+                return true;
+            });
+        };
+        if (hasShape && PropertyGrid::BeginGroup("Shape"))
+        {
+            shapeRows(nullptr);
+            PropertyGrid::EndGroup();
+        }
         const auto selectable = [](const UIWidget& other) {
             return UIProperty<bool>(other, "Interactable", UIInteractive(other.Type));
         };
@@ -1678,6 +1769,8 @@ namespace Kans
                     SetControlProperty("Color", UIEncode(tint), state);
                 if (AssetCombo("Texture", AssetType::Texture, texture, true))
                     SetControlProperty("Texture", YAML::Node(texture), state);
+                if (hasShape)
+                    shapeRows(state);
                 ImGui::PopID();
             }
             PropertyGrid::EndGroup();

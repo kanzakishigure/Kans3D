@@ -196,7 +196,7 @@ namespace Kans
                      "Multiline", "IgnoreLayout", "ControlWidth", "ControlHeight", "ForceExpandWidth",
                      "ForceExpandHeight", "FitWidth", "FitHeight", "ClipChildren", "PreserveAspect"},
                     [](const UIWidget&, const std::string&, const YAML::Node& v) { (void)v.as<bool>(); });
-                add({"Min", "Max", "Value", "Step", "WheelSpeed", "TransitionDuration", "Spacing", "MinWidth",
+                add({"Min", "Max", "Value", "Step", "WheelSpeed", "BorderWidth", "TransitionDuration", "Spacing", "MinWidth",
                      "MinHeight", "PreferredWidth", "PreferredHeight", "FlexibleWidth", "FlexibleHeight"},
                     [](const UIWidget&, const std::string& p, const YAML::Node& v) {
                         if (!std::isfinite(v.as<float>()))
@@ -212,7 +212,7 @@ namespace Kans
                         if (!Finite({UIVec2(v), 0, 0}))
                             throw std::runtime_error("Non-finite " + p);
                     });
-                add({"Padding", "TextColor", "Color", "BackgroundColor", "UVRect", "Borders", "OutlineColor",
+                add({"Padding", "TextColor", "Color", "BackgroundColor", "UVRect", "Borders", "CornerRadius", "BorderColor", "OutlineColor",
                      "ShadowColor"},
                     [](const UIWidget&, const std::string& p, const YAML::Node& v) {
                         if (!Finite(UIVec4(v)))
@@ -243,6 +243,10 @@ namespace Kans
                             throw std::runtime_error("Visual state must be a map");
                         if (state.second["Color"] && !Finite(UIVec4(state.second["Color"])))
                             throw std::runtime_error("Non-finite state color");
+                        const YAML::Node block = state.second;
+                        for (const char* key : {"CornerRadius", "CornerMode", "BorderWidth", "BorderColor"})
+                            if (const YAML::Node value = block[key])
+                                PropertyChecks().at(key)(w, key, value);
                         if (state.second["Texture"])
                             reference(w, "Texture", state.second["Texture"]);
                     }
@@ -256,6 +260,7 @@ namespace Kans
                 choice("ContentType", {"Any", "Integer", "Decimal", "Alphanumeric", "Password"});
                 choice("Layout", {"None", "Horizontal", "Vertical", "Grid"});
                 choice("Constraint", {"Columns", "Rows"});
+                choice("CornerMode", {"Fixed", "HalfHeight"});
                 choice("DrawMode", {"Simple", "Sliced", "Tiled"});
                 choice("HorizontalAlignment", {"Left", "Center", "Right"});
                 choice("VerticalAlignment", {"Top", "Center", "Bottom"});

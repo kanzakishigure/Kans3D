@@ -104,6 +104,7 @@ namespace Kans
         {
             int type = (int)Read("Type").Integer;
             UIWidget? view = typeof(T) == typeof(UIWidget) ? new UIWidget() :
+                typeof(T) == typeof(UIPanel) && type == 0 ? new UIPanel() :
                 typeof(T) == typeof(UIText) && type == 2 ? new UIText() :
                 typeof(T) == typeof(UIImage) && type == 1 ? new UIImage() :
                 typeof(T) == typeof(UIButton) && type == 4 ? new UIButton() :
@@ -163,14 +164,34 @@ namespace Kans
         public Vector4 Color { get => Properties.V4(Read("Color")); set => Write("Color", Properties.Value(value)); }
         public float FontSize { get => Read("FontSize").X; set => Write("FontSize", new() { X = value }); }
     }
-    public sealed class UIImage : UIWidget
+    /// <summary>How a picture or control rounds its corners.</summary>
+    public enum UICornerMode { Fixed, HalfHeight }
+
+    /// <summary>A widget with a shaped background.</summary>
+    public abstract class UIShapeWidget : UIWidget
+    {
+        /// <summary>Radii in reference pixels, clockwise from the top left.</summary>
+        public Vector4 CornerRadius { get => Properties.V4(Read("CornerRadius")); set => Write("CornerRadius", Properties.Value(value)); }
+        /// <summary>Use fixed radii or round the ends to half the height.</summary>
+        public UICornerMode CornerMode { get => Enum.Parse<UICornerMode>(ReadText("CornerMode")); set => WriteText("CornerMode", value.ToString()); }
+        /// <summary>Inside stroke width in reference pixels.</summary>
+        public float BorderWidth { get => Read("BorderWidth").X; set => Write("BorderWidth", new() { X = value }); }
+        /// <summary>Stroke colour and opacity in RGBA order.</summary>
+        public Vector4 BorderColor { get => Properties.V4(Read("BorderColor")); set => Write("BorderColor", Properties.Value(value)); }
+    }
+    /// <summary>A panel with an optional background and border.</summary>
+    public sealed class UIPanel : UIShapeWidget
+    {
+        internal override int ExpectedType => 0;
+    }
+    public sealed class UIImage : UIShapeWidget
     {
         internal override int ExpectedType => 1;
         public string Texture { get => ReadText("Texture"); set => WriteText("Texture", value); }
         public Vector4 Color { get => Properties.V4(Read("Color")); set => Write("Color", Properties.Value(value)); }
         public Vector4 UVRect { get => Properties.V4(Read("UVRect")); set => Write("UVRect", Properties.Value(value)); }
     }
-    public sealed class UIButton : UIWidget
+    public sealed class UIButton : UIShapeWidget
     {
         internal override int ExpectedType => 4;
         /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
@@ -178,7 +199,7 @@ namespace Kans
             => NextEvent.Listen(h => Clicked += h, h => Clicked -= h, token);
         public event Action Clicked { add => Subscribe(UIEventType.Clicked, value); remove => Unsubscribe(UIEventType.Clicked, value); }
     }
-    public sealed class UIToggle : UIWidget
+    public sealed class UIToggle : UIShapeWidget
     {
         internal override int ExpectedType => 5;
         public bool IsOn { get => Read("IsOn").Integer != 0; set => Write("IsOn", new() { Integer = value ? 1 : 0 }); }
@@ -187,7 +208,7 @@ namespace Kans
             => NextEvent.Listen<bool>(h => Changed += h, h => Changed -= h, token);
         public event Action<bool> Changed { add => Subscribe(UIEventType.Changed, value); remove => Unsubscribe(UIEventType.Changed, value); }
     }
-    public sealed class UISlider : UIWidget
+    public sealed class UISlider : UIShapeWidget
     {
         internal override int ExpectedType => 6;
         public float Value { get => Read("Value").X; set => Write("Value", new() { X = value }); }
@@ -207,7 +228,7 @@ namespace Kans
             => NextEvent.Listen<Vector2>(h => Scrolled += h, h => Scrolled -= h, token);
         public event Action<Vector2> Scrolled { add => Subscribe(UIEventType.Changed, value); remove => Unsubscribe(UIEventType.Changed, value); }
     }
-    public sealed class UIInputField : UIWidget
+    public sealed class UIInputField : UIShapeWidget
     {
         internal override int ExpectedType => 8;
         public string Text { get => ReadText("Text"); set => WriteText("Text", value); }

@@ -25,9 +25,11 @@ layout(location=3) flat out vec4 metrics;
 layout(location=4) flat out vec4 outline;
 layout(location=5) flat out vec4 shadow;
 layout(location=6) flat out vec4 effects;
+layout(location=9) out vec2 localPosition;
 layout(location=7) out vec2 canvasPosition;
 layout(location=8) out vec2 borderUV;
 void main() {
+    localPosition=inEffects.xy;
     borderUV=inRect.xy;
     uv=inUV; color=inColor; rect=inRect; metrics=inMetrics;
     outline=inOutline; shadow=inShadow; effects=inEffects; canvasPosition=position;
@@ -44,6 +46,7 @@ layout(location=3) flat in vec4 metrics;
 layout(location=4) flat in vec4 outline;
 layout(location=5) flat in vec4 shadow;
 layout(location=6) flat in vec4 effects;
+layout(location=9) in vec2 localPosition;
 layout(location=7) in vec2 canvasPosition;
 layout(location=8) in vec2 borderUV;
 layout(location=0) out vec4 outputColor;
@@ -63,16 +66,51 @@ float shadowAt(vec2 p, float range, float softness)
         sum+=msdfSoftShadow(sdf(p+msdfShadowTap(i,disc)/vec2(textureSize(image,0))),range,0,edge);
     return sum/float(MSDF_SHADOW_TAPS);
 }
+// Test each arc independently. An asymmetric radius can extend past either centre line.
+float corner(vec2 p, float radius)
+{
+    vec2 q = vec2(radius) - p;
+    return length(max(q, vec2(0))) + min(max(q.x,q.y),0.0) - radius;
+}
+float boxDistance(vec2 p, vec2 size, vec4 radii)
+{
+    vec2 opposite = size - p;
+    return max(max(corner(p, radii.x), corner(vec2(opposite.x,p.y), radii.y)),
+               max(corner(opposite, radii.z), corner(vec2(p.x,opposite.y), radii.w)));
+}
+vec4 shaped(vec4 fill)
+{
+    float dist = boxDistance(localPosition, effects.zw, outline);
+    float pixel = max(length(vec2(dFdx(dist), dFdy(dist))), .00001);
+    float outer = clamp(.5 - dist/pixel, 0., 1.);
+    float inside = clamp(.5 - (dist+metrics.x)/pixel, 0., outer);
+    vec4 stroke = tint(shadow);
+    // Composite the stroke over the picture before applying inherited opacity.
+    float b = (outer-inside)*stroke.a;
+    float f = (outer-b)*fill.a;
+    float a = b+f;
+    return vec4((stroke.rgb*b + fill.rgb*f)/max(a,.000001), a*metrics.y);
+}
 void main() {
     if (any(lessThan(canvasPosition,d.Clip.xy)) || any(greaterThanEqual(canvasPosition,d.Clip.zw))) discard;
     vec4 c=tint(color);
     if(metrics.z<.5) {
-        vec2 p=metrics.w>.5 ? mix(rect.xy,rect.zw,fract(uv)) : uv;
+        vec2 sampleUV = uv;
+        if(metrics.y>0.) {
+            // Extrapolated fragments use the edge colour, even on a repeating picture.
+            vec2 dx=dFdx(localPosition), dy=dFdy(localPosition);
+            vec2 slope=(dx*dFdx(uv)+dy*dFdy(uv))/max(dx*dx+dy*dy,vec2(1e-12));
+            vec2 inset=min(effects.zw*.5,vec2(.001));
+            sampleUV+=slope*(clamp(localPosition,inset,effects.zw-inset)-localPosition);
+        }
+        vec2 p=metrics.w>.5 ? mix(rect.xy,rect.zw,fract(sampleUV)) : sampleUV;
         // The sliced UVs stretch independently, but the sampling footprint follows the borders.
         if(metrics.z<0)
             outputColor=textureGrad(image,p,dFdx(borderUV),dFdy(borderUV))*c;
         else
             outputColor=texture(image,p)*c;
+        if(metrics.y>0.)
+            outputColor=shaped(outputColor);
     } else {
         float range=msdfScreenPixelRange(uv,vec2(textureSize(image,0)),metrics.x);
         float pixelsPerEm=range*metrics.y/metrics.x;
@@ -207,41 +245,82 @@ void main() {
         g.Instance = ui.Instance;
         std::vector<Vertex>                                 vertices;
         std::map<const Texture2D*, RH::Handle<RH::Sampler>> samplers;
-        auto                                                quad = [&](const UIRuntimeWidget&  w,
-                                                                       glm::vec4               box,
-                                                                       glm::vec4               uv,
-                                                                       glm::vec4               color,
-                                                                       RH::Handle<RH::Texture> texture,
-                                                                       RH::Handle<RH::Sampler> sampler,
-                                                                       glm::vec4               uvBounds,
-                                                                       glm::vec4               metrics = glm::vec4(0),
-                                                                       glm::vec4               outline = glm::vec4(0),
-                                                                       glm::vec4               shadow  = glm::vec4(0),
-                                                                       glm::vec4               effects = glm::vec4(0)) {
+        // Pictures reuse text effect fields, so shapes need neither extra attributes nor a batch key.
+        glm::vec4  shapeBox(0), radii(0), stroke(0);
+        float      width    = 0;
+        const auto setShape = [&](const UIShape& shape, glm::vec2 origin, glm::vec2 size) {
+            shapeBox = {origin, size};
+            radii    = shape.Radii(size, ui.Instance->PixelScale());
+            width    = shape.BorderWidth * ui.Instance->PixelScale();
+            stroke   = shape.BorderColor;
+        };
+        auto quad = [&](const UIRuntimeWidget&  w,
+                        glm::vec4               box,
+                        glm::vec4               uv,
+                        glm::vec4               color,
+                        RH::Handle<RH::Texture> texture,
+                        RH::Handle<RH::Sampler> sampler,
+                        glm::vec4               uvBounds,
+                        glm::vec4               metrics = glm::vec4(0),
+                        glm::vec4               outline = glm::vec4(0),
+                        glm::vec4               shadow  = glm::vec4(0),
+                        glm::vec4               effects = glm::vec4(0)) {
             auto clip = w.Clip;
             if (w.Data.Type == UIWidgetType::InputField)
                 clip = {glm::max(glm::vec2(clip), glm::vec2(w.Bounds)),
                         glm::min(glm::vec2(clip.z, clip.w), glm::vec2(w.Bounds.z, w.Bounds.w))};
-            if (!texture || box.x == box.z || box.y == box.w || clip.z <= clip.x || clip.w <= clip.y)
+            if ((w.Opacity <= 0 && (width > 0 || radii != glm::vec4(0))) || !texture || box.x == box.z ||
+                box.y == box.w || clip.z <= clip.x || clip.w <= clip.y)
                 return;
             if (g.Batches.empty() || g.Batches.back().Texture != texture || g.Batches.back().Sampler != sampler ||
                 g.Batches.back().Clip != clip)
                 g.Batches.push_back({texture, sampler, clip, uint32_t(vertices.size()), 0});
-            const glm::vec2 pos[] = {{box.x, box.y}, {box.z, box.y}, {box.z, box.w}, {box.x, box.w}};
-            const glm::vec2 tex[] = {{uv.x, uv.y}, {uv.z, uv.y}, {uv.z, uv.w}, {uv.x, uv.w}};
-            if (metrics.z > .5f)
+            const auto footprint = glm::vec2(metrics);
+            const bool shaped    = width > 0 || radii != glm::vec4(0);
+            if (shaped)
+            {
+                // Leave room for the outer half of the antialias ramp. Extend only outside edges of slices.
+                const glm::vec2 slope =
+                    (glm::vec2(uv.z, uv.w) - glm::vec2(uv)) / (glm::vec2(box.z, box.w) - glm::vec2(box));
+                for (int axis = 0; axis < 2; ++axis)
+                {
+                    const float pad =
+                        (ui.Screen ? 1.f : 2.f) / std::max(.001f, glm::length(glm::vec2(ui.Screen ? ui.Transform * w.Transform[axis] : w.Transform[axis])));
+                    if (box[axis] == shapeBox[axis])
+                    {
+                        box[axis] -= pad;
+                        uv[axis] -= pad * slope[axis];
+                    }
+                    if (box[axis + 2] == shapeBox[axis] + shapeBox[axis + 2])
+                    {
+                        box[axis + 2] += pad;
+                        uv[axis + 2] += pad * slope[axis];
+                    }
+                }
+                metrics.x = width;
+                metrics.y = w.Opacity;
+                outline   = radii;
+                shadow    = stroke;
+            }
+            else if (metrics.z > .5f)
                 metrics.w = w.Opacity; // Apply inherited opacity after composing text fill/effects.
             else
+            {
+                metrics.y = 0;
                 color.a *= w.Opacity;
+            }
+            const glm::vec2 pos[] = {{box.x, box.y}, {box.z, box.y}, {box.z, box.w}, {box.x, box.w}};
+            const glm::vec2 tex[] = {{uv.x, uv.y}, {uv.z, uv.y}, {uv.z, uv.w}, {uv.x, uv.w}};
             for (int i : {0, 1, 2, 2, 3, 0})
-                vertices.push_back({glm::vec2(w.Transform * glm::vec4(pos[i], 0, 1)),
-                                    tex[i],
-                                    color,
-                                    metrics.z < 0 ? glm::vec4(pos[i] * glm::vec2(metrics), 0, 0) : uvBounds,
-                                    metrics,
-                                    outline,
-                                    shadow,
-                                    effects});
+                vertices.push_back(
+                    {glm::vec2(w.Transform * glm::vec4(pos[i], 0, 1)),
+                     tex[i],
+                     color,
+                     metrics.z < 0 ? glm::vec4(pos[i] * footprint, 0, 0) : uvBounds,
+                     metrics,
+                     outline,
+                     shadow,
+                     shaped ? glm::vec4(pos[i] - glm::vec2(shapeBox), shapeBox.z, shapeBox.w) : effects});
             g.Batches.back().Count += 6;
             ++m_Stats.Quads;
         };
@@ -253,10 +332,12 @@ void main() {
             const auto  id       = !pictured          ? AssetID() :
                                    w.HasVisualTexture ? w.VisualTexture :
                                                         AssetID::FromString(UIProperty<std::string>(w.Data, "Texture", ""));
+            const auto shape = pictured && w.VisualState.empty() ? UIShape::Read(p) : w.Shape;
             if (panel && !id.IsValid())
             {
                 auto c = UIVec4(p["BackgroundColor"]) * w.Tint;
-                if (c.a > 0)
+                setShape(shape, {}, w.Size);
+                if (c.a > 0 || width > 0)
                     quad(w, {0, 0, w.Size.x, w.Size.y}, {0, 0, 1, 1}, c, m_White, m_WhiteSampler, {});
             }
             else if (pictured)
@@ -264,7 +345,7 @@ void main() {
                 const bool trackTexture = preview && id.IsValid();
                 const bool ready =
                     trackTexture && assets && assets->GetAssetManager().Request<TextureAsset>(id).IsReady();
-                auto image   = assets && id.IsValid() ? assets->GetTexture(id) : Ref<Texture2D>();
+                auto image = assets && id.IsValid() ? assets->GetTexture(id) : Ref<Texture2D>();
                 if (trackTexture)
                 {
                     preview->Dependencies.insert(id);
@@ -281,18 +362,20 @@ void main() {
                         cached = m_Renderer.GetDevice()->CreateSampler(image->GetSampling());
                     sampler = cached;
                 }
-                glm::vec2 texSize = image ? glm::vec2(image->GetWidth(), image->GetHeight()) : glm::vec2(1);
-                auto      uv    = UIVec4(p["UVRect"], {0, 0, 1, 1});
-                const auto color = UIVec4(p[panel ? "BackgroundColor" : "Color"], glm::vec4(1)) * w.Tint;
-                auto      mode = UIProperty<std::string>(w.Data, "DrawMode", "Simple");
+                glm::vec2  texSize = image ? glm::vec2(image->GetWidth(), image->GetHeight()) : glm::vec2(1);
+                auto       uv      = UIVec4(p["UVRect"], {0, 0, 1, 1});
+                const auto color   = UIVec4(p[panel ? "BackgroundColor" : "Color"], glm::vec4(1)) * w.Tint;
+                auto       mode    = UIProperty<std::string>(w.Data, "DrawMode", "Simple");
                 std::swap(uv.y, uv.w); // Image UVRect is min/max in the engine bottom-left texture convention.
-                glm::vec2 min(0), max = w.Size, source = texSize * glm::abs(glm::vec2(uv.z - uv.x, uv.w - uv.y));
+                glm::vec2 origin(0), endPoint = w.Size,
+                                     source = texSize * glm::abs(glm::vec2(uv.z - uv.x, uv.w - uv.y));
                 if (UIProperty<bool>(w.Data, "PreserveAspect", false) && source.x > 0 && source.y > 0)
                 {
                     auto size = source * std::min(w.Size.x / source.x, w.Size.y / source.y);
-                    min       = (w.Size - size) * .5f;
-                    max       = min + size;
+                    origin    = (w.Size - size) * .5f;
+                    endPoint  = origin + size;
                 }
+                setShape(shape, origin, endPoint - origin);
                 if (mode == "Sliced")
                 {
                     auto  b  = glm::max(UIVec4(p["Borders"]), glm::vec4(0));
@@ -300,10 +383,10 @@ void main() {
                           sy = b.y + b.w > source.y ? source.y / std::max(.001f, b.y + b.w) : 1;
                     b *= glm::vec4(sx, sy, sx, sy);
                     auto  border = b * ui.Instance->PixelScale();
-                    float fx     = std::min(1.f, (max.x - min.x) / std::max(.001f, border.x + border.z)),
-                          fy     = std::min(1.f, (max.y - min.y) / std::max(.001f, border.y + border.w));
-                    float x[]    = {min.x, min.x + border.x * fx, max.x - border.z * fx, max.x},
-                          y[]    = {min.y, min.y + border.y * fy, max.y - border.w * fy, max.y};
+                    float fx     = std::min(1.f, (endPoint.x - origin.x) / std::max(.001f, border.x + border.z)),
+                          fy     = std::min(1.f, (endPoint.y - origin.y) / std::max(.001f, border.y + border.w));
+                    float x[]    = {origin.x, origin.x + border.x * fx, endPoint.x - border.z * fx, endPoint.x},
+                          y[]    = {origin.y, origin.y + border.y * fy, endPoint.y - border.w * fy, endPoint.y};
                     float u[]    = {uv.x,
                                     uv.x + (uv.z - uv.x) * b.x / std::max(.001f, source.x),
                                     uv.z - (uv.z - uv.x) * b.z / std::max(.001f, source.x),
@@ -332,12 +415,14 @@ void main() {
                 }
                 else if (mode == "Tiled")
                 {
-                    auto repeat = (max - min) / glm::max(source * ui.Instance->PixelScale(), glm::vec2(.001f));
-                    quad(w, {min, max}, {0, 0, repeat.x, repeat.y}, color, texture, sampler, uv, {0, 0, 0, 1});
+                    auto repeat = (endPoint - origin) / glm::max(source * ui.Instance->PixelScale(), glm::vec2(.001f));
+                    quad(w, {origin, endPoint}, {0, 0, repeat.x, repeat.y}, color, texture, sampler, uv, {0, 0, 0, 1});
                 }
                 else
-                    quad(w, {min, max}, uv, color, texture, sampler, uv);
+                    quad(w, {origin, endPoint}, uv, color, texture, sampler, uv);
             }
+            width = 0;
+            radii = glm::vec4(0);
             if (w.Data.Type == UIWidgetType::Text || w.Data.Type == UIWidgetType::InputField)
             {
                 auto style = UITextStyle(w.Data, ui.Instance->PixelScale());
@@ -487,8 +572,9 @@ void main() {
             glm::vec2 min(0), max(viewport);
             if (ui.Screen)
             {
-                min = glm::clamp(glm::floor(glm::vec2(b.Clip)), min, max);
-                max = glm::clamp(glm::ceil(glm::vec2(b.Clip.z, b.Clip.w)), min, max);
+                const glm::vec2 scale(ui.Transform[0][0], ui.Transform[1][1]);
+                min = glm::clamp(glm::floor(glm::vec2(b.Clip) * scale), min, max);
+                max = glm::clamp(glm::ceil(glm::vec2(b.Clip.z, b.Clip.w) * scale), min, max);
             }
             commands.SetScissor({int32_t(min.x), int32_t(min.y), uint32_t(max.x - min.x), uint32_t(max.y - min.y)});
             commands.Draw(b.Count, 1, b.First);

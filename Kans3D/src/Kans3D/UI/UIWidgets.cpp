@@ -180,6 +180,33 @@ namespace Kans
     {
         UpdateInteraction(seconds, hover, press, focus, false, nullptr);
     }
+    UIShape UIShape::Read(const YAML::Node& properties, const YAML::Node& state)
+    {
+        const auto field = [&](const char* key) {
+            if (state && state[key])
+                return state[key];
+            return properties[key];
+        };
+        UIShape shape;
+        if (const YAML::Node mode = field("CornerMode"); mode && mode.as<std::string>() == "HalfHeight")
+            shape.HalfHeight = 1;
+        else
+            shape.CornerRadius = glm::max(UIVec4(field("CornerRadius")), glm::vec4(0));
+        if (const YAML::Node width = field("BorderWidth"))
+            shape.BorderWidth = std::max(0.f, width.as<float>());
+        shape.BorderColor = UIVec4(field("BorderColor"), glm::vec4(1));
+        return shape;
+    }
+
+    glm::vec4 UIShape::Radii(glm::vec2 size, float pixelScale) const
+    {
+        auto r = CornerRadius * pixelScale + glm::vec4(HalfHeight * size.y * .5f);
+        const float horizontal = std::max(r.x + r.y, r.w + r.z);
+        const float vertical = std::max(r.x + r.w, r.y + r.z);
+        return r * std::min(horizontal > size.x ? size.x / horizontal : 1.f,
+                            vertical > size.y ? size.y / vertical : 1.f);
+    }
+
     void UIInstance::ApplyStaticVisualState(const UIStateOverride* state)
     {
         UpdateInteraction(0, {}, {}, {}, true, state);
@@ -224,8 +251,13 @@ namespace Kans
                     const YAML::Node states = p["States"];
                     const YAML::Node style  = states ? states[state] : YAML::Node(YAML::NodeType::Undefined);
                     auto             target = style && style["Color"] ? UIVec4(style["Color"]) : glm::vec4(1);
-                    if (state != w.VisualState || target != w.FadeTo)
+                    const auto shape = UIShape::Read(p, style);
+                    if (state != w.VisualState || target != w.FadeTo ||
+                        shape.CornerRadius != w.ShapeTo.CornerRadius || shape.HalfHeight != w.ShapeTo.HalfHeight ||
+                        shape.BorderWidth != w.ShapeTo.BorderWidth || shape.BorderColor != w.ShapeTo.BorderColor)
                     {
+                        w.ShapeFrom = w.VisualState.empty() ? UIShape::Read(p) : w.Shape;
+                        w.ShapeTo = shape;
                         w.VisualState = state;
                         w.FadeFrom    = w.Tint;
                         w.FadeTo      = target;
@@ -233,6 +265,7 @@ namespace Kans
                     }
                     if (snap)
                     {
+                        w.Shape = w.ShapeFrom = w.ShapeTo;
                         w.Tint = w.FadeFrom = w.FadeTo;
                         w.FadeTime          = 0;
                     }
@@ -240,8 +273,12 @@ namespace Kans
                     {
                         w.FadeTime += std::max(0.f, seconds);
                         float duration = UIProperty<float>(w.Data, "TransitionDuration", 0);
-                        w.Tint =
-                            glm::mix(w.FadeFrom, w.FadeTo, duration > 0 ? std::min(1.f, w.FadeTime / duration) : 1.f);
+                        const float t = duration > 0 ? std::min(1.f, w.FadeTime / duration) : 1.f;
+                        w.Tint = glm::mix(w.FadeFrom, w.FadeTo, t);
+                        w.Shape.CornerRadius = glm::mix(w.ShapeFrom.CornerRadius, w.ShapeTo.CornerRadius, t);
+                        w.Shape.HalfHeight = glm::mix(w.ShapeFrom.HalfHeight, w.ShapeTo.HalfHeight, t);
+                        w.Shape.BorderWidth = glm::mix(w.ShapeFrom.BorderWidth, w.ShapeTo.BorderWidth, t);
+                        w.Shape.BorderColor = glm::mix(w.ShapeFrom.BorderColor, w.ShapeTo.BorderColor, t);
                     }
                     if (w.Data.Type == UIWidgetType::Slider)
                     {
