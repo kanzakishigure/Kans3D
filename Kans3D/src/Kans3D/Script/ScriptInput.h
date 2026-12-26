@@ -3,12 +3,14 @@
 #include <optional>
 #include <string>
 #include <glm/glm.hpp>
+#include "Kans3D/UI/UIInput.h"
 #include "ScriptInterop.h"
 
 namespace Kans
 {
     class Event;
     class Scene;
+    class UIContext;
     struct UIInputState;
     // The mouse as scripts see it this frame. Positions are game-view pixels (Y down, origin at the
     // view's top-left); Delta is the change since the previous frame; Scroll is this frame's wheel
@@ -23,12 +25,10 @@ namespace Kans
     // feeds one mouse frame per update before scripts run.
     namespace ScriptInput
     {
-        struct Pad
-        {
-            bool      Connected = false;
-            uint16_t  Buttons   = 0;
-            glm::vec2 Left {}, Right {}, Triggers {};
-        };
+        using Pad = UIPad;
+        void Prepare(UIInputState&, const Pad* simulated = nullptr);
+        void Suspend();
+        void Route(const UIContext&);
         using Provider = Pad (*)(int);
         void                    SetProvider(Provider);
         void                    WindowEvent(Event&);

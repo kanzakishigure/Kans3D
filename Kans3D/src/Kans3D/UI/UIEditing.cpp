@@ -181,7 +181,7 @@ namespace Kans
         }
         bool multiline = UIProperty<bool>(w->Data, "Multiline", false);
         bool enter     = input.Submit || key(KeyCode::Enter) || key(KeyCode::KPEnter);
-        if (enter && multiline)
+        if (enter && multiline && !input.Submit)
             typed += U'\n';
         if (!typed.empty())
         {
@@ -256,7 +256,7 @@ namespace Kans
             SetValue(t, YAML::Node(text));
             w->CaretTime = 0;
         }
-        if (enter && !multiline)
+        if (enter && (!multiline || input.Submit))
         {
             Emit(t, UIEventType::Submitted);
             w->EditOriginal = text;

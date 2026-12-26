@@ -110,6 +110,10 @@ namespace Kans
         UIContext&        UI() { return m_UI; }
         const UIContext&  UI() const { return m_UI; }
         const UIViewport& GetUIViewport() const { return m_UIViewport; }
+        void              SyncScreens();
+        bool              PushScreen(UUID);
+        bool              PopScreen();
+        void              FlushScreens();
         void              UpdateUI(const UIInputState&, const UIViewport&, float seconds);
 
         void       OnViewportResize(uint32_t width, uint32_t height);

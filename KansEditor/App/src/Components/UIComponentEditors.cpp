@@ -1,5 +1,7 @@
 #include <imgui.h>
+#include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Components.h"
+#include "Kans3D/Scene/Scene.h"
 #include "Kans3D/UI/UIComponents.h"
 #include "ComponentEditors.h"
 #include "UI/EditorIcons.h"
@@ -17,6 +19,47 @@ namespace Kans::ComponentEditors
             changed |= ui.AssetPicker("UI", AssetType::UI, c.UI);
             changed |= PropertyGrid::Checkbox("Visible", c.Visible, &defaults.Visible);
             changed |= PropertyGrid::Int("Sort order", c.SortOrder, -1000, 1000, &defaults.SortOrder);
+            const char* modes[] {"Overlay", "Screen", "Modal"};
+            int         mode        = int(c.Mode);
+            const int   defaultMode = int(defaults.Mode);
+            if (PropertyGrid::Combo("Mode", modes, 3, mode, &defaultMode))
+            {
+                c.Mode  = UIScreenMode(mode);
+                changed = true;
+            }
+            if (PropertyGrid::Row("Initial focus", nullptr, !c.InitialFocus.empty()))
+            {
+                auto scene    = ui.GetScene();
+                auto instance = scene ? scene->GetRenderWorld().GetUIInstance(entity) : nullptr;
+                bool missing  = !c.InitialFocus.empty() && instance && !instance->Find(c.InitialFocus);
+                auto label    = c.InitialFocus.empty() ? std::string("Automatic") : c.InitialFocus;
+                if (missing)
+                    label += " (missing)";
+                ImGui::SetNextItemWidth(-FLT_MIN);
+                if (ImGui::BeginCombo("##initialFocus", label.c_str()))
+                {
+                    if (ImGui::Selectable("Automatic", c.InitialFocus.empty()))
+                    {
+                        c.InitialFocus.clear();
+                        changed = true;
+                    }
+                    auto list = [&](auto&& self, const auto& nodes) -> void {
+                        for (auto& w : nodes)
+                        {
+                            if (w.Interactable && ImGui::Selectable(w.Path.c_str(), w.Path == c.InitialFocus))
+                            {
+                                c.InitialFocus = w.Path;
+                                changed        = true;
+                            }
+                            self(self, w.Children);
+                        }
+                    };
+                    if (instance)
+                        list(list, instance->Widgets());
+                    ImGui::EndCombo();
+                }
+            }
+            changed |= PropertyGrid::Checkbox("Close on back", c.CloseOnBack, &defaults.CloseOnBack);
             PropertyGrid::EndGroup();
         }
         if (changed)

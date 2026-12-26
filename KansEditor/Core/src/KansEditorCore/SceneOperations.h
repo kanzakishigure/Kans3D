@@ -50,6 +50,7 @@ namespace Kans
         static Json NewScript(const std::filesystem::path& project, const Json& args);
         static Json BuildReport(const ScriptBuild::Result& build, bool loaded, const std::string& error, Scene* scene = nullptr);
         static Json PlayState(const ScenePlaySession& play, const std::string& scene);
+        static Json UIStack(ScenePlaySession& play, const Json& args);
         static Json Input(ScenePlaySession& play, const Json& args, std::shared_ptr<void> owner);
         static Json Observe(ScenePlaySession& play, Scene& scene, const std::string& initial,
                             const std::string& op, const Json& args, Json* pending = nullptr);

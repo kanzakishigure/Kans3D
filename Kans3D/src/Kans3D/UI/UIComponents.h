@@ -3,15 +3,25 @@
 #include "Kans3D/Text/TextComponent.h"
 namespace Kans
 {
+    enum class UIScreenMode
+    {
+        Overlay,
+        Screen,
+        Modal
+    };
     struct UIScreenComponent
     {
         AssetID UI;
         int     SortOrder = 0;
         bool    Visible   = true;
+        UIScreenMode Mode      = UIScreenMode::Overlay;
+        std::string  InitialFocus;
+        bool         CloseOnBack = true;
     };
     inline bool operator==(const UIScreenComponent& a, const UIScreenComponent& b)
     {
-        return a.UI == b.UI && a.SortOrder == b.SortOrder && a.Visible == b.Visible;
+        return a.UI == b.UI && a.SortOrder == b.SortOrder && a.Visible == b.Visible && a.Mode == b.Mode &&
+               a.InitialFocus == b.InitialFocus && a.CloseOnBack == b.CloseOnBack;
     }
     inline bool operator!=(const UIScreenComponent& a, const UIScreenComponent& b) { return !(a == b); }
     struct UIWorldComponent

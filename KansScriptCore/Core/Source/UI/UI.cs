@@ -5,6 +5,11 @@ using Kans.Interop;
 
 namespace Kans
 {
+    public enum UIInputDevice
+    {
+        KeyboardMouse,
+        Gamepad
+    }
     public enum UIEventType { PointerEnter, PointerExit, PointerDown, PointerUp, Clicked, DragBegin, Drag, DragEnd, Scroll, Focused, Blurred, Changed, Submitted, Cancelled }
     public sealed class UIEvent
     {
@@ -102,7 +107,9 @@ namespace Kans
             s_Events = events.AsReadOnly();
             // Freeze listeners for the whole drain; additions start next frame. Removals take effect immediately.
             var subscriptions = s_Subscriptions.Snapshot();
+            bool awaitingCancel = events.Exists(e => e.Type == UIEventType.Cancelled);
             foreach (var e in events)
+            {
                 foreach (var node in subscriptions)
                 {
                     var s = node.Value;
@@ -120,6 +127,40 @@ namespace Kans
                     catch (OperationCanceledException) { }
                     catch (Exception ex) { Log.Error($"UI handler exception entity={s.Widget.EntityID} path={e.Path}: {ex}"); }
                 }
+                if (e.Type == UIEventType.Cancelled)
+                    awaitingCancel = false;
+                if (!awaitingCancel)
+                    ScreenValue(10);
+            }
+        }
+        private static long ScreenValue(int operation)
+        {
+            PropertyValue value = default;
+            if (!Playing)
+                return 0;
+            Properties.Check(InternalCalls.Api.UIUtility(operation, null, &value), "UI screen");
+            return value.Integer;
+        }
+        public static UIInputDevice CurrentDevice => (UIInputDevice)ScreenValue(6);
+        public static UIScreenComponent? TopScreen
+        {
+            get
+            {
+                ulong id = unchecked((ulong)ScreenValue(7));
+                return id == 0 ? null : new Entity(id).GetComponent<UIScreenComponent>();
+            }
+        }
+        public static bool Push(UIScreenComponent screen)
+        {
+            ArgumentNullException.ThrowIfNull(screen);
+            WidgetAddress address = new() { Entity = screen.Entity.ID, Screen = 1 };
+            PropertyValue value = default;
+            return Playing && InternalCalls.Api.UIUtility(8, &address, &value) > 0;
+        }
+        public static bool Pop()
+        {
+            PropertyValue value = default;
+            return Playing && InternalCalls.Api.UIUtility(9, null, &value) > 0;
         }
         public static UIWidget? Focused
         {

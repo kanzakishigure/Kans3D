@@ -20,6 +20,13 @@ namespace Kans
             return p.x >= 0 && p.y >= 0 && p.x < Pixels().x && p.y < Pixels().y;
         }
     };
+    struct UIPad
+    {
+        bool      Connected = false;
+        uint16_t  Buttons   = 0;
+        glm::vec2 Left {}, Right {}, Triggers {};
+        uint16_t  Down = 0, Up = 0;
+    };
     struct UIInputState
     {
         glm::vec2 Pointer {0}, Scroll {0}; // Pointer is already in game-view pixels unless Process gets a viewport.
@@ -31,6 +38,9 @@ namespace Kans
         bool                Shift = false, Control = false, Alt = false, Super = false;
         // Applications can fill these from a gamepad. Keyboard maps to the same intents in UIContext.
         bool Up = false, Down = false, Left = false, Right = false, Submit = false, Cancel = false;
+        std::array<UIPad, 4> Pads {};
+        bool                 Sampled = false, Baseline = false;
+        void                 Modifiers();
         void Feed(Event&);
         // Keep held state and modifiers while clearing per-frame edges/deltas/intents.
         void NextFrame();

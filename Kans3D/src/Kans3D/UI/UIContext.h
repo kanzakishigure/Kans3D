@@ -1,7 +1,9 @@
 #pragma once
 #include <functional>
 #include <map>
+#include <optional>
 #include "Kans3D/Core/UUID.h"
+#include "UIComponents.h"
 #include "UIInput.h"
 #include "UIInstance.h"
 namespace Kans
@@ -49,6 +51,11 @@ namespace Kans
         UIWidgetType WidgetType =
             UIWidgetType::Panel; // Snapshot the payload type before listeners can rebuild/remove it.
     };
+    enum class UIInputDevice
+    {
+        KeyboardMouse,
+        Gamepad
+    };
     class UIContext
     {
     public:
@@ -95,8 +102,53 @@ namespace Kans
         }
         float DragThreshold = 5;
         void  Reset();
+        UUID          TopScreen() const { return m_Stack.empty() ? UUID(0) : m_Stack.back().ID; }
+        bool          Modal() const { return !m_Stack.empty() && m_Stack.back().Modal; }
+        int           Rank(UUID) const;
+        UIInputDevice Device() const { return m_Device; }
+        struct Entry
+        {
+            UUID     ID;
+            bool     Modal;
+            UITarget Saved;
+        };
+        const std::vector<Entry>& Stack() const { return m_Stack; }
+        void                      Suspend();
+        bool                      ConsumedNavigation = false, ConsumedSubmit = false, ConsumedBack = false;
+        bool                      BlockGame = false;
 
     private:
+        friend class Scene;
+        struct Command
+        {
+            UUID ID;
+            bool Push;
+        };
+        std::vector<Command>              m_Commands;
+        std::vector<Entry>                m_Stack;
+        std::vector<std::pair<int, UUID>> m_Additions;
+        UITarget                          m_BaseFocus, m_Restore;
+        std::string                       m_Initial;
+        bool                              m_Close = true, m_Changed = false, m_Entering = false;
+        struct DirectionState
+        {
+            int  Direction = 0;
+            bool Engaged = false, Blocked = false, Active = false;
+        };
+        std::array<DirectionState, 4> m_Directions {};
+        int                           m_Owner  = -1;
+        double                        m_Repeat = 0;
+        void                          PadInput(UIInputState&, float);
+        UIInputDevice                 m_Device = UIInputDevice::KeyboardMouse;
+        std::optional<glm::vec2>      m_PointerOrigin;
+        std::vector<const ViewUI*>    m_Order;
+        struct Hit
+        {
+            const ViewUI* UI;
+            glm::vec2     Point;
+            float         Distance;
+        };
+        std::vector<Hit>                        m_Hits;
         UIRuntimeWidget*             Resolve(const UITarget&) const;
         void                         Emit(const UITarget&, UIEventType, glm::vec2 position = {}, glm::vec2 delta = {});
         void                         Activate(const UITarget&);

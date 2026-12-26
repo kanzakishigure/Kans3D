@@ -36,7 +36,10 @@ namespace Kans
                 break;
             }
             case EventType::KeyPressed: {
-                auto k = static_cast<KeyPressedEvent&>(e).GetKeyCode();
+                auto& key = static_cast<KeyPressedEvent&>(e);
+                auto  k   = key.GetKeyCode();
+                if (key.GetRepeatCount() && !Keys.count(k))
+                    break;
                 KeyDown.insert(k);
                 Keys.insert(k);
                 break;
@@ -50,6 +53,10 @@ namespace Kans
             default:
                 break;
         }
+        Modifiers();
+    }
+    void UIInputState::Modifiers()
+    {
         Shift   = Keys.count(KeyCode::LeftShift) || Keys.count(KeyCode::RightShift);
         Control = Keys.count(KeyCode::LeftControl) || Keys.count(KeyCode::RightControl);
         Alt     = Keys.count(KeyCode::LeftAlt) || Keys.count(KeyCode::RightAlt);
@@ -57,6 +64,8 @@ namespace Kans
     }
     void UIInputState::NextFrame()
     {
+        Sampled = Baseline = false;
+        Pads               = {};
         ButtonDown.fill(false);
         ButtonUp.fill(false);
         KeyDown.clear();

@@ -277,17 +277,15 @@ namespace Kans
         for (auto& w : m_Widgets)
             Measure(w, canvas, fonts, fontsByID);
         bool layoutAgain = false;
-        std::function<void(
-            std::vector<UIRuntimeWidget>&, glm::vec2, const glm::mat4&, glm::vec4, float, bool, bool, bool)>
-            resolve;
-        resolve = [&](auto&            nodes,
-                      glm::vec2        parent,
-                      const glm::mat4& matrix,
-                      glm::vec4        clip,
-                      float            opacity,
-                      bool             visible,
-                      bool             enabled,
-                      bool             parentDirty) {
+        auto resolve     = [&](auto&&                        self,
+                               std::vector<UIRuntimeWidget>& nodes,
+                               glm::vec2                     parent,
+                               const glm::mat4&              matrix,
+                               glm::vec4                     clip,
+                               float                         opacity,
+                               bool                          visible,
+                               bool                          enabled,
+                               bool                          parentDirty) -> void {
             for (auto& w : nodes)
             {
                 if (w.MeasureDirty)
@@ -353,7 +351,8 @@ namespace Kans
                 w.Clip    = clip;
                 w.Visible = visible && w.Data.Visible;
                 w.Enabled = enabled && w.Data.Enabled;
-                w.Opacity = opacity * UIProperty<float>(w.Data, "Opacity", 1);
+                const bool hasProperties = w.Data.Properties.size() != 0;
+                w.Opacity                = hasProperties ? opacity * UIProperty<float>(w.Data, "Opacity", 1) : opacity;
                 if (w.Data.Type == UIWidgetType::Text || w.Data.Type == UIWidgetType::InputField)
                 {
                     auto id   = AssetID::FromString(UIProperty<std::string>(w.Data, "Font", ""));
@@ -411,8 +410,8 @@ namespace Kans
                     w.TextScroll.y = std::min(w.TextScroll.y, std::max(0.f, caret.y - w.Text.SizeUsed));
                 }
                 auto childClip = w.Clip;
-                if (UIProperty<bool>(w.Data, "ClipChildren", false) || w.Data.Type == UIWidgetType::ScrollView ||
-                    w.Data.Type == UIWidgetType::InputField)
+                if ((hasProperties && UIProperty<bool>(w.Data, "ClipChildren", false)) ||
+                    w.Data.Type == UIWidgetType::ScrollView || w.Data.Type == UIWidgetType::InputField)
                     childClip = {glm::max(glm::vec2(w.Clip), glm::vec2(w.Bounds)),
                                  glm::min(glm::vec2(w.Clip.z, w.Clip.w), glm::vec2(w.Bounds.z, w.Bounds.w))};
                 auto childMatrix = w.Transform;
@@ -460,7 +459,7 @@ namespace Kans
                         }
                     }
                 }
-                resolve(w.Children, w.Size, childMatrix, childClip, w.Opacity, w.Visible, w.Enabled, rectDirty);
+                self(self, w.Children, w.Size, childMatrix, childClip, w.Opacity, w.Visible, w.Enabled, rectDirty);
             }
         };
         // Width allocation can change wrapped text's preferred height. Propagate that constraint
@@ -470,11 +469,12 @@ namespace Kans
             layoutAgain = false;
             for (auto& root : m_Widgets)
                 Measure(root, canvas, fonts, fontsByID);
-            resolve(m_Widgets,
+            resolve(resolve,
+                    m_Widgets,
                     m_CanvasRoot.Size,
                     glm::translate(glm::mat4(1), glm::vec3(canvasPosition, 0)),
                     {0, 0, canvas.x, canvas.y},
-                    UIProperty<float>(m_CanvasRoot.Data, "Opacity", 1),
+                    m_CanvasRoot.Data.Properties.size() ? UIProperty<float>(m_CanvasRoot.Data, "Opacity", 1) : 1.f,
                     m_CanvasRoot.Data.Visible,
                     m_CanvasRoot.Data.Enabled,
                     m_Dirty);

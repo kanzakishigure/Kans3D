@@ -659,14 +659,17 @@ namespace Kans
                 it = m_UIRecords.erase(it);
             else
                 ++it;
+        m_Scene->SyncScreens();
         for (auto handle : m_Scene->m_Registry.view<UIScreenComponent, IDComponent>())
         {
             Entity e {handle, m_Scene};
             auto&  c = e.GetComponent<UIScreenComponent>();
             if (!c.Visible || hidden.count(e.GetUUID()) || !m_Scene->IsEntityActive(e))
                 continue;
-            if (auto instance = GetUIInstance(e))
-                result.push_back({instance, glm::mat4(1), true, true, true, c.SortOrder, e.GetUUID(), {}});
+            int rank = m_Scene->UI().Rank(e.GetUUID());
+            if (rank >= 0)
+                if (auto instance = GetUIInstance(e))
+                    result.push_back({instance, glm::mat4(1), true, true, true, c.SortOrder, e.GetUUID(), {}, rank});
         }
         for (auto handle : m_Scene->m_Registry.view<UIWorldComponent, TransformComponent, IDComponent>())
         {
@@ -698,6 +701,8 @@ namespace Kans
             }
         }
         std::stable_sort(result.begin(), result.end(), [](auto& a, auto& b) {
+            if (a.StackRank != b.StackRank)
+                return a.StackRank < b.StackRank;
             return a.SortOrder != b.SortOrder ? a.SortOrder < b.SortOrder : a.EntityID < b.EntityID;
         });
         return result;

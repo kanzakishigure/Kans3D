@@ -1,9 +1,4 @@
-#include "../CaptureControls.h"
-#include "UI/AssetChoiceRow.h"
 #include "UIDesignerPanel.h"
-#include "UIStyleValue.h"
-#include "Kans3D/UI/UIStyleEdits.h"
-#include "Kans3D/UI/Import/UIImporter.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
@@ -12,15 +7,22 @@
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/ImGui/EditorTheme.h"
-#include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Renderer/RenderView.h"
 #include "Kans3D/Renderer/RenderWorld.h"
-#include "Kans3D/Text/FontSystem.h"
+#include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/Scene/SceneFields.h"
+#include "Kans3D/Text/FontSystem.h"
+#include "Kans3D/UI/Import/UIImporter.h"
+#include "Kans3D/UI/UINavigation.h"
+#include "Kans3D/UI/UIStyleEdits.h"
+#include "../CaptureControls.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
+#include "UI/AssetChoiceRow.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
+#include "UIStyleValue.h"
 
 namespace Kans
 {
@@ -207,6 +209,46 @@ namespace Kans
         return ImGui::GetCurrentContext() ? ImGui::GetActiveID() : 0u;
     }
 
+    static void UpdateWidgetLinks(UIData& data, const UIWidget& target, const std::string& original, bool deleting)
+    {
+        std::string path;
+        auto        locate = [&](auto&& self, const auto& nodes, const std::string& prefix) -> void {
+            for (const auto& w : nodes)
+            {
+                if (&w == &target)
+                    path = prefix + original;
+                else
+                    self(self, w.Children, prefix + w.Name + "/");
+            }
+        };
+        locate(locate, data.Widgets, "");
+        const auto replacement = path.substr(0, path.size() - original.size()) + target.Name;
+        auto       update      = [&](auto&& self, auto& nodes, const std::string& prefix) -> void {
+            for (auto& w : nodes)
+            {
+                auto rewrite = [&](const char* key, const std::string& root) {
+                    const bool content = w.Type == UIWidgetType::ScrollView && std::string_view(key) == "Content";
+                    auto value = UIProperty<std::string>(w, key, content ? "Content" : "");
+                    if (value.empty())
+                        return;
+                    const auto full = root + value;
+                    if (full == path || full.rfind(path + "/", 0) == 0)
+                        w.Properties[key] = deleting || target.Name.empty() ?
+                                                "" :
+                                                replacement.substr(root.size()) + full.substr(path.size());
+                };
+                for (auto key : {"NavUp", "NavDown", "NavLeft", "NavRight"})
+                    rewrite(key, "");
+                const auto childRoot = prefix + w.Name + "/";
+                if (path.rfind(childRoot, 0) == 0)
+                    for (auto key : {"Fill", "Check", "Handle", "Viewport", "Content", "Placeholder"})
+                        rewrite(key, childRoot);
+                self(self, w.Children, childRoot);
+            }
+        };
+        update(update, data.Widgets, "");
+    }
+
     void UIDesignerPanel::TrackEdits(bool finish)
     {
         if (!m_Loaded)
@@ -227,6 +269,27 @@ namespace Kans
             m_EditHolder = holder;
             m_Dirty      = text != m_SavedText;
             return;
+        }
+        // The committed snapshot still has the name from before typing began.
+        auto rename = [&](auto&& self, const auto& before, const auto& after) -> bool {
+            for (size_t i = 0; i < before.size() && i < after.size(); ++i)
+            {
+                if (before[i].ID != after[i].ID)
+                    continue;
+                if (before[i].Name != after[i].Name)
+                {
+                    UpdateWidgetLinks(m_Data, after[i], before[i].Name, false);
+                    return true;
+                }
+                if (self(self, before[i].Children, after[i].Children))
+                    return true;
+            }
+            return false;
+        };
+        if (rename(rename, m_Committed.Widgets, m_Data.Widgets))
+        {
+            m_LayoutDirty = true;
+            text          = DumpUISource(m_Data);
         }
         m_UndoStack.push_back(std::move(m_Committed));
         if (m_UndoStack.size() > MaxHistory)
@@ -572,6 +635,21 @@ namespace Kans
         UIWidget*              w        = Find(m_Selected, &siblings, &parent);
         if (!w)
             return false;
+        UpdateWidgetLinks(m_Data, *w, w->Name, true);
+        auto removed = [&](auto&& self, const UIWidget& node, uint64_t id) -> bool {
+            if (node.ID == id)
+                return true;
+            for (auto& child : node.Children)
+                if (self(self, child, id))
+                    return true;
+            return false;
+        };
+        auto& exposed = m_Data.Exposed;
+        exposed.erase(
+            std::remove_if(exposed.begin(),
+                           exposed.end(),
+                           [&](const UIExposedProperty& item) { return removed(removed, *w, item.WidgetID); }),
+            exposed.end());
         siblings->erase(siblings->begin() + (w - siblings->data()));
         m_Selected = parent ? parent->ID : 0;
         Changed();
@@ -1265,6 +1343,33 @@ namespace Kans
                 draw->AddRectFilled({c.x - handle, c.y - handle},
                                     {c.x + handle, c.y + handle},
                                     Color(c.x == b.x && c.y == b.y ? p.Accent : p.Text));
+            if (sel->Interactable)
+            {
+                ViewUI view;
+                view.Instance = m_Layout;
+                auto choices  = UINavigation::Collect({&view}, m_Resolution, glm::mat4(1));
+                for (auto& item : choices)
+                {
+                    if (item.Widget != sel)
+                        continue;
+                    for (auto axis : {glm::vec2(0, -1), glm::vec2(0, 1), glm::vec2(-1, 0), glm::vec2(1, 0)})
+                    {
+                        auto dest = UINavigation::Destination(choices, *sel, item.Center, axis);
+                        if (!dest)
+                            continue;
+                        auto from = ToScreen(item.Center);
+                        auto to   = ToScreen(dest->Center);
+                        draw->AddLine(from, to, Color(p.Accent), 2);
+                        draw->AddCircleFilled(to, 4, Color(p.Accent));
+                        draw->AddText({from.x + axis.x * 20, from.y + axis.y * 20},
+                                      Color(p.Text),
+                                      axis.y < 0 ? "U" :
+                                      axis.y > 0 ? "D" :
+                                      axis.x < 0 ? "L" :
+                                                   "R");
+                    }
+                }
+            }
             const auto&  r = sel->Data.Rect;
             const ImVec2 pivot {a.x + (b.x - a.x) * r.Pivot.x, a.y + (b.y - a.y) * r.Pivot.y};
             draw->AddCircle(pivot, handle * 1.2f, Color(p.Warning), 0, 2.0f);
@@ -1655,12 +1760,15 @@ namespace Kans
             if (!PropertyGrid::Row(key, hint, modified))
                 return;
             const bool gone = !current.empty() && std::find(list.begin(), list.end(), current) == list.end();
-            const auto shown = current.empty() ? std::string("(none)") : gone ? current + "  (no such widget)" : current;
+            const char* emptyLabel = std::string_view(key).substr(0, 3) == "Nav" ? "Automatic" : "(none)";
+            const auto  shown      = current.empty() ? std::string(emptyLabel) :
+                                     gone            ? current + "  (no such widget)" :
+                                                       current;
             ImGui::PushID(key);
             if (ImGui::BeginCombo("##part", shown.c_str(), ImGuiComboFlags_HeightLarge))
             {
                 Picker::Filter();
-                if (!*fallback && Picker::None("(none)", current.empty()))
+                if (!*fallback && Picker::None(emptyLabel, current.empty()))
                     SetControlProperty(key, YAML::Node(""));
                 for (const auto& path : list)
                     if (Picker::Matches(path) && Picker::Row(path.c_str(), path == current))
@@ -1888,9 +1996,7 @@ namespace Kans
         const auto selectable = [](const UIWidget& other) {
             return UIProperty<bool>(other, "Interactable", UIInteractive(other.Type));
         };
-        // The arrow keys move the value of a slider and the caret of an input field instead.
-        if (selectable(w) && w.Type != UIWidgetType::Slider && w.Type != UIWidgetType::InputField &&
-            PropertyGrid::BeginGroup("Navigation", nullptr, nullptr, false))
+        if (selectable(w) && PropertyGrid::BeginGroup("Navigation", nullptr, nullptr, false))
         {
             std::vector<std::string> list;
             const auto collect = [&](auto&& self, const std::vector<UIWidget>& widgets, const std::string& prefix) -> void {

@@ -335,6 +335,9 @@ namespace Kans
                     row[component][key] = value;
             };
             fill("TransformComponent", "Mobility", "Movable");
+            fill("UIScreenComponent", "Mode", 0);
+            fill("UIScreenComponent", "InitialFocus", "");
+            fill("UIScreenComponent", "CloseOnBack", true);
             if (row["GeometryCacheComponent"] && !row["GeometryCacheComponent"]["Payload"])
                 fill("GeometryCacheComponent", "Asset", AssetID {}.ToString());
             fill("PrefabInstanceComponent", "SceneryMobility", "Movable");
@@ -1771,6 +1774,7 @@ namespace Kans
 {"name":"frame_stats","description":"Game update CPU and available viewport GPU statistics over recent game seconds, up to 1800 frames.","access":"read","schema":{"type":"object","properties":{"seconds":{"type":"number"}},"required":[],"additionalProperties":false}},
 {"name":"log_read","description":"Read up to 200 log entries after since. Continue at position.","access":"read","schema":{"type":"object","properties":{"since":{"type":"integer"},"level":{"type":"string"},"source":{"type":"string"},"text":{"type":"string"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
 {"name":"capture","description":"Capture game camera as PNG with size WIDTHxHEIGHT, out path and up to eight times. Set fileOnly to omit embedded PNG data. Editor panels use panel only.","access":"read","schema":{"type":"object","properties":{"panel":{"type":"string"},"fileOnly":{"type":"boolean"},"size":{"type":"string"},"out":{"type":"string"},"times":{"type":"array"}},"required":[],"additionalProperties":false}},
+{"name":"ui_stack","description":"Push a screen by entity UUID or pop the top screen during Play.","access":"run","schema":{"type":"object","properties":{"action":{"type":"string","enum":["push","pop"]},"entity":{"type":"string"}},"required":["action"],"additionalProperties":false}},
 {"name":"input","description":"Queue events at relative game seconds. Use key, button, pointer, wheel, padButton, axis or action with optional mapping file, value, at and hold.","access":"run","schema":{"type":"object","properties":{"events":{"type":"array"}},"required":["events"],"additionalProperties":false}},
 {"name":"wait","description":"Step until a field compares true, exists changes, scene loads or seconds pass","access":"run","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"compare":{"type":"string"},"value":{},"exists":{"type":"boolean"},"scene":{"type":"string"},"log":{"type":"string"},"since":{"type":"integer"},"seconds":{"type":"number"},"timeout":{"type":"number"}},"required":[],"additionalProperties":false}},
 {"name":"watch","description":"Sample 1 to 16 entity and path pairs every interval seconds","access":"run","schema":{"type":"object","properties":{"values":{"type":"array"},"seconds":{"type":"number"},"interval":{"type":"number"}},"required":["values","seconds"],"additionalProperties":false}},
@@ -2072,10 +2076,50 @@ namespace Kans
 
     J SceneOperations::PlayState(const ScenePlaySession& play, const std::string& scene)
     {
-        return {{"active", play.IsActive()}, {"paused", play.GetState() == ScenePlaySession::State::Paused},
-                {"time", play.GetPlayTime()}, {"frame", play.GetFrameCount()},
+        J ui = {{"device", "KeyboardMouse"}, {"focus", nullptr}, {"stack", J::array()}, {"modal", false}};
+        if (auto current = play.ActiveScene())
+        {
+            const auto& context = current->UI();
+            if (context.Device() == UIInputDevice::Gamepad)
+                ui["device"] = "Gamepad";
+            ui["modal"] = context.Modal();
+            for (auto& entry : context.Stack())
+                ui["stack"].push_back(std::to_string(uint64_t(entry.ID)));
+            if (auto& focus = context.Focus(); focus)
+                ui["focus"] = {
+                    {"entity", std::to_string(uint64_t(focus.Entity))}, {"screen", focus.Screen}, {"path", focus.Path}};
+        }
+        return {{"ui", ui},
+                {"active", play.IsActive()},
+                {"paused", play.GetState() == ScenePlaySession::State::Paused},
+                {"time", play.GetPlayTime()},
+                {"frame", play.GetFrameCount()},
                 {"scene", play.GetLoadedScene().empty() ? scene : play.GetLoadedScene()},
-                {"updateError", play.GetLastUpdateError()}, {"loadError", play.GetLastLoadError()}};
+                {"updateError", play.GetLastUpdateError()},
+                {"loadError", play.GetLastLoadError()}};
+    }
+
+    J SceneOperations::UIStack(ScenePlaySession& play, const J& args)
+    {
+        Check("ui_stack", args, OperationAccess::Run);
+        Require(play.IsActive(), "Play stopped. Call play_start first");
+        auto& scene = *play.ActiveScene();
+        scene.SyncScreens();
+        const auto action = args.at("action").get<std::string>();
+        if (action == "push")
+        {
+            auto     id     = args.value("entity", std::string());
+            uint64_t number = 0;
+            auto     parsed = std::from_chars(id.data(), id.data() + id.size(), number);
+            Require(parsed.ec == std::errc {} && parsed.ptr == id.data() + id.size() && number &&
+                        scene.PushScreen(UUID(number)),
+                    "Choose the UUID of an active Screen or Modal");
+        }
+        else
+            Require(action == "pop" && scene.PopScreen(), "No screen to pop");
+        scene.FlushScreens();
+        auto top = uint64_t(scene.UI().TopScreen());
+        return {{"accepted", true}, {"top", top ? J(std::to_string(top)) : J(nullptr)}};
     }
 
     J SceneOperations::Input(ScenePlaySession& play, const J& args, std::shared_ptr<void> owner)
@@ -2137,8 +2181,16 @@ namespace Kans
                     else
                     {
                         auto text = key.get<std::string>();
-                        static const std::map<std::string, int> keys = {{"Space",32},{"Enter",257},{"Escape",256},
-                            {"Right",262},{"Left",263},{"Down",264},{"Up",265},{"Shift",340},{"Control",341}};
+                        static const std::map<std::string, int> keys = {{"Space", 32},
+                                                                        {"Tab", 258},
+                                                                        {"Enter", 257},
+                                                                        {"Escape", 256},
+                                                                        {"Right", 262},
+                                                                        {"Left", 263},
+                                                                        {"Down", 264},
+                                                                        {"Up", 265},
+                                                                        {"Shift", 340},
+                                                                        {"Control", 341}};
                         if (text.size() == 1)
                             event.Code = std::toupper(static_cast<unsigned char>(text[0]));
                         else if (keys.count(text))
@@ -2668,6 +2720,8 @@ namespace Kans
             }
             return WithLog(BuildReport(build, !BuildFailed, error, Documents.count(Selected) ? Documents.at(Selected).Current.get() : nullptr), LogPosition);
         }
+        if (name == "ui_stack")
+            return UIStack(Play, args);
         if (name == "input")
             return Input(Play, args, Lifetime);
         if (name == "watch" || name == "wait")

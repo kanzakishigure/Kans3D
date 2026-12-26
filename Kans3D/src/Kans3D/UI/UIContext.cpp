@@ -4,15 +4,13 @@
 #include <GLFW/glfw3.h>
 #include "Kans3D/Renderer/RenderView.h"
 #include "UICaret.h"
+#include "UINavigation.h"
 namespace Kans
 {
     namespace
     {
-        bool Inside(glm::vec2 p, glm::vec4 r) { return p.x >= r.x && p.y >= r.y && p.x < r.z && p.y < r.w; }
-        bool Selectable(const UIRuntimeWidget& w)
-        {
-            return w.Visible && w.Enabled && UIProperty<bool>(w.Data, "Interactable", UIInteractive(w.Data.Type));
-        }
+        bool      Inside(glm::vec2 p, glm::vec4 r) { return p.x >= r.x && p.y >= r.y && p.x < r.z && p.y < r.w; }
+        bool      Selectable(const UIRuntimeWidget& w) { return w.Visible && w.Enabled && w.Interactable; }
         glm::vec2 Local(const UIRuntimeWidget& w, glm::vec2 p)
         {
             return glm::vec2(glm::inverse(w.Transform) * glm::vec4(p, 0, 1));
@@ -22,6 +20,95 @@ namespace Kans
             return {ui.Instance, w.Path, w.Key, ui.EntityID, ui.Screen};
         }
     } // namespace
+    static bool
+    Center(const ViewUI& ui, const UIRuntimeWidget& w, glm::vec2& result, glm::vec2 pixels, const glm::mat4& vp)
+    {
+        if (!Selectable(w) || w.Size.x <= 0 || w.Size.y <= 0 || std::abs(glm::determinant(w.Transform)) < 1e-10f)
+            return false;
+        glm::vec2 lo = glm::max(glm::vec2(w.Bounds), glm::vec2(w.Clip));
+        glm::vec2 hi = glm::min(glm::vec2(w.Bounds.z, w.Bounds.w), glm::vec2(w.Clip.z, w.Clip.w));
+        if (!(hi.x > lo.x && hi.y > lo.y))
+            return false;
+        if (!ui.Screen)
+        {
+            auto a = lo, b = hi;
+            lo = pixels;
+            hi = {};
+            for (auto p : {a, b, glm::vec2(a.x, b.y), glm::vec2(b.x, a.y)})
+            {
+                auto q = vp * ui.Transform * glm::vec4(p, 0, 1);
+                if (!(q.w > 0 && std::abs(q.z) <= q.w))
+                    return false;
+                auto pixel = (glm::vec2(q.x, -q.y) / q.w + 1.f) * pixels * .5f;
+                lo         = glm::min(lo, pixel);
+                hi         = glm::max(hi, pixel);
+            }
+        }
+        lo     = glm::max(lo, glm::vec2(0));
+        hi     = glm::min(hi, pixels);
+        result = (lo + hi) * .5f;
+        return hi.x > lo.x && hi.y > lo.y;
+    }
+
+    std::vector<UINavigation::Choice>
+    UINavigation::Collect(const std::vector<const ViewUI*>& order, glm::vec2 pixels, const glm::mat4& vp)
+    {
+        std::vector<Choice> choices;
+        // Drawing may sort siblings independently of their authored Tab order.
+        std::vector<const UIRuntimeWidget*> tree;
+        auto                                visit = [&](auto&& self, const ViewUI& ui, const auto& nodes) -> void {
+            auto start = tree.size();
+            for (auto& item : nodes)
+                tree.push_back(&item);
+            std::sort(tree.begin() + start, tree.end(), [](auto a, auto b) { return a->TreeOrder < b->TreeOrder; });
+            for (size_t i = start; i < start + nodes.size(); ++i)
+            {
+                auto      w = tree[i];
+                glm::vec2 point;
+                if (Center(ui, *w, point, pixels, vp))
+                    choices.push_back({&ui, w, point});
+                self(self, ui, w->Children);
+            }
+            tree.resize(start);
+        };
+        for (auto ui : order)
+            visit(visit, *ui, ui->Instance->Widgets());
+        return choices;
+    }
+    const UINavigation::Choice* UINavigation::Destination(const std::vector<Choice>& choices,
+                                                          const UIRuntimeWidget&     widget,
+                                                          glm::vec2                  originCenter,
+                                                          glm::vec2                  axis)
+    {
+        const auto*   w  = &widget;
+        bool          up = axis.y < 0, down = axis.y > 0, left = axis.x < 0;
+        auto          name = UIProperty<std::string>(w->Data,
+                                                     up   ? "NavUp" :
+                                                     down ? "NavDown" :
+                                                     left ? "NavLeft" :
+                                                            "NavRight",
+                                                     "");
+        float         best = std::numeric_limits<float>::infinity();
+        const Choice* next = nullptr;
+        for (auto& item : choices)
+        {
+            if (item.Widget == w)
+                continue;
+            if (!name.empty() && item.Widget->Path == name && item.Surface->Instance->Find(w->Path) == w)
+            {
+                next = &item;
+                break;
+            }
+            auto  delta = item.Center - originCenter;
+            float score = glm::dot(delta, delta);
+            if (glm::dot(delta, axis) > .001f && score < best)
+            {
+                best = score;
+                next = &item;
+            }
+        }
+        return next;
+    }
     UIRuntimeWidget* UIContext::Resolve(const UITarget& t) const
     {
         auto i = t.Instance.lock();
@@ -41,11 +128,105 @@ namespace Kans
         }
         m_Events.push_back(std::move(e));
     }
+    void UIContext::Suspend()
+    {
+        m_Press = m_Hover = {};
+        m_Dragging = m_PointerOverUI = false;
+        m_Owner                      = -1;
+        m_Repeat                     = 0;
+        m_Directions                 = {};
+        m_PointerOrigin.reset();
+    }
+
+    void UIContext::PadInput(UIInputState& input, float seconds)
+    {
+        bool keyboard = !input.KeyDown.empty() || !input.Typed.empty();
+        bool mouse    = input.Scroll != glm::vec2(0) ||
+                        std::any_of(input.ButtonDown.begin(), input.ButtonDown.end(), [](bool value) { return value; });
+        if (!m_PointerOrigin)
+            m_PointerOrigin = input.Pointer;
+        if (glm::length(input.Pointer - *m_PointerOrigin) >= 3)
+        {
+            m_PointerOrigin = input.Pointer;
+            mouse           = true;
+        }
+        int winner = -1, move = 0;
+        for (int slot = 0; slot < 4; ++slot)
+        {
+            auto&       state     = m_Directions[slot];
+            const auto& pad       = input.Pads[slot];
+            auto        v         = pad.Left;
+            float       magnitude = glm::max(std::abs(v.x), std::abs(v.y));
+            state.Engaged         = magnitude >= (state.Engaged ? .35f : .55f);
+            bool active           = state.Engaged || glm::max(std::abs(pad.Right.x), std::abs(pad.Right.y)) >= .55f ||
+                                    glm::max(pad.Triggers.x, pad.Triggers.y) >= .55f;
+            if (!input.Baseline && (pad.Down || pad.Up || (active && !state.Active)))
+                m_Device = UIInputDevice::Gamepad;
+            state.Active  = active;
+            int bits      = (pad.Buttons | pad.Down) >> 11;
+            int x         = int(bool(bits & 2)) - int(bool(bits & 8));
+            int y         = int(bool(bits & 1)) - int(bool(bits & 4));
+            int direction = bits                           ? (y ? (y > 0 ? 1 : 3) :
+                                                              x ? (x > 0 ? 2 : 4) :
+                                                                  0) :
+                            !state.Engaged                 ? 0 :
+                            std::abs(v.y) >= std::abs(v.x) ? (v.y > 0 ? 1 : 3) :
+                                                             (v.x > 0 ? 2 : 4);
+            state.Blocked = direction && (input.Baseline || state.Blocked);
+            if (state.Blocked)
+                direction = 0;
+            bool fresh      = direction && state.Direction != direction;
+            state.Direction = direction;
+            if (winner < 0 && (fresh || (pad.Down & 3)))
+            {
+                winner = slot;
+                move   = fresh ? direction : 0;
+            }
+        }
+        if (keyboard || mouse)
+            m_Device = UIInputDevice::KeyboardMouse;
+        if (winner >= 0)
+        {
+            m_Owner  = winner;
+            m_Repeat = .40;
+            if (!keyboard)
+            {
+                input.Submit |= bool(input.Pads[winner].Down & 1);
+                input.Cancel |= bool(input.Pads[winner].Down & 2);
+            }
+        }
+        else if (m_Owner >= 0)
+        {
+            int direction = m_Directions[m_Owner].Direction;
+            if (!direction)
+                m_Owner = -1;
+            else if ((m_Repeat -= seconds) <= 1e-7)
+            {
+                move     = direction;
+                m_Repeat = m_Repeat <= -.1 ? .1 : m_Repeat + .1;
+            }
+        }
+        if (!keyboard)
+        {
+            input.Up |= move == 1;
+            input.Right |= move == 2;
+            input.Down |= move == 3;
+            input.Left |= move == 4;
+        }
+    }
+
     void UIContext::Reset()
     {
-        m_Focus = {};
-        m_Hover = {};
-        m_Press = {};
+        Suspend();
+        m_Device = UIInputDevice::KeyboardMouse;
+        m_Commands.clear();
+        m_Stack.clear();
+        m_BaseFocus = m_Restore = {};
+        m_Initial.clear();
+        m_Changed = m_Entering = BlockGame = false;
+        m_Focus                            = {};
+        m_Hover                            = {};
+        m_Press                            = {};
         m_Events.clear();
         m_Dragging      = false;
         m_PointerOverUI = false;
@@ -55,11 +236,18 @@ namespace Kans
         if (t)
         {
             auto w = Resolve(t);
-            if (!w || !Selectable(*w))
+            if (!w || !Selectable(*w) || (!m_Stack.empty() && (!t.Screen || t.Entity != TopScreen())))
                 return false;
         }
         if (t == m_Focus)
+        {
+            if (auto current = Resolve(t); current && !current->Editing)
+            {
+                current->EditOriginal = UIProperty<std::string>(current->Data, "Text", "");
+                current->Editing      = true;
+            }
             return true;
+        }
         if (auto old = Resolve(m_Focus))
             old->Editing = false;
         Emit(m_Focus, UIEventType::Blurred);
@@ -184,16 +372,54 @@ namespace Kans
             w->Anchor = w->Caret;
         w->CaretTime = 0;
     }
-    void UIContext::Process(const UIInputState&        input,
+    void UIContext::Process(const UIInputState&        source,
                             const std::vector<ViewUI>& uis,
                             glm::vec2                  pixels,
                             const glm::mat4&           vp,
                             float                      seconds)
     {
         m_Events.clear();
-        std::vector<const ViewUI*> order;
+        ConsumedNavigation = ConsumedSubmit = ConsumedBack = false;
+        // Avoid copying the keyboard sets on idle frames. Pad intents are the only
+        // synthesized input and are local to this dispatch.
+        std::optional<UIInputState> mapped;
+        const bool                  padUse = std::any_of(source.Pads.begin(), source.Pads.end(), [](const UIPad& pad) {
+            return pad.Down || pad.Up || pad.Buttons || pad.Left != glm::vec2(0) || pad.Right != glm::vec2(0) ||
+                   pad.Triggers != glm::vec2(0);
+        });
+        if (source.Baseline || m_Changed)
+            Suspend();
+        if (!source.GameFocused)
+        {
+            Suspend();
+            mapped.emplace();
+            mapped->PointerInside = false;
+            mapped->GameFocused   = false;
+        }
+        else if (padUse || m_Changed || m_Owner >= 0 || !m_PointerOrigin || source.Pointer != *m_PointerOrigin ||
+                 !source.KeyDown.empty() || !source.Typed.empty() || source.Scroll != glm::vec2(0) ||
+                 std::any_of(source.ButtonDown.begin(), source.ButtonDown.end(), [](bool b) { return b; }) ||
+                 std::any_of(m_Directions.begin(), m_Directions.end(), [](const DirectionState& state) {
+                     return state.Active || state.Blocked || state.Direction;
+                 }))
+        {
+            mapped.emplace(source);
+            if (m_Changed)
+            {
+                mapped->ButtonDown.fill(false);
+                mapped->ButtonUp.fill(false);
+                mapped->Scroll = {};
+                m_Changed      = false;
+            }
+            PadInput(*mapped, seconds);
+        }
+        const auto& input = mapped ? *mapped : source;
+        auto&       order = m_Order;
+        order.clear();
         for (auto& ui : uis)
         {
+            if (!m_Stack.empty() && (!ui.Screen || ui.EntityID != TopScreen()))
+                continue;
             if (!ui.Instance || !ui.Instance->Data())
                 continue;
             ui.Instance->Update(ui.Screen ? pixels : ui.Instance->Data()->ReferenceResolution, m_Fonts, m_FontResolver);
@@ -241,13 +467,8 @@ namespace Kans
             p = glm::vec2(o + d * distance);
             return true;
         };
-        struct Candidate
-        {
-            const ViewUI* UI;
-            glm::vec2     Point;
-            float         Distance;
-        };
-        std::vector<Candidate> candidates;
+        auto& candidates = m_Hits;
+        candidates.clear();
         if (input.PointerInside)
             for (auto ui : order)
             {
@@ -256,7 +477,7 @@ namespace Kans
                 if (point(*ui, p, d))
                     candidates.push_back({ui, p, d});
             }
-        std::stable_sort(candidates.begin(), candidates.end(), [](auto& a, auto& b) {
+        std::sort(candidates.begin(), candidates.end(), [](auto& a, auto& b) {
             if (a.UI->Screen != b.UI->Screen)
                 return a.UI->Screen;
             if (!a.UI->Screen && a.Distance != b.Distance)
@@ -270,13 +491,13 @@ namespace Kans
         bool      blocked  = false;
         for (auto& c : candidates)
         {
-            std::function<bool(const std::vector<UIRuntimeWidget>&)> find = [&](auto& nodes) {
+            auto find = [&](auto&& self, const auto& nodes) -> bool {
                 for (auto it = nodes.rbegin(); it != nodes.rend(); ++it)
                 {
                     auto& w = *it;
                     if (!w.Visible || !w.Enabled)
                         continue;
-                    if (find(w.Children))
+                    if (self(self, w.Children))
                         return true;
                     if (std::abs(glm::determinant(w.Transform)) < 1e-10f || !Inside(c.Point, w.Clip) ||
                         !Inside(Local(w, c.Point), {0, 0, w.Size.x, w.Size.y}))
@@ -294,7 +515,7 @@ namespace Kans
                 }
                 return false;
             };
-            if (find(c.UI->Instance->Widgets()))
+            if (find(find, c.UI->Instance->Widgets()))
             {
                 hitPoint = c.Point;
                 break;
@@ -319,6 +540,7 @@ namespace Kans
             m_Hover = hit;
             Emit(hit, UIEventType::PointerEnter, hitPoint);
         }
+        bool clicked = false;
         if (input.ButtonDown[0])
         {
             m_Press = hit;
@@ -357,6 +579,7 @@ namespace Kans
                 else if (hit == m_Press)
                 {
                     auto firstEvent = m_Events.size();
+                    clicked         = true;
                     Activate(hit);
                     for (size_t event = firstEvent; event < m_Events.size(); ++event)
                         if (m_Events[event].Type == UIEventType::Clicked)
@@ -373,136 +596,132 @@ namespace Kans
             Emit(scroll, UIEventType::Scroll, hitPoint, input.Scroll);
             Scroll(scroll, input.Scroll, false, seconds);
         }
-        std::vector<UITarget> selectables;
-        // SortOrder changes draw order, but Tab follows source/tree order (source IDs are not an ordering key).
-        for (auto ui : order)
-        {
-            std::function<void(const std::vector<UIRuntimeWidget>&)> visit = [&](auto& nodes) {
-                std::vector<const UIRuntimeWidget*> tree;
-                for (auto& w : nodes)
-                    tree.push_back(&w);
-                std::stable_sort(tree.begin(), tree.end(), [](auto a, auto b) { return a->TreeOrder < b->TreeOrder; });
-                for (auto w : tree)
-                {
-                    if (Selectable(*w))
-                        selectables.push_back(Target(*ui, *w));
-                    visit(w->Children);
-                }
-            };
-            visit(ui->Instance->Widgets());
-        }
-        auto key = [&](KeyCode k) { return input.KeyDown.count(k) != 0; };
-        if (key(KeyCode::Tab) && !selectables.empty())
-        {
-            auto at    = std::find(selectables.begin(), selectables.end(), m_Focus);
-            int  index = at == selectables.end() ? (input.Shift ? 0 : -1) : int(at - selectables.begin());
-            index      = (index + (input.Shift ? -1 : 1) + int(selectables.size())) % int(selectables.size());
-            SetFocus(selectables[index]);
-        }
-        auto screenCenter = [&](const UITarget& target) {
-            auto      widget = Resolve(target);
-            glm::vec2 center(widget->Bounds.x + widget->Bounds.z, widget->Bounds.y + widget->Bounds.w);
-            center *= .5f;
-            if (target.Screen)
-                return center;
-            for (auto surface : order)
-                if (surface->Instance == target.Instance.lock() && surface->EntityID == target.Entity &&
-                    !surface->Screen)
-                {
-                    auto projected = vp * surface->Transform * glm::vec4(center, 0, 1);
-                    if (projected.w <= 0)
-                        return glm::vec2(std::numeric_limits<float>::infinity());
-                    return glm::vec2((projected.x / projected.w + 1) * pixels.x * .5f,
-                                     (1 - projected.y / projected.w) * pixels.y * .5f);
-                }
-            return center;
+        auto      key = [&](KeyCode k) { return input.KeyDown.count(k) != 0; };
+        bool      up = input.Up || key(KeyCode::Up), down = input.Down || key(KeyCode::Down),
+                  left = input.Left || key(KeyCode::Left), right = input.Right || key(KeyCode::Right);
+        bool      tab = key(KeyCode::Tab), submit = input.Submit || key(KeyCode::Enter) || key(KeyCode::KPEnter);
+        bool      cancel    = input.Cancel || key(KeyCode::Escape);
+        bool      direction = up || down || left || right;
+        glm::vec2 originCenter {};
+        auto      eligible = [&](const UITarget& t) {
+            auto widget = Resolve(t);
+            return widget && std::any_of(order.begin(), order.end(), [&](const ViewUI* ui) {
+                       return ui->EntityID == t.Entity && ui->Screen == t.Screen && ui->Instance == t.Instance.lock() &&
+                              Center(*ui, *widget, originCenter, pixels, vp);
+                   });
         };
-        auto w  = Resolve(m_Focus);
-        bool up = input.Up || key(KeyCode::Up), down = input.Down || key(KeyCode::Down),
-             left = input.Left || key(KeyCode::Left), right = input.Right || key(KeyCode::Right);
-        if (w && w->Data.Type == UIWidgetType::InputField)
-            Edit(m_Focus, input);
-        else
+        if (m_Focus && !eligible(m_Focus))
+            SetFocus({});
+        bool hadFocus = bool(m_Focus);
+        if (m_Entering && eligible(m_Restore) && !input.ButtonDown[0])
+            SetFocus(m_Restore);
+        using UINavigation::Choice;
+        std::vector<Choice> choices;
+        if (m_Entering || tab || direction || (submit && !m_Focus))
+            choices = UINavigation::Collect(order, pixels, vp);
+        auto choose  = [&](const Choice& choice) { SetFocus(Target(*choice.Surface, *choice.Widget)); };
+        auto initial = [&] {
+            auto at = std::find_if(
+                choices.begin(), choices.end(), [&](const Choice& item) { return item.Widget->Path == m_Initial; });
+            if (!choices.empty())
+                choose(at == choices.end() ? choices.front() : *at);
+        };
+        if (m_Entering)
         {
-            if (w && w->Data.Type == UIWidgetType::Slider && (up || down || left || right))
-            {
-                auto  dir      = UIProperty<std::string>(w->Data, "Direction", "LeftToRight");
-                bool  vertical = dir == "BottomToTop" || dir == "TopToBottom";
-                bool  reverse  = dir == "RightToLeft" || dir == "BottomToTop";
-                float sign     = vertical ? (down ? 1.f : up ? -1.f : 0.f) : (right ? 1.f : left ? -1.f : 0.f);
-                if (reverse)
-                    sign = -sign;
-                float step = UIProperty<float>(
-                    w->Data,
-                    "Step",
-                    UIProperty<bool>(w->Data, "WholeNumbers", false) ?
-                        1.f :
-                        (UIProperty<float>(w->Data, "Max", 1) - UIProperty<float>(w->Data, "Min", 0)) / 10);
-                SetValue(m_Focus, YAML::Node(UIProperty<float>(w->Data, "Value", 0) + sign * step));
-            }
-            else if (up || down || left || right)
-            {
-                glm::vec2 direction = up   ? glm::vec2(0, -1) :
-                                      down ? glm::vec2(0, 1) :
-                                      left ? glm::vec2(-1, 0) :
-                                             glm::vec2(1, 0);
-                UITarget  next;
-                if (w)
-                {
-                    auto name = UIProperty<std::string>(w->Data,
-                                                        up   ? "NavUp" :
-                                                        down ? "NavDown" :
-                                                        left ? "NavLeft" :
-                                                               "NavRight",
-                                                        "");
-                    for (auto& t : selectables)
-                        if (t.Instance.lock() == m_Focus.Instance.lock() && t.Path == name)
-                            next = t;
-                    if (!next)
-                    {
-                        auto  center = screenCenter(m_Focus);
-                        float best   = std::numeric_limits<float>::max();
-                        for (auto& t : selectables)
-                        {
-                            if (t == m_Focus)
-                                continue;
-                            auto  d        = screenCenter(t) - center;
-                            float distance = glm::dot(d, d);
-                            if (glm::dot(d, direction) > .001f && distance < best)
-                            {
-                                best = distance;
-                                next = t;
-                            }
-                        }
-                    }
-                }
-                else if (!selectables.empty())
-                    next = selectables.front();
-                if (next)
-                    SetFocus(next);
-            }
-            if (input.Submit || key(KeyCode::Enter) || key(KeyCode::KPEnter))
-                Activate(m_Focus);
-            if (input.Cancel || key(KeyCode::Escape))
-                Emit(m_Focus, UIEventType::Cancelled);
+            if (!m_Focus && !m_Stack.empty())
+                initial();
+            m_Entering = !m_Stack.empty() && !m_Focus;
         }
+        auto w             = Resolve(m_Focus);
+        bool field         = w && w->Data.Type == UIWidgetType::InputField;
+        bool padDirection  = input.Up || input.Down || input.Left || input.Right;
+        ConsumedNavigation = !choices.empty() && (direction || tab);
+        ConsumedSubmit     = submit && (w || !choices.empty());
+        ConsumedBack       = cancel && (w || !m_Stack.empty());
+        auto adjust        = [&]() {
+            if (!w || w->Data.Type != UIWidgetType::Slider)
+                return false;
+            auto  dir      = UIProperty<std::string>(w->Data, "Direction", "LeftToRight");
+            bool  vertical = dir == "BottomToTop" || dir == "TopToBottom";
+            bool  reverse  = dir == "RightToLeft" || dir == "BottomToTop";
+            float sign     = vertical ? (down ? 1.f : up ? -1.f : 0.f) : (right ? 1.f : left ? -1.f : 0.f);
+            if (sign == 0)
+                return false;
+            if (reverse)
+                sign = -sign;
+            float step = UIProperty<float>(
+                w->Data,
+                "Step",
+                UIProperty<bool>(w->Data, "WholeNumbers", false) ?
+                    1.f :
+                    (UIProperty<float>(w->Data, "Max", 1) - UIProperty<float>(w->Data, "Min", 0)) / 10);
+            SetValue(m_Focus, YAML::Node(UIProperty<float>(w->Data, "Value", 0) + sign * step));
+            return true;
+        };
+        if (!cancel && !hadFocus && w && (direction || submit || tab))
+        {
+            // Initial focus already consumed this step.
+        }
+        else if (cancel)
+        {
+            if (field && w->Editing)
+            {
+                UIInputState escape;
+                escape.Cancel = true;
+                Edit(m_Focus, escape);
+                w->Editing = false;
+            }
+            else
+            {
+                Emit(m_Focus, UIEventType::Cancelled);
+                if (!m_Stack.empty() && m_Close)
+                    m_Commands.push_back({TopScreen(), false});
+            }
+        }
+        else if (tab && !choices.empty())
+        {
+            auto at    = std::find_if(choices.begin(), choices.end(), [&](const Choice& c) { return c.Widget == w; });
+            int  count = int(choices.size());
+            int  index = at == choices.end() ? (input.Shift ? 0 : -1) : int(at - choices.begin());
+            choose(choices[(index + (input.Shift ? -1 : 1) + count) % count]);
+        }
+        else if (!w && (direction || submit))
+            initial();
+        else if (field && !padDirection)
+        {
+            if (w->Editing || submit || !input.Typed.empty())
+            {
+                SetFocus(m_Focus);
+                Edit(m_Focus, input);
+            }
+        }
+        else if (w && direction && !adjust())
+        {
+            glm::vec2 axis = up ? glm::vec2(0, -1) : down ? glm::vec2(0, 1) : left ? glm::vec2(-1, 0) : glm::vec2(1, 0);
+            auto      next = UINavigation::Destination(choices, *w, originCenter, axis);
+            if (next)
+                choose(*next);
+        }
+        else if (submit && !direction && !clicked)
+            Activate(m_Focus);
         for (auto ui : order)
         {
-            auto same = [&](const UITarget& t) {
+            static const std::string empty;
+            auto                     same = [&](const UITarget& t) -> const std::string& {
                 return t.Instance.lock() == ui->Instance && t.Entity == ui->EntityID && t.Screen == ui->Screen ?
                            t.Path :
-                           std::string();
+                           empty;
             };
-            std::vector<std::pair<UITarget, std::string>>            scrolling;
-            std::function<void(const std::vector<UIRuntimeWidget>&)> remember = [&](auto& nodes) {
+            std::vector<std::pair<UITarget, std::string>> scrolling;
+            auto                                          remember = [&](auto&& self, const auto& nodes) -> void {
                 for (auto& widget : nodes)
                 {
-                    if (widget.Data.Type == UIWidgetType::ScrollView)
+                    if (widget.Data.Type == UIWidgetType::ScrollView && glm::length(widget.ScrollVelocity) > .01f)
                         scrolling.push_back({Target(*ui, widget), YAML::Dump(ui->Instance->Value(widget.Path))});
-                    remember(widget.Children);
+                    self(self, widget.Children);
                 }
             };
-            remember(ui->Instance->Widgets());
+            remember(remember, ui->Instance->Widgets());
             ui->Instance->Tick(seconds, same(m_Hover), same(m_Press), same(m_Focus));
             for (auto& [target, before] : scrolling)
                 if (before != YAML::Dump(ui->Instance->Value(target.Path)))
@@ -511,6 +730,8 @@ namespace Kans
                 ui->Screen ? pixels : ui->Instance->Data()->ReferenceResolution, m_Fonts, m_FontResolver);
         }
         // Callbacks run after traversal; they may mutate trees or unsubscribe safely.
+        if (m_Listeners.empty() || m_Events.empty())
+            return;
         auto events    = m_Events;
         auto listeners = m_Listeners;
         for (auto& e : events)

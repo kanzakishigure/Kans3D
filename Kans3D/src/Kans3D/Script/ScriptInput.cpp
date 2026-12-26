@@ -35,7 +35,13 @@ namespace Kans::ScriptInput
         int                      cursor = 0;
         bool                     allowCapture = true;
         glm::vec2                lastCursor {};
-        std::array<Pad, 4>       pads;
+        std::array<Pad, 4>                 pads, previousPads;
+        Buttons                            suppressed;
+        std::array<std::array<bool, 4>, 4> blockedAxes {};
+        bool                               baseline = false, simulatedLast = false, blocked = false;
+        bool                               navigation = false, submit = false, back = false, stacked = false;
+        GLFWwindow*                        previousWindow = nullptr;
+        uint32_t                           ownership      = 0;
         GLFWwindow*              Window() { return static_cast<GLFWwindow*>(Input::GameNativeWindow()); }
         void                     Cursor(int mode)
         {
@@ -84,6 +90,9 @@ namespace Kans::ScriptInput
             glm::vec2   value {};
             switch (query)
             {
+                case 16:
+                    out->Integer = ownership;
+                    break;
                 case 14:
                     out->Integer = int32_t(frameNumber);
                     break;
@@ -214,7 +223,9 @@ namespace Kans::ScriptInput
         auto pixels = scene.GetViewportSize();
         if (pixels.x && pixels.y && width > 0 && height > 0)
             view.Scale = glm::vec2(pixels) / view.Size;
+        Prepare(windowInput);
         scene.UpdateUI(windowInput, view, seconds);
+        Route(scene.UI());
         ScriptMouseFrame mouse;
         mouse.Position = view.Map(windowInput.Pointer);
         mouse.Delta    = mouse.Position - previousPointer.value_or(mouse.Position);
@@ -227,6 +238,82 @@ namespace Kans::ScriptInput
         windowInput.NextFrame();
     }
 
+    void Suspend()
+    {
+        baseline = true;
+        pending = frame = {};
+        suppressed |= held;
+        held.reset();
+        previousPointer.reset();
+        ++ownership;
+    }
+
+    void Prepare(UIInputState& input, const Pad* simulated)
+    {
+        auto window = Window();
+        if (!simulated && window && !glfwGetWindowAttrib(window, GLFW_FOCUSED))
+            input.GameFocused = false;
+        if (simulatedLast != bool(simulated) || window != previousWindow)
+        {
+            previousPads = {};
+            baseline     = !simulated;
+            pending      = {};
+            ++ownership;
+        }
+        previousWindow = window;
+        simulatedLast  = bool(simulated);
+        input.Baseline = !simulated && (baseline || !input.GameFocused);
+        input.Sampled  = true;
+        baseline       = !input.GameFocused;
+        for (int slot = 0; slot < 4; ++slot)
+        {
+            auto& pad = input.Pads[slot];
+            pad       = simulated ? (slot == 0 ? *simulated : Pad {}) : provider(slot);
+            if (!pad.Connected)
+                pad = {};
+            pad.Left  = Stick(pad.Left);
+            pad.Right = Stick(pad.Right);
+            auto old  = previousPads[slot].Buttons;
+            pad.Down |= pad.Buttons & ~old;
+            pad.Up |= old & ~pad.Buttons;
+            previousPads[slot] = pad;
+            if (input.Baseline)
+                pad.Down = pad.Up = 0;
+        }
+        if (input.Baseline && input.GameFocused)
+        {
+            input.KeyDown.clear();
+            input.ButtonDown.fill(false);
+            input.Typed.clear();
+            input.Scroll = {};
+        }
+    }
+
+    void Route(const UIContext& ui)
+    {
+        if (blocked != ui.BlockGame)
+        {
+            if (ui.BlockGame)
+            {
+                suppressed |= held;
+                for (size_t index = 0; index < held.size(); ++index)
+                    if (index < PadBase || (index - PadBase) % PadStride != 15)
+                        held.reset(index);
+                frame   = {};
+                s_Mouse = ScriptMouseFrame {s_Mouse.Position};
+                for (auto& pad : pads)
+                    pad.Left = pad.Right = pad.Triggers = {};
+            }
+            pending = {};
+            ++ownership;
+        }
+        blocked    = ui.BlockGame;
+        stacked    = ui.TopScreen() != UUID(0);
+        navigation = ui.ConsumedNavigation;
+        submit     = ui.ConsumedSubmit;
+        back       = ui.ConsumedBack;
+    }
+
     void SetProvider(Provider value) { provider = value ? value : Poll; }
     bool Held(int key) { return unsigned(key) < MouseBase && held[key]; }
     void Fixed(bool active)
@@ -236,6 +323,13 @@ namespace Kans::ScriptInput
     }
     static void Sample(const UIInputState& input, ScriptMouseFrame mouse, bool overUI, const Pad* device)
     {
+        if (!input.Sampled)
+        {
+            auto snapshot = input;
+            Prepare(snapshot, device);
+            Sample(snapshot, mouse, overUI, device);
+            return;
+        }
         ++frameNumber;
         supplied = true;
         if (delivered)
@@ -257,7 +351,7 @@ namespace Kans::ScriptInput
             const auto* focus    = scene ? &scene->UI().Focus() : nullptr;
             auto        instance = focus ? focus->Instance.lock() : nullptr;
             auto*       widget   = instance ? instance->Find(focus->Path) : nullptr;
-            if (!widget || widget->Data.Type != UIWidgetType::InputField)
+            if (!widget || widget->Data.Type != UIWidgetType::InputField || !widget->Editing)
             {
                 for (auto key : input.Keys)
                     if (int(key) < MouseBase)
@@ -292,24 +386,67 @@ namespace Kans::ScriptInput
                 mouse.Buttons[i] = next[bit];
             }
         }
+        Buttons mask, connections;
+        if (stacked)
+        {
+            if (navigation && !input.KeyDown.empty())
+                for (auto code : {KeyCode::Tab, KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right})
+                    if (input.KeyDown.count(code))
+                        mask.set(size_t(code));
+            if (submit)
+            {
+                mask.set(size_t(KeyCode::Enter));
+                mask.set(size_t(KeyCode::KPEnter));
+            }
+            if (back)
+                mask.set(size_t(KeyCode::Escape));
+        }
         for (int i = 0; i < 4; ++i)
         {
-            auto& pad = pads[i];
-            pad       = device ? (i == 0 ? *device : Pad {}) : focused ? provider(i) : Pad {};
-            if (!pad.Connected)
-            {
-                pad = {};
-                continue;
-            }
-            pad.Left        = Stick(pad.Left);
-            pad.Right       = Stick(pad.Right);
-            int base        = PadBase + i * PadStride;
-            next[base + 15] = true;
+            auto& pad              = pads[i];
+            pad                    = focused ? input.Pads[i] : Pad {};
+            int base               = PadBase + i * PadStride;
+            connections[base + 15] = true;
+            next[base + 15]        = pad.Connected;
             for (int j = 0; j < 15; ++j)
+            {
                 next[base + j] = (pad.Buttons & (1u << j)) != 0;
+                frame.Down[base + j] = (pad.Down & (1u << j)) != 0;
+                frame.Up[base + j]   = (pad.Up & (1u << j)) != 0;
+                mask[base + j]       = (j == 0 && submit) || (j == 1 && back) || (j >= 11 && navigation);
+            }
+            auto&      axes      = blockedAxes[i];
+            const bool resetAxes = blocked || input.Baseline;
+            bool       usedStick = navigation && input.KeyDown.empty() && !(pad.Buttons >> 11) &&
+                                   glm::max(std::abs(pad.Left.x), std::abs(pad.Left.y)) >= .55f;
+            axes[0]              = (resetAxes || usedStick || axes[0]) && glm::length(pad.Left) >= .35f;
+            axes[1]              = (resetAxes || axes[1]) && glm::length(pad.Right) >= .35f;
+            if (resetAxes || axes[0])
+                pad.Left = {};
+            if (resetAxes || axes[1])
+                pad.Right = {};
+            for (int t = 0; t < 2; ++t)
+            {
+                axes[2 + t] = (resetAxes || axes[2 + t]) && pad.Triggers[t] >= .35f;
+                if (resetAxes || axes[2 + t])
+                    pad.Triggers[t] = 0;
+            }
         }
+        if (blocked)
+        {
+            mask  = ~connections;
+            frame = pending = {};
+            mouse           = ScriptMouseFrame {s_Mouse.Position};
+        }
+        if (input.Baseline && focused)
+            mask |= next & ~connections;
+        suppressed |= mask;
         frame.Down |= next & ~held;
         frame.Up |= held & ~next;
+        frame.Down &= ~suppressed;
+        frame.Up &= ~suppressed;
+        suppressed &= next;
+        next &= ~suppressed;
         held = next;
         SetMouse(mouse);
         // All fixed callbacks in this frame borrow the same accumulated edges.
@@ -341,6 +478,16 @@ namespace Kans::ScriptInput
 
     void                    Reset()
     {
+        baseline    = baseline || (held << (held.size() - PadBase)).any() ||
+                      std::any_of(previousPads.begin(), previousPads.end(), [](const Pad& p) {
+                       return p.Buttons || p.Left != glm::vec2(0);
+                      });
+        blockedAxes = {};
+        suppressed.reset();
+        previousPads = {};
+        blocked = navigation = submit = back = stacked = false;
+        previousWindow                                 = Window();
+        simulatedLast                                  = false;
         s_Quit = false;
         s_Ticket              = 0;
         allowCapture          = true;

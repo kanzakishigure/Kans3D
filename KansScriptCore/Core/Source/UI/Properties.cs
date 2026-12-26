@@ -102,8 +102,29 @@ namespace Kans
         public int SortOrder { get => (int)Read("SortOrder").Integer; set => Write("SortOrder", new() { Integer = value }); }
         public UIWidget? Root => UIWidget.Resolve(Entity.ID, Screen, "");
     }
+    public enum UIScreenMode
+    {
+        Overlay,
+        Screen,
+        Modal
+    }
     public sealed class UIScreenComponent : UISurfaceComponent
     {
+        public UIScreenMode Mode
+        {
+            get => (UIScreenMode)Read("Mode").Integer;
+            set => Write("Mode", new() { Integer = (int)value });
+        }
+        public string InitialFocus
+        {
+            get => ReadText("InitialFocus");
+            set => WriteText("InitialFocus", value);
+        }
+        public bool CloseOnBack
+        {
+            get => Read("CloseOnBack").Integer != 0;
+            set => Write("CloseOnBack", new() { Integer = value ? 1 : 0 });
+        }
         public UIAsset UI { get => RenderAccess.Read<UIAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
         internal override uint TypeID => ComponentIds.UIScreenComponent;
         internal override bool Screen => true;

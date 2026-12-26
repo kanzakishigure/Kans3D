@@ -86,6 +86,7 @@ namespace Kans
         void SetAssetImport(AssetImport import) { m_AssetImport = std::move(import); }
         // The scene loaded last during this session (project-relative; empty: still the edited one).
         const std::string& GetLoadedScene() const { return m_LoadedScene; }
+        Scene*             ActiveScene() const { return m_Scene; }
         uint64_t           GetSceneLoadCount() const { return m_SceneLoads; }
         const std::string& GetLastLoadError() const { return m_LoadError; }
 

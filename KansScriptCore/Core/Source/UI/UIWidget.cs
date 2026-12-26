@@ -67,6 +67,26 @@ namespace Kans
             PropertyValue v = default;
             Properties.Check(Properties.Call(0, 0, this, name, true, ref v, Properties.Utf8(text)), name);
         }
+        public string NavUp
+        {
+            get => ReadText("NavUp");
+            set => WriteText("NavUp", value);
+        }
+        public string NavDown
+        {
+            get => ReadText("NavDown");
+            set => WriteText("NavDown", value);
+        }
+        public string NavLeft
+        {
+            get => ReadText("NavLeft");
+            set => WriteText("NavLeft", value);
+        }
+        public string NavRight
+        {
+            get => ReadText("NavRight");
+            set => WriteText("NavRight", value);
+        }
         public string Name => ReadText("Name");
         public UIStyle? Style
         {
@@ -120,6 +140,14 @@ namespace Kans
             if (view == null) return null;
             view.EntityID = EntityID; view.Screen = Screen; view.HandlePath = HandlePath; view.Key = Key; view.Generation = Generation;
             return (T)view;
+        }
+        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
+        public System.Threading.Tasks.Task CancelledAsync(System.Threading.CancellationToken token = default)
+            => NextEvent.Listen(h => Cancelled += h, h => Cancelled -= h, token);
+        public event Action Cancelled
+        {
+            add => Subscribe(UIEventType.Cancelled, value);
+            remove => Unsubscribe(UIEventType.Cancelled, value);
         }
         public void Focus() => Write("Focus", default);
         public bool IsFocused => Read("IsFocused").Integer != 0;
@@ -247,9 +275,5 @@ namespace Kans
         public System.Threading.Tasks.Task<string> SubmittedAsync(System.Threading.CancellationToken token = default)
             => NextEvent.Listen<string>(h => Submitted += h, h => Submitted -= h, token);
         public event Action<string> Submitted { add => Subscribe(UIEventType.Submitted, value); remove => Unsubscribe(UIEventType.Submitted, value); }
-        /// <summary>Returns only the first matching event of a frame. Subscribe to the C# event when every signal counts.</summary>
-        public System.Threading.Tasks.Task CancelledAsync(System.Threading.CancellationToken token = default)
-            => NextEvent.Listen(h => Cancelled += h, h => Cancelled -= h, token);
-        public event Action Cancelled { add => Subscribe(UIEventType.Cancelled, value); remove => Unsubscribe(UIEventType.Cancelled, value); }
     }
 }

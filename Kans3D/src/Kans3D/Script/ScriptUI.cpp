@@ -5,6 +5,7 @@
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
 #include "ScriptEngine.h"
+#include "ScriptInput.h"
 
 namespace Kans::ScriptUI
 {
@@ -371,7 +372,20 @@ namespace Kans::ScriptUI
                     return -1;
                 };
                 if (type == uint32_t(Scripting::ComponentType::UIScreenComponent))
-                    return Component<UIScreenComponent>(e, write, surface);
+                    return Component<UIScreenComponent>(e, write, [&](UIScreenComponent& c) {
+                        if (p == "Mode")
+                            return write && (v->Integer < 0 || v->Integer > 2) ? -1 : integer(c.Mode);
+                        if (p == "CloseOnBack")
+                            return integer(c.CloseOnBack);
+                        if (p == "InitialFocus")
+                        {
+                            if (!write)
+                                return Copy(c.InitialFocus, text, capacity);
+                            c.InitialFocus = text ? text : "";
+                            return 1;
+                        }
+                        return surface(c);
+                    });
                 if (type == uint32_t(Scripting::ComponentType::UIWorldComponent))
                     return Component<UIWorldComponent>(e, write, [&](auto& c) {
                         if (p == "Billboard")
@@ -557,7 +571,8 @@ namespace Kans::ScriptUI
                     return i->SetText(child->Path, text ? text : "") ? 1 : -1;
                 }
                 const std::string nativeName = p == "FontSize" ? "Size" : p;
-                const bool        str        = p == "Text" || p == "Texture" || p == "Style" || p == "CornerMode";
+                const bool str = p == "Text" || p == "Texture" || p == "Style" || p == "CornerMode" || p == "NavUp" ||
+                                 p == "NavDown" || p == "NavLeft" || p == "NavRight";
                 const bool        flag       = p == "Visible" || p == "Enabled" || p == "Interactable" || p == "IsOn";
                 const bool        integer    = p == "CharacterLimit";
                 const bool        vector4    = p == "Color" || p == "UVRect" || p == "CornerRadius" || p == "BorderColor";
@@ -656,6 +671,27 @@ namespace Kans::ScriptUI
                 auto s = SceneContext();
                 if (!s || !v)
                     return 0;
+                if (operation == 6)
+                {
+                    v->Integer = int(s->UI().Device());
+                    return 1;
+                }
+                if (operation == 7)
+                {
+                    v->Integer = int64_t(s->UI().TopScreen());
+                    return 1;
+                }
+                if (operation == 8)
+                    return a && s->PushScreen(UUID(a->Entity));
+                if (operation == 9)
+                    return s->PopScreen();
+                if (operation == 10)
+                {
+                    s->FlushScreens();
+                    if (s->UI().BlockGame)
+                        ScriptInput::Route(s->UI());
+                    return 1;
+                }
                 if (operation == 4)
                 {
                     s->UI().SetFocus({});

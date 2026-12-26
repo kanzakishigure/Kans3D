@@ -1451,6 +1451,12 @@ namespace Kans
             n["UI"]        = IdentityText(c.UI);
             n["SortOrder"] = c.SortOrder;
             n["Visible"]   = c.Visible;
+            if (c.Mode != UIScreenMode::Overlay)
+                n["Mode"] = int(c.Mode);
+            if (!c.InitialFocus.empty())
+                n["InitialFocus"] = c.InitialFocus;
+            if (!c.CloseOnBack)
+                n["CloseOnBack"] = false;
             return n;
         }
         YAML::Node EncodeUIWorld(const UIWorldComponent& c)
@@ -1470,8 +1476,18 @@ namespace Kans
         }
         UIScreenComponent DecodeUIScreen(const YAML::Node& n)
         {
-            Keys(n, {"UI", "SortOrder", "Visible"});
+            Keys(n, {"UI", "SortOrder", "Visible", "Mode", "InitialFocus", "CloseOnBack"});
             UIScreenComponent c;
+            if (n["Mode"])
+            {
+                int mode = n["Mode"].as<int>();
+                Require(mode >= 0 && mode <= 2, "Invalid screen mode");
+                c.Mode = UIScreenMode(mode);
+            }
+            if (n["InitialFocus"])
+                c.InitialFocus = n["InitialFocus"].as<std::string>();
+            if (n["CloseOnBack"])
+                c.CloseOnBack = n["CloseOnBack"].as<bool>();
             c.UI        = Identity(n["UI"]);
             c.SortOrder = n["SortOrder"].as<int>(0);
             c.Visible   = n["Visible"].as<bool>(true);

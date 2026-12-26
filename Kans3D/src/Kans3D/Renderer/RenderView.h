@@ -207,6 +207,7 @@ namespace Kans
         int                         SortOrder = 0;
         UUID                        EntityID  = 0;
         Bounds                      WorldBounds;
+        int                         StackRank = 0;
     };
     struct GridSettings
     {

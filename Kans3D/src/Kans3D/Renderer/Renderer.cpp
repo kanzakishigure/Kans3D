@@ -645,8 +645,9 @@ namespace Kans
                 auto uis = world.CollectUIs(view.Scene.sceneCamera, view.HiddenHierarchy);
                 view.UIs.insert(view.UIs.end(), uis.begin(), uis.end());
             }
-            std::stable_sort(
-                view.UIs.begin(), view.UIs.end(), [](auto& a, auto& b) { return a.SortOrder < b.SortOrder; });
+            std::stable_sort(view.UIs.begin(), view.UIs.end(), [](auto& a, auto& b) {
+                return a.StackRank != b.StackRank ? a.StackRank < b.StackRank : a.SortOrder < b.SortOrder;
+            });
             if (!view.UIs.empty())
             {
                 if (texts.empty())

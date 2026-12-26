@@ -561,6 +561,11 @@ namespace Kans
                     result = SceneOperations::LogRead(args);
                     row.Label = "Read " + std::to_string(result.at("entries").size()) + " log entries";
                 }
+                else if (op == "ui_stack")
+                {
+                    result    = SceneOperations::UIStack(m_Play, args);
+                    row.Label = "Changed UI screen stack";
+                }
                 else if (op == "input")
                 {
                     result = SceneOperations::Input(m_Play, args, user.Lifetime);

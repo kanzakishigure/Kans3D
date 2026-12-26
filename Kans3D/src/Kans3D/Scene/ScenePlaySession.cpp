@@ -88,6 +88,7 @@ namespace Kans
             (m_InitialScene.is_absolute() ? m_InitialScene.lexically_relative(m_ProjectRoot) : m_InitialScene)
                 .generic_u8string();
         scene.BeginRuntime(options);
+        scene.FlushScreens();
     }
 
     void ScenePlaySession::Pause()
@@ -95,6 +96,9 @@ namespace Kans
         if (m_State == State::Playing)
         {
             m_State = State::Paused;
+            m_Scene->UI().Suspend();
+            ScriptInput::Suspend();
+            m_UIInput.NextFrame();
             m_Scene->OnRuntimePause();
         }
     }
@@ -159,10 +163,15 @@ namespace Kans
             view.Size = view.Pixels();
             view.Scale = glm::vec2(1);
             view.Origin = glm::vec2(0);
+            ScriptInput::Prepare(m_Device.Input, &m_Device.Pad);
             scene.UpdateUI(m_Device.Input, view, step.GetSeconds());
         }
         else
+        {
+            ScriptInput::Prepare(m_UIInput);
             scene.UpdateUI(m_UIInput, m_UIViewport, step.GetSeconds());
+        }
+        ScriptInput::Route(scene.UI());
         FeedScriptMouse(simulated);
         if (simulated)
         {
@@ -178,6 +187,7 @@ namespace Kans
             scene.OnRuntimeSingleStep();
         else
             scene.OnUpdate(step);
+        scene.FlushScreens();
         // The frame has ended: a scene a script asked for replaces the running one now.
         LoadRequestedScene(scene, step.GetSeconds());
         m_PlayTime += step.GetSeconds();
@@ -238,6 +248,7 @@ namespace Kans
         using Kind = DeviceEvent::Kind;
         auto& input = m_Device.Input;
         auto& pad = m_Device.Pad;
+        pad.Down = pad.Up = 0;
         auto& queue = m_Device.Events;
         auto it = queue.begin();
         for (; it != queue.end() && it->Time <= m_PlayTime + 0.00001f; ++it)
@@ -266,6 +277,8 @@ namespace Kans
                 case Kind::Wheel: input.Scroll += it->Value; break;
                 case Kind::PadButton:
                     pad.Connected = true;
+                    if (down != bool(pad.Buttons & (1u << code)))
+                        (down ? pad.Down : pad.Up) |= uint16_t(1u << code);
                     if (down)
                         pad.Buttons |= uint16_t(1u << code);
                     else
@@ -277,6 +290,8 @@ namespace Kans
                     break;
             }
         }
+        input.Modifiers();
+        input.Shift |= input.KeyDown.count(KeyCode::LeftShift) || input.KeyDown.count(KeyCode::RightShift);
         queue.erase(queue.begin(), it);
     }
 
@@ -773,6 +788,8 @@ namespace Kans
         scene.AppendSnapshot(loaded);
         scene.GetVfxWorld().TransferPrewarmFrom(job->Next->GetVfxWorld());
         scene.UI().Reset();
+        ScriptInput::Suspend();
+        m_UIInput.NextFrame();
         scene.RuntimePath = job->Path;
         ScriptEngine::SceneEvent(0, job->Ticket, 1, job->Path.c_str(), loaded.Name.c_str());
         const auto installed = Clock::now();
@@ -780,6 +797,7 @@ namespace Kans
             world->SynchronizeChanges();
         const auto physics = Clock::now();
         scene.StartRuntimeEntities(true);
+        scene.FlushScreens();
         scene.m_Continuing.clear();
         m_LoadedScene = job->Path;
         ++m_SceneLoads;

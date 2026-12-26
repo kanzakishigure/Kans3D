@@ -59,7 +59,7 @@ public sealed class InputAction
     // Sample live actions even on frames where no script reads them.
     private static readonly List<WeakReference<InputAction>> actions = new();
     private readonly List<bool> active = new();
-    private int sampledFrame;
+    private int sampledFrame, ownership;
     // The host advances this generation on every Play transition, even before the first update.
     private int generation;
     private bool sampled, held, pressed, released, fixedPressed, fixedReleased, delivered;
@@ -111,8 +111,10 @@ public sealed class InputAction
 
     private void SampleFrame(int frame, bool fixedStep)
     {
-        if (generation != UI.Generation)
+        int currentOwner = Input.Query(16, 0);
+        if (generation != UI.Generation || ownership != currentOwner)
         {
+            ownership = currentOwner;
             ResetSample();
         }
         if (!sampled || frame != sampledFrame)
