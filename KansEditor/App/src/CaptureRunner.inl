@@ -497,44 +497,6 @@ namespace Kans
                     else
                         e.m_ContentBrowserPanel.OpenSource(path);
                 }
-                if (type == "openAssetEditor" && path.extension() == ".timeline" &&
-                    panels.m_LastOpened != PanelID::Timeline && s.value("editor", "") != "importSettings")
-                {
-                    auto& timeline = e.m_TimelinePanel;
-                    auto  owner    = e.m_HierarchyPanel.GetSelected();
-                    bool  found    = false;
-                    for (auto& choice : timeline.m_Choices)
-                        if (choice.Type == AssetType::Timeline && choice.SourcePath == path)
-                        {
-                            if (!owner || !owner.HasComponent<TimelinePlayerComponent>() ||
-                                owner.GetComponent<TimelinePlayerComponent>().Timeline != choice.ID)
-                            {
-                                owner                             = {};
-                                std::function<void(Entity)> visit = [&](Entity entity) {
-                                    if (entity.HasComponent<TimelinePlayerComponent>() &&
-                                        entity.GetComponent<TimelinePlayerComponent>().Timeline == choice.ID)
-                                    {
-                                        if (owner)
-                                            throw std::runtime_error("select one of the matching timeline players");
-                                        owner = entity;
-                                    }
-                                    for (auto child : e.m_ActiveScene->GetChildren(entity))
-                                        visit(child);
-                                };
-                                for (auto root : e.m_ActiveScene->GetRootEntities())
-                                    visit(root);
-                                if (!owner)
-                                    throw std::runtime_error("no timeline player for " + path.filename().u8string());
-                                e.m_HierarchyPanel.SetSelected(owner);
-                            }
-                            timeline.Open(owner);
-                            found = timeline.m_Loaded;
-                            break;
-                        }
-                    if (!found)
-                        throw std::runtime_error("timeline unavailable");
-                    panels.Open(PanelID::Timeline);
-                }
                 if (type == "openAssetEditor")
                 {
                     LayoutAsset(s, path);

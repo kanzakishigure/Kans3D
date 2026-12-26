@@ -56,13 +56,20 @@ namespace Kans
         void SetProgress(EditorProgress* value) { m_Progress = value; }
         // Edits the timeline of `owner`, an entity with a Timeline Player.
         void Open(Entity owner);
-        bool OpenPreset(const std::filesystem::path& file);
+        void                                             OpenFile(const std::filesystem::path& file);
+        bool                                             HasChanges() const;
+        bool                                             SaveChanges(bool includeParents);
+        void                                             DiscardChanges();
+        std::function<void(bool, std::function<void()>)> ConfirmSwitch;
         bool AddSubsequence(AssetID id);
         bool EnterSubsequence(size_t index);
         void LeaveSubsequence();
         void SelectAnimation(size_t track, size_t item);
         void SelectWarp(size_t key);
-        // A file or folder was renamed or moved: the open timeline and those it was entered from follow.
+        // Finish new-file assignments on their original players, even with the window hidden.
+        bool ApplyPendingPlayers();
+        void SyncScene();
+        // The open timeline, pending players and navigation history follow file or folder moves.
         void FileMoved(const std::filesystem::path& from, const std::filesystem::path& to);
         void SetAssetChoices(std::vector<EditorAssetChoice> choices) { m_Choices = std::move(choices); }
         void SetAssetManager(AssetManager* assets) { m_Assets = assets; }
@@ -88,7 +95,7 @@ namespace Kans
         void SetPlayModeQuery(std::function<bool()> playing) { m_PlayMode = std::move(playing); }
         // What the window follows during Play (updated by Draw).
         const TimelineFollow::Model& Follow() const { return m_Follow; }
-        bool                         IsReadOnly() const { return m_Follow.ReadOnly(); }
+        bool                         IsReadOnly() const;
 
         // For tests: the timeline being edited, and its unsaved state.
         TimelineData&       Data() { return m_Data; }
@@ -289,10 +296,10 @@ namespace Kans
         void AddMembers(std::vector<std::string>& members, const std::string& binding = {});
         size_t m_PatternKey = 0; // Shared by the graph and the numeric key rows.
         AssetID m_EditPreset;
-        Selection m_PresetReturn;
+
         TimelinePhaseCache m_GhostPhases;
         std::string m_PresetName;
-        void                     Load();
+        void                     Load(std::filesystem::path file = {});
         void                     CreateAsset();
         void                     Changed();
         void                     UpdatePreview();
@@ -338,7 +345,6 @@ namespace Kans
         };
         AssetID                         PublishedTake(const SavedTake&) const;
         bool                            InsertTake(const SavedTake&);
-        void                            OpenTake(AssetID);
         std::vector<SavedTake>          m_Recent;
         std::filesystem::file_time_type m_TakesStamp {};
         std::filesystem::path           m_TakesFolder, m_LastTakeFile;
@@ -391,6 +397,47 @@ namespace Kans
 
         Scene*                m_Scene = nullptr;
         UUID                  m_Owner = 0;
+        struct Source
+        {
+            std::string                     Text;
+            bool                            ReadOnly = false;
+            std::filesystem::file_time_type Modified {};
+        };
+        Source m_Source;
+        struct Location
+        {
+            std::filesystem::path File;
+            AssetID               ID;
+            double                Time, Scroll;
+            float                 Rows;
+            size_t                Section;
+        };
+        struct Visit
+        {
+            UUID                  Owner = 0;
+            std::vector<Location> Path;
+        };
+        std::vector<Visit>                 m_Back, m_Forward;
+        std::vector<std::filesystem::path> m_Files;
+        std::vector<UUID>                  m_Selection;
+        bool                               m_Pinned = false;
+        std::string                        m_Filter, m_Notice;
+        Visit                              Current() const;
+        void                               Remember();
+        void                               Navigate(bool forward);
+        void                               Switch(bool all, std::function<void()> action);
+        void                               Start(UUID owner, AssetID id, std::filesystem::path file = {});
+        void                               Push(size_t section, AssetID preset = {});
+        void                               Pop();
+        void                               Refresh();
+        void                               Select(const std::vector<UUID>& ids);
+        std::vector<Entity>                Players() const;
+        AssetID                            FileID(const std::filesystem::path& file) const;
+        std::filesystem::path              SourcePath(AssetID id) const;
+        void                               DrawNavigation();
+        void                               OpenPlayer(Entity owner, bool select);
+        void                               DrawChoices(bool menu);
+        bool Write(const std::filesystem::path& file, const TimelineData& data, AssetID id, Source& source);
         struct Parent
         {
             AssetID                       ID;
@@ -400,6 +447,10 @@ namespace Kans
             bool                          Dirty;
             std::filesystem::path         File;
             TimelineAudioEditing::History History;
+            double                        Scroll;
+            float                         Rows;
+            Source                        Original;
+            Selection                     Selected;
         };
         struct ChildAudio
         {
@@ -419,7 +470,8 @@ namespace Kans
         AnimationValidation                       CheckTree() const;
         std::optional<size_t>                     m_Enter;
         AssetID               m_Asset;
-        std::filesystem::path m_File, m_PendingFile; // Pending: a new file waiting for its first build.
+        std::filesystem::path                     m_File;
+        std::map<UUID, std::filesystem::path>     m_PendingPlayers;
         TimelineData          m_Data;
         bool                  m_Loaded = false, m_Dirty = false;
         std::string m_BakingBinding;

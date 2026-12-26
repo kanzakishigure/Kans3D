@@ -40,7 +40,8 @@ namespace Kans
     namespace
     {
         constexpr float InspectorWidth = 280.0f, RulerHeight = 24.0f;
-        // The narrowest the track list gets, at scale 1.
+        // A preset entered from its clip has a parent but no subsequence binding map.
+        constexpr size_t PresetSection   = size_t(-1);
         constexpr float ListWidthLowest = 120.0f;
 
         // The rows scroll down until the last one sits above two empty rows (the drop zone for new bindings).
@@ -115,7 +116,7 @@ namespace Kans
         }
 
         constexpr const char* ReadOnlyReason =
-            "Read-only while the scene plays: the timeline shows the running player.\nStop Play to edit, key or preview.";
+            "Stop Play to edit, key or preview. For read-only content, open an editable copy.";
 
         // The gain of a fade at `x` (0..1 of its length), as the engine shapes it.
         float FadeGain(AudioFadeCurve curve, float x)
@@ -133,11 +134,13 @@ namespace Kans
         }
 
         // A tooltip on the last item (also when disabled) explaining why it is locked.
-        void LockedTooltip(bool locked)
+        void DisabledTooltip(const char* reason)
         {
-            if (locked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-                ImGui::SetTooltip("%s", ReadOnlyReason);
+            if (reason && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", reason);
         }
+
+        void LockedTooltip(bool locked) { DisabledTooltip(locked ? ReadOnlyReason : nullptr); }
     } // namespace
 
     TimelinePanel::TimelinePanel(HierarchyPanel& hierarchy) : m_Hierarchy(hierarchy) {}
@@ -170,7 +173,7 @@ namespace Kans
 
     bool TimelinePanel::Undo()
     {
-        if (m_Follow.ReadOnly() || !m_History.Undo(m_Data))
+        if (IsReadOnly() || !m_History.Undo(m_Data))
             return false;
         SyncAutoBindings();
         m_Taps.clear();
@@ -184,7 +187,7 @@ namespace Kans
 
     bool TimelinePanel::Redo()
     {
-        if (m_Follow.ReadOnly() || !m_History.Redo(m_Data))
+        if (IsReadOnly() || !m_History.Redo(m_Data))
             return false;
         SyncAutoBindings();
         m_Taps.clear();
@@ -232,7 +235,8 @@ namespace Kans
             return;
         if (m_Time >= m_Data.Length)
             SetPlayhead(0);
-        SetPreview(true); // Playing shows the timeline in the scene.
+        if (Component())
+            SetPreview(true);
     }
 
     const AudioClipData* TimelinePanel::AudioClipInfo(AssetID clip)
@@ -299,10 +303,13 @@ namespace Kans
 
     void TimelinePanel::UpdatePreviewAudio()
     {
-        auto*      c      = Component();
-        const bool wanted = m_Previewing && c && m_Engine && m_Engine->IsInitialized() &&
-                            (!m_Data.Audio.empty() || !m_Data.Subsequences.empty()) && !m_Follow.ReadOnly() &&
-                            !(m_PlayMode && m_PlayMode());
+        TimelinePlayerComponent defaults;
+        auto*                   c = Component();
+        if (!c)
+            c = &defaults;
+        const bool wanted = (m_Previewing || (!m_Owner && m_Loaded && (m_Playing || m_Audio))) && m_Engine &&
+                            m_Engine->IsInitialized() && (!m_Data.Audio.empty() || !m_Data.Subsequences.empty()) &&
+                            !IsReadOnly() && !(m_PlayMode && m_PlayMode());
         if (!wanted)
         {
             StopPreviewAudio();
@@ -431,6 +438,8 @@ namespace Kans
         auto key = binding;
         for (auto it = m_Parents.rbegin(); it != m_Parents.rend(); ++it)
         {
+            if (it->Section == PresetSection)
+                return {};
             const auto& section = it->Data.Subsequences.at(it->Section);
             if (auto entity = section.Entities.find(key); entity != section.Entities.end())
                 return GetScene()->GetEntityByUUID(entity->second);
@@ -441,62 +450,265 @@ namespace Kans
         return found == c->Bindings.end() ? Entity {} : GetScene()->GetEntityByUUID(found->second);
     }
 
-    bool TimelinePanel::OpenPreset(const std::filesystem::path& file)
+    std::vector<Entity> TimelinePanel::Players() const
     {
-        TimelineData source;
-        try
+        std::vector<Entity> result;
+        if (auto scene = GetScene())
         {
-            source = DecodeTimelineNode(YAML::LoadFile(file.string()));
+            auto stack = scene->GetRootEntities();
+            std::reverse(stack.begin(), stack.end());
+            while (!stack.empty())
+            {
+                auto entity = stack.back();
+                stack.pop_back();
+                if (entity.HasComponent<TimelinePlayerComponent>())
+                    result.push_back(entity);
+                auto children = scene->GetChildren(entity);
+                stack.insert(stack.end(), children.rbegin(), children.rend());
+            }
         }
-        catch (const std::exception&)
-        {
-            return false;
-        }
-        if (!source.PatternPreset)
-            return false;
-        if (m_Data.PatternPreset && m_File == file)
-            return true;
-        StopPreview();
-        if (!m_Data.PatternPreset)
-        {
-            m_PresetReturn = m_Selected;
-            m_Parents.push_back({m_Asset, 0, std::move(m_Data), m_Time, m_Dirty, m_File, std::move(m_History)});
-        }
-        else if (m_Dirty)
-        {
-            Save();
-            if (m_Dirty)
-                return false;
-        }
-        m_Asset = {};
-        for (const auto& choice : m_Choices)
-            if (choice.Type == AssetType::Timeline && Canonical(choice.SourcePath) == Canonical(file))
-                m_Asset = choice.ID;
-        m_Data = std::move(source);
-        m_File = file;
-        m_Loaded = true;
-        m_Dirty = false;
-        m_Status.clear();
-        m_History.Reset(m_Data);
-        Single({});
-        return true;
+        return result;
     }
 
-    void TimelinePanel::Open(Entity owner)
+    AssetID TimelinePanel::FileID(const std::filesystem::path& file) const
     {
-        if (!owner || !owner.HasComponent<TimelinePlayerComponent>())
+        auto path = Canonical(file);
+        for (const auto& choice : m_Choices)
+            if (choice.Type == AssetType::Timeline && Canonical(choice.SourcePath) == path)
+                return choice.ID;
+        return {};
+    }
+
+    std::filesystem::path TimelinePanel::SourcePath(AssetID id) const
+    {
+        for (const auto& choice : m_Choices)
+            if (choice.Type == AssetType::Timeline && id.IsValid() && choice.ID == id)
+                return choice.SourcePath;
+        return {};
+    }
+
+    void TimelinePanel::Select(const std::vector<UUID>& ids)
+    {
+        m_Hierarchy.SetSelected({});
+        if (GetScene())
+            for (auto id : ids)
+                m_Hierarchy.ToggleSelected(GetScene()->GetEntityByUUID(id));
+    }
+
+    bool TimelinePanel::IsReadOnly() const { return m_Follow.ReadOnly() || m_Source.ReadOnly; }
+
+    bool TimelinePanel::HasChanges() const
+    {
+        return m_Dirty ||
+               std::any_of(m_Parents.begin(), m_Parents.end(), [](const Parent& parent) { return parent.Dirty; });
+    }
+
+    void TimelinePanel::Switch(bool all, std::function<void()> action)
+    {
+        CaptureEdits();
+        if (!(all ? HasChanges() : m_Dirty))
+            return action();
+        if (!ConfirmSwitch)
+        {
+            m_Status = "Save changes before switching timelines.";
             return;
-        if (owner.GetUUID() == m_Owner && owner.GetComponent<TimelinePlayerComponent>().Timeline == m_Asset)
-            return;
+        }
+        ConfirmSwitch(all, [this, scene = GetScene(), action = std::move(action)] {
+            if (scene != GetScene())
+            {
+                m_Notice = "Scene changed. Timeline switch cancelled.";
+                return;
+            }
+            action();
+        });
+    }
+
+    TimelinePanel::Visit TimelinePanel::Current() const
+    {
+        Visit visit;
+        visit.Owner = m_Owner;
+        for (auto& parent : m_Parents)
+            visit.Path.push_back({parent.File, parent.ID, parent.Time, parent.Scroll, parent.Rows, parent.Section});
+        visit.Path.push_back({m_File, m_Asset, m_Time, m_Scroll, m_RowScroll, 0});
+        return visit;
+    }
+
+    void TimelinePanel::Remember()
+    {
+        if (m_Loaded || m_Owner)
+            m_Back.push_back(Current());
+        m_Forward.clear();
+    }
+
+    void TimelinePanel::Start(UUID owner, AssetID id, std::filesystem::path file)
+    {
         StopPreview();
         m_Parents.clear();
-        m_Owner    = owner.GetUUID();
-        m_Scene    = GetScene();
-        m_Asset    = owner.GetComponent<TimelinePlayerComponent>().Timeline;
-        m_Loaded   = false;
+        m_Notice.clear();
+        m_Owner = owner;
+        m_Scene = GetScene();
+        m_Follow.Follow(owner);
+        m_Asset = id;
+        m_Drag  = DragKind::None;
         Single({});
-        m_Time = m_Scroll = 0;
-        Load();
+        m_Time = m_Scroll = m_RowScroll = 0;
+        Load(std::move(file));
+        if (!owner && !m_File.empty() && std::find(m_Files.begin(), m_Files.end(), m_File) == m_Files.end())
+            m_Files.push_back(m_File);
+    }
+
+    void TimelinePanel::OpenFile(const std::filesystem::path& file)
+    {
+        SyncScene();
+        if (ShowTimeline)
+            ShowTimeline();
+        auto id = FileID(file);
+        if (m_EditPreset.IsValid() && id == m_EditPreset)
+        {
+            Remember();
+            Push(PresetSection, id);
+            return;
+        }
+        Entity owner;
+        if (id.IsValid())
+            for (auto entity : Players())
+                if (entity.GetComponent<TimelinePlayerComponent>().Timeline == id)
+                {
+                    if (!owner || m_Hierarchy.IsSelected(entity))
+                        owner = entity;
+                    if (entity == m_Hierarchy.GetSelected())
+                        break;
+                }
+        if (owner)
+            return OpenPlayer(owner, true);
+        if (!m_Owner && m_Parents.empty() && m_Loaded && Canonical(m_File) == Canonical(file))
+        {
+            m_Pinned = true;
+            return;
+        }
+        Switch(true, [this, file, id] {
+            Remember();
+            Start(0, id, file);
+            m_Pinned = true;
+        });
+    }
+
+    void TimelinePanel::Open(Entity owner) { OpenPlayer(owner, false); }
+
+    void TimelinePanel::OpenPlayer(Entity owner, bool select)
+    {
+        SyncScene();
+        if (!owner || !owner.HasComponent<TimelinePlayerComponent>())
+            return;
+        auto uuid = owner.GetUUID();
+        auto id   = owner.GetComponent<TimelinePlayerComponent>().Timeline;
+        if (uuid == m_Owner && id == m_Asset && m_Parents.empty() && (m_Loaded || !id.IsValid()))
+            return;
+        // A hierarchy click already changed selection. Keep the complete old selection until
+        // the save question succeeds, including the primary actor used by auto key.
+        std::vector<UUID> requested;
+        if (!select && HasChanges() && m_Hierarchy.GetSelected() == owner)
+        {
+            for (auto entity : m_Hierarchy.GetSelection())
+                requested.push_back(entity.GetUUID());
+            Select(m_Selection);
+        }
+        Switch(true, [this, uuid, id, select, requested] {
+            Entity target = GetScene() ? GetScene()->GetEntityByUUID(uuid) : Entity {};
+            if (!target || !target.HasComponent<TimelinePlayerComponent>() ||
+                target.GetComponent<TimelinePlayerComponent>().Timeline != id)
+            {
+                m_Notice = "Timeline Player changed. Open it again.";
+                return;
+            }
+            Remember();
+            auto pending = m_PendingPlayers.find(uuid);
+            Start(uuid, id, pending == m_PendingPlayers.end() ? std::filesystem::path {} : pending->second);
+            if (!requested.empty())
+                Select(requested);
+            else if (select && !m_Hierarchy.IsSelected(target))
+                m_Hierarchy.SetSelected(target);
+            m_Selection.clear();
+            for (auto entity : m_Hierarchy.GetSelection())
+                m_Selection.push_back(entity.GetUUID());
+        });
+    }
+
+    void TimelinePanel::Navigate(bool forward)
+    {
+        auto& from = forward ? m_Forward : m_Back;
+        while (!from.empty())
+        {
+            auto& visit  = from.back();
+            auto  entity = visit.Owner && GetScene() ? GetScene()->GetEntityByUUID(visit.Owner) : Entity {};
+            bool  valid =
+                !visit.Owner || (entity && entity.HasComponent<TimelinePlayerComponent>() &&
+                                 entity.GetComponent<TimelinePlayerComponent>().Timeline == visit.Path.front().ID);
+            for (auto& loc : visit.Path)
+            {
+                std::error_code ec;
+                if (!loc.File.empty() && !std::filesystem::is_regular_file(loc.File, ec))
+                    valid = false;
+            }
+            if (!valid)
+            {
+                from.pop_back();
+                continue;
+            }
+            auto   here   = Current();
+            size_t common = 0;
+            while (here.Owner == visit.Owner && common < here.Path.size() && common < visit.Path.size())
+            {
+                auto& a = here.Path[common];
+                auto& b = visit.Path[common];
+                if (a.ID != b.ID || a.File != b.File ||
+                    (common && here.Path[common - 1].Section != visit.Path[common - 1].Section))
+                    break;
+                ++common;
+            }
+            auto go = [this, forward, common] {
+                auto& stack = forward ? m_Forward : m_Back;
+                if (stack.empty())
+                    return;
+                auto target = std::move(stack.back());
+                stack.pop_back();
+                (forward ? m_Back : m_Forward).push_back(Current());
+                if (!common)
+                    Start(target.Owner, target.Path.front().ID, target.Path.front().File);
+                else
+                    while (m_Parents.size() + 1 > common)
+                        Pop();
+                for (size_t i = m_Parents.size(); i < target.Path.size(); ++i)
+                {
+                    auto& loc   = target.Path[i];
+                    m_Time      = loc.Time;
+                    m_Scroll    = loc.Scroll;
+                    m_RowScroll = loc.Rows;
+                    if (i + 1 == target.Path.size())
+                        break;
+                    if (loc.Section == PresetSection)
+                    {
+                        Push(PresetSection, target.Path[i + 1].ID);
+                        continue;
+                    }
+                    if (loc.Section >= m_Data.Subsequences.size() ||
+                        m_Data.Subsequences[loc.Section].Child != target.Path[i + 1].ID)
+                    {
+                        m_Notice = "Sequence changed. Open the section again.";
+                        break;
+                    }
+                    Push(loc.Section);
+                }
+                if (!m_Owner)
+                    m_Pinned = true;
+            };
+            if (common == here.Path.size())
+                go();
+            else
+                Switch(common == 0 || common + 1 < here.Path.size(), go);
+            return;
+        }
+        m_Notice = "No remaining history in this direction. The timeline or player was deleted.";
     }
 
     void TimelinePanel::FileMoved(const std::filesystem::path& from, const std::filesystem::path& to)
@@ -505,8 +717,21 @@ namespace Kans
             if (const auto moved = Browser::FollowMove(file, from, to))
                 file = *moved;
         };
+        auto previous = m_File;
         follow(m_File);
-        follow(m_PendingFile);
+        if (previous != m_File)
+        {
+            m_Source.ReadOnly = m_Service && m_Service->IsReadOnly(m_File);
+            m_Notice          = "Timeline moved to " + m_File.u8string();
+        }
+        for (auto& file : m_Files)
+            follow(file);
+        for (auto* stack : {&m_Back, &m_Forward})
+            for (auto& visit : *stack)
+                for (auto& loc : visit.Path)
+                    follow(loc.File);
+        for (auto& [owner, file] : m_PendingPlayers)
+            follow(file);
         for (auto& parent : m_Parents)
             follow(parent.File);
     }
@@ -570,24 +795,45 @@ namespace Kans
             m_Status = error->Message;
             return false;
         }
+        Remember();
+        Push(index);
+        return m_Loaded;
+    }
+
+    void TimelinePanel::Push(size_t index, AssetID preset)
+    {
         StopPreview();
-        auto id = m_Data.Subsequences[index].Child;
-        m_Parents.push_back({m_Asset, index, std::move(m_Data), m_Time, m_Dirty, m_File, std::move(m_History)});
+        auto id = index == PresetSection ? preset : m_Data.Subsequences[index].Child;
+        m_Parents.push_back({m_Asset,
+                             index,
+                             std::move(m_Data),
+                             m_Time,
+                             m_Dirty,
+                             m_File,
+                             std::move(m_History),
+                             m_Scroll,
+                             m_RowScroll,
+                             std::move(m_Source),
+                             m_Selected});
+        m_RowScroll = 0;
         m_Asset = id;
         m_Time = m_Scroll = 0;
         Single({});
         m_Loaded          = false;
         Load();
-        return m_Loaded;
     }
+
     void TimelinePanel::LeaveSubsequence()
     {
-        if (m_Parents.empty())
-            return;
-        if (m_Dirty)
-            Save();
-        if (m_Dirty)
-            return;
+        if (!m_Parents.empty())
+            Switch(false, [this] {
+                Remember();
+                Pop();
+            });
+    }
+
+    void TimelinePanel::Pop()
+    {
         StopPreview();
         auto& parent = m_Parents.back();
         m_Data       = std::move(parent.Data);
@@ -596,13 +842,16 @@ namespace Kans
         m_Time       = parent.Time;
         m_Dirty      = parent.Dirty;
         m_History    = std::move(parent.History);
+        m_Source          = std::move(parent.Original);
+        m_Source.ReadOnly = m_Service && m_Service->IsReadOnly(m_File);
+        m_Scroll          = parent.Scroll;
+        m_RowScroll       = parent.Rows;
+        Single(parent.Selected);
         m_Parents.pop_back();
         m_AutoKey = m_KeyGesture = false;
         m_AutoBindings.clear();
         m_Status.clear();
         m_Loaded = m_PlayerDirty = m_AudioDirty = true;
-        Single({});
-        m_Scroll                                = 0;
     }
     void TimelinePanel::SelectAnimation(size_t track, size_t item)
     {
@@ -614,8 +863,10 @@ namespace Kans
         if (key < m_Data.Warp.Keys.size())
             Single({RowKind::Warp, 0, key});
     }
-    void TimelinePanel::Load()
+    void TimelinePanel::Load(std::filesystem::path file)
     {
+        m_Loaded  = false;
+        m_Source  = {};
         m_AutoKey = m_KeyGesture = false;
         m_Watched.clear();
         m_AutoBindings.clear();
@@ -629,14 +880,18 @@ namespace Kans
         m_Waveforms.clear();
         m_Taps.clear();
         m_History.Reset(m_Data);
-        for (const auto& choice : m_Choices)
-            if (choice.ID == m_Asset && choice.Type == AssetType::Timeline)
-                m_File = choice.SourcePath;
+        m_File = file.empty() ? SourcePath(m_Asset) : std::move(file);
         if (m_File.empty())
             return;
         try
         {
-            m_Data   = DecodeTimelineNode(YAML::LoadFile(m_File.string()));
+            m_Source.ReadOnly = m_Service && m_Service->IsReadOnly(m_File);
+            m_Source.Modified = std::filesystem::last_write_time(m_File);
+            std::ifstream stream(m_File, std::ios::binary);
+            if (!stream)
+                throw std::runtime_error("Cannot open the source file.");
+            m_Source.Text.assign(std::istreambuf_iterator<char>(stream), {});
+            m_Data   = DecodeTimelineNode(YAML::Load(m_Source.Text));
             m_Loaded = true;
             if (auto check = CheckTree(); check.index())
                 m_Status = std::get<AssetError>(check).Message;
@@ -650,59 +905,125 @@ namespace Kans
         m_PlayerDirty = true;
     }
 
+    bool TimelinePanel::Write(const std::filesystem::path& path, const TimelineData& data, AssetID id, Source& source)
+    {
+        try
+        {
+            auto current = FileID(path);
+            if (id.IsValid() && current.IsValid() && current != id)
+                throw std::runtime_error("A different timeline now uses this path. Open it again.");
+            if (m_Service && m_Service->IsReadOnly(path))
+                throw std::runtime_error("Plugin content is read-only.");
+            if (auto problem = ValidateTimelineTree(data, id, [this](AssetID child) { return ChildAsset(child); });
+                problem.index())
+                throw std::runtime_error(std::get<AssetError>(problem).Message);
+            YAML::Emitter out;
+            out << EncodeTimelineNode(data);
+            std::string text = std::string(out.c_str()) + '\n';
+            {
+                std::ifstream input(path, std::ios::binary);
+                if (!input || std::string(std::istreambuf_iterator<char>(input), {}) != source.Text)
+                    throw std::runtime_error("File changed, moved or deleted outside the editor. Restore the original "
+                                             "or discard your edits.");
+            }
+            if (auto error = WriteEditorSource(path, text, true))
+                throw std::runtime_error(error->Message);
+            source.Text     = std::move(text);
+            source.Modified = std::filesystem::last_write_time(path);
+            m_Status        = BuildSavedSource(m_Service, path);
+            return true;
+        }
+        catch (const std::exception& error)
+        {
+            m_Status = "Cannot save " + path.filename().u8string() + ": " + error.what();
+            return false;
+        }
+    }
+
+    bool TimelinePanel::SaveChanges(bool includeParents)
+    {
+        StopPreview();
+        if (m_Dirty && !Write(m_File, m_Data, m_Asset, m_Source))
+            return false;
+        m_Dirty = false;
+        if (includeParents)
+            for (auto it = m_Parents.rbegin(); it != m_Parents.rend(); ++it)
+                if (it->Dirty)
+                {
+                    if (!Write(it->File, it->Data, it->ID, it->Original))
+                        return false;
+                    it->Dirty = false;
+                }
+        return true;
+    }
+
     void TimelinePanel::Save()
     {
-        if (m_Service && m_Service->IsReadOnly(m_File))
+        // Direct editors can change Data() without a panel gesture. Compare decoded data so that an
+        // untouched legacy source keeps its comments, formatting and modification time.
+        if (m_Loaded && !m_Dirty)
         {
-            m_Status = "Plugin content is read-only.";
-            return;
-        }
-        if (m_File.empty())
-            return;
-        StopPreview();
-        if (auto problem = CheckTree(); std::holds_alternative<AssetError>(problem))
-        {
-            m_Status = "Not saved: " + std::get<AssetError>(problem).Message;
-            return;
-        }
-        YAML::Emitter out;
-        out << EncodeTimelineNode(m_Data);
-        {
-            std::ofstream file(m_File, std::ios::binary | std::ios::trunc);
-            file << out.c_str() << '\n';
-            if (!file)
+            try
             {
-                m_Status = "Cannot write " + m_File.filename().u8string();
+                m_Dirty = YAML::Dump(EncodeTimelineNode(m_Data)) !=
+                          YAML::Dump(EncodeTimelineNode(DecodeTimelineNode(YAML::Load(m_Source.Text))));
+            }
+            catch (const std::exception& error)
+            {
+                m_Status = "Cannot save " + m_File.filename().u8string() + ": " + error.what();
                 return;
             }
         }
-        m_Dirty  = false;
-        m_Status = BuildSavedSource(m_Service, m_File);
+        SaveChanges(false);
+    }
+
+    void TimelinePanel::DiscardChanges()
+    {
+        StopPreview();
+        m_Parents.clear();
+        m_Owner = 0;
+        m_Asset = {};
+        m_Selection.clear();
+        Single({});
+        Load();
     }
 
     void TimelinePanel::CreateAsset()
     {
-        Entity owner = GetScene()->GetEntityByUUID(m_Owner);
-        auto   name  = owner.GetComponent<TagComponent>().Tag;
-        if (name.empty())
-            name = "Timeline";
-        const auto folder = KansFileSystem::GetAssetFolder();
-        auto       file   = folder / std::filesystem::u8path(name + ".timeline");
-        for (int i = 2; std::filesystem::exists(file); ++i)
-            file = folder / std::filesystem::u8path(name + std::to_string(i) + ".timeline");
-        TimelineData data;
-        data.Length = 5;
-        YAML::Emitter out;
-        out << EncodeTimelineNode(data);
-        std::ofstream(file, std::ios::binary) << out.c_str() << '\n';
-        m_File        = file;
-        m_PendingFile = Canonical(file);
-        m_Data        = data;
-        m_Loaded      = true;
-        m_Dirty       = false;
-        m_Taps.clear();
-        m_History.Reset(m_Data);
-        Save(); // Builds it; the asset is assigned once the build publishes it.
+        Switch(true, [this] {
+            auto owner = Component() && !m_Loaded && !Component()->Timeline.IsValid() ?
+                             GetScene()->GetEntityByUUID(m_Owner) :
+                             Entity {};
+            auto name  = owner ? owner.GetComponent<TagComponent>().Tag : "Timeline";
+            if (name.empty() || name.find_first_of("/\\:") != std::string::npos)
+                name = "Timeline";
+            try
+            {
+                const auto folder = KansFileSystem::GetAssetFolder();
+                auto       file   = folder / std::filesystem::u8path(name + ".timeline");
+                for (int i = 2; std::filesystem::exists(file); ++i)
+                    file = folder / std::filesystem::u8path(name + std::to_string(i) + ".timeline");
+                TimelineData data;
+                data.Length = 5;
+                YAML::Emitter out;
+                out << EncodeTimelineNode(data);
+                if (auto error = WriteEditorSource(file, std::string(out.c_str()) + "\n", false))
+                    throw std::runtime_error(error->Message);
+                Remember();
+                Start(owner ? owner.GetUUID() : UUID(0), {}, file);
+                if (owner)
+                    m_PendingPlayers[m_Owner] = file;
+                else
+                    m_Pinned = true;
+                m_Status = BuildSavedSource(m_Service, file);
+                if (ShowTimeline)
+                    ShowTimeline();
+            }
+            catch (const std::exception& error)
+            {
+                m_Notice = error.what();
+            }
+        });
     }
 
     void TimelinePanel::Changed()
@@ -725,7 +1046,7 @@ namespace Kans
 
     void TimelinePanel::SetPreview(bool preview)
     {
-        if (preview == m_Previewing)
+        if ((preview && !Component()) || preview == m_Previewing)
             return;
         if (!preview)
         {
@@ -787,7 +1108,7 @@ namespace Kans
     {
         if (!sceneActive && m_LastDrawnFrame < ImGui::GetFrameCount())
             StopPreviewAudio();
-        else if ((m_Previewing || m_VideoScrub) && m_LastDrawnFrame < ImGui::GetFrameCount() - 1)
+        else if ((m_Previewing || m_VideoScrub || m_Playing) && m_LastDrawnFrame < ImGui::GetFrameCount() - 1)
             StopPreview();
     }
 
@@ -921,9 +1242,9 @@ namespace Kans
     void TimelinePanel::SetAutoKey(bool enabled, bool addTracks)
     {
         CaptureEdits();
-        m_AutoKey   = enabled;
+        m_AutoKey   = enabled && Component();
         m_AddTracks = addTracks;
-        if (enabled && !m_Previewing)
+        if (m_AutoKey && !m_Previewing)
         {
             SetPreview(true);
             return;
@@ -1505,7 +1826,7 @@ namespace Kans
 
     bool TimelinePanel::EditSelection(Operation op, double value)
     {
-        if (m_Follow.ReadOnly())
+        if (IsReadOnly())
             return false;
         const bool paste = op == Operation::Paste;
         auto       items = paste ? m_Clipboard.Items : m_Items;
@@ -1756,7 +2077,7 @@ namespace Kans
 
     bool TimelinePanel::KeyGrid(double from, double to, int divisions)
     {
-        if (m_Follow.ReadOnly() || divisions < 0 || from > to || from < 0 || to > m_Data.Length)
+        if (IsReadOnly() || divisions < 0 || from > to || from < 0 || to > m_Data.Length)
             return false;
         auto tracks = m_Tracks;
         for (auto s : m_Items)
@@ -1858,7 +2179,7 @@ namespace Kans
     }
     void TimelinePanel::TapTempo(double now)
     {
-        if (m_Follow.ReadOnly())
+        if (IsReadOnly())
             return;
         double dt = m_Taps.empty() ? 0 : now - m_Taps.back();
         if (!m_Taps.empty() && dt < .08)
@@ -2137,7 +2458,14 @@ namespace Kans
 
     void TimelinePanel::RecordToolbarItem(const char* name)
     {
-        m_ToolbarItems.push_back({name, !(GImGui->LastItemData.ItemFlags & ImGuiItemFlags_Disabled)});
+        bool enabled = !(GImGui->LastItemData.ItemFlags & ImGuiItemFlags_Disabled);
+        m_ToolbarItems.push_back({name, enabled});
+        if (!enabled && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s",
+                              !m_Loaded                  ? "Open a timeline first." :
+                              IsReadOnly()               ? ReadOnlyReason :
+                              !std::strcmp(name, "Save") ? "Make a change before saving." :
+                                                           "Add to scene to enable this control.");
     }
 
     void TimelinePanel::Draw()
@@ -2164,78 +2492,22 @@ namespace Kans
         m_LastDrawnFrame = ImGui::GetFrameCount();
         m_Focused        = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
         Scene* scene     = GetScene();
-        if (scene != m_Scene)
-        {
-            // The project or scene changed: the old owner and its preview are gone.
-            StopPreviewAudio();
-            m_Player.reset();
-            m_VideoScrub = false;
-            m_Previewing = false;
-            m_Owner      = 0;
-            m_Scene      = scene;
-        }
-        // Play owns the scene: the window's own preview and playback end without restoring
-        // anything over it (the editor stops preview before Play starts), and edits are locked.
+        Refresh();
         const bool play = m_PlayMode && m_PlayMode();
-        if (play != m_WasPlayMode)
-        {
-            m_WasPlayMode = play;
-            m_Drag        = DragKind::None;
-            if (play)
-                DiscardPreview();
-        }
-        // Follows a selected Timeline Player; selecting the bound actors keeps the timeline open.
-        Entity selected = m_Hierarchy.GetSelected();
-        if (!m_Data.PatternPreset && selected && selected.HasComponent<TimelinePlayerComponent>() && selected.GetUUID() != m_Owner)
-            Open(selected);
-        // Without a timeline the window keeps its arrangement: an empty body saying why, its actions disabled.
-        std::string empty;
-        bool        create = false;
-        auto*       c      = Component();
-        const bool editingPreset = m_Data.PatternPreset && !m_Parents.empty();
-        if (!editingPreset && !c)
-        {
-            m_Owner = 0;
-            StopPreviewAudio();
-            empty = "Select an entity with a Timeline Player to edit its timeline.";
-        }
-        else if (!editingPreset)
-        {
-            // A new timeline file is assigned once its build has published it.
-            if (!m_PendingFile.empty())
-                for (const auto& choice : m_Choices)
-                    if (choice.Type == AssetType::Timeline && Canonical(choice.SourcePath) == m_PendingFile)
-                    {
-                        GetScene()->GetEntityByUUID(m_Owner).PatchComponent<TimelinePlayerComponent>(
-                            [&](auto& player) { player.Timeline = choice.ID; });
-                        m_Asset = choice.ID;
-                        m_PendingFile.clear();
-                    }
-            if (m_Parents.empty() && c->Timeline != m_Asset && m_PendingFile.empty())
-            {
-                StopPreview();
-                m_Asset = c->Timeline;
-                Load();
-            }
-            if (!m_Loaded && m_File.empty() && !m_Asset.IsValid() && m_PendingFile.empty())
-            {
-                empty  = "This Timeline Player has no timeline yet.";
-                create = true;
-            }
-            else if (!m_Loaded)
-            {
-                if (m_File.empty())
-                    Load(); // The asset list may have arrived since.
-                empty = m_Status.empty() ? "Loading the timeline..." : m_Status;
-            }
-        }
-        const bool open = empty.empty();
-
+        if (!m_Notice.empty())
+            ImGui::TextWrapped("%s", m_Notice.c_str());
+        if (m_Loaded && !m_Data.PatternPreset && !m_Status.empty())
+            ImGui::TextWrapped("%s", m_Status.c_str());
+        TimelinePlayerComponent defaults;
+        auto*                   c = Component();
+        if (!c)
+            c = &defaults;
+        const bool open     = m_Loaded;
         bool readOnly = false;
         if (open)
         {
-            m_Follow.Update(scene, m_Asset, play, ImGui::GetTime());
-            readOnly = m_Follow.ReadOnly();
+            m_Follow.Update(m_Owner ? scene : nullptr, m_Asset, play, ImGui::GetTime());
+            readOnly = IsReadOnly();
             m_Active = m_Follow.GetMode() == TimelineFollow::Mode::Following ? TimelineSectionsAt(m_Data, m_Follow.Time()) :
                                                                               TimelineActiveSections {};
             const auto& io = ImGui::GetIO();
@@ -2271,22 +2543,13 @@ namespace Kans
 
         if (open && m_Data.PatternPreset)
         {
-            if (!m_Parents.empty())
-            {
-                if (ImGui::Button("< Back"))
-                {
-                    LeaveSubsequence();
-                    if (!m_Data.PatternPreset)
-                        Single(m_PresetReturn);
-                    return;
-                }
-                ImGui::SameLine();
-            }
+            DrawNavigation();
+            if (!m_Data.PatternPreset)
+                return;
             ImGui::BeginDisabled(readOnly);
             if (ImGui::Button("Save preset"))
                 Save();
-            ImGui::SameLine();
-            ImGui::TextUnformatted(m_File.stem().u8string().c_str());
+            LockedTooltip(readOnly);
             if (!m_Status.empty())
                 ImGui::TextWrapped("%s", m_Status.c_str());
             if (ImGui::BeginChild("##patternEditor", {std::min(EditorTheme::Px(520), ImGui::GetContentRegionAvail().x), 0}))
@@ -2307,14 +2570,14 @@ namespace Kans
         const float  barRow   = ImGui::GetFrameHeight() + Px(6.0f);
         const float  right    = origin.x + std::max(avail.x, 1.0f);
         const float  bottom   = origin.y + std::max(avail.y, barRow * 3.0f);
-        const float  top      = origin.y + barRow + spacing;
+        const float  top      = origin.y + 2 * barRow + spacing;
         const float  rowsEnd  = bottom - barRow - spacing;
         const float  mainEnd  = std::max(origin.x + Px(200.0f), right - Px(InspectorWidth) - spacing);
         const float  divider  = Px(6.0f);
         const float  list     = std::clamp(ListWidth(), Px(ListWidthLowest), std::max(Px(ListWidthLowest), mainEnd - origin.x - divider - Px(160.0f)));
         const float  timeLeft = origin.x + list + divider;
         m_Layout              = {};
-        m_Layout.Toolbar      = {origin.x, origin.y, right, origin.y + barRow};
+        m_Layout.Toolbar      = {origin.x, origin.y, right, origin.y + 2 * barRow};
         m_Layout.List         = {origin.x, top, origin.x + list, rowsEnd};
         m_Layout.Divider      = {origin.x + list, top, timeLeft, rowsEnd};
         m_Layout.TimeArea     = {timeLeft, top, mainEnd, rowsEnd};
@@ -2324,6 +2587,11 @@ namespace Kans
         m_ToolbarItems.clear();
 
         ImGui::SetCursorScreenPos(m_Layout.Toolbar.Min);
+        auto previous = m_File;
+        DrawNavigation();
+        if (previous != m_File || m_Loaded != open)
+            return;
+        ImGui::SetCursorScreenPos({origin.x, origin.y + barRow});
         DrawToolbar(open);
         if (open)
             UpdatePreview();
@@ -2335,24 +2603,23 @@ namespace Kans
             return ImGui::BeginChild(id, {std::max(rect.GetWidth(), 1.0f), std::max(rect.GetHeight(), 1.0f)}, ImGuiChildFlags_None,
                                      flags | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         };
-        if (child("##names", m_Layout.List))
+        ImGui::SetCursorScreenPos(m_Layout.List.Min);
+        if (open ? child("##names", m_Layout.List) :
+                   ImGui::BeginChild("##emptyNames", {list, ImMax(1.f, m_Layout.List.GetHeight())}))
         {
             DrawListHeader(open, readOnly, scene);
             if (open)
                 DrawNames(rows, rowHeight);
             else
             {
-                // The empty body: why there are no tracks, and the way to make a timeline when there is none.
-                ImGui::SetCursorScreenPos({ImGui::GetWindowPos().x + Px(6.0f), ImGui::GetWindowPos().y + HeaderHeight() + Px(6.0f)});
-                ImGui::PushTextWrapPos(ImGui::GetWindowWidth() - Px(6.0f)); // Window-local.
-                ImGui::TextDisabled("%s", empty.c_str());
-                ImGui::PopTextWrapPos();
-                if (create)
-                {
-                    ImGui::SetCursorScreenPos({ImGui::GetWindowPos().x + Px(6.0f), ImGui::GetCursorScreenPos().y});
-                    if (ImGui::Button(ICON_FA_PLUS "  Create timeline"))
-                        CreateAsset();
-                }
+                ImGui::SetCursorPos({Px(6), HeaderHeight() + Px(6)});
+                if (!m_Status.empty())
+                    ImGui::TextWrapped("%s", m_Status.c_str());
+                else if (m_Owner && !m_Asset.IsValid())
+                    ImGui::TextWrapped("This Timeline Player has no timeline yet.");
+                else if (m_Asset.IsValid())
+                    ImGui::TextWrapped("Waiting for the timeline source.");
+                DrawChoices(false);
             }
         }
         ImGui::EndChild();
@@ -2380,7 +2647,9 @@ namespace Kans
                 DrawCanvas(rows, rowHeight);
             else
             {
-                // No timeline: the ruler's band, nothing on it.
+                ImGui::SetCursorPos({Px(8), HeaderHeight() + Px(8)});
+                ImGui::TextWrapped("Or drop a timeline file here");
+                ImGui::SetCursorPos({0, 0});
                 const ImVec2 at = ImGui::GetCursorScreenPos();
                 ImGui::GetWindowDrawList()->AddRectFilled(at, {at.x + ImGui::GetContentRegionAvail().x, at.y + HeaderHeight()},
                                                           Color(EditorTheme::Colors().Raised));
@@ -2389,6 +2658,19 @@ namespace Kans
         }
         ImGui::EndChild();
 
+        if (!open && ImGui::BeginDragDropTargetCustom({origin, {right, bottom}}, ImGui::GetID("##dropTimeline")))
+        {
+            if (auto payload = ImGui::AcceptDragDropPayload("asset_payload"))
+            {
+                auto file =
+                    std::filesystem::u8path(std::string(static_cast<const char*>(payload->Data), payload->DataSize));
+                if (file.extension() == ".timeline")
+                    OpenFile(file);
+                else
+                    m_Notice = "Drop a .timeline file here.";
+            }
+            ImGui::EndDragDropTarget();
+        }
         if (child("##transport", m_Layout.Transport))
             DrawTransport(open);
         ImGui::EndChild();
@@ -2434,8 +2716,7 @@ namespace Kans
             for (const auto& choice : m_Choices)
                 if (choice.ID == m_EditPreset)
                 {
-                    if (!OpenPreset(choice.SourcePath))
-                        m_Status = "Cannot open pattern preset";
+                    OpenFile(choice.SourcePath);
                     break;
                 }
             m_EditPreset = {};
@@ -2461,7 +2742,7 @@ namespace Kans
         RecordToolbarItem("Audio track");
         if (readOnly)
             LockedTooltip(readOnly);
-        else if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+        else if (open && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("A 2D audio track (drop an audio clip here to add one with it)");
         if (open && !readOnly && ImGui::BeginDragDropTarget())
         {
@@ -2473,6 +2754,7 @@ namespace Kans
         ImGui::SameLine();
         if (ImGui::Button("+ Sequence"))
             ImGui::OpenPopup("Sequence");
+        RecordToolbarItem("Sequence");
         if (ImGui::BeginPopup("Sequence"))
         {
             if (ImGui::MenuItem(ICON_FA_CHART_LINE "  Pattern track"))
@@ -2560,19 +2842,10 @@ namespace Kans
     void TimelinePanel::DrawToolbar(bool open)
     {
         using EditorTheme::Px;
-        const bool  locked = open && m_Follow.ReadOnly();
+        const bool  locked = open && IsReadOnly();
         const float y      = ImGui::GetCursorScreenPos().y + Px(3.0f);
         const float left   = ImGui::GetCursorScreenPos().x;
-        const float right  = left + ImGui::GetContentRegionAvail().x;
         ImGui::SetCursorScreenPos({left + Px(4.0f), y});
-        if (!m_Parents.empty())
-        {
-            ImGui::BeginDisabled(locked);
-            if (ImGui::Button(("< " + m_Parents.back().File.stem().u8string()).c_str()))
-                LeaveSubsequence();
-            ImGui::EndDisabled();
-            ImGui::SameLine();
-        }
         // The actions on the left; with no timeline open they are all disabled.
         ImGui::BeginDisabled(!open || !m_Dirty || locked);
         if (ImGui::Button(ICON_FA_FLOPPY_DISK "  Save"))
@@ -2583,7 +2856,7 @@ namespace Kans
         ImGui::SameLine();
         ImGui::SeparatorEx(ImGuiSeparatorFlags_Vertical);
         ImGui::SameLine();
-        ImGui::BeginDisabled(!open || locked);
+        ImGui::BeginDisabled(!open || locked || !m_Owner);
         if (m_AutoKey)
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, .24f, .22f, 1));
         bool armed = m_AutoKey;
@@ -2593,17 +2866,22 @@ namespace Kans
         if (toggle)
             SetAutoKey(armed, m_AddTracks);
         RecordToolbarItem("Auto key");
+        if (open && !m_Owner && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Add to scene to record changes to bound entities.");
         ImGui::SameLine();
         ImGui::SetNextItemWidth(Px(132));
         int mode = int(m_AddTracks);
         if (ImGui::Combo("##AutoTracks", &mode, "Existing tracks\0Add tracks\0"))
             m_AddTracks = mode != 0;
+        RecordToolbarItem("Auto key mode");
         ImGui::SameLine();
         bool preview = m_Previewing;
         if (ImGui::Checkbox("Preview", &preview))
             SetPreview(preview);
         RecordToolbarItem("Preview");
-        if (locked)
+        if (open && !m_Owner && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Add to scene to preview bound entities.");
+        else if (locked)
             LockedTooltip(locked);
         else if (ImGui::IsItemHovered())
             ImGui::SetTooltip(
@@ -2618,7 +2896,10 @@ namespace Kans
         if (locked)
             LockedTooltip(locked);
         else if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("View the preview through the camera the cuts make primary");
+            ImGui::SetTooltip("%s",
+                              !m_Owner      ? "Add to scene to use camera cuts." :
+                              !m_Previewing ? "Enable Preview to use camera cuts." :
+                                              "View the preview through the primary camera");
         ImGui::EndDisabled();
         ImGui::SameLine();
         ImGui::BeginDisabled(!open || locked);
@@ -2629,7 +2910,7 @@ namespace Kans
             ImGui::SetTooltip("Snap (hold Alt to invert)");
         ImGui::SameLine();
         m_Layout.MissingTempo = open && m_SnapMode != SnapMode::Frame && m_Data.Tempo.empty();
-        if (ImGui::Button(m_Layout.MissingTempo ? "No tempo - add marker" : "Time"))
+        if (ImGui::Button(m_Layout.MissingTempo ? "No tempo - add marker###time" : "Time###time"))
             ImGui::OpenPopup("Timing");
         m_Layout.TimingButton = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
         ImGui::SetNextWindowSizeConstraints({Px(380), 0}, {Px(500), Px(580)});
@@ -2661,31 +2942,7 @@ namespace Kans
         LockedTooltip(locked);
         ImGui::EndDisabled();
         UpdateSavedStatus(m_Service, m_File, m_Status);
-        if (open && !m_Status.empty())
-        {
-            ImGui::SameLine();
-            ImGui::TextColored(EditorTheme::Colors().Warning, "%s", m_Status.c_str());
-        }
-        const float actionsEnd = ImGui::GetItemRectMax().x;
 
-        // On the right: the open timeline's file (starred while unsaved) and, read-only during Play, what it follows.
-        if (!open)
-            return;
-        const std::string name  = m_File.filename().u8string() + (m_Dirty ? " *" : "");
-        const float       nameW = ImGui::CalcTextSize(name.c_str()).x;
-        float             pillW = 0.0f;
-        if (locked)
-            pillW = ImGui::CalcTextSize(FollowPillLabel().c_str()).x + Px(EditorTheme::Space3) * 2.0f + ImGui::GetStyle().ItemSpacing.x;
-        const float x = std::max(actionsEnd + Px(12.0f), right - Px(8.0f) - nameW - pillW);
-        ImGui::SetCursorScreenPos({x, y});
-        if (locked)
-        {
-            DrawFollowPill();
-            ImGui::SameLine();
-        }
-        ImGui::AlignTextToFramePadding();
-        ImGui::TextDisabled("%s", name.c_str());
-        m_Layout.AssetName = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
     }
 
     namespace
@@ -2706,7 +2963,7 @@ namespace Kans
     {
         if (!Recorder.Name.empty())
             return Recorder.Name;
-        if (m_Loaded && (m_Data.PatternPreset || (m_Scene == GetScene() && Component())))
+        if (m_Loaded && m_Scene == GetScene())
             return m_File.stem().u8string();
         return GetScene() ? GetScene()->GetName() : "";
     }
@@ -2768,7 +3025,7 @@ namespace Kans
         m_Number = FreeTakeNumber(m_TakeName, m_Number, problem);
         if (!problem.empty())
         {
-            m_TakeMessage += " " + problem;
+            m_TakeMessage = problem;
             return;
         }
         m_GameTake      = m_PlayMode && m_PlayMode();
@@ -2882,7 +3139,7 @@ namespace Kans
             m_NumberName.clear();
             m_TakesFolder.clear();
             m_LastTakeFile = path;
-            m_TakeMessage += " " + path.filename().u8string();
+            m_TakeMessage  = "Saved " + path.stem().u8string() + (m_TakeMessage.empty() ? "" : "  " + m_TakeMessage);
             m_TakeBuild = BuildSavedSource(m_Service, path);
         }
         catch (const std::exception& error)
@@ -2950,7 +3207,7 @@ namespace Kans
     AssetID TimelinePanel::PublishedTake(const SavedTake& take) const
     {
         for (auto& choice : m_Choices)
-            if (choice.Type == AssetType::Timeline && Canonical(choice.SourcePath) == take.File)
+            if (choice.Imported && choice.Type == AssetType::Timeline && Canonical(choice.SourcePath) == take.File)
                 return choice.ID;
         return {};
     }
@@ -2974,44 +3231,307 @@ namespace Kans
         return true;
     }
 
-    void TimelinePanel::OpenTake(AssetID id)
+    bool TimelinePanel::ApplyPendingPlayers()
     {
-        Entity                      owner;
-        std::function<void(Entity)> visit = [&](Entity entity) {
-            if (owner)
-                return;
-            if (entity.HasComponent<TimelinePlayerComponent>() &&
-                entity.GetComponent<TimelinePlayerComponent>().Timeline == id)
-                owner = entity;
-            else
-                for (auto child : GetScene()->GetChildren(entity))
-                    visit(child);
-        };
-        if (GetScene() && id.IsValid())
-            for (auto root : GetScene()->GetRootEntities())
-                visit(root);
-        ImGui::BeginDisabled(!owner);
-        if (ImGui::Button("Open"))
+        if (!GetScene() || GetScene() != m_Scene || (m_PlayMode && m_PlayMode()))
+            return false;
+        bool assigned = false;
+        for (auto it = m_PendingPlayers.begin(); it != m_PendingPlayers.end();)
         {
-            m_Hierarchy.SetSelected(owner);
-            Open(owner);
-            if (ShowTimeline)
-                ShowTimeline();
+            auto            entity = GetScene()->GetEntityByUUID(it->first);
+            auto            id     = FileID(it->second);
+            std::error_code error;
+            if (!entity || !entity.HasComponent<TimelinePlayerComponent>() ||
+                entity.GetComponent<TimelinePlayerComponent>().Timeline.IsValid() ||
+                !std::filesystem::is_regular_file(it->second, error))
+                m_Notice = "Player or file changed. Could not assign " + it->second.filename().u8string();
+            else if (!id.IsValid())
+            {
+                ++it;
+                continue;
+            }
+            else
+            {
+                entity.PatchComponent<TimelinePlayerComponent>([&](auto& component) { component.Timeline = id; });
+                for (auto* stack : {&m_Back, &m_Forward})
+                    for (auto& visit : *stack)
+                        if (visit.Owner == it->first && visit.Path.front().File == it->second)
+                            visit.Path.front().ID = id;
+                if (m_Owner == it->first)
+                {
+                    if (m_Parents.empty())
+                        m_Asset = id;
+                    else
+                        m_Parents.front().ID = id;
+                }
+                assigned = true;
+            }
+            it = m_PendingPlayers.erase(it);
         }
+        return assigned;
+    }
+
+    void TimelinePanel::SyncScene()
+    {
+        auto scene = GetScene();
+        if (scene != m_Scene)
+        {
+            if (m_Scene || m_Loaded)
+            {
+                DiscardPreview();
+                m_Back.clear();
+                m_Forward.clear();
+                m_Files.clear();
+                m_Pinned = false;
+                if (!HasChanges())
+                    DiscardChanges();
+                else
+                {
+                    m_Owner  = 0;
+                    m_Pinned = true;
+                }
+                m_Notice =
+                    m_PendingPlayers.empty() ?
+                        "Scene changed. Previous timeline bindings cleared." :
+                        "Scene changed. New timeline files were kept, but pending player assignments were cancelled.";
+                m_PendingPlayers.clear();
+            }
+            m_Scene = scene;
+            m_Selection.clear();
+        }
+    }
+
+    void TimelinePanel::Refresh()
+    {
+        SyncScene();
+        bool play = m_PlayMode && m_PlayMode();
+        if (play != m_WasPlayMode)
+        {
+            m_WasPlayMode = play;
+            m_Drag        = DragKind::None;
+            if (play)
+            {
+                DiscardPreview();
+                m_Follow.Follow(m_Owner);
+            }
+        }
+        auto* player = Component();
+        auto  root   = m_Parents.empty() ? m_Asset : m_Parents.front().ID;
+        if (m_Owner && (!player || player->Timeline != root))
+        {
+            m_AutoKey = false;
+            StopPreview();
+            m_Owner          = 0;
+            m_Pinned         = m_Loaded;
+            const auto& file = m_Parents.empty() ? m_File : m_Parents.front().File;
+            if (!file.empty() && std::find(m_Files.begin(), m_Files.end(), file) == m_Files.end())
+                m_Files.push_back(file);
+            m_Notice = player ? "The player's timeline was replaced. The original file is still open." :
+                                "Timeline Player deleted. Scene bindings cleared.";
+        }
+        if (m_Loaded)
+        {
+            if (!m_Asset.IsValid() && !m_Owner)
+                m_Asset = FileID(m_File);
+            std::error_code error;
+            auto            time = std::filesystem::last_write_time(m_File, error);
+            if (error)
+            {
+                auto path = SourcePath(m_Asset);
+                if (!path.empty() && path != m_File && std::filesystem::is_regular_file(path, error))
+                    FileMoved(std::filesystem::path(m_File), path);
+                else
+                    m_Notice = "Timeline moved or deleted. Restore " + m_File.filename().u8string() + " before saving.";
+            }
+            else if (time != m_Source.Modified)
+            {
+                if (m_Dirty)
+                    m_Notice = "Timeline changed outside the editor. Restore the original or discard your edits.";
+                else
+                {
+                    StopPreview();
+                    Single({});
+                    Load(m_File);
+                    m_Notice = "Timeline changed outside the editor. Reloaded " + m_File.filename().u8string();
+                }
+            }
+        }
+        else if (m_Asset.IsValid() && m_File.empty() && !SourcePath(m_Asset).empty())
+            Load();
+
+        std::vector<UUID> selection;
+        for (auto entity : m_Hierarchy.GetSelection())
+            selection.push_back(entity.GetUUID());
+        auto selected = m_Hierarchy.GetSelected();
+        if (!m_Pinned && selection != m_Selection && selected && selected.HasComponent<TimelinePlayerComponent>() &&
+            selected.GetUUID() != m_Owner)
+        {
+            Open(selected);
+            return;
+        }
+        m_Selection = std::move(selection);
+    }
+
+    void TimelinePanel::DrawChoices(bool menu)
+    {
+        auto              players = Players();
+        std::set<AssetID> assigned;
+        for (auto player : players)
+            assigned.insert(player.GetComponent<TimelinePlayerComponent>().Timeline);
+        std::vector<std::filesystem::path> files;
+        if (menu)
+            for (auto& file : m_Files)
+            {
+                std::error_code ec;
+                auto            id = FileID(file);
+                if ((!id.IsValid() || !assigned.count(id)) && std::filesystem::is_regular_file(file, ec))
+                    files.push_back(file);
+            }
+        bool search = menu && players.size() + files.size() >= 10;
+        if (search)
+        {
+            if (ImGui::IsWindowAppearing())
+            {
+                m_Filter.clear();
+                ImGui::SetKeyboardFocusHere();
+            }
+            ImGui::SetNextItemWidth(-1);
+            ImGui::InputTextWithHint("##search", "Search timelines", &m_Filter);
+        }
+        auto item = [&](const std::string& label, bool current, const std::string& key) {
+            if (search && !ImStristr(label.c_str(), nullptr, m_Filter.c_str(), nullptr))
+                return false;
+            ImGui::PushID(key.c_str());
+            bool picked = menu ? ImGui::MenuItem((label + "###open").c_str(), nullptr, current) :
+                                 ImGui::Selectable((label + "###open").c_str(), current);
+            ImGui::PopID();
+            return picked;
+        };
+        for (auto player : players)
+        {
+            auto id    = player.GetComponent<TimelinePlayerComponent>().Timeline;
+            auto file  = SourcePath(id);
+            auto label = (id.IsValid() ? (file.empty() ? "Missing timeline" : file.stem().u8string()) : "No timeline") +
+                         " (" + player.GetComponent<TagComponent>().Tag + ")";
+            if (item(label, m_Owner == player.GetUUID(), std::to_string(uint64_t(player.GetUUID()))))
+            {
+                OpenPlayer(player, true);
+                if (ShowTimeline)
+                    ShowTimeline();
+            }
+        }
+        for (auto& file : files)
+            if (item(file.stem().u8string() + " (not in the scene)", !m_Owner && file == m_File, file.u8string()))
+                OpenFile(file);
+        if (menu)
+            ImGui::Separator();
+        bool play = m_PlayMode && m_PlayMode();
+        ImGui::BeginDisabled(play);
+        if (menu ? ImGui::MenuItem("New timeline...") : ImGui::Button("New timeline"))
+            CreateAsset();
         ImGui::EndDisabled();
-        if (!owner && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("No Timeline Player in this scene uses this take.");
+        if (play && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("Stop Play to create a timeline.");
+    }
+
+    void TimelinePanel::DrawNavigation()
+    {
+        using EditorTheme::Px;
+        auto arrow = [&](bool forward) {
+            bool disabled = (forward ? m_Forward : m_Back).empty();
+            ImGui::BeginDisabled(disabled);
+            if (ImGui::ArrowButton(forward ? "##forward" : "##back", forward ? ImGuiDir_Right : ImGuiDir_Left))
+                Navigate(forward);
+            ImGui::EndDisabled();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s",
+                                  disabled ? "Open another timeline to build history." :
+                                  forward  ? "Forward" :
+                                             "Back");
+            ImGui::SameLine();
+        };
+        arrow(false);
+        arrow(true);
+        ImGui::Checkbox("Pin", &m_Pinned);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Keep this timeline open");
+        if (!m_Parents.empty())
+        {
+            ImGui::SameLine();
+            if (ImGui::Button(("< " + m_Parents.back().File.stem().u8string() + "###parent").c_str()))
+                LeaveSubsequence();
+        }
+        if (!m_Owner && m_Loaded && m_Parents.empty())
+        {
+            ImGui::SameLine();
+            std::error_code error;
+            bool            exists = std::filesystem::is_regular_file(m_File, error);
+            const char*     reason =
+                !exists                    ? "Restore the missing timeline file first." :
+                !GetScene()                ? "Open a scene first." :
+                m_PlayMode && m_PlayMode() ? "Stop Play to add a player." :
+                !m_Asset.IsValid()         ? "Wait for the timeline to build or import it in the Content Browser." :
+                                             nullptr;
+            ImGui::BeginDisabled(reason);
+            if (ImGui::Button("Add to scene"))
+            {
+                StopPreview();
+                auto entity = GetScene()->CreateEntity(m_File.stem().u8string());
+                entity.AddComponent<TimelinePlayerComponent>().Timeline = m_Asset;
+                m_Owner                                                 = entity.GetUUID();
+                m_Hierarchy.SetSelected(entity);
+            }
+            ImGui::EndDisabled();
+            DisabledTooltip(reason);
+        }
+        if (m_Loaded && m_Follow.ReadOnly())
+        {
+            ImGui::SameLine();
+            DrawFollowPill();
+        }
+        ImGui::SameLine();
+        float width = std::clamp(ImGui::GetContentRegionAvail().x, Px(100), Px(300));
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + ImMax(0.f, ImGui::GetContentRegionAvail().x - width));
+        std::string label = m_File.empty() ? "No timeline" : m_File.stem().u8string();
+        if (Component())
+            label += " (" + GetScene()->GetEntityByUUID(m_Owner).GetComponent<TagComponent>().Tag + ")";
+        else if (m_Loaded)
+            label += " (not in the scene)";
+        if (HasChanges())
+            label = "* " + label;
+        ImGui::SetNextItemWidth(width);
+        bool shown = ImGui::BeginCombo("##timeline", label.c_str(), ImGuiComboFlags_HeightLarge);
+        if (shown)
+        {
+            DrawChoices(true);
+            ImGui::EndCombo();
+        }
+        m_Layout.AssetName = {ImGui::GetItemRectMin(), ImGui::GetItemRectMax()};
     }
 
     void TimelinePanel::DrawTakes()
     {
+        SyncScene();
         if (!PropertyGrid::BeginGroup("Takes"))
             return;
         PropertyGrid::BeginFree();
         RefreshTakes();
         UpdateSavedStatus(m_Service, m_LastTakeFile, m_TakeBuild);
         if (!m_TakeMessage.empty())
-            ImGui::TextWrapped("%s %s", m_TakeMessage.c_str(), m_TakeBuild.c_str());
+            ImGui::TextWrapped("%s", m_TakeMessage.c_str());
+        if (!m_TakeBuild.empty() && m_TakeBuild != "Saved." && m_TakeBuild != "Saved; building...")
+            ImGui::TextWrapped("%s", m_TakeBuild.c_str());
+        if (!m_Loaded)
+        {
+            ImGui::TextWrapped("Open a timeline to add takes to it");
+            if (ImGui::Button("Open timeline"))
+                ImGui::OpenPopup("##takeTimeline");
+            if (ImGui::BeginPopup("##takeTimeline"))
+            {
+                DrawChoices(true);
+                ImGui::EndPopup();
+            }
+        }
         if (!m_ListError.empty())
             ImGui::TextWrapped("%s", m_ListError.c_str());
         if (m_Recent.empty())
@@ -3025,13 +3545,20 @@ namespace Kans
             if (!take.Error.empty())
                 ImGui::TextWrapped("%s", take.Error.c_str());
             auto id = PublishedTake(take);
-            OpenTake(id);
+            if (ImGui::Button("Open"))
+                OpenFile(take.File);
             ImGui::SameLine();
-            ImGui::BeginDisabled(!m_Loaded || IsReadOnly() || (m_PlayMode && m_PlayMode()) || !id.IsValid() ||
-                                 !take.Error.empty());
+            const char* reason = !m_Loaded                            ? "Open a timeline first." :
+                                 m_PlayMode && m_PlayMode()           ? "Stop Play before adding a take." :
+                                 IsReadOnly() || m_Data.PatternPreset ? "Open an editable timeline to add takes." :
+                                 !take.Error.empty()                  ? "Fix the take error above and rebuild it." :
+                                 !id.IsValid() ? "Wait for the take to build or import it in the Content Browser." :
+                                                 nullptr;
+            ImGui::BeginDisabled(reason);
             if (ImGui::Button("Add to timeline") && !InsertTake(take))
-                m_TakeMessage += " " + GetStatus();
+                m_TakeMessage = GetStatus();
             ImGui::EndDisabled();
+            DisabledTooltip(reason);
             ImGui::PopID();
         }
         PropertyGrid::EndFree();
@@ -3075,10 +3602,11 @@ namespace Kans
         else
             draw->AddCircleFilled(center, size * .34f, red);
         ImGui::EndDisabled();
-        if (ImGui::IsItemHovered())
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("%s",
                               busy          ? (m_Recording ? "Stop recording" : "Cancel recording") :
-                              names.empty() ? "Open Take Recorder" :
+                              names.empty() ? (transport ? "Open Take Recorder" :
+                                                           "Enable a source and choose a property to record.") :
                                               ("Record " + names).c_str());
         if (transport && busy)
         {
@@ -3127,6 +3655,10 @@ namespace Kans
             ImGui::BeginDisabled(!TakeBusy() && (next != m_Number || !problem.empty()));
             TakeButton(false);
             ImGui::EndDisabled();
+            if (!TakeBusy() && (next != m_Number || !problem.empty()) &&
+                ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip(
+                    "%s", problem.empty() ? "Take number in use. Choose the next free number." : problem.c_str());
             ImGui::TableNextColumn();
             if (TakeBusy())
             {
@@ -3200,6 +3732,9 @@ namespace Kans
             PropertyGrid::EndGroup();
         }
         ImGui::EndDisabled();
+        if (TakeBusy() && ImGui::IsWindowHovered(ImGuiHoveredFlags_ChildWindows) && GImGui->HoveredIdIsDisabled &&
+            ImGui::GetIO().MousePos.y >= start.y + Px(58))
+            ImGui::SetTooltip("Stop or cancel recording before editing sources and settings.");
         DrawTakes();
     }
 
@@ -3247,11 +3782,13 @@ namespace Kans
             ImGui::Checkbox("##enabled", &enabled);
             ImGui::SameLine();
             auto space = ImGui::GetContentRegionAvail().x - EditorTheme::Px(78);
+            ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0, .5f));
             if (ImGui::Selectable((name + "###source").c_str(),
                                   m_SelectedSource == id,
                                   0,
                                   {space > 0 ? space : EditorTheme::Px(20), ImGui::GetFrameHeight()}))
                 m_SelectedSource = id;
+            ImGui::PopStyleVar();
             ImGui::SameLine();
             ImGui::TextDisabled("%zu", count);
             if (ImGui::IsItemHovered())
@@ -3332,7 +3869,7 @@ namespace Kans
             {
                 glm::vec4 value {};
                 if (!entity || !TimelineProperty(*GetScene(), entity, path, value, false))
-                    m_TakeMessage += " Cannot read " + path;
+                    m_TakeMessage = "Cannot read " + path;
                 else if (std::find(src.Properties.begin(), src.Properties.end(), path) == src.Properties.end())
                     src.Properties.push_back(path);
             }
@@ -3346,6 +3883,9 @@ namespace Kans
             for (auto& path : available)
             {
                 glm::vec4 value {};
+                if (src.Transform &&
+                    (path == "Transform.Position" || path == "Transform.Rotation" || path == "Transform.Scale"))
+                    continue;
                 if (TimelineProperty(*GetScene(), entity, path, value, false))
                     paths.insert(path);
             }
@@ -3379,7 +3919,7 @@ namespace Kans
     {
         // Under the track list: go to start, play / pause, go to end, and the playhead's time and frame.
         using EditorTheme::Px;
-        const bool locked = open && m_Follow.ReadOnly();
+        const bool locked = open && IsReadOnly();
         ImGui::SetCursorScreenPos({ImGui::GetWindowPos().x + Px(4.0f), ImGui::GetWindowPos().y + Px(3.0f)});
         ImGui::BeginDisabled(!open || locked);
         if (ImGui::Button(ICON_FA_BACKWARD_FAST))
@@ -3387,7 +3927,7 @@ namespace Kans
         RecordToolbarItem("Go to start");
         LockedTooltip(locked);
         ImGui::SameLine();
-        if (ImGui::Button(m_Playing ? ICON_FA_PAUSE "##PlayPause" : ICON_FA_PLAY "##PlayPause"))
+        if (ImGui::Button(m_Playing ? ICON_FA_PAUSE "###PlayPause" : ICON_FA_PLAY "###PlayPause"))
             SetPlaying(!m_Playing);
         RecordToolbarItem("Play");
         LockedTooltip(locked);
@@ -3398,7 +3938,7 @@ namespace Kans
         LockedTooltip(locked);
         ImGui::EndDisabled();
         DrawRecord();
-        if (!open)
+        if (!open || (!m_Owner && m_Follow.ReadOnly()))
             return;
         ImGui::SameLine();
         const double fps  = m_Data.FrameRate > 0 ? m_Data.FrameRate : 30;
@@ -3540,7 +4080,7 @@ namespace Kans
 
     void TimelinePanel::DrawNames(const std::vector<Row>& rows, float rowHeight)
     {
-        const bool  locked = m_Follow.ReadOnly();
+        const bool  locked = IsReadOnly();
         const auto& p    = EditorTheme::Colors();
         auto*       draw = ImGui::GetWindowDrawList();
         // Rows sit at the same fixed pitch and vertical scroll as the canvas, so names and tracks line up.
@@ -3580,8 +4120,8 @@ namespace Kans
                     label = std::string(b.Kind == TimelineBindingKind::Spawnable ? ICON_FA_CUBES : ICON_FA_CUBE) +
                             "  " + b.Name +
                             (b.Kind == TimelineBindingKind::Spawnable ? "" :
-                             entity ? "  (" + EntityLabel(entity) + ")" :
-                                      "  (unbound)");
+                             entity                                   ? "  (" + EntityLabel(entity) + ")" :
+                                                                        "  Not bound");
                     break;
                 }
                 case RowKind::Transform:
@@ -3643,14 +4183,17 @@ namespace Kans
             {
                 // Keys the bound entity's current transform at the playhead.
                 ImGui::SameLine(w - ImGui::GetFrameHeight());
-                ImGui::BeginDisabled(locked);
+                bool bound = bool(BoundEntity(row.Binding));
+                ImGui::BeginDisabled(locked || !bound);
                 if (ImGui::SmallButton(ICON_FA_KEY))
                     KeyTransform(BoundEntity(row.Binding));
                 ImGui::EndDisabled();
                 if (locked)
                     LockedTooltip(locked);
-                else if (ImGui::IsItemHovered())
-                    ImGui::SetTooltip("Key the entity's transform at the playhead");
+                else if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                    ImGui::SetTooltip("%s",
+                                      bound ? "Key the entity's transform at the playhead" :
+                                              "Bind an entity in the scene to key its transform.");
             }
             bool overButton = false;
             if (row.Kind == RowKind::Audio)
@@ -3660,7 +4203,7 @@ namespace Kans
                 ImGui::SameLine(w - ImGui::GetFrameHeight());
                 ImGui::BeginDisabled(locked);
                 ImGui::PushStyleColor(ImGuiCol_Text, muted ? p.Warning : p.TextDim);
-                if (ImGui::SmallButton(muted ? ICON_FA_VOLUME_XMARK "##mute" : ICON_FA_VOLUME_HIGH "##mute"))
+                if (ImGui::SmallButton(muted ? ICON_FA_VOLUME_XMARK "###mute" : ICON_FA_VOLUME_HIGH "###mute"))
                 {
                     auto settings = m_Data.Audio[row.Track];
                     settings.Mute = !muted;
@@ -3698,7 +4241,7 @@ namespace Kans
                     DrawAddTrackMenu(row.Binding);
                     ImGui::Separator();
                     Entity picked = m_Hierarchy.GetSelected();
-                    if (ImGui::MenuItem("Bind the selected entity", nullptr, false, bool(picked)))
+                    if (ImGui::MenuItem("Bind the selected entity", nullptr, false, bool(picked) && Component()))
                         GetScene()->GetEntityByUUID(m_Owner).PatchComponent<TimelinePlayerComponent>(
                             [&](auto& c) { c.Bindings[row.Binding] = picked.GetUUID(); }),
                             m_PlayerDirty = true;
@@ -3775,7 +4318,7 @@ namespace Kans
             draw->AddText(
                 {ImGui::GetItemRectMin().x + EditorTheme::Px(6.0f), ImGui::GetItemRectMin().y + EditorTheme::Px(4.0f)},
                 Color(p.TextDim),
-                "Drop entities here to animate them");
+                m_Owner ? "Drop entities here to animate them" : "Add to scene to bind entities");
         if (!locked && ImGui::BeginDragDropTarget())
         {
             // An audio clip from the Content Browser starts a 2D audio track at the playhead.
@@ -3783,7 +4326,7 @@ namespace Kans
                 if (const AssetID clip = AudioChoice(*payload); clip.IsValid())
                     AddAudioClip(AddAudioTrack(), clip, Snap(m_Time));
             if (const auto* payload = ImGui::AcceptDragDropPayload("entity_payload");
-                payload && payload->DataSize == sizeof(uint64_t))
+                payload && Component() && payload->DataSize == sizeof(uint64_t))
                 if (Entity e = GetScene()->GetEntityByUUID(UUID(*static_cast<const uint64_t*>(payload->Data))))
                 {
                     const auto  name = e.GetComponent<TagComponent>().Tag;
@@ -3815,18 +4358,24 @@ namespace Kans
         bool cached = e.HasComponent<GeometryCacheComponent>();
         if (PropertyGrid::Row(""))
         {
-            ImGui::BeginDisabled(!bound || IsReadOnly() || bool(m_Bake) || cached);
+            const char* reason = !bound       ? "Open a timeline bound to this entity." :
+                                 IsReadOnly() ? ReadOnlyReason :
+                                 m_Bake       ? "Wait for the current simulation to finish." :
+                                                nullptr;
+            ImGui::BeginDisabled(reason || cached);
             if (ImGui::SmallButton("Bake simulation"))
                 BeginBake(found->ID);
             ImGui::EndDisabled();
+            DisabledTooltip(reason ? reason : cached ? "Clear the existing cache before baking again." : nullptr);
             ImGui::SameLine();
-            ImGui::BeginDisabled(!bound || IsReadOnly() || bool(m_Bake) || !cached);
+            ImGui::BeginDisabled(reason || !cached);
             if (ImGui::SmallButton("Clear cache"))
             {
                 e.RemoveComponent<GeometryCacheComponent>();
                 Changed();
             }
             ImGui::EndDisabled();
+            DisabledTooltip(reason ? reason : !cached ? "Bake the simulation to create a cache first." : nullptr);
         }
         if (!bound)
             PropertyGrid::Text("Binding", "Open the bound timeline");
@@ -4093,7 +4642,7 @@ namespace Kans
         m_CanvasWidth = width;
         m_AudioBoxes.clear();
         m_ParticleBoxes.clear();
-        const bool locked    = m_Follow.ReadOnly();
+        const bool locked    = IsReadOnly();
         const bool following = m_Follow.GetMode() == TimelineFollow::Mode::Following;
         if (locked)
             m_Drag = DragKind::None;
@@ -4374,7 +4923,7 @@ namespace Kans
         const auto& p    = EditorTheme::Colors();
         auto*       draw = ImGui::GetWindowDrawList();
         const float mid = (min.y + max.y) * 0.5f, half = (max.y - min.y) * 0.3f;
-        const bool  locked    = m_Follow.ReadOnly();
+        const bool  locked    = IsReadOnly();
         const bool  following = m_Follow.GetMode() == TimelineFollow::Mode::Following;
         const bool  hovered   = !locked && ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(min, max);
         const auto& io        = ImGui::GetIO();
@@ -4570,7 +5119,10 @@ namespace Kans
                 if (part != DragKind::None && clicked)
                 {
                     if (ImGui::IsMouseDoubleClicked(0))
+                    {
+                        pressed = true;
                         m_Enter = row.Track;
+                    }
                     else
                         press({row.Kind, row.Track, 0}, part, part == DragKind::End ? section.End : section.Start);
                 }
@@ -5134,6 +5686,7 @@ namespace Kans
                 changed = true;
             }
             ImGui::EndDisabled();
+            DisabledTooltip(!skeleton ? "Bind an actor with a skeleton to select its joints." : nullptr);
             ImGui::SameLine(0, Px(4));
             if (ImGui::SmallButton("None"))
             {
@@ -5216,6 +5769,9 @@ namespace Kans
                             changed             = true;
                         }
                         ImGui::EndDisabled();
+                        DisabledTooltip(leaf ? "Choose a joint with children." :
+                                        !on  ? "Select the joint first." :
+                                               nullptr);
                         if (expanded)
                         {
                             ImGui::TableSetColumnIndex(0);
@@ -5506,7 +6062,7 @@ namespace Kans
         }
         if (!s.Valid())
         {
-            ImGui::TextDisabled("Select a key, clip, range, event, cut or audio clip.");
+            ImGui::TextDisabled("Select a key, clip, range, event or cut.");
             ImGui::Spacing();
             if (PropertyGrid::BeginGroup("Bindings"))
             {
@@ -5616,6 +6172,8 @@ namespace Kans
                                         ImGui::CloseCurrentPopup();
                                     }
                                     ImGui::EndDisabled();
+                                    DisabledTooltip(!valid ? "Enter an unused file name without path separators." :
+                                                             nullptr);
                                     ImGui::EndPopup();
                                 }
                             }

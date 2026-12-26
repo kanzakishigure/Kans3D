@@ -126,6 +126,21 @@ namespace Kans
             [this] { m_TimelinePanel.DrawTakeRecorder(); });
         m_TimelinePanel.ShowRecorder = [this] { m_Panels.Open(PanelID::TakeRecorder); };
         m_TimelinePanel.ShowTimeline = [this] { m_Panels.Open(PanelID::Timeline); };
+        m_TimelinePanel.ConfirmSwitch = [this](bool all, std::function<void()> next) {
+            if (m_Unsaved.Asking() || m_Unsaved.WaitingForSaveAs())
+                return Record(
+                    AssetError {AssetErrorCode::InvalidArgument, "Finish the open dialog before switching timelines."});
+            m_PromptDocument = {all ? "the timeline and its open sequences" : "the current sequence",
+                                [this, all] {
+                                    if (m_TimelinePanel.SaveChanges(all))
+                                        return true;
+                                    Record(AssetError {AssetErrorCode::IoError, m_TimelinePanel.GetStatus()});
+                                    return false;
+                                },
+                                {}};
+            m_Unsaved.Request(true, "switching timelines", std::move(next));
+            m_UnsavedPromptRequested = true;
+        };
         BindSecondaryMotion();
         BindRagdolls();
         BindVfxSceneHandles();
@@ -638,7 +653,7 @@ namespace Kans
         }
         // Edits come from user input; record once the interaction has ended
         // (drags released, text fields left, gizmo let go), so one drag is one step.
-        m_EditPending |= assigned;
+        m_EditPending |= m_TimelinePanel.ApplyPendingPlayers() || assigned;
         const ImGuiIO& io = ImGui::GetIO();
         for (int button = 0; button < IM_ARRAYSIZE(io.MouseReleased); ++button)
             m_EditPending |= io.MouseReleased[button];
@@ -648,7 +663,16 @@ namespace Kans
         // A timeline preview changes the scene temporarily; it is not an edit.
         if (m_EditPending && !m_TimelinePanel.IsPreviewing() && !ImGui::IsAnyItemActive() && !m_ViewportPanel.IsGizmoDragging() &&
             !ImGui::IsAnyMouseDown())
-            CommitSceneEdits();
+        {
+            if (m_TimelinePanel.IsPlaying())
+            {
+                // File-only playback has no scene state to restore.
+                m_History.Record(*m_ActiveScene);
+                m_EditPending = false;
+            }
+            else
+                CommitSceneEdits();
+        }
     }
 
     VfxSystemEditing::SystemDocument* EditorLayer::ViewportVfxDocument()

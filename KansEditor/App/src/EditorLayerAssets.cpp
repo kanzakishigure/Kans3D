@@ -164,8 +164,8 @@ namespace Kans
             if (path.extension() == ".cs") return OpenScript(path);
             if (path.extension() == ".kans")
                 ConfirmDiscard("opening " + path.filename().u8string(), [this, path] { Record(OpenScene(path)); });
-            else if (path.extension() == ".timeline" && m_TimelinePanel.OpenPreset(path))
-                m_Panels.Open(PanelID::Timeline);
+            else if (path.extension() == ".timeline")
+                m_TimelinePanel.OpenFile(path);
             else if (path.extension() == ".material")
                 OpenMaterial(path);
             else if (path.extension() == ".matparams")
@@ -580,7 +580,7 @@ namespace Kans
             YAML::Emitter out;
             out << EncodeTimelineNode(data);
             return writeText(folder, stem, ".timeline", out.c_str() + std::string("\n"));
-        }, false); // The Timeline edits the timeline of an entity's Timeline Player.
+        });
         assets.push_back({ICON_FA_LAYER_GROUP, "Audio Event", "NewAudioEvent", ".audioevent", [this](Folder folder, Stem stem) {
                               m_AudioEvents.OpenNew(folder, stem); // An event needs a clip: its first Save writes the file.
                               return std::string();
@@ -1713,6 +1713,7 @@ namespace Kans
             m_ViewportPanel.SetCameraState(*saved);
         m_Viewport->SetScene(m_ActiveScene, std::move(visibilityKey));
         m_HierarchyPanel.SetScene(m_ActiveScene);
+        m_TimelinePanel.SyncScene();
         m_ViewportPanel.SetContext(m_ActiveScene, m_Viewport.get());
         m_CameraEntity       = {};
         m_SecondCameraEntity = {};
@@ -2029,21 +2030,20 @@ namespace Kans
             if (closingPanel)
                 documents.back().Discard = [this, path = m_Retarget.Path] { return LoadRetarget(path); };
         }
-        if (include(PanelID::Timeline) && m_TimelinePanel.IsDirty())
+        if (include(PanelID::Timeline) && m_TimelinePanel.HasChanges())
         {
-            documents.push_back({"the timeline", [this] {
-                m_TimelinePanel.Save();
-                if (!m_TimelinePanel.IsDirty())
-                    return true;
-                m_Panels.Open(PanelID::Timeline);
-                Record(AssetError {AssetErrorCode::IoError, m_TimelinePanel.GetStatus()});
-                return false;
-            }});
-            if (closingPanel)
-                documents.back().Discard = [this] {
-                    m_TimelinePanel.StopPreview();
-                    return true;
-                };
+            documents.push_back({"the timeline",
+                                 [this] {
+                                     if (m_TimelinePanel.SaveChanges(true))
+                                         return true;
+                                     m_Panels.Open(PanelID::Timeline);
+                                     Record(AssetError {AssetErrorCode::IoError, m_TimelinePanel.GetStatus()});
+                                     return false;
+                                 },
+                                 [this] {
+                                     m_TimelinePanel.DiscardChanges();
+                                     return true;
+                                 }});
         }
         if (panel.empty())
             for (auto* window : AssetEditors())
@@ -2097,11 +2097,20 @@ namespace Kans
         // Play mode edits a copy; stopping restores the scene whose changes are at stake.
         if (m_Play.IsActive())
             StopPlay();
-        ConfirmDocuments(what, [this, what, action = std::move(action)]() mutable {
+        auto next = [this, what, action = std::move(action)]() mutable {
             CommitSceneEdits();
             m_Unsaved.Request(m_History.IsModified(), what, std::move(action));
             m_UnsavedPromptRequested = m_Unsaved.Asking();
-        }, allDocuments ? "" : PanelID::Viewport);
+        };
+        if (allDocuments)
+            ConfirmDocuments(what, std::move(next), "");
+        else
+            ConfirmDocuments(
+                what,
+                [this, what, next = std::move(next)]() mutable {
+                    ConfirmDocuments(what, std::move(next), PanelID::Timeline);
+                },
+                PanelID::Viewport);
     }
 
     void EditorLayer::DrawUnsavedPrompt()
