@@ -38,7 +38,12 @@ namespace Kans
 
     struct Project::BuildSession
     {
+        BuildSession(const ImporterRegistry& importers, const AssetBuildOptions& options) :
+            Importers(importers), Options(options)
+        {}
+
         const ImporterRegistry&                   Importers;
+        std::set<SourceAssetID>                   Selected;
         AssetBuildOptions                         Options;
         std::map<SourceAssetID, AssetBuildResult> Done;
         std::set<SourceAssetID>                   Active;
@@ -50,6 +55,14 @@ namespace Kans
         std::map<SourceAssetID, std::vector<SourceAssetID>> Dependents;
         // Descendant -> failed ancestor; never rebuild against its stale Product.
         std::map<SourceAssetID, SourceAssetID> Blocked;
+
+        AssetError DependencyError(SourceAssetID source, const SourceAssetDatabase& database) const
+        {
+            const auto ancestor = Blocked.at(source);
+            return {AssetErrorCode::InvalidData,
+                    "dependency " + database.FindByID(ancestor).Path.ToString() +
+                        " failed: " + Failed.at(ancestor).Message};
+        }
     };
 
     Project::~Project() = default;
@@ -273,15 +286,18 @@ namespace Kans
         auto                               registry = m_PluginHost.CreateImporters();
         if (const auto* error = std::get_if<AssetError>(&registry))
             return *error;
+        const auto&                importers = std::get<ImporterRegistry>(registry);
+        std::vector<SourceAssetID> sources;
         for (const auto& source : m_SourceAssetDatabase.GetAllSources())
             if (source.Exists && source.Path.ToString().rfind("Plugins/", 0) == 0 &&
-                std::get<ImporterRegistry>(registry).Supports(SourceFile(source)))
-            {
-                auto built = BuildAsset(source.sourceAssetID, options);
-                if (const auto* error = std::get_if<AssetError>(&built))
-                    return *error;
-                results.push_back(std::get<AssetBuildGraphResult>(std::move(built)));
-            }
+                importers.Supports(SourceFile(source)))
+                sources.push_back(source.sourceAssetID);
+        for (auto& built : BuildAssets(sources, options, importers))
+        {
+            if (const auto* error = std::get_if<AssetError>(&built))
+                return *error;
+            results.push_back(std::get<AssetBuildGraphResult>(std::move(built)));
+        }
         return results;
     }
 
@@ -414,56 +430,95 @@ namespace Kans
     std::variant<AssetBuildGraphResult, AssetError>
     Project::BuildAsset(SourceAssetID id, const AssetBuildOptions& options, const ImporterRegistry& importers)
     {
-        BuildSession session {importers, options, {}, {}, {}, {}, {}, {}, {}};
-        session.Tracked.insert(id);
-        auto         built = BuildSource(id, session);
-        if (auto* error = std::get_if<AssetError>(&built))
-            return std::move(*error);
-        AssetBuildGraphResult result;
-        result.Root = std::get<AssetBuildResult>(std::move(built));
-        session.Order.pop_back();
-        result.Dependencies = std::move(session.Order);
-        session.Order.clear();
+        auto results = BuildAssets({id}, options, importers);
+        return std::move(results.front());
+    }
+
+    std::vector<Project::BuildOutcome> Project::BuildAssets(const std::vector<SourceAssetID>& sources,
+                                                            const AssetBuildOptions&          options,
+                                                            const ImporterRegistry&           importers)
+    {
+        BuildSession session {importers, options};
+        session.Selected.insert(sources.begin(), sources.end());
+        session.Tracked = session.Selected;
+        // Snapshot reverse edges before any publication can change them. A selected
+        // source can first be reached recursively while building another root.
+        std::vector<std::vector<SourceAssetID>> additional;
         if (options.RebuildDependents)
         {
-            // Walk the published reverse graph, retaining one session so each
-            // source builds once and forward dependencies still build first.
-            std::vector<SourceAssetID> pending {id};
-            std::set<SourceAssetID>    visited {id};
-            for (size_t index = 0; index < pending.size(); ++index)
+            for (auto source : sources)
             {
-                auto& dependents = session.Dependents[pending[index]];
-                dependents       = m_ProductStore->FindDependents(pending[index], options.Target);
-                for (SourceAssetID dependent : dependents)
-                    if (visited.insert(dependent).second)
-                        pending.push_back(dependent);
-            }
-            session.Tracked.insert(pending.begin(), pending.end());
-            for (size_t index = 1; index < pending.size(); ++index)
-            {
-                const auto source    = pending[index];
-                auto       dependent = BuildSource(source, session);
-                if (auto* error = std::get_if<AssetError>(&dependent))
+                // Assign shared dependents to the first root that reaches them.
+                auto& pending = additional.emplace_back();
+                pending.push_back(source);
+                for (size_t index = 0; index < pending.size(); ++index)
                 {
-                    if (error->Code == AssetErrorCode::Cancelled)
-                        return *error;
-                    const auto path = m_SourceAssetDatabase.FindByID(source).Path.ToString();
-                    if (const auto blocked = session.Blocked.find(source); blocked != session.Blocked.end())
-                        result.Root.Warnings.push_back("Skipped dependent " + path + ": dependency " +
-                                                       m_SourceAssetDatabase.FindByID(blocked->second).Path.ToString() +
-                                                       " failed: " + session.Failed.at(blocked->second).Message);
-                    else
-                        result.Root.Warnings.push_back("Dependent build failed: " + path + ": " + error->Message);
+                    auto& dependents = session.Dependents[pending[index]];
+                    dependents       = m_ProductStore->FindDependents(pending[index], options.Target);
+                    for (auto dependent : dependents)
+                        if (session.Tracked.insert(dependent).second)
+                            pending.push_back(dependent);
                 }
             }
-            result.Dependents = std::move(session.Order);
         }
-        // Existing editor callers consume Root.Registry; include all publications.
-        result.Root.Registry = GetRuntimeAssetRegistry();
-        auto cached         = SaveSourceCache();
-        if (auto* error = std::get_if<AssetError>(&cached))
-            m_AssetWarnings.push_back(std::move(*error));
-        return result;
+
+        std::vector<BuildOutcome> results;
+        results.reserve(sources.size());
+        for (auto source : sources)
+        {
+            session.Order.clear();
+            auto built = BuildSource(source, session);
+            if (const auto* error = std::get_if<AssetError>(&built))
+            {
+                results.emplace_back(*error);
+                continue;
+            }
+            AssetBuildGraphResult result;
+            result.Root = std::get<AssetBuildResult>(std::move(built));
+            if (!session.Order.empty())
+                session.Order.pop_back();
+            result.Dependencies = std::move(session.Order);
+            results.emplace_back(std::move(result));
+        }
+
+        for (size_t i = 0; i < additional.size(); ++i)
+        {
+            const auto& pending = additional[i];
+            session.Order.clear();
+            for (size_t index = 1; index < pending.size(); ++index)
+            {
+                const auto source = pending[index];
+                auto       built  = BuildSource(source, session);
+                if (const auto* error = std::get_if<AssetError>(&built))
+                {
+                    if (error->Code == AssetErrorCode::Cancelled)
+                    {
+                        results[i] = *error;
+                        break;
+                    }
+                    auto* result = std::get_if<AssetBuildGraphResult>(&results[i]);
+                    if (!result)
+                        continue;
+                    const auto path = m_SourceAssetDatabase.FindByID(source).Path.ToString();
+                    const auto label =
+                        session.Blocked.count(source) ? "Skipped dependent " : "Dependent build failed: ";
+                    result->Root.Warnings.push_back(label + path + ": " + error->Message);
+                }
+            }
+            if (auto* graph = std::get_if<AssetBuildGraphResult>(&results[i]))
+                graph->Dependents = std::move(session.Order);
+        }
+        const auto registry = GetRuntimeAssetRegistry();
+        for (auto& built : results)
+            if (auto* graph = std::get_if<AssetBuildGraphResult>(&built))
+                graph->Root.Registry = registry;
+        if (!session.Done.empty())
+        {
+            auto cached = SaveSourceCache();
+            if (auto* error = std::get_if<AssetError>(&cached))
+                m_AssetWarnings.push_back(std::move(*error));
+        }
+        return results;
     }
 
     std::variant<AssetBuildGraphResult, AssetError> Project::BuildPublishedAssets(const AssetBuildOptions& options)
@@ -473,7 +528,7 @@ namespace Kans
         auto importers = m_PluginHost.CreateImporters();
         if (auto* error = std::get_if<AssetError>(&importers))
             return *error;
-        BuildSession session {std::get<ImporterRegistry>(importers), options, {}, {}, {}, {}, {}, {}, {}};
+        BuildSession session {std::get<ImporterRegistry>(importers), options};
         if (options.CancelRequested && options.CancelRequested())
             return AssetError {AssetErrorCode::Cancelled, "Published source check cancelled"};
         // Snapshot the roots before publishing anything. Dependencies discovered
@@ -502,6 +557,7 @@ namespace Kans
             missing.insert(*it);
             it = sources.erase(it);
         }
+        session.Selected = sources;
         session.Tracked = sources;
         // Preserve last-good dependent publications when a published dependency
         // fails, just as RebuildDependents does for a single-root session.
@@ -565,7 +621,7 @@ namespace Kans
         };
         if (session.Blocked.count(id))
         {
-            AssetError error {AssetErrorCode::InvalidData, "Dependency failed during propagation"};
+            const auto error = session.DependencyError(id, m_SourceAssetDatabase);
             if (session.Completed.insert(id).second)
                 report(true, error);
             return error;
@@ -787,12 +843,14 @@ namespace Kans
         // A recursive input can fail while this source is active. In particular,
         // optional model remaps must not publish a fallback for a blocked branch.
         if (session.Blocked.count(id))
-            return AssetError {AssetErrorCode::InvalidData, "Dependency failed during propagation"};
+            return session.DependencyError(id, m_SourceAssetDatabase);
         if (session.Options.SourceProgress)
             session.Options.SourceProgress(
                 {id, metadata.Path.ToString(), session.Completed.size(), session.Tracked.size(), false, {}});
-        auto built = AssetBuildService::Build(
-            inputs, session.Options, *m_ProductStore, m_Digests, m_Config.CacheDirectory / "ImportWork");
+        auto options  = session.Options;
+        options.Force = options.Force && session.Selected.count(id);
+        auto built    = AssetBuildService::Build(
+            inputs, options, *m_ProductStore, m_Digests, m_Config.CacheDirectory / "ImportWork");
         if (auto* error = std::get_if<AssetError>(&built))
             return AssetError {error->Code, metadata.Path.ToString() + ": " + error->Message};
         auto& result = std::get<AssetBuildResult>(built);

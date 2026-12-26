@@ -160,6 +160,12 @@ namespace Kans
         [[nodiscard]] std::variant<AssetBuildGraphResult, AssetError>
         BuildAsset(SourceAssetID id, const AssetBuildOptions& options, const ImporterRegistry& importers);
 
+        // One outcome per selection, in request order. Force applies only to selected sources.
+        using BuildOutcome = std::variant<AssetBuildGraphResult, AssetError>;
+        [[nodiscard]] std::vector<BuildOutcome> BuildAssets(const std::vector<SourceAssetID>& sources,
+                                                            const AssetBuildOptions& options,
+                                                            const ImporterRegistry& importers);
+
         // One session over sources with published Products for options.Target.
         // Fingerprints skip current sources; a failed source warns and does not
         // stop other roots. Cancellation stops the session, retaining publications.

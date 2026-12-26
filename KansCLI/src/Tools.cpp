@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <future>
 #include <regex>
@@ -544,16 +546,34 @@ namespace Kans::CLI
             options.Target            = EditorAssetTarget;
             options.Force             = force;
             options.RebuildDependents = true;
-            for (const auto id : sources)
+            using Clock               = std::chrono::steady_clock;
+            std::map<SourceAssetID, Clock::time_point> starts;
+            std::map<SourceAssetID, double>            elapsed;
+            options.SourceProgress = [&](const AssetSourceProgress& progress) {
+                const auto now   = Clock::now();
+                const auto start = starts.try_emplace(progress.Source, now).first;
+                if (!progress.Finished)
+                    return;
+                elapsed[progress.Source] = std::chrono::duration<double, std::milli>(now - start->second).count();
+                if (force)
+                    std::fprintf(stderr,
+                                 "%llu/%llu %s\n",
+                                 static_cast<unsigned long long>(progress.Completed),
+                                 static_cast<unsigned long long>(progress.Total),
+                                 progress.Path.c_str());
+            };
+            auto        registry  = project.GetPluginHost().CreateImporters();
+            const auto* importers = std::get_if<ImporterRegistry>(&registry);
+            const auto  outcomes =
+                importers ? project.BuildAssets(sources, options, *importers) :
+                            std::vector<Project::BuildOutcome>(sources.size(), std::get<AssetError>(registry));
+            for (size_t i = 0; i < sources.size(); ++i)
             {
-                const auto path   = project.GetSourceAssetDatabase().FindByID(id).Path.ToString();
-                const auto start  = std::chrono::steady_clock::now();
-                const auto built  = project.BuildAsset(id, options);
-                Json       result = {
-                    {"source_id", id.ToString()},
-                    {"source_path", path},
-                    {"milliseconds",
-                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count()}};
+                const auto  id     = sources[i];
+                const auto& built  = outcomes[i];
+                Json        result = {{"source_id", id.ToString()},
+                                      {"source_path", project.GetSourceAssetDatabase().FindByID(id).Path.ToString()},
+                                      {"milliseconds", elapsed[id]}};
                 if (const auto* error = std::get_if<AssetError>(&built))
                 {
                     result["state"] = "failed";

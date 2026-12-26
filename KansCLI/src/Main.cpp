@@ -403,7 +403,9 @@ int main(int argc, char** argv)
         std::vector<std::string> args {input.front()};
         for (size_t index = 1; index < input.size(); ++index)
         {
-            if (input[index] != "--format")
+            if (input[index] == "--json" && !formatSpecified)
+                formatSpecified = true;
+            else if (input[index] != "--format")
                 args.push_back(input[index]);
             else
             {
