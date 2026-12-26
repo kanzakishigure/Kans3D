@@ -91,7 +91,9 @@ namespace Kans
         const std::string& GetLastLoadError() const { return m_LoadError; }
 
         // Counters reset on a new Play and when returning to Edit.
-        float GetPlayTime() const { return m_PlayTime; }
+        float    GetPlayTime() const { return float(m_PlayTime); }
+        double   GetElapsedSeconds() const { return m_PlayTime; }
+        void     RunOfflineExport(const std::function<void()>& renderAndPublish);
         uint64_t GetFrameCount() const { return m_FrameCount; }
         struct Sample
         {
@@ -145,7 +147,7 @@ namespace Kans
         std::optional<SceneSnapshot> m_Snapshot;
         bool                        m_StepRequested = false;
         bool                         m_Simulating    = false;
-        float                       m_PlayTime = 0.0f;
+        double                       m_PlayTime      = 0;
         uint64_t                    m_FrameCount = 0;
         std::filesystem::path       m_ProjectRoot;
         std::string                 m_LoadedScene, m_LoadError;

@@ -326,6 +326,7 @@ namespace Kans
             return std::monostate {};
         AssetBuildOptions options;
         options.Target = EditorAssetTarget;
+        options.VerifyProducts = true;
         auto started   = service.Start(metadata.sourceAssetID, options);
         if (auto* error = std::get_if<AssetError>(&started))
             m_RequestErrors[file] = error->Message;

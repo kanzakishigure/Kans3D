@@ -1,4 +1,5 @@
 #include "Tools.h"
+#include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 
 #include <algorithm>
@@ -35,99 +36,6 @@ namespace Kans::CLI
             return field;
         }
 
-        const char* TypeName(AssetType type)
-        {
-            static constexpr const char* names[] = {"None",
-                                                    "Scene",
-                                                    "Texture",
-                                                    "Material",
-                                                    "StaticMesh",
-                                                    "Mesh",
-                                                    "MeshSource",
-                                                    "EnvMap",
-                                                    "Model",
-                                                    "Shader",
-                                                    "Skeleton",
-                                                    "AnimationClip",
-                                                    "AnimationController",
-                                                    "AudioClip",
-                                                    "Font",
-                                                    "UI",
-                                                    "Expression",
-                                                    "Action",
-                                                    "Timeline",
-                                                    "PhysicsMaterial",
-                                                    "Cloth",
-                                                    "Ragdoll",
-                                                    "VfxSystem",
-                                                    "VfxEmitter",
-                                                    "VfxModule",
-                                                    "VectorField",
-                                                    "MaterialParameterCollection",
-                                                    "AudioBusLayout",
-                                                    "VideoClip",
-                                                    "AudioEvent",
-                                                    "AudioAttenuation",
-                                                    "AudioHRTF",
-                                                    "MusicSet",
-                                                    "VolumeProfile",
-                                                    "RetargetProfile",
-                                                    "GeometryCache",
-                                                    "UIStyle"};
-            const auto                   index   = static_cast<size_t>(type);
-            return index < std::size(names) ? names[index] : "Unknown";
-        }
-
-        std::string Lower(std::string text)
-        {
-            std::transform(
-                text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-            return text;
-        }
-
-        std::regex Glob(const std::string& text)
-        {
-            std::string expression = "^";
-            for (size_t i = 0; i < text.size(); ++i)
-            {
-                const auto ch = text[i];
-                if (ch == '*')
-                {
-                    if (i + 1 < text.size() && text[i + 1] == '*')
-                    {
-                        ++i;
-                        if (i + 1 < text.size() && text[i + 1] == '/')
-                        {
-                            ++i;
-                            expression += "(?:.*/)?";
-                        }
-                        else
-                            expression += ".*";
-                    }
-                    else
-                        expression += "[^/]*";
-                }
-                else if (ch == '?')
-                    expression += "[^/]";
-                else
-                {
-                    if (std::string_view(".^$|()[]{}+\\").find(ch) != std::string_view::npos)
-                        expression += '\\';
-                    expression += ch;
-                }
-            }
-            return std::regex(expression + '$');
-        }
-
-        std::vector<SourceAssetMetadata> Sources(const Project& project)
-        {
-            auto sources = project.GetSourceAssetDatabase().GetAllSources();
-            std::sort(sources.begin(), sources.end(), [](const auto& left, const auto& right) {
-                return left.Path.ToString() < right.Path.ToString();
-            });
-            return sources;
-        }
-
         std::vector<std::string> ScenePaths(const Project& project)
         {
             std::vector<std::string> scenes;
@@ -150,40 +58,6 @@ namespace Kans::CLI
             const auto      settingsTime = fs::last_write_time(sidecar, error).time_since_epoch().count();
             return std::to_string(source.last_edit_time.time_since_epoch().count()) + '/' +
                    std::to_string(source.FileSize) + '/' + std::to_string(settingsTime) + '/' + source.Path.ToString();
-        }
-
-        bool Stale(const Project& project, const SourceAssetMetadata& source, const ProductBuildRecord& build)
-        {
-            auto publication = fs::file_time_type::max();
-            for (const auto& product : build.Products)
-            {
-                std::error_code error;
-                const auto      file = project.GetProductDirectory() / product.Location.RelativeFile.GetPath();
-                if (fs::file_size(file, error) != product.Location.ByteSize || error)
-                    return true;
-                publication = (std::min)(publication, fs::last_write_time(file, error));
-                if (error)
-                    return true;
-            }
-            if (source.last_edit_time > publication)
-                return true;
-            for (const auto input : build.SourceInputs)
-            {
-                const auto metadata = project.GetSourceAssetDatabase().FindByID(input);
-                if (metadata.IsValid() && (!metadata.Exists || metadata.last_edit_time > publication))
-                    return true;
-            }
-            for (const auto input : build.ProductInputs)
-            {
-                const auto      record = project.GetRuntimeAssetRegistry()->Find(input, EditorAssetTarget);
-                std::error_code error;
-                if (!record ||
-                    fs::last_write_time(project.GetProductDirectory() / record->Location.RelativeFile.GetPath(),
-                                        error) > publication ||
-                    error)
-                    return true;
-            }
-            return false;
         }
 
         fs::path ImportStatusFile(const Project& project)
@@ -218,7 +92,8 @@ namespace Kans::CLI
                  "assets_import",
                  "Import selected assets, or all registered sources, and return per-source results.",
                  Schema(
-                     {{"paths", paths}, {"all", Field("boolean", "Import all sources instead of selecting paths.")}})},
+                     {{"paths", paths}, {"force", Field("boolean", "Rebuild even current products.")},
+                      {"all", Field("boolean", "Import all sources instead of selecting paths.")}})},
                 {Tool::SceneValidate,
                  "scene_validate",
                  "Resolve scene references and compile the scene render pipelines.",
@@ -388,7 +263,7 @@ namespace Kans::CLI
         const auto    status = input ? Json::parse(input, nullptr, false) : Json();
         if (!live && !status.is_object())
             return;
-        for (const auto& source : Sources(opened))
+        for (const auto& source : EditorAssetImportService::SortedSources(opened))
         {
             const auto revision = Revision(opened, source);
             if (live)
@@ -449,66 +324,10 @@ namespace Kans::CLI
 
     Json HeadlessTools::AssetsList(const Json& arguments) const
     {
-        Json       rows       = Json::array();
-        auto&      project    = m_Session.GetProject();
-        const auto importers  = project.GetPluginHost().CreateImporters();
-        const auto typeFilter = Lower(arguments.value("type", std::string()));
-        const auto pathFilter = Glob(arguments.value("path", std::string("**")));
-        for (const auto& source : Sources(project))
-        {
-            const auto path = source.Path.ToString();
-            if (!std::regex_match(path, pathFilter))
-                continue;
-            const auto        build   = project.GetProductStore().FindBuild(source.sourceAssetID, EditorAssetTarget);
-            const auto        failure = m_ImportFailures.find(source.sourceAssetID);
-            const std::string state   = !source.Exists || failure != m_ImportFailures.end() ? "failed" :
-                                        !build || Stale(project, source, *build)            ? "stale" :
-                                                                                              "current";
-            auto              append  = [&](const std::string& type, const std::string& id) {
-                if (!typeFilter.empty() && Lower(type) != typeFilter)
-                    return;
-                Json row = {{"id", id},
-                            {"source_id", source.sourceAssetID.ToString()},
-                            {"source_path", path},
-                            {"type", type},
-                            {"state", state}};
-                if (state == "failed")
-                    row["error"] =
-                        Error("import_failed", !source.Exists ? "Source file is missing" : failure->second).at("error");
-                rows.push_back(std::move(row));
-            };
-            if (build && !build->Products.empty())
-                for (const auto& product : build->Products)
-                    append(TypeName(product.Metadata.Type), product.Metadata.assetID.ToString());
-            else
-            {
-                auto importer = source.Import.Importer;
-                if (importer.empty())
-                    if (const auto* registry = std::get_if<ImporterRegistry>(&importers))
-                    {
-                        const auto resolved = registry->Resolve(source.Path.GetPath());
-                        if (const auto* entry = std::get_if<RegisteredImporter>(&resolved))
-                            importer = entry->Name;
-                    }
-                constexpr std::string_view suffix = "Importer";
-                if (importer.size() >= suffix.size() &&
-                    importer.compare(importer.size() - suffix.size(), suffix.size(), suffix) == 0)
-                    importer.resize(importer.size() - suffix.size());
-                if (source.Path.GetPath().extension() == ".kans")
-                    importer = "Scene";
-                else if (importer == "Video")
-                    importer = "VideoClip";
-                else if (importer == "Audio")
-                    importer = "AudioClip";
-                else if (importer == "RenderTexture")
-                    importer = "Texture";
-                append(importer.empty() ? "Unknown" : importer, source.sourceAssetID.ToString());
-            }
-        }
-        return {{"assets", std::move(rows)}};
+        return EditorAssetImportService::ListAssets(m_Session.GetProject(), arguments, m_ImportFailures);
     }
 
-    Json HeadlessTools::ProjectInfo() const
+    Json HeadlessTools::ProjectInfo()
     {
         const auto&           project = m_Session.GetProject();
         const auto&           config  = project.GetConfig();
@@ -527,7 +346,18 @@ namespace Kans::CLI
                 failed.push_back({{"path", row.at("source_path")}, {"error", row.at("error")}});
         }
         counts["Scene"] = scenes.size();
+        Json adapter;
+        try
+        {
+            const auto identity = RenderHardware::GetVulkanDeviceIdentity(*m_Session.Device());
+            adapter = {{"name", identity.GPU}, {"reason", identity.SelectionReason}};
+        }
+        catch (const std::exception& error)
+        {
+            adapter = {{"error", error.what()}};
+        }
         return {{"name", config.Name},
+                {"adapter", std::move(adapter)},
                 {"root", config.RootDirectory.generic_u8string()},
                 {"engine_version", PluginEngineVersion},
                 {"scenes", std::move(scenes)},
@@ -536,63 +366,67 @@ namespace Kans::CLI
                 {"failed_imports", std::move(failed)}};
     }
 
-    Json HeadlessTools::Build(const std::vector<SourceAssetID>& sources, bool force)
+    Json HeadlessTools::Build(const std::vector<SourceAssetID>& sources, bool force, bool verifyProducts)
     {
         auto& project            = m_Session.GetProject();
-        auto  worker             = std::async(std::launch::async, [&project, &sources, force] {
+        auto  worker             = std::async(std::launch::async, [&project, &sources, force, verifyProducts] {
             Json                                 results = Json::array();
             std::map<SourceAssetID, std::string> failures;
             AssetBuildOptions                    options;
             options.Target            = EditorAssetTarget;
             options.Force             = force;
+            options.VerifyProducts    = verifyProducts;
             options.RebuildDependents = true;
-            using Clock               = std::chrono::steady_clock;
-            std::map<SourceAssetID, Clock::time_point> starts;
-            std::map<SourceAssetID, double>            elapsed;
+            using Clock = std::chrono::steady_clock;
+            std::map<SourceAssetID, Clock::time_point> started;
+            std::map<SourceAssetID, double> elapsed;
             options.SourceProgress = [&](const AssetSourceProgress& progress) {
                 const auto now   = Clock::now();
-                const auto start = starts.try_emplace(progress.Source, now).first;
-                if (!progress.Finished)
-                    return;
-                elapsed[progress.Source] = std::chrono::duration<double, std::milli>(now - start->second).count();
-                if (force)
-                    std::fprintf(stderr,
-                                 "%llu/%llu %s\n",
-                                 static_cast<unsigned long long>(progress.Completed),
-                                 static_cast<unsigned long long>(progress.Total),
-                                 progress.Path.c_str());
+                const auto start = started.try_emplace(progress.Source, now).first;
+                if (progress.Finished)
+                    elapsed[progress.Source] = std::chrono::duration<double, std::milli>(now - start->second).count();
+                EditorAssetImportService::ReportProgress(progress);
             };
-            auto        registry  = project.GetPluginHost().CreateImporters();
-            const auto* importers = std::get_if<ImporterRegistry>(&registry);
-            const auto  outcomes =
-                importers ? project.BuildAssets(sources, options, *importers) :
-                            std::vector<Project::BuildOutcome>(sources.size(), std::get<AssetError>(registry));
-            for (size_t i = 0; i < sources.size(); ++i)
+            auto importers = project.GetPluginHost().CreateImporters();
+            if (auto error = std::get_if<AssetError>(&importers))
+                throw std::runtime_error(error->Message);
+            Project::BuildReport batch;
+            auto outcomes = project.BuildAssets(sources, options, std::get<ImporterRegistry>(importers), &batch);
+            for (const auto& outcome : outcomes)
+                if (auto error = std::get_if<AssetError>(&outcome); error && error->Code == AssetErrorCode::Cancelled)
+                    throw std::runtime_error(error->Message);
+            std::map<SourceAssetID, const AssetBuildResult*> products;
+            for (const auto& item : batch.Built)
+                products.emplace(item.Source, &item);
+            auto path = [&](SourceAssetID id) { return project.GetSourceAssetDatabase().FindByID(id).Path.ToString(); };
+            auto reported = sources;
+            reported.insert(reported.end(), batch.Dependents.begin(), batch.Dependents.end());
+            for (auto id : reported)
             {
-                const auto  id     = sources[i];
-                const auto& built  = outcomes[i];
-                Json        result = {{"source_id", id.ToString()},
-                                      {"source_path", project.GetSourceAssetDatabase().FindByID(id).Path.ToString()},
-                                      {"milliseconds", elapsed[id]}};
-                if (const auto* error = std::get_if<AssetError>(&built))
+                Json result = {{"source_id", id.ToString()}, {"source_path", path(id)}, {"milliseconds", elapsed[id]}};
+                if (auto item = products.find(id); item != products.end())
                 {
-                    result["state"] = "failed";
-                    result["error"] = Error("import_failed", error->Message).at("error");
-                    failures[id]    = error->Message;
+                    result["state"] = item->second->Disposition == AssetBuildDisposition::Published ? "imported" : "current";
+                    result["warnings"] = item->second->Warnings;
                 }
                 else
                 {
-                    const auto& root   = std::get<AssetBuildGraphResult>(built).Root;
-                    result["state"]    = root.Disposition == AssetBuildDisposition::Published ? "imported" : "current";
-                    result["warnings"] = root.Warnings;
+                    const auto blocked = batch.Blocked.find(id);
+                    const auto message = blocked != batch.Blocked.end() ? "Blocked by " + path(blocked->second) :
+                                         batch.Failed.at(id).Message;
+                    result["state"] = blocked != batch.Blocked.end() ? "blocked" : "failed";
+                    if (blocked != batch.Blocked.end())
+                        result["blocked_by"] = blocked->second.ToString();
+                    result["error"] = Error("import_failed", message).at("error");
+                    failures[id] = message;
                 }
                 results.push_back(std::move(result));
             }
-            return std::make_pair(std::move(results), std::move(failures));
+            return std::make_tuple(std::move(results), std::move(failures), std::move(reported));
         });
-        auto [results, failures] = worker.get();
+        auto [results, failures, reported] = worker.get();
         bool statusChanged       = !failures.empty();
-        for (const auto id : sources)
+        for (const auto id : reported)
         {
             statusChanged |= m_ImportFailures.erase(id) != 0;
             if (m_Live)
@@ -612,7 +446,7 @@ namespace Kans::CLI
         std::vector<SourceAssetID> selected;
         Json                       missing = Json::array();
         auto&                      project = m_Session.GetProject();
-        const auto                 sources = Sources(project);
+        const auto                 sources = EditorAssetImportService::SortedSources(project);
         const auto                 importers = project.GetPluginHost().CreateImporters();
         if (const auto* error = std::get_if<AssetError>(&importers))
             return Error("import_failed", error->Message);
@@ -656,7 +490,7 @@ namespace Kans::CLI
                     selected.push_back(found->sourceAssetID);
             }
         }
-        auto result = Build(selected, true);
+        auto result = Build(selected, arguments.value("force", false), true);
         if (!missing.empty())
             result["error"] = Error("import_failed", "One or more source imports failed").at("error");
         for (auto& item : missing)
@@ -673,7 +507,7 @@ namespace Kans::CLI
         if (const auto* error = std::get_if<AssetError>(&refreshed))
             throw std::runtime_error(error->Message);
         std::vector<SourceAssetID> changed;
-        for (const auto& source : Sources(project))
+        for (const auto& source : EditorAssetImportService::SortedSources(project))
         {
             const auto id       = source.sourceAssetID;
             auto       revision = Revision(project, source);
@@ -686,7 +520,7 @@ namespace Kans::CLI
             }
         }
         if (!changed.empty())
-            Build(changed, false);
+            Build(changed, false, false);
     }
 
     Json HeadlessTools::LoadSceneSources(const Scene& scene)
@@ -716,10 +550,10 @@ namespace Kans::CLI
                 const auto build = project.GetProductStore().FindBuild(id, EditorAssetTarget);
                 if (build)
                     assets.insert(assets.end(), build->ProductInputs.begin(), build->ProductInputs.end());
-                if (!source.Exists || !product || !build || Stale(project, source, *build))
+                if (!source.Exists || !product || !build || EditorAssetImportService::Stale(project, source, *build))
                     sources.insert(id);
             }
         }
-        return sources.empty() ? Json::object() : Build({sources.begin(), sources.end()}, false);
+        return sources.empty() ? Json::object() : Build({sources.begin(), sources.end()}, false, false);
     }
 } // namespace Kans::CLI

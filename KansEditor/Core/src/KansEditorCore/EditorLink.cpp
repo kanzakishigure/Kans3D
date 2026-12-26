@@ -278,6 +278,14 @@ namespace Kans
         it->Order     = ++Data->Sequence;
     }
 
+    std::string EditorLink::EncodeResult(const Json& result)
+    {
+        auto encoded = Json {{"result", result}}.dump();
+        if (encoded.size() >= Limit)
+            throw std::runtime_error("Editor response exceeds 1 MiB");
+        return encoded;
+    }
+
     void EditorLink::Pump(const Handler& handler)
     {
         auto& d   = *Data;
@@ -406,9 +414,7 @@ namespace Kans
                     deferred = p.Order;
                     continue;
                 }
-                p.Out = Json {{"result", result}}.dump();
-                if (p.Out.size() >= Limit)
-                    throw std::runtime_error("Editor response exceeds 1 MiB");
+                p.Out = EncodeResult(result);
             }
             catch (const std::exception& e)
             {

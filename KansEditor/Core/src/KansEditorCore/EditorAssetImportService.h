@@ -5,6 +5,7 @@
 #include <optional>
 #include <set>
 #include <thread>
+#include <nlohmann/json_fwd.hpp>
 #include "Kans3D/Project/Project.h"
 #include "KansEditorCore/AssetFolderWatch.h"
 
@@ -82,6 +83,13 @@ namespace Kans
         [[nodiscard]] std::variant<ImportSettingsSchema, AssetError>
         GetSettingsSchema(const std::string& importerName) const;
         [[nodiscard]] std::variant<std::vector<SourceAssetMetadata>, AssetError> GetSources() const;
+        nlohmann::json                                                           ReferenceAssets() const;
+        nlohmann::json ListAssets(const nlohmann::json& arguments) const;
+        static void ReportProgress(const AssetSourceProgress& progress);
+        static std::vector<SourceAssetMetadata> SortedSources(const Project& project);
+        static nlohmann::json ListAssets(Project& project, const nlohmann::json& arguments,
+                                         const std::map<SourceAssetID, std::string>& failures);
+        static bool Stale(const Project& project, const SourceAssetMetadata& source, const ProductBuildRecord& build);
         // Like GetSources, but while a build runs the list from its start instead of an error.
         std::vector<SourceAssetMetadata>                                         GetKnownSources() const;
         // Importers with those of the plugins. Works while a build runs.

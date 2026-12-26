@@ -130,6 +130,12 @@ namespace Kans
             if (!valid)
                 throw std::runtime_error(message);
         }
+        // Older files may carry a descriptor alongside authored geometry. Only elide an
+        // exact reconstruction, including face attributes and material assignments.
+        bool GeneratedGeometry(const EditableMeshComponent& component)
+        {
+            return component.Shape && component.Mesh == GenerateShape(*component.Shape);
+        }
         struct SceneAllocationBudget
         {
             uint64_t Nodes = 0, TextBytes = 0, MeshBytes = 0;
@@ -138,9 +144,9 @@ namespace Kans
                 Require(bytes <= EditableBytes - MeshBytes, "Scene editable payload byte limit");
                 MeshBytes += bytes;
                 Nodes += 16 + attributes * 16 + materials;
-                Require(Nodes <= 1024 * 1024, "Scene aggregate allocation limit");
+                Require(Nodes <= 1024 * 1024, "Scene exceeds 1048576 allocation units or the scene text limit. Split the scene or simplify edited meshes.");
             }
-            void AddEditable(const EditableMeshComponent& component)
+            void AddEditable(const EditableMeshComponent& component, bool generated, size_t materials)
             {
                 uint64_t bytes      = component.Mesh.Positions.size() * 12ull + component.Mesh.Faces.size() * 4ull;
                 uint64_t attributes = 0;
@@ -150,7 +156,7 @@ namespace Kans
                     if (face.Material || face.SmoothingGroup || !(face.UV == FaceUV {}))
                         ++attributes;
                 }
-                AddEditable(bytes, attributes, component.Materials.size());
+                AddEditable(bytes, generated ? 0 : attributes, materials);
             }
             void Add(size_t textBytes, const ProductModelComponent* model)
             {
@@ -163,7 +169,7 @@ namespace Kans
                         throw std::runtime_error(error->Message);
                     Nodes += model->Overrides.size() * 8;
                 }
-                Require(Nodes <= 1024 * 1024 && TextBytes <= SceneBytes, "Scene aggregate allocation limit");
+                Require(Nodes <= 1024 * 1024 && TextBytes <= SceneBytes, "Scene exceeds 1048576 allocation units or the scene text limit. Split the scene or simplify edited meshes.");
             }
         };
         void Keys(const YAML::Node& node, std::initializer_list<const char*> allowed)
@@ -1303,42 +1309,45 @@ namespace Kans
                 throw std::runtime_error(error);
             Require(c.Materials.size() <= 65536, "Too many editable mesh materials");
             YAML::Node            node;
-            std::vector<uint32_t> positions, sizes, indices;
-            positions.reserve(c.Mesh.Positions.size() * 3);
-            sizes.reserve(c.Mesh.Faces.size());
-            for (auto p : c.Mesh.Positions)
-                for (int axis = 0; axis < 3; ++axis)
-                {
-                    uint32_t bits;
-                    static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
-                    std::memcpy(&bits, &p[axis], 4);
-                    positions.push_back(bits);
-                }
-            for (uint32_t f = 0; f < c.Mesh.Faces.size(); ++f)
+            if (!GeneratedGeometry(c))
             {
-                const auto& face = c.Mesh.Faces[f];
-                sizes.push_back(uint32_t(face.Indices.size()));
-                indices.insert(indices.end(), face.Indices.begin(), face.Indices.end());
-                if (!face.Material && !face.SmoothingGroup && face.UV == FaceUV {})
-                    continue;
-                YAML::Node value;
-                value["Face"] = f;
-                if (face.Material)
-                    value["Material"] = face.Material;
-                if (face.SmoothingGroup)
-                    value["SmoothingGroup"] = face.SmoothingGroup;
-                if (face.UV.Scale != glm::vec2(1))
-                    value["Scale"] = FlowVector(face.UV.Scale);
-                if (face.UV.Offset != glm::vec2(0))
-                    value["Offset"] = FlowVector(face.UV.Offset);
-                if (face.UV.Rotation != 0)
-                    value["Rotation"] = face.UV.Rotation;
-                value.SetStyle(YAML::EmitterStyle::Flow);
-                node["FaceAttributes"].push_back(value);
+                std::vector<uint32_t> positions, sizes, indices;
+                positions.reserve(c.Mesh.Positions.size() * 3);
+                sizes.reserve(c.Mesh.Faces.size());
+                for (auto p : c.Mesh.Positions)
+                    for (int axis = 0; axis < 3; ++axis)
+                    {
+                        uint32_t bits;
+                        static_assert(sizeof(float) == 4 && std::numeric_limits<float>::is_iec559);
+                        std::memcpy(&bits, &p[axis], 4);
+                        positions.push_back(bits);
+                    }
+                for (uint32_t f = 0; f < c.Mesh.Faces.size(); ++f)
+                {
+                    const auto& face = c.Mesh.Faces[f];
+                    sizes.push_back(uint32_t(face.Indices.size()));
+                    indices.insert(indices.end(), face.Indices.begin(), face.Indices.end());
+                    if (!face.Material && !face.SmoothingGroup && face.UV == FaceUV {})
+                        continue;
+                    YAML::Node value;
+                    value["Face"] = f;
+                    if (face.Material)
+                        value["Material"] = face.Material;
+                    if (face.SmoothingGroup)
+                        value["SmoothingGroup"] = face.SmoothingGroup;
+                    if (face.UV.Scale != glm::vec2(1))
+                        value["Scale"] = FlowVector(face.UV.Scale);
+                    if (face.UV.Offset != glm::vec2(0))
+                        value["Offset"] = FlowVector(face.UV.Offset);
+                    if (face.UV.Rotation != 0)
+                        value["Rotation"] = face.UV.Rotation;
+                    value.SetStyle(YAML::EmitterStyle::Flow);
+                    node["FaceAttributes"].push_back(value);
+                }
+                node["Positions"] = EncodeWords(positions);
+                node["FaceSizes"] = EncodeWords(sizes);
+                node["Indices"]   = EncodeWords(indices);
             }
-            node["Positions"] = EncodeWords(positions);
-            node["FaceSizes"] = EncodeWords(sizes);
-            node["Indices"]   = EncodeWords(indices);
             if (c.Shape)
                 node["Shape"] = EncodeShape(*c.Shape);
             node["Materials"] = YAML::Node(YAML::NodeType::Sequence);
@@ -1370,63 +1379,72 @@ namespace Kans
                   "ReceiveShadows"});
             const auto positions = node["Positions"], sizes = node["FaceSizes"], indices = node["Indices"],
                        attributes = node["FaceAttributes"], materials = node["Materials"];
-            const auto positionBytes = PackedBytes(positions), sizeBytes = PackedBytes(sizes),
-                       indexBytes = PackedBytes(indices);
-            Require(positionBytes % 12 == 0 && sizeBytes / 4 <= indexBytes / 12 && materials.IsSequence() &&
-                        materials.size() <= 65536 &&
-                        (!attributes || (attributes.IsSequence() && attributes.size() <= sizeBytes / 4)),
-                    "Invalid packed editable array counts");
-            // Charge all decoded bytes before allocating any decoded arrays or polygon storage.
-            budget.AddEditable(
-                positionBytes + sizeBytes + indexBytes, attributes ? attributes.size() : 0, materials.size());
-            const auto faceSizes = DecodeWords(sizes, sizeBytes);
-            uint64_t   corners   = 0;
-            for (auto count : faceSizes)
-            {
-                Require(count >= 3 && count <= indexBytes / 4 - corners, "Invalid packed face size");
-                corners += count;
-            }
-            Require(corners == indexBytes / 4, "Packed face sizes do not match indices");
-            const auto            positionWords = DecodeWords(positions, positionBytes),
-                                  indexWords    = DecodeWords(indices, indexBytes);
             EditableMeshComponent c;
-            c.Mesh.Positions.resize(size_t(positionBytes / 12));
-            for (size_t i = 0; i < positionWords.size(); ++i)
-                std::memcpy(&c.Mesh.Positions[i / 3][i % 3], &positionWords[i], 4);
-            for (auto index : indexWords)
-                Require(index < c.Mesh.Positions.size(), "Packed face index out of range");
-            c.Mesh.Faces.resize(faceSizes.size());
-            size_t cursor = 0;
-            for (size_t f = 0; f < faceSizes.size(); ++f)
-            {
-                c.Mesh.Faces[f].Indices.assign(indexWords.begin() + cursor, indexWords.begin() + cursor + faceSizes[f]);
-                cursor += faceSizes[f];
-            }
-            std::set<uint32_t> seen;
-            if (attributes)
-                for (const auto& value : attributes)
-                {
-                    Keys(value, {"Face", "Material", "SmoothingGroup", "Scale", "Offset", "Rotation"});
-                    auto f = SceneIndex(value["Face"]);
-                    Require(f < c.Mesh.Faces.size() && seen.insert(f).second, "Invalid/duplicate face attribute index");
-                    auto& face = c.Mesh.Faces[f];
-                    if (value["Material"])
-                        face.Material = SceneIndex(value["Material"]);
-                    if (value["SmoothingGroup"])
-                        face.SmoothingGroup = SceneIndex(value["SmoothingGroup"]);
-                    const auto vec2 = [&](const YAML::Node& v) {
-                        Require(v.IsSequence() && v.size() == 2, "Invalid editable UV vector");
-                        return glm::vec2(Number(v[0]), Number(v[1]));
-                    };
-                    if (value["Scale"])
-                        face.UV.Scale = vec2(value["Scale"]);
-                    if (value["Offset"])
-                        face.UV.Offset = vec2(value["Offset"]);
-                    if (value["Rotation"])
-                        face.UV.Rotation = Number(value["Rotation"]);
-                }
             if (node["Shape"])
                 c.Shape = DecodeShape(node["Shape"]);
+            if (c.Shape && !positions && !sizes && !indices && !attributes)
+            {
+                Require(materials.IsSequence() && materials.size() <= 65536, "Invalid primitive materials");
+                RegenerateShape(c);
+                budget.AddEditable(c, true, materials.size());
+            }
+            else
+            {
+                const auto positionBytes = PackedBytes(positions), sizeBytes = PackedBytes(sizes),
+                           indexBytes = PackedBytes(indices);
+                Require(positionBytes % 12 == 0 && sizeBytes / 4 <= indexBytes / 12 && materials.IsSequence() &&
+                            materials.size() <= 65536 &&
+                            (!attributes || (attributes.IsSequence() && attributes.size() <= sizeBytes / 4)),
+                        "Invalid packed editable array counts");
+                // Charge all decoded bytes before allocating any decoded arrays or polygon storage.
+                budget.AddEditable(
+                    positionBytes + sizeBytes + indexBytes, attributes ? attributes.size() : 0, materials.size());
+                const auto faceSizes = DecodeWords(sizes, sizeBytes);
+                uint64_t   corners   = 0;
+                for (auto count : faceSizes)
+                {
+                    Require(count >= 3 && count <= indexBytes / 4 - corners, "Invalid packed face size");
+                    corners += count;
+                }
+                Require(corners == indexBytes / 4, "Packed face sizes do not match indices");
+                const auto            positionWords = DecodeWords(positions, positionBytes),
+                                      indexWords    = DecodeWords(indices, indexBytes);
+                c.Mesh.Positions.resize(size_t(positionBytes / 12));
+                for (size_t i = 0; i < positionWords.size(); ++i)
+                    std::memcpy(&c.Mesh.Positions[i / 3][i % 3], &positionWords[i], 4);
+                for (auto index : indexWords)
+                    Require(index < c.Mesh.Positions.size(), "Packed face index out of range");
+                c.Mesh.Faces.resize(faceSizes.size());
+                size_t cursor = 0;
+                for (size_t f = 0; f < faceSizes.size(); ++f)
+                {
+                    c.Mesh.Faces[f].Indices.assign(indexWords.begin() + cursor, indexWords.begin() + cursor + faceSizes[f]);
+                    cursor += faceSizes[f];
+                }
+                std::set<uint32_t> seen;
+                if (attributes)
+                    for (const auto& value : attributes)
+                    {
+                        Keys(value, {"Face", "Material", "SmoothingGroup", "Scale", "Offset", "Rotation"});
+                        auto f = SceneIndex(value["Face"]);
+                        Require(f < c.Mesh.Faces.size() && seen.insert(f).second, "Invalid/duplicate face attribute index");
+                        auto& face = c.Mesh.Faces[f];
+                        if (value["Material"])
+                            face.Material = SceneIndex(value["Material"]);
+                        if (value["SmoothingGroup"])
+                            face.SmoothingGroup = SceneIndex(value["SmoothingGroup"]);
+                        const auto vec2 = [&](const YAML::Node& v) {
+                            Require(v.IsSequence() && v.size() == 2, "Invalid editable UV vector");
+                            return glm::vec2(Number(v[0]), Number(v[1]));
+                        };
+                        if (value["Scale"])
+                            face.UV.Scale = vec2(value["Scale"]);
+                        if (value["Offset"])
+                            face.UV.Offset = vec2(value["Offset"]);
+                        if (value["Rotation"])
+                            face.UV.Rotation = Number(value["Rotation"]);
+                    }
+            }
             for (const auto& material : materials)
                 c.Materials.push_back(Identity(material));
             if (node["RenderCustomDepth"])
@@ -2969,7 +2987,7 @@ namespace Kans
             const auto* prefab = registry.try_get<PrefabInstanceComponent>(handle);
             budget.Add(textBytes, prefab && prefab->LegacyPending ? &*prefab->LegacyPending : nullptr);
             if (const auto* editable = registry.try_get<EditableMeshComponent>(handle))
-                budget.AddEditable(*editable);
+                budget.AddEditable(*editable, GeneratedGeometry(*editable), editable->Materials.size());
         });
         // Parents before children, siblings in order.
         Ref<Scene> scratch;

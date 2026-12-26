@@ -151,22 +151,33 @@ namespace Kans
             const auto intact   = [&] {
                 for (const auto& product : previous->Products)
                 {
-                    std::error_code error;
+                    const auto& location = product.Location;
+                    const auto  file     = store.GetRoot() / location.RelativeFile.GetPath();
+                    if (!options.VerifyProducts)
+                    {
+                        std::error_code error;
+                        if (!location.ByteSize || fs::file_size(file, error) != location.ByteSize || error)
+                            return false;
+                        if (product.Metadata.Type != AssetType::Shader)
+                            continue;
+                        if (std::holds_alternative<AssetError>(
+                                ResolveProductFile(store.GetRoot(), location.RelativeFile)))
+                            return false;
+                    }
+                    auto bytes = options.VerifyProducts ? ReadRegisteredProduct(store.GetRoot(), product) :
+                                                            ReadProductFile(file);
+                    if (std::holds_alternative<AssetError>(bytes))
+                        return false;
                     if (product.Metadata.Type == AssetType::Shader)
                     {
-                        auto bytes = ReadRegisteredProduct(store.GetRoot(), product);
-                        if (std::holds_alternative<AssetError>(bytes))
+                        const auto& data = std::get<std::vector<std::byte>>(bytes);
+                        if (data.size() != location.ByteSize)
                             return false;
-                        const auto& data   = std::get<std::vector<std::byte>>(bytes);
-                        auto        loaded = Loader<ShaderDataAsset>().Load(
+                        auto loaded = Loader<ShaderDataAsset>().Load(
                             {product.Metadata.assetID, AssetType::Shader, data.data(), data.size()});
                         if (std::holds_alternative<AssetError>(loaded))
                             return false; // Cached contract failure is stale: use the normal import below.
                     }
-                    if (fs::file_size(store.GetRoot() / product.Location.RelativeFile.GetPath(), error) !=
-                            product.Location.ByteSize ||
-                        error)
-                        return false;
                 }
                 return true;
             };

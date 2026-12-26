@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <tuple>
 #include <GLFW/glfw3.h>
 #include "VulkanInternal.h"
 
@@ -17,6 +18,58 @@ namespace Kans::RenderHardware::VulkanDetail
     bool AcceptDeviceType(VkPhysicalDeviceType type, bool requireCpu)
     {
         return !requireCpu || type == VK_PHYSICAL_DEVICE_TYPE_CPU;
+    }
+    size_t SelectAdapter(const std::vector<AdapterCandidate>& candidates, bool cpu, const char* requested)
+    {
+        auto rank = [](const AdapterCandidate& a) {
+            int preference = a.Type == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU   ? 3 :
+                             a.Type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2 :
+                             a.Type == VK_PHYSICAL_DEVICE_TYPE_CPU            ? 0 :
+                                                                                1;
+            return std::make_tuple(preference, a.Rays, a.LocalBytes);
+        };
+        const bool  named   = !cpu && requested && *requested;
+        std::string failure = "No compatible Vulkan 1.3 device";
+        if (named)
+            failure += std::string(" named ") + requested;
+        if (candidates.empty())
+            failure += " (no devices enumerated)";
+        std::string namedFailure;
+        size_t      best = candidates.size();
+        for (size_t i = 0; i < candidates.size(); ++i)
+        {
+            const auto& a = candidates[i];
+            std::string missing;
+            auto        check = [&](bool supported, const char* requirement) {
+                if (!supported)
+                {
+                    if (!missing.empty())
+                        missing += ", ";
+                    missing += requirement;
+                }
+            };
+            check(AcceptDeviceType(a.Type, cpu), "CPU required");
+            check(!named || a.Name == requested, "not the requested device");
+            check(a.Vulkan13, "Vulkan 1.3");
+            check(a.DynamicRendering, "dynamicRendering");
+            check(a.Synchronization2, "synchronization2");
+            check(a.GraphicsQueue, "graphics/compute queue with required surface support");
+            check(a.Swapchain, "VK_KHR_swapchain");
+            check(a.IndependentBlend, "independentBlend");
+            check(a.FillModeNonSolid, "fillModeNonSolid");
+            if (!missing.empty())
+            {
+                auto& reason = named && a.Name == requested ? namedFailure : failure;
+                reason += "\n" + a.Name + ": " + missing;
+                continue;
+            }
+            // Strict ordering preserves enumeration order for equal ranks.
+            if (best == candidates.size() || rank(a) > rank(candidates[best]))
+                best = i;
+        }
+        if (best == candidates.size())
+            throw std::runtime_error(failure + namedFailure);
+        return best;
     }
     namespace
     {
@@ -159,58 +212,94 @@ namespace Kans::RenderHardware::VulkanDetail
             Check(vkEnumeratePhysicalDevices(Instance, &count, nullptr));
             std::vector<VkPhysicalDevice> devices(count);
             Check(vkEnumeratePhysicalDevices(Instance, &count, devices.data()));
+            const char* requested = Options.RequireCpuDevice ? nullptr : std::getenv("KANS_VULKAN_DEVICE");
+            auto        extensionsFor = [](VkPhysicalDevice physical) {
+                uint32_t count = 0;
+                Check(vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, nullptr));
+                std::vector<VkExtensionProperties> available(count);
+                Check(vkEnumerateDeviceExtensionProperties(physical, nullptr, &count, available.data()));
+                return available;
+            };
+            std::vector<AdapterCandidate> candidates;
+            std::vector<uint32_t>         families;
+            auto                          queuesFor = [](VkPhysicalDevice physical) {
+                uint32_t count = 0;
+                vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, nullptr);
+                std::vector<VkQueueFamilyProperties> queues(count);
+                vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, queues.data());
+                return queues;
+            };
             for (auto physical : devices)
             {
                 VkPhysicalDeviceProperties properties;
                 vkGetPhysicalDeviceProperties(physical, &properties);
-                // This check precedes vkCreateDevice: never open an unintended GPU.
-                if (!AcceptDeviceType(properties.deviceType, Options.RequireCpuDevice) ||
-                    properties.apiVersion < VK_API_VERSION_1_3)
-                    continue;
-                VkPhysicalDeviceVulkan13Features f13 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-                VkPhysicalDeviceFeatures2        supported {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
-                supported.pNext = &f13;
+                VkPhysicalDeviceMemoryProperties memory;
+                vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+                uint64_t bytes = 0;
+                for (uint32_t i = 0; i < memory.memoryHeapCount; ++i)
+                    if (memory.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
+                        bytes += memory.memoryHeaps[i].size;
+                VkPhysicalDeviceRayTracingPipelineFeaturesKHR rays {
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_TRACING_PIPELINE_FEATURES_KHR};
+                VkPhysicalDeviceVulkan13Features f13 {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, &rays};
+                VkPhysicalDeviceFeatures2        supported {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f13};
                 vkGetPhysicalDeviceFeatures2(physical, &supported);
-                if (!f13.dynamicRendering || !f13.synchronization2)
-                    continue;
-                uint32_t families = 0;
-                vkGetPhysicalDeviceQueueFamilyProperties(physical, &families, nullptr);
-                std::vector<VkQueueFamilyProperties> queues(families);
-                vkGetPhysicalDeviceQueueFamilyProperties(physical, &families, queues.data());
-                for (uint32_t i = 0; i < families; ++i)
-                    if (queues[i].queueCount &&
-                        ((queues[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
-                         (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)))
+                auto           queues   = queuesFor(physical);
+                uint32_t       family   = UINT32_MAX;
+                constexpr auto required = VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT;
+                for (uint32_t i = 0; i < queues.size(); ++i)
+                    if (queues[i].queueCount && (queues[i].queueFlags & required) == required)
                     {
                         VkBool32 present = VK_TRUE;
                         if (Surface)
                             Check(vkGetPhysicalDeviceSurfaceSupportKHR(physical, i, Surface, &present));
-                        if (!present)
-                            continue;
-                        Physical    = physical;
-                        Properties  = properties;
-                        // A software driver needs seconds for an ordinary frame.
-                        if (properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
-                            StallNanoseconds = 600'000'000'000;
-                        QueueFamily = i;
-                        TimestampValidBits = queues[i].timestampValidBits;
-                        break;
-                    }
-                if (Physical)
-                {
-                    TransferFamily = QueueFamily;
-                    for (uint32_t i = 0; i < families; ++i)
-                        if (queues[i].queueCount && (queues[i].queueFlags & VK_QUEUE_TRANSFER_BIT) &&
-                            !(queues[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)))
+                        if (present)
                         {
-                            TransferFamily = i;
+                            family = i;
                             break;
                         }
-                    break;
+                    }
+                families.push_back(family);
+                candidates.push_back({properties.deviceName,
+                                      properties.deviceType,
+                                      bool(rays.rayTracingPipeline),
+                                      bytes,
+                                      properties.apiVersion >= VK_API_VERSION_1_3,
+                                      bool(f13.dynamicRendering),
+                                      bool(f13.synchronization2),
+                                      family != UINT32_MAX,
+                                      bool(supported.features.independentBlend),
+                                      bool(supported.features.fillModeNonSolid)});
+                if (Surface)
+                {
+                    auto available = extensionsFor(physical);
+                    candidates.back().Swapchain =
+                        std::any_of(available.begin(), available.end(), [](const auto& extension) {
+                            return std::strcmp(extension.extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME) == 0;
+                        });
                 }
             }
-            Require(Physical != VK_NULL_HANDLE,
-                    "No permitted Vulkan 1.3 graphics device (CPU required unless explicitly opted in)");
+            const auto selected = SelectAdapter(candidates, Options.RequireCpuDevice, requested);
+            Physical            = devices[selected];
+            vkGetPhysicalDeviceProperties(Physical, &Properties);
+            if (Properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU)
+                StallNanoseconds = 600'000'000'000;
+            const auto queues  = queuesFor(Physical);
+            QueueFamily        = families[selected];
+            TimestampValidBits = queues[QueueFamily].timestampValidBits;
+            TransferFamily     = QueueFamily;
+            for (uint32_t i = 0; i < queues.size(); ++i)
+                if (queues[i].queueCount && (queues[i].queueFlags & VK_QUEUE_TRANSFER_BIT) &&
+                    !(queues[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)))
+                {
+                    TransferFamily = i;
+                    break;
+                }
+            SelectionReason = Options.RequireCpuDevice ? "CPU required" :
+                              requested && *requested ? "KANS_VULKAN_DEVICE" :
+                              "Ranked by device type (discrete first), ray tracing pipeline and local memory";
+            if (Log::GetCoreLogger())
+                CORE_INFO("Vulkan adapter {} ({})", Properties.deviceName, SelectionReason);
             VkPhysicalDeviceMaintenance3Properties memoryLimits {
                 VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_3_PROPERTIES};
             VkPhysicalDeviceVulkan13Properties limits {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES,
@@ -228,8 +317,6 @@ namespace Kans::RenderHardware::VulkanDetail
             enabled.synchronization2 = VK_TRUE;
             VkPhysicalDeviceFeatures supportedFeatures {};
             vkGetPhysicalDeviceFeatures(Physical, &supportedFeatures);
-            Require(supportedFeatures.fillModeNonSolid && supportedFeatures.independentBlend,
-                    "Required graphics features are unavailable");
             VkPhysicalDeviceFeatures graphics {};
             graphics.sampleRateShading              = supportedFeatures.sampleRateShading;
             BlockCompression              = supportedFeatures.textureCompressionBC && !options.DisableBlockCompression;
@@ -294,10 +381,7 @@ namespace Kans::RenderHardware::VulkanDetail
             enabled.pNext               = &enabled12;
             // Match the neutral one-pixel line contract used by the GL path.
             // The optional extension supplies diamond-exit/Bresenham rasterization.
-            uint32_t extensionCount = 0;
-            Check(vkEnumerateDeviceExtensionProperties(Physical, nullptr, &extensionCount, nullptr));
-            std::vector<VkExtensionProperties> deviceExtensions(extensionCount);
-            Check(vkEnumerateDeviceExtensionProperties(Physical, nullptr, &extensionCount, deviceExtensions.data()));
+            const auto  deviceExtensions = extensionsFor(Physical);
             const char* lineExtension = VK_EXT_LINE_RASTERIZATION_EXTENSION_NAME;
             bool hasLines = std::any_of(deviceExtensions.begin(), deviceExtensions.end(), [&](const auto& extension) {
                 return std::strcmp(extension.extensionName, lineExtension) == 0;
@@ -470,9 +554,9 @@ namespace Kans::RenderHardware::VulkanDetail
             enabled12.timelineSemaphore            = f12.timelineSemaphore;
             auto transfer                          = queue;
             transfer.queueFamilyIndex              = TransferFamily;
-            const VkDeviceQueueCreateInfo queues[] = {queue, transfer};
+            const VkDeviceQueueCreateInfo queueInfos[] = {queue, transfer};
             device.queueCreateInfoCount = enabled12.timelineSemaphore && TransferFamily != QueueFamily ? 2 : 1;
-            device.pQueueCreateInfos    = queues;
+            device.pQueueCreateInfos                   = queueInfos;
             Check(vkCreateDevice(Physical, &device, nullptr, &Logical));
             vkGetDeviceQueue(Logical, QueueFamily, 0, &Queue);
             if (enabled12.timelineSemaphore)

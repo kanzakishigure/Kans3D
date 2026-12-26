@@ -52,6 +52,7 @@ namespace Kans
             return answer == 2 ? Decision::AllowSession : Decision::Allow;
         }
         using Handler = std::function<Json(Client&, const std::string&, const Json&, Clock::duration)>;
+        static std::string EncodeResult(const Json& result);
         explicit EditorLink(const std::filesystem::path& root);
         ~EditorLink();
         // Scripted capture uses the same frame queue, access checks and activity list.

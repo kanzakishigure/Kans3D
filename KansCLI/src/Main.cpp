@@ -23,14 +23,14 @@ namespace Kans::CLI
         constexpr auto Usage =
             "KansCLI project info <project>\n"
             "KansCLI assets list <project> [--type T] [--path glob]\n"
-            "KansCLI assets import <project> [paths...|--all]\n"
+            "KansCLI assets import <project> [paths...|--all] [--force]\n"
             "KansCLI scene validate <project> <scene>\n"
             "KansCLI scene inspect <project> <scene> [--entity uuid|--tag name] [--depth n]\n"
             "KansCLI render <project> <scene> --time s --size WxH --out file.png "
             "[--camera uuid] [--quality low|medium|high|epic] [--frames n] [--settle s]\n"
             "KansCLI benchmark <project> <scene|builtin:complex> [--benchmark-* options]\n"
-            "KansCLI mcp <project> [--editor|--headless] [--access read|edit|all]\n"
-            "KansCLI operations <project> <JSON array of {name,args}> [--access read|edit|all]\n"
+            "KansCLI mcp <project> [--editor|--headless] [--access read|edit|run]\n"
+            "KansCLI operations <project> <JSON array of {name,args}> [--access read|edit|run]\n"
             "Benchmark options\n"
             "  --benchmark-resolution WxH --benchmark-quality LEVEL --benchmark-start SECONDS\n"
             "  --benchmark-frames N --benchmark-warmup N --benchmark-frames-in-flight N\n"
@@ -155,7 +155,7 @@ namespace Kans::CLI
                     auto args = arguments.value("args", Json::object());
                     for (const auto& entry : SceneOperations::Catalog())
                         if (entry.at("name") == operation && entry.at("access") == "run" && Access != OperationAccess::Run)
-                            throw std::invalid_argument(operation + " requires --access all");
+                            throw std::invalid_argument(operation + " requires --access run");
                     if (operation == "capture" && (!Link || args.contains("size") || args.contains("out") || args.contains("times")))
                     {
                         if (args.contains("panel"))
@@ -244,11 +244,6 @@ namespace Kans::CLI
                     HeadlessTools worker(Project, false, OperationAccess::Read);
                     return worker.Scenes(tool, arguments, snapshot);
                 }
-                if (tool == Tool::AssetsList)
-                {
-                    HeadlessTools worker(Project, false, OperationAccess::Read);
-                    return worker.Invoke(tool, arguments);
-                }
                 return response;
             }
         };
@@ -273,14 +268,14 @@ namespace Kans::CLI
             if (option != args.end())
             {
                 if (option + 1 == args.end())
-                    throw std::invalid_argument("Expected read, edit or all");
+                    throw std::invalid_argument("Expected read, edit or run");
                 auto level = *(option + 1);
                 if (level == "read")
                     access = OperationAccess::Read;
-                else if (level == "all")
+                else if (level == "run" || level == "all")
                     access = OperationAccess::Run;
                 else if (level != "edit")
-                    throw std::invalid_argument("Expected read, edit or all");
+                    throw std::invalid_argument("Expected read, edit or run");
                 args.erase(option, option + 2);
             }
             if (args.size() < 2)

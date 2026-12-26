@@ -385,7 +385,7 @@ namespace Kans::SceneQueries
         }
         if (!camera || !camera.HasComponent<CameraComponent>())
         {
-            auto error = Error("camera_not_found", "Render requires a camera entity");
+            auto error = Error("camera_not_found", "No primary camera. Set CameraComponent.Primary on an active camera.");
             if (arguments.contains("camera"))
                 error["error"]["entity"] = arguments.at("camera");
             return error;

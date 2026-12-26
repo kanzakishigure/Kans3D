@@ -380,6 +380,7 @@ namespace Kans
         m_RenderWorld->m_TextRecords.clear();
         m_RenderWorld->m_UIRecords.clear();
         m_EditableMeshes.clear();
+        m_Shapes.clear();
         m_EditableSources.clear();
         m_SuppressNotifications = false;
         m_DirtyPrefabs.clear();

@@ -323,6 +323,7 @@ namespace Kans
         AssetBuildOptions options;
         options.Target = EditorAssetTarget;
         options.Force  = m_Force;
+        options.VerifyProducts = true;
         Record(m_Service->Start(m_Selected, std::move(options)));
         if (m_Error.empty())
         {

@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 #include "Kans3D/Core/Debug/Profiler.h"
 #include "VulkanDevice.h"
 #include "VulkanTestProbes.h"
@@ -56,6 +57,7 @@ namespace Kans::RenderHardware::VulkanDetail
 #endif
         VkPhysicalDevice           Physical  = VK_NULL_HANDLE;
         VkPhysicalDeviceProperties Properties {};
+        std::string                SelectionReason;
         VkDeviceSize               MaxBufferBytes        = 0;
         bool                       IndirectFirstInstance = false;
         bool                       MultiDrawIndirect = false, DrawIndirectCount = false;
@@ -150,6 +152,16 @@ namespace Kans::RenderHardware::VulkanDetail
     // Kept backend-private so selection can be tested against synthetic properties
     // without enumerating or ever opening a hardware device.
     bool ResolveCpuRequirement(bool requested, const char* forceCpu);
+    struct AdapterCandidate
+    {
+        std::string          Name;
+        VkPhysicalDeviceType Type;
+        bool                 Rays;
+        uint64_t             LocalBytes;
+        bool Vulkan13, DynamicRendering, Synchronization2, GraphicsQueue, IndependentBlend, FillModeNonSolid;
+        bool Swapchain = true;
+    };
+    size_t SelectAdapter(const std::vector<AdapterCandidate>& candidates, bool cpu, const char* requested);
     bool AcceptDeviceType(VkPhysicalDeviceType type, bool requireCpu);
     struct Access
     {

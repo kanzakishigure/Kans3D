@@ -1,4 +1,6 @@
 #include "SceneOperations.h"
+#include "EditorLink.h"
+#include "Kans3D/Audio/AudioEngine.h"
 #include "Physics/PhysicsEditing.h"
 #include "ScriptTools.h"
 #include "Kans3D/UI/UIAsset.h"
@@ -8,6 +10,7 @@
 #include <cctype>
 #include <cfloat>
 #include <charconv>
+#include <cmath>
 #include <fstream>
 #include <future>
 #include <set>
@@ -54,12 +57,23 @@ namespace Kans
             std::type_index Type = typeid(void);
         };
         template<class T>
+        void ApplyAuthored(Entity dst, const T& value)
+        {
+            if constexpr (std::is_same_v<T, MaterialParameterDriversComponent>)
+            {
+                // Both the copy constructor and assignment intentionally discard live overrides.
+                dst.PatchComponent<T>([&](T& drivers) { drivers.Bindings = value.Bindings; });
+            }
+            else
+                dst.SetComponent<T>(value);
+        }
+        template<class T>
         Commands Component()
         {
             return {[](Entity e) { e.AddComponent<T>(); },
                     [](Entity e) { e.RemoveComponent<T>(); },
                     [](Entity e) { return e.HasComponent<T>(); },
-                    [](Entity dst, Entity src) { dst.SetComponent<T>(src.GetComponent<T>()); },
+                    [](Entity dst, Entity src) { ApplyAuthored(dst, src.GetComponent<T>()); },
                     [](Entity e) -> Change {
                         std::optional<T> value;
                         if (e.HasComponent<T>())
@@ -72,7 +86,7 @@ namespace Kans
                             if (value)
                             {
                                 if (current)
-                                    item.SetComponent<T>(*value);
+                                    ApplyAuthored(item, *value);
                                 else
                                     item.AddComponent<T>(*value);
                             }
@@ -172,12 +186,25 @@ namespace Kans
             }
             return it->second;
         }
+        std::string IndexedPath(std::string path)
+        {
+            for (size_t i = 0; (i = path.find('[', i)) != std::string::npos; ++i)
+            {
+                auto end = path.find(']', i);
+                Require(end != std::string::npos && end > i + 1 && path.find_first_not_of("0123456789", i + 1) == end &&
+                            (end + 1 == path.size() || path[end + 1] == '.' || path[end + 1] == '['),
+                        "Expected a zero-based index like Wheels[0] in " + path);
+                path[i] = '.';
+                path.erase(end, 1);
+            }
+            return path;
+        }
         std::string Pattern(std::string path)
         {
             if (path.find("CameraComponent.PostProcessOverride.") == 0)
                 path = "PostProcess" + path.substr(35);
             std::string        result;
-            std::istringstream parts(path);
+            std::istringstream parts(IndexedPath(path));
             for (std::string part; std::getline(parts, part, '.');)
             {
                 if (result == "ShapeKeysComponent.Weights" || result == "TimelinePlayerComponent.Bindings" ||
@@ -192,6 +219,15 @@ namespace Kans
         }
         std::string Kind(const std::string& path)
         {
+            if (path.find("Curve.Keys.*.") != std::string::npos)
+            {
+                auto key = path.substr(path.rfind('.') + 1);
+                if (key == "Interpolation")
+                    return "integer";
+                if (key == "Time" || key == "*")
+                    return "number";
+                return "vector";
+            }
             auto it = SceneFields::Types.find(path);
             if (it != SceneFields::Types.end())
                 return it->second;
@@ -201,7 +237,7 @@ namespace Kans
                 if (parent == "RigidBodyComponent.LockAngular" || parent == "RigidBodyComponent.LockLinear")
                     return "boolean";
                 auto p = SceneFields::Types.find(parent);
-                if (p != SceneFields::Types.end() && p->second != "text")
+                if (p != SceneFields::Types.end() && p->second != "text" && p->second != "entity")
                     return "number";
             }
             return "text";
@@ -220,6 +256,20 @@ namespace Kans
             if (!data.is_object() || !data.contains("value") || !data.contains("type") || !data.at("type").is_string())
                 return nullptr;
             return data;
+        }
+        J ScriptValue(J value)
+        {
+            if (value.is_object() && value.contains("$entity") && value.value("slot", uint64_t(0)) == 0)
+                return value.at("$entity").dump();
+            if (value.is_array())
+                for (auto& item : value)
+                    item = ScriptValue(std::move(item));
+            return value;
+        }
+        J ManagedFields(const std::string& name)
+        {
+            auto rows = J::parse(ScriptEngine::Fields(0, 0, name), nullptr, false);
+            return rows.is_array() ? rows : J::array();
         }
         J Value(const Node& n, const std::string& path = "")
         {
@@ -244,7 +294,7 @@ namespace Kans
             }
             auto pattern = Pattern(path), kind = Kind(pattern);
             if (auto envelope = ScriptEnvelope(n, pattern); !envelope.is_null())
-                return envelope.at("value");
+                return ScriptValue(envelope.at("value"));
             if (kind == "boolean")
                 return n.as<bool>();
             if (kind == "number" || kind == "integer" || kind == "layer mask")
@@ -253,7 +303,12 @@ namespace Kans
                 if (it != SceneFields::Choices.end())
                     return it->second.at(n.as<int>() - Base(pattern));
                 if (kind == "number")
-                    return n.as<double>();
+                {
+                    const double value = n.as<double>();
+                    if (pattern == "AudioSourceComponent.LfeSendDb" && value == AudioSendOffDb)
+                        return nullptr;
+                    return value;
+                }
                 if (n.Scalar().front() == '-')
                     return n.as<int64_t>();
                 return n.as<uint64_t>();
@@ -385,7 +440,80 @@ namespace Kans
             fill("MultiParentConstraintComponent", "Sources", Node(YAML::NodeType::Sequence));
             return row;
         }
-        Node Row(Entity e) { return ExpandedRow(SceneSerializer::SerializeRow(e)); }
+        // Keep the compact representation on disk. Editing needs the complete parameter set,
+        // including parameters whose value is still the default.
+        Node ShapeParameters(const ShapeDesc& d)
+        {
+            Node n;
+            n["Type"] = ComponentEditors::ShapeName(d.Type);
+            if (d.Type == ShapeType::Cube || d.Type == ShapeType::Prism)
+                for (int i = 0; i < 3; ++i)
+                    n["Size"].push_back(d.Size[i]);
+            if (d.Type == ShapeType::Cube || d.Type == ShapeType::Plane)
+                for (int i = 0; i < 3; ++i)
+                    n["Subdivisions"].push_back(d.Subdivisions[i]);
+            switch (d.Type)
+            {
+                case ShapeType::Cube:
+                case ShapeType::Prism:
+                    break;
+                case ShapeType::Stairs:
+                    n["Height"]    = d.Height;
+                    n["Steps"]     = d.Steps;
+                    n["SideWalls"] = d.SideWalls;
+                    [[fallthrough]];
+                case ShapeType::Plane:
+                    n["Width"] = d.Width;
+                    n["Depth"] = d.Depth;
+                    break;
+                case ShapeType::Sphere:
+                    n["Radius"]   = d.Radius;
+                    n["Segments"] = d.Segments;
+                    n["Rings"]    = d.Rings;
+                    break;
+                case ShapeType::Pipe:
+                    n["Thickness"] = d.Thickness;
+                    [[fallthrough]];
+                case ShapeType::Cylinder:
+                    n["HeightSegments"] = d.HeightSegments;
+                    [[fallthrough]];
+                case ShapeType::Cone:
+                    n["Radius"]   = d.Radius;
+                    n["Height"]   = d.Height;
+                    n["Segments"] = d.Sides;
+                    break;
+                case ShapeType::Arch:
+                    n["OuterRadius"] = d.OuterRadius;
+                    n["Thickness"]   = d.Thickness;
+                    n["Depth"]       = d.Depth;
+                    n["Sides"]       = d.Sides;
+                    n["Angle"]       = d.Angle;
+                    break;
+                case ShapeType::Torus:
+                    n["MajorRadius"] = d.MajorRadius;
+                    n["MinorRadius"] = d.MinorRadius;
+                    n["Rows"]        = d.Rows;
+                    n["Columns"]     = d.Columns;
+                    break;
+            }
+            return n;
+        }
+        Node Row(Entity e)
+        {
+            auto row = ExpandedRow(SceneSerializer::SerializeRow(e));
+            if (e.HasComponent<EditableMeshComponent>())
+            {
+                auto        mesh = row["EditableMeshComponent"];
+                const auto& c    = e.GetComponent<EditableMeshComponent>();
+                if (c.Shape)
+                    mesh["Shape"] = ShapeParameters(*c.Shape);
+                mesh["CastShadows"]       = c.CastShadows;
+                mesh["ReceiveShadows"]    = c.ReceiveShadows;
+                mesh["RenderCustomDepth"] = c.RenderCustomDepth;
+                mesh["CustomStencil"]     = uint32_t(c.CustomStencil);
+            }
+            return row;
+        }
         Node Settings(Scene& scene)
         {
             auto root = SceneSerializer::SerializeNode(scene, false, true);
@@ -413,6 +541,9 @@ namespace Kans
                 root["MaterialParameterCollections"] = Node(YAML::NodeType::Sequence);
             if (!root["PostProcess"]["Materials"])
                 root["PostProcess"]["Materials"] = Node(YAML::NodeType::Sequence);
+            for (YAML::Node entry : root["PostProcess"]["Materials"])
+                if (!entry["Enabled"])
+                    entry["Enabled"] = true;
             return root;
         }
         Ref<Scene> Checked(std::variant<Ref<Scene>, AssetError> result)
@@ -507,6 +638,8 @@ namespace Kans
                 result["comment"] = "AimAxis and UpAxis must be perpendicular.";
             if (pattern == "Environment.Rotation")
                 result["unit"] = "degrees";
+            if (pattern == "VehicleComponent.Steer")
+                range(-1, 1, "", "Positive turns toward local +X, left when driving along +Z.");
             if (pattern == "CameraComponent.PerspectiveNearClip")
                 range(.001, 1000, "m");
             if (pattern == "CameraComponent.PerspectiveFarClip")
@@ -653,6 +786,7 @@ namespace Kans
 
         J ScriptFields(const fs::path& root, const J& args)
         {
+            auto metadata = ManagedFields(args.at("script").get<std::string>());
             auto file =
                 root /
                 "Scripts/obj/KansSources/KansScriptCore.Generators/Kans.Generators.ScriptGenerator/ScriptFields.g.cs";
@@ -667,7 +801,12 @@ namespace Kans
                     continue;
                 auto row = J::parse(line.substr(marker + 2));
                 if (row.at("class") == args.at("script"))
+                {
+                    for (const auto& field : metadata)
+                        if (field.at("name") == row.at("name"))
+                            row["default"] = ScriptValue(field.at("default").at("value"));
                     rows.push_back(std::move(row));
+                }
             }
             return {{"fields", std::move(rows)}};
         }
@@ -853,7 +992,7 @@ namespace Kans
                 if (op["name"] != name)
                     continue;
                 Require(level != OperationAccess::Read || op["access"] == "read", "Editing disabled by --access read");
-                Require(level == OperationAccess::Run || op["access"] != "run", "Operation requires --access all");
+                Require(level == OperationAccess::Run || op["access"] != "run", "Operation requires --access run");
                 Require(args.is_object(), "Expected object");
                 auto& schema = op["schema"];
                 for (auto& key : schema["required"])
@@ -865,6 +1004,8 @@ namespace Kans
                         J keys = J::array();
                         for (auto& [k, x] : schema.at("properties").items())
                             keys.push_back(k);
+                        if (name == "assets" && (key == "text" || key == "query"))
+                            throw std::invalid_argument("Unknown argument " + key + " for assets. Did you mean name?");
                         throw std::invalid_argument("Unknown argument " + key + " for " + name + Suggest(key, keys));
                     }
                     auto type = schema["properties"][key].value("type", "");
@@ -884,7 +1025,11 @@ namespace Kans
                 return true;
             if (actual.is_number() && requested.is_number() &&
                 !(actual.is_number_integer() && requested.is_number_integer()))
-                return actual.get<float>() == requested.get<float>();
+            {
+                const double x = actual.get<double>(), y = requested.get<double>();
+                return std::isfinite(x) && std::isfinite(y) &&
+                       std::abs(x - y) <= 2 * FLT_EPSILON * std::max(std::abs(x), std::abs(y));
+            }
             if (actual.type() != requested.type() || actual.size() != requested.size())
                 return false;
             if (actual.is_array())
@@ -1023,15 +1168,25 @@ namespace Kans
                 return Kind(Pattern(path)).find("asset:") == 0;
             return false;
         }
-        J Execute(Scene&             scene,
-                  const std::string& op,
-                  const J&           a,
-                  Journal*           journal = nullptr,
-                  std::vector<UUID>* touched = nullptr)
+        J Execute(Scene&                                    scene,
+                  const std::string&                        op,
+                  const J&                                  a,
+                  Journal*                                  journal = nullptr,
+                  std::vector<UUID>*                        touched = nullptr,
+                  const std::map<std::string, std::string>* aliases = nullptr)
         {
             std::string path = a.value("path", ""), component = a.value("component", ""), name = a.value("name", "");
-            if (op == "attach_script") component = "ScriptComponent";
-            if (op == "add_sound") component = "AudioSourceComponent";
+            if (op == "read" && !component.empty())
+            {
+                Require(path.empty() && !a.contains("paths"), "Specify component, path or paths");
+                path = component;
+            }
+            if (op == "read" || op == "write" || op == "insert" || op == "erase" || op == "reorder")
+                path = IndexedPath(path);
+            if (op == "attach_script")
+                component = "ScriptComponent";
+            if (op == "add_sound")
+                component = "AudioSourceComponent";
             if (op == "history")
                 throw std::invalid_argument("history outside batch only");
             if (op == "components")
@@ -1111,9 +1266,22 @@ namespace Kans
                 if (component != "TagComponent" && component != "TransformComponent")
                 {
                     Lookup(component);
-                    Types().at(component).Add(e);
+                    if (component == "EditableMeshComponent")
+                    {
+                        auto kind = a.value("kind", "Cube");
+                        for (int i = 0; i <= int(ShapeType::Prism); ++i)
+                            if (kind == ComponentEditors::ShapeName(ShapeType(i)))
+                                ComponentEditors::CreateShape(e, ShapeType(i));
+                        Require(e.HasComponent<EditableMeshComponent>(),
+                                "Unknown shape " + kind + ". See components.shapes");
+                    }
+                    else
+                        Types().at(component).Add(e);
                 }
                 auto row = Row(e);
+                if (component == "EditableMeshComponent")
+                    for (auto key : {"Positions", "Indices", "FaceSizes", "FaceAttributes"})
+                        row[component].remove(key);
                 return Describe(Value(Field(row, component), component), "." + component);
             }
             auto visit = [&](auto&& self, Entity e, std::string prefix, auto& fn) -> void {
@@ -1127,6 +1295,8 @@ namespace Kans
                     visit(visit, root, "", fn);
             };
             auto resolve = [&](std::string ref) {
+                if (aliases && aliases->count(ref))
+                    ref = aliases->at(ref);
                 uint64_t number = 0;
                 auto     parsed = std::from_chars(ref.data(), ref.data() + ref.size(), number);
                 if (parsed.ec == std::errc {} && parsed.ptr == ref.data() + ref.size() && number)
@@ -1214,6 +1384,7 @@ namespace Kans
                 if (parent)
                     Require(scene.SetParent(e, parent, {}, false), "Invalid parent");
                 auto kind = a.value("kind", "");
+                const bool firstCamera = (kind == "Camera" || kind == "CameraComponent") && !scene.GetCameraEntity();
                 if (!kind.empty())
                 {
                     if (Types().count(kind))
@@ -1236,6 +1407,8 @@ namespace Kans
                             if (kind == ComponentEditors::ShapeName(ShapeType(i)))
                             {
                                 ComponentEditors::CreateShape(e, ShapeType(i));
+                                if (parent)
+                                    e.PatchComponent<TransformComponent>([](TransformComponent& t) { t.Position = {}; });
                                 found = true;
                                 break;
                             }
@@ -1250,6 +1423,8 @@ namespace Kans
                         }
                     }
                 }
+                if (kind == "Camera" || kind == "CameraComponent")
+                    e.PatchComponent<CameraComponent>([&](CameraComponent& c) { c.Primary = firstCamera; });
                 return {{"id", Id(e)}, {"old", nullptr}, {"new", {{"name", name}, {"kind", kind}}}};
             }
             if (op == "place")
@@ -1290,7 +1465,59 @@ namespace Kans
                 return {{"references", paths}};
             }
             auto e = optional("entity");
+            if (op == "read" && a.contains("paths"))
+            {
+                Require(path.empty(), "Specify path or paths");
+                J    fields  = J::object();
+                auto request = a;
+                request.erase("paths");
+                for (const auto& p : a.at("paths"))
+                {
+                    const auto key  = p.get<std::string>();
+                    request["path"] = key;
+                    fields[key]     = Execute(scene, op, request, nullptr, nullptr, aliases).at("value");
+                }
+                return {{"value", fields}};
+            }
             const std::string prefix = "ScriptComponent.Entries.";
+            auto scriptStorage       = [&](const std::string& script, const std::string& key, J envelope, J& value) {
+                auto type = envelope.at("type").get<std::string>();
+                auto data = value;
+                if (type.find("ref:") != std::string::npos)
+                {
+                    auto encodeRef = [&](J& ref) {
+                        if (ref.is_null())
+                            return;
+                        if (ref.is_object())
+                        {
+                            Require(ref.contains("$entity") && ref.at("$entity").is_number_unsigned() &&
+                                        (!ref.contains("slot") || ref.at("slot").is_number_unsigned()),
+                                    path + " expects an entity reference");
+                            return;
+                        }
+                        if (ref.is_number_integer())
+                            ref = ref.dump();
+                        Require(ref.is_string(), path + " expects an entity id");
+                        ref = J {{"$entity", uint64_t(resolve(ref.get<std::string>()).GetUUID())}, {"slot", 0}};
+                    };
+                    if (data.is_array())
+                        for (auto& item : data)
+                            encodeRef(item);
+                    else
+                        encodeRef(data);
+                }
+                if (!script.empty())
+                {
+                    const auto payload = J {{"$validate", {{"name", key}, {"value", data}}}}.dump();
+                    auto       result  = J::parse(ScriptEngine::Fields(0, 0, script, payload.c_str()), nullptr, false);
+                    Require(result.is_object() && result.value("valid", false),
+                            path + " expects " + type + " for " + key +
+                                (result.is_object() ? " " + result.value("error", "") : ""));
+                }
+                value             = ScriptValue(data);
+                envelope["value"] = data;
+                return envelope.dump();
+            };
             if ((op == "read" || op == "write") && path.rfind(prefix, 0) == 0 &&
                 ScriptEngine::GetSceneContext() == &scene && e && e.HasComponent<ScriptComponent>())
             {
@@ -1318,16 +1545,13 @@ namespace Kans
                         throw std::invalid_argument("Unknown script field " + key + Suggest(key, names));
                     };
                     auto envelope = data();
-                    J old = envelope.at("value");
+                    J    old      = ScriptValue(envelope.at("value"));
                     if (op == "read")
                         return {{"value", old}};
                     auto value = a.at("value");
-                    Require(value.type() == old.type() || (value.is_number() && old.is_number()),
-                            "Expected " + std::string(old.type_name()) + " for " + key);
-                    envelope["value"] = value;
-                    auto payload = J {{key, envelope.dump()}}.dump();
+                    auto payload = J {{key, scriptStorage(entry.ClassName, key, envelope, value)}}.dump();
                     ScriptEngine::Fields(e.GetUUID(), entry.InstanceID, entry.ClassName, payload.c_str());
-                    return {{"old", old}, {"new", data().at("value")}, {"saved", false}};
+                    return {{"old", old}, {"new", ScriptValue(data().at("value"))}, {"saved", false}};
                 }
             }
             if (op == "overrides" || op == "revert_override")
@@ -1349,22 +1573,49 @@ namespace Kans
             }
             if (op == "read" || op == "write" || op == "insert" || op == "erase" || op == "reorder")
             {
-                auto row = e ? Row(e) : Settings(scene);
+                auto        row    = e ? Row(e) : Settings(scene);
+                J           codecs = J::object();
+                std::string script, fieldKey;
+                size_t      scriptIndex = 0;
+                bool        cleanup     = false;
+                const auto  target      = Pattern(path);
+                if (e &&
+                    (target == "ScriptComponent.Entries.*.Fields" || target == "ScriptComponent.Entries.*.Fields.*"))
+                {
+                    auto end   = path.find(".Fields", prefix.size());
+                    auto entry = Field(row, path.substr(0, end));
+                    scriptIndex         = std::stoul(path.substr(prefix.size(), end - prefix.size()));
+                    const auto& current = e.GetComponent<ScriptComponent>().Entries.at(scriptIndex);
+                    script              = current.ClassName;
+                    if (!entry["Fields"])
+                        entry["Fields"] = Node(YAML::NodeType::Map);
+                    if (target == "ScriptComponent.Entries.*.Fields.*")
+                        fieldKey = path.substr(end + 8);
+                    if (ScriptEngine::EntityClassExists(script))
+                    {
+                        auto stored  = J(current.Fields).dump();
+                        auto preview = J::parse(
+                            ScriptEngine::Fields(0, current.InstanceID, script, stored.c_str()), nullptr, false);
+                        Require(preview.is_array(), "Cannot preview fields for " + script);
+                        for (const auto& field : preview)
+                        {
+                            auto key    = field.at("name").get<std::string>();
+                            codecs[key] = field.at("default");
+                            if (!fieldKey.empty() && key != fieldKey)
+                                continue;
+                            for (const auto& alias : field.at("aliases"))
+                                cleanup |= entry["Fields"].remove(alias.get<std::string>());
+                            if (field.at("restored") || key == fieldKey)
+                            {
+                                entry["Fields"][key] = field.at("authored").dump();
+                                cleanup |= field.at("restored") && field.at("authored") == field.at("default");
+                            }
+                        }
+                    }
+                }
                 if (op == "read")
                 {
-                    auto read = [&](const std::string& p) { return Value(Field(row, p), p); };
-                    if (a.contains("paths"))
-                    {
-                        Require(path.empty(), "Specify path or paths");
-                        J fields = J::object();
-                        for (auto& p : a.at("paths"))
-                        {
-                            auto k    = p.get<std::string>();
-                            fields[k] = read(k);
-                        }
-                        return {{"value", fields}};
-                    }
-                    J result = read(path);
+                    J result = Value(Field(row, path), path);
                     if (e && path.empty())
                     {
                         auto children = [&](auto&& self, Entity parent, J& data, int depth) -> void {
@@ -1405,14 +1656,28 @@ namespace Kans
                                 path != "MeshComponent.ReceiveShadows",
                             "The prefab sets this part's mesh and shadow flags");
                 }
+                const bool shapeEdit = path == "EditableMeshComponent.Shape" ||
+                                       path.rfind("EditableMeshComponent.Shape.", 0) == 0;
+                if (shapeEdit && e.HasComponent<EditableMeshComponent>())
+                    Require(e.GetComponent<EditableMeshComponent>().Shape.has_value(),
+                            "Mesh was edited by hand. Create a primitive to edit Shape parameters.");
                 auto node = Field(row, path);
 
                 J    old = Value(node, path), next = old;
                 auto rule    = Describe(old, "." + path);
+                if (old.is_object())
+                    rule = {{"type", "object"}};
                 auto pattern = Pattern(path);
                 if (op == "write")
                 {
                     next = a.at("value");
+                    if (path == "EditableMeshComponent.Shape" && next.is_object() &&
+                        next.value("Type", old.at("Type")) == old.at("Type"))
+                    {
+                        auto merged = old;
+                        merged.update(next);
+                        next = std::move(merged);
+                    }
                     if (rule.contains("choices"))
                     {
                         auto& options = rule.at("choices");
@@ -1440,6 +1705,8 @@ namespace Kans
                     }
                     if (rule["type"] == "entity")
                     {
+                        if (next.is_number_integer())
+                            next = next.dump();
                         Require(next.is_string(), path + " expects entity id, name or hierarchy path");
                         if (next != "0")
                         {
@@ -1449,7 +1716,10 @@ namespace Kans
                             next = Id(target);
                         }
                     }
-                    Require(old.type() == next.type() || (old.is_number() && next.is_number()) ||
+                    Require((target == "ScriptComponent.Entries.*.Fields.*" &&
+                             (old.is_null() || codecs.contains(fieldKey))) ||
+                                (pattern == "AudioSourceComponent.LfeSendDb" && (next.is_null() || next.is_number())) ||
+                                old.type() == next.type() || (old.is_number() && next.is_number()) ||
                                 (rule["type"] == "integer" && (old.is_null() || next.is_null())),
                             path + " expects " + rule["type"].get<std::string>());
                 }
@@ -1485,12 +1755,43 @@ namespace Kans
                         Require(next.erase(k) == 1, "Unknown key " + k);
                 }
 
-                if (Equivalent(old, next))
+                auto references = [&](auto&& self, J& value, const std::string& key) -> void {
+                    if (Kind(key) == "entity")
+                    {
+                        if (value.is_number_unsigned() || value.is_number_integer())
+                            value = value.dump();
+                        Require(value.is_string(), path + " expects an entity id");
+                        if (value != "0")
+                            value = Id(resolve(value.get<std::string>()));
+                    }
+                    else if (value.is_object() || value.is_array())
+                        for (auto& [part, child] : value.items())
+                            self(self, child, Pattern(key + "." + part));
+                };
+                if (next.is_structured() && top != "ScriptComponent")
+                    references(references, next, pattern);
+                if (!cleanup && old == next)
                     return {{"old", old}, {"new", old}};
                 if (auto envelope = ScriptEnvelope(node, pattern); !envelope.is_null())
+                    node = scriptStorage(codecs.contains(fieldKey) ? script : "", fieldKey, envelope, next);
+                else if (target == "ScriptComponent.Entries.*.Fields")
                 {
-                    envelope["value"] = next;
-                    node              = envelope.dump();
+                    Node stored(YAML::NodeType::Map);
+                    for (auto& [key, value] : next.items())
+                    {
+                        auto prior = ScriptEnvelope(node[key], target + ".*");
+                        if (prior.is_null() && codecs.contains(key))
+                            prior = codecs.at(key);
+                        if (prior.is_null())
+                        {
+                            Require(value.is_string(),
+                                    "Unknown script field " + key + ". Build scripts and call fields");
+                            stored[key] = value.get<std::string>();
+                        }
+                        else
+                            stored[key] = scriptStorage(codecs.contains(key) ? script : "", key, prior, value);
+                    }
+                    node = stored;
                 }
                 else if (rule.contains("firstIndex"))
                 {
@@ -1499,24 +1800,15 @@ namespace Kans
                         int(std::find(options.begin(), options.end(), next) - options.begin()) + Base(pattern);
                     if (pattern == "MotionColliderComponent.Shape.Type")
                     {
-                        MotionColliderComponent collider;
-                        switch (ordinal)
-                        {
-                            case 1:
-                                collider.Shape = Physics::Capsule {};
-                                break;
-                            case 2:
-                                collider.Shape = Physics::Plane {};
-                                break;
-                            case 3:
-                                collider.Shape = Physics::Box {};
-                                break;
-                        }
+                        auto collider = e.GetComponent<MotionColliderComponent>();
+                        collider.Shape = SceneFields::ChangeColliderType(collider.Shape, ordinal);
                         row[top]["Shape"] = PhysicsYaml::Encode(collider)["Shape"];
                     }
                     else
                         node = ordinal;
                 }
+                else if (pattern == "AudioSourceComponent.LfeSendDb" && next.is_null())
+                    row[top].remove("LfeSendDb");
                 else
                     node = Encode(next);
                 try
@@ -1529,6 +1821,15 @@ namespace Kans
                         root["Scene"]       = "Edit";
                         root["PostProcess"] = Node(YAML::NodeType::Map);
                         Node edit;
+                        if (top == "EditableMeshComponent" && row[top]["Shape"])
+                        {
+                            auto shape = row[top]["Shape"];
+                            if (shape["Segments"] && shape["Type"].Scalar() != "Sphere")
+                            {
+                                shape["Sides"] = shape["Segments"];
+                                shape.remove("Segments");
+                            }
+                        }
                         for (auto k : {"Entity", "TagComponent", "TransformComponent", top.c_str()})
                             edit[k] = row[k];
                         if (top == "TransformComponent" && path != "TransformComponent.Mobility" &&
@@ -1540,21 +1841,81 @@ namespace Kans
                         root = row;
                     auto candidate = Checked(SceneSerializer::DeserializeNodeChecked(root, true));
                     auto source    = e ? candidate->GetEntityByUUID(e.GetUUID()) : Entity {};
-                    auto actual    = Value(Field(e ? Row(source) : Settings(*candidate), path), path);
+                    if (top == "EditableMeshComponent")
+                    {
+                        auto& mesh   = source.GetComponent<EditableMeshComponent>();
+                        mesh.Visible = e.GetComponent<EditableMeshComponent>().Visible;
+                        if (shapeEdit)
+                            RegenerateShape(mesh);
+                    }
+                    else if (top == "MeshComponent")
+                    {
+                        auto&       mesh     = source.GetComponent<MeshComponent>();
+                        const auto& previous = e.GetComponent<MeshComponent>();
+                        mesh.Visible         = previous.Visible;
+                        mesh.PreviewMask     = previous.PreviewMask;
+                        if (path == "MeshComponent.Mesh" && mesh.Mesh != previous.Mesh)
+                            mesh.Materials.clear();
+                    }
+                    auto decodedRow = e ? Row(source) : Settings(*candidate);
+                    if (target == "ScriptComponent.Entries.*.Fields" && next.empty())
+                    {
+                        auto entry = Field(decodedRow, path.substr(0, path.rfind('.')));
+                        if (!entry["Fields"])
+                            entry["Fields"] = Node(YAML::NodeType::Map);
+                    }
+                    auto actual = Value(Field(decodedRow, path), path);
+                    // Structure elements may omit members with defaults. Verify every supplied
+                    // member, including nested curve keys, without requiring redundant defaults.
+                    auto complete = [&](auto&& self, J& input, const J& output, bool element) -> void {
+                        if (input.is_array() && output.is_array() && input.size() == output.size())
+                            for (size_t i = 0; i < input.size(); ++i)
+                                self(self, input[i], output[i], true);
+                        if (input.is_object() && output.is_object())
+                            for (const auto& [key, v] : output.items())
+                            {
+                                if (input.contains(key))
+                                    self(self, input[key], v, element);
+                                else if (element)
+                                    input[key] = v;
+                            }
+                    };
+                    complete(complete, next, actual, pattern.size() >= 2 && pattern.substr(pattern.size() - 2) == ".*");
                     Require(Equivalent(actual, next), "Value would change to " + actual.dump());
                     if (e)
                     {
                         auto& commands = Lookup(top);
                         Require(commands.Has(source), "Decoder omitted " + top);
-                        if (journal && op == "write" && top != "ScriptComponent" &&
+                        if (!codecs.empty())
+                        {
+                            auto& stored = source.GetComponent<ScriptComponent>().Entries.at(scriptIndex).Fields;
+                            for (const auto& [key, initial] : codecs.items())
+                            {
+                                if (!fieldKey.empty() && key != fieldKey)
+                                    continue;
+                                auto it = stored.find(key);
+                                if (it != stored.end() && J::parse(it->second) == initial)
+                                {
+                                    stored.erase(it);
+                                    if (fieldKey.empty())
+                                        actual.erase(key);
+                                }
+                            }
+                        }
+                        // A field replay cannot recover regenerated geometry, variant payloads,
+                        // material slots or runtime state omitted from the authored representation.
+                        const bool whole = top == "ScriptComponent" || top == "EditableMeshComponent" ||
+                                           top == "MeshComponent" || top == "MotionColliderComponent" ||
+                                           top == "PrefabInstanceComponent" || top == "IKComponent" ||
+                                           top == "MaterialParameterDriversComponent";
+                        if (journal && op == "write" && !whole &&
                             ((old.is_primitive() && actual.is_primitive()) || Kind(pattern) == "vector" ||
                              Kind(pattern) == "colour"))
                         {
                             journal->emplace_back(SceneHistory::FieldChange {
                                 [id = Id(e), path, value = old, expected = actual](Scene& current) mutable {
                                     J input = {{"entity", id}, {"path", path}};
-                                    Require(Equivalent(Execute(current, "read", input).at("value"), expected),
-                                            path + " changed");
+                                    Require(Execute(current, "read", input).at("value") == expected, path + " changed");
                                     input["value"] = value;
                                     Execute(current, "write", input);
                                     std::swap(value, expected);
@@ -1572,6 +1933,17 @@ namespace Kans
                                 transform.Rotation       = decoded.Rotation;
                                 transform.Scale          = decoded.Scale;
                                 transform.RenderMobility = decoded.RenderMobility;
+                            });
+                        }
+                        else if (top == "PrefabInstanceComponent")
+                        {
+                            const auto& decoded = source.GetComponent<PrefabInstanceComponent>();
+                            e.PatchComponent<PrefabInstanceComponent>([&](auto& prefab) {
+                                prefab.Prefab = decoded.Prefab;
+                                prefab.SceneryMobility = decoded.SceneryMobility;
+                                prefab.SubmissionOrder = decoded.SubmissionOrder;
+                                prefab.Overrides = decoded.Overrides;
+                                prefab.LegacyPending = decoded.LegacyPending;
                             });
                         }
                         else
@@ -1691,7 +2063,9 @@ namespace Kans
                 if (op == "attach_script")
                 {
                     auto script = a.at("class").get<std::string>();
-                    Require(ScriptEngine::EntityClassExists(script), "Build scripts and choose a script class");
+                    if (!ScriptEngine::EntityClassExists(script))
+                        throw std::invalid_argument("Unknown script class " + script + ". Build scripts or choose from " +
+                                                    J(ScriptEngine::GetEntityClasses()).dump());
                     if (!type.Has(e))
                         type.Add(e);
                     e.PatchComponent<ScriptComponent>([&](auto& scripts) {
@@ -1787,6 +2161,7 @@ namespace Kans
 {"name":"play_pause","description":"pause game session","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"play_resume","description":"resume game session","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"play_step","description":"Advance 1 to 600 fixed frames and pause","access":"run","schema":{"type":"object","properties":{"frames":{"type":"integer"}},"required":[],"additionalProperties":false}},
+{"name":"play_mix","description":"Mix the next 1 to 600 frames into a new project-relative WAV and pause. Report final bus meters and voice occlusion.","access":"run","schema":{"type":"object","properties":{"frames":{"type":"integer"},"out":{"type":"string"}},"required":["frames","out"],"additionalProperties":false}},
 {"name":"play_state","description":"state game session","access":"read","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 )ops") + R"ops(
 {"name":"search","description":"Find operations","access":"read","schema":{"type":"object","properties":{"query":{"type":"string"}},"required":[],"additionalProperties":false}},
@@ -1802,9 +2177,9 @@ namespace Kans
 {"name":"redo","description":"Redo last undone step","access":"edit","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"history","description":"List steps. Page undo and redo independently.","access":"read","schema":{"type":"object","properties":{"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
 {"name":"find","description":"Match entity or component names by substring, exact path, component and position bounds. Page with offset and limit.","access":"read","schema":{"type":"object","properties":{"name":{"type":"string"},"path":{"type":"string"},"component":{"type":"string"},"lower":{"type":"array"},"upper":{"type":"array"},"tag":{"type":"string"},"asset":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
-{"name":"read","description":"Read entity or scene fields. Page direct children.","access":"read","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"depth":{"type":"integer"},"paths":{"type":"array","items":{"type":"string"}},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
+{"name":"read","description":"Read entity or scene fields. Page direct children.","access":"read","schema":{"type":"object","properties":{"component":{"type":"string"},"entity":{"type":"string"},"path":{"type":"string"},"depth":{"type":"integer"},"paths":{"type":"array","items":{"type":"string"}},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
 {"name":"components","description":"List addable components and creation presets","access":"read","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
-{"name":"fields","description":"Describe component defaults, scene settings or a built script class","access":"read","schema":{"type":"object","properties":{"component":{"type":"string"},"script":{"type":"string"}},"required":[],"additionalProperties":false}},
+{"name":"fields","description":"Describe component defaults, scene settings or a built script class","access":"read","schema":{"type":"object","properties":{"component":{"type":"string"},"kind":{"type":"string"},"script":{"type":"string"}},"required":[],"additionalProperties":false}},
 {"name":"create","description":"Create empty entity or preset","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"},"kind":{"type":"string"},"parent":{"type":"string"}},"required":["name"],"additionalProperties":false}},
 {"name":"delete","description":"Delete subtree","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"}},"required":["entity"],"additionalProperties":false}},
 {"name":"duplicate","description":"Duplicate subtree","access":"edit","schema":{"type":"object","properties":{"entity":{"type":"string"}},"required":["entity"],"additionalProperties":false}},
@@ -2010,7 +2385,10 @@ namespace Kans
         result["since"] = position;
         for (const auto& item : Log::Since(position))
         {
-            errors += item.LevelName == "error" || item.LevelName == "critical";
+            const bool exception = item.Text.rfind("Script exception entity=", 0) == 0;
+            errors += exception || item.LevelName == "error" || item.LevelName == "critical";
+            if (exception && result.contains("updateError") && result.at("updateError") == "")
+                result["updateError"] = item.Text;
             warnings += item.LevelName == "warning";
             position = item.Position;
         }
@@ -2173,41 +2551,79 @@ namespace Kans
             }
             else
             {
-                if (item.contains("key"))
-                {
-                    const auto& key = item.at("key");
-                    if (key.is_number_integer())
-                        event.Code = key.get<int>();
-                    else
+                using Codes = std::map<std::string, int>;
+                static const Codes keys = {
+                    {"Space", 32}, {"Apostrophe", 39}, {"Comma", 44}, {"Minus", 45}, {"Period", 46},
+                    {"Slash", 47}, {"D0", 48}, {"D1", 49}, {"D2", 50}, {"D3", 51},
+                    {"D4", 52}, {"D5", 53}, {"D6", 54}, {"D7", 55}, {"D8", 56},
+                    {"D9", 57}, {"Semicolon", 59}, {"Equal", 61}, {"A", 65}, {"B", 66},
+                    {"C", 67}, {"D", 68}, {"E", 69}, {"F", 70}, {"G", 71},
+                    {"H", 72}, {"I", 73}, {"J", 74}, {"K", 75}, {"L", 76},
+                    {"M", 77}, {"N", 78}, {"O", 79}, {"P", 80}, {"Q", 81},
+                    {"R", 82}, {"S", 83}, {"T", 84}, {"U", 85}, {"V", 86},
+                    {"W", 87}, {"X", 88}, {"Y", 89}, {"Z", 90}, {"LeftBracket", 91},
+                    {"Backslash", 92}, {"RightBracket", 93}, {"GraveAccent", 96}, {"World1", 161}, {"World2", 162},
+                    {"Escape", 256}, {"Enter", 257}, {"Tab", 258}, {"Backspace", 259}, {"Insert", 260},
+                    {"Delete", 261}, {"Right", 262}, {"Left", 263}, {"Down", 264}, {"Up", 265},
+                    {"PageUp", 266}, {"PageDown", 267}, {"Home", 268}, {"End", 269}, {"CapsLock", 280},
+                    {"ScrollLock", 281}, {"NumLock", 282}, {"PrintScreen", 283}, {"Pause", 284}, {"F1", 290},
+                    {"F2", 291}, {"F3", 292}, {"F4", 293}, {"F5", 294}, {"F6", 295},
+                    {"F7", 296}, {"F8", 297}, {"F9", 298}, {"F10", 299}, {"F11", 300},
+                    {"F12", 301}, {"F13", 302}, {"F14", 303}, {"F15", 304}, {"F16", 305},
+                    {"F17", 306}, {"F18", 307}, {"F19", 308}, {"F20", 309}, {"F21", 310},
+                    {"F22", 311}, {"F23", 312}, {"F24", 313}, {"F25", 314}, {"KP0", 320},
+                    {"KP1", 321}, {"KP2", 322}, {"KP3", 323}, {"KP4", 324}, {"KP5", 325},
+                    {"KP6", 326}, {"KP7", 327}, {"KP8", 328}, {"KP9", 329}, {"KPDecimal", 330},
+                    {"KPDivide", 331}, {"KPMultiply", 332}, {"KPSubtract", 333}, {"KPAdd", 334}, {"KPEnter", 335},
+                    {"KPEqual", 336}, {"LeftShift", 340}, {"LeftControl", 341}, {"LeftAlt", 342}, {"LeftSuper", 343},
+                    {"RightShift", 344}, {"RightControl", 345}, {"RightAlt", 346}, {"RightSuper", 347}, {"Menu", 348},
+                    {"Shift", 340}, {"Control", 341}};
+                static const Codes buttons = {
+                    {"Left", 0}, {"Right", 1}, {"Middle", 2}, {"Button3", 3}, {"Button4", 4},
+                    {"Button5", 5}, {"Button6", 6}, {"Button7", 7}};
+                static const Codes pads = {
+                    {"A", 0}, {"B", 1}, {"X", 2}, {"Y", 3}, {"LeftBumper", 4},
+                    {"RightBumper", 5}, {"Back", 6}, {"Start", 7}, {"Guide", 8}, {"LeftStick", 9},
+                    {"RightStick", 10}, {"Up", 11}, {"Right", 12}, {"Down", 13}, {"Left", 14}};
+                static const Codes axes = {
+                    {"LeftX", 0}, {"LeftY", 1}, {"RightX", 2}, {"RightY", 3}, {"LeftTrigger", 4},
+                    {"RightTrigger", 5}};
+                auto code = [&](const char* field, const Codes& names, int first, int last) {
+                    const auto& value = item.at(field);
+                    if (value.is_number_integer() && value >= first && value <= last)
+                        return value.get<int>();
+                    auto name = value.is_string() ? value.get<std::string>() : value.dump();
+                    if (name.size() == 1)
                     {
-                        auto text = key.get<std::string>();
-                        static const std::map<std::string, int> keys = {{"Space", 32},
-                                                                        {"Tab", 258},
-                                                                        {"Enter", 257},
-                                                                        {"Escape", 256},
-                                                                        {"Right", 262},
-                                                                        {"Left", 263},
-                                                                        {"Down", 264},
-                                                                        {"Up", 265},
-                                                                        {"Shift", 340},
-                                                                        {"Control", 341}};
-                        if (text.size() == 1)
-                            event.Code = std::toupper(static_cast<unsigned char>(text[0]));
-                        else if (keys.count(text))
-                            event.Code = keys.at(text);
+                        name[0] = char(std::toupper(static_cast<unsigned char>(name[0])));
+                        if (&names == &keys && name[0] >= 32 && name[0] <= 126)
+                            return int(name[0]);
                     }
-                    Require(event.Code >= 32 && event.Code <= 348, "Unknown key. Use A-Z, Space, arrows or key code 32 to 348");
+                    if (auto it = names.find(name); it != names.end())
+                        return it->second;
+                    J options = J::array();
+                    for (auto& entry : names)
+                        options.push_back(entry.first);
+                    throw std::invalid_argument(std::string("Unknown ") + field + " " + name + Suggest(name, options)
+                        + " Use " + std::to_string(first) + " to " + std::to_string(last) + " or " + options.dump());
+                };
+                if (item.contains("key"))
+                    event.Code = code("key", keys, 32, 348);
+                else if (item.contains("button"))
+                {
+                    event.Device = Kind::Button;
+                    event.Code = code("button", buttons, 0, 7);
+                }
+                else if (item.contains("padButton"))
+                {
+                    event.Device = Kind::PadButton;
+                    event.Code = code("padButton", pads, 0, 14);
                 }
                 else
                 {
-                    event.Device = item.contains("button") ? Kind::Button :
-                                   item.contains("padButton") ? Kind::PadButton : Kind::Axis;
-                    const auto key = event.Device == Kind::Button ? "button" :
-                                     event.Device == Kind::PadButton ? "padButton" : "axis";
-                    const int count = event.Device == Kind::Button ? 8 : event.Device == Kind::PadButton ? 15 : 6;
-                    Require(item.contains(key) && item.at(key).is_number_integer(), "Expected key, button, pointer, wheel, padButton or axis");
-                    event.Code = item.at(key).get<int>();
-                    Require(event.Code >= 0 && event.Code < count, std::string(key) + " must be 0 to " + std::to_string(count - 1));
+                    Require(item.contains("axis"), "Expected key, button, pointer, wheel, padButton or axis");
+                    event.Device = Kind::Axis;
+                    event.Code = code("axis", axes, 0, 5);
                 }
                 event.Value.x = item.value("value", 1.f);
                 Require(event.Device == Kind::Axis ? std::abs(event.Value.x) <= 1 :
@@ -2338,17 +2754,117 @@ namespace Kans
         }
     }
 
-    void SceneOperations::Advance(ScenePlaySession& play, Scene& scene, int frames)
+    static void MixStep(ScenePlaySession& play, Scene& scene, double previous = 0, std::vector<float>* output = nullptr)
+    {
+        auto* audio = scene.GetAudioEngine();
+        if (!audio || audio->GetMode() != AudioOutputMode::Offline || !play.GetFrameCount())
+            return;
+        // Round absolute boundaries once, including across successive exports and rate changes.
+        auto       boundary = [&](double seconds) { return uint64_t(std::llround(seconds * audio->GetSampleRate())); };
+        const auto count    = boundary(play.GetElapsedSeconds()) - boundary(previous);
+        if (!count)
+            return;
+        std::vector<float> scratch;
+        auto&              data   = output ? *output : scratch;
+        auto               offset = data.size();
+        data.resize(offset + count * audio->GetOutputFormat().Channels);
+        struct RestorePause
+        {
+            AudioEngine* Engine;
+            ~RestorePause()
+            {
+                if (Engine)
+                    Engine->SetGamePaused(true);
+            }
+        } restore {play.GetState() == ScenePlaySession::State::Paused ? audio : nullptr};
+        if (restore.Engine)
+            audio->SetGamePaused(false);
+        Require(audio->Render(data.data() + offset, count) == count, "Offline audio stopped before the frame ended");
+    }
+    static void StepFrames(ScenePlaySession& play, Scene& scene, int frames, std::vector<float>* output)
     {
         Require(frames >= 1 && frames <= 600, "frames must be 1 to 600");
         Require(play.IsActive(), "Play stopped. Call play_start first");
         play.Pause();
         for (int i = 0; i < frames; ++i)
         {
+            const double previous = play.GetElapsedSeconds();
             play.Step();
             play.Update(scene, ScenePlaySession::FixedStep);
             Require(play.IsActive(), "Play stopped. " + play.GetLastUpdateError());
+            MixStep(play, scene, previous, output);
         }
+    }
+    void SceneOperations::Advance(ScenePlaySession& play, Scene& scene, int frames)
+    {
+        StepFrames(play, scene, frames, nullptr);
+    }
+
+    static J MixRange(ScenePlaySession& play, Scene& scene, const fs::path& root, const J& args)
+    {
+        auto file  = fs::weakly_canonical(root / fs::u8path(args.at("out").get<std::string>()));
+        auto local = file.lexically_relative(root);
+        Require(!local.empty() && *local.begin() != ".." && file.extension() == ".wav" && !fs::exists(file),
+                "Choose a new .wav file inside the project");
+        auto* audio = scene.GetAudioEngine();
+        Require(audio && audio->GetMode() == AudioOutputMode::Offline, "Start headless Play before mixing");
+        const auto     start    = play.GetFrameCount();
+        const uint32_t channels = audio->GetOutputFormat().Channels, rate = audio->GetSampleRate();
+        struct StagedWave
+        {
+            fs::path File;
+            ~StagedWave()
+            {
+                std::error_code ignored;
+                fs::remove(File, ignored);
+            }
+        } staged {file.parent_path() / ("mix-" + std::to_string(uint64_t(UUID {})) + ".tmp")};
+        std::ofstream stream(staged.File, std::ios::binary);
+        Require(stream.is_open(), "Cannot open offline audio output " + file.generic_u8string());
+        std::vector<float> samples;
+        play.RunOfflineExport([&] {
+            StepFrames(play, scene, args.at("frames").get<int>(), &samples);
+            const uint32_t bytes = uint32_t(samples.size() * sizeof(float));
+            auto           word  = [&](uint32_t value, int size = 4) {
+                for (int i = 0; i < size; ++i)
+                    stream.put(char((value >> (8 * i)) & 255));
+            };
+            stream.write("RIFF", 4);
+            word(36 + bytes);
+            stream.write("WAVEfmt ", 8);
+            word(16);
+            word(3, 2); // IEEE float
+            word(channels, 2);
+            word(rate);
+            word(rate * channels * 4);
+            word(channels * 4, 2);
+            word(32, 2);
+            stream.write("data", 4);
+            word(bytes);
+            stream.write(reinterpret_cast<const char*>(samples.data()), bytes);
+            stream.close();
+            Require(stream.good(), "Cannot write offline audio to " + file.generic_u8string());
+            // Atomically expose the completed file, never replacing a concurrent export.
+            std::error_code error;
+            fs::create_hard_link(staged.File, file, error);
+            Require(!error, "Cannot publish offline audio to " + file.generic_u8string() + ": " + error.message());
+        });
+        J meters = J::object(), voices = J::array();
+        for (const auto& bus : audio->GetBuses())
+            if (auto meter = audio->GetBusMeter(bus.Name))
+                for (const auto& channel : meter->Channels)
+                    meters[bus.Name].push_back({{"peak", channel.Peak}, {"rms", channel.Rms}});
+        std::vector<AudioVoiceInfo> snapshot;
+        audio->GetVoiceSnapshot(snapshot);
+        for (const auto& voice : snapshot)
+            voices.push_back({{"occlusion", voice.Acoustics.Occlusion}, {"state", int(voice.State)}});
+        return {{"path", file.generic_u8string()},
+                {"startFrame", start},
+                {"endFrame", play.GetFrameCount()},
+                {"sampleRate", rate},
+                {"samples", samples.size() / channels},
+                {"buses", meters},
+                {"voices", voices}};
     }
 
     Ref<Scene> SceneOperations::RunningScene() const
@@ -2363,19 +2879,135 @@ namespace Kans
         result->Restore(Documents.at(Selected).Current->Capture());
         return result;
     }
-    J SceneOperations::Apply(SceneDocument& d, const std::string& name, const J& args, OperationAccess level)
+    static J MatchAssets(const J& products, const std::string& name, const J& args)
     {
-        return Apply(*d.Current, d.History, name, args, level);
+        const auto            id      = args.value("asset", "");
+        J                     matches = J::array();
+        int                   best    = 0;
+        std::set<std::string> sources;
+        for (const auto& item : products)
+        {
+            if ((args.contains("type") && args.at("type") != item.at("type")) ||
+                (name == "place" && item.at("type") != "Model"))
+                continue;
+            const auto source = item.at("source_path").get<std::string>();
+            if (name == "assets")
+            {
+                if (source.find(args.value("name", "")) != std::string::npos)
+                    matches.push_back(item);
+                continue;
+            }
+            auto path = fs::u8path(source);
+            int  rank = 0;
+            if (id == item.at("id"))
+                rank = 3;
+            else if (id == item.at("source_id") || id == source)
+                rank = 2;
+            else if ((source.size() > id.size() &&
+                      source.compare(source.size() - id.size() - 1, id.size() + 1, "/" + id) == 0) ||
+                     id == path.filename().u8string() || id == path.stem().u8string())
+                rank = 1;
+            if (!rank || rank < best)
+                continue;
+            if (rank > best)
+            {
+                best = rank;
+                matches.clear();
+                sources.clear();
+            }
+            if (name != "text" || sources.insert(source).second)
+                matches.push_back(item);
+        }
+        if (name != "assets" && matches.size() != 1)
+        {
+            std::string message = "Unknown or ambiguous asset " + id + ". Call assets and specify an id";
+            for (const auto& item : matches)
+                message +=
+                    " " + item.at("source_path").get<std::string>() + " (" + item.at("id").get<std::string>() + ")";
+            throw std::invalid_argument(message);
+        }
+        return matches;
     }
 
-    static J ApplyAt(const fs::path&    root,
-                     Scene&             scene,
-                     SceneHistory&      history,
-                     const std::string& name,
-                     const J&           args,
-                     OperationAccess    level)
+    static J PrepareAssets(const std::string& name, const J& args, const std::function<J()>& assetRows)
     {
-        auto definition = Check(name, args, level);
+        std::optional<J> catalogue;
+        auto             lookup = [&](const J& query) {
+            Require(bool(assetRows), "Project asset source unavailable");
+            if (!catalogue)
+                catalogue = assetRows();
+            return MatchAssets(*catalogue, "asset", query).at(0);
+        };
+        auto normalized = args;
+        auto prepare    = [&](const std::string& operation, J& step) {
+            if (operation == "place" && step.contains("asset") && assetRows)
+            {
+                auto item     = lookup({{"asset", step.at("asset")}, {"type", "Model"}});
+                step["asset"] = item.at("id");
+            }
+            if ((operation == "write" || operation == "insert") && step.contains("value"))
+            {
+                auto& v = step.at("value");
+
+                auto path    = Pattern(step.value("path", ""));
+                auto product = [&](J& value, const std::string& expected) {
+                    if (value.is_object() && value.contains("asset"))
+                        value = J(value.at("asset"));
+                    if (!value.is_string() || value == "" || value == AssetID {}.ToString())
+                        return;
+                    if (!assetRows && AssetID::FromString(value.get<std::string>()).IsValid())
+                        return;
+                    J query = {{"asset", value}};
+                    if (expected != "Any")
+                        query["type"] = expected;
+                    auto item = lookup(query);
+                    value     = item.at("id");
+                };
+                auto products = [&](auto&& self, J& value, const std::string& field) -> void {
+                    auto type = Kind(field);
+                    if (type.find("asset:") == 0)
+                        product(value, type.substr(6));
+                    else if (value.is_structured())
+                        for (auto& [key, child] : value.items())
+                            self(self, child, Pattern(field + "." + key));
+                };
+                products(products, v, path + (operation == "insert" ? ".*" : ""));
+            }
+        };
+        if (name == "batch")
+            for (auto& [index, step] : normalized.at("steps").items())
+            {
+                auto op = step.is_object() && step.contains("op") && step.at("op").is_string() ?
+                              step.at("op").get<std::string>() :
+                              std::string();
+                try
+                {
+                    prepare(op, step);
+                }
+                catch (const std::exception& error)
+                {
+                    throw std::invalid_argument("steps[" + index + "] " + op + ": " + error.what());
+                }
+            }
+        else
+            prepare(name, normalized);
+        return normalized;
+    }
+
+    static J ApplyAt(const fs::path&           root,
+                     Scene&                    scene,
+                     SceneHistory&             history,
+                     const std::string&        name,
+                     const J&                  inputArgs,
+                     OperationAccess           level,
+                     bool                      editorReply = false,
+                     const std::function<J()>& assetRows   = {})
+    {
+        auto             definition = Check(name, inputArgs, level);
+        std::optional<J> prepared;
+        if (name == "write" || name == "insert" || name == "batch" || name == "place")
+            prepared = PrepareAssets(name, inputArgs, assetRows);
+        const auto& args = prepared ? *prepared : inputArgs;
         if (name == "fields" && args.contains("script"))
             return ScriptFields(root, args);
         std::optional<ProjectEdits> project;
@@ -2401,9 +3033,21 @@ namespace Kans
             return {
                 {"old", old}, {"new", history.Version()}, {"label", labels.front().substr(0, 256)}, {"fields", fields}};
         }
-        if (name == "write" && args.value("path", "").rfind("ScriptComponent.Entries.", 0) == 0 &&
-            args.value("path", "").find(".Fields.") != std::string::npos && ScriptEngine::GetSceneContext() == &scene)
-            return Execute(scene, name, args);
+        if (ScriptEngine::GetSceneContext() == &scene)
+        {
+            auto managedWrite = [](const std::string& op, const J& input) {
+                if (op != "write")
+                    return false;
+                const auto path = IndexedPath(input.value("path", ""));
+                return path.rfind("ScriptComponent.Entries.", 0) == 0 && path.find(".Fields.") != std::string::npos;
+            };
+            if (managedWrite(name, args))
+                return Execute(scene, name, args);
+            // Managed instance fields are outside both scene snapshots and the component journal.
+            if (name == "batch")
+                for (const auto& step : args.at("steps"))
+                    Require(!managedWrite(step.value("op", ""), step), "Write live script fields individually");
+        }
         if (definition["access"] == "read" && !ProjectPath(name, args))
             return Execute(scene, name, args);
         auto local = [](const std::string& op, const J& a) {
@@ -2430,10 +3074,11 @@ namespace Kans
         SceneSnapshot before;
         if (!granular)
             before = scene.Capture();
-        std::vector<UUID>        ids;
-        std::vector<std::string> fields;
-        bool                     structural = false;
-        auto                     run        = [&](const std::string& op, const J& input) {
+        std::vector<UUID>                  ids;
+        std::vector<std::string>           fields;
+        bool                               structural = false;
+        std::map<std::string, std::string> refs;
+        auto                               run = [&](const std::string& op, const J& input) {
             J row;
             if (ProjectPath(op, input))
             {
@@ -2443,7 +3088,7 @@ namespace Kans
                 row = project->Edit(op, input);
             }
             else
-                row = Execute(scene, op, input, journal, granular ? &ids : nullptr);
+                row = Execute(scene, op, input, journal, granular ? &ids : nullptr, &refs);
             structural |= op == "create" || op == "delete" || op == "move" || op == "place" || op == "duplicate";
             if (fields.size() < 16)
                 fields.push_back(
@@ -2456,27 +3101,30 @@ namespace Kans
             J result;
             if (name == "batch")
             {
-                J                                  rows = J::array();
-                std::map<std::string, std::string> refs;
+                J rows = J::array();
                 for (auto step : args.at("steps"))
                 {
-                    auto op = step.at("op").get<std::string>();
-                    step.erase("op");
-                    auto alias = step.value("as", "");
-                    step.erase("as");
-                    for (auto key : {"entity", "parent", "before", "value"})
-                        if (step.contains(key) && step[key].is_string())
-                        {
-                            auto s = step[key].get<std::string>();
-                            if (refs.count(s) && (std::string_view(key) != "value" ||
-                                                  SceneOperations::EntityReference(step.value("path", ""))))
-                                step[key] = refs.at(s);
-                        }
-                    Check(op, step, level);
-                    auto row = run(op, step);
-                    if (!alias.empty())
-                        Require(refs.emplace("$" + alias, row.at("id").get<std::string>()).second, "Duplicate alias");
-                    rows.push_back(row);
+                    auto op = step.is_object() && step.contains("op") && step.at("op").is_string() ?
+                                  step.at("op").get<std::string>() :
+                                  std::string();
+                    try
+                    {
+                        Require(!op.empty(), "Expected operation name");
+                        step.erase("op");
+                        auto alias = step.value("as", "");
+                        step.erase("as");
+                        Check(op, step, level);
+                        auto row = run(op, step);
+                        if (!alias.empty())
+                            Require(refs.emplace("$" + alias, row.at("id").get<std::string>()).second,
+                                    "Duplicate alias");
+                        rows.push_back(row);
+                    }
+                    catch (const std::exception& error)
+                    {
+                        throw std::invalid_argument("steps[" + std::to_string(rows.size()) + "] " + op + ": " +
+                                                    error.what());
+                    }
                 }
                 if (args.value("summary", false))
                     result = {{"applied", rows.size()}, {"entities", refs}};
@@ -2485,6 +3133,8 @@ namespace Kans
             }
             else
                 result = run(name, args);
+            if (editorReply)
+                EditorLink::EncodeResult(result);
             if (project)
                 project->Commit(changes);
             if (!granular || !changes.empty())
@@ -2512,13 +3162,19 @@ namespace Kans
             throw;
         }
     }
-    J SceneOperations::Apply(Scene&             scene,
-                             SceneHistory&      history,
-                             const std::string& name,
-                             const J&           args,
-                             OperationAccess    level)
+    J SceneOperations::Apply(SceneDocument& d, const std::string& name, const J& args, OperationAccess level)
     {
-        return ApplyAt(KansFileSystem::GetProjectRoot(), scene, history, name, args, level);
+        return ApplyAt(KansFileSystem::GetProjectRoot(), *d.Current, d.History, name, args, level);
+    }
+
+    J SceneOperations::Apply(Scene&                    scene,
+                             SceneHistory&             history,
+                             const std::string&        name,
+                             const J&                  args,
+                             OperationAccess           level,
+                             const std::function<J()>& assetRows)
+    {
+        return ApplyAt(KansFileSystem::GetProjectRoot(), scene, history, name, args, level, true, assetRows);
     }
 
     J SceneOperations::RunTests(Scene& source, const fs::path& root, const fs::path& file, const J& args)
@@ -2663,7 +3319,43 @@ namespace Kans
     J SceneOperations::Call(const std::string& name, const J& args)
     {
         Check(name, args, Level);
-        auto project = Root / "Scripts/GameScripts.csproj";
+        auto       project     = Root / "Scripts/GameScripts.csproj";
+        const auto assembly    = project.parent_path() / "bin/Debug/net10.0/GameScripts.dll";
+        auto       loadScripts = [&]() {
+            if (!ScriptEngine::IsInitialized())
+                OwnScripts = ScriptEngine::Init();
+            ScriptTools::Index sources;
+            auto error = ScriptEngine::IsInitialized() ? ScriptTools::LoadProject(project, assembly, false, sources) :
+                                                               ScriptEngine::GetLastError();
+            BuildFailed = !ScriptEngine::IsInitialized() || !error.empty();
+            return error;
+        };
+        auto needsScripts = [](const std::string& op, const J& input) {
+            return op == "attach_script" || (op == "fields" && input.contains("script")) ||
+                   input.value("path", "").rfind("ScriptComponent.Entries", 0) == 0 ||
+                   (input.contains("paths") &&
+                    std::any_of(input.at("paths").begin(), input.at("paths").end(), [](const J& path) {
+                        return path.is_string() && path.get<std::string>().rfind("ScriptComponent.Entries", 0) == 0;
+                    }));
+        };
+        if (!ScriptEngine::IsInitialized() && !BuildFailed && fs::is_regular_file(project) &&
+            (needsScripts(name, args) ||
+             (name == "batch" && std::any_of(args.at("steps").begin(), args.at("steps").end(), [&](const J& step) {
+                  return needsScripts(step.value("op", ""), step);
+              }))))
+        {
+            if (Level == OperationAccess::Run)
+            {
+                auto report = Call("script_build", J::object());
+                Require(report.at("reloaded") == true, "Cannot load script fields. " + report.dump().substr(0, 2048));
+            }
+            else if (fs::is_regular_file(assembly))
+            {
+                // Read and edit clients may inspect an existing assembly but cannot build or run it.
+                auto error = loadScripts();
+                Require(!BuildFailed, error);
+            }
+        }
         if (name == "frame_stats")
             return Stats(Play, args);
         if (name == "log_read")
@@ -2709,15 +3401,7 @@ namespace Kans
             auto build = task.get();
             std::string error;
             if (build.Success)
-            {
-                if (!ScriptEngine::IsInitialized())
-                    OwnScripts = ScriptEngine::Init();
-                ScriptTools::Index sources;
-                error = ScriptEngine::IsInitialized() ?
-                    ScriptTools::LoadProject(project, project.parent_path() / "bin/Debug/net10.0/GameScripts.dll",
-                                             false, sources) : ScriptEngine::GetLastError();
-                BuildFailed = !ScriptEngine::IsInitialized() || !error.empty();
-            }
+                error = loadScripts();
             return WithLog(BuildReport(build, !BuildFailed, error, Documents.count(Selected) ? Documents.at(Selected).Current.get() : nullptr), LogPosition);
         }
         if (name == "ui_stack")
@@ -2741,25 +3425,50 @@ namespace Kans
                 if (!OwnScripts && !ScriptEngine::IsInitialized() && !BuildFailed && fs::is_regular_file(project))
                 {
                     auto report = Call("script_build", J::object());
-                    Require(report.at("reloaded") == true, "Play blocked by script build. " + report.dump().substr(0, 2048));
+                    Require(report.at("reloaded") == true,
+                            "Play blocked by script build. " + report.dump().substr(0, 2048));
                 }
                 Require(!BuildFailed, "Build scripts successfully with script_build before Play");
-                Require(bool(scene.GetCameraEntity()), "No camera. Create a camera before Play");
+                Require(bool(scene.GetCameraEntity()), "No primary camera. Set CameraComponent.Primary before Play");
                 if (GameAssets)
                     scene.SetPrefabAssetManager(GameAssets());
                 Play.SetProjectRoot(Root);
                 Play.SetInitialScene(Documents.at(Selected).File);
                 Play.FeedUIInput({}, {{0, 0}, {1920, 1080}});
-                Play.Play(scene);
-                if (Play.IsActive())
-                    Play.Update(scene, ScenePlaySession::FixedStep);
-                Require(Play.IsActive() && Play.GetFrameCount(), "Play failed. " + Play.GetLastUpdateError());
+                Audio = std::make_unique<AudioEngine>();
+                AudioEngineConfig config;
+                config.Mode = AudioOutputMode::Offline;
+                if (auto error = Audio->Init(config))
+                    throw std::runtime_error(*error);
+                scene.SetAudioEngine(Audio.get());
+                try
+                {
+                    Play.Play(scene);
+                    if (Play.IsActive())
+                        Play.Update(scene, ScenePlaySession::FixedStep);
+                    Require(Play.IsActive() && Play.GetFrameCount(), "Play failed. " + Play.GetLastUpdateError());
+                    MixStep(Play, scene);
+                }
+                catch (...)
+                {
+                    if (Play.IsActive())
+                        Play.Stop(scene);
+                    scene.SetAudioEngine(nullptr);
+                    Audio.reset();
+                    throw;
+                }
             }
             else
             {
                 Require(Play.IsActive(), "Play stopped. Call play_start first");
+                if (name == "play_mix")
+                    return WithLog(MixRange(Play, scene, Root, args), LogPosition);
                 if (name == "play_stop")
+                {
                     Play.Stop(scene);
+                    scene.SetAudioEngine(nullptr);
+                    Audio.reset();
+                }
                 else if (name == "play_pause")
                     Play.Pause();
                 else if (name == "play_resume")
@@ -2775,7 +3484,8 @@ namespace Kans
                     "Stop Play before " + name);
             Require(args.value("path", "").rfind("Project.", 0) != 0, "Stop Play before accessing project settings");
             SceneHistory transient;
-            auto result = Apply(*Documents.at(Selected).Current, transient, name, args, Level);
+            auto         result =
+                ApplyAt(Root, *Documents.at(Selected).Current, transient, name, args, Level, false, AssetRows);
             if (name == "write")
                 result["saved"] = false;
             return result;
@@ -2850,36 +3560,24 @@ namespace Kans
                 return Apply(Documents.at(Selected), name, args, Level);
             }
             Require(bool(AssetRows), "Project asset source unavailable");
-            auto                  products = AssetRows();
-            J                     matches  = J::array();
-            std::set<std::string> sources;
-            for (auto& item : products)
-            {
-                if (args.contains("type") && args.at("type") != item.at("type"))
-                    continue;
-                auto source = item.at("source_path").get<std::string>();
-                auto path   = fs::u8path(source);
-                if (name == "assets")
-                {
-                    if (source.find(args.value("name", "")) != std::string::npos &&
-                        (!args.contains("type") || args.at("type") == item.at("type")))
-                        matches.push_back(item);
-                }
-                else if (id == source || id == item.at("id") || id == item.at("source_id") ||
-                         id == path.filename().u8string() || id == path.stem().u8string())
-                {
-                    if (name == "text" && !sources.insert(source).second)
-                        continue;
-                    matches.push_back(item);
-                }
-            }
-            if (name == "place")
-                matches.erase(
-                    std::remove_if(matches.begin(), matches.end(), [](auto& v) { return v.at("type") != "Model"; }),
-                    matches.end());
+            auto matches = MatchAssets(AssetRows(), name, args);
             if (name == "assets")
-                return Page(args, "assets", std::move(matches));
-            Require(matches.size() == 1, "Unknown or ambiguous asset " + id + ". Call assets and specify an id");
+            {
+                auto order = [](const J& item) {
+                    const auto& type = item.at("type");
+                    return std::make_pair(item.at("source_path").get<std::string>(),
+                                          type == "Model" ? 0 : type == "StaticMesh" ? 1 : 2);
+                };
+                std::stable_sort(matches.begin(), matches.end(),
+                                 [&](const J& a, const J& b) { return order(a) < order(b); });
+                J paging = args;
+                if (!paging.contains("limit"))
+                    paging["limit"] = 16;
+                auto result = Page(paging, "assets", std::move(matches));
+                result["remaining"] = result.at("count").get<size_t>() - result.at("offset").get<size_t>() -
+                                      result.at("assets").size();
+                return result;
+            }
             if (name == "asset")
                 return matches.at(0);
             if (name == "text")
@@ -2965,8 +3663,46 @@ namespace Kans
             }
             else
                 Require(name == "open", "Scene already open");
-            Selected = key;
-            return status();
+            Selected    = key;
+            auto answer = status();
+            if (name == "open")
+            {
+                auto&       scene = *Documents.at(key).Current;
+                const auto& map   = scene.GetEnvironmentSettings().Map;
+                if (!map.empty() && !fs::is_regular_file(Root / map))
+                    answer["warnings"].push_back("Environment.Map does not exist: " + (Root / map).generic_u8string());
+                if (AssetRows)
+                {
+                    auto ids = scene.GetReferencedAssets();
+                    if (!ids.empty())
+                    {
+                        std::set<std::string>              products;
+                        std::map<std::string, std::string> sources;
+                        for (const auto& row : AssetRows())
+                        {
+                            sources[row.at("source_id").get<std::string>()] = row.at("source_path").get<std::string>();
+                            products.insert(row.at("id").get<std::string>());
+                        }
+                        std::set<std::string> missing;
+                        for (auto id : ids)
+                        {
+                            auto source = sources.find(id.GetSourceID().ToString());
+                            if (source != sources.end() && !products.count(id.ToString()))
+                                missing.insert(source->second);
+                        }
+                        if (!missing.empty())
+                        {
+                            J paths = J::array();
+                            for (const auto& path : missing)
+                                if (paths.size() < 8)
+                                    paths.push_back(path);
+                            answer["missingAssets"] = {{"count", missing.size()}, {"paths", paths},
+                                                       {"hint", "Run assets_import for the missing sources"}};
+                        }
+                    }
+                }
+            }
+            return answer;
         }
         Require(Documents.count(Selected) != 0, "Open a scene first");
         auto& d = Documents.at(Selected);
@@ -3021,47 +3757,7 @@ namespace Kans
             return status();
         }
         if (name == "write" || name == "insert" || name == "batch")
-        {
-            auto normalized = args;
-            auto prepare    = [&](const std::string& operation, J& step) {
-                if (operation == "place" && step.contains("asset") && AssetRows)
-                {
-                    auto item     = Call("asset", {{"asset", step.at("asset")}, {"type", "Model"}});
-                    step["asset"] = item.at("id");
-                }
-                if ((operation == "write" || operation == "insert") && step.contains("value"))
-                {
-                    auto& v = step.at("value");
-
-                    auto path    = Pattern(step.value("path", ""));
-                    auto type    = Kind(path + (operation == "insert" ? ".*" : ""));
-                    auto product = [&](J& value, const std::string& expected) {
-                        if (value.is_object() && value.contains("asset"))
-                            value = J(value.at("asset"));
-                        if (!value.is_string() || value == "" || value == AssetID {}.ToString())
-                            return;
-                        if (!AssetRows && AssetID::FromString(value.get<std::string>()).IsValid())
-                            return;
-                        auto item = Call("asset", {{"asset", value}, {"type", expected}});
-                        Require(item.at("type") == expected, path + " expects " + expected);
-                        value = item.at("id");
-                    };
-                    if (type.find("asset:") == 0)
-                        product(v, type.substr(6));
-                    else if (v.is_array() && Kind(path + ".*").find("asset:") == 0)
-                        for (auto& value : v)
-                            product(value, Kind(path + ".*").substr(6));
-                    else if (v.is_object() && v.size() == 1 && v.contains("asset"))
-                        v = Call("asset", v).at("id");
-                }
-            };
-            if (name == "batch")
-                for (auto& step : normalized.at("steps"))
-                    prepare(step.at("op").get<std::string>(), step);
-            else
-                prepare(name, normalized);
-            return ApplyAt(Root, *d.Current, d.History, name, normalized, Level);
-        }
+            return ApplyAt(Root, *d.Current, d.History, name, args, Level, false, AssetRows);
         return Apply(d, name, args, Level);
     }
 } // namespace Kans

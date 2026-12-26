@@ -48,6 +48,7 @@ namespace Kans
         private void Write(int p,PropertyValue v, [System.Runtime.CompilerServices.CallerMemberName] string name = "") => PhysicsCalls.Write(Entity.ID,90,v,p|1024,property:name);
         public float Throttle {get=>Read(0).X;set=>Write(0,new(){X=value});}
         public float Brake {get=>Read(1).X;set=>Write(1,new(){X=value});}
+        /// <summary>Steering from -1 to +1. Positive turns toward local +X, left when driving along +Z.</summary>
         public float Steer {get=>Read(2).X;set=>Write(2,new(){X=value});}
         public float Handbrake {get=>Read(3).X;set=>Write(3,new(){X=value});}
         public int TargetGear {get=>(int)Read(4).Integer;set=>Write(4,new(){Integer=value});}

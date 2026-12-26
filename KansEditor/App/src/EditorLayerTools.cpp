@@ -1,11 +1,12 @@
 #include <ctime>
 #include <regex>
-#include "Kans3D/Renderer/Renderer.h"
-#include "Kans3D/Renderer/RenderWorld.h"
 #include <set>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/RHI/Backend.h"
+#include "Kans3D/RHI/Vulkan/VulkanDevice.h"
+#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "EditorLayer.h"
 #include "KansEditorCore/EditorAssetImportService.h"
@@ -353,14 +354,8 @@ namespace Kans
                         for (auto item = active; item; item = scene.GetParent(item))
                             if (item == target)
                                 return true;
-                    auto key = input.value("component", input.value("path", ""));
-                    if (action == "rename")
-                        key = "TagComponent";
-                    if (action == "active")
-                        key = "ActiveComponent";
-                    if (action == "move")
-                        key = "TransformComponent";
-                    return active == target && !key.empty() && key.substr(0, key.find('.')) == edit.Component;
+                    // History refreshes the entire entity, including unfinished manual changes.
+                    return active == target;
                 };
                 if (!read && edit.Frame == ImGui::GetFrameCount() && edit.Entity)
                 {
@@ -473,13 +468,19 @@ namespace Kans
                         result["snapshot"] = YAML::Dump(SceneSerializer::SerializeNode(scene));
                 }
                 else if (op == "assets_list")
-                    result["root"] = m_ProjectConfig.RootDirectory.generic_u8string();
+                {
+                    if (!m_AssetImports)
+                        throw std::runtime_error("Asset service unavailable");
+                    result = m_AssetImports->ListAssets(args);
+                }
                 else if (op == "assets_import")
                 {
                     if (!m_AssetImports)
                         throw std::runtime_error("Asset service unavailable");
                     AssetBuildOptions options;
-                    options.Target = EditorAssetTarget;
+                    options.Target         = EditorAssetTarget;
+                    options.Force          = args.value("force", false);
+                    options.VerifyProducts = true;
                     std::variant<std::monostate, AssetError> started;
                     if (args.value("all", false))
                         started = m_AssetImports->StartOutdated(options);
@@ -554,9 +555,14 @@ namespace Kans
                         throw std::runtime_error("Window capture timed out");
                 }
                 else if (op == "project_info")
+                {
+                    const auto identity =
+                        RenderHardware::GetVulkanDeviceIdentity(*m_Viewport->GetRenderer()->GetDevice());
                     result = {{"mode", "editor"},
+                              {"adapter", {{"name", identity.GPU}, {"reason", identity.SelectionReason}}},
                               {"project", m_ProjectFile.generic_u8string()},
                               {"scene", m_ScenePath.generic_u8string()}};
+                }
                 else if (op == "frame_stats")
                 {
                     result = SceneOperations::Stats(m_Play, args);
@@ -788,7 +794,12 @@ namespace Kans
                                                     m_Play.IsActive() ? transient : m_History,
                                                     op,
                                                     args,
-                                                    user.Access ? OperationAccess::Edit : OperationAccess::Read);
+                                                    user.Access ? OperationAccess::Edit : OperationAccess::Read,
+                                                    [this] {
+                                                        if (!m_AssetImports)
+                                                            throw std::runtime_error("Asset service unavailable");
+                                                        return m_AssetImports->ReferenceAssets();
+                                                    });
                     if (m_Play.IsActive() && op == "write")
                         result["saved"] = false;
                     if (before != m_History.UndoStamp() && op != "undo" && m_History.CanUndo())

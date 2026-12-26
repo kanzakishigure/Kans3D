@@ -53,6 +53,10 @@ namespace Kans
                 return InternalCalls.Api.AnimationCommand(Entity.ID, operation, a, s, f, t, blendIn, blendOut, speed) > 0;
         }
         public bool PlayAction(ActionHandle action, string? slot = null, float speed = 1) => PlayAction(action.ID, slot, speed);
+        public bool PlayAction(ActionAsset action, string? slot = null, float speed = 1) =>
+            PlayAction(action.Handle.ToString(), slot, speed);
+        public bool PlayClip(string slot, AnimationClipAsset clip, float blendIn = .2f, float blendOut = .2f, float speed = 1) =>
+            PlayClip(slot, clip.Handle.ToString(), blendIn, blendOut, speed);
         public bool PlayAction(string action, string? slot = null, float speed = 1) => Call(0, action, slot, speed: speed);
         public bool PlayClip(string slot, string clip, float blendIn = .2f, float blendOut = .2f, float speed = 1) =>
             Call(1, clip, slot, blendIn: blendIn, blendOut: blendOut, speed: speed);

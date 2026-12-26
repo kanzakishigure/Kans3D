@@ -65,6 +65,8 @@ namespace Kans
     }
     public static class Vfx
     {
+        public static Entity SpawnSystemAtLocation(VfxSystemAsset asset, Vector3 position, Quaternion rotation, bool autoDestroy = true) =>
+            SpawnSystemAtLocation(asset.Handle.ToString(), position, rotation, autoDestroy);
         public static unsafe Entity SpawnSystemAtLocation(string asset,Vector3 position,Quaternion rotation,bool autoDestroy=true)
         {
             if(asset==null||asset.Contains('\0'))throw new ArgumentException("Invalid VFX asset ID.",nameof(asset));

@@ -27,6 +27,7 @@ namespace Kans::RenderHardware
     {
         std::string GPU, Driver, ApiVersion;
         bool        Validation = false;
+        std::string SelectionReason;
     };
     // Retire the slot before scene update and return the time spent waiting on its fence.
     double   PrepareVulkanHeadlessFrame(Device& device);

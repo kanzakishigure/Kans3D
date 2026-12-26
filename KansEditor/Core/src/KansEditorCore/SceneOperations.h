@@ -14,6 +14,7 @@ namespace YAML
 }
 namespace Kans
 {
+    class AudioEngine;
     enum class OperationAccess
     {
         Read,
@@ -66,13 +67,15 @@ namespace Kans
         Json                  Call(const std::string& name, const Json& args);
         static Json Apply(SceneDocument& document, const std::string& name, const Json& args, OperationAccess level);
         static Json
-        Apply(Scene& scene, SceneHistory& history, const std::string& name, const Json& args, OperationAccess level);
+        Apply(Scene& scene, SceneHistory& history, const std::string& name, const Json& args, OperationAccess level,
+              const std::function<Json()>& assetRows = {});
         Ref<Scene> Preview() const;
         Ref<Scene> RunningScene() const;
 
     private:
         std::filesystem::path                Root;
         OperationAccess                      Level;
+        std::unique_ptr<AudioEngine>          Audio;
         std::map<std::string, SceneDocument> Documents;
         std::string                          Selected;
         ScenePlaySession                     Play;

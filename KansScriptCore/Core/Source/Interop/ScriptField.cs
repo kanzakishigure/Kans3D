@@ -42,6 +42,7 @@ namespace Kans.Interop
         internal JsonObject Info = new();
         internal Func<object?, JsonObject> Capture = null!;
         internal Action<object, JsonNode?> Apply = null!;
+        internal Action<JsonNode?> Validate = null!;
         internal Action<object>? ClearDestroyed;
         private static bool Destroyed(object? value) => value is Entity { ID: 0 } or Component { Entity.ID: 0 };
 
@@ -58,6 +59,12 @@ namespace Kans.Interop
             return new ScriptField { Name = name, Aliases = aliases, Info = info,
                 Capture = o => new JsonObject { ["type"] = codec.Type, ["value"] = codec.Write(o == null ? default! : get(o)) },
                 Apply = (o,n) => set(o,codec.Read(n)),
+                Validate = n =>
+                {
+                    if (n == null && default(T) is not null)
+                        throw new ArgumentException("Expected " + codec.Type);
+                    codec.Read(n);
+                },
                 ClearDestroyed = !codec.Type.Contains("ref:", StringComparison.Ordinal) ? null : o =>
                 {
                     var value = get(o);

@@ -57,10 +57,10 @@ namespace Kans::CLI
         Json Scenes(Tool tool, const Json& arguments, const std::string& snapshot = {});
 
     private:
-        Json ProjectInfo() const;
+        Json ProjectInfo();
         Json AssetsList(const Json& arguments) const;
         Json AssetsImport(const Json& arguments);
-        Json Build(const std::vector<SourceAssetID>& sources, bool force);
+        Json Build(const std::vector<SourceAssetID>& sources, bool force, bool verifyProducts);
         void Reload(Tool tool);
         Json LoadSceneSources(const Scene& scene);
         void SaveImportFailures() const;

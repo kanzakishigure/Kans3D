@@ -12,6 +12,7 @@
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
 #include "ComponentEditors.h"
+#include "KansEditorCore/ColliderFields.h"
 #include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/Physics/SecondaryMotionEditing.h"
 #include "UI/CurveEditor.h"
@@ -563,23 +564,7 @@ namespace Kans::ComponentEditors
                 int         type    = int(c.Shape.index()), sphere = 0;
                 if (PropertyGrid::Combo("Type", types, 4, type, &sphere))
                 {
-                    // The placement carries over to the new shape.
-                    const auto offset = std::visit([](const auto& s) { return s.Offset; }, c.Shape);
-                    switch (type)
-                    {
-                        case 0:
-                            c.Shape = Physics::Sphere {0.1f, offset};
-                            break;
-                        case 1:
-                            c.Shape = Physics::Capsule {0.1f, 0.2f, Physics::Axis::Y, offset};
-                            break;
-                        case 2:
-                            c.Shape = Physics::Plane {{0, 1, 0}, offset};
-                            break;
-                        default:
-                            c.Shape = Physics::Box {glm::vec3(0.1f), offset};
-                            break;
-                    }
+                    c.Shape = SceneFields::ChangeColliderType(c.Shape, type);
                     changed = true;
                 }
                 std::visit(

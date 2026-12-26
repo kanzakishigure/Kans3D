@@ -48,13 +48,110 @@ namespace Kans
         std::map<SourceAssetID, AssetBuildResult> Done;
         std::set<SourceAssetID>                   Active;
         std::vector<AssetBuildResult>             Order;
-        std::vector<SourceAssetID>                Stack;
+        std::vector<SourceAssetID>                Stack, BuildOrder;
         std::map<SourceAssetID, AssetError>       Failed;
         std::set<SourceAssetID>                   Tracked, Completed;
         // Published reverse graph for dependent propagation and batch builds.
         std::map<SourceAssetID, std::vector<SourceAssetID>> Dependents;
         // Descendant -> failed ancestor; never rebuild against its stale Product.
         std::map<SourceAssetID, SourceAssetID> Blocked;
+
+        struct Prepared
+        {
+            AssetBuildInputs Inputs;
+            ImportInputs     Found;
+        };
+        using Discovery = std::variant<Prepared, AssetError>;
+        std::map<SourceAssetID, Discovery> Pending;
+
+        Discovery Discover(Project& project, SourceAssetID id) const
+        {
+            auto metadata = project.m_SourceAssetDatabase.FindByID(id);
+            if (!metadata.IsValid() || !metadata.Exists)
+                return AssetError {AssetErrorCode::NotFound,
+                                   "Source " + (metadata.IsValid() ? metadata.Path.ToString() + " " : std::string()) +
+                                       id.ToString() + " is unknown or Missing"};
+            const auto file     = project.SourceFile(metadata);
+            auto       selected = Importers.Resolve(file, metadata.Import.Importer);
+            if (auto* error = std::get_if<AssetError>(&selected))
+                return AssetError {error->Code, metadata.Path.ToString() + ": " + error->Message};
+
+            AssetBuildInputs inputs;
+            inputs.Source             = metadata;
+            inputs.SourceFile         = file;
+            inputs.AssetRoot          = project.m_Config.AssetDirectory;
+            inputs.ShaderIncludeRoots = project.m_ShaderRoots;
+            for (const auto& [prefix, directory] : project.m_ContentMounts)
+                if (metadata.Path.ToString().rfind(prefix + "/", 0) == 0)
+                    inputs.AssetRoot = directory;
+            inputs.Importer = std::get<RegisteredImporter>(std::move(selected));
+            ImportContext discovery;
+            discovery.SourceID           = id;
+            discovery.SourceFile         = file;
+            discovery.AssetRoot          = inputs.AssetRoot;
+            discovery.ShaderIncludeRoots = project.m_ShaderRoots;
+            discovery.Target             = Options.Target;
+            discovery.Settings           = metadata.Import.Settings;
+            auto discovered              = inputs.Importer.Importer->DiscoverInputs(discovery);
+            if (auto* error = std::get_if<AssetError>(&discovered))
+                return AssetError {error->Code, metadata.Path.ToString() + ": " + error->Message};
+            return Prepared {std::move(inputs), std::get<ImportInputs>(std::move(discovered))};
+        }
+
+        // A later consumer can suggest import settings for an earlier root. Discover
+        // the graph before publishing any source and reuse the results in BuildSource.
+        void Prepare(Project& project)
+        {
+            std::vector<SourceAssetID> queue(Tracked.begin(), Tracked.end());
+            for (size_t index = 0; index < queue.size(); ++index)
+            {
+                if (Options.CancelRequested && Options.CancelRequested())
+                    return;
+                const auto id = queue[index];
+                if (Pending.count(id))
+                    continue;
+                try
+                {
+                    Pending.emplace(id, Discover(project, id));
+                }
+                catch (const std::exception& error)
+                {
+                    Pending.emplace(id, AssetError {AssetErrorCode::IoError, error.what()});
+                }
+                auto* prepared = std::get_if<Prepared>(&Pending.at(id));
+                if (!prepared)
+                    continue;
+                const auto& found = prepared->Found;
+                for (const auto& input : found.ProductSources)
+                {
+                    auto resolved = project.FindSourceByFile(input);
+                    if (auto* source = std::get_if<SourceAssetID>(&resolved))
+                    {
+                        const auto producer = *source;
+                        queue.push_back(producer);
+                        auto settings = found.ProductSourceSettings.find(input);
+                        if (settings == found.ProductSourceSettings.end() || settings->second.empty() || producer == id)
+                            continue;
+                        const auto current = project.m_SourceAssetDatabase.FindByID(producer);
+                        if (current.Import.Importer.empty() && current.Import.Settings.empty())
+                        {
+                            auto configured = project.SetSourceImportConfiguration(producer, {"", settings->second});
+                            if (auto* error = std::get_if<AssetError>(&configured))
+                                project.m_AssetWarnings.push_back(*error);
+                            else
+                                Pending.erase(producer);
+                        }
+                    }
+                    // Resolution errors are reported at the owning edge, respecting optional inputs.
+                }
+                for (auto product : found.Products)
+                    queue.push_back(product.GetSourceID());
+                for (const auto& product : found.ProductsWithDependencies)
+                    queue.push_back(product.first.GetSourceID());
+                for (const auto& product : found.OptionalProducts)
+                    queue.push_back(product.first.GetSourceID());
+            }
+        }
 
         AssetError DependencyError(SourceAssetID source, const SourceAssetDatabase& database) const
         {
@@ -436,7 +533,8 @@ namespace Kans
 
     std::vector<Project::BuildOutcome> Project::BuildAssets(const std::vector<SourceAssetID>& sources,
                                                             const AssetBuildOptions&          options,
-                                                            const ImporterRegistry&           importers)
+                                                            const ImporterRegistry&           importers,
+                                                            BuildReport*                      report)
     {
         BuildSession session {importers, options};
         session.Selected.insert(sources.begin(), sources.end());
@@ -462,6 +560,7 @@ namespace Kans
             }
         }
 
+        session.Prepare(*this);
         std::vector<BuildOutcome> results;
         results.reserve(sources.size());
         for (auto source : sources)
@@ -511,12 +610,39 @@ namespace Kans
         const auto registry = GetRuntimeAssetRegistry();
         for (auto& built : results)
             if (auto* graph = std::get_if<AssetBuildGraphResult>(&built))
+            {
                 graph->Root.Registry = registry;
+                for (auto& dependency : graph->Dependencies)
+                    dependency.Registry = registry;
+                for (auto& dependent : graph->Dependents)
+                    dependent.Registry = registry;
+            }
         if (!session.Done.empty())
         {
             auto cached = SaveSourceCache();
             if (auto* error = std::get_if<AssetError>(&cached))
                 m_AssetWarnings.push_back(std::move(*error));
+        }
+        if (report)
+        {
+            report->Built.clear();
+            report->Dependents.clear();
+            for (const auto& pending : additional)
+                report->Dependents.insert(report->Dependents.end(), pending.begin() + 1, pending.end());
+            report->Failed = std::move(session.Failed);
+            report->Blocked.clear();
+            for (auto id : session.BuildOrder)
+            {
+                auto& result    = session.Done.at(id);
+                result.Registry = registry;
+                report->Built.push_back(std::move(result));
+            }
+            for (auto [id, ancestor] : session.Blocked)
+                if (session.Tracked.count(id) && !session.Done.count(id))
+                {
+                    report->Failed.erase(id);
+                    report->Blocked.emplace(id, ancestor);
+                }
         }
         return results;
     }
@@ -563,6 +689,7 @@ namespace Kans
         // fails, just as RebuildDependents does for a single-root session.
         for (auto source : sources)
             session.Dependents[source] = m_ProductStore->FindDependents(source, options.Target);
+        session.Prepare(*this);
         result.Root.Disposition = AssetBuildDisposition::UpToDate;
         for (auto source : sources)
         {
@@ -587,13 +714,14 @@ namespace Kans
                     m_SourceAssetDatabase.FindByID(ancestor).Path.ToString() +
                     " failed: " + session.Failed.at(ancestor).Message);
         result.CheckedSources = std::move(session.Order);
-        for (const auto& checked : result.CheckedSources)
+        result.Root.Registry  = GetRuntimeAssetRegistry();
+        for (auto& checked : result.CheckedSources)
         {
+            checked.Registry = result.Root.Registry;
             if (checked.Disposition == AssetBuildDisposition::Published)
                 result.Root.Disposition = AssetBuildDisposition::Published;
             result.Root.Warnings.insert(result.Root.Warnings.end(), checked.Warnings.begin(), checked.Warnings.end());
         }
-        result.Root.Registry = GetRuntimeAssetRegistry();
         auto cached          = SaveSourceCache();
         if (auto* error = std::get_if<AssetError>(&cached))
             m_AssetWarnings.push_back(*error);
@@ -671,42 +799,17 @@ namespace Kans
             chain += m_SourceAssetDatabase.FindByID(id).Path.ToString() + " (" + id.ToString() + ")";
             return AssetError {AssetErrorCode::InvalidData, "Source dependency cycle: " + chain};
         }
-        auto metadata = m_SourceAssetDatabase.FindByID(id);
-        if (!metadata.IsValid() || !metadata.Exists)
-            return AssetError {AssetErrorCode::NotFound,
-                               "Source " + (metadata.IsValid() ? metadata.Path.ToString() + " " : std::string()) +
-                                   id.ToString() + " is unknown or Missing"};
-        const auto file     = SourceFile(metadata);
-        auto       selected = session.Importers.Resolve(file, metadata.Import.Importer);
-        if (auto* error = std::get_if<AssetError>(&selected))
-            return AssetError {error->Code, metadata.Path.ToString() + ": " + error->Message};
-
-        AssetBuildInputs inputs;
-        inputs.Source     = metadata;
-        inputs.SourceFile = file;
-        inputs.AssetRoot  = m_Config.AssetDirectory;
-        inputs.ShaderIncludeRoots = m_ShaderRoots;
-        for (const auto& [prefix, directory] : m_ContentMounts)
-            if (metadata.Path.ToString().rfind(prefix + "/", 0) == 0)
-                inputs.AssetRoot = directory;
-        inputs.Importer   = std::get<RegisteredImporter>(std::move(selected));
+        auto pending   = session.Pending.extract(id);
+        auto discovery = pending.empty() ? session.Discover(*this, id) : std::move(pending.mapped());
+        if (auto* error = std::get_if<AssetError>(&discovery))
+            return *error;
+        auto [inputs, found] = std::get<BuildSession::Prepared>(std::move(discovery));
+        auto metadata        = inputs.Source;
         // Identity from the sidecar, plus any allocated by a build whose sidecar
         // write did not complete.
         inputs.PreviousLocalIDs = metadata.LocalIDs;
         if (const auto stored = m_ProductStore->FindSource(id))
             inputs.PreviousLocalIDs.insert(stored->LocalIDs.begin(), stored->LocalIDs.end());
-
-        ImportContext discovery;
-        discovery.SourceID   = id;
-        discovery.SourceFile = file;
-        discovery.AssetRoot          = inputs.AssetRoot;
-        discovery.ShaderIncludeRoots = m_ShaderRoots;
-        discovery.Target     = session.Options.Target;
-        discovery.Settings   = metadata.Import.Settings;
-        auto discovered      = inputs.Importer.Importer->DiscoverInputs(discovery);
-        if (auto* error = std::get_if<AssetError>(&discovered))
-            return AssetError {error->Code, metadata.Path.ToString() + ": " + error->Message};
-        auto found = std::get<ImportInputs>(std::move(discovered));
 
         session.Active.insert(id);
         session.Stack.push_back(id);
@@ -736,18 +839,6 @@ namespace Kans
                 if (auto* error = std::get_if<AssetError>(&source))
                     return std::move(*error);
                 const auto producer = std::get<SourceAssetID>(source);
-                // Suggested settings apply only to sources nobody has configured.
-                if (const auto settings = found.ProductSourceSettings.find(input);
-                    settings != found.ProductSourceSettings.end())
-                {
-                    const auto current = m_SourceAssetDatabase.FindByID(producer);
-                    if (current.Import.Importer.empty() && current.Import.Settings.empty())
-                    {
-                        auto configured = SetSourceImportConfiguration(producer, {"", settings->second});
-                        if (auto* error = std::get_if<AssetError>(&configured))
-                            m_AssetWarnings.push_back(std::move(*error));
-                    }
-                }
                 auto built = BuildSource(producer, session);
                 if (auto* error = std::get_if<AssetError>(&built))
                     return std::move(*error);
@@ -847,9 +938,10 @@ namespace Kans
         if (session.Options.SourceProgress)
             session.Options.SourceProgress(
                 {id, metadata.Path.ToString(), session.Completed.size(), session.Tracked.size(), false, {}});
-        auto options  = session.Options;
-        options.Force = options.Force && session.Selected.count(id);
-        auto built    = AssetBuildService::Build(
+        auto options           = session.Options;
+        options.Force          = options.Force && session.Selected.count(id);
+        options.VerifyProducts = options.VerifyProducts && session.Selected.count(id);
+        auto built             = AssetBuildService::Build(
             inputs, options, *m_ProductStore, m_Digests, m_Config.CacheDirectory / "ImportWork");
         if (auto* error = std::get_if<AssetError>(&built))
             return AssetError {error->Code, metadata.Path.ToString() + ": " + error->Message};
@@ -868,6 +960,9 @@ namespace Kans
             if (auto* error = std::get_if<AssetError>(&saved))
                 m_AssetWarnings.push_back(std::move(*error));
         }
+        // The coordinator attaches the final snapshot after the last publication.
+        result.Registry.reset();
+        session.BuildOrder.push_back(id);
         session.Done.emplace(id, result);
         session.Order.push_back(result);
         return result;

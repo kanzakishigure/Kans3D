@@ -433,9 +433,19 @@ namespace Kans
                 auto snapshot = e.m_AssetImports->GetSnapshot();
                 if (auto* error = std::get_if<AssetError>(&snapshot))
                     throw std::runtime_error(error->Message);
-                auto state = std::get<EditorAssetImportSnapshot>(snapshot).State;
-                if (state == EditorAssetImportState::Failed)
-                    throw std::runtime_error("asset build failed");
+                const auto& job = std::get<EditorAssetImportSnapshot>(snapshot);
+                auto state = job.State;
+                if (state == EditorAssetImportState::Failed || job.SessionError)
+                {
+                    const auto& error = job.Error ? job.Error : job.SessionError;
+                    throw std::runtime_error("Asset build failed for " + job.SourcePath + ": " +
+                                             (error ? error->Message : "unknown import failure"));
+                }
+                if (state != EditorAssetImportState::Building && e.m_SceneAssetImports.Empty())
+                    for (const auto& [request, error] : e.m_Viewport->GetLastResult().MissingAssets.Items)
+                        if (error)
+                            throw std::runtime_error("Asset load failed for " + request.first.ToString() + ": " +
+                                                     error->Message);
                 auto stats = e.m_Viewport->GetAssetCache()->GetTextureStreamingStats();
                 return e.m_Viewport->GetLastResult().Complete && state != EditorAssetImportState::Building &&
                        e.m_SceneAssetImports.Empty() && !stats.PendingBytes && !stats.PendingUploads;
@@ -591,12 +601,44 @@ namespace Kans
                 {
                     auto response = std::make_shared<Json>();
                     auto op       = s.at("op").get<std::string>();
+                    const bool dragging = s.value("dragSelection", false);
+                    if (dragging)
+                    {
+                        auto& panel = e.m_ViewportPanel;
+                        auto selected = e.m_HierarchyPanel.GetSelected();
+                        if (!selected)
+                            throw std::runtime_error("Select an entity to drag");
+                        panel.SetTool(ViewportPanel::Tool::Move);
+                        panel.GetCamera().SetRotation(0.f, -0.3f);
+                        Frame(2);
+                        auto rect = panel.GetImageRect();
+                        auto view = Gizmo::View::From(panel.GetCamera(), rect.Position, rect.Size);
+                        auto pivot = selected.GetComponent<TransformComponent>().Position;
+                        auto scale = Gizmo::TransformGizmo::WorldSize(view, pivot, panel.ToolbarSettings());
+                        auto point = view.ToScreen(pivot + glm::vec3(.65f * scale, 0, 0)).value();
+                        auto& io = ImGui::GetIO();
+                        io.ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+                        io.AddMousePosEvent(point.x, point.y);
+                        Frame(2);
+                        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+                        Frame();
+                        io.AddMousePosEvent(point.x + 32, point.y);
+                        Frame(2);
+                        if (!panel.IsGizmoDragging() || selected.GetComponent<TransformComponent>().Position == pivot)
+                            throw std::runtime_error("Translation gizmo did not move the selection");
+                    }
                     e.m_Tools->SubmitLocal(s.value("client", "Capture"),
                                            op,
                                            s.value("args", Json::object()),
                                            [response](Json result) { *response = std::move(result); });
                     auto start = std::chrono::steady_clock::now();
                     Frame();
+                    if (dragging)
+                    {
+                        ImGui::GetIO().AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+                        Frame(2);
+                        ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouse;
+                    }
                     auto elapsed = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start);
                     if (elapsed.count() > longest)
                         pumpAtPeak = e.m_PumpMs;
@@ -619,6 +661,10 @@ namespace Kans
                                   repeat,
                                   longest, pumpAtPeak, maxPump,
                                   response->dump().substr(0, 512));
+                    if (s.contains("expected") && response->at("result").at("value") != s.at("expected"))
+                        throw std::runtime_error("Unexpected tool result " + response->dump());
+                    if (s.contains("dirty") && e.m_History.IsModified() != s.at("dirty").get<bool>())
+                        throw std::runtime_error("Unexpected scene dirty state after " + op);
                     if (response->contains("error") != s.value("error", false))
                         throw std::runtime_error(response->dump());
                 }
@@ -913,6 +959,7 @@ namespace Kans
                              fs::copy_options::recursive | fs::copy_options::skip_symlinks);
                 }
                 fs::current_path(*root);
+                CaptureControls::PreviewLighting = steps[0].value("previewLighting", false);
                 OffscreenSession::Current = &runner.session;
                 ApplicationSpecification spec;
                 spec.Name                 = "KansEditor Capture";

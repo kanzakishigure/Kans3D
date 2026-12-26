@@ -52,6 +52,20 @@ public static unsafe partial class Host
             if (input != null && owner == 0)
             {
                 preview = JsonNode.Parse(Read(input))!.AsObject();
+                if (preview["$validate"] is JsonObject candidate)
+                {
+                    string field = candidate["name"]!.GetValue<string>();
+                    var descriptor = Describe(key).Fields.Single(f => f.Name == field);
+                    try
+                    {
+                        descriptor.Validate(candidate["value"]);
+                    }
+                    catch (Exception ex)
+                    {
+                        return Reply(new JsonObject { ["error"] = ex.Message }, buffer, capacity);
+                    }
+                    return Reply(new JsonObject { ["valid"] = true }, buffer, capacity);
+                }
                 foreach (var pair in preview.ToArray())
                     preview[pair.Key] = JsonNode.Parse(pair.Value!.GetValue<string>());
             }
@@ -92,12 +106,17 @@ public static unsafe partial class Host
                 row["aliases"] = aliases;
                 rows.Add(row);
             }
-            string text = rows.ToJsonString();
-            int size = Encoding.UTF8.GetByteCount(text);
-            if (size <= capacity) Encoding.UTF8.GetBytes(text,new Span<byte>(buffer,capacity));
-            return size;
+            return Reply(rows, buffer, capacity);
         }
         catch (Exception ex) { Error(ex); return -1; }
+    }
+
+    private static int Reply(JsonNode result, byte* buffer, int capacity)
+    {
+        string text = result.ToJsonString();
+        int size = Encoding.UTF8.GetByteCount(text);
+        if (size <= capacity) Encoding.UTF8.GetBytes(text, new Span<byte>(buffer, capacity));
+        return size;
     }
 
     private static string testReply = "";

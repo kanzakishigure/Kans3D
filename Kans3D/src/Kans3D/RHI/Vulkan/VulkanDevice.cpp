@@ -4195,7 +4195,7 @@ namespace Kans::RenderHardware
                     std::to_string(native.Properties.driverVersion) + ")",
                 std::to_string(VK_API_VERSION_MAJOR(api)) + "." + std::to_string(VK_API_VERSION_MINOR(api)) + "." +
                     std::to_string(VK_API_VERSION_PATCH(api)),
-                native.Options.Validation};
+                native.Options.Validation, native.SelectionReason};
     }
     std::unique_ptr<Device> CreateVulkanWindowDevice(Window& window, const DeviceDesc& desc)
     {

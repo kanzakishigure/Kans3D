@@ -305,35 +305,97 @@ namespace Kans
         if (!m_ReconcilingPrefab && entity.HasComponent<PrefabOwnedComponent>())
             m_CapturePrefabNodes.insert(handle);
     }
+    static std::optional<size_t> ShapeKey(const std::optional<ShapeDesc>& shape)
+    {
+        if (!shape)
+            return {};
+        const auto& d   = *shape;
+        size_t      key = size_t(d.Type);
+        auto        add = [&](auto value) {
+            key ^= std::hash<decltype(value)> {}(value) + 0x9e3779b9u + (key << 6) + (key >> 2);
+        };
+        for (int i = 0; i < 3; ++i)
+        {
+            add(d.Size[i]);
+            add(d.Subdivisions[i]);
+        }
+        for (float value :
+             {d.Width, d.Depth, d.Height, d.Radius, d.MajorRadius, d.MinorRadius, d.OuterRadius, d.Thickness, d.Angle})
+            add(value);
+        for (int value : {d.Segments, d.Rings, d.Sides, d.HeightSegments, d.Rows, d.Columns, d.Steps})
+            add(value);
+        add(d.SideWalls);
+        return key;
+    }
+
+    void Scene::ForgetEditableMesh(entt::entity handle)
+    {
+        auto entry = m_EditableMeshes.find(handle);
+        if (entry == m_EditableMeshes.end())
+            return;
+        if (auto key = entry->second.ShapeKey)
+        {
+            auto bucket = m_Shapes.find(*key);
+            bucket->second.erase(handle);
+            if (bucket->second.empty())
+                m_Shapes.erase(bucket);
+        }
+        m_EditableMeshes.erase(entry);
+        m_EditableSources.erase(handle);
+    }
+
     void Scene::OnEditableMeshChanged(entt::registry& registry, entt::entity handle)
     {
         const auto  source    = m_EditableSources.find(handle);
         const auto* component = registry.try_get<EditableMeshComponent>(handle);
-        if (!component || source == m_EditableSources.end() || !(component->Mesh == *source->second))
-        {
-            m_EditableMeshes.erase(handle);
-            m_EditableSources.erase(handle);
-        }
+        if (!component || source == m_EditableSources.end() || !(component->Mesh == *source->second) ||
+            m_EditableMeshes.at(handle).ShapeKey != ShapeKey(component->Shape))
+            ForgetEditableMesh(handle);
         OnRenderComponentChanged(registry, handle);
     }
+
     void Scene::OnEditableMeshRemoved(entt::registry& registry, entt::entity handle)
     {
-        m_EditableMeshes.erase(handle);
-        m_EditableSources.erase(handle);
+        ForgetEditableMesh(handle);
         OnRenderComponentChanged(registry, handle);
     }
+
     Ref<const RuntimeMesh> Scene::ResolveEditableMesh(Entity entity) const
     {
         if (!entity.HasComponent<EditableMeshComponent>())
             return {};
-        auto&       built = m_EditableMeshes[entt::entity(entity)];
-        const auto& mesh  = entity.GetComponent<EditableMeshComponent>().Mesh;
+        const auto handle = entt::entity(entity);
+        if (auto cached = m_EditableMeshes.find(handle); cached != m_EditableMeshes.end())
+            return cached->second.Mesh;
+        const auto&                         component = entity.GetComponent<EditableMeshComponent>();
+        const auto                          key       = ShapeKey(component.Shape);
+        Ref<const RuntimeMesh>              built;
+        std::shared_ptr<const EditableMesh> source;
+        if (key)
+        {
+            // A descriptor can also accompany hand-edited geometry in legacy files.
+            for (auto candidate : m_Shapes[*key])
+            {
+                ++m_ShapeComparisonCount;
+                const auto& other = m_Registry.get<EditableMeshComponent>(candidate);
+                if (other.Shape == component.Shape && *m_EditableSources.at(candidate) == component.Mesh)
+                {
+                    built  = m_EditableMeshes.at(candidate).Mesh;
+                    source = m_EditableSources.at(candidate);
+                    break;
+                }
+            }
+        }
         if (!built)
         {
-            built                                   = CreateRef<RuntimeMesh>(Build(mesh));
-            m_EditableSources[entt::entity(entity)] = std::make_shared<EditableMesh>(mesh);
+            built  = CreateRef<RuntimeMesh>(Build(component.Mesh));
+            source = std::make_shared<EditableMesh>(component.Mesh);
             ++m_EditableMeshBuildCount;
         }
+        m_EditableSources.emplace(handle, std::move(source));
+        m_EditableMeshes.emplace(handle, EditableEntry {built, key});
+        if (key)
+            m_Shapes[*key].insert(handle);
         return built;
     }
     PrefabAttachmentComponent Scene::PrefabAttachment(Entity parent) const

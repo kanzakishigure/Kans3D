@@ -1,6 +1,8 @@
 #include "kspch.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include <chrono>
+#include <regex>
+#include <nlohmann/json.hpp>
 #include "Kans3D/Asset/Importer/EmbeddedImage.h"
 #include "Kans3D/Asset/Importer/TextureSource.h"
 #include "Kans3D/Asset/Product/ContentDigest.h"
@@ -10,6 +12,235 @@
 
 namespace Kans
 {
+    using Json   = nlohmann::json;
+    namespace fs = std::filesystem;
+
+    static const char* TypeName(AssetType type)
+    {
+        static constexpr const char* names[] = {"None",
+                                                "Scene",
+                                                "Texture",
+                                                "Material",
+                                                "StaticMesh",
+                                                "Mesh",
+                                                "MeshSource",
+                                                "EnvMap",
+                                                "Model",
+                                                "Shader",
+                                                "Skeleton",
+                                                "AnimationClip",
+                                                "AnimationController",
+                                                "AudioClip",
+                                                "Font",
+                                                "UI",
+                                                "Expression",
+                                                "Action",
+                                                "Timeline",
+                                                "PhysicsMaterial",
+                                                "Cloth",
+                                                "Ragdoll",
+                                                "VfxSystem",
+                                                "VfxEmitter",
+                                                "VfxModule",
+                                                "VectorField",
+                                                "MaterialParameterCollection",
+                                                "AudioBusLayout",
+                                                "VideoClip",
+                                                "AudioEvent",
+                                                "AudioAttenuation",
+                                                "AudioHRTF",
+                                                "MusicSet",
+                                                "VolumeProfile",
+                                                "RetargetProfile",
+                                                "GeometryCache"};
+        static_assert(std::size(names) == size_t(AssetType::GeometryCache) + 1);
+        const auto                   index   = static_cast<size_t>(type);
+        return index < std::size(names) ? names[index] : "Unknown";
+    }
+
+    static std::string Lower(std::string text)
+    {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        return text;
+    }
+
+    static std::regex Glob(const std::string& text)
+    {
+        std::string expression = "^";
+        for (size_t i = 0; i < text.size(); ++i)
+        {
+            const auto ch = text[i];
+            if (ch == '*')
+            {
+                if (i + 1 < text.size() && text[i + 1] == '*')
+                {
+                    ++i;
+                    if (i + 1 < text.size() && text[i + 1] == '/')
+                    {
+                        ++i;
+                        expression += "(?:.*/)?";
+                    }
+                    else
+                        expression += ".*";
+                }
+                else
+                    expression += "[^/]*";
+            }
+            else if (ch == '?')
+                expression += "[^/]";
+            else
+            {
+                if (std::string_view(".^$|()[]{}+\\").find(ch) != std::string_view::npos)
+                    expression += '\\';
+                expression += ch;
+            }
+        }
+        return std::regex(expression + '$');
+    }
+
+    std::vector<SourceAssetMetadata> EditorAssetImportService::SortedSources(const Project& project)
+    {
+        auto sources = project.GetSourceAssetDatabase().GetAllSources();
+        std::sort(sources.begin(), sources.end(), [](const auto& left, const auto& right) {
+            return left.Path.ToString() < right.Path.ToString();
+        });
+        return sources;
+    }
+
+    bool EditorAssetImportService::Stale(const Project&             project,
+                                         const SourceAssetMetadata& source,
+                                         const ProductBuildRecord&  build)
+    {
+        auto publication = fs::file_time_type::max();
+        for (const auto& product : build.Products)
+        {
+            std::error_code error;
+            const auto      file = project.GetProductDirectory() / product.Location.RelativeFile.GetPath();
+            if (fs::file_size(file, error) != product.Location.ByteSize || error)
+                return true;
+            publication = (std::min)(publication, fs::last_write_time(file, error));
+            if (error)
+                return true;
+        }
+        if (source.last_edit_time > publication)
+            return true;
+        for (const auto input : build.SourceInputs)
+        {
+            const auto metadata = project.GetSourceAssetDatabase().FindByID(input);
+            if (metadata.IsValid() && (!metadata.Exists || metadata.last_edit_time > publication))
+                return true;
+        }
+        for (const auto input : build.ProductInputs)
+        {
+            const auto      record = project.GetRuntimeAssetRegistry()->Find(input, EditorAssetTarget);
+            std::error_code error;
+            if (!record ||
+                fs::last_write_time(project.GetProductDirectory() / record->Location.RelativeFile.GetPath(), error) >
+                    publication ||
+                error)
+                return true;
+        }
+        return false;
+    }
+
+    Json EditorAssetImportService::ListAssets(Project&                                    project,
+                                              const Json&                                 arguments,
+                                              const std::map<SourceAssetID, std::string>& failures)
+    {
+        Json       rows       = Json::array();
+        const auto importers  = project.GetPluginHost().CreateImporters();
+        const auto typeFilter = Lower(arguments.value("type", std::string()));
+        const auto pathFilter = Glob(arguments.value("path", std::string("**")));
+        for (const auto& source : SortedSources(project))
+        {
+            const auto path = source.Path.ToString();
+            if (!std::regex_match(path, pathFilter))
+                continue;
+            const auto        build   = project.GetProductStore().FindBuild(source.sourceAssetID, EditorAssetTarget);
+            const auto        failure = failures.find(source.sourceAssetID);
+            const std::string state   = !source.Exists || failure != failures.end() ? "failed" :
+                                        !build || Stale(project, source, *build)    ? "stale" :
+                                                                                      "current";
+            auto              append  = [&](const std::string& type, const std::string& id) {
+                if (!typeFilter.empty() && Lower(type) != typeFilter)
+                    return;
+                Json row = {{"id", id},
+                            {"source_id", source.sourceAssetID.ToString()},
+                            {"source_path", path},
+                            {"type", type},
+                            {"state", state}};
+                if (state == "failed")
+                    row["error"] = Json {{"code", "import_failed"},
+                                                       {"message", !source.Exists ? "Source file is missing" : failure->second}};
+                rows.push_back(std::move(row));
+            };
+            if (build && !build->Products.empty())
+                for (const auto& product : build->Products)
+                    append(TypeName(product.Metadata.Type), product.Metadata.assetID.ToString());
+            else
+            {
+                auto importer = source.Import.Importer;
+                if (importer.empty())
+                    if (const auto* registry = std::get_if<ImporterRegistry>(&importers))
+                    {
+                        const auto resolved = registry->Resolve(source.Path.GetPath());
+                        if (const auto* entry = std::get_if<RegisteredImporter>(&resolved))
+                            importer = entry->Name;
+                    }
+                constexpr std::string_view suffix = "Importer";
+                if (importer.size() >= suffix.size() &&
+                    importer.compare(importer.size() - suffix.size(), suffix.size(), suffix) == 0)
+                    importer.resize(importer.size() - suffix.size());
+                if (source.Path.GetPath().extension() == ".kans")
+                    importer = "Scene";
+                else if (importer == "Video")
+                    importer = "VideoClip";
+                else if (importer == "Audio")
+                    importer = "AudioClip";
+                else if (importer == "RenderTexture")
+                    importer = "Texture";
+                append(importer.empty() ? "Unknown" : importer, source.sourceAssetID.ToString());
+            }
+        }
+        return {{"assets", std::move(rows)}};
+    }
+    void EditorAssetImportService::ReportProgress(const AssetSourceProgress& progress)
+    {
+        if (!progress.Finished || progress.Total <= 1)
+            return;
+        std::fprintf(stderr, "Import %llu/%llu %s %s\n",
+                     static_cast<unsigned long long>(progress.Completed),
+                     static_cast<unsigned long long>(progress.Total), progress.Path.c_str(),
+                     progress.Error ? progress.Error->Message.c_str() : "done");
+        std::fflush(stderr);
+    }
+
+    Json EditorAssetImportService::ReferenceAssets() const
+    {
+        if (auto error = CheckOwner())
+            throw std::runtime_error(error->Message);
+        Json rows = Json::array();
+        for (const auto& source : GetKnownSources())
+        {
+            auto build = m_Project->GetProductStore().FindBuild(source.sourceAssetID, EditorAssetTarget);
+            if (!build)
+                continue;
+            for (const auto& product : build->Products)
+                rows.push_back({{"id", product.Metadata.assetID.ToString()},
+                                {"source_id", source.sourceAssetID.ToString()},
+                                {"source_path", source.Path.ToString()},
+                                {"type", TypeName(product.Metadata.Type)}});
+        }
+        return rows;
+    }
+
+    Json EditorAssetImportService::ListAssets(const Json& arguments) const
+    {
+        if (auto error = CheckIdle())
+            throw std::runtime_error(error->Message);
+        return ListAssets(*m_Project, arguments, {});
+    }
+
     EditorAssetImportService::EditorAssetImportService(Scope<Project> project) :
         m_Project(std::move(project)), m_Config(m_Project->GetConfig()),
         m_ProductDirectory(m_Project->GetProductDirectory()), m_Owner(std::this_thread::get_id())
@@ -177,6 +408,8 @@ namespace Kans
         auto sourceObserver    = std::move(options.SourceProgress);
         options.SourceProgress = [job,
                                   sourceObserver = std::move(sourceObserver)](const AssetSourceProgress& progress) {
+            if (progress.Error && progress.Error->Code != AssetErrorCode::Cancelled && Log::GetCoreLogger())
+                CORE_ERROR("Import failed for {}: {}", progress.Path, progress.Error->Message);
             {
                 std::lock_guard lock(job->Mutex);
                 job->Progress = progress;
@@ -185,6 +418,7 @@ namespace Kans
                 if (progress.Error && progress.Error->Code != AssetErrorCode::Cancelled && !job->FirstError)
                     job->FirstError = progress.Error;
             }
+            ReportProgress(progress);
             if (sourceObserver)
                 sourceObserver(progress);
         };

@@ -461,6 +461,8 @@ namespace Kans::ComponentEditors
             {
                 const char* models[] = {"Direct (torque per wheel)", "Engine and gearbox"};
                 changed |= EnumCombo("Drive model", c.DriveModel, models, 2, defaults.DriveModel);
+                changed |= PropertyGrid::Float("Steer (+1 left, local +X)", c.Steer, .01f, -1.f, 1.f, "%.2f",
+                                               &defaults.Steer);
                 if (c.DriveModel == VehicleDriveModel::Direct)
                     changed |= PropertyGrid::Float("Drive torque", c.DirectDriveTorque, 1.0f, 0.0f, 1.0e6f, "%.0f N·m",
                                                    &defaults.DirectDriveTorque);

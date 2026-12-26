@@ -55,10 +55,14 @@ namespace Kans::CLI
         auto& assets = *m_Assets;
         auto  scene  = std::get<Ref<Scene>>(std::move(loaded));
         const auto& root = project.GetConfig().RootDirectory;
+        scene->GetRenderWorld().EnvironmentRoot = root;
+        const auto map = scene->GetEnvironmentSettings().Map;
+        if (tool == Tool::RenderFrame && !map.empty() && !fs::is_regular_file(root / map))
+            return Error("missing_asset", "Environment.Map does not exist. Choose a project-relative map or clear it.",
+                         root / map);
         if (!running)
         {
             scene->SetPrefabAssetManager(&assets);
-            scene->GetRenderWorld().EnvironmentRoot = root;
             scene->GetRenderWorld().Settings.Piplinestate.EnableGridShader = false;
         }
         if (tool == Tool::SceneInspect)

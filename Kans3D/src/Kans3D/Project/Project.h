@@ -162,9 +162,17 @@ namespace Kans
 
         // One outcome per selection, in request order. Force applies only to selected sources.
         using BuildOutcome = std::variant<AssetBuildGraphResult, AssetError>;
+        struct BuildReport
+        {
+            std::vector<AssetBuildResult> Built;
+            std::vector<SourceAssetID> Dependents;
+            std::map<SourceAssetID, AssetError> Failed;
+            std::map<SourceAssetID, SourceAssetID> Blocked;
+        };
         [[nodiscard]] std::vector<BuildOutcome> BuildAssets(const std::vector<SourceAssetID>& sources,
                                                             const AssetBuildOptions& options,
-                                                            const ImporterRegistry& importers);
+                                                            const ImporterRegistry& importers,
+                                                            BuildReport* report = nullptr);
 
         // One session over sources with published Products for options.Target.
         // Fingerprints skip current sources; a failed source warns and does not

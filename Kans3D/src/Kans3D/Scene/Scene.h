@@ -184,6 +184,7 @@ namespace Kans
         // Resolve CPU metadata, retaining prefab data while replacement assets load.
         Ref<const MeshAsset>   ResolveMesh(Entity entity) const;
         Ref<const RuntimeMesh> ResolveEditableMesh(Entity entity) const;
+        uint64_t               GetShapeComparisonCount() const { return m_ShapeComparisonCount; }
         uint64_t               GetEditableMeshBuildCount() const { return m_EditableMeshBuildCount; }
         void
         UpdatePrefabs(std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max());
@@ -525,8 +526,16 @@ namespace Kans
         PhysicsDebugFlags   m_PhysicsDebugView = PhysicsDebugFlags::None;
         void                OnRenderComponentChanged(entt::registry&, entt::entity entity);
         void                OnEditableMeshChanged(entt::registry&, entt::entity entity);
-        mutable std::unordered_map<entt::entity, Ref<const RuntimeMesh>>              m_EditableMeshes;
+        struct EditableEntry
+        {
+            Ref<const RuntimeMesh> Mesh;
+            std::optional<size_t>  ShapeKey;
+        };
+        void                                                                 ForgetEditableMesh(entt::entity handle);
+        mutable std::unordered_map<entt::entity, EditableEntry>              m_EditableMeshes;
+        mutable std::unordered_map<size_t, std::unordered_set<entt::entity>> m_Shapes;
         mutable std::unordered_map<entt::entity, std::shared_ptr<const EditableMesh>> m_EditableSources;
+        mutable uint64_t                                                              m_ShapeComparisonCount   = 0;
         mutable uint64_t                                                              m_EditableMeshBuildCount = 0;
         void                                 OnEditableMeshRemoved(entt::registry&, entt::entity entity);
         glm::mat4                            ConstraintLocalTransform(Entity) const;

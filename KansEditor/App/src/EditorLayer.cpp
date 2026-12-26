@@ -1,4 +1,5 @@
 #include "EditorLayer.h"
+#include "CaptureControls.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
 #include "UI/MainWindowCommands.h"
 #include <imgui.h>
@@ -180,7 +181,10 @@ namespace Kans
         m_ActiveScene->GetRenderWorld().EnvironmentPath = defaultEnvironment;
         m_ActiveScene->GetRenderWorld().EnvironmentRoot = std::filesystem::current_path();
         m_SceneSettingsPanel.SetDefaultEnvironment(defaultEnvironment);
-        m_Viewport->PrepareEnvironment();
+        if (CaptureControls::PreviewLighting)
+            m_Viewport->PrepareEnvironment({32, 8, 32, 32});
+        else
+            m_Viewport->PrepareEnvironment();
         // Material previews share the viewport's renderer and environment; their
         // asset cache is bound when the project's assets are (RefreshProductAssets).
         m_MaterialPreview =

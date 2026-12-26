@@ -27,6 +27,7 @@ namespace Kans
             return ImGui::TreeNodeEx(label, flags);
         }
 
+        static inline bool     PreviewLighting = false;
         static inline bool     HideOverlays = false;
         static inline uint64_t CameraID     = 0;
         static inline unsigned Width = 0, Height = 0;

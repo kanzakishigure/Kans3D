@@ -153,7 +153,9 @@ namespace Kans
             return false;
 
         const auto began = std::chrono::steady_clock::now();
-        const TimeStep step = m_State == State::Paused ? TimeStep(float(scene.GetPhysicsSettings().FixedTimeStep)) : ts;
+        const double seconds =
+            m_State == State::Paused ? scene.GetPhysicsSettings().FixedTimeStep : double(ts.GetSeconds());
+        const TimeStep step {float(seconds)};
         m_StepRequested = false;
         const bool simulated = !m_Device.Owner.expired();
         if (simulated)
@@ -190,15 +192,62 @@ namespace Kans
         scene.FlushScreens();
         // The frame has ended: a scene a script asked for replaces the running one now.
         LoadRequestedScene(scene, step.GetSeconds());
-        m_PlayTime += step.GetSeconds();
+        m_PlayTime += seconds;
         ++m_FrameCount;
         Sample sample {};
-        sample.Time = m_PlayTime;
+        sample.Time     = GetPlayTime();
         sample.UpdateMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
         m_Samples.push_back(std::move(sample));
         if (m_Samples.size() > 1800)
             m_Samples.pop_front();
         return true;
+    }
+
+    void ScenePlaySession::RunOfflineExport(const std::function<void()>& renderAndPublish)
+    {
+        if (!IsActive())
+            throw std::logic_error("Offline export requires Play");
+        auto&      scene    = *m_Scene;
+        const auto snapshot = scene.Capture();
+        const auto state    = m_State;
+        const auto frame    = m_FrameCount;
+        const auto seconds  = m_PlayTime;
+        const auto path     = scene.RuntimePath;
+        const auto loaded   = m_LoadedScene;
+        const auto loads    = m_SceneLoads;
+        const auto clock    = scene.Clock;
+        const auto input    = m_Device;
+        const auto samples  = m_Samples;
+        try
+        {
+            renderAndPublish();
+        }
+        catch (...)
+        {
+            // The output is opened before stepping. A late write or publish
+            // failure can still occur after a script has switched scenes.
+            if (IsActive() && m_FrameCount != frame)
+            {
+                m_Load.reset();
+                scene.OnRuntimeStop();
+                scene.Restore(snapshot);
+                m_FrameCount      = frame;
+                m_PlayTime        = seconds;
+                m_State           = state;
+                m_LoadedScene     = loaded;
+                m_SceneLoads      = loads;
+                m_Device          = input;
+                m_Samples         = samples;
+                scene.RuntimePath = path;
+                SceneRuntimeOptions options;
+                options.RunScripts = !m_Simulating;
+                scene.BeginRuntime(options);
+                scene.Clock = clock;
+                if (state == State::Paused)
+                    scene.OnRuntimePause();
+            }
+            throw;
+        }
     }
 
     void ScenePlaySession::RecordRender(const FrameStatistics& frame)
