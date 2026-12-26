@@ -45,6 +45,15 @@ namespace Kans
         {
             return a.RenderMobility == b.RenderMobility && a.GetTransform() == b.GetTransform();
         }
+
+        void PruneEmptyOverrides(std::map<std::string, PrefabNodeOverride>& changes)
+        {
+            for (auto it = changes.begin(); it != changes.end();)
+                if (it->second.Empty())
+                    it = changes.erase(it);
+                else
+                    ++it;
+        }
     } // namespace
 
     bool SameOverrides(const std::map<std::string, PrefabNodeOverride>& a,
@@ -476,11 +485,7 @@ namespace Kans
         const bool meshChanged = meshSources.has_value();
         if (meshChanged)
             instance.MeshSources.swap(*meshSources);
-        for (auto it = instance.Overrides.begin(); it != instance.Overrides.end();)
-            if (it->second.Empty())
-                it = instance.Overrides.erase(it);
-            else
-                ++it;
+        PruneEmptyOverrides(instance.Overrides);
         if (instance.Expanded && instance.Source == instance.ExpandedSource && !meshChanged &&
             !instance.LegacyPending && instance.SceneryMobility == instance.AppliedSceneryMobility &&
             SameOverrides(instance.Overrides, instance.AppliedOverrides))
@@ -512,7 +517,7 @@ namespace Kans
                 if (!existing.HasComponent<PrefabOwnedComponent>() ||
                     existing.GetComponent<PrefabOwnedComponent>().Instance != root.GetUUID())
                 {
-                    const auto message = fmt::format("Prefab UUID collides with an existing entity: {}", uint64_t(id));
+                    const auto message = fmt::format("Cannot load this part. Another entity uses its ID ({}).", uint64_t(id));
                     m_PrefabLoadErrors.insert_or_assign(entt::entity(root),
                                                         AssetError {AssetErrorCode::InvalidData, message});
                     CORE_ERROR("{}", message);
@@ -619,7 +624,8 @@ namespace Kans
                 const auto saved = instance.Overrides.find(node.Key);
                 const std::map<std::string, PrefabNodeOverride> empty;
                 const auto& edits = saved == instance.Overrides.end() ? empty : saved->second.Nested;
-                if (nested.Prefab != node.Prefab || !SameOverrides(nested.Overrides, edits))
+                if (nested.Prefab != node.Prefab || nested.SceneryMobility != instance.SceneryMobility ||
+                    !SameOverrides(nested.Overrides, edits))
                     entity.PatchComponent<PrefabInstanceComponent>([&](auto& prefab) {
                         prefab.Overrides       = edits;
                         prefab.Prefab          = node.Prefab;
@@ -1043,11 +1049,7 @@ namespace Kans
             }
         instance.Nodes = std::move(states);
         instance.LegacyPending.reset();
-        for (auto it = instance.Overrides.begin(); it != instance.Overrides.end();)
-            if (it->second.Empty())
-                it = instance.Overrides.erase(it);
-            else
-                ++it;
+        PruneEmptyOverrides(instance.Overrides);
         instance.AppliedOverrides = instance.Overrides;
         instance.ExpandedSource   = instance.Source;
         instance.AppliedSceneryMobility = instance.SceneryMobility;
@@ -1231,20 +1233,49 @@ namespace Kans
         else
             ExpandPrefab(root);
     }
-    void Scene::SetPrefabNodeRemoved(Entity root, const std::string& key, bool removed)
+    template<class Edit>
+    void Scene::EditPrefabOverrides(Entity root, Edit edit)
     {
         CapturePrefabOverrides();
-        root.GetComponent<PrefabInstanceComponent>().Overrides[key].Removed = removed;
+        auto& changes = root.GetComponent<PrefabInstanceComponent>().Overrides;
+        auto previous = changes;
+        edit(changes);
+        // Unloaded assets can keep pending edits. A rejected expansion must
+        // leave both the instance and its ancestors as they were.
+        const auto handle = entt::entity(root);
+        auto priorError = m_PrefabLoadErrors.extract(handle);
+        if (!ExpandPrefab(root))
+        {
+            const bool refused = m_PrefabLoadErrors.erase(handle) != 0;
+            if (priorError)
+                m_PrefabLoadErrors.insert(std::move(priorError));
+            if (refused)
+            {
+                changes.swap(previous);
+                return;
+            }
+            PruneEmptyOverrides(changes);
+        }
         PublishNestedOverrides(root);
-        ExpandPrefab(root);
+    }
+    void Scene::SetPrefabNodeRemoved(Entity root, const std::string& key, bool removed)
+    {
+        EditPrefabOverrides(root, [&](auto& changes) { changes[key].Removed = removed; });
     }
     void Scene::ClearPrefabOverride(Entity root, const std::string& key)
     {
-        CapturePrefabOverrides();
-        auto& instance = root.GetComponent<PrefabInstanceComponent>();
-        instance.Overrides.erase(key);
-        PublishNestedOverrides(root);
-        ExpandPrefab(root);
+        EditPrefabOverrides(root, [&](auto& changes) { changes.erase(key); });
+    }
+    void Scene::RestorePrefabNodes(Entity root)
+    {
+        EditPrefabOverrides(root, [](auto& changes) {
+            for (auto& [key, change] : changes)
+                change.Removed = false;
+        });
+    }
+    void Scene::ClearPrefabOverrides(Entity root)
+    {
+        EditPrefabOverrides(root, [](auto& changes) { changes.clear(); });
     }
 
     void Scene::ChildBounds::Set(entt::entity child, const Bounds& bounds)

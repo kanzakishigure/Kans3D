@@ -2684,6 +2684,9 @@ namespace Kans
             if (entity.HasComponent<PrefabAttachmentComponent>())
             {
                 const auto& attachment           = entity.GetComponent<PrefabAttachmentComponent>();
+                // A clipboard includes the live hierarchy. A scene rebuilds the missing parts.
+                if (!clipboard)
+                    node["Parent"] = uint64_t(Scene::PrefabEntityUUID(attachment.Instance, attachment.NodeKey));
                 node["PrefabParent"]["Instance"] = uint64_t(attachment.Instance);
                 node["PrefabParent"]["Node"]     = attachment.NodeKey;
                 for (auto ancestor : attachment.Ancestors)
@@ -2983,13 +2986,9 @@ namespace Kans
             {
                 Entity entity {handle, m_Scene.get()};
                 Entity parent = m_Scene->GetParent(entity);
-                if (!entity.HasComponent<PrefabOwnedComponent>() && parent &&
-                    parent.HasComponent<PrefabOwnedComponent>())
-                {
-                    if (!entity.HasComponent<PrefabAttachmentComponent>())
-                        entity.AddComponent<PrefabAttachmentComponent>();
-                    entity.GetComponent<PrefabAttachmentComponent>() = m_Scene->PrefabAttachment(parent);
-                }
+                if (!entity.HasComponent<PrefabOwnedComponent>() && !entity.HasComponent<PrefabAttachmentComponent>() &&
+                    parent && parent.HasComponent<PrefabOwnedComponent>())
+                    entity.AddComponent<PrefabAttachmentComponent>(m_Scene->PrefabAttachment(parent));
             }
             if (!m_Scene->m_Registry.view<NativeScriptComponent>().empty())
                 return AssetError {AssetErrorCode::NotImplemented,

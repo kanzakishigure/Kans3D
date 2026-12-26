@@ -124,6 +124,14 @@ namespace Kans
         auto& animator    = registry.Register<AnimatorComponent>("Animator", ICON_FA_PERSON_RUNNING, "Animation");
         animator.IconRank = 4;
         animator.Add      = {};
+        animator.CanRemove = [](Entity e) {
+            if (!e.HasComponent<PrefabInstanceComponent>() || e.HasComponent<IKComponent>() ||
+                e.HasComponent<ShapeKeysComponent>())
+                return true;
+            const auto& prefab = e.GetComponent<PrefabInstanceComponent>();
+            return !prefab.GeneratedAnimatorSkeleton.IsValid() &&
+                   (!prefab.Source || !prefab.Source->GetMeshData().Skeleton.IsValid());
+        };
         animator.Reset    = {};
         animator.Copy     = {};
         animator.Paste    = {};

@@ -98,6 +98,8 @@ namespace Kans
                        const std::map<std::string, PrefabNodeOverride>& b);
 
     class Scene;
+    // Compare card values without copying the hierarchy or expanded prefab caches.
+    EntitySnapshot CaptureComponentValues(Entity entity);
     EntitySnapshot CaptureEntity(const Scene& scene, UUID id);
 
     struct SceneSnapshot

@@ -1,11 +1,13 @@
 #include "kspch.h"
 #include "SceneClipboard.h"
 #include "Kans3D/Script/ScriptReferences.h"
+#include <algorithm>
 #include <functional>
 #include <set>
 #include <yaml-cpp/yaml.h>
 #include "SceneSerializer.h"
 #include "ComponentRegistry.h"
+#include "PrefabReferences.h"
 #include "SceneAssetReferences.h"
 
 namespace Kans
@@ -224,9 +226,17 @@ namespace Kans::SceneClipboard
             if (copy.HasComponent<PrefabOwnedComponent>() &&
                 !included.count(copy.GetComponent<PrefabOwnedComponent>().Instance))
                 copy.RemoveComponent<PrefabOwnedComponent>();
-            if (copy.HasComponent<PrefabAttachmentComponent>() &&
-                !included.count(copy.GetComponent<PrefabAttachmentComponent>().Instance))
-                copy.RemoveComponent<PrefabAttachmentComponent>();
+            if (copy.HasComponent<PrefabAttachmentComponent>())
+            {
+                // An absent instance can leave an attached child under a copied ancestor.
+                // Only discard the part of its owner chain above the copied forest.
+                auto& link      = copy.GetComponent<PrefabAttachmentComponent>();
+                auto& ancestors = link.Ancestors;
+                ancestors.erase(ancestors.begin(),
+                                std::find_if(ancestors.begin(), ancestors.end(), [&](UUID id) { return included.count(id); }));
+                if (ancestors.empty() && !included.count(link.Instance))
+                    copy.RemoveComponent<PrefabAttachmentComponent>();
+            }
         }
         SceneClipboardAccess::FinishCopy(scratch, scene, ordered);
         YAML::Emitter out;
@@ -237,7 +247,25 @@ namespace Kans::SceneClipboard
         SceneSerializer serializer(nullptr);
         for (auto entity : Ordered(scratch))
             serializer.SerializeEntity(out, entity, true);
-        out << YAML::EndSeq << YAML::EndMap;
+        out << YAML::EndSeq;
+        // The receiving scene may have no model loaded. Carry only the owner
+        // and key for parts hidden by a removal, in parent-before-child order.
+        bool hidden = false;
+        for (auto entity : ordered)
+            if (entity.HasComponent<PrefabInstanceComponent>() &&
+                (!entity.HasComponent<PrefabOwnedComponent>() ||
+                 !included.count(entity.GetComponent<PrefabOwnedComponent>().Instance)))
+                VisitPrefabPartKeys(scene, entity, [&](UUID owner, const std::string& key) {
+                    if (included.count(Scene::PrefabEntityUUID(owner, key)))
+                        return;
+                    if (!hidden)
+                        out << YAML::Key << "HiddenParts" << YAML::Value << YAML::BeginSeq;
+                    hidden = true;
+                    out << YAML::Flow << YAML::BeginSeq << uint64_t(owner) << key << YAML::EndSeq;
+                });
+        if (hidden)
+            out << YAML::EndSeq;
+        out << YAML::EndMap;
         Require(out.good(), "Could not encode the selection.");
         Require(out.size() < MaxBytes, "The selection exceeds the 64 MiB clipboard limit.");
         return std::string(out.c_str()) + '\n';
@@ -264,7 +292,9 @@ namespace Kans::SceneClipboard
                 return AssetError {AssetErrorCode::UnsupportedVersion,
                                    "Unsupported Kans clipboard version: " + version.substr(0, 2048)};
             Require(IsClipboardText(text), "Invalid clipboard header");
-            Require(root.size() == 3 && root["Scene"] && root["Entities"], "Invalid clipboard fields");
+            const YAML::Node hidden = std::as_const(root)["HiddenParts"];
+            Require(root.size() == (hidden ? 4u : 3u) && root["Scene"] && root["Entities"], "Invalid clipboard fields");
+            Require(!hidden || hidden.IsSequence(), "Invalid hidden prefab parts");
             auto nodes = root["Entities"];
             Require(nodes.IsSequence() && nodes.size() <= 65536, "Invalid clipboard entities");
             std::map<uint64_t, YAML::Node> byID;
@@ -336,6 +366,57 @@ namespace Kans::SceneClipboard
                     {
                         allocated = false;
                         break;
+                    }
+                if (!allocated)
+                    continue;
+
+                // Removed parts have no entity row. Reserve their future IDs before
+                // resolving references, including script slots and parked children.
+                auto reservePart = [&](UUID original, UUID copy) {
+                    const auto [entry, added] = remap.emplace(original, copy);
+                    if (!added)
+                        Require(entry->second == uint64_t(copy), "Conflicting prefab identities in the clipboard.");
+                    else if (!used.insert(copy).second || scene.GetEntityByUUID(copy))
+                        allocated = false;
+                };
+                auto overrides = [&](auto&& self, const YAML::Node& list, UUID original, UUID copy, unsigned depth) -> void {
+                    Require(depth <= 64 && list.IsSequence() && list.size() <= 65536, "Invalid prefab overrides");
+                    for (const YAML::Node change : list)
+                    {
+                        const auto key    = change["Node"].as<std::string>();
+                        const auto source = Scene::PrefabEntityUUID(original, key);
+                        const auto target = Scene::PrefabEntityUUID(copy, key);
+                        reservePart(source, target);
+                        if (const YAML::Node nested = change["Nested"])
+                            self(self, nested, source, target, depth + 1);
+                    }
+                };
+                for (const auto& [id, node] : byID)
+                    if (const YAML::Node prefab = node["PrefabInstanceComponent"])
+                    {
+                        const UUID copy = remap.at(id);
+                        if (const YAML::Node list = prefab["Overrides"])
+                            overrides(overrides, list, id, copy, 0);
+                    }
+                if (hidden)
+                    for (const YAML::Node part : hidden)
+                    {
+                        Require(part.IsSequence() && part.size() == 2, "Invalid hidden prefab part");
+                        const auto owner = part[0].as<uint64_t>();
+                        const auto key = part[1].as<std::string>();
+                        Require(remap.count(owner) && !key.empty() && key.size() <= 4096,
+                                "Invalid hidden prefab part owner or key");
+                        reservePart(Scene::PrefabEntityUUID(owner, key), Scene::PrefabEntityUUID(remap.at(owner), key));
+                    }
+                for (const auto& [id, node] : byID)
+                    if (const YAML::Node link = node["PrefabParent"])
+                    {
+                        const auto owner = link["Instance"].as<uint64_t>();
+                        Require(remap.count(owner), "Load the parent prefab before pasting this child.");
+                        for (const YAML::Node ancestor : link["Ancestors"])
+                            Require(remap.count(ancestor.as<uint64_t>()), "Load the parent prefab before pasting this child.");
+                        const auto key = link["Node"].as<std::string>();
+                        reservePart(Scene::PrefabEntityUUID(owner, key), Scene::PrefabEntityUUID(remap.at(owner), key));
                     }
             }
             Require(allocated, "Could not allocate clipboard identities");

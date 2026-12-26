@@ -248,14 +248,12 @@ namespace Kans
                a.Entities == b.Entities;
     }
 
-    EntitySnapshot CaptureEntity(const Scene& scene, UUID id)
+    EntitySnapshot CaptureComponentValues(Entity entity)
     {
-        auto entity = scene.GetEntityByUUID(id);
         EntitySnapshot item;
-        item.ID           = id;
+        item.ID           = entity.GetUUID();
         item.Tag          = entity.GetComponent<TagComponent>().Tag;
         item.Transform    = entity.GetComponent<TransformComponent>();
-        item.Relationship = entity.GetComponent<RelationshipComponent>();
         Kans::Capture(entity, item.Camera);
         Kans::Capture(entity, item.Text);
         Kans::Capture(entity, item.UIScreen);
@@ -263,7 +261,6 @@ namespace Kans
         Kans::Capture(entity, item.Sprite);
         Kans::Capture(entity, item.Model);
         Kans::Capture(entity, item.Editable);
-        Kans::Capture(entity, item.Prefab);
         Kans::Capture(entity, item.Animator);
         Kans::Capture(entity, item.Timeline);
         Kans::Capture(entity, item.Video);
@@ -279,32 +276,6 @@ namespace Kans
         Kans::Capture(entity, item.AudioListener);
         Kans::Capture(entity, item.MusicSet);
         Kans::Capture(entity, item.AudioReverbZone);
-        Kans::Capture(entity, item.PrefabParent);
-        if (item.Prefab)
-        {
-            if (item.Animator && item.Prefab->IsGeneratedAnimator(*item.Animator))
-                item.Animator.reset();
-            item.Prefab->Expanded = false;
-            item.Prefab->Nodes.clear();
-        }
-        const auto parent = scene.GetParent(entity);
-        if (parent && parent.HasComponent<PrefabOwnedComponent>())
-            item.PrefabParent = scene.PrefabAttachment(parent);
-        // Attachments wait under the instance root while its products load.
-        // Capture their authored parent, independent of that temporary hierarchy.
-        if (item.PrefabParent)
-            item.Relationship.Parent = Scene::PrefabEntityUUID(item.PrefabParent->Instance, item.PrefabParent->NodeKey);
-        auto& children = item.Relationship.Children;
-        children.erase(std::remove_if(children.begin(),
-                                      children.end(),
-                                      [&](UUID child) {
-                                          auto e = scene.GetEntityByUUID(child);
-                                          return e &&
-                                                 (e.HasComponent<PrefabOwnedComponent>() ||
-                                                  (e.HasComponent<PrefabAttachmentComponent>() &&
-                                                   e.GetComponent<PrefabAttachmentComponent>().Instance == id));
-                                      }),
-                       children.end());
         Kans::Capture(entity, item.DirLight);
         Kans::Capture(entity, item.PointLight);
         Kans::Capture(entity, item.ReflectionProbe);
@@ -334,6 +305,39 @@ namespace Kans
         for (const auto& entry : ComponentRegistry::Runtime().Entries())
             if (entry.Serialize && entry.Has(entity))
                 item.PluginComponents.emplace(entry.Name, entry.Serialize(entity));
+        return item;
+    }
+
+    EntitySnapshot CaptureEntity(const Scene& scene, UUID id)
+    {
+        auto entity = scene.GetEntityByUUID(id);
+        auto item = CaptureComponentValues(entity);
+        item.Relationship = entity.GetComponent<RelationshipComponent>();
+        Kans::Capture(entity, item.Prefab);
+        Kans::Capture(entity, item.PrefabParent);
+        if (item.Prefab)
+        {
+            if (item.Animator && item.Prefab->IsGeneratedAnimator(*item.Animator))
+                item.Animator.reset();
+            item.Prefab->Expanded = false;
+            item.Prefab->Nodes.clear();
+        }
+        const auto parent = scene.GetParent(entity);
+        if (!item.PrefabParent && parent && parent.HasComponent<PrefabOwnedComponent>())
+            item.PrefabParent = scene.PrefabAttachment(parent);
+        // Attachments wait under the instance root while its products load.
+        // Capture their authored parent, independent of that temporary hierarchy.
+        if (item.PrefabParent)
+            item.Relationship.Parent = Scene::PrefabEntityUUID(item.PrefabParent->Instance, item.PrefabParent->NodeKey);
+        auto& children = item.Relationship.Children;
+        children.erase(std::remove_if(children.begin(),
+                                      children.end(),
+                                      [&](UUID child) {
+                                          auto e = scene.GetEntityByUUID(child);
+                                          return e && (e.HasComponent<PrefabOwnedComponent>() ||
+                                                       e.HasComponent<PrefabAttachmentComponent>());
+                                      }),
+                       children.end());
         return item;
     }
 

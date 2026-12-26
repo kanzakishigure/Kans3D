@@ -409,6 +409,16 @@ namespace Kans
 
         void OmitSurvivors(Scene& scene, SceneSnapshot& data)
         {
+            // Generated parents are absent from snapshots. Follow attachment
+            // edges alongside ordinary children, including attached instances.
+            std::unordered_map<UUID, std::vector<UUID>> attachments;
+            for (const auto& item : data.Entities)
+                if (const auto& link = item.PrefabParent)
+                {
+                    attachments[link->Instance].push_back(item.ID);
+                    for (auto ancestor : link->Ancestors)
+                        attachments[ancestor].push_back(item.ID);
+                }
             std::unordered_set<UUID> omitted;
             auto                     omit = [&](auto&& self, UUID id) -> void {
                 if (!omitted.insert(id).second)
@@ -416,16 +426,15 @@ namespace Kans
                 if (auto* item = data.Find(id))
                     for (auto child : item->Relationship.Children)
                         self(self, child);
+                if (auto found = attachments.find(id); found != attachments.end())
+                    for (auto child : found->second)
+                        self(self, child);
             };
             for (auto& item : data.Entities)
                 if (scene.IsPersistent(scene.GetEntityByUUID(item.ID)))
                     omit(omit, item.ID);
             if (omitted.empty())
                 return;
-            // Authored attachments of generated prefab nodes are stored separately.
-            for (const auto& item : data.Entities)
-                if (item.PrefabParent && omitted.count(item.PrefabParent->Instance))
-                    omit(omit, item.ID);
             auto prune = [&](auto& ids) {
                 ids.erase(std::remove_if(ids.begin(), ids.end(), [&](UUID id) { return omitted.count(id); }),
                           ids.end());

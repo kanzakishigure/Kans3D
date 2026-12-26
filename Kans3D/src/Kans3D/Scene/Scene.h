@@ -254,6 +254,9 @@ namespace Kans
         void   SetPrefabMaterialOverride(Entity root, const std::string& key, uint32_t slot, AssetID material);
         void   SetPrefabNodeRemoved(Entity root, const std::string& key, bool removed);
         void   ClearPrefabOverride(Entity root, const std::string& key);
+        void   RestorePrefabNodes(Entity root);
+        void   ClearPrefabOverrides(Entity root);
+        uint64_t GetPrefabExpansionCount() const { return m_PrefabExpansion; }
         Bounds GetWorldBounds(Entity entity) const;
         // CPU-only pre-placement bounds; empty until the prefab/meshes are ready.
         Bounds                        GetPrefabBounds(AssetID prefab, const glm::mat4& transform = glm::mat4(1));
@@ -538,6 +541,8 @@ namespace Kans
         void                                 OnTransformChanged(entt::registry&, entt::entity entity);
         void OnPrefabRemoved(entt::registry&, entt::entity);
         void PublishNestedOverrides(Entity root);
+        template<class Edit>
+        void EditPrefabOverrides(Entity root, Edit edit);
         void                                 OnPrefabChanged(entt::registry&, entt::entity entity);
         void                                 DirtySubtree(Entity entity);
         void                                 DirtyBounds(Entity entity);

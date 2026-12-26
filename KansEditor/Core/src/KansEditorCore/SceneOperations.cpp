@@ -905,8 +905,11 @@ namespace Kans
         {
             UUID               Parent = 0, Before = 0;
             TransformComponent Transform;
+            std::optional<PrefabAttachmentComponent> Attachment;
             Location(Scene& scene, Entity e) : Transform(e.GetComponent<TransformComponent>())
             {
+                if (e.HasComponent<PrefabAttachmentComponent>())
+                    Attachment = e.GetComponent<PrefabAttachmentComponent>();
                 auto parent = scene.GetParent(e);
                 if (parent)
                     Parent = parent.GetUUID();
@@ -919,14 +922,32 @@ namespace Kans
                         Before = *it;
                 }
             }
+            void Restore(Scene& scene, Entity item) const
+            {
+                auto parent = scene.GetEntityByUUID(Parent);
+                if (Attachment)
+                {
+                    parent = scene.GetEntityByUUID(Scene::PrefabEntityUUID(Attachment->Instance, Attachment->NodeKey));
+                    if (!parent)
+                        parent = scene.PendingPrefabParent(*Attachment);
+                }
+                Require((!Parent || parent) && scene.SetParent(item, parent, scene.GetEntityByUUID(Before), false),
+                        "Cannot restore the previous parent");
+                if (Attachment)
+                {
+                    if (item.HasComponent<PrefabAttachmentComponent>())
+                        item.SetComponent(*Attachment);
+                    else
+                        item.AddComponent<PrefabAttachmentComponent>(*Attachment);
+                }
+            }
         };
         Change RememberMove(Scene& scene, Entity e)
         {
             return [id = e.GetUUID(), location = Location(scene, e)](Scene& current) mutable {
                 auto     item = current.GetEntityByUUID(id);
                 Location other(current, item);
-                current.SetParent(
-                    item, current.GetEntityByUUID(location.Parent), current.GetEntityByUUID(location.Before), false);
+                location.Restore(current, item);
                 item.SetComponent(location.Transform);
                 location = other;
             };
@@ -974,8 +995,7 @@ namespace Kans
                 current.AppendSnapshot(branch);
                 auto live = current.GetEntityByUUID(id);
                 if (where.Parent || where.Before)
-                    current.SetParent(
-                        live, current.GetEntityByUUID(where.Parent), current.GetEntityByUUID(where.Before), false);
+                    where.Restore(current, live);
                 branch.Entities.clear();
             };
         }
@@ -1320,6 +1340,8 @@ namespace Kans
                 Require(e.GetComponent<PrefabInstanceComponent>().Overrides.count(nodeKey) != 0,
                         "Unknown override key");
                 scene.ClearPrefabOverride(e, nodeKey);
+                Require(!e.GetComponent<PrefabInstanceComponent>().Overrides.count(nodeKey),
+                        "Cannot restore this part. Another entity uses its ID.");
                 return {{"old", previous}, {"new", values()}};
             }
             if (op == "read" || op == "write" || op == "insert" || op == "erase" || op == "reorder")
@@ -1627,6 +1649,7 @@ namespace Kans
             }
             else if (op == "move")
             {
+                Require(!e.HasComponent<PrefabOwnedComponent>(), "The prefab sets this part's parent.");
                 if (journal)
                 {
                     if (auto parent = scene.GetParent(e))
@@ -2332,6 +2355,10 @@ namespace Kans
         if (definition["access"] == "read" && !ProjectPath(name, args))
             return Execute(scene, name, args);
         auto local = [](const std::string& op, const J& a) {
+            // Unpacking also changes ownership and attachments below the root.
+            // Snapshot the entire operation, including any surrounding batch.
+            if (op == "remove" && a.value("component", "") == "PrefabInstanceComponent")
+                return false;
             if (ProjectPath(op, a))
                 return true;
             if (op == "create" || op == "place" || op == "delete" || op == "duplicate" || op == "move")

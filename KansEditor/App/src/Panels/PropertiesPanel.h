@@ -41,7 +41,7 @@ namespace Kans
         std::function<std::string(const std::string&, uint64_t)> NewScript;
         std::function<void(const std::filesystem::path&)> DropScript;
         std::function<std::vector<std::string>()>         ScriptClasses;
-        void Draw(uint64_t assetListingGeneration = 0);
+        bool Draw(uint64_t assetListingGeneration = 0);
         // A picker can apply an import long after the input that requested it.
         bool ConsumeDeferredEdit() { return std::exchange(m_DeferredEdit, false); }
         void ClearPendingPicks();

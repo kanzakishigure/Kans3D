@@ -88,8 +88,16 @@ namespace Kans
         const auto row = [&](auto&& self, const YAML::Node& node) -> void {
             if (!node || !node.IsMap())
                 return;
+            // Each plugin serializes its own YAML or JSON document into a string.
+            if (const YAML::Node plugins = node["PluginComponents"]; plugins && plugins.IsMap())
+                for (const auto& entry : plugins)
+                {
+                    const YAML::Node payload = entry.second.IsScalar() ? YAML::Load(entry.second.Scalar()) : entry.second;
+                    ValidateSceneGraph(payload);
+                    field(field, payload, "*");
+                }
             for (auto path : {
-                     "PluginComponents.*", "MeshComponent.Mesh", "MeshComponent.Materials",
+                     "MeshComponent.Mesh", "MeshComponent.Materials",
                      "EditableMeshComponent.Materials",
                      "PrefabInstanceComponent.Prefab", "TextComponent.Font", "SpriteRendererComponent.TextureAsset",
                      "UIScreenComponent.UI", "UIWorldComponent.UI", "UIScreen.UI", "UIWorld.UI",

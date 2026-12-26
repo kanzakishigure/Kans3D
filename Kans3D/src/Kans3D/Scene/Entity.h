@@ -35,7 +35,7 @@ namespace Kans
             if constexpr (AllComponents::Contains<T>)
                 m_Scene->OnComponentAdd<T>(*this, component);
             else
-                m_Scene->OnPhysicsPrefabChanged(m_Scene->m_Registry, m_EntityHandle);
+                QueuePrefabEdit();
             return component;
         }
 
@@ -69,7 +69,7 @@ namespace Kans
             else
                 m_Scene->m_Registry.patch<T>(m_EntityHandle, std::forward<F>(edit));
             if constexpr (!AllComponents::Contains<T>)
-                m_Scene->OnPhysicsPrefabChanged(m_Scene->m_Registry, m_EntityHandle);
+                QueuePrefabEdit();
         }
         template<typename T>
         void SetComponent(const T& value)
@@ -115,9 +115,10 @@ namespace Kans
                 CORE_ASSERT(HasComponent<T>(), "Entity don't Have component ");
                 m_Scene->m_Registry.remove<T>(m_EntityHandle);
                 if constexpr (!AllComponents::Contains<T>)
-                    m_Scene->OnPhysicsPrefabChanged(m_Scene->m_Registry, m_EntityHandle);
+                    QueuePrefabEdit();
             }
         }
+        void QueuePrefabEdit() const { m_Scene->OnPhysicsPrefabChanged(m_Scene->m_Registry, m_EntityHandle); }
         UUID GetUUID() const { return GetComponent<IDComponent>().ID; }
 
         operator bool() const { return (m_EntityHandle != entt::null) && m_Scene; }

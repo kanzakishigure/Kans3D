@@ -51,7 +51,9 @@ namespace Kans::ComponentEditors
         {
             const char* names[]  = {"Movable", "Static"};
             int         mobility = int(entity.GetComponent<PrefabInstanceComponent>().SceneryMobility);
-            if (PropertyGrid::Combo("Prefab scenery", names, 2, mobility))
+            if (entity.HasComponent<PrefabOwnedComponent>())
+                PropertyGrid::Text("Prefab scenery", "Set this on the parent prefab.", true);
+            else if (PropertyGrid::Combo("Prefab scenery", names, 2, mobility))
                 entity.PatchComponent<PrefabInstanceComponent>(
                     [&](auto& c) { c.SceneryMobility = Mobility(mobility); });
         }

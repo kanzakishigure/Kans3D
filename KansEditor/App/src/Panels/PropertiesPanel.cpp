@@ -16,6 +16,7 @@
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 #include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Scene/SceneSnapshot.h"
 #include "Components/ComponentEditors.h"
 #include "KansEditorCore/Panels/HierarchyVisibility.h"
 #include "UI/BloomSettingsWidget.h"
@@ -60,7 +61,7 @@ namespace Kans
 
     // ---------------------------------------------------------------------- layout
 
-    void PropertiesPanel::Draw(uint64_t assetListingGeneration)
+    bool PropertiesPanel::Draw(uint64_t assetListingGeneration)
     {
         // Rows set the hover again while drawn; pinned and isolated rows belong to one entity.
         m_HoveredSlot.clear();
@@ -78,9 +79,21 @@ namespace Kans
         DrawSearch();
         PropertyGrid::SetFilter(m_Search, m_ModifiedOnly);
         PropertyGrid::SetSubject(uint64_t(owner));
+        bool edited = false;
         if (ImGui::BeginChild("##Cards", {0, 0}, ImGuiChildFlags_None))
         {
+            // Cards (including plugins) can edit a reference in place. Compare authored
+            // values once per panel, even for changes delivered after an asset pick.
+            std::optional<EntitySnapshot> before;
+            if (selected && selected.HasComponent<PrefabOwnedComponent>())
+                before = CaptureComponentValues(selected);
             DrawContents(assetListingGeneration);
+            if (before && GetScene() && GetScene()->GetEntityByUUID(owner) == selected &&
+                !(*before == CaptureComponentValues(selected)))
+            {
+                selected.QueuePrefabEdit();
+                edited = true;
+            }
             if (PropertyGrid::IsFiltering() && !PropertyGrid::HasMatches())
                 ImGui::TextDisabled("No properties match");
         }
@@ -100,6 +113,7 @@ namespace Kans
         }
         PropertyGrid::ClearSubject();
         PropertyGrid::ClearFilter();
+        return edited;
     }
 
     void PropertiesPanel::DrawSearch()
@@ -634,7 +648,9 @@ namespace Kans
                     remove = true;
                 }
             }
-            if (!any && !removable)
+            if (!removable && component.Type == typeid(AnimatorComponent))
+                ImGui::TextDisabled("This model needs its Animator.");
+            else if (!any && !removable)
                 ImGui::TextDisabled("No actions");
         };
         if (PropertyGrid::BeginCard(component.Name.c_str(), component.Icon, component.Name.c_str(), options))

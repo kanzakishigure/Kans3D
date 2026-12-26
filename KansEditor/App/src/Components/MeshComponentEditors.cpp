@@ -85,13 +85,10 @@ namespace Kans::ComponentEditors
                                       (removed > 1 ? "s" : ""))
                                          .c_str(),
                                      {-FLT_MIN, 0.0f}))
-            for (const auto& [key, change] : std::map(instance.Overrides))
-                if (change.Removed)
-                    scene->SetPrefabNodeRemoved(root, key, false);
+            scene->RestorePrefabNodes(root);
         if (!instance.Overrides.empty() &&
             ImGui::Button(ICON_FA_ROTATE_RIGHT "  Revert all overrides", {-FLT_MIN, 0.0f}))
-            for (const auto& [key, change] : std::map(instance.Overrides))
-                scene->ClearPrefabOverride(root, key);
+            scene->ClearPrefabOverrides(root);
     }
 
     void DrawMeshMaterials(Entity                               entity,
