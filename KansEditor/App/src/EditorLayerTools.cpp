@@ -313,6 +313,21 @@ namespace Kans
                 EditorLink::Authorize(user.Access, !read, false, false, 0, elapsed);
                 if (!read && (m_SceneOpen.IsOpening() || m_OpeningScene || m_TimelinePanel.IsPreviewing()))
                     throw std::runtime_error("Scene busy");
+                // Poll publishes the registry on the editor thread. Retry before resolving
+                // any names or starting an undo step, including for a whole placement batch.
+                const bool placesModel =
+                    op == "place" || (op == "batch" && args.contains("steps") &&
+                                      std::any_of(args.at("steps").begin(), args.at("steps").end(), [](const J& step) {
+                                          return step.is_object() && step.value("op", "") == "place";
+                                      }));
+                if (m_AssetImports && (placesModel || op == "assets_import" || op == "assets_list"))
+                {
+                    auto snapshot = m_AssetImports->GetSnapshot();
+                    if (auto* error = std::get_if<AssetError>(&snapshot))
+                        throw std::runtime_error(error->Message);
+                    if (std::get<EditorAssetImportSnapshot>(snapshot).State == EditorAssetImportState::Building)
+                        return J(J::value_t::discarded);
+                }
                 auto selected = m_HierarchyPanel.GetSelected();
                 auto entity   = [&](const J& input) {
                     auto key = input.at("entity").get<std::string>();
@@ -477,6 +492,9 @@ namespace Kans
                 {
                     if (!m_AssetImports)
                         throw std::runtime_error("Asset service unavailable");
+                    auto refreshed = m_AssetImports->RefreshSources();
+                    if (auto* error = std::get_if<AssetError>(&refreshed))
+                        throw std::runtime_error(error->Message);
                     AssetBuildOptions options;
                     options.Target         = EditorAssetTarget;
                     options.Force          = args.value("force", false);
@@ -518,10 +536,28 @@ namespace Kans
                         if (!m_Viewport || !m_Assets)
                             throw std::runtime_error("Game renderer unavailable");
                         // Draw the current pose, VFX and script-owned UI into a private target.
-                        result = SceneQueries::Render(scene, *m_Assets,
-                            {{"size", dimensions}, {"out", path.generic_u8string()}, {"time", 0},
-                             {"frames", 1}, {"snapshotOnly", true}, {"snapshotTime", m_Play.GetPlayTime()}},
-                            m_Viewport->GetRenderer()->GetDevice(), true);
+                        std::optional<std::map<SourceAssetID, std::string>> paths;
+                        auto                                                sourcePath = [&](SourceAssetID id) {
+                            if (!paths && m_AssetImports)
+                            {
+                                paths.emplace();
+                                for (const auto& source : m_AssetImports->GetKnownSources())
+                                    paths->emplace(source.sourceAssetID, source.Path.ToString());
+                            }
+                            return paths && paths->count(id) ? paths->at(id) : std::string {};
+                        };
+                        result = SceneQueries::Render(scene,
+                                                      *m_Assets,
+                                                      {{"size", dimensions},
+                                                       {"out", path.generic_u8string()},
+                                                       {"time", 0},
+                                                       {"strictRayMaterials", args.value("strictRayMaterials", false)},
+                                                       {"frames", 1},
+                                                       {"snapshotOnly", true},
+                                                       {"snapshotTime", m_Play.GetPlayTime()}},
+                                                      m_Viewport->GetRenderer()->GetDevice(),
+                                                      true,
+                                                      sourcePath);
                     }
                     else if (m_ToolCapture)
                         result["path"] = m_ToolCapture(panel).generic_u8string();
@@ -775,7 +811,8 @@ namespace Kans
                     }
                     else if (path.empty() || args.contains("scene"))
                         throw std::runtime_error("Save the current named scene only");
-                    auto status = op == "open" ? OpenScene(path) : SaveScene(path);
+                    // Answer only after decoding succeeds. A failed open leaves the current scene selected.
+                    auto status = op == "open" ? OpenScene(path, false) : SaveScene(path);
                     if (auto* error = std::get_if<AssetError>(&status))
                         throw std::runtime_error(error->Message);
                     result["scene"] = path.generic_u8string();

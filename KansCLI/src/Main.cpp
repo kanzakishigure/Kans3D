@@ -156,7 +156,8 @@ namespace Kans::CLI
                     for (const auto& entry : SceneOperations::Catalog())
                         if (entry.at("name") == operation && entry.at("access") == "run" && Access != OperationAccess::Run)
                             throw std::invalid_argument(operation + " requires --access run");
-                    if (operation == "capture" && (!Link || args.contains("size") || args.contains("out") || args.contains("times")))
+                    if (operation == "capture" && (!Link || args.contains("size") || args.contains("out") ||
+                                                   args.contains("strictRayMaterials") || args.contains("times")))
                     {
                         if (args.contains("panel"))
                             throw std::invalid_argument("Panel capture requires the editor without game view options");
@@ -191,16 +192,21 @@ namespace Kans::CLI
                                     file.parent_path() / fs::u8path(file.stem().u8string() + "-" + std::to_string(shots.size()) + ".png");
                                 Json request = {{"scene", "@open"}, {"size", args.value("size", "1280x720")},
                                                 {"time", 0}, {"out", path.generic_u8string()}};
+                                request["strictRayMaterials"] = args.value("strictRayMaterials", false);
                                 CheckArguments(Definition(Tool::RenderFrame), request);
                                 request["snapshotOnly"] = true;
                                 request["snapshotTime"] = current.at("time");
-                                auto shot = Link ? Link->Call("capture", {{"size", request.at("size")},
-                                                                          {"out", fs::absolute(path).generic_u8string()}},
-                                                             Access == OperationAccess::Read)
-                                                 : Invoke(Tool::RenderFrame, request);
+                                auto shot = Link ? Link->Call("capture",
+                                                              {{"size", request.at("size")},
+                                                               {"strictRayMaterials", request.at("strictRayMaterials")},
+                                                               {"out", fs::absolute(path).generic_u8string()}},
+                                                              Access == OperationAccess::Read) :
+                                                   Invoke(Tool::RenderFrame, request);
                                 if (shot.contains("error"))
                                     throw std::runtime_error(shot.at("error").dump());
                                 Json picture = {{"path", shot.at("path")}, {"time", shot.at("time")}};
+                                if (shot.contains("warnings"))
+                                    picture["warnings"] = shot.at("warnings");
                                 if (shot.contains("timing_ms"))
                                     picture["timing_ms"] = shot.at("timing_ms");
                                 shots.push_back(std::move(picture));

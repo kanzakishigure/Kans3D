@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Backend.h"
+#include "DeviceLost.h"
 #include "Vulkan/VulkanDevice.h"
 #include "Vulkan/VulkanPresentation.h"
 #include <charconv>
@@ -176,7 +177,7 @@ namespace Kans::RenderHardware
     void ShutdownDevice()
     {
         if (Shared)
-            Shared->WaitIdle();
+            WaitForShutdown(*Shared);
         Shared.reset();
         Surface = nullptr;
     }

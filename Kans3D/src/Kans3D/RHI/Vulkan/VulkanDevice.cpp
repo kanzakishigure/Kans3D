@@ -175,6 +175,7 @@ namespace Kans::RenderHardware
             std::string                            PendingPassNames;
             VkResult                               InjectedSubmitFailure = VK_SUCCESS;
             std::string                            SubmitError;
+            bool                                   LostOnSubmit = false;
             State(const DeviceDesc& desc, const VulkanDeviceOptions& options) :
                 Native(options), Frames(desc.FramesInFlight)
             {
@@ -269,6 +270,8 @@ namespace Kans::RenderHardware
             }
             void CheckQueue() const
             {
+                if (LostOnSubmit)
+                    throw DeviceLost(SubmitError);
                 if (!SubmitError.empty())
                     throw std::runtime_error(SubmitError);
             }
@@ -322,8 +325,9 @@ namespace Kans::RenderHardware
                     Native.TrackSubmit({fence, wait.semaphore, wait.value, fence ? "frame: " + PendingPassNames : PendingPassNames});
                 else
                 {
+                    LostOnSubmit = result == VK_ERROR_DEVICE_LOST;
                     SubmitError = fmt::format("Vulkan queue submit failed{} ({})",
-                                              result == VK_ERROR_DEVICE_LOST ? " with VK_ERROR_DEVICE_LOST" : "",
+                                              LostOnSubmit ? " with VK_ERROR_DEVICE_LOST" : "",
                                               int(result));
                     if (!PendingPassNames.empty())
                         SubmitError += ". Batch passes: " + PendingPassNames;
@@ -3996,6 +4000,7 @@ namespace Kans::RenderHardware
     double PrepareVulkanHeadlessFrame(Device& device)
     {
         const auto owner = dynamic_cast<VKDevice&>(device).GetOwner();
+        owner->CheckQueue();
         Require(owner->Native.Options.AsynchronousHeadlessFrames && !owner->InFrame,
                 "Preparing a headless slot requires a headless frame device between frames");
         return owner->PrepareFrameSlot(true);

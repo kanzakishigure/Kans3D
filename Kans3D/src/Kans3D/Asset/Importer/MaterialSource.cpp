@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Core/Utilities/YamlFields.h"
 #include "MaterialSource.h"
 #include <cmath>
 #include <cstdio>
@@ -212,23 +213,9 @@ namespace Kans
             auto documents = YAML::LoadAll(text);
             if (documents.size() != 1 || !documents.front().IsMap())
                 return Invalid("requires one YAML mapping");
-            const auto            root = documents.front();
-            std::set<std::string> fields;
-            for (const auto& entry : root)
-            {
-                const auto field = entry.first.as<std::string>();
-                if (!fields.insert(field).second || !std::set<std::string> {"magic",
-                                                                            "version",
-                                                                            "name",
-                                                                            "shader",
-                                                                            "parent",
-                                                                            "parameters",
-                                                                            "textures",
-                                                                            "render",
-                                                                            "disabled_passes"}
-                                                         .count(field))
-                    return Invalid("unknown or duplicate field '" + field + "'");
-            }
+            const auto root = documents.front();
+            YamlFields::Check(root, {"magic", "version", "name", "shader", "parent", "parameters", "textures",
+                                     "render", "disabled_passes"});
             if (!root["magic"] || root["magic"].as<std::string>() != "KansMaterial")
                 return Invalid("missing 'magic: KansMaterial'");
             if (!root["version"] || root["version"].as<uint32_t>() < 2 || root["version"].as<uint32_t>() > 4)

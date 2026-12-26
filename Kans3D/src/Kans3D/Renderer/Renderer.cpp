@@ -10,6 +10,7 @@
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/RHI/PipelineKey.h"
+#include "Kans3D/RHI/DeviceLost.h"
 #include "Kans3D/Renderer/2D/SpriteBatch.h"
 #include "Kans3D/Renderer/2D/TextRenderer.h"
 #include "Kans3D/Renderer/2D/UIRenderer.h"
@@ -59,7 +60,7 @@ namespace Kans
     {
         m_Outline.SetDevice(m_Device);
     }
-    Renderer::~Renderer() { m_Device->WaitIdle(); }
+    Renderer::~Renderer() { RenderHardware::WaitForShutdown(*m_Device); }
     void Renderer::Init()
     {
         ApplicationRenderer = Acquire(RenderHardware::InitializeDevice(RenderHardware::GetBackend()));

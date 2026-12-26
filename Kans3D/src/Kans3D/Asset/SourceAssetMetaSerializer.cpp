@@ -93,7 +93,7 @@ namespace Kans
                 version == 2 ? SourceMetadataDetail::CheckFields(root, {"version", "source_id", "import"}) :
                                SourceMetadataDetail::CheckFields(root, {"version", "source_id", "import", "local_ids"});
             if (const auto* error = std::get_if<AssetError>(&fields))
-                return *error;
+                return MakeMetaError(error->Code, metaPath, error->Message);
 
             if (idNode.Scalar().size() != 16)
                 return MakeMetaError(AssetErrorCode::InvalidData, metaPath, "Invalid .kmeta source_id length");
@@ -110,7 +110,7 @@ namespace Kans
             {
                 auto configuration = SourceMetadataDetail::DecodeImport(root["import"]);
                 if (const auto* error = std::get_if<AssetError>(&configuration))
-                    return *error;
+                    return MakeMetaError(error->Code, metaPath, error->Message);
                 metadata.Import = std::get<SourceImportConfiguration>(std::move(configuration));
             }
             if (version >= 3 && root["local_ids"])
@@ -211,7 +211,7 @@ namespace Kans
             // Recheck the destination immediately before the atomic replacement.
             auto checked = CheckMetaFile(metaPath, false);
             if (const auto* error = std::get_if<AssetError>(&checked))
-                return *error;
+                return MakeMetaError(error->Code, metaPath, error->Message);
             auto replaced = ReplaceProductCatalog(payload, metaPath);
             if (const auto* error = std::get_if<AssetError>(&replaced))
                 return *error;

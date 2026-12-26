@@ -15,49 +15,6 @@ namespace Kans
     using Json   = nlohmann::json;
     namespace fs = std::filesystem;
 
-    static const char* TypeName(AssetType type)
-    {
-        static constexpr const char* names[] = {"None",
-                                                "Scene",
-                                                "Texture",
-                                                "Material",
-                                                "StaticMesh",
-                                                "Mesh",
-                                                "MeshSource",
-                                                "EnvMap",
-                                                "Model",
-                                                "Shader",
-                                                "Skeleton",
-                                                "AnimationClip",
-                                                "AnimationController",
-                                                "AudioClip",
-                                                "Font",
-                                                "UI",
-                                                "Expression",
-                                                "Action",
-                                                "Timeline",
-                                                "PhysicsMaterial",
-                                                "Cloth",
-                                                "Ragdoll",
-                                                "VfxSystem",
-                                                "VfxEmitter",
-                                                "VfxModule",
-                                                "VectorField",
-                                                "MaterialParameterCollection",
-                                                "AudioBusLayout",
-                                                "VideoClip",
-                                                "AudioEvent",
-                                                "AudioAttenuation",
-                                                "AudioHRTF",
-                                                "MusicSet",
-                                                "VolumeProfile",
-                                                "RetargetProfile",
-                                                "GeometryCache"};
-        static_assert(std::size(names) == size_t(AssetType::GeometryCache) + 1);
-        const auto                   index   = static_cast<size_t>(type);
-        return index < std::size(names) ? names[index] : "Unknown";
-    }
-
     static std::string Lower(std::string text)
     {
         std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return char(std::tolower(c)); });
@@ -176,7 +133,7 @@ namespace Kans
             };
             if (build && !build->Products.empty())
                 for (const auto& product : build->Products)
-                    append(TypeName(product.Metadata.Type), product.Metadata.assetID.ToString());
+                    append(AssetTypeName(product.Metadata.Type), product.Metadata.assetID.ToString());
             else
             {
                 auto importer = source.Import.Importer;
@@ -229,7 +186,7 @@ namespace Kans
                 rows.push_back({{"id", product.Metadata.assetID.ToString()},
                                 {"source_id", source.sourceAssetID.ToString()},
                                 {"source_path", source.Path.ToString()},
-                                {"type", TypeName(product.Metadata.Type)}});
+                                {"type", AssetTypeName(product.Metadata.Type)}});
         }
         return rows;
     }

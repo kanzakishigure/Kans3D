@@ -1,3 +1,4 @@
+#include "Kans3D/Core/Utilities/YamlFields.h"
 #include "SceneOperations.h"
 #include "EditorLink.h"
 #include "Kans3D/Audio/AudioEngine.h"
@@ -26,6 +27,16 @@
 #include "ColliderFields.h"
 #include "EntityCreation.h"
 #include "SceneFieldTypes.h"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <cerrno>
+#include <cstdio>
+#include <fcntl.h>
+#endif
 namespace Kans
 {
     namespace ComponentEditors
@@ -156,7 +167,7 @@ namespace Kans
         }
         std::string Id(Entity e) { return std::to_string(uint64_t(e.GetUUID())); }
 
-        size_t          Distance(std::string_view, std::string_view);
+        using YamlFields::Distance;
         const Commands& Lookup(const std::string& key)
         {
             static const auto transform = Component<TransformComponent>(), tag = Component<TagComponent>();
@@ -334,24 +345,6 @@ namespace Kans
             if (j.is_null())
                 return Node();
             return Node(j.is_string() ? j.get<std::string>() : j.dump());
-        }
-        size_t Distance(std::string_view a, std::string_view b)
-        {
-            std::vector<size_t> costs(b.size() + 1);
-            for (size_t j = 0; j < costs.size(); ++j)
-                costs[j] = j;
-            for (char c : a)
-            {
-                auto diagonal = costs[0]++;
-                for (size_t j = 1; j < costs.size(); ++j)
-                {
-                    auto replace        = diagonal + (c != b[j - 1]);
-                    diagonal            = costs[j];
-                    auto insertOrDelete = 1 + (costs[j] < costs[j - 1] ? costs[j] : costs[j - 1]);
-                    costs[j]            = replace < insertOrDelete ? replace : insertOrDelete;
-                }
-            }
-            return costs.back();
         }
         Node Field(Node n, const std::string& path)
         {
@@ -2147,7 +2140,7 @@ namespace Kans
         static const J catalog = J::parse(std::string(R"ops([
 {"name":"frame_stats","description":"Game update CPU and available viewport GPU statistics over recent game seconds, up to 1800 frames.","access":"read","schema":{"type":"object","properties":{"seconds":{"type":"number"}},"required":[],"additionalProperties":false}},
 {"name":"log_read","description":"Read up to 200 log entries after since. Continue at position.","access":"read","schema":{"type":"object","properties":{"since":{"type":"integer"},"level":{"type":"string"},"source":{"type":"string"},"text":{"type":"string"},"limit":{"type":"integer"}},"required":[],"additionalProperties":false}},
-{"name":"capture","description":"Capture game camera as PNG with size WIDTHxHEIGHT, out path and up to eight times. Set fileOnly to omit embedded PNG data. Editor panels use panel only.","access":"read","schema":{"type":"object","properties":{"panel":{"type":"string"},"fileOnly":{"type":"boolean"},"size":{"type":"string"},"out":{"type":"string"},"times":{"type":"array"}},"required":[],"additionalProperties":false}},
+{"name":"capture","description":"Capture game camera as PNG with size WIDTHxHEIGHT, out path and up to eight times. Set strictRayMaterials to reject ray tracing fallbacks. Set fileOnly to omit embedded PNG data. Editor panels use panel only.","access":"read","schema":{"type":"object","properties":{"panel":{"type":"string"},"fileOnly":{"type":"boolean"},"strictRayMaterials":{"type":"boolean"},"size":{"type":"string"},"out":{"type":"string"},"times":{"type":"array"}},"required":[],"additionalProperties":false}},
 {"name":"ui_stack","description":"Push a screen by entity UUID or pop the top screen during Play.","access":"run","schema":{"type":"object","properties":{"action":{"type":"string","enum":["push","pop"]},"entity":{"type":"string"}},"required":["action"],"additionalProperties":false}},
 {"name":"input","description":"Queue events at relative game seconds. Use key, button, pointer, wheel, padButton, axis or action with optional mapping file, value, at and hold.","access":"run","schema":{"type":"object","properties":{"events":{"type":"array"}},"required":["events"],"additionalProperties":false}},
 {"name":"wait","description":"Step until a field compares true, exists changes, scene loads or seconds pass","access":"run","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"compare":{"type":"string"},"value":{},"exists":{"type":"boolean"},"scene":{"type":"string"},"log":{"type":"string"},"since":{"type":"integer"},"seconds":{"type":"number"},"timeout":{"type":"number"}},"required":[],"additionalProperties":false}},
@@ -2156,13 +2149,13 @@ namespace Kans
 {"name":"script_new","description":"Create a script from the project template","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}},
 {"name":"test_run","description":"Run static [GameTest] Task methods in isolated Play sessions. Filter by name substring. Limit in frames.","access":"run","schema":{"type":"object","properties":{"filter":{"type":"string"},"limit":{"type":"integer"},"list":{"type":"boolean"},"exact":{"type":"boolean"}},"required":[],"additionalProperties":false}},
 {"name":"script_build","description":"Compile and load project scripts","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
-{"name":"play_start","description":"start game session","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"play_start","description":"Start a game session. Missing ui means no screen or focus and keyboard/mouse input. Omitted errors and warning or error counts mean none.","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"play_stop","description":"stop game session","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
-{"name":"play_pause","description":"pause game session","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"play_pause","description":"Pause the game session. Missing ui means no screen or focus and keyboard/mouse input. Omitted errors and warning or error counts mean none.","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"play_resume","description":"resume game session","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 {"name":"play_step","description":"Advance 1 to 600 fixed frames and pause","access":"run","schema":{"type":"object","properties":{"frames":{"type":"integer"}},"required":[],"additionalProperties":false}},
 {"name":"play_mix","description":"Mix the next 1 to 600 frames into a new project-relative WAV and pause. Report final bus meters and voice occlusion.","access":"run","schema":{"type":"object","properties":{"frames":{"type":"integer"},"out":{"type":"string"}},"required":["frames","out"],"additionalProperties":false}},
-{"name":"play_state","description":"state game session","access":"read","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
+{"name":"play_state","description":"Report game session state. Missing ui means no screen or focus and keyboard/mouse input. Omitted errors and warning or error counts mean none.","access":"read","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
 )ops") + R"ops(
 {"name":"search","description":"Find operations","access":"read","schema":{"type":"object","properties":{"query":{"type":"string"}},"required":[],"additionalProperties":false}},
 {"name":"describe","description":"Show one operation","access":"read","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}},
@@ -2387,13 +2380,16 @@ namespace Kans
         {
             const bool exception = item.Text.rfind("Script exception entity=", 0) == 0;
             errors += exception || item.LevelName == "error" || item.LevelName == "critical";
-            if (exception && result.contains("updateError") && result.at("updateError") == "")
+            if (exception && (result.contains("active") || result.contains("updateError")) &&
+                result.value("updateError", "") == "")
                 result["updateError"] = item.Text;
             warnings += item.LevelName == "warning";
             position = item.Position;
         }
-        result["newErrors"] = errors;
-        result["newWarnings"] = warnings;
+        if (errors || !result.contains("active"))
+            result["newErrors"] = errors;
+        if (warnings || !result.contains("active"))
+            result["newWarnings"] = warnings;
         return result;
     }
 
@@ -2467,14 +2463,18 @@ namespace Kans
                 ui["focus"] = {
                     {"entity", std::to_string(uint64_t(focus.Entity))}, {"screen", focus.Screen}, {"path", focus.Path}};
         }
-        return {{"ui", ui},
-                {"active", play.IsActive()},
-                {"paused", play.GetState() == ScenePlaySession::State::Paused},
-                {"time", play.GetPlayTime()},
-                {"frame", play.GetFrameCount()},
-                {"scene", play.GetLoadedScene().empty() ? scene : play.GetLoadedScene()},
-                {"updateError", play.GetLastUpdateError()},
-                {"loadError", play.GetLastLoadError()}};
+        J result = {{"active", play.IsActive()},
+                    {"paused", play.GetState() == ScenePlaySession::State::Paused},
+                    {"time", play.GetPlayTime()},
+                    {"frame", play.GetFrameCount()},
+                    {"scene", play.GetLoadedScene().empty() ? scene : play.GetLoadedScene()}};
+        if (!ui["stack"].empty() || !ui["focus"].is_null() || ui["device"] == "Gamepad")
+            result["ui"] = std::move(ui);
+        if (!play.GetLastUpdateError().empty())
+            result["updateError"] = play.GetLastUpdateError();
+        if (!play.GetLastLoadError().empty())
+            result["loadError"] = play.GetLastLoadError();
+        return result;
     }
 
     J SceneOperations::UIStack(ScenePlaySession& play, const J& args)
@@ -2816,7 +2816,8 @@ namespace Kans
             ~StagedWave()
             {
                 std::error_code ignored;
-                fs::remove(File, ignored);
+                if (!File.empty())
+                    fs::remove(File, ignored);
             }
         } staged {file.parent_path() / ("mix-" + std::to_string(uint64_t(UUID {})) + ".tmp")};
         std::ofstream stream(staged.File, std::ios::binary);
@@ -2846,8 +2847,18 @@ namespace Kans
             Require(stream.good(), "Cannot write offline audio to " + file.generic_u8string());
             // Atomically expose the completed file, never replacing a concurrent export.
             std::error_code error;
-            fs::create_hard_link(staged.File, file, error);
+#ifdef _WIN32
+            if (!MoveFileExW(staged.File.c_str(), file.c_str(), 0))
+                error = std::error_code(GetLastError(), std::system_category());
+#elif defined(__APPLE__)
+            if (renamex_np(staged.File.c_str(), file.c_str(), RENAME_EXCL) != 0)
+                error = std::error_code(errno, std::generic_category());
+#else
+            if (renameat2(AT_FDCWD, staged.File.c_str(), AT_FDCWD, file.c_str(), RENAME_NOREPLACE) != 0)
+                error = std::error_code(errno, std::generic_category());
+#endif
             Require(!error, "Cannot publish offline audio to " + file.generic_u8string() + ": " + error.message());
+            staged.File.clear();
         });
         J meters = J::object(), voices = J::array();
         for (const auto& bus : audio->GetBuses())

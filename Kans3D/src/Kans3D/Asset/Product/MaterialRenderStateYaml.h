@@ -1,5 +1,5 @@
 #pragma once
-#include <set>
+#include "Kans3D/Core/Utilities/YamlFields.h"
 #include <stdexcept>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Runtime/ModelData.h"
@@ -14,15 +14,7 @@ namespace Kans
             return state;
         if (!node.IsMap())
             throw std::runtime_error("material render state must be a mapping");
-        std::set<std::string> fields;
-        for (const auto& entry : node)
-        {
-            const auto name = entry.first.as<std::string>();
-            if (!fields.insert(name).second ||
-                !std::set<std::string> {"alpha_mode", "alpha_cutoff", "double_sided", "receive_shadows", "temporal"}
-                     .count(name))
-                throw std::runtime_error("unknown or duplicate render field '" + name + "'");
-        }
+        YamlFields::Check(node, {"alpha_mode", "alpha_cutoff", "double_sided", "receive_shadows", "temporal"});
         if (node["alpha_mode"])
         {
             const auto mode = node["alpha_mode"].as<std::string>();

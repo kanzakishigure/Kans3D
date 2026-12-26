@@ -1,5 +1,6 @@
 #include "KansEditorCore/ViewportClient.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
+#include "Kans3D/RHI/DeviceLost.h"
 #include "Kans3D/Renderer/GameView.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
@@ -26,7 +27,7 @@ namespace Kans
         m_Last     = {};
         m_Snapshot = {};
         m_Target.reset();
-        m_Renderer->GetDevice()->WaitIdle();
+        RenderHardware::WaitForShutdown(*m_Renderer->GetDevice());
     }
 
     void ViewportClient::SetScene(Ref<Scene> scene, std::string visibilityKey)

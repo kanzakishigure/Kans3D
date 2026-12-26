@@ -133,7 +133,7 @@ namespace Kans
             auto fields = SourceMetadataDetail::CheckFields(
                 document, {"version", "asset_root", "clock_id", "clock_period_num", "clock_period_den", "sources"});
             if (const auto* error = std::get_if<AssetError>(&fields))
-                return *error;
+                return Error(error->Code, cachePath, error->Message);
             if (document["asset_root"].as<std::string>() != std::get<fs::path>(root).generic_u8string())
                 return Error(AssetErrorCode::InvalidData, cachePath, "Cache belongs to another asset root");
             if (document["clock_id"].as<std::string>() != ClockId() ||
@@ -167,7 +167,7 @@ namespace Kans
                                                                                  "last_write_ticks",
                                                                                  "import"});
                 if (const auto* error = std::get_if<AssetError>(&checked))
-                    return *error;
+                    return Error(error->Code, cachePath, error->Message);
                 if (!entry["source_id"].IsScalar() || entry["source_id"].Scalar().size() != 16 ||
                     !entry["path"].IsScalar() ||
                     entry["path"].Scalar().size() > SourceImportConfiguration::MaximumString ||
@@ -185,7 +185,7 @@ namespace Kans
                 {
                     auto configuration = SourceMetadataDetail::DecodeImport(entry["import"]);
                     if (const auto* error = std::get_if<AssetError>(&configuration))
-                        return *error;
+                        return Error(error->Code, cachePath, error->Message);
                     data.Import = std::get<SourceImportConfiguration>(std::move(configuration));
                 }
                 data.Exists      = entry["exists"].as<bool>();

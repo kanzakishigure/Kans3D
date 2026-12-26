@@ -579,7 +579,8 @@ namespace Kans
             else if (status.State == AssetLoadState::Loading)
                 missing = false;
         }
-        if (missing && !record.WarnedMissing)
+        // Saving can compute text bounds before logging starts. Keep the warning pending.
+        if (missing && !record.WarnedMissing && Log::GetCoreLogger())
         {
             CORE_WARN("Text entity {}: missing font {}; using engine defaults",
                       uint64_t(entity.GetUUID()),

@@ -1,6 +1,6 @@
 #include "kspch.h"
 #include "SourceImportConfigurationYaml.h"
-#include <set>
+#include "Kans3D/Core/Utilities/YamlFields.h"
 
 namespace Kans::SourceMetadataDetail
 {
@@ -17,8 +17,9 @@ namespace Kans::SourceMetadataDetail
             if (pair.first.Scalar().size() > 256)
                 return AssetError {AssetErrorCode::InvalidData, "Metadata field name exceeds limit"};
             const auto name = pair.first.as<std::string>();
-            if (std::find(allowed.begin(), allowed.end(), name) == allowed.end() || !seen.insert(name).second)
-                return AssetError {AssetErrorCode::InvalidData, "Unknown or duplicate metadata field: " + name};
+            const bool duplicate = !seen.insert(name).second;
+            if (duplicate || std::find(allowed.begin(), allowed.end(), name) == allowed.end())
+                return AssetError {AssetErrorCode::InvalidData, YamlFields::KeyError(pair.first, allowed, duplicate)};
         }
         return std::monostate {};
     }

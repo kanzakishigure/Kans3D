@@ -11,5 +11,11 @@ namespace Kans::SceneQueries
                   const fs::path&,
                   const std::shared_ptr<RenderHardware::Device>&,
                   const std::map<SourceAssetID, std::string>&);
-    Json Render(Scene&, AssetManager&, const Json&, const std::shared_ptr<RenderHardware::Device>&, bool windowDevice = false);
+    using SourcePath = std::function<std::string(SourceAssetID)>;
+    Json Render(Scene&,
+                AssetManager&,
+                const Json&,
+                const std::shared_ptr<RenderHardware::Device>&,
+                bool              windowDevice = false,
+                const SourcePath& sourcePath   = {});
 } // namespace Kans::SceneQueries

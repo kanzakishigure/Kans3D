@@ -1,6 +1,7 @@
 #include <yaml-cpp/yaml.h>
 #include <thread>
 #include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/SceneSerializer.h"
@@ -56,6 +57,8 @@ namespace Kans::CLI
         auto  scene  = std::get<Ref<Scene>>(std::move(loaded));
         const auto& root = project.GetConfig().RootDirectory;
         scene->GetRenderWorld().EnvironmentRoot = root;
+        scene->GetRenderWorld().EnvironmentPath =
+            KansFileSystem::GetResoucesFolder() / "Environment/sea_of_clouds_2k.hdr";
         const auto map = scene->GetEnvironmentSettings().Map;
         if (tool == Tool::RenderFrame && !map.empty() && !fs::is_regular_file(root / map))
             return Error("missing_asset", "Environment.Map does not exist. Choose a project-relative map or clear it.",
@@ -97,9 +100,12 @@ namespace Kans::CLI
                     result["error"]["asset"] = asset.ToString();
                     return result;
                 }
+        auto sourcePath = [&](SourceAssetID id) {
+            return project.GetSourceAssetDatabase().FindByID(id).Path.ToString();
+        };
         if (!arguments.contains("views"))
         {
-            auto result = Render(*scene, assets, arguments, device);
+            auto result = Render(*scene, assets, arguments, device, false, sourcePath);
             if (arguments.value("snapshotOnly", false))
             {
                 using Millis = std::chrono::duration<double, std::milli>;
@@ -128,7 +134,7 @@ namespace Kans::CLI
         {
             if (!answer.is_null())
                 scene->Restore(initial);
-            auto result = Render(*scene, assets, request, device);
+            auto result = Render(*scene, assets, request, device, false, sourcePath);
             if (result.contains("error"))
                 return result;
             if (answer.is_null())

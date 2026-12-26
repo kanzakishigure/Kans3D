@@ -386,7 +386,7 @@ namespace Kans
         SceneAssetImportQueue                   m_SceneAssetImports;
         std::variant<std::monostate, AssetError> ActivateScene(Ref<Scene> scene, std::filesystem::path path);
         std::variant<std::monostate, AssetError> NewScene();
-        std::variant<std::monostate, AssetError> OpenScene(const std::filesystem::path& path);
+        std::variant<std::monostate, AssetError> OpenScene(const std::filesystem::path& path, bool allowAsync = true);
         std::variant<std::monostate, AssetError> FinishOpenScene(Ref<Scene> scene, std::filesystem::path path);
         void                                     CancelSceneOpen();
         void                                     PumpSceneOpen();

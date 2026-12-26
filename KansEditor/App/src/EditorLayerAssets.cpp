@@ -1783,7 +1783,7 @@ namespace Kans
         }
     } // namespace
 
-    std::variant<std::monostate, AssetError> EditorLayer::OpenScene(const std::filesystem::path& path)
+    std::variant<std::monostate, AssetError> EditorLayer::OpenScene(const std::filesystem::path& path, bool allowAsync)
     {
         if (m_TestStep)
             return AssetError {AssetErrorCode::InvalidArgument, "Finish or cancel tests first"};
@@ -1795,7 +1795,7 @@ namespace Kans
         const auto filename = fullPath.filename().u8string();
         KANS_PROFILE_TEXT(filename.data(), filename.size());
         CancelSceneOpen();
-        if (!OffscreenSession::Current && AsyncSceneOpenEnabled())
+        if (allowAsync && !OffscreenSession::Current && AsyncSceneOpenEnabled())
         {
             m_SceneOpenVersion = m_History.Version();
             m_SceneOpen.Open(std::move(fullPath));
@@ -1833,8 +1833,9 @@ namespace Kans
             }
             const auto& document  = std::get<std::shared_ptr<const YAML::Node>>(result->SceneDocument);
             auto        candidate = SceneSerializer::DeserializeNodeChecked(*document);
-            if (const auto* error = std::get_if<AssetError>(&candidate))
+            if (auto* error = std::get_if<AssetError>(&candidate))
             {
+                error->Message = result->Path.generic_u8string() + ": " + error->Message;
                 Record(*error);
                 return;
             }

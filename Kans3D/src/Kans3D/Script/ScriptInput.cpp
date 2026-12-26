@@ -38,6 +38,7 @@ namespace Kans::ScriptInput
         std::array<Pad, 4>                 pads, previousPads;
         Buttons                            suppressed;
         std::array<std::array<bool, 4>, 4> blockedAxes {};
+        bool                               rawPress = false, keyboardSubmit = false;
         bool                               simulatedLast = false, blocked = false;
         enum class Boundary
         {
@@ -362,6 +363,10 @@ namespace Kans::ScriptInput
             if (input.Baseline)
                 pad.Down = pad.Up = 0;
         }
+        // UI may consume a press before it reaches held. Remember the raw state across Stop.
+        rawPress = !input.Keys.empty() || !input.KeyDown.empty() ||
+                   std::any_of(input.Buttons.begin(), input.Buttons.end(), [](bool down) { return down; }) ||
+                   std::any_of(input.ButtonDown.begin(), input.ButtonDown.end(), [](bool down) { return down; });
         if (!simulated)
             inactive.Filter(input);
         if (input.GameFocused || boundary != Boundary::Resume)
@@ -390,7 +395,13 @@ namespace Kans::ScriptInput
         stacked    = ui.TopScreen() != UUID(0);
         navigation = ui.ConsumedNavigation;
         submit     = ui.ConsumedSubmit;
-        back       = ui.ConsumedBack;
+        // Outside a screen stack, Enter can just establish focus. Only an activation
+        // competes with the script's key handler (UI callbacks run after FixedUpdate).
+        keyboardSubmit =
+            submit && (stacked || std::any_of(ui.Events().begin(), ui.Events().end(), [](const auto& event) {
+                           return event.Type == UIEventType::Clicked || event.Type == UIEventType::Submitted;
+                       }));
+        back = ui.ConsumedBack;
     }
 
     void SetProvider(Provider value) { provider = value ? value : Poll; }
@@ -472,13 +483,13 @@ namespace Kans::ScriptInput
                 for (auto code : {KeyCode::Tab, KeyCode::Up, KeyCode::Down, KeyCode::Left, KeyCode::Right})
                     if (input.KeyDown.count(code))
                         mask.set(size_t(code));
-            if (submit)
-            {
-                mask.set(size_t(KeyCode::Enter));
-                mask.set(size_t(KeyCode::KPEnter));
-            }
             if (back)
                 mask.set(size_t(KeyCode::Escape));
+        }
+        if (keyboardSubmit)
+        {
+            mask.set(size_t(KeyCode::Enter));
+            mask.set(size_t(KeyCode::KPEnter));
         }
         for (int i = 0; i < 4; ++i)
         {
@@ -554,16 +565,18 @@ namespace Kans::ScriptInput
 
     void Reset()
     {
-        if ((held << (held.size() - PadBase)).any() ||
-            std::any_of(previousPads.begin(), previousPads.end(), [](const Pad& pad) {
-                return pad.Buttons || pad.Left != glm::vec2(0) || pad.Right != glm::vec2(0) ||
+        // The session discards its simulated device. Its last tap must not suppress
+        // fresh keyboard, mouse or controller events in the next session.
+        if (!simulatedLast && (rawPress || std::any_of(previousPads.begin(), previousPads.end(), [](const Pad& pad) {
+                return pad.Down || pad.Buttons || pad.Left != glm::vec2(0) || pad.Right != glm::vec2(0) ||
                        pad.Triggers != glm::vec2(0);
-            }))
+            })))
             boundary = Boundary::Start;
         inactive    = {};
         blockedAxes = {};
         suppressed.reset();
         previousPads = {};
+        rawPress = keyboardSubmit = false;
         blocked = navigation = submit = back = stacked = false;
         previousWindow                                 = Window();
         simulatedLast                                  = false;

@@ -11,6 +11,7 @@
 #include <thread>
 #include <vector>
 #include "Kans3D/Core/Debug/Profiler.h"
+#include "Kans3D/RHI/DeviceLost.h"
 #include "VulkanDevice.h"
 #include "VulkanTestProbes.h"
 #ifdef TRACY_ENABLE
@@ -26,6 +27,8 @@ namespace Kans::RenderHardware::VulkanDetail
     }
     inline void Check(VkResult result)
     {
+        if (result == VK_ERROR_DEVICE_LOST)
+            throw DeviceLost("VK_ERROR_DEVICE_LOST");
         if (result != VK_SUCCESS)
             throw std::runtime_error("Vulkan operation failed: " + std::to_string(result));
     }

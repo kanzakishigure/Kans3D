@@ -805,6 +805,8 @@ void CheckPipeline(VkResult result, const std::string& name, const VKShader& sha
         entries += (entries.empty() ? "" : ", ") + entry;
     const auto message = "Vulkan pipeline '" + name + "' (shader '" + shader.DebugName + "', entry point '" + entries +
                          "') failed: " + PipelineResultName(result) + " (" + std::to_string(result) + ")";
+    if (result == VK_ERROR_DEVICE_LOST)
+        throw DeviceLost(message);
     static std::mutex                 mutex;
     static std::set<std::string>      dumped;
     const std::lock_guard<std::mutex> lock(mutex);

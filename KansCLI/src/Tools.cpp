@@ -117,6 +117,7 @@ namespace Kans::CLI
                       {"out",
                        Field("string", "Output PNG path relative to the current working directory, or absolute.")},
                       {"camera", entity},
+                      {"strictRayMaterials", Field("boolean", "Fail if a shader lacks a supported ray tracing surface.")},
                       {"measure", Field("boolean", "Return brightness, clipping, saturation and hues.")},
                       {"reference", Field("string", "Reference PNG for pixel difference.")},
                       {"view", Field("object", "Free camera with position and target triples.")},
@@ -340,7 +341,8 @@ namespace Kans::CLI
             auto& count   = counts[row.at("type").get<std::string>()];
             count         = count.is_null() ? 1 : count.get<size_t>() + 1;
             const auto id = row.at("source_id").get<std::string>();
-            if (row.at("state") == "stale" && pendingIds.insert(id).second)
+            if (row.at("state") == "stale" && row.at("type") != "Unknown" && row.at("type") != "Scene" &&
+                pendingIds.insert(id).second)
                 pending.push_back(row.at("source_path"));
             if (row.at("state") == "failed" && failedIds.insert(id).second)
                 failed.push_back({{"path", row.at("source_path")}, {"error", row.at("error")}});
@@ -441,23 +443,25 @@ namespace Kans::CLI
         return result;
     }
 
+    static bool CanImport(const ImporterRegistry& importers, const SourceAssetMetadata& source)
+    {
+        return !source.Import.Importer.empty() || importers.Supports(source.Path.GetPath());
+    }
+
     Json HeadlessTools::AssetsImport(const Json& arguments)
     {
         std::vector<SourceAssetID> selected;
-        Json                       missing = Json::array();
-        auto&                      project = m_Session.GetProject();
-        const auto                 sources = EditorAssetImportService::SortedSources(project);
+        Json                       missing   = Json::array();
+        auto&                      project   = m_Session.GetProject();
+        const auto                 sources   = EditorAssetImportService::SortedSources(project);
         const auto                 importers = project.GetPluginHost().CreateImporters();
         if (const auto* error = std::get_if<AssetError>(&importers))
             return Error("import_failed", error->Message);
-        const auto canImport = [&](const auto& source) {
-            return !source.Import.Importer.empty() ||
-                   std::get<ImporterRegistry>(importers).Supports(source.Path.GetPath());
-        };
+        const auto& registry = std::get<ImporterRegistry>(importers);
         if (arguments.value("all", false))
         {
             for (const auto& source : sources)
-                if (canImport(source))
+                if (CanImport(registry, source))
                     selected.push_back(source.sourceAssetID);
         }
         else
@@ -476,7 +480,7 @@ namespace Kans::CLI
                         {{"source_path", path.generic_u8string()},
                          {"state", "failed"},
                          {"error", Error("asset_not_found", "Source is not registered", path).at("error")}});
-                else if (!canImport(*found))
+                else if (!CanImport(registry, *found))
                 {
                     const auto message = path.extension() == ".kans"
                         ? "Scenes are loaded directly. Use KansCLI scene validate to check this scene."
@@ -506,7 +510,8 @@ namespace Kans::CLI
         const auto refreshed = project.RefreshAssets();
         if (const auto* error = std::get_if<AssetError>(&refreshed))
             throw std::runtime_error(error->Message);
-        std::vector<SourceAssetID> changed;
+        std::optional<ImporterRegistry> importers;
+        std::set<SourceAssetID>         changed;
         for (const auto& source : EditorAssetImportService::SortedSources(project))
         {
             const auto id       = source.sourceAssetID;
@@ -514,13 +519,29 @@ namespace Kans::CLI
             if (m_SourceRevisions[id] != revision)
             {
                 m_ImportFailures.erase(id);
-                if (source.Exists && tool != Tool::AssetsImport)
-                    changed.push_back(id);
+                if (tool != Tool::AssetsImport)
+                {
+                    if (!importers)
+                    {
+                        auto registry = project.GetPluginHost().CreateImporters();
+                        if (const auto* error = std::get_if<AssetError>(&registry))
+                            throw std::runtime_error(error->Message);
+                        importers.emplace(std::get<ImporterRegistry>(std::move(registry)));
+                    }
+                    if (CanImport(*importers, source))
+                    {
+                        if (source.Exists)
+                            changed.insert(id);
+                    }
+                    else
+                        for (const auto reader : project.GetProductStore().FindDependents(id, EditorAssetTarget))
+                            changed.insert(reader);
+                }
                 m_SourceRevisions[id] = std::move(revision);
             }
         }
         if (!changed.empty())
-            Build(changed, false, false);
+            Build({changed.begin(), changed.end()}, false, false);
     }
 
     Json HeadlessTools::LoadSceneSources(const Scene& scene)

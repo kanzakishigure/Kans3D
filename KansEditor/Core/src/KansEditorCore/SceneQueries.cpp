@@ -10,6 +10,7 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/RayTracing/RayTracingScene.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/ViewTarget.h"
 #include "Kans3D/Scene/Entity.h"
@@ -329,7 +330,12 @@ namespace Kans::SceneQueries
         return stats;
     }
 
-    Json Render(Scene& scene, AssetManager& assets, const Json& arguments, const std::shared_ptr<RH::Device>& device, bool windowDevice)
+    Json Render(Scene&                             scene,
+                AssetManager&                      assets,
+                const Json&                        arguments,
+                const std::shared_ptr<RH::Device>& device,
+                bool                               windowDevice,
+                const SourcePath&                  sourcePath)
     {
         const auto       dimensions = arguments["size"].get<std::string>();
         const glm::uvec2 size {unsigned(std::stoul(dimensions)),
@@ -441,12 +447,11 @@ namespace Kans::SceneQueries
         // on the first frames. An incomplete frame starts over on a fresh target, so the image
         // never holds history from frames drawn while loading and stays the same between runs;
         // only a failed asset or the deadline is an error.
-        const auto deadline = Clock::now() + std::chrono::seconds(30);
+        std::optional<Clock::time_point> deadline;
         for (unsigned frame = 0; frame < frames;)
         {
             if (!windowDevice)
                 RH::PrepareVulkanHeadlessFrame(*device);
-            view.RequireRayMaterials = true;
             view.RenderTextureFrame = frame + 1;
             const auto rendered     = renderer->Render(scene.GetRenderWorld(), view, *target);
             upload += scene.GetVideoPlayerStats().UploadMilliseconds;
@@ -458,7 +463,7 @@ namespace Kans::SceneQueries
             const bool failed = std::any_of(rendered.MissingAssets.Items.begin(),
                                             rendered.MissingAssets.Items.end(),
                                             [](const auto& request) { return request.second.has_value(); });
-            if (failed || Clock::now() >= deadline)
+            if (failed || (deadline && Clock::now() >= *deadline))
             {
                 SceneLoadState state;
                 state.Assets      = rendered.MissingAssets;
@@ -468,10 +473,50 @@ namespace Kans::SceneQueries
                                  (detail.empty() ? std::string(" assets were still loading after 30 s") : detail));
             }
             device->WaitIdle();
+            // The first submission can still be preparing the sky after Render returns.
+            // Start the single asset retry budget once that submission has finished.
+            if (!deadline)
+                deadline = Clock::now() + std::chrono::seconds(30);
             target = std::make_unique<ViewTarget>(device, 1);
             frame  = 0;
             upload = 0;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        auto warnings = Json::array();
+        // GI and reflections can use the ray scene even without shadow statistics.
+        if (const auto& rays = scene.GetRenderWorld().RayTracing)
+        {
+            std::set<AssetID> reported;
+            for (const auto& hit : rays->MaterialHits())
+            {
+                const auto& program = hit.Program;
+                if (!program || (program->HasSurface && program->RayTracingWarning.empty()) ||
+                    !reported.insert(hit.Material).second)
+                    continue;
+                auto       name     = hit.Material.ToString();
+                auto       file     = program->DebugName;
+                const auto material = assets.Request<MaterialDataAsset>(hit.Material);
+                if (material.IsReady())
+                {
+                    const auto& data = material.Asset->GetData();
+                    if (!data.Name.empty())
+                        name = data.Name;
+                    if (sourcePath)
+                    {
+                        auto path = sourcePath(data.Shader.GetSourceID());
+                        if (path.empty())
+                            path = sourcePath(hit.Material.GetSourceID());
+                        if (!path.empty())
+                            file = path;
+                    }
+                }
+                const auto reason = program->RayTracingWarning.empty() ? "Shader has no ray tracing surface" :
+                                                                         program->RayTracingWarning;
+                if (arguments.value("strictRayMaterials", false))
+                    return Error("ray_material", file + " (" + name + "): " + reason);
+                warnings.push_back(
+                    {{"file", file}, {"material", name}, {"id", hit.Material.ToString()}, {"message", reason}});
+            }
         }
         auto videos = Json::array(), timelines = Json::array();
         for (const auto entity : Entities(scene))
@@ -498,6 +543,8 @@ namespace Kans::SceneQueries
                                {"timelines", std::move(timelines)},
                                {"video_frames", std::move(videos)},
                                {"video_upload_ms", upload}};
+        if (!warnings.empty())
+            answer["warnings"] = std::move(warnings);
         if (!stats.is_null())
             answer["measurements"] = stats;
         return answer;

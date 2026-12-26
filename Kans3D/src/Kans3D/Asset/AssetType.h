@@ -1,4 +1,5 @@
 #pragma once
+#include <iterator>
 #include "Kans3D/Core/Base/Base.h"
 namespace Kans
 {
@@ -48,5 +49,50 @@ namespace Kans
         RetargetProfile             = 34,
         GeometryCache               = 35,
         UIStyle                     = 36,
+        Count
     };
+
+    inline const char* AssetTypeName(AssetType type)
+    {
+        static constexpr const char* names[] = {"None",
+                                                "Scene",
+                                                "Texture",
+                                                "Material",
+                                                "StaticMesh",
+                                                "Mesh",
+                                                "MeshSource",
+                                                "EnvMap",
+                                                "Model",
+                                                "Shader",
+                                                "Skeleton",
+                                                "AnimationClip",
+                                                "AnimationController",
+                                                "AudioClip",
+                                                "Font",
+                                                "UI",
+                                                "Expression",
+                                                "Action",
+                                                "Timeline",
+                                                "PhysicsMaterial",
+                                                "Cloth",
+                                                "Ragdoll",
+                                                "VfxSystem",
+                                                "VfxEmitter",
+                                                "VfxModule",
+                                                "VectorField",
+                                                "MaterialParameterCollection",
+                                                "AudioBusLayout",
+                                                "VideoClip",
+                                                "AudioEvent",
+                                                "AudioAttenuation",
+                                                "AudioHRTF",
+                                                "MusicSet",
+                                                "VolumeProfile",
+                                                "RetargetProfile",
+                                                "GeometryCache",
+                                                "UIStyle"};
+        static_assert(std::size(names) == size_t(AssetType::Count));
+        const auto                   index   = static_cast<size_t>(type);
+        return index < std::size(names) ? names[index] : "Unknown";
+    }
 } // namespace Kans

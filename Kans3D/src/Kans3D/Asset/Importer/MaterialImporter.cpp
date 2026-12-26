@@ -18,7 +18,10 @@ namespace Kans
             if (auto* failure = std::get_if<AssetError>(&bytes))
                 return std::move(*failure);
             const auto& input = std::get<std::vector<std::byte>>(bytes);
-            return ParseMaterialSource(input.data(), input.size());
+            auto parsed = ParseMaterialSource(input.data(), input.size());
+            if (auto* error = std::get_if<AssetError>(&parsed))
+                error->Message = file.generic_u8string() + ": " + error->Message;
+            return parsed;
         }
     } // namespace
 

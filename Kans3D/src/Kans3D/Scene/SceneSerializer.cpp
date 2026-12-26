@@ -1,4 +1,5 @@
 #include "kspch.h"
+#include "Kans3D/Core/Utilities/YamlFields.h"
 #include "SceneSerializer.h"
 #include "LightFields.h"
 #include "FogFields.h"
@@ -174,16 +175,8 @@ namespace Kans
         };
         void Keys(const YAML::Node& node, std::initializer_list<const char*> allowed)
         {
-            Require(node.IsMap() && node.size() <= allowed.size(), "Invalid Scene mapping");
-            std::set<std::string> seen;
-            for (const auto& pair : node)
-            {
-                Require(pair.first.IsScalar(), "Non-scalar Scene key");
-                auto key = pair.first.as<std::string>();
-                Require(seen.insert(key).second &&
-                            std::any_of(allowed.begin(), allowed.end(), [&](const char* item) { return key == item; }),
-                        "Duplicate/unknown Scene field");
-            }
+            Require(node.IsMap(), "Invalid Scene mapping");
+            YamlFields::Check(node, allowed);
         }
         std::string Text(const YAML::Node& node)
         {
@@ -3076,7 +3069,10 @@ namespace Kans
         auto document = ReadChecked(path);
         if (auto* error = std::get_if<AssetError>(&document))
             return std::move(*error);
-        return DeserializeNodeChecked(*std::get<std::shared_ptr<const YAML::Node>>(document));
+        auto result = DeserializeNodeChecked(*std::get<std::shared_ptr<const YAML::Node>>(document));
+        if (auto* error = std::get_if<AssetError>(&result))
+            error->Message = path.generic_u8string() + ": " + error->Message;
+        return result;
     }
 
     std::variant<std::shared_ptr<const YAML::Node>, AssetError>
@@ -3099,7 +3095,8 @@ namespace Kans
         }
         catch (const std::exception& error)
         {
-            return AssetError {AssetErrorCode::InvalidData, std::string(error.what()).substr(0, 2048)};
+            return AssetError {AssetErrorCode::InvalidData,
+                               path.generic_u8string() + ": " + std::string(error.what()).substr(0, 2048)};
         }
     }
     std::variant<Ref<Scene>, AssetError> SceneSerializer::DeserializeNodeChecked(const YAML::Node& root, bool clipboard)
