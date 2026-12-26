@@ -154,7 +154,8 @@ namespace Kans
                                 continue;
                             if (exposed.Property == "Material")
                                 dependencies[id] = AssetType::Material;
-                            if (exposed.Property == "Texture")
+                            if (exposed.Property == "Texture" || exposed.Property == "GamepadTexture" ||
+                                exposed.Property == "CursorTexture")
                             {
                                 const auto& bytes = c.ProductBytes.at(id);
                                 if (std::holds_alternative<AssetError>(

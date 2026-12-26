@@ -87,14 +87,15 @@ namespace Kans
         glm::vec2             MeasureAvailable {-1};
         glm::vec2             Preferred {0}, LayoutPosition {0}, LayoutSize {0};
         glm::vec4             Tint {1};
-        AssetID               VisualTexture;
+        AssetID               VisualTexture, GamepadTexture, CursorTexture;
         bool                  HasVisualTexture = false;
         std::string           VisualState;
         glm::vec4             FadeFrom {1}, FadeTo {1};
         UIShape               Shape, ShapeFrom, ShapeTo;
         float                 FadeTime = 0;
         uint32_t              Caret = 0, Anchor = 0;
-        std::string           EditOriginal, Composition; // Reserved for a later IME composition pipeline.
+        std::string           EditOriginal;
+        std::shared_ptr<struct UIInputMethod> Composition;
         std::vector<uint32_t> EditBoundaries;            // Display caret index -> original UTF-8 byte boundary.
         glm::vec2  TextScroll {0}, ScrollOffset {0}, ScrollVelocity {0}, ElasticOffset {0}, ExternalOffset {0};
         float      CaretTime = 0;
@@ -125,6 +126,26 @@ namespace Kans
         void AdvanceAnimations(double seconds);
         std::shared_ptr<bool> WatchAnimation(const std::string& name, const std::string& placement);
         bool SetSurfaceVisible(bool visible);
+        void SetSafeInsets(glm::vec4 insets)
+        {
+            if (insets != m_SafeInsets)
+            {
+                m_SafeInsets = insets;
+                m_Dirty      = true;
+                ++m_RenderRevision;
+            }
+        }
+        bool GamepadPrompts() const { return m_GamepadPrompts; }
+        void SetGamepadPrompts(bool enabled)
+        {
+            if (m_GamepadPrompts != enabled)
+            {
+                m_GamepadPrompts = enabled;
+                ++m_RenderRevision;
+            }
+        }
+        void SuspendSurface();
+        std::shared_ptr<bool> WatchOpen();
         bool Closing() const { return m_Closing; }
         std::shared_ptr<UIInstance> CreatePreviewSnapshot() const;
         void                        ApplyStaticVisualState(const UIStateOverride*);
@@ -160,6 +181,11 @@ namespace Kans
 
     private:
         friend class UIContext;
+        friend class RenderWorld;
+        std::shared_ptr<bool> m_OpenWait;
+        AssetID               m_Unavailable;
+        bool                  m_GamepadPrompts = false;
+        glm::vec4             m_SafeInsets {0};
         struct AnimationBinding
         {
             size_t Track;

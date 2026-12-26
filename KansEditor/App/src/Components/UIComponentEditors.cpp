@@ -18,6 +18,7 @@ namespace Kans::ComponentEditors
         {
             changed |= ui.AssetPicker("UI", AssetType::UI, c.UI);
             changed |= PropertyGrid::Checkbox("Visible", c.Visible, &defaults.Visible);
+            changed |= PropertyGrid::Checkbox("Safe area", c.UseSafeArea, &defaults.UseSafeArea);
             changed |= PropertyGrid::Int("Sort order", c.SortOrder, -1000, 1000, &defaults.SortOrder);
             const char* modes[] {"Overlay", "Screen", "Modal"};
             int         mode        = int(c.Mode);

@@ -393,6 +393,7 @@ namespace Kans
             fill("UIScreenComponent", "Mode", 0);
             fill("UIScreenComponent", "InitialFocus", "");
             fill("UIScreenComponent", "CloseOnBack", true);
+            fill("UIScreenComponent", "UseSafeArea", false);
             if (row["GeometryCacheComponent"] && !row["GeometryCacheComponent"]["Payload"])
                 fill("GeometryCacheComponent", "Asset", AssetID {}.ToString());
             fill("PrefabInstanceComponent", "SceneryMobility", "Movable");

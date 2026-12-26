@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Renderer/RenderView.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
@@ -142,6 +143,14 @@ namespace Kans
             surfaces.erase(std::remove_if(surfaces.begin(), surfaces.end(), [](auto& ui) { return !ui.Screen; }),
                            surfaces.end());
         auto assets = GetRenderWorld().GetAssetManager();
+        m_UI.CursorPicture = [assets](AssetID id) -> std::optional<Ref<const TextureAsset>> {
+            if (!assets)
+                return {};
+            auto result = assets->Request<TextureAsset>(id);
+            if (result.State == AssetLoadState::Loading)
+                return {};
+            return result.Asset;
+        };
         m_UI.SetFonts(nullptr, [assets](AssetID id) -> Ref<const FontAsset> {
             if (!assets)
                 return {};

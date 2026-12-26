@@ -371,7 +371,7 @@ void main() {
             const auto& p = w.Data.Properties;
             const bool  pictured = Pictured(w.Data.Type),
                        panel     = w.Data.Type == UIWidgetType::Panel || w.Data.Type == UIWidgetType::BackgroundBlur;
-            const auto  id       = !pictured          ? AssetID() :
+            auto       id        = !pictured          ? AssetID() :
                                    w.HasVisualTexture ? w.VisualTexture :
                                                         AssetID::FromString(UIProperty<std::string>(w.Data, "Texture", ""));
             const auto shape = pictured && w.VisualState.empty() ? UIShape::Read(p) : w.Shape;
@@ -419,10 +419,26 @@ void main() {
             }
             else if (pictured)
             {
+                // Resolve both through the normal cache so switching device needs no upload.
+                Ref<Texture2D> pad;
+                if (assets && w.GamepadTexture.IsValid())
+                {
+                    if (preview)
+                        preview->Dependencies.insert(w.GamepadTexture);
+                    pad = assets->GetTexture(w.GamepadTexture);
+                    if (!pad && ui.Instance->GamepadPrompts())
+                        complete &= assets->GetAssetManager().Request<TextureAsset>(w.GamepadTexture).State !=
+                                    AssetLoadState::Loading;
+                }
+                auto image = assets && id.IsValid() ? assets->GetTexture(id) : Ref<Texture2D>();
+                if (pad && ui.Instance->GamepadPrompts())
+                {
+                    image = pad;
+                    id    = w.GamepadTexture;
+                }
                 const bool trackTexture = preview && id.IsValid();
                 const bool ready =
                     trackTexture && assets && assets->GetAssetManager().Request<TextureAsset>(id).IsReady();
-                auto image = assets && id.IsValid() ? assets->GetTexture(id) : Ref<Texture2D>();
                 if (trackTexture)
                 {
                     preview->Dependencies.insert(id);
@@ -515,9 +531,12 @@ void main() {
                     if (tint)
                         style.Color = *tint;
                 }
-                if (w.Data.Type == UIWidgetType::InputField && w.Anchor != w.Caret)
+                const bool composing = w.Composition && w.Composition->Active;
+                if (w.Data.Type == UIWidgetType::InputField && (composing || w.Anchor != w.Caret))
                 {
                     auto lo = std::min(w.Anchor, w.Caret), hi = std::max(w.Anchor, w.Caret);
+                    if (composing)
+                        hi = lo + uint32_t(w.Composition->Preedit.size());
                     for (size_t i = 1; i < w.Text.Carets.size(); ++i)
                     {
                         auto a = w.Text.Carets[i - 1], b = w.Text.Carets[i];
@@ -525,9 +544,11 @@ void main() {
                             continue;
                         auto start = a.Position - w.TextScroll, end = b.Position - w.TextScroll;
                         quad(w,
-                             {start.x, start.y - w.Text.SizeUsed, end.x, end.y + w.Text.SizeUsed * .2f},
+                             composing ?
+                                 glm::vec4(start.x, start.y + 1, end.x, end.y + 2) :
+                                 glm::vec4(start.x, start.y - w.Text.SizeUsed, end.x, end.y + w.Text.SizeUsed * .2f),
                              {0, 0, 1, 1},
-                             {.2f, .45f, .9f, .45f},
+                             composing ? style.Color : glm::vec4(.2f, .45f, .9f, .45f),
                              m_White,
                              m_WhiteSampler,
                              {});

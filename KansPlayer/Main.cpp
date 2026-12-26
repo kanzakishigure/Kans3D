@@ -363,7 +363,7 @@ namespace Kans::Player
             const glm::uvec2 size(px, py);
             World->OnViewportResize(size.x, size.y);
             const glm::vec2  logical(w, h);
-            const UIViewport viewport {{0, 0}, logical, glm::vec2(size) / logical};
+            const UIViewport viewport {{0, 0}, logical, glm::vec2(size) / logical, Handle};
             if (Ready)
             {
                 Input.GameFocused = focused;

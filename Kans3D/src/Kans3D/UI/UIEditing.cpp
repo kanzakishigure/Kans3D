@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include <hb.h>
 #include <GLFW/glfw3.h>
+#include "Kans3D/Renderer/RenderView.h"
 #include "UICaret.h"
 #include "UIContext.h"
 namespace Kans
@@ -65,6 +66,86 @@ namespace Kans
             return out;
         }
     } // namespace
+    void UIContext::EndInputMethod()
+    {
+        if (auto w = Resolve(m_Focus); w && w->Composition)
+        {
+            w->LayoutDirty |= w->Composition->Active;
+            w->Composition.reset();
+        }
+    }
+
+    bool UIContext::ProcessComposition(UIRuntimeWidget& w)
+    {
+        auto session = w.Composition;
+        if (session->Events.empty())
+            return session->Active;
+        using Kind = UICompositionEvent::Kind;
+        for (auto& event : std::exchange(session->Events, {}))
+        {
+            if (event.Action != Kind::Start && !session->Active)
+                continue;
+            session->Active = event.Action == Kind::Start || event.Action == Kind::Update;
+            session->Preedit.clear();
+            session->Cursor = 0;
+            w.LayoutDirty   = true;
+            w.CaretTime     = 0;
+            if (event.Action == Kind::Update)
+            {
+                for (size_t i = 0; i < event.Text.size(); ++i)
+                {
+                    session->Preedit += UTF8(event.Text[i]);
+                    if (i < event.Cursor)
+                        session->Cursor = uint32_t(session->Preedit.size());
+                }
+            }
+            else if (event.Action == Kind::Commit && !event.Text.empty())
+            {
+                UIInputState commit;
+                commit.Typed = std::move(event.Text);
+                Edit(m_Focus, commit);
+            }
+        }
+        return true;
+    }
+
+    void UIContext::PositionInputMethod(const ViewUI& surface, const UIViewport& view, const glm::mat4& vp)
+    {
+        auto w = Resolve(m_Focus);
+        if (!w || !w->Editing || w->Data.Type != UIWidgetType::InputField || view.Scale.x <= 0 || view.Scale.y <= 0)
+            return;
+        if (!w->Composition)
+        {
+            w->Composition = CreateInputMethod(view.Window, view.Desktop);
+            if (!w->Composition)
+                return;
+            w->Composition->Window = view.Window;
+        }
+        auto project = [&](glm::vec2 point) {
+            auto p = w->Transform * glm::vec4(point, 0, 1);
+            if (!surface.Screen)
+            {
+                p   = vp * surface.Transform * p;
+                p.x = (.5f + .5f * p.x / p.w) * view.Pixels().x;
+                p.y = (.5f - .5f * p.y / p.w) * view.Pixels().y;
+            }
+            return view.Origin + glm::clamp(glm::vec2(p) / view.Scale, glm::vec2(0), view.Size);
+        };
+        const auto caret = UICaretPosition(*w);
+        float ascent = w->Text.SizeUsed, descent = 0;
+        for (const auto& line : w->Text.Lines)
+            if (line.BaselineY == caret.y)
+            {
+                ascent = line.Ascent;
+                descent = line.Descent;
+                break;
+            }
+        const auto local = caret - w->TextScroll;
+        auto bottom = project(local + glm::vec2(0, descent));
+        auto top = project(local - glm::vec2(0, ascent));
+        w->Composition->Position(bottom, {glm::min(top, bottom), glm::max(top, bottom) + glm::vec2(1)});
+    }
+
     void UIContext::Edit(const UITarget& t, const UIInputState& input)
     {
         auto w = Resolve(t);
@@ -253,7 +334,10 @@ namespace Kans
         if (text != old)
         {
             w->State.remove("CaretLine");
+            // Only external replacements retire the native session.
+            auto session = std::move(w->Composition);
             SetValue(t, YAML::Node(text));
+            w->Composition = std::move(session);
             w->CaretTime = 0;
         }
         if (enter && (!multiline || input.Submit))

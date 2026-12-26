@@ -391,6 +391,8 @@ namespace Kans::ScriptUI
                             return write && (v->Integer < 0 || v->Integer > 2) ? -1 : integer(c.Mode);
                         if (p == "CloseOnBack")
                             return integer(c.CloseOnBack);
+                        if (p == "UseSafeArea")
+                            return integer(c.UseSafeArea);
                         if (p == "InitialFocus")
                         {
                             if (!write)
@@ -455,7 +457,7 @@ namespace Kans::ScriptUI
                     return *completed ? 1 : completed.use_count() == 1 ? -1 : 0;
                 }
                 auto ui = Instance(address);
-                if (!ui || !ui->Data() || !address->Path || !text ||
+                if (!ui || (!ui->Data() && op != 4) || !address->Path || !text ||
                     !SceneContext()->IsEntityActive(Resolve(address->Entity)))
                     return 0;
                 const std::string path(address->Path);
@@ -464,13 +466,13 @@ namespace Kans::ScriptUI
                     return ui->StopAnimation(name, path);
                 if (op == 2)
                     return ui->IsAnimationPlaying(name, path);
-                if (op == 4 || op == 5)
+                if (ui->Data() && (op == 4 || op == 5))
                 {
                     name = op == 4 ? ui->Data()->OnOpen : ui->Data()->OnClose;
                     if (name.empty() || !ui->IsAnimationPlaying(name))
                         return 1;
                 }
-                else
+                else if (ui->Data())
                 {
                     if (!ui->PlayAnimation(name, path))
                     {
@@ -480,7 +482,7 @@ namespace Kans::ScriptUI
                     if (op == 0)
                         return 1;
                 }
-                auto ticket = ui->WatchAnimation(name, path);
+                auto ticket = ui->Data() ? ui->WatchAnimation(name, path) : ui->WatchOpen();
                 if (!ticket)
                     return 0;
                 for (auto& [id, wait] : AnimationWaits)
@@ -798,12 +800,13 @@ namespace Kans::ScriptUI
                     return MaterialParameterProperty(*i, *w, p, v, text, capacity);
                 }
                 const std::string nativeName = p == "FontSize" ? "Size" : p;
-                const bool str = p == "Text" || p == "Texture" || p == "Style" || p == "CornerMode" || p == "NavUp" ||
-                                 p == "NavDown" || p == "NavLeft" || p == "NavRight";
+                const bool str = p == "Text" || p == "Texture" || p == "GamepadTexture" || p == "CursorTexture" ||
+                                 p == "Style" || p == "CornerMode" || p == "NavUp" || p == "NavDown" ||
+                                 p == "NavLeft" || p == "NavRight";
                 const bool        flag       = p == "Visible" || p == "Enabled" || p == "Interactable" || p == "IsOn";
                 const bool        integer    = p == "CharacterLimit" || p == "BlurRadius";
                 const bool        vector4    = p == "Color" || p == "UVRect" || p == "CornerRadius" || p == "BorderColor";
-                const bool        vector2    = p == "ScrollPosition";
+                const bool        vector2    = p == "ScrollPosition" || p == "CursorHotspot";
                 const bool scalar = p == "BorderWidth" || p == "Opacity" || p == "FontSize" || p == "Value" || p == "Min" || p == "Max";
                 if (!str && !flag && !integer && !vector4 && !vector2 && !scalar)
                     return -1;
@@ -898,6 +901,13 @@ namespace Kans::ScriptUI
                 auto s = SceneContext();
                 if (!s || !v)
                     return 0;
+                if (operation == 11)
+                {
+                    const auto& viewport = s->GetUIViewport();
+                    auto        bounds   = UISafeBounds(viewport.Pixels(), viewport.SafeInsets);
+                    Store(*v, glm::vec4(bounds.x, bounds.y, bounds.z - bounds.x, bounds.w - bounds.y));
+                    return 1;
+                }
                 if (operation == 6)
                 {
                     v->Integer = int(s->UI().Device());

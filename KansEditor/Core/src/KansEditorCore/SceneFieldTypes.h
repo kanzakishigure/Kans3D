@@ -824,6 +824,7 @@ namespace Kans::SceneFields
         {"TransformComponent.Scale", "vector"},
         {"UIScreenComponent.Mode", "number"},
         {"UIScreenComponent.CloseOnBack", "boolean"},
+        {"UIScreenComponent.UseSafeArea", "boolean"},
         {"UIScreenComponent.InitialFocus", "string"},
         {"UIScreenComponent.SortOrder", "integer"},
         {"UIScreenComponent.UI", "asset:UI"},

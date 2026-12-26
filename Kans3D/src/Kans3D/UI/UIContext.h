@@ -62,9 +62,14 @@ namespace Kans
         // projectionView uses the engine's OpenGL depth convention, before RHI conversion.
         void Process(const UIInputState&,
                      const std::vector<ViewUI>&,
-                     glm::vec2        pixels,
-                     const glm::mat4& projectionView = glm::mat4(1),
-                     float            seconds        = 1.f / 60);
+                     glm::vec2         pixels,
+                     const glm::mat4&  projectionView = glm::mat4(1),
+                     float             seconds        = 1.f / 60,
+                     const UIViewport* viewport       = nullptr);
+        using InputMethodFactory = std::shared_ptr<UIInputMethod> (*)(void*, bool);
+        InputMethodFactory                                                   CreateInputMethod = OpenInputMethod;
+        std::shared_ptr<class UICursors>                                     Cursors;
+        std::function<std::optional<Ref<const class TextureAsset>>(AssetID)> CursorPicture;
         void Process(UIInputState               input,
                      const std::vector<ViewUI>& uis,
                      const UIViewport&          viewport,
@@ -73,7 +78,7 @@ namespace Kans
         {
             input.PointerInside &= viewport.Contains(input.Pointer);
             input.Pointer = viewport.Map(input.Pointer);
-            Process(input, uis, viewport.Pixels(), projectionView, seconds);
+            Process(input, uis, viewport.Pixels(), projectionView, seconds, &viewport);
         }
         const std::vector<UIEvent>& Events() const { return m_Events; } // Replaced on Process; payloads are snapshots.
         bool                        IsPointerOverUI() const { return m_PointerOverUI; }
@@ -119,6 +124,9 @@ namespace Kans
 
     private:
         friend class Scene;
+        void EndInputMethod();
+        bool ProcessComposition(UIRuntimeWidget&);
+        void PositionInputMethod(const ViewUI&, const UIViewport&, const glm::mat4&);
         struct Command
         {
             UUID ID;

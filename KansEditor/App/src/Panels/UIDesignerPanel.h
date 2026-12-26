@@ -266,6 +266,9 @@ namespace Kans
         std::string                                     m_BackgroundNote;
         glm::vec4                                       m_BackgroundColor {.2f, .2f, .22f, 1};
         UIVisualState                                   m_PreviewState = UIVisualState::Normal;
+        bool                                            m_GamepadPreview = false;
+        bool                                            m_SafePreview    = false;
+        glm::vec4                                       m_SafeInsets {0};
         std::shared_ptr<SceneBackdrop>                  m_Scene;
     };
 } // namespace Kans

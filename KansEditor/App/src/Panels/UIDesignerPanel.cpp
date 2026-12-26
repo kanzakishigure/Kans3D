@@ -15,6 +15,7 @@
 #include "Kans3D/Scene/SceneFields.h"
 #include "Kans3D/Text/FontSystem.h"
 #include "Kans3D/UI/Import/UIImporter.h"
+#include "Kans3D/UI/UICursor.h"
 #include "Kans3D/UI/UINavigation.h"
 #include "Kans3D/UI/UIStyleEdits.h"
 #include "../CaptureControls.h"
@@ -437,6 +438,7 @@ namespace Kans
         if (!error && std::get<bool>(refreshed) && m_Sampling && m_Layout->PlayAnimation(m_Animation))
             m_Layout->AdvanceAnimations(m_AnimationTime);
         // Laid out with the fonts the game and the preview use (text that fits its size measures the same).
+        m_Layout->SetSafeInsets(m_SafePreview ? m_SafeInsets : glm::vec4(0));
         m_Layout->Update(m_Resolution, &FontSystem::Default(), m_FontResolver);
         return *m_Layout;
     }
@@ -982,6 +984,38 @@ namespace Kans
         DrawBackgroundChoice();
         ImGui::SameLine();
         DrawStateChoice();
+        ImGui::SameLine();
+        if (ImGui::Button(m_GamepadPreview ? "Gamepad" : "Keyboard"))
+            m_GamepadPreview = !m_GamepadPreview;
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Switch prompt pictures for this preview");
+        ImGui::SameLine();
+        if (ImGui::Button("Safe area"))
+            ImGui::OpenPopup("Safe area preview");
+        if (ImGui::BeginPopup("Safe area preview"))
+        {
+            if (PropertyGrid::BeginGroup("Preview"))
+            {
+                PropertyGrid::Checkbox("Show safe area", m_SafePreview);
+                const char* sides[] = {"Left", "Top", "Right", "Bottom"};
+                for (int axis = 0; axis < 4; ++axis)
+                {
+                    ImGui::PushID(axis);
+                    if (PropertyGrid::Row(sides[axis]))
+                        if (ImGui::DragFloat("##inset",
+                                             &m_SafeInsets[axis],
+                                             1,
+                                             0,
+                                             m_Resolution[axis % 2],
+                                             "%.0f",
+                                             ImGuiSliderFlags_AlwaysClamp))
+                            m_SafePreview = true;
+                    ImGui::PopID();
+                }
+                PropertyGrid::EndGroup();
+            }
+            ImGui::EndPopup();
+        }
         UpdateSavedStatus(m_Service, m_File, m_Status);
         if (!m_Status.empty())
         {
@@ -1282,6 +1316,7 @@ namespace Kans
         if (m_PreviewState != UIVisualState::Normal && SelectionHasStates())
             if (const auto* w = RuntimeOf(m_Selected))
                 options.StateOverride = UIStateOverride {w->Path, m_PreviewState};
+        m_Layout->SetGamepadPrompts(m_GamepadPreview);
         const auto result = m_Preview->Render(m_Layout, options);
         m_PreviewImage    = result.Texture;
         m_PreviewSize     = result.Size;
@@ -1419,6 +1454,11 @@ namespace Kans
                            {0, 1},
                            {1, 0});
         draw->AddRect(origin, end, Color(p.TextDim, 0.6f));
+        if (m_SafePreview)
+        {
+            const auto safe = UISafeBounds(m_Resolution, m_SafeInsets);
+            draw->AddRect(ToScreen({safe.x, safe.y}), ToScreen({safe.z, safe.w}), Color(p.Accent), 0, 0, 2.0f);
+        }
         // Hover and selection outlines, the resize handle, the pivot and the anchors.
         if (const auto hover = ScreenRect(m_Hovered); hover && m_Hovered != m_Selected)
             draw->AddRect({hover->x, hover->y}, {hover->z, hover->w}, Color(p.Accent, 0.5f));
@@ -1858,11 +1898,11 @@ namespace Kans
                     props[name] = std::string(items[size_t(index)]), changed = true;
             }
         };
-        const auto asset = [&](const char* name, AssetType type) {
+        const auto asset = [&](const char* name, AssetType type, const char* label = nullptr) {
             std::string value = UIProperty<std::string>(w, name, "");
             if (styledRow(name, name, nullptr, YAML::Node("")))
                 return;
-            if (AssetCombo(name, type, value, !value.empty()))
+            if (AssetCombo(label ? label : name, type, value, !value.empty()))
             {
                 // The colour of a panel tints its picture: the dark one of a new panel would hide it.
                 if (w.Type == UIWidgetType::Panel && std::string(name) == "Texture" && !value.empty() &&
@@ -1914,10 +1954,41 @@ namespace Kans
             collect(collect, w, "");
             widget(key, list, fallback, "A child of this widget");
         };
+        const auto cursorRows = [&] {
+            asset("CursorTexture", AssetType::Texture, "Cursor picture");
+            const auto cursorID = AssetID::FromString(UIProperty<std::string>(w, "CursorTexture", ""));
+            if (cursorID.IsValid())
+            {
+                auto hotspot = UIVec2(std::as_const(props)["CursorHotspot"]);
+                if (PropertyGrid::Row("Hotspot", "Pixel from the top left", hotspot != glm::vec2(0)))
+                {
+                    bool edited =
+                        ImGui::DragFloat2("##hotspot", &hotspot.x, 1, 0, 127, "%.0f", ImGuiSliderFlags_AlwaysClamp);
+                    if (PropertyGrid::RowReset(hotspot != glm::vec2(0)))
+                        hotspot = {}, edited = true;
+                    if (edited)
+                        props["CursorHotspot"] = UIEncode(glm::round(hotspot)), changed = true;
+                }
+                if (m_PreviewAssets)
+                {
+                    auto picture = m_PreviewAssets->GetAssetManager().Request<TextureAsset>(cursorID);
+                    if (picture.State == AssetLoadState::Failed ||
+                        (picture.IsReady() && !ValidCursor(picture.Asset->GetData(), hotspot)))
+                    {
+                        ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().Warning);
+                        ImGui::TextWrapped(ICON_FA_TRIANGLE_EXCLAMATION
+                                           " Use uncompressed RGBA8 up to 128 x 128 with the hotspot inside.");
+                        ImGui::PopStyleColor();
+                    }
+                }
+            }
+        };
         // A picture or a plain colour; how the picture is laid out matters only with one.
         const auto picture = [&](const char* tint, glm::vec4 fallback, std::optional<glm::vec4> reset = {}) {
             color(tint, fallback, reset);
             asset("Texture", AssetType::Texture);
+            if (w.Type == UIWidgetType::Image)
+                asset("GamepadTexture", AssetType::Texture, "Gamepad picture");
             styledRow("Material", "Material", nullptr, YAML::Node(""));
             bool pictured = !UIProperty<std::string>(w, "Texture", "").empty();
             if (const auto states = std::as_const(props)["States"])
@@ -1960,6 +2031,7 @@ namespace Kans
         if (PropertyGrid::BeginGroup(TypeName(w.Type)))
         {
             asset("Style", AssetType::UIStyle);
+            cursorRows();
             switch (w.Type)
             {
                 case UIWidgetType::BackgroundBlur: {

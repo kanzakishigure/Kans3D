@@ -235,10 +235,29 @@ namespace Kans
         }
     }
 
+    void UIInstance::SuspendSurface()
+    {
+        m_OpenWait.reset();
+        m_Shown = m_Closing = false;
+        for (auto& play : m_Playbacks)
+            Sample(play, true);
+        m_Playbacks.clear();
+    }
+
+    std::shared_ptr<bool> UIInstance::WatchOpen()
+    {
+        if (!m_Shown || !m_Unavailable.IsValid() || Data())
+            return {};
+        if (!m_OpenWait)
+            m_OpenWait = std::make_shared<bool>(false);
+        return m_OpenWait;
+    }
+
     bool UIInstance::SetSurfaceVisible(bool visible)
     {
         if (visible != m_Shown)
         {
+            m_OpenWait.reset();
             m_Shown   = visible;
             m_Closing = false;
             if (!visible && Data() && !Data()->OnClose.empty())

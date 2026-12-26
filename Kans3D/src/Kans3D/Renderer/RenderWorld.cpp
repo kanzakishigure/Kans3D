@@ -648,6 +648,15 @@ namespace Kans
             });
         }
         auto refreshed = r.Instance->Refresh();
+        if (!r.Instance->Data() && std::holds_alternative<AssetError>(refreshed))
+        {
+            auto& missing = r.Instance->m_Unavailable;
+            if (!missing.IsValid() || assets->Request<UIAsset>(missing).State == AssetLoadState::Failed)
+            {
+                missing = {};
+                r.Instance->m_OpenWait.reset();
+            }
+        }
         return r.Instance;
     }
     std::vector<ViewUI> RenderWorld::CollectUIs(const RenderCamera&             camera,
@@ -666,12 +675,13 @@ namespace Kans
         m_Scene->SyncScreens();
         auto surface = [&](Entity entity, bool world, AssetID id, bool visible) -> std::shared_ptr<UIInstance> {
             const auto key = std::make_pair(entt::entity(entity), world);
-            if (!m_Scene->IsEntityActive(entity) || !id.IsValid())
+            if (!id.IsValid())
             {
                 m_UIRecords.erase(key);
                 return {};
             }
-            if (!visible)
+            const bool inactive = !m_Scene->IsEntityActive(entity) || hidden.count(entity.GetUUID());
+            if (inactive || !visible)
             {
                 auto found = m_UIRecords.find(key);
                 if (found == m_UIRecords.end())
@@ -681,9 +691,14 @@ namespace Kans
                     m_UIRecords.erase(found);
                     return {};
                 }
+                if (inactive)
+                {
+                    found->second.Instance->SuspendSurface();
+                    return {};
+                }
             }
             auto instance = GetUIInstance(entity, world);
-            if (!instance || !instance->SetSurfaceVisible(visible) || hidden.count(entity.GetUUID()))
+            if (!instance || !instance->SetSurfaceVisible(visible))
                 return {};
             return instance;
         };
@@ -692,6 +707,8 @@ namespace Kans
             Entity e {handle, m_Scene};
             auto&  c = e.GetComponent<UIScreenComponent>();
             auto   instance = surface(e, false, c.UI, c.Visible);
+            if (instance)
+                instance->SetSafeInsets(c.UseSafeArea ? m_Scene->GetUIViewport().SafeInsets : glm::vec4(0));
             int    rank     = m_Scene->UI().Rank(e.GetUUID());
             // SyncScreens has already returned input to the screen below the departing dialog.
             if (instance && instance->Closing() && c.Mode != UIScreenMode::Overlay)

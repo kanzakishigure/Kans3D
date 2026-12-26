@@ -249,9 +249,12 @@ namespace Kans
             }
         }
         const ImGuiIO& io = ImGui::GetIO();
-        for (int i = 0; i < io.InputQueueCharacters.Size; ++i)
+        // The processed events retain GLFW's full scalar even with 16-bit ImWchar.
+        for (const auto& event : ImGui::GetCurrentContext()->InputEventsTrail)
         {
-            const char32_t c = io.InputQueueCharacters[i]; // ImGui hands non-BMP characters over as U+FFFD.
+            if (event.Type != ImGuiInputEventType_Text)
+                continue;
+            const char32_t c = event.Text.Char;
             if (c <= 0x10ffff && !(c >= 0xd800 && c <= 0xdfff))
                 m_Keyboard.Typed += c;
         }

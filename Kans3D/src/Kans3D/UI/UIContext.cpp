@@ -4,6 +4,7 @@
 #include <GLFW/glfw3.h>
 #include "Kans3D/Renderer/RenderView.h"
 #include "UICaret.h"
+#include "UICursor.h"
 #include "UINavigation.h"
 namespace Kans
 {
@@ -130,6 +131,8 @@ namespace Kans
     }
     void UIContext::Suspend()
     {
+        EndInputMethod();
+        Cursors.reset();
         m_Press = m_Hover = {};
         m_Dragging = m_PointerOverUI = false;
         m_Owner                      = -1;
@@ -248,6 +251,7 @@ namespace Kans
             }
             return true;
         }
+        EndInputMethod();
         if (auto old = Resolve(m_Focus))
             old->Editing = false;
         Emit(m_Focus, UIEventType::Blurred);
@@ -367,6 +371,8 @@ namespace Kans
         auto w = Resolve(t);
         if (!w || w->Data.Type != UIWidgetType::InputField)
             return;
+        if (w->Composition && w->Composition->Active)
+            return;
         UIPlaceCaret(*w, Local(*w, p) + w->TextScroll);
         if (!extend)
             w->Anchor = w->Caret;
@@ -376,9 +382,13 @@ namespace Kans
                             const std::vector<ViewUI>& uis,
                             glm::vec2                  pixels,
                             const glm::mat4&           vp,
-                            float                      seconds)
+                            float                      seconds,
+                            const UIViewport*          viewport)
     {
         m_Events.clear();
+        if (auto field = Resolve(m_Focus);
+            field && field->Composition && (!viewport || field->Composition->Window != viewport->Window))
+            EndInputMethod();
         ConsumedNavigation = ConsumedSubmit = ConsumedBack = false;
         // Avoid copying the keyboard sets on idle frames. Pad intents are the only
         // synthesized input and are local to this dispatch.
@@ -420,6 +430,7 @@ namespace Kans
         {
             if (ui.Instance)
             {
+                ui.Instance->SetGamepadPrompts(m_Device == UIInputDevice::Gamepad);
                 const bool closing = ui.Instance->Closing();
                 ui.Instance->AdvanceAnimations(seconds);
                 if (closing)
@@ -496,20 +507,24 @@ namespace Kans
         UITarget  hit;
         glm::vec2 hitPoint = input.Pointer;
         bool      blocked  = false;
+        const UIRuntimeWidget* cursor   = nullptr;
         for (auto& c : candidates)
         {
-            auto find = [&](auto&& self, const auto& nodes) -> bool {
+            auto find = [&](auto&& self, const auto& nodes, const UIRuntimeWidget* inherited) -> bool {
                 for (auto it = nodes.rbegin(); it != nodes.rend(); ++it)
                 {
                     auto& w = *it;
                     if (!w.Visible || !w.Enabled)
                         continue;
-                    if (self(self, w.Children))
+                    const auto* shape = w.CursorTexture.IsValid() ? &w : inherited;
+                    if (self(self, w.Children, shape))
                         return true;
-                    if (w.Data.Type == UIWidgetType::BackgroundBlur)
-                        continue;
                     if (std::abs(glm::determinant(w.Transform)) < 1e-10f || !Inside(c.Point, w.Clip) ||
                         !Inside(Local(w, c.Point), {0, 0, w.Size.x, w.Size.y}))
+                        continue;
+                    if (!cursor)
+                        cursor = shape;
+                    if (w.Data.Type == UIWidgetType::BackgroundBlur)
                         continue;
                     if (Selectable(w))
                     {
@@ -524,13 +539,27 @@ namespace Kans
                 }
                 return false;
             };
-            if (find(find, c.UI->Instance->Widgets()))
+            if (find(find, c.UI->Instance->Widgets(), nullptr))
             {
                 hitPoint = c.Point;
                 break;
             }
         }
         m_PointerOverUI    = bool(hit) || blocked;
+        if (viewport && viewport->Window && input.GameFocused && input.PointerInside && CursorPicture)
+        {
+            if (cursor && !Cursors)
+                Cursors = std::make_shared<UICursors>();
+            if (Cursors)
+            {
+                auto id      = cursor ? cursor->CursorTexture : AssetID {};
+                auto picture = cursor ? CursorPicture(id) : std::nullopt;
+                Cursors->Show(viewport->Window,
+                              picture ? id : AssetID {},
+                              picture.value_or(nullptr),
+                              cursor ? UIVec2(cursor->Data.Properties["CursorHotspot"]) : glm::vec2(0));
+            }
+        }
         auto capturedPoint = [&](const UITarget& target) {
             for (auto ui : order)
                 if (ui->Instance == target.Instance.lock() && ui->Screen == target.Screen &&
@@ -667,7 +696,13 @@ namespace Kans
             SetValue(m_Focus, YAML::Node(UIProperty<float>(w->Data, "Value", 0) + sign * step));
             return true;
         };
-        if (!cancel && !hadFocus && w && (direction || submit || tab))
+        if (field && w->Composition && ProcessComposition(*w))
+        {
+            ConsumedNavigation |= direction || tab;
+            ConsumedSubmit |= submit;
+            ConsumedBack |= cancel;
+        }
+        else if (!cancel && !hadFocus && w && (direction || submit || tab))
         {
             // Initial focus already consumed this step.
         }
@@ -737,6 +772,8 @@ namespace Kans
                     Emit(target, UIEventType::Changed);
             ui->Instance->Update(
                 ui->Screen ? pixels : ui->Instance->Data()->ReferenceResolution, m_Fonts, m_FontResolver);
+            if (input.GameFocused && viewport && viewport->Window && ui->Instance == m_Focus.Instance.lock())
+                PositionInputMethod(*ui, *viewport, vp);
         }
         // Callbacks run after traversal; they may mutate trees or unsubscribe safely.
         if (m_Listeners.empty() || m_Events.empty())

@@ -220,7 +220,7 @@ namespace Kans
                         if (v.as<int>() < 0)
                             throw std::runtime_error("Negative " + p);
                     });
-                add({"ScrollPosition", "CellSize", "ChildAlignment", "ShadowOffset"},
+                add({"ScrollPosition", "CursorHotspot", "CellSize", "ChildAlignment", "ShadowOffset"},
                     [](const UIWidget&, const std::string& p, const YAML::Node& v) {
                         if (!Finite({UIVec2(v), 0, 0}))
                             throw std::runtime_error("Non-finite " + p);
@@ -246,7 +246,7 @@ namespace Kans
                     if (!s.empty() && s != AssetID().ToString() && !AssetID::FromString(s).IsValid())
                         throw std::runtime_error("Invalid asset reference: " + p);
                 };
-                add({"Texture", "Font", "UI", "Style"}, reference);
+                add({"Texture", "GamepadTexture", "CursorTexture", "Font", "UI", "Style"}, reference);
                 add({"Material"}, [reference](const UIWidget& w, const std::string& key, const YAML::Node& value) {
                     if (!value.IsScalar() || w.Type == UIWidgetType::Text || w.Type == UIWidgetType::UIInstance)
                         throw std::runtime_error("Invalid widget Material");
@@ -742,6 +742,8 @@ namespace Kans
                     AddReference(out, it->second, AssetType::UIStyle);
                 for (const auto& entry : {std::pair<const char*, AssetType> {"Font", AssetType::Font},
                                           {"Texture", AssetType::Texture},
+                                          {"GamepadTexture", AssetType::Texture},
+                                          {"CursorTexture", AssetType::Texture},
                                           {"Material", AssetType::Material},
                                           {"Style", AssetType::UIStyle},
                                           {"UI", AssetType::UI}})

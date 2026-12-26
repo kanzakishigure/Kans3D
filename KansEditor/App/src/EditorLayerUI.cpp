@@ -498,8 +498,16 @@ namespace Kans
         m_GameFlags = 0;
         if (m_GameInput.Owned)
         {
-            m_GameFlags = (ImGuiConfigFlags_NoKeyboard | ImGuiConfigFlags_NoMouseCursorChange |
-                           (ScriptInput::CursorLocked() ? ImGuiConfigFlags_NoMouse : 0)) & ~io.ConfigFlags;
+            m_GameFlags =
+                (ImGuiConfigFlags_NoKeyboard |
+                 (m_UIInput.PointerInside || ScriptInput::CursorLocked() ? ImGuiConfigFlags_NoMouseCursorChange : 0) |
+                 (ScriptInput::CursorLocked() ? ImGuiConfigFlags_NoMouse : 0)) &
+                ~io.ConfigFlags;
+            io.ConfigFlags |= m_GameFlags;
+        }
+        else if (m_PlayWindow.IsOpen() && m_PlayWindow.IsFocused() && m_PlayWindow.IsHovered())
+        {
+            m_GameFlags = ImGuiConfigFlags_NoMouseCursorChange & ~io.ConfigFlags;
             io.ConfigFlags |= m_GameFlags;
         }
         overlay.BlockEvents(!m_GameInput.Owned && m_MajorTabs.SceneActive() &&

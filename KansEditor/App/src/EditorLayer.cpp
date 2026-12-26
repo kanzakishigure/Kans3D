@@ -554,14 +554,21 @@ namespace Kans
             if (m_PlayWindow.IsOpen())
             {
                 m_PlayWindow.GameInput(input);
-                m_Play.FeedUIInput(input, m_PlayWindow.GameViewport());
+                auto view = m_PlayWindow.GameViewport();
+                if (auto window = m_PlayWindow.GetViewport())
+                    view.Window = window->PlatformHandle;
+                view.Desktop = true;
+                m_Play.FeedUIInput(input, view);
             }
             else
             {
                 input.GameFocused = m_GameInput.Owned;
                 if (!input.GameFocused || ScriptInput::CursorLocked())
                     input.PointerInside = false;
-                m_Play.FeedUIInput(input, m_ViewportPanel.GameViewport());
+                auto view    = m_ViewportPanel.GameViewport();
+                view.Window  = ImGui::GetMainViewport()->PlatformHandle;
+                view.Desktop = true;
+                m_Play.FeedUIInput(input, view);
             }
             m_UIInput.Buttons = input.Buttons; // Held buttons carry over to the next frame.
             if (m_Play.GetState() != ScenePlaySession::State::Paused || m_PlayWindow.IsOpen())

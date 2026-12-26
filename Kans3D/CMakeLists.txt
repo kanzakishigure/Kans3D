@@ -84,7 +84,7 @@ target_precompile_headers(Kans3D PRIVATE
 
 # ---- Compile definitions ----
 if(WIN32)
-    target_link_libraries(Kans3D PRIVATE dwmapi dbghelp user32)
+    target_link_libraries(Kans3D PRIVATE dwmapi dbghelp user32 imm32 comctl32)
     target_compile_definitions(spdlog INTERFACE SPDLOG_WCHAR_FILENAMES)
     if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
         # /bigobj: large template-heavy units (serializers, VFX compiler, big test files) exceed

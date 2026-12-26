@@ -69,9 +69,11 @@ namespace Kans
     std::shared_ptr<UIInstance> UIInstance::CreatePreviewSnapshot() const
     {
         auto       snapshot = std::make_shared<UIInstance>(*this);
+        snapshot->m_OpenWait.reset();
         for (auto& play : snapshot->m_Playbacks)
             play.Completed.reset();
-        const auto detach   = [](auto& w) {
+        const auto detach = [](auto& w) {
+            w.Composition.reset();
             w.Data.Properties.reset(YAML::Clone(w.Data.Properties));
             if (w.Authored)
                 w.Authored.reset(YAML::Clone(w.Authored));
@@ -97,9 +99,13 @@ namespace Kans
 
     std::variant<bool, AssetError> UIInstance::Refresh()
     {
+        m_Unavailable = {};
         auto asset = m_Resolver && m_ID.IsValid() ? m_Resolver(m_ID) : m_Asset;
         if (!asset)
+        {
+            m_Unavailable = m_ID;
             return AssetError {AssetErrorCode::NotFound, "UI root asset unavailable"};
+        }
         bool changed = !m_Revision || asset != m_Asset;
         for (auto& [id, old] : m_Sources)
         {
@@ -147,7 +153,10 @@ namespace Kans
                             throw std::runtime_error("UI instance cycle involving " + id.ToString());
                         auto nested = m_Resolver ? m_Resolver(id) : Ref<const UIAsset>();
                         if (!nested)
+                        {
+                            m_Unavailable = id;
                             throw std::runtime_error("Nested UI asset unavailable: " + id.ToString());
+                        }
                         sources[id]      = nested;
                         UIData data      = nested->GetData();
                         auto   overrides = node.Properties["Overrides"];
@@ -213,7 +222,6 @@ namespace Kans
                     w.Caret            = state.Caret;
                     w.Anchor           = state.Anchor;
                     w.EditOriginal     = state.EditOriginal;
-                    w.Composition      = state.Composition;
                     w.TextScroll       = state.TextScroll;
                     w.ScrollVelocity   = state.ScrollVelocity;
                     w.ElasticOffset    = state.ElasticOffset;
@@ -289,6 +297,15 @@ namespace Kans
                 if (!m_Sources.empty())
                     visit(visit, m_Widgets);
             }
+            if (m_OpenWait)
+            {
+                *m_OpenWait = !IsAnimationPlaying(Data()->OnOpen);
+                if (!*m_OpenWait)
+                    for (auto& play : m_Playbacks)
+                        if (play.Scope.empty() && play.Clip->Name == Data()->OnOpen)
+                            play.Completed = m_OpenWait;
+                m_OpenWait.reset();
+            }
             m_Dirty   = true;
             ++m_Revision;
             ++m_RenderRevision;
@@ -323,11 +340,21 @@ namespace Kans
             m_CanvasRoot.Data.Rect.Size = canvas;
         m_CanvasRoot.Size   = m_CanvasRoot.Data.Rect.Size;
         auto canvasPosition = m_CanvasRoot.Data.Rect.Position;
+        glm::vec4 canvasClip {0, 0, canvas.x, canvas.y};
+        if (m_SafeInsets != glm::vec4(0))
+        {
+            auto safe         = UISafeBounds(canvas, m_SafeInsets);
+            auto end          = glm::min(canvasPosition + m_CanvasRoot.Size, glm::vec2(safe.z, safe.w));
+            canvasPosition    = glm::max(canvasPosition, glm::vec2(safe));
+            m_CanvasRoot.Size = glm::max(end - canvasPosition, glm::vec2(0));
+            canvasClip        = {canvasPosition, canvasPosition + m_CanvasRoot.Size};
+        }
         m_CanvasRoot.Bounds = {canvasPosition, canvasPosition + m_CanvasRoot.Size};
+        auto available      = m_SafeInsets == glm::vec4(0) ? canvas : m_CanvasRoot.Size;
         if (m_Dirty)
             Visit(m_Widgets, [](auto& w) { w.MeasureDirty = w.GroupDirty = true; });
         for (auto& w : m_Widgets)
-            Measure(w, canvas, fonts, fontsByID);
+            Measure(w, available, fonts, fontsByID);
         bool layoutAgain = false;
         auto resolve     = [&](auto&&                        self,
                                std::vector<UIRuntimeWidget>& nodes,
@@ -432,6 +459,14 @@ namespace Kans
                         {
                             if (!UIProperty<bool>(w.Data, "Multiline", false))
                                 req.Overflow = TextOverflow::Overflow;
+                            const bool            composing = w.Composition && w.Composition->Active;
+                            std::vector<uint32_t> committed;
+                            if (composing)
+                            {
+                                committed.swap(w.EditBoundaries);
+                                const auto start = std::min({w.Caret, w.Anchor, uint32_t(req.Text.size())});
+                                req.Text.replace(start, std::max(w.Caret, w.Anchor) - start, w.Composition->Preedit);
+                            }
                             auto original    = Layout(req);
                             w.EditBoundaries = {0, uint32_t(req.Text.size())};
                             for (auto c : original.Carets)
@@ -454,6 +489,8 @@ namespace Kans
                             }
                             else
                                 w.Text = std::move(original);
+                            if (composing)
+                                committed.swap(w.EditBoundaries);
                             if (w.Text.Carets.empty())
                                 w.Text.Carets.push_back({0, 0, {0, req.Size}});
                         }
@@ -534,12 +571,12 @@ namespace Kans
         {
             layoutAgain = false;
             for (auto& root : m_Widgets)
-                Measure(root, canvas, fonts, fontsByID);
+                Measure(root, available, fonts, fontsByID);
             resolve(resolve,
                     m_Widgets,
                     m_CanvasRoot.Size,
                     glm::translate(glm::mat4(1), glm::vec3(canvasPosition, 0)),
-                    {0, 0, canvas.x, canvas.y},
+                    canvasClip,
                     m_CanvasRoot.Data.Properties.size() ? UIProperty<float>(m_CanvasRoot.Data, "Opacity", 1) : 1.f,
                     m_CanvasRoot.Data.Visible,
                     m_CanvasRoot.Data.Enabled,
@@ -585,6 +622,11 @@ namespace Kans
         auto w = MutableFind(path);
         if (!w)
             return false;
+        if (p == "Text" && w->Composition)
+        {
+            w->Composition.reset();
+            w->LayoutDirty = true;
+        }
         YAML::Node before;
         if (p == "Rect")
             before = UIEncode(w->Data.Rect);
@@ -654,6 +696,10 @@ namespace Kans
         if (w->Authored && p != "Visible" && p != "Enabled" && p != "Rect")
         {
             w->Authored[p] = YAML::Clone(v);
+            if (p == "CursorTexture")
+                w->CursorTexture = AssetID::FromString(v.Scalar());
+            if (p == "GamepadTexture" && w->Data.Type == UIWidgetType::Image)
+                w->GamepadTexture = AssetID::FromString(v.Scalar());
             if (p == "Material")
                 w->VisualMaterial = AssetID::FromString(v.Scalar());
             if (p == "Style" || p == "Interactable")

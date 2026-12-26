@@ -108,10 +108,13 @@ namespace Kans
         public bool IsAnimationPlaying(string name) => Root?.IsAnimationPlaying(name) ?? false;
         public Task<bool> PlayAnimationAsync(string name, CancellationToken token = default) =>
             Root?.PlayAnimationAsync(name, token) ?? Task.FromResult(false);
-        public Task<bool> OpenAsync(CancellationToken token = default)
+        public async Task<bool> OpenAsync(CancellationToken token = default)
         {
+            if (token.IsCancellationRequested) return false;
             Visible = true;
-            return Root?.RunAnimation(4, "", token) ?? Task.FromResult(false);
+            var surface = new UIWidget { EntityID = Entity.ID, Screen = Screen, Generation = UI.Generation };
+            try { return await surface.RunAnimation(4, "", token); }
+            catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
         }
         public Task<bool> CloseAsync(CancellationToken token = default)
         {
@@ -141,6 +144,11 @@ namespace Kans
         {
             get => Read("CloseOnBack").Integer != 0;
             set => Write("CloseOnBack", new() { Integer = value ? 1 : 0 });
+        }
+        public bool UseSafeArea
+        {
+            get => Read("UseSafeArea").Integer != 0;
+            set => Write("UseSafeArea", new() { Integer = value ? 1 : 0 });
         }
         public UIAsset UI { get => RenderAccess.Read<UIAsset>(this, 1); set => RenderAccess.Write(this, 1, value); }
         internal override uint TypeID => ComponentIds.UIScreenComponent;

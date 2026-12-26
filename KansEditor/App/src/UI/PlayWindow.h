@@ -57,6 +57,7 @@ namespace Kans
         const ViewportImageRect& GetImage() const { return m_Image; }
         const Titlebar&          GetTitlebar() const { return m_Titlebar; }
         bool           IsFocused() const { return m_Focused; }
+        bool                     IsHovered() const { return m_Hovered; }
         UIViewport     GameViewport() const { return GameImageViewport(m_Image, m_Rendered); }
         // The pointer over the image, and the keys and text typed while the window had focus since the
         // last call (the game's keyboard input when it plays here; the OS sends them to this window).

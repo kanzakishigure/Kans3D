@@ -1,9 +1,10 @@
 #include "kspch.h"
 #include <cmath>
+#include <mutex>
 #include <set>
+#include "UIInput.h"
 #include "UIInstance.h"
 #include "UIStyleEdits.h"
-#include <mutex>
 namespace Kans
 {
     YAML::Node UIInstance::Value(const std::string& path) const
@@ -220,6 +221,10 @@ namespace Kans
                 if (!w.Authored)
                     w.Authored.reset(w.Data.Properties);
                 const YAML::Node own = w.Authored;
+                if (own["CursorTexture"])
+                    w.CursorTexture = AssetID::FromString(own["CursorTexture"].Scalar());
+                if (w.Data.Type == UIWidgetType::Image)
+                    w.GamepadTexture = AssetID::FromString(UIProperty<std::string>(w.Data, "GamepadTexture", ""));
                 if (own["Material"] ||
                     (own["States"] && own["States"]["Normal"] && own["States"]["Normal"]["Material"]))
                     w.VisualState = "Normal";
@@ -547,7 +552,8 @@ namespace Kans
                         if (!child)
                             child = MutableFind(placeholder);
                         if (child)
-                            child->Data.Visible = UIProperty<std::string>(w.Data, "Text", "").empty();
+                            child->Data.Visible = UIProperty<std::string>(w.Data, "Text", "").empty() &&
+                                                  (!w.Composition || w.Composition->Preedit.empty());
                     }
                 }
                 if (!snap && w.Data.Type == UIWidgetType::ScrollView && press != w.Path &&

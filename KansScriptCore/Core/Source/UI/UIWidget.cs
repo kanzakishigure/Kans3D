@@ -128,6 +128,8 @@ namespace Kans
             set => WriteText("NavRight", value);
         }
         public string Name => ReadText("Name");
+        public string CursorTexture { get => ReadText("CursorTexture"); set => WriteText("CursorTexture", value); }
+        public Vector2 CursorHotspot { get => Properties.V2(Read("CursorHotspot")); set => Write("CursorHotspot", Properties.Value(value)); }
         public MaterialAsset? Material
         {
             get => AssetHandle.TryParse(ReadText("Material"), out var handle) ? new MaterialAsset(handle) : null;
@@ -306,6 +308,7 @@ namespace Kans
     {
         internal override int ExpectedType => 1;
         public string Texture { get => ReadText("Texture"); set => WriteText("Texture", value); }
+        public string GamepadTexture { get => ReadText("GamepadTexture"); set => WriteText("GamepadTexture", value); }
         public Vector4 Color { get => Properties.V4(Read("Color")); set => Write("Color", Properties.Value(value)); }
         public Vector4 UVRect { get => Properties.V4(Read("UVRect")); set => Write("UVRect", Properties.Value(value)); }
     }

@@ -1468,6 +1468,8 @@ namespace Kans
                 n["InitialFocus"] = c.InitialFocus;
             if (!c.CloseOnBack)
                 n["CloseOnBack"] = false;
+            if (c.UseSafeArea)
+                n["UseSafeArea"] = true;
             return n;
         }
         YAML::Node EncodeUIWorld(const UIWorldComponent& c)
@@ -1487,7 +1489,7 @@ namespace Kans
         }
         UIScreenComponent DecodeUIScreen(const YAML::Node& n)
         {
-            Keys(n, {"UI", "SortOrder", "Visible", "Mode", "InitialFocus", "CloseOnBack"});
+            Keys(n, {"UI", "SortOrder", "Visible", "Mode", "InitialFocus", "CloseOnBack", "UseSafeArea"});
             UIScreenComponent c;
             if (n["Mode"])
             {
@@ -1499,6 +1501,8 @@ namespace Kans
                 c.InitialFocus = n["InitialFocus"].as<std::string>();
             if (n["CloseOnBack"])
                 c.CloseOnBack = n["CloseOnBack"].as<bool>();
+            if (n["UseSafeArea"])
+                c.UseSafeArea = n["UseSafeArea"].as<bool>();
             c.UI        = Identity(n["UI"]);
             c.SortOrder = n["SortOrder"].as<int>(0);
             c.Visible   = n["Visible"].as<bool>(true);

@@ -1,11 +1,14 @@
 #pragma once
 #include <limits>
+#include "UIInput.h"
 #include "UIInstance.h"
 namespace Kans
 {
     // A soft wrap has two visual positions at the same source byte. Keep affinity in runtime state.
     inline glm::vec2 UICaretPosition(const UIRuntimeWidget& w)
     {
+        if (w.Composition && w.Composition->Active)
+            return w.Text.CaretPosition(std::min(w.Anchor, w.Caret) + w.Composition->Cursor);
         const auto& state = w.State;
         auto        line  = state["CaretLine"].as<uint32_t>(std::numeric_limits<uint32_t>::max());
         for (auto& caret : w.Text.Carets)

@@ -178,6 +178,15 @@ namespace Kans
             PropertyValue v = default; InternalCalls.Api.UIUtility(4, null, &v);
         }
         public static bool IsPointerOverUI { get { PropertyValue v = default; return Playing && InternalCalls.Api.UIUtility(5, null, &v) > 0; } }
+        public static UIRect SafeArea
+        {
+            get
+            {
+                PropertyValue v = default;
+                if (!Playing || InternalCalls.Api.UIUtility(11, null, &v) <= 0) return default;
+                return new(new(v.X, v.Y), new(v.Z, v.W));
+            }
+        }
         private static Vector2 Map(UIScreenComponent screen, Vector2 point, int operation)
         {
             ArgumentNullException.ThrowIfNull(screen);
