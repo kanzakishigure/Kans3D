@@ -189,6 +189,7 @@ namespace Kans::ComponentEditors
                 c.Unit      = LightUnit(unit);
             }
             DrawEmission(c, defaults, c.Unit == LightUnit::Candela ? "Intensity (cd)" : "Intensity (lm)");
+            PropertyGrid::Checkbox("Volumetric shadow", c.VolumetricShadow, &defaults.VolumetricShadow);
             PropertyGrid::Float("Range (m)", c.Range, .1f, 0, SceneFields::RangeUpper, "%.2f", &defaults.Range);
         }
     } // namespace
@@ -228,6 +229,7 @@ namespace Kans::ComponentEditors
             {
                 PropertyGrid::Vec3("Direction", c.Direction, defaults.Direction, 0.01f);
                 DrawEmission(c, defaults, "Intensity (lux)");
+                PropertyGrid::Checkbox("Volumetric shadow", c.VolumetricShadow, &defaults.VolumetricShadow);
                 PropertyGrid::EndGroup();
             }
             auto shadows = c.Shadows;

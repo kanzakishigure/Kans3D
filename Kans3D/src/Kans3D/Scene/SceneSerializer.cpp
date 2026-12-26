@@ -705,9 +705,12 @@ namespace Kans
             Require(n.IsMap() && n.size() == count, "Duplicate/unknown fog field");
             return f.Validated();
         }
-        void EncodeEmission(YAML::Node& n, const LightEmission& light)
+        template<class Light>
+        void EncodeEmission(YAML::Node& n, const Light& light)
         {
-            n["Color"]          = Vector(light.Color, 3);
+            n["Color"] = Vector(light.Color, 3);
+            if constexpr (std::is_base_of_v<ShadowedLightEmission, Light>)
+                n["VolumetricShadow"] = light.VolumetricShadow;
             for (const auto& field : EmissionFields)
             {
                 const float value = light.*field.Member;
@@ -717,8 +720,14 @@ namespace Kans
                     n["UseTemperature"] = light.UseTemperature;
             }
         }
-        bool DecodeEmission(const YAML::Node& n, LightEmission& light)
+        template<class Light>
+        bool DecodeEmission(const YAML::Node& n, Light& light)
         {
+            if constexpr (std::is_base_of_v<ShadowedLightEmission, Light>)
+            {
+                if (n["VolumetricShadow"])
+                    light.VolumetricShadow = n["VolumetricShadow"].as<bool>();
+            }
             if (n["VolumetricScattering"])
                 light.VolumetricScattering = Number(n["VolumetricScattering"]);
             Require(light.VolumetricScattering >= 0, "Invalid volumetric scattering");
@@ -3584,6 +3593,7 @@ namespace Kans
                           "DiffuseScale",
                           "SpecularScale",
                           "VolumetricScattering",
+                          "VolumetricShadow",
                           "Diffuse_Intensity",
                           "Specular_Intensity",
                           "Ambient_Intensity",
@@ -3606,6 +3616,7 @@ namespace Kans
                           "DiffuseScale",
                           "SpecularScale",
                           "VolumetricScattering",
+                          "VolumetricShadow",
                           "Unit",
                           "Range",
                           "Diffuse_Intensity",
@@ -3636,6 +3647,7 @@ namespace Kans
                           "DiffuseScale",
                           "SpecularScale",
                           "VolumetricScattering",
+                          "VolumetricShadow",
                           "Unit",
                           "Range",
                           "InnerConeAngle",

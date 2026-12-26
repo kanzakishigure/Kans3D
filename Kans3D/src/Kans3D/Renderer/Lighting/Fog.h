@@ -28,7 +28,7 @@ namespace Kans
         glm::uvec2                                              Size {0};
         uint64_t                                                LastFrame = 0;
         bool                                                    Valid     = false;
-        std::string                                             Signature;
+        glm::mat4                                               PreviousView {1}, PreviousProjection {1};
         RenderHardware::Handle<RenderHardware::Texture>         History[2];
         RenderHardware::Handle<RenderHardware::BindGroupLayout> MarchLayout, ResolveLayout;
         RenderHardware::Handle<RenderHardware::Shader>          MarchShader[2], TemporalShader, CompositeShader[2];
@@ -43,7 +43,6 @@ namespace Kans
         std::shared_ptr<BeamState>                                             Beams, PreparedBeams;
         std::shared_ptr<FogInjectionState>                                     Injection;
         std::shared_ptr<FogLightHistory>                                       LightHistory;
-        std::string                                                            BeamMediumSignature;
         RenderHardware::Handle<RenderHardware::Buffer>                         BeamParameters, VolumeUniforms;
         RenderHardware::Handle<RenderHardware::Buffer>                         EmptyClusterLights;
         RenderHardware::Handle<RenderHardware::BindGroup>                      BeamLighting;

@@ -195,6 +195,7 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
                 return LightField<Native>(e, field, data, write);
             switch (field)
             {
+                RENDER_FIELD(21, VolumetricShadow);
                 RENDER_FIELD(40, Direction);
                 RENDER_FIELD(41, ContactShadows.Enabled);
                 RENDER_FIELD(42, ContactShadows.Length);
@@ -211,6 +212,7 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
                 return LightField<Native>(e, field, data, write);
             switch (field)
             {
+                RENDER_FIELD(21, VolumetricShadow);
                 RENDER_FIELD(40, Range);
                 RENDER_FIELD(41, Unit);
                 RENDER_FIELD(42, ContactShadows.Enabled);
@@ -228,6 +230,7 @@ bool RenderProperty(Scene& scene, Entity e, uint64_t key, void* data, int index)
                 return LightField<Native>(e, field, data, write);
             switch (field)
             {
+                RENDER_FIELD(21, VolumetricShadow);
                 case 40:
                 case 41: {
                     const auto& spot = e.GetComponent<Native>();

@@ -51,7 +51,7 @@ void main() {
     int count=int(b.indexLengthScaleSamples.w);float ds=(hi-lo)/float(count);
     float invRayScale=1.0/rayScale, invLogDistance=1.0/log(1+f.grid.w/.1);
     vec2 fogUV=uv-f.previousDepth.yz;
-    // Interleaved-gradient noise, shifted each frame. FSR TAA or our stationary-view history resolves it.
+    // Interleaved-gradient noise, shifted each frame. Reprojected beam history resolves it.
     float j=fract(52.9829189*fract(dot(gl_FragCoord.xy+f.temporal.w*vec2(5.588238,5.588238),vec2(.06711056,.00583715))));
     vec3 sum=vec3(0);
     for(int s=0;s<count;++s){
@@ -77,7 +77,7 @@ void main() {
 }
 )";
     inline constexpr const char* ResolveParameters = R"(
-layout(set=1,binding=0,std140) uniform Resolve { mat4 inverseProjection; vec4 sizes; vec4 temporal; } b;
+layout(set=1,binding=0,std140) uniform Resolve { mat4 inverseProjection; mat4 previousFromView; mat4 previousProjection; vec4 sizes; vec4 temporal; } b;
 layout(set=1,binding=1) uniform sampler2D currentBeam;
 layout(set=1,binding=2) uniform sampler2D previousBeam;
 layout(location=0) out vec4 color;
@@ -87,11 +87,18 @@ void main(){
     ivec2 p=ivec2(gl_FragCoord.xy),size=textureSize(currentBeam,0);
     vec4 v=texelFetch(currentBeam,p,0);color=v;
     if(b.temporal.x==0)return;
-    vec4 old=texelFetch(previousBeam,p,0);
-    if(abs(old.a-v.a)>max(.01,v.a*.005))return;
-    vec3 lo=v.rgb,hi=v.rgb;
-    for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x){vec3 n=texelFetch(currentBeam,clamp(p+ivec2(x,y),ivec2(0),size-1),0).rgb;lo=min(lo,n);hi=max(hi,n);}
-    color.rgb=mix(v.rgb,clamp(old.rgb,max(lo,v.rgb*.8),min(hi,v.rgb*1.2)),b.temporal.y);
+    vec2 xy=gl_FragCoord.xy/b.sizes.xy*2-1;
+    vec4 a=b.inverseProjection*vec4(xy,0,1), c=b.inverseProjection*vec4(xy,1,1);
+    vec3 start=a.xyz/a.w,end=c.xyz/c.w;
+    vec4 prior=b.previousFromView*vec4(mix(start,end,(-v.a-start.z)/(end.z-start.z)),1);
+    vec4 clip=b.previousProjection*prior;
+    if(clip.w<=0||any(greaterThan(abs(clip.xy),vec2(clip.w))))return;
+    vec4 old=textureLod(previousBeam,clip.xy/clip.w*.5+.5,0);
+    float depth=v.a>=b.temporal.z*.999 ? b.temporal.z : -prior.z;
+    if(abs(old.a-depth)>max(.01,depth*.01))return;
+    // Respond locally to both the departing and arriving beam, including cookie and shadow edits.
+    float relative=length(v.rgb-old.rgb)/max(length(v.rgb)+length(old.rgb),1e-5);
+    color.rgb=mix(v.rgb,old.rgb,mix(b.temporal.y,.35,smoothstep(.1,.8,relative)));
 }
 )";
     inline constexpr const char* DepthAwareWeight  = R"(

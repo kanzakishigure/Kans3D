@@ -113,6 +113,7 @@ public abstract class Light : Component
 /// <summary>Direction is in world space. Intensity is in lux.</summary>
 public sealed class DirectionalLight : Light
 {
+    public bool VolumetricShadow { get => RenderAccess.Read<bool>(this, 21); set => RenderAccess.Write(this, 21, value); }
     public Vector3 Direction { get => RenderAccess.Read<Vector3>(this, 40); set => RenderAccess.Write(this, 40, value); }
     public bool CastContactShadows { get => RenderAccess.Read<bool>(this, 41); set => RenderAccess.Write(this, 41, value); }
     public float ContactShadowLength { get => RenderAccess.Read<float>(this, 42); set => RenderAccess.Write(this, 42, value); }
@@ -122,6 +123,7 @@ public sealed class DirectionalLight : Light
 /// <summary>Range and contact shadow distances are in metres.</summary>
 public sealed class PointLight : Light
 {
+    public bool VolumetricShadow { get => RenderAccess.Read<bool>(this, 21); set => RenderAccess.Write(this, 21, value); }
     public float Range { get => RenderAccess.Read<float>(this, 40); set => RenderAccess.Write(this, 40, value); }
     public override LightUnit Unit { get => RenderAccess.Read<LightUnit>(this, 41); set => SetPunctualUnit(41, value); }
     public bool CastContactShadows { get => RenderAccess.Read<bool>(this, 42); set => RenderAccess.Write(this, 42, value); }
@@ -132,6 +134,7 @@ public sealed class PointLight : Light
 /// <summary>Cone half angles and cookie rotation are in degrees. Range and beam distances are in metres.</summary>
 public sealed class SpotLight : Light
 {
+    public bool VolumetricShadow { get => RenderAccess.Read<bool>(this, 21); set => RenderAccess.Write(this, 21, value); }
     public float InnerConeAngle { get => RenderAccess.Read<float>(this, 40); set => RenderAccess.Write(this, 40, value); }
     public float OuterConeAngle { get => RenderAccess.Read<float>(this, 41); set => RenderAccess.Write(this, 41, Math.Clamp(RenderAccess.Finite(value), 0.01f, 89f)); }
     public TextureAsset Cookie { get => RenderAccess.Read<TextureAsset>(this, 42); set => RenderAccess.Write(this, 42, value); }

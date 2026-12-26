@@ -76,7 +76,8 @@ namespace Kans
         {
             const auto& l = lights[i];
             const auto  b = l.Beam.Validated();
-            if (b.Enabled && l.Intensity > 0 && b.EffectiveLength(l.Range) > 0 &&
+            if (b.Enabled && l.Intensity > 0 && l.VolumetricScattering > 0 && std::isfinite(l.VolumetricScattering) &&
+                b.EffectiveLength(l.Range) > 0 &&
                 (!visible || visible->IntersectsSpot(l)) &&
                 std::isfinite(glm::dot(l.Position - camera, l.Position - camera)))
                 result.push_back(i);
@@ -137,6 +138,14 @@ namespace Kans
             }
         };
         std::vector<Light> Lights;
+        // Keep the shorter response for a few frames after a light stops or
+        // disappears. Otherwise a single edit leaves a long stationary tail.
+        struct Recent
+        {
+            Influence Bounds;
+            unsigned  Frames;
+        };
+        std::vector<Recent> Changes;
     };
     RenderHardware::Handle<RenderHardware::BindGroupLayout> CreateFogSampleLayout(RenderHardware::Device& device)
     {
@@ -168,7 +177,7 @@ namespace Kans
             std::vector<FogLightHistory::Light> lights;
             auto                                add = [&](FogLightHistory::Light light, UUID entity) {
                 light.EntityID = entity;
-                if (light.Scale > 0 && glm::vec3(light.Radiance) != glm::vec3(0))
+                if (light.Scale != 0 && glm::vec3(light.Radiance) != glm::vec3(0))
                     lights.push_back(light);
             };
             auto entityAt = [](const auto& list, size_t i) { return i < list.size() ? list[i].EntityID : UUID(0); };
@@ -211,17 +220,22 @@ namespace Kans
                     entityAt(scene.areaLights, i));
             return lights;
         }
-        std::vector<FogLightHistory::Influence> ChangedLightBounds(const std::vector<FogLightHistory::Light>& previous,
-                                                                   const std::vector<FogLightHistory::Light>& current)
+        void MarkLightChanges(FogLightHistory& history, const std::vector<FogLightHistory::Light>& current)
         {
-            std::vector<FogLightHistory::Influence> changes;
-            // Compare effective shader inputs exactly (zero tolerance). Match entity IDs across slot reordering.
-            if (previous == current)
-                return changes;
-            auto unmatched = previous;
-            auto add       = [&](const auto& bounds) {
-                if (std::find(changes.begin(), changes.end(), bounds) == changes.end())
-                    changes.push_back(bounds);
+            // Match effective inputs and entity IDs across slot reordering.
+            if (history.Lights == current)
+                return;
+            auto unmatched = std::move(history.Lights);
+            auto add = [&](const auto& bounds) {
+                constexpr unsigned responseFrames = 5;
+                auto& recent = history.Changes;
+                auto it = std::find_if(recent.begin(), recent.end(), [&](const auto& entry) {
+                    return entry.Bounds == bounds;
+                });
+                if (it == recent.end())
+                    recent.push_back({bounds, responseFrames});
+                else
+                    it->Frames = responseFrames;
             };
             for (const auto& light : current)
             {
@@ -236,7 +250,6 @@ namespace Kans
             }
             for (const auto& light : unmatched)
                 add(light.Bounds);
-            return changes;
         }
         template<class T>
         Handle<RenderHardware::Buffer> Upload(Device& device, const T& value, bool writable = false)
@@ -309,7 +322,7 @@ namespace Kans
             {
                 std::string source = "#version 450\n";
                 if (i == 1)
-                    source += "#include <Kans3D/Lighting.glsl>\n#include <Kans3D/IrradianceVolumes.glsl>\n";
+                    source += "#define FOG_LIGHTING\n#include <Kans3D/Lighting.glsl>\n#include <Kans3D/IrradianceVolumes.glsl>\n";
                 source += FogShaders::Parameters;
                 if (i == 1 || i == 2)
                     source += FogShaders::FroxelBounds;
@@ -317,7 +330,6 @@ namespace Kans
                     source += FogShaders::MediumSampling;
                 if (i == 1)
                 {
-                    source += "#define FOG_LIGHTING\n";
                     source += FogShaders::MediumSampling;
                     source += FogShaders::LightSampling;
                 }
@@ -672,10 +684,10 @@ namespace Kans
         const auto projection = DeviceProjection(frame.View.Scene.sceneCamera.camera.GetProjectionMatrix(),
                                                  device->GetCoordinateConventions());
         const auto view       = frame.View.Scene.sceneCamera.viewMatrix;
-        bool       valid      = state->Valid && state->Size == size && state->RenderSize == frame.View.Viewport &&
-                                state->Settings == settings && state->World == &frame.World &&
-                                state->LastFrame + 1 == frame.Output.GetFrameNumber() && !frame.View.CameraCut &&
-                                state->PreviousProjection == projection;
+        bool       valid      = state->Valid && state->Size == size && state->World == &frame.World &&
+                                state->LastFrame + 1 == frame.Output.GetFrameNumber() && !frame.View.CameraCut;
+        if (state->Beams && !valid)
+            state->Beams->Valid = false;
         auto       desc       = GridDescription(size);
         if (state->Size != size)
         {
@@ -694,41 +706,53 @@ namespace Kans
         p.PreviousDepth = {state->Settings.VolumetricFogDistance, 0, 0, 0};
         auto        volumeBuffer = Upload(*device, packed);
         LightScales scales;
-        auto        positive = [](float v) { return std::isfinite(v) ? std::max(0.f, v) : 0.f; };
+        // Sign encodes shadow sampling without growing the per-light uniform block.
+        auto scaleFor = [](const auto& light) {
+            const float value = light.VolumetricScattering;
+            if (!(value > 0) || !std::isfinite(value))
+                return 0.f;
+            if constexpr (std::is_base_of_v<ShadowedLightEmission, std::decay_t<decltype(light)>>)
+                return light.VolumetricShadow ? value : -value;
+            return value;
+        };
         const auto& scene    = frame.View.Scene;
         for (size_t i = 0; i < std::min(scene.pointLights.size(), size_t(EnginePointLightLimit)); ++i)
-            scales.Points[i / 4][i % 4] = positive(scene.pointLights[i].VolumetricScattering);
+            scales.Points[i / 4][i % 4] = scaleFor(scene.pointLights[i]);
         if (scene.pointLights.empty())
-            scales.Points[0][0] = positive(scene.pointLight.VolumetricScattering);
+            scales.Points[0][0] = scaleFor(scene.pointLight);
         for (size_t i = 0; i < std::min(scene.spotLights.size(), size_t(EngineSpotLightLimit)); ++i)
-            scales.Spots[i / 4][i % 4] = positive(scene.spotLights[i].VolumetricScattering);
+            scales.Spots[i / 4][i % 4] = scaleFor(scene.spotLights[i]);
         for (size_t i = 0; i < std::min(scene.areaLights.size(), size_t(EngineAreaLightLimit)); ++i)
-            scales.Areas[i / 4][i % 4] = positive(scene.areaLights[i].VolumetricScattering);
+            scales.Areas[i / 4][i % 4] = scaleFor(scene.areaLights[i]);
         // Selected spots are replaced completely, including Intensity=0; overflow stays in froxels.
         // Extinction is never removed. Beam intensity scales only the replacement in-scattering.
         for (auto i : SelectVisibleSpotBeams(frame))
             scales.Spots[i / 4][i % 4] = 0;
-        scales.Directional.x   = positive(scene.dirLight.VolumetricScattering);
+        scales.Directional.x   = scaleFor(scene.dirLight);
         const auto lighting         = frame.View.LightingUniforms.value_or(MakeLightingUniforms(scene));
         auto       lights           = FogLights(scene, lighting, scales);
         valid                       = valid && settings.HistoryWeight > 0;
-        auto changes                = valid ? ChangedLightBounds(state->LightHistory->Lights, lights) :
-                                              std::vector<FogLightHistory::Influence> {};
+        auto& recent = state->LightHistory->Changes;
+        if (valid)
+            MarkLightChanges(*state->LightHistory, lights);
+        else
+            recent.clear();
         state->LightHistory->Lights = std::move(lights);
-        // Directional and zero-range punctual/area lights have global influence. A zero-range spot still has a cone.
-        if (std::any_of(changes.begin(), changes.end(), [](const auto& bound) {
-                return bound.PositionRange.w <= 0 && bound.DirectionOuter.w == 0;
-            }))
+        std::vector<FogLightHistory::Influence> changes;
+        changes.reserve(recent.size());
+        for (auto& entry : recent)
         {
-            valid = false;
-            changes.clear();
+            changes.push_back(entry.Bounds);
+            --entry.Frames;
         }
-        // Media and particle splats precede per-cell light rejection. Use a common centre
-        // sample (index 1024) when any cell may have to stand on the current frame alone.
+        recent.erase(std::remove_if(recent.begin(), recent.end(), [](const auto& entry) { return !entry.Frames; }),
+                     recent.end());
+        const bool stationary = state->PreviousView == view && state->PreviousProjection == projection &&
+                                state->Settings.VolumetricFogDistance == settings.VolumetricFogDistance;
         p.Temporal = {settings.HistoryWeight,
-                      valid ? (state->PreviousView == view ? 2 : 1) : 0,
+                      valid ? (stationary ? 2 : 1) : 0,
                       float(changes.size()),
-                      valid && changes.empty() ? float(frame.Output.GetFrameNumber() % 1024) : 1024.f};
+                      settings.HistoryWeight > 0 ? float(frame.Output.GetFrameNumber() % 1024) : 1024.f};
         if (changes.empty())
             changes.emplace_back(); // A storage binding still needs a buffer when the list is empty.
         const auto bytes         = changes.size() * sizeof(changes.front());
@@ -739,19 +763,6 @@ namespace Kans
         auto engine      = LightingGroup(frame, *state, p, lighting, false, false, true);
         if (HasSpotBeams(frame))
         {
-            state->BeamMediumSignature.clear();
-            auto signature = [&](const auto& value) {
-                state->BeamMediumSignature.append(reinterpret_cast<const char*>(&value), sizeof(value));
-            };
-            signature(p.Grid);
-            signature(p.Medium);
-            signature(p.AlbedoG);
-            signature(p.Noise);
-            signature(p.Scroll);
-            signature(packed);
-            signature(settings.VolumetricFogDistance);
-            const void* world = &frame.World;
-            signature(world);
             state->VolumeUniforms = volumeBuffer;
             state->BeamLighting   = LightingGroup(frame, *state, p, lighting, true);
         }
@@ -842,8 +853,6 @@ namespace Kans
             beamParameters.PreviousDepth.z   = jitter.y;
             beamParameters.PreviousDepth.w   = frame.FogGrid.Injected != uint32_t(-1) ? 1 : 0;
             state->BeamParameters            = Upload(*device, beamParameters);
-            if (beamParameters.PreviousDepth.w > 0 && state->Beams)
-                state->Beams->Valid = false; // Animated particle/grid density must not retain stale beams.
         }
         std::vector<GraphUse> lightingUses {
             {media, GraphAccess::SampledRead},
@@ -926,7 +935,7 @@ namespace Kans
             const float scale = std::isfinite(l.VolumetricScattering) ? std::max(0.f, l.VolumetricScattering) : 0;
             packed.Lights[n].IndexLengthScaleSamples = {
                 float(i), b.EffectiveLength(l.Range), b.Intensity * scale, float(b.Samples)};
-            packed.Lights[n].FadesFlags = {b.StartFade, b.EndFade, b.UseShadow ? 1 : 0, b.UseCookie ? 1 : 0};
+            packed.Lights[n].FadesFlags = {b.StartFade, b.EndFade, b.UseShadow && l.VolumetricShadow ? 1 : 0, b.UseCookie ? 1 : 0};
             bounds[n]                   = {0, 0, size.x, size.y};
             if (n > 0)
             {
@@ -979,41 +988,21 @@ namespace Kans
                 h = device->CreateTexture(desc);
             state->Size = size;
         }
-        // Stationary-view accumulation when TAA is off. Camera, lights, settings and media edits reset it.
-        // Per-pixel depth rejection and tight current bounds also reject moving occluders and shadows.
-        std::string signature       = fog->BeamMediumSignature;
-        auto        appendSignature = [&](const auto& value) {
-            signature.append(reinterpret_cast<const char*>(&value), sizeof(value));
-        };
-        appendSignature(packed);
-        appendSignature(frame.View.Scene.sceneCamera.viewMatrix);
-        appendSignature(frame.View.Scene.sceneCamera.camera.GetProjectionMatrix());
-
-        for (auto i : selected)
-        {
-            appendSignature(lighting.SpotPositionRange[i]);
-            appendSignature(lighting.SpotDirectionOuter[i]);
-            appendSignature(lighting.SpotRadianceInner[i]);
-            appendSignature(lighting.SpotViewProjection[i]);
-            appendSignature(lighting.SpotCookieRect[i]);
-            appendSignature(lighting.SpotShadowRect[i]);
-            const auto& l = frame.View.Scene.spotLights[i];
-            signature += l.Cookie.ToString();
-            appendSignature(l.CookieRotation);
-            appendSignature(l.CookieScale);
-        }
         struct ResolveParameters
         {
-            glm::mat4 InverseProjection;
+            glm::mat4 InverseProjection, PreviousFromView, PreviousProjection;
             glm::vec4 Sizes, Temporal;
         };
-        const bool        valid = state->Valid && state->LastFrame + 1 == frame.Output.GetFrameNumber() &&
-                                  state->Signature == signature && !frame.View.CameraCut &&
-                                  frame.View.EffectiveAA != AntiAliasing::TAA;
+        const bool valid = state->Valid && state->LastFrame + 1 == frame.Output.GetFrameNumber();
+        if (!valid)
+            for (auto& light : packed.Lights)
+                light.IndexLengthScaleSamples.w *= 2;
         ResolveParameters resolve {glm::inverse(frame.SceneProjection()),
+                                   state->PreviousView * glm::inverse(frame.View.Scene.sceneCamera.viewMatrix),
+                                   state->PreviousProjection,
                                    {glm::vec2(size), glm::vec2(full)},
                                    {valid ? 1 : 0, .85f, fog->Settings.VolumetricFogDistance, 0}};
-        auto              beamBuffer = Upload(*device, packed), resolveBuffer = Upload(*device, resolve);
+        auto beamBuffer = Upload(*device, packed), resolveBuffer = Upload(*device, resolve);
         const auto        current  = graph.CreateTexture("Beam current scattering depth", desc);
         const unsigned    parity   = unsigned(frame.Output.GetFrameNumber() & 1);
         const auto        filtered = graph.ImportTexture("Beam temporal scattering depth", state->History[parity]);
@@ -1107,7 +1096,8 @@ namespace Kans
              {graph.ImportBuffer("Beam resolve parameters", resolveBuffer), GraphAccess::UniformRead}},
             [recordResolve](auto& c) { recordResolve(true, c); });
         graph.ExportTexture(filtered);
-        state->Signature       = std::move(signature);
+        state->PreviousView       = frame.View.Scene.sceneCamera.viewMatrix;
+        state->PreviousProjection = frame.SceneProjection();
         state->Valid           = true;
         state->LastFrame       = frame.Output.GetFrameNumber();
         frame.DeferToneMapping = frame.PostProcessHDR = true;

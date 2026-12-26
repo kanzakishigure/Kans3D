@@ -82,6 +82,15 @@ namespace Kans
         }
         bool operator!=(const LightEmission& b) const { return !(*this == b); }
     };
+    struct ShadowedLightEmission : LightEmission
+    {
+        bool VolumetricShadow = true;
+        bool operator==(const ShadowedLightEmission& b) const
+        {
+            return LightEmission::operator==(b) && VolumetricShadow == b.VolumetricShadow;
+        }
+        bool operator!=(const ShadowedLightEmission& b) const { return !(*this == b); }
+    };
     inline glm::vec3 LightColor(const LightEmission& light)
     {
         return light.UseTemperature ? LightTemperatureRGB(light.Temperature) : light.Color;

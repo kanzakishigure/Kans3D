@@ -54,6 +54,13 @@ vec3 KansAtlas(int id,vec3 d,bool moments) {
     return mix(mix(KansTexel(b,moments),KansTexel(b+stepSize,moments),f.x),
                mix(KansTexel(row,moments),KansTexel(row+stepSize,moments),f.x),f.y);
 }
+// Fog has no surface normal. Share interpolation and visibility between
+// opposite irradiance samples at the same receiver position.
+#ifdef FOG_LIGHTING
+const bool kansFogPair=true;
+#else
+const bool kansFogPair=false;
+#endif
 vec4 KansCorner(KansVolume v,vec3 local,vec3 normal,vec3 offset,vec3 last,vec3 q,vec3 f,int first,ivec3 stride,int j) {
     ivec3 bit=ivec3(j,j>>1,j>>2)&1;
     vec3 tri=mix(1.-f,f,vec3(bit));
@@ -62,7 +69,7 @@ vec4 KansCorner(KansVolume v,vec3 local,vec3 normal,vec3 offset,vec3 last,vec3 q
     int id=first+bit.x*stride.x+bit.y*stride.y+bit.z*stride.z;
     vec4 state=KansState(id);
     vec3 delta=mat3(v.basis)*((vec3(p)-.5*last)*v.extentSpacing.w-local)+state.xyz;
-    float wrap=.5+.5*dot(normal,delta/max(length(delta),1e-6));
+    float wrap=kansFogPair?.5:.5+.5*dot(normal,delta/max(length(delta),1e-6));
     vec3 toPoint=offset-delta;
     vec2 m=KansAtlas(id,toPoint,true).xy;
     // Cap grazing-ray uncertainty and retain the unbiased receiver distance
@@ -74,7 +81,9 @@ vec4 KansCorner(KansVolume v,vec3 local,vec3 normal,vec3 offset,vec3 last,vec3 q
     float confidence=(.05+wrap*wrap)*visibility*visibility*visibility;
     float attenuation=min(1.,confidence/.2);
     w*=max(1e-8,confidence*attenuation*attenuation);
-    vec4 contribution=w*vec4(KansAtlas(id,normal,false),1);
+    vec3 irradiance=KansAtlas(id,normal,false);
+    if(kansFogPair) irradiance=.5*(irradiance+KansAtlas(id,-normal,false));
+    vec4 contribution=w*vec4(irradiance,1);
     return state.w>0. && w>0.?contribution:vec4(0);
 }
 vec4 KansDynamic(KansVolume v,vec3 local,vec3 normal,vec3 offset) {
@@ -199,6 +208,7 @@ vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir) {
     vec2 cs=u_Frame.EnvironmentInfo.zw;
     vec3 d=cs==vec2(1,0)?normal:vec3(cs.x*normal.x-cs.y*normal.z,normal.y,cs.y*normal.x+cs.x*normal.z);
     vec3 sky=textureLod(u_IrradianceMap,d,0.).rgb;
+    if(kansFogPair) sky=.5*(sky+textureLod(u_IrradianceMap,-d,0.).rgb);
     if(u_Frame.EnvironmentInfo.x!=1.) sky*=u_Frame.EnvironmentInfo.x;
     if(kansVolumes.header.x==0) return sky;
     float x=normal.x,y=normal.y,z=normal.z;
@@ -214,7 +224,7 @@ vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir) {
         vec3 edge=v.extentSpacing.xyz-abs(local);
         float depth=min(edge.x,min(edge.y,edge.z));
         if(depth<=0.) continue;
-        vec3 offset=normal*v.sampling.z+viewDir*v.sampling.w;
+        vec3 offset=kansFogPair?vec3(0):normal*v.sampling.z+viewDir*v.sampling.w;
         if(v.gridOrder.w==0) {
             vec4 sampleGI=KansDynamic(v,local,normal,offset);
             if(sampleGI.w>0.) {
@@ -239,8 +249,16 @@ vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir) {
             if(w<=0.) continue;
             ivec3 p=ivec3(q)+bit;
             vec3 delta=mat3(v.basis)*((vec3(p)-.5*last)*v.extentSpacing.w-local);
-            if(dot(delta,normal)<0.) w*=.05;
+            if(!kansFogPair && dot(delta,normal)<0.) w*=.05;
             bool l2=v.gridOrder.w==2;
+            if(kansFogPair) {
+                // The constant SH coefficient already gives the spherical mean.
+                vec4 dc=KansReadSH(v.slotPriority.x,p);
+                if(l2 ? KansReadSH(v.slotPriority.x,p+ivec3(0,0,6*v.gridOrder.z)).w<=0. : dc.x<0.) continue;
+                light+=w*h[0]*dc.xyz;
+                total+=w;
+                continue;
+            }
             vec4 c[7];
             for(int t=0;t<(l2?7:3);++t)
                 c[t]=KansReadSH(v.slotPriority.x,p+ivec3(0,0,t*v.gridOrder.z));
@@ -255,7 +273,11 @@ vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir) {
         result+=max(light/total,vec3(0))*v.sampling.y*weight;
         accumulated+=weight;
     }
-    if(accumulated<1. && kansVolumes.header.y>0) sky*=KansSkyVisibility(position,normal);
+    if(accumulated<1. && kansVolumes.header.y>0) {
+        float visibility=KansSkyVisibility(position,normal);
+        if(kansFogPair) visibility=.5*(visibility+KansSkyVisibility(position,-normal));
+        sky*=visibility;
+    }
     return result+sky*(1.-accumulated);
 }
 #endif

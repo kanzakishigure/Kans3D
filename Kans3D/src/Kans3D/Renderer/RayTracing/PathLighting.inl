@@ -89,8 +89,8 @@ float mis(float p,float q){
 bool visibleTo(vec3 x,vec3 d,float t){
     return t>2.*EPS&&!KansAnyHit(scene,3u,x,EPS,d,t-EPS);
 }
-vec3 direct(BSDF b,vec3 x,vec3 v,vec3 d,float t,vec3 energy,vec2 scale,float p,bool delta){
-    if(p<=0.||(!delta&&counts.z==2)||!visibleTo(x,d,t))return vec3(0);
+vec3 direct(BSDF b,vec3 x,vec3 v,vec3 d,float t,vec3 energy,vec2 scale,float p,bool delta,bool unshadowed){
+    if(p<=0.||(!delta&&counts.z==2)||(!unshadowed&&!visibleTo(x,d,t)))return vec3(0);
     vec3 spec;
 #ifdef PATH_FOG
     energy*=transmission(x,d,t);
@@ -168,11 +168,13 @@ vec3 source(uint i,BSDF b,vec3 x,vec3 v,bool generate,vec3 d,float limit,
             p*=t*t/(cosine*area);
         }
     }
+    bool unshadowed=false;
 #ifdef PATH_FOG
+    unshadowed=b.alpha<0.&&kind<2&&a.scales.w>0.;
     if(b.alpha<0.&&kind!=4)a.scales.xy=vec2(a.scales.z);
 #endif
-    if(generate)return direct(b,x,v,d,t,e,a.scales.xy,p,delta);
-    if(t>limit)return vec3(0);
+    if(generate)return direct(b,x,v,d,t,e,a.scales.xy,p,delta,unshadowed);
+    if(!unshadowed&&t>limit)return vec3(0);
 #ifdef PATH_FOG
     e*=transmission(x,d,t);
 #endif
@@ -241,7 +243,7 @@ vec3 trace(vec3 x,vec3 d){
         if(counts.x>0)local+=source(selectIndex(N,counts.x),b,x,v,true,d,0.,vec3(0),vec3(0),0.);
         if(counts.w!=0&&counts.z!=2){
             vec3 l=cellDirection(selectIndex(0,N),vec2(random01(),random01()));
-            local+=direct(b,x,v,l,1e25,environment(l),vec2(skyDiffuse,b.skyScale),skyPDF(l),false);
+            local+=direct(b,x,v,l,1e25,environment(l),vec2(skyDiffuse,b.skyScale),skyPDF(l),false,false);
         }
         vec3 spec,diffuse;
 #ifdef PATH_FOG

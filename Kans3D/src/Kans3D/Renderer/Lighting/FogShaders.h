@@ -160,11 +160,14 @@ layout(local_size_x=4,local_size_y=4,local_size_z=4) in;
 layout(set=1,binding=1) uniform sampler3D media;
 layout(set=1,binding=2,rgba16f) writeonly uniform image3D scattering;
 layout(set=1,binding=3,std140) uniform FogLights { vec4 pointScale[KANS_CLUSTER_POINT_LIMIT/4]; vec4 spotScale[16]; vec4 areaScale[4]; vec4 directionalScale; };
-vec3 spotContribution(int i,vec3 p,vec3 toCamera,vec3 radiance) {
+vec3 spotContribution(int i,vec3 p,vec3 toCamera,vec3 radiance,float radius2) {
     vec3 d=u_Frame.SpotPositionRange[i].xyz-p;
     float a=KansSpotAttenuation(i,d);
     if(!(a>0))return vec3(0);
-    return radiance*a*KansSpotCookie(i,p)*phase(dot(-normalize(d),toCamera))*spotShadow(i,p);
+    // Cancel only the inverse-square term below the cell radius, keeping cone and range intact.
+    float d2=max(dot(d,d),1e-4);
+    a*=d2/max(d2,radius2);
+    return radiance*a*KansSpotCookie(i,p)*phase(dot(-normalize(d),toCamera))*(spotScale[i/4][i%4]>0 ? spotShadow(i,p) : 1);
 }
 void main() {
     ivec3 cell=ivec3(gl_GlobalInvocationID); if(any(greaterThanEqual(cell,ivec3(f.grid.xyz))))return;
@@ -175,71 +178,76 @@ void main() {
     vec2 depths=cellDepths(cell);
     vec2 uv=(vec2(cell.xy)+j.xy)/f.grid.xy;
     float depth=mix(depths.x,depths.y,j.z);
-    vec3 p=worldAt(uv,depth),cameraDelta=f.inverseView[3].xyz-p;
+    float projectionScale;
+    vec3 p=(f.inverseView*vec4(viewAt(uv,depth,projectionScale),1)).xyz,cameraDelta=f.inverseView[3].xyz-p;
     vec3 toCamera=cameraDelta*inversesqrt(max(dot(cameraDelta,cameraDelta),1e-12));
-    // The six-axis mean of E/pi estimates average incident radiance for both sky and volumes.
-    vec3 ambient=(KansVolumeIrradiance(p,vec3(1,0,0),toCamera)+KansVolumeIrradiance(p,vec3(-1,0,0),toCamera)+
-                  KansVolumeIrradiance(p,vec3(0,1,0),toCamera)+KansVolumeIrradiance(p,vec3(0,-1,0),toCamera)+
-                  KansVolumeIrradiance(p,vec3(0,0,1),toCamera)+KansVolumeIrradiance(p,vec3(0,0,-1),toCamera))/6.;
-    vec3 light=ambient;
-    if(u_Frame.DirectionalDirection.w>0&&directionalScale.x>0)
-        light+=u_Frame.DirectionalRadiance.rgb*directionalScale.x*phase(dot(u_Frame.DirectionalDirection.xyz,toCamera))*directionalShadow(p);
+    // Use the radius across the ray at the sample depth. Long logarithmic
+    // slices would otherwise dim a lamp over many neighbouring columns.
+    vec3 dx=f.inverseProjection[0].xyz*(projectionScale/f.grid.x);
+    vec3 dy=f.inverseProjection[1].xyz*(projectionScale/f.grid.y);
+    // Twice the squared half-diagonal gives one cell width for square cells.
+    float radius2=2*(dot(dx,dx)+dot(dy,dy)+2*abs(dot(dx,dy)));
+    // Pair opposite directions so a sky-ground gradient cancels even during light edits.
+    int axis=(cell.z+2*cell.x+cell.y+int(f.temporal.w))%3;
+    vec3 normal=vec3(0);
+    normal[axis]=1;
+    vec3 light=KansVolumeIrradiance(p,normal,toCamera);
+    if(u_Frame.DirectionalDirection.w>0&&directionalScale.x!=0)
+        light+=u_Frame.DirectionalRadiance.rgb*abs(directionalScale.x)*phase(dot(u_Frame.DirectionalDirection.xyz,toCamera))*(directionalScale.x>0 ? directionalShadow(p) : 1);
     int cluster=KansClusterCellAt(uv,depth);
     KansLightList points=KansClusterList(cluster,0,KansPointLightCount());
     for(int entry=0;entry<points.Count;++entry) {
         int i=KansLightIndex(points,entry);
-        if(pointScale[i/4][i%4]<=0)continue;
+        float scale=pointScale[i/4][i%4];
+        if(scale==0)continue;
         vec3 d=KansPointLightPosition(i)-p; float d2=max(dot(d,d),.01);
-        light+=KansPointLightRadiance(i)*pointScale[i/4][i%4]*KansPointAttenuation(i,d2)*phase(dot(-d*inversesqrt(d2),toCamera))*pointShadow(i,p);
+        light+=KansPointLightRadiance(i)*abs(scale)*(KansRangeWindow(d2,KansPointRange(i))/max(d2,radius2))*phase(dot(-d*inversesqrt(d2),toCamera))*(scale>0 ? pointShadow(i,p) : 1);
     }
     KansLightList spots=KansClusterList(cluster,1,KansSpotLightCount());
     if(spots.Count>0) {
-        FroxelSphere sphere=froxelSphere(cell,depths);
+        FroxelSphere sphere;
+        if(f.temporal.y==0)sphere=froxelSphere(cell,depths);
         for(int entry=0;entry<spots.Count;++entry) {
             int i=KansLightIndex(spots,entry);
             float scale=spotScale[i/4][i%4];
-            if(scale<=0)continue;
+            if(scale==0)continue;
+            vec3 radiance=u_Frame.SpotRadianceInner[i].rgb*abs(scale);
+            if(f.temporal.y!=0) {
+                light+=spotContribution(i,p,toCamera,radiance,radius2);
+                continue;
+            }
+            // Only a cold grid needs extra quadrature at cone or shadow edges.
             int coverage=classifySpot(sphere,u_Frame.SpotPositionRange[i],u_Frame.SpotDirectionOuter[i]);
             if(coverage<0)continue;
-            vec3 radiance=u_Frame.SpotRadianceInner[i].rgb*scale;
-            // A shadow can cut through even a fully covered cone interior.
-            if(coverage>0 && (f.temporal.w!=1024. || u_Frame.SpotShadowRect[i].z==0)) {
-                light+=spotContribution(i,p,toCamera,radiance);
+            if(coverage>0 && (scale<0 || u_Frame.SpotShadowRect[i].z==0)) {
+                light+=spotContribution(i,p,toCamera,radiance,radius2);
             } else {
                 vec3 contribution=vec3(0);
-                // Eight samples split all three axes into halves. Decorrelate each octant's
-                // offset so a narrow cone can accumulate coverage across frames.
-                // Mirror in X to keep sub-cell vertical beams balanced across column boundaries.
-                int samples=f.temporal.w==1024. ? 16 : 8;
+                const int samples=16;
                 for(int s=0;s<samples;++s) {
-                    vec3 octant=vec3(s&1,(s>>1)&1,s>>2);
-                    vec3 offset=.5*(octant+fract(j+float(s)*vec3(.754877666,.569840296,.438447187)));
-                    // Without accumulation, visit every octant and every eighth of each axis.
-                    if(f.temporal.w==1024.) {
-                        offset=(vec3(s<8?s:15-s,(s*3+1)&7,(s*5)&7)+.5)/8.;
-                    }
+                    vec3 offset=(vec3(s<8?s:15-s,(s*3+1)&7,(s*5)&7)+.5)/8.;
                     vec3 q=worldAt((vec2(cell.xy)+offset.xy)/f.grid.xy,mix(depths.x,depths.y,offset.z));
                     vec3 v=f.inverseView[3].xyz-q;
-                    contribution+=mediumAt(q).rgb*spotContribution(i,q,v*inversesqrt(max(dot(v,v),1e-12)),radiance);
+                    contribution+=mediumAt(q).rgb*spotContribution(i,q,v*inversesqrt(max(dot(v,v),1e-12)),radiance,radius2);
                 }
                 sampledSpots+=contribution/float(samples);
                 // Injection is evaluated only at the primary node.
                 vec3 extra=max(m.rgb-mediumAt(p).rgb,vec3(0));
-                sampledSpots+=extra*spotContribution(i,p,toCamera,radiance);
+                sampledSpots+=extra*spotContribution(i,p,toCamera,radiance,radius2);
             }
         }
     }
     KansLightList areas=KansClusterList(cluster,2,int(u_Frame.LightingInfo.w));
     for(int entry=0;entry<areas.Count;++entry) {
         int i=KansLightIndex(areas,entry);
-        if(areaScale[i/4][i%4]<=0)continue;
+        if(areaScale[i/4][i%4]==0)continue;
         vec3 d=u_Frame.AreaPositionRange[i].xyz-p; float d2=max(dot(d,d),.01); vec3 l=d*inversesqrt(d2);
         vec3 n=-normalize(cross(u_Frame.AreaRightWidth[i].xyz,u_Frame.AreaUpHeight[i].xyz));
         float cosine=dot(n,-l); cosine=u_Frame.AreaScales[i].z>0 ? abs(cosine) : max(0,cosine);
         float area=u_Frame.AreaRightWidth[i].w*u_Frame.AreaUpHeight[i].w*(u_Frame.AreaRadiance[i].w>0 ? .78539816339 : 1);
         // Finite solid angle approximation avoids an inverse-square singularity within the emitter.
-        float omega=area/max(d2,area);
-        light+=u_Frame.AreaRadiance[i].rgb*areaScale[i/4][i%4]*cosine*omega*KansRangeWindow(d2,u_Frame.AreaPositionRange[i].w)*phase(dot(-l,toCamera));
+        float omega=area/max(max(d2,radius2),area);
+        light+=u_Frame.AreaRadiance[i].rgb*abs(areaScale[i/4][i%4])*cosine*omega*KansRangeWindow(d2,u_Frame.AreaPositionRange[i].w)*phase(dot(-l,toCamera));
     }
     imageStore(scattering,cell,vec4(min(light*m.rgb+sampledSpots,vec3(60000)),m.a));
 }
@@ -304,23 +312,31 @@ layout(set=1,binding=2) uniform sampler3D history;
 layout(set=1,binding=3,rgba16f) writeonly uniform image3D result;
 struct Influence { vec4 positionRange; vec4 directionOuter; };
 layout(set=1,binding=4,std430) readonly buffer ChangedLights { Influence changedLights[]; };
-bool lightChanged(ivec3 cell) {
+// Fade over the cell radius at either end of a light edit. An unbounded
+// non-spot has full influence everywhere, but still retains history.
+float lightResponse(ivec3 cell) {
     int count=int(f.temporal.z);
-    if(count==0)return false;
+    if(count==0)return 0;
     FroxelSphere sphere=froxelSphere(cell,cellDepths(cell));
+    float radius=max(sphere.radius,1e-6),response=0;
     for(int i=0;i<count;++i) {
         Influence light=changedLights[i];
+        vec3 d=sphere.center-light.positionRange.xyz;
+        float edge=light.positionRange.w>0 ? length(d)-light.positionRange.w : -radius;
         if(light.directionOuter.w>0) {
-            if(classifySpot(sphere,light.positionRange,light.directionOuter)>=0)return true;
-        } else {
-            vec3 d=sphere.center-light.positionRange.xyz;
-            if(!outsideRange(dot(d,d),sphere.radius,light.positionRange.w))return true;
+            float axial=dot(d,light.directionOuter.xyz),c=light.directionOuter.w;
+            float radial=length(d-axial*light.directionOuter.xyz);
+            float sine=sqrt(max(0,1-c*c));
+            float side=axial*c+radial*sine<0 ? length(d) : radial*c-axial*sine;
+            edge=max(edge,side);
         }
+        response=max(response,1-smoothstep(-radius,radius,edge));
+        if(response>=1)break;
     }
-    return false;
+    return response;
 }
-vec4 filterHistory(ivec3 cell,ivec3 size,vec4 current) {
-    if(f.temporal.y==0||lightChanged(cell))return current;
+vec4 filterHistory(ivec3 cell,vec4 current) {
+    if(f.temporal.y==0)return current;
     vec4 previous;
     if(f.temporal.y==2) {
         // An unchanged camera maps to the same froxel. Avoid resampling across logarithmic slices.
@@ -335,17 +351,18 @@ vec4 filterHistory(ivec3 cell,ivec3 size,vec4 current) {
         if(!(old.w>0&&depth>0&&all(greaterThanEqual(uvw,vec3(0)))&&all(lessThanEqual(uvw,vec3(1)))))return current;
         previous=textureLod(history,uvw,0);
     }
-    if(previous==current)return current;
-    vec4 lo=current,hi=current;
-    for(int z=-1;z<=1;++z)for(int y=-1;y<=1;++y)for(int x=-1;x<=1;++x) {
-        vec4 v=texelFetch(currentScattering,clamp(cell+ivec3(x,y,z),ivec3(0),size-1),0); lo=min(lo,v); hi=max(hi,v);
-    }
-    return mix(current,clamp(previous,lo,hi),f.temporal.x);
+    float weight=f.temporal.x;
+    // A light edit changes radiance, never the medium's extinction.
+    // With a stationary grid, integrate two samples' worth of time per
+    // former update to resolve thin cones. Keep the authored extinction weight.
+    float stable=f.temporal.y==2 ? 2*weight/(1+weight) : weight;
+    float rgbWeight=mix(stable,min(weight*.75,.65),lightResponse(cell));
+    return mix(current,previous,vec4(vec3(rgbWeight),weight));
 }
 void main() {
     ivec3 cell=ivec3(gl_GlobalInvocationID),size=ivec3(f.grid.xyz); if(any(greaterThanEqual(cell,size)))return;
     vec4 current=texelFetch(currentScattering,cell,0);
-    imageStore(result,cell,filterHistory(cell,size,current));
+    imageStore(result,cell,filterHistory(cell,current));
 }
 )";
     inline constexpr const char* Integrate  = R"(

@@ -519,18 +519,18 @@ namespace Kans
         friend class Scene;
     };
 
-    struct DirLightComponent : LightEmission
+    struct DirLightComponent : ShadowedLightEmission
     {
         glm::vec3      Direction {0, -1, 0};
         ContactShadowSettings ContactShadows;
         ShadowSettings Shadows {true};
         bool           operator==(const DirLightComponent& b) const
         {
-            return static_cast<const LightEmission&>(*this) == b && Direction == b.Direction && Shadows == b.Shadows &&
+            return static_cast<const ShadowedLightEmission&>(*this) == b && Direction == b.Direction && Shadows == b.Shadows &&
                    ContactShadows == b.ContactShadows;
         }
     };
-    struct PointLightComponent : LightEmission
+    struct PointLightComponent : ShadowedLightEmission
     {
         LightUnit      Unit    = LightUnit::Candela;
         float          Range   = 10; // Metres; zero preserves legacy unbounded attenuation.
@@ -538,11 +538,11 @@ namespace Kans
         ShadowSettings Shadows = ShadowSettings::PointDefaults();
         bool           operator==(const PointLightComponent& b) const
         {
-            return static_cast<const LightEmission&>(*this) == b && Unit == b.Unit && Range == b.Range &&
+            return static_cast<const ShadowedLightEmission&>(*this) == b && Unit == b.Unit && Range == b.Range &&
                    Shadows == b.Shadows && ContactShadows == b.ContactShadows;
         }
     };
-    struct SpotLightComponent : LightEmission
+    struct SpotLightComponent : ShadowedLightEmission
     {
         BeamSettings   Beam;
         LightUnit      Unit           = LightUnit::Candela;
@@ -555,7 +555,7 @@ namespace Kans
         glm::vec2      CookieScale {1};    // Projected pattern size, relative to the outer cone.
         bool           operator==(const SpotLightComponent& b) const
         {
-            return static_cast<const LightEmission&>(*this) == b && Unit == b.Unit && Range == b.Range &&
+            return static_cast<const ShadowedLightEmission&>(*this) == b && Unit == b.Unit && Range == b.Range &&
                    InnerConeAngle == b.InnerConeAngle && OuterConeAngle == b.OuterConeAngle && Shadows == b.Shadows &&
                    ContactShadows == b.ContactShadows && Cookie == b.Cookie && CookieRotation == b.CookieRotation &&
                    CookieScale == b.CookieScale && Beam == b.Beam;

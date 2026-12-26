@@ -56,6 +56,8 @@ namespace Kans
                           l.SpecularScale,
                           medium && std::isfinite(l.VolumetricScattering) ? std::max(0.f, l.VolumetricScattering) : 0.f,
                           0};
+            if constexpr (std::is_base_of_v<ShadowedLightEmission, std::decay_t<decltype(l)>>)
+                row.Scales.w = medium && !l.VolumetricShadow ? 1.f : 0.f;
             row.Info.x = type;
             return row;
         };
