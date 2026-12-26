@@ -773,7 +773,9 @@ namespace Kans
             const auto record = m_ProductStore->Snapshot()->Find(product, session.Options.Target);
             if (std::holds_alternative<AssetError>(built) || !record || record->Metadata.Type != type)
             {
-                found.Warnings.push_back("Material remap " + product.ToString() +
+                found.Warnings.push_back(type == AssetType::UIStyle ?
+                                         "UIStyle " + product.ToString() + " unavailable or invalid, using fallback" :
+                                         "Material remap " + product.ToString() +
                                          " is unavailable or not a Material; using embedded material");
                 continue;
             }

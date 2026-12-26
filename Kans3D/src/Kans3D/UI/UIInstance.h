@@ -10,7 +10,8 @@ namespace Kans
         Normal,
         Hover,
         Pressed,
-        Disabled
+        Disabled,
+        Selected
     };
     struct UIStateOverride
     {
@@ -31,9 +32,25 @@ namespace Kans
         static UIShape Read(const YAML::Node& properties, const YAML::Node& state = {});
         glm::vec4 Radii(glm::vec2 size, float pixelScale) const;
     };
+    using UIStyleResolver = std::function<Ref<const UIStyle>(AssetID)>;
+    struct UIAppearance
+    {
+        YAML::Node Properties;
+        UIShape Shape;
+        glm::vec4 Fill {1}, Text {1};
+        float Duration = 0;
+        AssetID Texture;
+        bool StateTexture = false;
+    };
     struct UIRuntimeWidget
     {
         UIWidget Data;
+        YAML::Node Authored {YAML::NodeType::Undefined};
+        AssetID StyleID, ProjectID;
+        std::map<std::string, UIAppearance> Looks;
+        bool Interactive = false, Interactable = false, Styled = false;
+        float Duration = 0;
+        glm::vec4 TextTint {1}, TextFrom {1}, TextTo {1};
         size_t   TreeOrder = 0;
         // Instance IDs prefix the source widget ID, so repeated reusable widgets have independent state.
         std::string           Key, Path;
@@ -71,6 +88,7 @@ namespace Kans
         UIInstance(AssetID asset, UIAssetResolver resolver);
         // Transactional rebuild on root/nested pointer changes. Last good tree remains usable on failure/loading.
         std::variant<bool, AssetError> Refresh();
+        void SetStyles(UIStyleResolver resolver, std::map<UIWidgetType, AssetID> defaults = {});
         using FontResolver = std::function<Ref<const FontAsset>(AssetID)>;
         void                   Update(glm::vec2 canvasSize, FontSystem* fonts = nullptr, FontResolver fontsByID = {});
         void                   Tick(float              seconds,
@@ -104,12 +122,18 @@ namespace Kans
 
     private:
         friend class UIContext;
+        void BindStyles();
+        bool RefreshStyles();
+        UIStyleResolver m_StyleResolver;
+        std::shared_ptr<const UIStyleDefaults> m_ProjectStyles;
+        UIStyleDefaults m_Defaults;
+        std::map<AssetID, Ref<const UIStyle>> m_Styles;
         void               UpdateInteraction(float,
                                              const std::string&,
                                              const std::string&,
                                              const std::string&,
                                              bool snap,
-                                             const UIStateOverride*);
+                                             const UIStateOverride*, bool retain = false);
         void               Invalidate(const std::string& path, bool geometry = true);
         void               Measure(UIRuntimeWidget&, glm::vec2 available, FontSystem*, const FontResolver&);
         void               Arrange(UIRuntimeWidget&);

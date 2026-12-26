@@ -206,6 +206,8 @@ namespace Kans
                 OpenClothFile(path);
             else if (path.extension() == ".ragdoll")
                 OpenRagdollFile(path, m_HierarchyPanel.GetSelected());
+            else if (path.extension() == ".kuistyle")
+                m_UIDesigner.OpenStyle(path);
             else if (path.extension() == ".kui")
                 OpenUIAsset(path);
             else
@@ -283,6 +285,7 @@ namespace Kans
             editor.SetStartActions(std::move(actions));
         };
         start(m_MaterialEditor.Window(), ".material", [this] { m_ContentBrowserPanel.CreateHere(".material"); });
+        start(m_UIDesigner.Styles(), ".kuistyle", [this] { m_ContentBrowserPanel.CreateHere(".kuistyle"); });
         start(m_UIDesigner.Window(), ".kui", [this] { m_ContentBrowserPanel.CreateHere(".kui"); });
         start(m_VfxModules.Window(), ".vfxmodule", [this] { m_VfxModuleCreate.Open(m_ContentBrowserPanel.GetCurrentFolder()); });
         start(m_VfxSystems.Window(), ".vfxsystem", [this] { m_VfxSystemCreate.OpenSystem(m_ContentBrowserPanel.GetCurrentFolder()); });
@@ -431,6 +434,10 @@ namespace Kans
             [assets = m_Assets.get()](AssetID id) -> Ref<const FontAsset> {
                 auto s = assets->Request<FontAsset>(id);
                 return s.IsReady() ? s.Asset : Ref<const FontAsset>();
+            },
+            [assets = m_Assets.get()](AssetID id) -> Ref<const UIStyle> {
+                auto s = assets->Request<UIStyle>(id);
+                return s.IsReady() ? s.Asset : Ref<const UIStyle>();
             });
         m_MaterialThumbnails->Publish(*m_Assets->GetRegistry(), m_PropertiesPanel.AssetChoices(), EditorAssetTarget);
         m_ThumbnailRenderer->SetResources(m_Viewport->GetAssetCache(), m_Viewport->GetEnvironment());
@@ -556,6 +563,12 @@ namespace Kans
             [writeSource](Folder folder, Stem stem) {
                 return writeSource(folder, stem, ".matparams", SerializeMaterialParameterCollection({stem, {}}));
             });
+        add(ICON_FA_PAINTBRUSH, "UI Style", "NewUIStyle", ".kuistyle", [writeSource](Folder folder, Stem stem) {
+            YAML::Node source;
+            source["WidgetTypes"].push_back("Button");
+            source["States"]["Normal"] = YAML::Node(YAML::NodeType::Map);
+            return writeSource(folder, stem, ".kuistyle", SerializeUIStyle(source));
+        });
         add(ICON_FA_DESKTOP, "UI", "NewUI", ".kui", [writeSource](Folder folder, Stem stem) {
             UIData data; // A screen at 1920 x 1080 that scales with the window.
             data.ScaleMode = UIScaleMode::ScaleWithScreenSize;

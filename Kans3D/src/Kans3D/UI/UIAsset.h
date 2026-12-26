@@ -21,6 +21,10 @@ namespace Kans
         InputField
     };
     inline bool UIInteractive(UIWidgetType t) { return t >= UIWidgetType::Button; }
+    using UIStyleDefaults = std::map<UIWidgetType, AssetID>;
+    const char* UITypeName(UIWidgetType);
+    std::shared_ptr<const UIStyleDefaults> ProjectUIStyles();
+    void SetProjectUIStyles(const std::map<std::string, AssetID>&);
     enum class UIScaleMode
     {
         ConstantPixelSize,
@@ -70,6 +74,28 @@ namespace Kans
         std::vector<UIWidget>          Widgets;
         std::vector<UIExposedProperty> Exposed;
     };
+    class UIStyle final : public Asset
+    {
+    public:
+        explicit UIStyle(const YAML::Node& source) : Source(YAML::Clone(source)) {}
+        static AssetType GetStaticType() { return AssetType::UIStyle; }
+        AssetType GetAssetType() const override { return GetStaticType(); }
+        const YAML::Node Source;
+    };
+    enum class UIOrigin { WidgetState, StyleState, Widget, Style, Project, Engine };
+    struct UIResolvedValue
+    {
+        YAML::Node Value;
+        UIOrigin Origin;
+    };
+    const std::vector<std::string>& UIStyleKeys();
+    bool UITextKey(const std::string&);
+    UIResolvedValue ResolveUIValue(const YAML::Node& properties, const std::string& state,
+                                   const std::string& key, const UIStyle* style, const UIStyle* project,
+                                   const YAML::Node& fallback, bool inherited = false);
+    std::variant<YAML::Node, AssetError> ParseUIStyle(const std::byte*, size_t);
+    std::variant<std::string, AssetError> SerializeUIStyle(const YAML::Node&);
+    std::map<AssetID, AssetType> UIStyleDependencies(const YAML::Node&);
     class UIAsset final : public Asset
     {
     public:

@@ -144,6 +144,13 @@ namespace Kans
     public:
         std::variant<Ref<UIAsset>, AssetError> Load(const AssetLoadContext&) const;
     };
+    class UIStyle;
+    template<>
+    class Loader<UIStyle>
+    {
+    public:
+        std::variant<Ref<UIStyle>, AssetError> Load(const AssetLoadContext&) const;
+    };
     class FontAsset;
     template<>
     class Loader<FontAsset>

@@ -47,5 +47,6 @@ namespace Kans
         VolumeProfile               = 33,
         RetargetProfile             = 34,
         GeometryCache               = 35,
+        UIStyle                     = 36,
     };
 } // namespace Kans

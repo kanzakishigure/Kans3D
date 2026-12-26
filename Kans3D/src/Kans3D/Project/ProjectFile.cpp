@@ -82,6 +82,13 @@ namespace Kans
             project.Name = node["Name"].as<std::string>();
             if (node["FormatVersion"])
                 project.FormatVersion = node["FormatVersion"].as<uint32_t>();
+            if (const YAML::Node styles = node["UIStyles"])
+                for (auto entry : styles)
+                {
+                    auto id = AssetID::FromString(entry.second.as<std::string>());
+                    if (id.IsValid())
+                        project.UIStyles[entry.first.as<std::string>()] = id;
+                }
             if (const auto layout = node["AudioBusLayout"]; layout && layout.IsScalar())
                 project.AudioBusLayout = AssetID::FromString(layout.Scalar());
             if (const auto hrtf = node["AudioHRTF"])
@@ -222,6 +229,14 @@ namespace Kans
             out << YAML::Key << "RunInBackground" << YAML::Value << false;
         if (project.WindowMode != GameWindowMode::Windowed)
             out << YAML::Key << "WindowMode" << YAML::Value << GameWindowModeNames[size_t(project.WindowMode)];
+        if (!project.UIStyles.empty())
+        {
+            out << YAML::Key << "UIStyles" << YAML::Value << YAML::BeginMap;
+            for (const auto& [type, id] : project.UIStyles)
+                if (id.IsValid())
+                    out << YAML::Key << type << YAML::Value << id.ToString();
+            out << YAML::EndMap;
+        }
         if (project.AudioBusLayout.IsValid())
             out << YAML::Key << "AudioBusLayout" << YAML::Value << project.AudioBusLayout.ToString();
         if (project.AudioHRTF.IsValid())
@@ -272,6 +287,7 @@ namespace Kans
     {
         ProjectConfig config;
         config.Plugins        = project.Plugins;
+        config.UIStyles = project.UIStyles;
         config.AudioBusLayout = project.AudioBusLayout;
         config.AudioHRTF               = project.AudioHRTF;
         config.DefaultAudioSpatializer = project.DefaultAudioSpatializer;

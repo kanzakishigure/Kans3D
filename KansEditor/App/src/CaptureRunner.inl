@@ -668,6 +668,8 @@ namespace Kans
             {
                 auto  panel = Panel(s.at("name"));
                 auto& p = *panel.Entry;
+                if (p.Spec.ID == PanelID::ProjectSettings && s.value("page", "") == "UI")
+                    e.m_ProjectSettingsPanel.ShowPage(ProjectSettingsPanel::Page::UI);
                 if (type == "closePanel")
                 {
                     if (!p.Spec.Closable)

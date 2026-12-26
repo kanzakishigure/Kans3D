@@ -16,4 +16,17 @@ namespace Kans
         std::variant<ImportInputs, AssetError>    DiscoverInputs(const ImportContext&) const override;
         std::variant<ImportResult, AssetError>    Import(const ImportContext&) const override;
     };
+    class UIStyleImporter final : public AssetImporterBase
+    {
+    public:
+        inline static constexpr const char*       RootObjectKey = "uistyle:root";
+        uint32_t                                  GetVersion() const override { return 1; }
+        std::optional<RootProduct> GetRootProduct(const std::filesystem::path&) const override
+        {
+            return RootProduct {RootObjectKey, AssetType::UIStyle};
+        }
+        std::variant<SourceInventory, AssetError> Inspect(const ImportContext&) const override;
+        std::variant<ImportInputs, AssetError>    DiscoverInputs(const ImportContext&) const override;
+        std::variant<ImportResult, AssetError>    Import(const ImportContext&) const override;
+    };
 } // namespace Kans

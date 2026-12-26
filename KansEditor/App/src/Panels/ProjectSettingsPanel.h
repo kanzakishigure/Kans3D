@@ -2,6 +2,7 @@
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <filesystem>
+#include <map>
 #include <functional>
 #include <string>
 #include <vector>
@@ -24,7 +25,8 @@ namespace Kans
             Physics,
             Audio,
             Rendering,
-            Game
+            Game,
+            UI
         };
 
         // Reads the settings of `projectFile`; empty unbinds.
@@ -71,7 +73,8 @@ namespace Kans
         AudioSpatialEditing::ProjectAudioSettings                           m_Audio;
         AudioEngine*                                                        m_Engine = nullptr;
         AssetManager*                                                       m_Assets = nullptr;
-        std::vector<EditorAssetChoice>                                      m_HRTFs;
+        std::vector<EditorAssetChoice>                                      m_HRTFs, m_Styles;
+        std::map<std::string, AssetID> m_UIStyles;
         std::function<void(const AudioSpatialEditing::ProjectAudioValues&)> m_AudioChanged;
         AudioBoxes                                                          m_AudioBoxes;
         Page                                                                m_Page  = Page::Physics;

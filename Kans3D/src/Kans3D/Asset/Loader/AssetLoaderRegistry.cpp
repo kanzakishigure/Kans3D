@@ -113,6 +113,7 @@ namespace Kans
         registry.m_Decoders.emplace(AudioClipAsset::GetStaticType(), Decode<AudioClipAsset>);
         registry.m_Decoders.emplace(VideoClipAsset::GetStaticType(), Decode<VideoClipAsset>);
         registry.m_Decoders.emplace(UIAsset::GetStaticType(), Decode<UIAsset>);
+        registry.m_Decoders.emplace(UIStyle::GetStaticType(), Decode<UIStyle>);
         registry.m_Decoders.emplace(RagdollAsset::GetStaticType(), Decode<RagdollAsset>);
         registry.m_Decoders.emplace(GeometryCache::GetStaticType(), Decode<GeometryCache>);
         registry.m_Decoders.emplace(ClothAsset::GetStaticType(), Decode<ClothAsset>);

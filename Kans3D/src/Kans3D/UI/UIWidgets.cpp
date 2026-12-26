@@ -2,6 +2,8 @@
 #include <cmath>
 #include <set>
 #include "UIInstance.h"
+#include "UIStyleEdits.h"
+#include <mutex>
 namespace Kans
 {
     YAML::Node UIInstance::Value(const std::string& path) const
@@ -141,6 +143,7 @@ namespace Kans
         };
         prefix(w);
         nodes.push_back(std::move(w));
+        BindStyles();
         ++m_RenderRevision;
         if (parent)
             Invalidate(path);
@@ -176,6 +179,173 @@ namespace Kans
             }
         return false;
     }
+    namespace
+    {
+        std::mutex EditLock;
+        std::map<AssetID, Ref<const UIStyle>> Drafts;
+    }
+    void PublishUIStyleEdit(AssetID id, Ref<const UIStyle> draft)
+    {
+        std::lock_guard<std::mutex> lock(EditLock);
+        if (draft)
+            Drafts[id] = std::move(draft);
+        else
+            Drafts.erase(id);
+    }
+    Ref<const UIStyle> EditedUIStyle(AssetID id)
+    {
+        std::lock_guard<std::mutex> lock(EditLock);
+        auto it = Drafts.find(id);
+        return it != Drafts.end() ? it->second : nullptr;
+    }
+
+    void UIInstance::SetStyles(UIStyleResolver resolver, std::map<UIWidgetType, AssetID> defaults)
+    {
+        m_StyleResolver = std::move(resolver);
+        m_ProjectStyles = defaults.empty() ? ProjectUIStyles() : nullptr;
+        m_Defaults = m_ProjectStyles ? *m_ProjectStyles : std::move(defaults);
+        m_Styles.clear();
+        BindStyles();
+    }
+
+    void UIInstance::BindStyles()
+    {
+        auto bind = [&](auto&& self, std::vector<UIRuntimeWidget>& nodes) -> void {
+            for (auto& w : nodes)
+            {
+                if (!w.Authored)
+                    w.Authored.reset(w.Data.Properties);
+                w.Interactive = UIInteractive(w.Data.Type) || UIProperty<bool>(w.Data, "Interactable", false);
+                w.Interactable = UIProperty<bool>(w.Data, "Interactable", UIInteractive(w.Data.Type));
+                w.StyleID = AssetID::FromString(UIProperty<std::string>(w.Data, "Style", ""));
+                auto it = m_Defaults.find(w.Data.Type);
+                w.ProjectID = it == m_Defaults.end() ? AssetID() : it->second;
+                for (auto id : {w.StyleID, w.ProjectID})
+                    if (id.IsValid() && !m_Styles.count(id))
+                    {
+                        auto draft = m_StyleResolver ? EditedUIStyle(id) : nullptr;
+                        m_Styles.emplace(id, draft || !m_StyleResolver ? draft : m_StyleResolver(id));
+                    }
+                w.Looks.clear();
+                self(self, w.Children);
+            }
+        };
+        bind(bind, m_Widgets);
+        UpdateInteraction(0, {}, {}, {}, true, nullptr);
+    }
+
+    bool UIInstance::RefreshStyles()
+    {
+        if (!m_StyleResolver)
+            return false;
+        const auto defaults = m_ProjectStyles ? ProjectUIStyles() : nullptr;
+        const bool defaultsChanged = defaults != m_ProjectStyles;
+        if (defaultsChanged)
+        {
+            m_ProjectStyles = defaults;
+            m_Defaults = *defaults;
+        }
+        std::set<AssetID> changed;
+        for (auto& [id, old] : m_Styles)
+        {
+            auto next = EditedUIStyle(id);
+            if (!next)
+                next = m_StyleResolver(id);
+            if (next != old)
+            {
+                old = next;
+                changed.insert(id);
+            }
+        }
+        if (!defaultsChanged && changed.empty())
+            return false;
+        bool affected = false;
+        std::set<AssetID> used;
+        auto invalidate = [&](auto&& self, std::vector<UIRuntimeWidget>& nodes, bool inherited) -> void {
+            for (auto& w : nodes)
+            {
+                bool local = false;
+                if (defaultsChanged)
+                {
+                    auto it = m_Defaults.find(w.Data.Type);
+                    const auto id = it == m_Defaults.end() ? AssetID() : it->second;
+                    local = id != w.ProjectID;
+                    w.ProjectID = id;
+                    if (id.IsValid() && !m_Styles.count(id))
+                    {
+                        auto draft = EditedUIStyle(id);
+                        m_Styles.emplace(id, draft ? draft : m_StyleResolver(id));
+                    }
+                }
+                used.insert(w.StyleID);
+                used.insert(w.ProjectID);
+                local |= changed.count(w.StyleID) || changed.count(w.ProjectID);
+                affected |= local;
+                if (local || (inherited && w.Data.Type == UIWidgetType::Text && !w.StyleID.IsValid()))
+                    w.Looks.clear();
+                self(self, w.Children, w.Data.Type == UIWidgetType::UIInstance ? false :
+                     UIInteractive(w.Data.Type) && w.Data.Type != UIWidgetType::ScrollView ? local : inherited);
+            }
+        };
+        invalidate(invalidate, m_Widgets, false);
+        for (auto it = m_Styles.begin(); it != m_Styles.end();)
+            if (!used.count(it->first))
+                it = m_Styles.erase(it);
+            else
+                ++it;
+        if (!affected)
+            return false;
+        UpdateInteraction(0, {}, {}, {}, true, nullptr, true);
+        ++m_RenderRevision;
+        return true;
+    }
+
+    namespace
+    {
+        UIAppearance BuildLook(const UIRuntimeWidget& w, const std::string& state,
+                               const UIStyle* style, const UIStyle* project, bool inherited)
+        {
+            UIAppearance look;
+            look.Properties.reset(YAML::Clone(w.Authored));
+            const YAML::Node source = look.Properties;
+            const bool text = w.Data.Type == UIWidgetType::Text;
+            const bool panel = w.Data.Type == UIWidgetType::Panel;
+            // Text used Color before controls could style their captions.
+            if (text && source["Color"] && !source["TextColor"])
+                look.Properties["TextColor"] = YAML::Clone(source["Color"]);
+            const YAML::Node missing(YAML::NodeType::Undefined);
+            for (const auto& key : UIStyleKeys())
+            {
+                if (text && key == "Color")
+                    continue;
+                const bool parent = inherited && UITextKey(key);
+                const auto resolved = ResolveUIValue(source, state, key, inherited && !parent ? nullptr : style,
+                                                     inherited && !parent ? nullptr : project, missing, parent);
+                if (!resolved.Value)
+                    continue;
+                if (key == "Texture")
+                    look.StateTexture = resolved.Origin == UIOrigin::WidgetState || resolved.Origin == UIOrigin::StyleState;
+                if (text && key == "TextColor")
+                    look.Properties["Color"] = YAML::Clone(resolved.Value);
+                if (!w.Styled && key == "Color" && resolved.Origin == UIOrigin::WidgetState)
+                    look.Fill = UIVec4(resolved.Value);
+                else if (resolved.Origin != UIOrigin::Widget)
+                    look.Properties[key] = YAML::Clone(resolved.Value);
+            }
+            const YAML::Node p = look.Properties;
+            if (w.Styled && !text)
+                look.Fill = UIVec4(p[panel ? "BackgroundColor" : "Color"],
+                                   panel && !p["Texture"] ? glm::vec4(0) : glm::vec4(1));
+            look.Shape = UIShape::Read(p);
+            if (look.StateTexture && p["Texture"])
+                look.Texture = AssetID::FromString(p["Texture"].as<std::string>());
+            if (p["TransitionDuration"])
+                look.Duration = p["TransitionDuration"].as<float>();
+            look.Text = UIVec4(p[text && !p["TextColor"] ? "Color" : "TextColor"], glm::vec4(1));
+            return look;
+        }
+    }
+
     void UIInstance::Tick(float seconds, const std::string& hover, const std::string& press, const std::string& focus)
     {
         UpdateInteraction(seconds, hover, press, focus, false, nullptr);
@@ -216,15 +386,18 @@ namespace Kans
                                        const std::string&     press,
                                        const std::string&     focus,
                                        bool                   snap,
-                                       const UIStateOverride* overrideState)
+                                       const UIStateOverride* overrideState, bool retain)
     {
-        std::function<void(std::vector<UIRuntimeWidget>&)> visit = [&](auto& nodes) {
+        auto visit = [&](auto&& self, std::vector<UIRuntimeWidget>& nodes, UIRuntimeWidget* control) -> void {
             for (auto& w : nodes)
             {
-                if (UIInteractive(w.Data.Type) || UIProperty<bool>(w.Data, "Interactable", false))
+                const bool inherited = control && w.Data.Type == UIWidgetType::Text && !w.StyleID.IsValid() &&
+                                       control->Styled;
+                if (w.Interactive || inherited || w.StyleID.IsValid() || w.ProjectID.IsValid() || w.Styled)
                 {
-                    auto state = !w.Enabled || !UIProperty<bool>(w.Data, "Interactable", UIInteractive(w.Data.Type)) ?
-                                     "Disabled" :
+                    const char* state = inherited ? control->VisualState.c_str() :
+                                 retain && !w.VisualState.empty() ? w.VisualState.c_str() :
+                                 w.Interactive && (!w.Enabled || !w.Data.Enabled || !w.Interactable) ? "Disabled" :
                                  w.Path == press ? "Pressed" :
                                  w.Path == hover ? "Hovered" :
                                  w.Path == focus ? "Selected" :
@@ -242,38 +415,76 @@ namespace Kans
                             case UIVisualState::Pressed:
                                 state = "Pressed";
                                 break;
+                            case UIVisualState::Selected:
+                                state = "Selected";
+                                break;
                             case UIVisualState::Disabled:
                                 state = "Disabled";
                                 break;
                         }
                     }
-                    const auto&      p      = w.Data.Properties;
-                    const YAML::Node states = p["States"];
-                    const YAML::Node style  = states ? states[state] : YAML::Node(YAML::NodeType::Undefined);
-                    auto             target = style && style["Color"] ? UIVec4(style["Color"]) : glm::vec4(1);
-                    const auto shape = UIShape::Read(p, style);
-                    if (state != w.VisualState || target != w.FadeTo ||
-                        shape.CornerRadius != w.ShapeTo.CornerRadius || shape.HalfHeight != w.ShapeTo.HalfHeight ||
-                        shape.BorderWidth != w.ShapeTo.BorderWidth || shape.BorderColor != w.ShapeTo.BorderColor)
+                    const bool changed = w.VisualState != state || w.Looks.empty();
+                    if (changed)
                     {
-                        w.ShapeFrom = w.VisualState.empty() ? UIShape::Read(p) : w.Shape;
-                        w.ShapeTo = shape;
-                        w.VisualState = state;
-                        w.FadeFrom    = w.Tint;
-                        w.FadeTo      = target;
-                        w.FadeTime    = 0;
+                        const bool initial = w.VisualState.empty();
+                        if (w.VisualState != state)
+                            w.VisualState = state;
+                        const auto& owner = inherited ? *control : w;
+                        const auto style = owner.StyleID.IsValid() ? m_Styles.at(owner.StyleID) : nullptr;
+                        const auto project = owner.ProjectID.IsValid() ? m_Styles.at(owner.ProjectID) : nullptr;
+                        const bool previousStyle = w.Styled;
+                        w.Styled = bool(style || project);
+                        auto [it, inserted] = w.Looks.try_emplace(w.VisualState);
+                        if (inserted)
+                            it->second = BuildLook(w, w.VisualState, style.get(), project.get(), inherited);
+                        const auto& look = it->second;
+                        const YAML::Node old = w.Data.Properties;
+                        w.Data.Properties.reset(look.Properties);
+                        w.ShapeFrom = w.Shape;
+                        w.ShapeTo = look.Shape;
+                        w.FadeFrom = w.Tint;
+                        w.FadeTo = look.Fill;
+                        w.TextFrom = w.TextTint;
+                        w.TextTo = look.Text;
+                        w.FadeTime = 0;
+                        w.Duration = inherited ? control->Duration : look.Duration;
+                        w.HasVisualTexture = look.StateTexture;
+                        w.VisualTexture = look.Texture;
+                        if (!initial)
+                        {
+                            ++m_RenderRevision;
+                            const YAML::Node current = w.Data.Properties;
+                            const bool padding = UIVec4(old["Padding"]) != UIVec4(current["Padding"]);
+                            bool reflow = padding;
+                            if ((previousStyle || w.Styled) &&
+                                (w.Data.Type == UIWidgetType::Text || w.Data.Type == UIWidgetType::InputField))
+                                for (const char* key : {"Font", "Size", "LineSpacing", "LetterSpacing",
+                                                        "HorizontalAlignment", "VerticalAlignment"})
+                                {
+                                    const YAML::Node before = old[key], after = current[key];
+                                    if (bool(before) != bool(after) || (before && before.Scalar() != after.Scalar()))
+                                    {
+                                        reflow = true;
+                                        break;
+                                    }
+                                }
+                            if (reflow)
+                                Invalidate(w.Path);
+                        }
                     }
-                    if (snap)
+                    if (snap && (!retain || changed))
                     {
+                        w.TextTint = w.TextFrom = w.TextTo;
                         w.Shape = w.ShapeFrom = w.ShapeTo;
                         w.Tint = w.FadeFrom = w.FadeTo;
                         w.FadeTime          = 0;
                     }
-                    else
+                    else if (!retain || changed)
                     {
                         w.FadeTime += std::max(0.f, seconds);
-                        float duration = UIProperty<float>(w.Data, "TransitionDuration", 0);
+                        float duration = w.Duration;
                         const float t = duration > 0 ? std::min(1.f, w.FadeTime / duration) : 1.f;
+                        w.TextTint = glm::mix(w.TextFrom, w.TextTo, t);
                         w.Tint = glm::mix(w.FadeFrom, w.FadeTo, t);
                         w.Shape.CornerRadius = glm::mix(w.ShapeFrom.CornerRadius, w.ShapeTo.CornerRadius, t);
                         w.Shape.HalfHeight = glm::mix(w.ShapeFrom.HalfHeight, w.ShapeTo.HalfHeight, t);
@@ -292,9 +503,7 @@ namespace Kans
                                 handle->Tint = w.Tint;
                         }
                     }
-                    w.HasVisualTexture = style && style["Texture"];
-                    w.VisualTexture =
-                        w.HasVisualTexture ? AssetID::FromString(style["Texture"].as<std::string>()) : AssetID {};
+
                 }
                 if (w.Data.Type == UIWidgetType::InputField)
                 {
@@ -320,9 +529,11 @@ namespace Kans
                              UIEncode(UIVec2(w.Data.Properties["ScrollPosition"]) + w.ScrollVelocity * seconds));
                     w.ScrollVelocity *= std::exp(-8.f * seconds);
                 }
-                visit(w.Children);
+                const auto type = w.Data.Type;
+                self(self, w.Children, type == UIWidgetType::UIInstance ? nullptr :
+                     UIInteractive(type) && type != UIWidgetType::ScrollView ? &w : control);
             }
         };
-        visit(m_Widgets);
+        visit(visit, m_Widgets, nullptr);
     }
 } // namespace Kans

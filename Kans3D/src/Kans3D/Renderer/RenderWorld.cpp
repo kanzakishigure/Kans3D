@@ -638,6 +638,10 @@ namespace Kans
                 auto s = assets->Request<UIAsset>(id);
                 return s.IsReady() ? s.Asset : Ref<const UIAsset>();
             });
+            r.Instance->SetStyles([assets](AssetID id) -> Ref<const UIStyle> {
+                auto s = assets->Request<UIStyle>(id);
+                return s.IsReady() ? s.Asset : Ref<const UIStyle>();
+            });
         }
         auto refreshed = r.Instance->Refresh();
         return r.Instance;

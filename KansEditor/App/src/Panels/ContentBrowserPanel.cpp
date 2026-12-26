@@ -177,6 +177,7 @@ namespace Kans
                     return p.TypeAudio;
                 case Browser::AssetKind::Font:
                     return p.TypeFont;
+                case Browser::AssetKind::UIStyle:
                 case Browser::AssetKind::UI:
                     return p.TypeUI;
                 case Browser::AssetKind::Timeline:
@@ -1377,14 +1378,23 @@ namespace Kans
         return ImGui::GetColorU32(KindColor(entry.Kind));
     }
 
-    void ContentBrowserPanel::DrawIcon(const Entry& entry, ImVec2 min, ImVec2 max)
+    void ContentBrowserPanel::DrawIcon(const Entry& entry, ImVec2 low, ImVec2 high)
     {
-        if (DrawAudioIcon(entry, min, max) || DrawVideoIcon(entry, min, max))
+        if (entry.Kind == Browser::AssetKind::UIStyle)
+        {
+            const float size = (high.x - low.x) * .7f;
+            const ImVec2 center((low.x + high.x) * .5f, (low.y + high.y) * .5f);
+            const ImVec2 at(center.x - size * .5f, center.y - size * .5f);
+            ImGui::GetWindowDrawList()->AddText(ImGui::GetFont(), size, at, ImGui::GetColorU32(KindColor(entry.Kind)),
+                                                ICON_FA_PAINTBRUSH);
+            return;
+        }
+        if (DrawAudioIcon(entry, low, high) || DrawVideoIcon(entry, low, high))
             return;
         ImDrawList*    draw    = ImGui::GetWindowDrawList();
         Ref<Texture2D> texture = entry.Directory ? EditorResources::FolderIcon : nullptr;
         if (!entry.Directory && Browser::ThumbnailCache::Supports(entry.Path))
-            texture = m_Thumbnails.Get(entry.Path, entry.Modified, max.x - min.x <= 32.0f ? 64u : 192u);
+            texture = m_Thumbnails.Get(entry.Path, entry.Modified, high.x - low.x <= 32.0f ? 64u : 192u);
         else if (!entry.Directory && m_MaterialThumbnail && IsRendered(entry.Path))
             texture = m_MaterialThumbnail(entry.Path, 128);
         if (!texture)
@@ -1393,10 +1403,10 @@ namespace Kans
             return;
         // Keep the image's aspect ratio inside the square.
         const float width  = float(texture->GetWidth()), height = float(texture->GetHeight());
-        const float side   = max.x - min.x;
+        const float side   = high.x - low.x;
         const float scale  = side / std::max(width, height);
         const ImVec2 size(width * scale, height * scale);
-        const ImVec2 at(min.x + (side - size.x) * 0.5f, min.y + (side - size.y) * 0.5f);
+        const ImVec2 at(low.x + (side - size.x) * 0.5f, low.y + (side - size.y) * 0.5f);
         draw->AddImage(static_cast<ImTextureID>(uintptr_t(texture->GetImGuiTextureID())),
                        at,
                        {at.x + size.x, at.y + size.y},

@@ -1,6 +1,9 @@
 #include "../CaptureControls.h"
 #include "UI/AssetChoiceRow.h"
 #include "UIDesignerPanel.h"
+#include "UIStyleValue.h"
+#include "Kans3D/UI/UIStyleEdits.h"
+#include "Kans3D/UI/Import/UIImporter.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
@@ -344,6 +347,7 @@ namespace Kans
         if (!m_Layout || m_LayoutDirty)
         {
             m_Layout      = std::make_shared<UIInstance>(CreateRef<const UIAsset>(m_Data), m_UIResolver);
+            m_Layout->SetStyles(m_StyleResolver);
             m_LayoutDirty = false;
         }
         // Builds the widget tree, and again once nested UI assets are ready; a failure keeps the last tree.
@@ -504,7 +508,7 @@ namespace Kans
                 Stretch(placeholder);
                 placeholder.Properties["Text"]  = "Enter text...";
                 placeholder.Properties["Size"]  = 24;
-                placeholder.Properties["Color"] = UIEncode(glm::vec4(1, 1, 1, .45f));
+                placeholder.Properties["Opacity"] = .45f;
                 w.Children.push_back(placeholder);
                 break;
             }
@@ -533,6 +537,22 @@ namespace Kans
             states["Selected"]["BorderColor"] = UIEncode(glm::vec4(.3f, .65f, 1, 1));
             states["Pressed"]["BorderWidth"] = 2;
             states["Disabled"]["BorderColor"] = UIEncode(glm::vec4(.6f, .7f, .85f, .25f));
+        }
+        if (ProjectUIStyles()->count(type))
+        {
+            for (const auto& key : UIStyleKeys())
+                w.Properties.remove(key);
+            w.Properties.remove("States");
+            for (auto& child : w.Children)
+                if (child.Type == UIWidgetType::Text)
+                {
+                    child.Properties.remove("Size");
+                    child.Properties.remove("Color");
+                    child.Properties.remove("HorizontalAlignment");
+                    child.Properties.remove("VerticalAlignment");
+                    if (type == UIWidgetType::InputField)
+                        child.Properties["Opacity"] = .45f;
+                }
         }
         w.ID              = id;
         UIWidget* parent  = Find(m_Selected);
@@ -848,13 +868,13 @@ namespace Kans
 
     void UIDesignerPanel::DrawStateChoice()
     {
-        const char* names[] {"Normal", "Hover", "Pressed", "Disabled"};
+        const char* names[] {"Normal", "Hover", "Pressed", "Disabled", "Selected"};
         const bool  states = SelectionHasStates();
         ImGui::SetNextItemWidth(EditorTheme::Px(100.0f));
         ImGui::BeginDisabled(!states);
         if (ImGui::BeginCombo("##state", names[states ? int(m_PreviewState) : 0]))
         {
-            for (int i = 0; i < 4; ++i)
+            for (int i = 0; i < 5; ++i)
                 if (ImGui::Selectable(names[i], int(m_PreviewState) == i))
                     SetPreviewState(UIVisualState(i)); // A look to preview, not an edit of the asset.
             ImGui::EndCombo();
@@ -992,8 +1012,9 @@ namespace Kans
         m_Preview.reset();
     }
 
-    void UIDesignerPanel::SetResolvers(UIAssetResolver ui, UIInstance::FontResolver fonts)
+    void UIDesignerPanel::SetResolvers(UIAssetResolver ui, UIInstance::FontResolver fonts, UIStyleResolver styles)
     {
+        m_StyleResolver = std::move(styles);
         m_UIResolver   = std::move(ui);
         m_FontResolver = std::move(fonts);
         m_LayoutDirty  = true;
@@ -1338,10 +1359,73 @@ namespace Kans
                     value = choice.ID.ToString(), changed = true;
             ImGui::EndCombo();
         }
+        if (type == AssetType::UIStyle && ImGui::BeginPopupContextItem("##styleMenu"))
+        {
+            if (ImGui::MenuItem("Create style from widget", nullptr, false, m_Service && !m_File.empty()))
+                CreateStyleFromWidget();
+            ImGui::EndPopup();
+        }
         if (modified && PropertyGrid::RowReset(true))
             value.clear(), changed = true;
         ImGui::PopID();
         return changed;
+    }
+
+    void UIDesignerPanel::CreateStyleFromWidget()
+    {
+        auto* widget = Find(m_Selected);
+        if (!widget || !m_Service || m_File.empty())
+            return;
+        TrackEdits();
+        const auto& props = std::as_const(widget->Properties);
+        YAML::Node source;
+        source["WidgetTypes"].push_back(UITypeName(widget->Type));
+        source["States"] = props["States"] ? YAML::Clone(props["States"]) : YAML::Node(YAML::NodeType::Map);
+        for (const auto& key : UIStyleKeys())
+            if (props[key] && !source["States"]["Normal"][key])
+                source["States"]["Normal"][widget->Type == UIWidgetType::Text && key == "Color" ? "TextColor" : key] =
+                    YAML::Clone(props[key]);
+        auto encoded = SerializeUIStyle(source);
+        if (auto error = std::get_if<AssetError>(&encoded))
+        {
+            m_Status = error->Message;
+            return;
+        }
+        const auto base = m_File.stem().u8string() + UITypeName(widget->Type);
+        auto file = m_File.parent_path() / std::filesystem::u8path(base + ".kuistyle");
+        for (int suffix = 2; std::filesystem::exists(file); ++suffix)
+            file = m_File.parent_path() / std::filesystem::u8path(base + std::to_string(suffix) + ".kuistyle");
+        if (auto error = WriteEditorSource(file, std::get<std::string>(encoded), false))
+        {
+            m_Status = error->Message;
+            return;
+        }
+        auto lookup = FindSource(*m_Service, file);
+        if (auto error = std::get_if<AssetError>(&lookup))
+        {
+            m_Status = error->Message;
+            return;
+        }
+        auto& metadata = std::get<SourceAssetMetadata>(lookup);
+        auto ids = AllocateLocalIDs(metadata.LocalIDs, {UIStyleImporter::RootObjectKey});
+        if (auto error = std::get_if<AssetError>(&ids))
+        {
+            m_Status = error->Message;
+            return;
+        }
+        auto build = StartSavedSource(*m_Service, file);
+        if (auto error = std::get_if<AssetError>(&build))
+        {
+            m_Status = error->Message;
+            return;
+        }
+        AssetID id(metadata.sourceAssetID, std::get<LocalIDMap>(ids).at(UIStyleImporter::RootObjectKey));
+        for (const auto& key : UIStyleKeys())
+            widget->Properties.remove(key);
+        widget->Properties.remove("States");
+        widget->Properties["Style"] = id.ToString();
+        Changed();
+        TrackEdits();
     }
 
     void UIDesignerPanel::SetControlProperty(const char* key, const YAML::Node& value, const char* state)
@@ -1351,7 +1435,7 @@ namespace Kans
             return;
         auto& props = widget->Properties;
         const std::string name(key);
-        const bool clear = value.IsNull() || (name == "Color" && UIVec4(value) == glm::vec4(1)) ||
+        const bool clear = value.IsNull() ||
                            (value.IsScalar() && value.as<std::string>() == (name == "Direction" ? "LeftToRight" : ""));
         auto block = state ? props["States"][state] : props;
         if (clear)
@@ -1375,11 +1459,69 @@ namespace Kans
         // it is not set.
         bool       changed = false;
         auto&      props   = w.Properties;
+        const auto defaults = ProjectUIStyles();
+        UIWidget* owner = &w;
+        if (w.Type == UIWidgetType::Text && UIProperty<std::string>(w, "Style", "").empty())
+        {
+            UIWidget* parent = nullptr;
+            Find(w.ID, nullptr, &parent);
+            while (parent && parent->Type != UIWidgetType::UIInstance)
+            {
+                if (UIInteractive(parent->Type) && parent->Type != UIWidgetType::ScrollView)
+                {
+                    if (!UIProperty<std::string>(*parent, "Style", "").empty() || defaults->count(parent->Type))
+                        owner = parent;
+                    break;
+                }
+                Find(parent->ID, nullptr, &parent);
+            }
+        }
+        const auto project = defaults->find(owner->Type);
+        const AssetID styleID = AssetID::FromString(UIProperty<std::string>(*owner, "Style", ""));
+        const AssetID projectID = project == defaults->end() ? AssetID() : project->second;
+        const auto styleFor = [&](AssetID id) -> Ref<const UIStyle> {
+            if (!id.IsValid())
+                return {};
+            auto edit = EditedUIStyle(id);
+            return edit || !m_StyleResolver ? edit : m_StyleResolver(id);
+        };
+        const auto style = styleFor(styleID), projectStyle = styleFor(projectID);
+        const YAML::Node authored = props;
+        const auto styledRow = [&](const char* name, const char* label, const char* state, const YAML::Node& fallback) {
+            if (!style && !projectStyle)
+                return false;
+            const std::string key = w.Type == UIWidgetType::Text && std::string(name) == "Color" ? "TextColor" : name;
+            if ((owner != &w && !UITextKey(key)) ||
+                std::find(UIStyleKeys().begin(), UIStyleKeys().end(), key) == UIStyleKeys().end())
+                return false;
+            const YAML::Node states = authored["States"];
+            const YAML::Node block = !state ? authored : states ? states[state] : YAML::Node(YAML::NodeType::Undefined);
+            const bool set = block && block[name];
+            auto resolved = ResolveUIValue(authored, state ? state : "Normal", key, style.get(), projectStyle.get(), fallback, owner != &w);
+            std::string origin;
+            if (!set && (resolved.Origin == UIOrigin::Style || resolved.Origin == UIOrigin::StyleState ||
+                         resolved.Origin == UIOrigin::Project))
+            {
+                const auto id = resolved.Origin == UIOrigin::Project ? projectID : styleID;
+                std::string title = id.ToString();
+                for (const auto& choice : m_Choices)
+                    if (choice.ID == id)
+                        title = std::filesystem::u8path(choice.Name).stem().u8string();
+                origin = "from style " + title + ", " + (resolved.Origin == UIOrigin::StyleState ? state : "Normal");
+            }
+            const YAML::Node result = DrawUIStyleValue(key, label, set ? block[name] : resolved.Value, set, m_Choices,
+                                                       origin.empty() ? nullptr : origin.c_str());
+            if (result)
+                SetControlProperty(name, result, state);
+            return true;
+        };
         const auto is      = [&](const char* name, const char* value, const char* fallback) {
             return UIProperty<std::string>(w, name, fallback) == value;
         };
         const auto number =
             [&](const char* name, float fallback, float speed, float lower, float upper, const char* format = "%.2f") {
+                if (styledRow(name, name, nullptr, YAML::Node(fallback)))
+                    return;
                 float value = UIProperty<float>(w, name, fallback);
                 if (PropertyGrid::Float(name, value, speed, lower, upper, format, &fallback))
                     props[name] = value, changed = true;
@@ -1405,6 +1547,8 @@ namespace Kans
                                  float       upper,
                                  const char* format,
                                  const char* hint) {
+            if (styledRow(name, name, nullptr, count == 2 ? UIEncode(glm::vec2(fallback)) : UIEncode(fallback)))
+                return;
             glm::vec4  value = count == 2 ? glm::vec4(UIVec2(props[name], glm::vec2(fallback)), 0, 0) : UIVec4(props[name], fallback);
             const bool modified = count == 2 ? glm::vec2(value) != glm::vec2(fallback) : value != fallback;
             if (!PropertyGrid::Row(name, hint, modified))
@@ -1431,6 +1575,8 @@ namespace Kans
                 props[name] = value, changed = true;
         };
         const auto flag = [&](const char* name, bool fallback) {
+            if (styledRow(name, name, nullptr, YAML::Node(fallback)))
+                return;
             bool value = UIProperty<bool>(w, name, fallback);
             if (PropertyGrid::Checkbox(name, value, &fallback))
                 props[name] = value, changed = true;
@@ -1459,12 +1605,16 @@ namespace Kans
                 props["Text"] = value, changed = true;
         };
         const auto color = [&](const char* name, glm::vec4 fallback, std::optional<glm::vec4> reset = {}) {
+            if (styledRow(name, name, nullptr, UIEncode(fallback)))
+                return;
             glm::vec4       value = UIVec4(props[name], fallback);
             const glm::vec4 back  = reset.value_or(fallback);
             if (PropertyGrid::Color4(name, value, &back))
                 props[name] = UIEncode(value), changed = true;
         };
         const auto choice = [&](const char* name, std::initializer_list<const char*> options) {
+            if (styledRow(name, name, nullptr, YAML::Node(*options.begin())))
+                return;
             const auto               current = UIProperty<std::string>(w, name, *options.begin());
             std::vector<const char*> items(options);
             const int                fallback = 0;
@@ -1482,6 +1632,8 @@ namespace Kans
         };
         const auto asset = [&](const char* name, AssetType type) {
             std::string value = UIProperty<std::string>(w, name, "");
+            if (styledRow(name, name, nullptr, YAML::Node("")))
+                return;
             if (AssetCombo(name, type, value, !value.empty()))
             {
                 // The colour of a panel tints its picture: the dark one of a new panel would hide it.
@@ -1539,10 +1691,10 @@ namespace Kans
             if (const auto states = std::as_const(props)["States"])
                 for (const auto& state : states)
                     pictured |= state.second["Texture"].IsDefined();
-            if (!pictured)
+            if (!pictured && !style && !projectStyle)
                 return;
             choice("DrawMode", {"Simple", "Sliced", "Tiled"});
-            if (is("DrawMode", "Sliced", "Simple"))
+            if (style || projectStyle || is("DrawMode", "Sliced", "Simple"))
                 numbers("Borders", 4, glm::vec4(0), 0.5f, 0, 16384, "%.0f",
                         "Left, top, right and bottom edge in pixels of the picture; they keep their size");
             numbers("UVRect", 4, {0, 0, 1, 1}, 0.005f, -100, 100, "%.2f",
@@ -1575,6 +1727,7 @@ namespace Kans
         };
         if (PropertyGrid::BeginGroup(TypeName(w.Type)))
         {
+            asset("Style", AssetType::UIStyle);
             switch (w.Type)
             {
                 case UIWidgetType::Panel:
@@ -1654,9 +1807,11 @@ namespace Kans
             const YAML::Node base   = props;
             const YAML::Node states = base["States"];
             const YAML::Node block  = !state ? base : states ? states[state] : YAML::Node();
-            const auto       row    = [&](const char* key, const char* hint, auto draw) {
+            const auto       row    = [&](const char* key, const char* label, const char* hint, auto draw) {
+                if (styledRow(key, label, state, YAML::Node(YAML::NodeType::Undefined)))
+                    return;
                 const bool set = block && block[key];
-                if (!PropertyGrid::Row(key, hint, set))
+                if (!PropertyGrid::Row(label, hint, set))
                     return;
                 ImGui::PushID(key);
                 const YAML::Node value = set ? block[key] : base[key];
@@ -1668,7 +1823,7 @@ namespace Kans
                     SetControlProperty(key, result, state);
                 ImGui::PopID();
             };
-            row("CornerRadius",
+            row("CornerRadius", "Corner radius",
                 "Top left, top right, bottom right, bottom left",
                 [](const YAML::Node& value, YAML::Node& result) {
                     auto        radius  = UIVec4(value);
@@ -1703,21 +1858,21 @@ namespace Kans
                         result = UIEncode(linked ? glm::vec4(radius.x) : radius);
                     return edited;
                 });
-            row("CornerMode", nullptr, [](const YAML::Node& value, YAML::Node& result) {
+            row("CornerMode", "Corner mode", nullptr, [](const YAML::Node& value, YAML::Node& result) {
                 int mode = value && value.as<std::string>() == "HalfHeight";
-                if (!ImGui::Combo("##mode", &mode, "Fixed\0HalfHeight\0"))
+                if (!ImGui::Combo("##mode", &mode, "Fixed\0Half height\0"))
                     return false;
                 result = mode ? "HalfHeight" : "Fixed";
                 return true;
             });
-            row("BorderWidth", nullptr, [](const YAML::Node& value, YAML::Node& result) {
+            row("BorderWidth", "Border width", nullptr, [](const YAML::Node& value, YAML::Node& result) {
                 float width = value ? value.as<float>() : 0;
                 if (!ImGui::DragFloat("##width", &width, .1f, 0, 16384, "%.1f px", ImGuiSliderFlags_AlwaysClamp))
                     return false;
                 result = width;
                 return true;
             });
-            row("BorderColor", nullptr, [&](const YAML::Node& value, YAML::Node& result) {
+            row("BorderColor", "Border color", nullptr, [&](const YAML::Node& value, YAML::Node& result) {
                 auto rgba = UIVec4(value, glm::vec4(1));
                 if (!PropertyGrid::Color4Value(rgba, block && block["BorderColor"]))
                     return false;
@@ -1765,9 +1920,9 @@ namespace Kans
                 const auto block = states ? states[state] : YAML::Node();
                 auto tint = block && block["Color"] ? UIVec4(block["Color"]) : white;
                 auto texture = block && block["Texture"] ? block["Texture"].as<std::string>() : std::string();
-                if (PropertyGrid::Color4("Color", tint, &white))
+                if (!styledRow("Color", "Color", state, UIEncode(white)) && PropertyGrid::Color4("Color", tint, &white))
                     SetControlProperty("Color", UIEncode(tint), state);
-                if (AssetCombo("Texture", AssetType::Texture, texture, true))
+                if (!styledRow("Texture", "Texture", state, YAML::Node("")) && AssetCombo("Texture", AssetType::Texture, texture, true))
                     SetControlProperty("Texture", YAML::Node(texture), state);
                 if (hasShape)
                     shapeRows(state);

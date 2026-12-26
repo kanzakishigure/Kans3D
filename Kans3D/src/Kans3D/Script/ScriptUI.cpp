@@ -546,7 +546,8 @@ namespace Kans::ScriptUI
                         placeholder.Rect.Pivot         = {0, 0};
                         placeholder.Rect.AnchorsMax    = {1, 1};
                         placeholder.Rect.Size          = {0, 0};
-                        placeholder.Properties["Size"] = UIProperty<float>(w->Data, "Size", 16);
+                        if (!w->Styled)
+                            placeholder.Properties["Size"] = UIProperty<float>(w->Data, "Size", 16);
                         placeholder.Properties["Text"] = text ? text : "";
                         if (!i->AddChild(path, std::move(placeholder)) ||
                             !i->SetProperty(path, "Placeholder", YAML::Node("__ScriptPlaceholder")))
@@ -556,7 +557,7 @@ namespace Kans::ScriptUI
                     return i->SetText(child->Path, text ? text : "") ? 1 : -1;
                 }
                 const std::string nativeName = p == "FontSize" ? "Size" : p;
-                const bool        str        = p == "Text" || p == "Texture" || p == "CornerMode";
+                const bool        str        = p == "Text" || p == "Texture" || p == "Style" || p == "CornerMode";
                 const bool        flag       = p == "Visible" || p == "Enabled" || p == "Interactable" || p == "IsOn";
                 const bool        integer    = p == "CharacterLimit";
                 const bool        vector4    = p == "Color" || p == "UVRect" || p == "CornerRadius" || p == "BorderColor";

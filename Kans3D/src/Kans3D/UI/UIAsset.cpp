@@ -90,6 +90,7 @@ namespace Kans
     }
     namespace
     {
+        std::shared_ptr<const UIStyleDefaults> Defaults = std::make_shared<UIStyleDefaults>();
         const char* Types[] =
             {"Panel", "Image", "Text", "UIInstance", "Button", "Toggle", "Slider", "ScrollView", "InputField"};
         bool Finite(glm::vec4 v)
@@ -233,22 +234,18 @@ namespace Kans
                     if (!s.empty() && s != AssetID().ToString() && !AssetID::FromString(s).IsValid())
                         throw std::runtime_error("Invalid asset reference: " + p);
                 };
-                add({"Texture", "Font", "UI"}, reference);
-                add({"States"}, [reference](const UIWidget& w, const std::string&, const YAML::Node& v) {
+                add({"Texture", "Font", "UI", "Style"}, reference);
+                add({"States"}, [](const UIWidget& w, const std::string&, const YAML::Node& v) {
                     if (!v.IsMap())
                         throw std::runtime_error("States must be a map");
                     for (auto state : v)
                     {
                         if (!state.second.IsMap())
                             throw std::runtime_error("Visual state must be a map");
-                        if (state.second["Color"] && !Finite(UIVec4(state.second["Color"])))
-                            throw std::runtime_error("Non-finite state color");
                         const YAML::Node block = state.second;
-                        for (const char* key : {"CornerRadius", "CornerMode", "BorderWidth", "BorderColor"})
+                        for (const auto& key : UIStyleKeys())
                             if (const YAML::Node value = block[key])
                                 PropertyChecks().at(key)(w, key, value);
-                        if (state.second["Texture"])
-                            reference(w, "Texture", state.second["Texture"]);
                     }
                 });
                 add({"Overrides"}, [](const UIWidget&, const std::string&, const YAML::Node& v) {
@@ -278,6 +275,120 @@ namespace Kans
                 throw std::runtime_error("Unknown property: " + p);
         }
     } // namespace
+    namespace
+    {
+        const std::vector<std::string> TextKeys {
+            "Font", "Size", "TextColor", "OutlineWidth", "OutlineColor", "ShadowColor", "ShadowOffset",
+            "ShadowSoftness", "LineSpacing", "LetterSpacing", "HorizontalAlignment", "VerticalAlignment"};
+        void CheckStyle(const YAML::Node& source)
+        {
+            if (!source.IsMap())
+                throw std::runtime_error("UIStyle must be a map");
+            if (const YAML::Node types = source["WidgetTypes"])
+            {
+                if (!types.IsSequence())
+                    throw std::runtime_error("WidgetTypes must be a sequence");
+                for (const YAML::Node type : types)
+                    (void)type.as<std::string>();
+            }
+            CheckProperty(UIWidget(), "States", source["States"], true);
+        }
+    }
+    const char* UITypeName(UIWidgetType type) { return Types[int(type)]; }
+    std::shared_ptr<const UIStyleDefaults> ProjectUIStyles() { return std::atomic_load(&Defaults); }
+    void SetProjectUIStyles(const std::map<std::string, AssetID>& values)
+    {
+        UIStyleDefaults defaults;
+        for (size_t i = 0; i < std::size(Types); ++i)
+            if (auto it = values.find(Types[i]); it != values.end() && it->second.IsValid())
+                defaults.emplace(UIWidgetType(i), it->second);
+        std::atomic_store(&Defaults, std::make_shared<const UIStyleDefaults>(std::move(defaults)));
+    }
+    bool UITextKey(const std::string& key)
+    {
+        return std::find(TextKeys.begin(), TextKeys.end(), key) != TextKeys.end();
+    }
+    const std::vector<std::string>& UIStyleKeys()
+    {
+        static const auto keys = [] {
+            auto result = TextKeys;
+            result.insert(result.end(), {"Color", "BackgroundColor", "Texture", "DrawMode", "PreserveAspect",
+                                         "Borders", "UVRect", "CornerRadius", "CornerMode", "BorderWidth",
+                                         "BorderColor", "Padding", "TransitionDuration"});
+            return result;
+        }();
+        return keys;
+    }
+    UIResolvedValue ResolveUIValue(const YAML::Node& properties, const std::string& state,
+                                   const std::string& key, const UIStyle* style, const UIStyle* project,
+                                   const YAML::Node& fallback, bool inherited)
+    {
+        const auto lookup = [&](const YAML::Node& source, const std::string& name) {
+            const YAML::Node states = source["States"];
+            if (states)
+                if (const YAML::Node block = states[name])
+                    return block[key];
+            return YAML::Node(YAML::NodeType::Undefined);
+        };
+        if (const YAML::Node v = lookup(properties, state))
+            return {v, UIOrigin::WidgetState};
+        if (inherited && properties[key])
+            return {properties[key], UIOrigin::Widget};
+        if (style && state != "Normal")
+            if (const YAML::Node v = lookup(style->Source, state))
+                return {v, UIOrigin::StyleState};
+        if (properties[key])
+            return {properties[key], UIOrigin::Widget};
+        if (style)
+            if (const YAML::Node v = lookup(style->Source, "Normal"))
+                return {v, UIOrigin::Style};
+        if (project)
+        {
+            if (const YAML::Node v = lookup(project->Source, state))
+                return {v, UIOrigin::Project};
+            if (const YAML::Node v = lookup(project->Source, "Normal"))
+                return {v, UIOrigin::Project};
+        }
+        return {fallback, UIOrigin::Engine};
+    }
+    std::variant<YAML::Node, AssetError> ParseUIStyle(const std::byte* data, size_t size)
+    try
+    {
+        auto source = YAML::Load(std::string(reinterpret_cast<const char*>(data), size));
+        CheckStyle(source);
+        return source;
+    }
+    catch (const std::exception& error)
+    {
+        return AssetError {AssetErrorCode::InvalidData, std::string("UIStyle: ") + error.what()};
+    }
+    std::variant<std::string, AssetError> SerializeUIStyle(const YAML::Node& source)
+    try
+    {
+        CheckStyle(source);
+        return YAML::Dump(source);
+    }
+    catch (const std::exception& error)
+    {
+        return AssetError {AssetErrorCode::InvalidData, std::string("UIStyle: ") + error.what()};
+    }
+    std::map<AssetID, AssetType> UIStyleDependencies(const YAML::Node& source)
+    {
+        std::map<AssetID, AssetType> result;
+        if (const YAML::Node states = source["States"])
+            for (auto state : states)
+                for (const char* key : {"Font", "Texture"})
+                {
+                    const YAML::Node block = state.second;
+                    if (const YAML::Node value = block[key])
+                    {
+                        auto id = AssetID::FromString(value.as<std::string>());
+                        if (id.IsValid())
+                            result[id] = key[0] == 'F' ? AssetType::Font : AssetType::Texture;
+                    }
+                }
+        return result;
+    }
     std::vector<std::string> UIPropertyNames()
     {
         std::vector<std::string> names;
@@ -413,26 +524,24 @@ namespace Kans
     }
     std::map<AssetID, AssetType> UIDependencies(const UIData& d)
     {
+        auto defaults = ProjectUIStyles();
         std::map<AssetID, AssetType>                      out;
         std::function<void(const std::vector<UIWidget>&)> visit = [&](const std::vector<UIWidget>& nodes) {
             for (auto& w : nodes)
             {
+                if (auto it = defaults->find(w.Type); it != defaults->end())
+                    out[it->second] = AssetType::UIStyle;
                 for (const auto& entry : {std::pair<const char*, AssetType> {"Font", AssetType::Font},
                                           {"Texture", AssetType::Texture},
+                                          {"Style", AssetType::UIStyle},
                                           {"UI", AssetType::UI}})
                 {
                     auto id = AssetID::FromString(UIProperty<std::string>(w, entry.first, ""));
                     if (id.IsValid())
                         out[id] = entry.second;
                 }
-                if (auto states = w.Properties["States"])
-                    for (auto state : states)
-                    {
-                        auto n  = state.second["Texture"];
-                        auto id = AssetID::FromString(n ? n.as<std::string>() : "");
-                        if (id.IsValid())
-                            out[id] = AssetType::Texture;
-                    }
+                for (const auto& [id, type] : UIStyleDependencies(w.Properties))
+                    out[id] = type;
                 // Asset-valued overrides are dependencies too; exact target types are validated during expansion.
                 if (w.Type == UIWidgetType::UIInstance && w.Properties["Overrides"])
                     for (auto p : w.Properties["Overrides"])
@@ -507,7 +616,8 @@ namespace Kans
         c.Text     = r.Text;
         c.Language = r.Language;
         c.Size     = r.Size;
-        c.Color    = UIVec4(w.Properties[w.Type == UIWidgetType::InputField ? "TextColor" : "Color"], glm::vec4(1));
+        const bool textColor = w.Type == UIWidgetType::InputField || w.Properties["TextColor"];
+        c.Color = UIVec4(w.Properties[textColor ? "TextColor" : "Color"], glm::vec4(1));
         c.Outline.Width   = UIProperty<float>(w, "OutlineWidth", 0);
         c.Outline.Color   = UIVec4(w.Properties["OutlineColor"], {0, 0, 0, 1});
         c.Shadow.Color    = UIVec4(w.Properties["ShadowColor"], {});

@@ -68,6 +68,11 @@ namespace Kans
             Properties.Check(Properties.Call(0, 0, this, name, true, ref v, Properties.Utf8(text)), name);
         }
         public string Name => ReadText("Name");
+        public UIStyle? Style
+        {
+            get => AssetHandle.TryParse(ReadText("Style"), out var handle) ? new UIStyle(handle) : null;
+            set => WriteText("Style", value?.Handle.ToString() ?? "");
+        }
         public string Path { get { Check(); return HandlePath; } }
         public bool Visible { get => Read("Visible").Integer != 0; set => Write("Visible", new() { Integer = value ? 1 : 0 }); }
         public bool Enabled { get => Read("Enabled").Integer != 0; set => Write("Enabled", new() { Integer = value ? 1 : 0 }); }

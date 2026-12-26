@@ -48,7 +48,10 @@ namespace Kans
                 return AssetError {AssetErrorCode::InvalidData, "UI instance cycle: source references itself"};
             // Overrides may replace an exposed asset property. Its dependency closure
             // is needed during expansion before the exposed target can be resolved.
-            inputs.ProductsWithDependencies[id] = type;
+            if (type == AssetType::UIStyle)
+                inputs.OptionalProducts[id] = type;
+            else
+                inputs.ProductsWithDependencies[id] = type;
         }
         return inputs;
     }
@@ -96,6 +99,8 @@ namespace Kans
             std::vector<AssetID> deps;
             for (auto& [id, type] : UIDependencies(d))
             {
+                if (type == AssetType::UIStyle && !c.ProductBytes.count(id))
+                    continue;
                 if (!c.ProductBytes.count(id))
                     return AssetError {AssetErrorCode::NotFound, "UI referenced Product unavailable: " + id.ToString()};
                 deps.push_back(id);
@@ -114,5 +119,62 @@ namespace Kans
         {
             return AssetError {AssetErrorCode::InvalidData, std::string("UI import: ") + e.what()};
         }
+    }
+    namespace
+    {
+        std::variant<YAML::Node, AssetError> ReadStyle(const ImportContext& c)
+        {
+            auto result = ReadProductFile(c.SourceFile, 16 * 1024 * 1024);
+            if (auto error = std::get_if<AssetError>(&result))
+                return *error;
+            const auto& bytes = std::get<std::vector<std::byte>>(result);
+            return ParseUIStyle(bytes.data(), bytes.size());
+        }
+    }
+    std::variant<SourceInventory, AssetError> UIStyleImporter::Inspect(const ImportContext& c) const
+    {
+        auto source = ReadStyle(c);
+        if (auto error = std::get_if<AssetError>(&source))
+            return *error;
+        return SourceInventory {};
+    }
+    std::variant<ImportInputs, AssetError> UIStyleImporter::DiscoverInputs(const ImportContext& c) const
+    {
+        auto source = ReadStyle(c);
+        if (auto error = std::get_if<AssetError>(&source))
+            return *error;
+        ImportInputs inputs;
+        inputs.ProductsWithDependencies = UIStyleDependencies(std::get<YAML::Node>(source));
+        return inputs;
+    }
+    std::variant<ImportResult, AssetError> UIStyleImporter::Import(const ImportContext& c) const
+    {
+        if (!c.SourceID.IsValid() || !c.SourceFile.is_absolute() || !c.StagingDirectory.is_absolute() ||
+            !c.Settings.empty())
+            return AssetError {AssetErrorCode::InvalidArgument, "Invalid UIStyle import context/settings"};
+        auto source = ReadStyle(c);
+        if (auto error = std::get_if<AssetError>(&source))
+            return *error;
+        auto ids = AllocateLocalIDs(c.PreviousLocalIDs, {RootObjectKey});
+        if (auto error = std::get_if<AssetError>(&ids))
+            return *error;
+        ImportResult out;
+        out.LocalIDs = std::get<LocalIDMap>(ids);
+        const auto local = out.LocalIDs.at(RootObjectKey);
+        std::vector<AssetID> deps;
+        const YAML::Node root = std::get<YAML::Node>(source);
+        for (const auto& entry : UIStyleDependencies(root))
+            deps.push_back(entry.first);
+        auto encoded = SerializeUIStyle(root);
+        if (auto error = std::get_if<AssetError>(&encoded))
+            return *error;
+        const auto& bytes = std::get<std::string>(encoded);
+        const auto* data = reinterpret_cast<const std::byte*>(bytes.data());
+        out.Products.push_back({local, AssetType::UIStyle, std::to_string(local) + ".kuistyleb", deps});
+        auto written = WriteProductFile(c.StagingDirectory / out.Products.front().StagedFile,
+                                        std::vector<std::byte>(data, data + bytes.size()));
+        if (auto error = std::get_if<AssetError>(&written))
+            return *error;
+        return out;
     }
 } // namespace Kans

@@ -195,7 +195,10 @@ void main() {
             ui.Instance->Update(
                 ui.Screen ? glm::vec2(viewport) : ui.Instance->Data()->ReferenceResolution, &fonts, fontsByID);
             if (preview)
+            {
                 ui.Instance->ApplyStaticVisualState(preview->Override);
+                ui.Instance->Update(ui.Screen ? glm::vec2(viewport) : ui.Instance->Data()->ReferenceResolution, &fonts, fontsByID);
+            }
             Walk(ui.Instance->Widgets(), [&](const auto& w) {
                 if (w.Visible && Pictured(w.Data.Type) && assets && !preview)
                 {
@@ -264,7 +267,8 @@ void main() {
                         glm::vec4               metrics = glm::vec4(0),
                         glm::vec4               outline = glm::vec4(0),
                         glm::vec4               shadow  = glm::vec4(0),
-                        glm::vec4               effects = glm::vec4(0)) {
+                        glm::vec4               effects = glm::vec4(0),
+                        glm::bvec4 outside = glm::bvec4(true)) {
             auto clip = w.Clip;
             if (w.Data.Type == UIWidgetType::InputField)
                 clip = {glm::max(glm::vec2(clip), glm::vec2(w.Bounds)),
@@ -286,12 +290,12 @@ void main() {
                 {
                     const float pad =
                         (ui.Screen ? 1.f : 2.f) / std::max(.001f, glm::length(glm::vec2(ui.Screen ? ui.Transform * w.Transform[axis] : w.Transform[axis])));
-                    if (box[axis] == shapeBox[axis])
+                    if (outside[axis])
                     {
                         box[axis] -= pad;
                         uv[axis] -= pad * slope[axis];
                     }
-                    if (box[axis + 2] == shapeBox[axis] + shapeBox[axis + 2])
+                    if (outside[axis + 2])
                     {
                         box[axis + 2] += pad;
                         uv[axis + 2] += pad * slope[axis];
@@ -335,7 +339,7 @@ void main() {
             const auto shape = pictured && w.VisualState.empty() ? UIShape::Read(p) : w.Shape;
             if (panel && !id.IsValid())
             {
-                auto c = UIVec4(p["BackgroundColor"]) * w.Tint;
+                auto c = w.Styled ? w.Tint : UIVec4(p["BackgroundColor"]) * w.Tint;
                 setShape(shape, {}, w.Size);
                 if (c.a > 0 || width > 0)
                     quad(w, {0, 0, w.Size.x, w.Size.y}, {0, 0, 1, 1}, c, m_White, m_WhiteSampler, {});
@@ -364,7 +368,7 @@ void main() {
                 }
                 glm::vec2  texSize = image ? glm::vec2(image->GetWidth(), image->GetHeight()) : glm::vec2(1);
                 auto       uv      = UIVec4(p["UVRect"], {0, 0, 1, 1});
-                const auto color   = UIVec4(p[panel ? "BackgroundColor" : "Color"], glm::vec4(1)) * w.Tint;
+                const auto color   = w.Styled ? w.Tint : UIVec4(p[panel ? "BackgroundColor" : "Color"], glm::vec4(1)) * w.Tint;
                 auto       mode    = UIProperty<std::string>(w.Data, "DrawMode", "Simple");
                 std::swap(uv.y, uv.w); // Image UVRect is min/max in the engine bottom-left texture convention.
                 glm::vec2 origin(0), endPoint = w.Size,
@@ -411,7 +415,9 @@ void main() {
                                  texture,
                                  sampler,
                                  uv,
-                                 {borderUV, -1, 0});
+                                 {borderUV, -1, 0}, {}, {}, {},
+                                 {i == 0 || (i == 1 && b.x == 0), j == 0 || (j == 1 && b.y == 0),
+                                  i == 2 || (i == 1 && b.z == 0), j == 2 || (j == 1 && b.w == 0)});
                 }
                 else if (mode == "Tiled")
                 {
@@ -426,7 +432,10 @@ void main() {
             if (w.Data.Type == UIWidgetType::Text || w.Data.Type == UIWidgetType::InputField)
             {
                 auto style = UITextStyle(w.Data, ui.Instance->PixelScale());
-                style.Color *= w.Tint;
+                if (w.Styled)
+                    style.Color = w.TextTint;
+                else
+                    style.Color *= w.Tint;
                 if (w.Data.Type == UIWidgetType::InputField && w.Anchor != w.Caret)
                 {
                     auto lo = std::min(w.Anchor, w.Caret), hi = std::max(w.Anchor, w.Caret);

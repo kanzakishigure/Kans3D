@@ -17,6 +17,7 @@ namespace Kans
     struct ProjectFile
     {
         std::map<std::string, bool> Plugins;
+        std::map<std::string, AssetID> UIStyles;
         AssetID                     AudioBusLayout;
         AssetID                     AudioHRTF;
         AudioSpatializer            DefaultAudioSpatializer = AudioSpatializer::Panning;

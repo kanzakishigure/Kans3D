@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Project/Project.h"
+#include "Kans3D/UI/UIAsset.h"
 #include <mutex>
 #include <thread>
 #if defined(_WIN32)
@@ -59,6 +60,7 @@ namespace Kans
     void KansFileSystem::SetProject(const ProjectConfig& config)
     {
         s_ProjectName = config.Name;
+        SetProjectUIStyles(config.UIStyles);
         SetProjectPhysicsSettings(config.Physics);
         SetProjectMeshLodSettings(config.MeshLod);
         SetProjectTextureStreamingSettings(config.TextureStreaming);

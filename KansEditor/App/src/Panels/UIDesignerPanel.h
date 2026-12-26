@@ -78,7 +78,7 @@ namespace Kans
         // scene is replaced; the next frame renders the new one.
         void ClearSceneBackdrop();
         // The project's UI and font assets, for nested UI instances and text laid out as the game does.
-        void SetResolvers(UIAssetResolver ui, UIInstance::FontResolver fonts);
+        void SetResolvers(UIAssetResolver ui, UIInstance::FontResolver fonts, UIStyleResolver styles = {});
 
         // Reads the file; when it cannot be read the document still names it and shows why in its panels and status
         // line (Revert tries again).
@@ -118,6 +118,7 @@ namespace Kans
         bool     CopySelected() const;
         uint64_t Paste();
         uint64_t DuplicateSelected();
+        void     CreateStyleFromWidget();
         void     SetControlProperty(const char* key, const YAML::Node& value, const char* state = nullptr);
         // Moves the selected widget by `delta` canvas pixels (or resizes its bottom-right corner).
         void MoveSelected(glm::vec2 delta, bool resize = false);
@@ -231,6 +232,7 @@ namespace Kans
         CanvasView                                      m_Canvas;
         std::shared_ptr<Renderer>                       m_Renderer;
         std::shared_ptr<RenderAssetCache>               m_PreviewAssets;
+        UIStyleResolver m_StyleResolver;
         UIAssetResolver                                 m_UIResolver;
         UIInstance::FontResolver                        m_FontResolver;
         std::string                                     m_LayoutError;

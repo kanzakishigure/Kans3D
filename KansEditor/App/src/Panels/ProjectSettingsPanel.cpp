@@ -1,5 +1,6 @@
 #include "ProjectSettingsPanel.h"
 #include "UI/AssetChoiceRow.h"
+#include "Kans3D/UI/UIAsset.h"
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
@@ -56,6 +57,7 @@ namespace Kans
         auto loaded      = LoadProjectFile(projectFile);
         if (auto* project = std::get_if<ProjectFile>(&loaded))
         {
+            m_UIStyles = project->UIStyles;
             m_GameResolution = project->GameResolution;
             m_WindowMode     = int(project->WindowMode);
         }
@@ -73,9 +75,12 @@ namespace Kans
     void ProjectSettingsPanel::SetAssetChoices(const std::vector<EditorAssetChoice>& choices)
     {
         m_HRTFs.clear();
+        m_Styles.clear();
         for (const auto& choice : choices)
             if (choice.Type == AssetType::AudioHRTF)
                 m_HRTFs.push_back(choice);
+            else if (choice.Type == AssetType::UIStyle)
+                m_Styles.push_back(choice);
     }
 
     void ProjectSettingsPanel::Draw()
@@ -93,6 +98,8 @@ namespace Kans
                 m_Page = Page::Physics;
             if (ImGui::Selectable(ICON_FA_VOLUME_HIGH "  Audio", m_Page == Page::Audio))
                 m_Page = Page::Audio;
+            if (ImGui::Selectable(ICON_FA_DESKTOP "  UI", m_Page == Page::UI))
+                m_Page = Page::UI;
             if (ImGui::Selectable("Rendering", m_Page == Page::Rendering))
                 m_Page = Page::Rendering;
             if (ImGui::Selectable(ICON_FA_GAMEPAD "  Game", m_Page == Page::Game))
@@ -104,6 +111,52 @@ namespace Kans
         {
             if (m_Page == Page::Audio)
                 DrawAudio();
+            else if (m_Page == Page::UI)
+            {
+                if (PropertyGrid::BeginGroup("Default styles"))
+                {
+                    for (int i = 0; i <= int(UIWidgetType::InputField); ++i)
+                    {
+                        const char* type = UITypeName(UIWidgetType(i));
+                        const bool set = m_UIStyles.count(type) != 0;
+                        if (!PropertyGrid::Row(type, "Used when the widget leaves a value unset", set))
+                            continue;
+                        ImGui::PushID(type);
+                        AssetID id = set ? m_UIStyles.at(type) : AssetID();
+                        std::string label = set ? "(missing)" : "Engine default";
+                        for (const auto& choice : m_Styles)
+                            if (choice.ID == id)
+                                label = std::filesystem::u8path(choice.Name).stem().u8string();
+                        if (ImGui::BeginCombo("##style", label.c_str()))
+                        {
+                            if (ImGui::Selectable("Engine default", !set))
+                                id = {};
+                            for (const auto& choice : m_Styles)
+                            {
+                                ImGui::PushID(choice.ID.ToString().c_str());
+                                if (AssetChoiceRow(choice, std::filesystem::u8path(choice.Name).stem().u8string(),
+                                                   choice.ID == id))
+                                    id = choice.ID;
+                                ImGui::PopID();
+                            }
+                            ImGui::EndCombo();
+                        }
+                        if (PropertyGrid::RowReset(set))
+                            id = {};
+                        if (id != (set ? m_UIStyles.at(type) : AssetID()))
+                        {
+                            if (id.IsValid())
+                                m_UIStyles[type] = id;
+                            else
+                                m_UIStyles.erase(type);
+                            SetProjectUIStyles(m_UIStyles);
+                            m_RenderPending = m_SavePending = true;
+                        }
+                        ImGui::PopID();
+                    }
+                    PropertyGrid::EndGroup();
+                }
+            }
             else if (m_Page == Page::Game)
                 DrawGame();
             else if (m_Page == Page::Rendering)
@@ -213,6 +266,7 @@ namespace Kans
             KansFileSystem::SetProjectPhysicsSettings(project.Physics);
         if (m_RenderPending)
         {
+            SetProjectUIStyles(project.UIStyles);
             KansFileSystem::SetProjectMeshLodSettings(project.MeshLod);
             KansFileSystem::SetProjectTextureStreamingSettings(project.TextureStreaming);
         }
@@ -234,6 +288,7 @@ namespace Kans
             {
                 if (m_RenderPending)
                 {
+                    project->UIStyles = m_UIStyles;
                     project->MeshLod = KansFileSystem::GetProjectMeshLodSettings();
                     project->TextureStreaming = KansFileSystem::GetProjectTextureStreamingSettings();
                 }

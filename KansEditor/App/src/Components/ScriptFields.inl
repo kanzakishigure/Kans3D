@@ -32,6 +32,8 @@ namespace
             return AssetType::AudioClip;
         if (type == "Kans.FontAsset")
             return AssetType::Font;
+        if (type == "Kans.UIStyle")
+            return AssetType::UIStyle;
         if (type == "Kans.UIAsset")
             return AssetType::UI;
         if (type == "Kans.ExpressionAsset")

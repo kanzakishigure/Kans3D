@@ -15,6 +15,7 @@ public readonly record struct AnimationClipAsset(AssetHandle Handle) : IAssetRef
 public readonly record struct AnimationControllerAsset(AssetHandle Handle) : IAssetReference;
 public readonly record struct AudioClipAsset(AssetHandle Handle) : IAssetReference;
 public readonly record struct FontAsset(AssetHandle Handle) : IAssetReference;
+public readonly record struct UIStyle(AssetHandle Handle) : IAssetReference;
 public readonly record struct UIAsset(AssetHandle Handle) : IAssetReference;
 public readonly record struct ExpressionAsset(AssetHandle Handle) : IAssetReference;
 public readonly record struct ActionAsset(AssetHandle Handle) : IAssetReference;

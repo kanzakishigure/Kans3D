@@ -67,7 +67,11 @@ namespace Kans::CLI
                                                     "AudioEvent",
                                                     "AudioAttenuation",
                                                     "AudioHRTF",
-                                                    "MusicSet"};
+                                                    "MusicSet",
+                                                    "VolumeProfile",
+                                                    "RetargetProfile",
+                                                    "GeometryCache",
+                                                    "UIStyle"};
             const auto                   index   = static_cast<size_t>(type);
             return index < std::size(names) ? names[index] : "Unknown";
         }

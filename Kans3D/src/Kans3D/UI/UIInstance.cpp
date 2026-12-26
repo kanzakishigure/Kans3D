@@ -69,6 +69,10 @@ namespace Kans
         auto       snapshot = std::make_shared<UIInstance>(*this);
         const auto detach   = [](auto& w) {
             w.Data.Properties.reset(YAML::Clone(w.Data.Properties));
+            if (w.Authored)
+                w.Authored.reset(YAML::Clone(w.Authored));
+            for (auto& [state, look] : w.Looks)
+                look.Properties.reset(YAML::Clone(look.Properties));
             w.State.reset(YAML::Clone(w.State));
         };
         detach(snapshot->m_CanvasRoot);
@@ -95,7 +99,7 @@ namespace Kans
             changed |= next != old;
         }
         if (!changed)
-            return false;
+            return RefreshStyles();
         std::map<AssetID, Ref<const UIAsset>> sources;
         std::set<AssetID>                     active;
         if (m_ID.IsValid())
@@ -230,6 +234,8 @@ namespace Kans
             Sort(tree);
             m_Widgets = std::move(tree);
             m_Asset   = asset;
+            m_Styles.clear();
+            BindStyles();
             m_Sources = std::move(sources);
             m_Dirty   = true;
             ++m_Revision;
@@ -521,7 +527,7 @@ namespace Kans
         else if (p == "Enabled")
             before = w->Data.Enabled;
         else
-            before = w->Data.Properties[p];
+            before = w->Authored ? w->Authored[p] : w->Data.Properties[p];
         if (p == "IsOn" && w->Data.Type == UIWidgetType::Toggle)
         {
             auto name = UIProperty<std::string>(w->Data, "Check", "");
@@ -538,6 +544,28 @@ namespace Kans
             return true;
         if (std::holds_alternative<AssetError>(UISetProperty(w->Data, p, v)))
             return false;
+        if (w->Authored && p != "Visible" && p != "Enabled" && p != "Rect")
+        {
+            w->Authored[p] = YAML::Clone(v);
+            if (p == "Style" || p == "Interactable")
+            {
+                if (p == "Style")
+                {
+                    w->StyleID = AssetID::FromString(v.as<std::string>());
+                    if (w->StyleID.IsValid() && !m_Styles.count(w->StyleID))
+                        m_Styles.emplace(w->StyleID, m_StyleResolver ? m_StyleResolver(w->StyleID) : nullptr);
+                    Visit(w->Children, [](auto& child) { child.Looks.clear(); });
+                }
+                else
+                {
+                    w->Interactable = v.as<bool>();
+                    w->Interactive = UIInteractive(w->Data.Type) || w->Interactable;
+                }
+            }
+            w->Looks.clear();
+            if (p == "Style" || p == "States" || std::find(UIStyleKeys().begin(), UIStyleKeys().end(), p) != UIStyleKeys().end())
+                UpdateInteraction(0, {}, {}, {}, false, nullptr, true);
+        }
         ++m_RenderRevision;
         if (path.empty())
         {

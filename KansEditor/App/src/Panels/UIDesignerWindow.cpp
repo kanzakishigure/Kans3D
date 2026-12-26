@@ -1,4 +1,5 @@
 #include "UIDesignerWindow.h"
+#include "UIStyleDocument.h"
 #include "UI/EditorIcons.h"
 
 namespace Kans
@@ -25,7 +26,26 @@ namespace Kans
         return config;
     }
 
-    UIDesignerWindow::UIDesignerWindow() : m_Window(WindowConfig()) {}
+    UIDesignerWindow::UIDesignerWindow() :
+        m_Window(WindowConfig()),
+        m_Styles({"UIStyle", "UI Style", ICON_FA_PAINTBRUSH,
+                  {{"UIStyle.States", "States", ICON_FA_LIST, PanelDock::Left},
+                   {"UIStyle.Preview", "Preview", ICON_FA_DESKTOP, PanelDock::Center, false},
+                   {"UIStyle.Values", "Values", ICON_FA_SLIDERS, PanelDock::Right}},
+                  .16f, .33f, 0.f}) {}
+
+    void UIDesignerWindow::OpenStyle(const std::filesystem::path& file)
+    {
+        if (m_Styles.Focus(file))
+            return;
+        auto document = std::make_unique<UIStyleDocument>(file);
+        document->Service = m_Service;
+        document->Choices = m_Choices;
+        document->SetRenderer(m_Renderer, m_PreviewAssets);
+        document->BindID();
+        document->Revert();
+        m_Styles.Open(std::move(document));
+    }
 
     std::vector<UIDesignerPanel*> UIDesignerWindow::Documents() const
     {
@@ -37,19 +57,26 @@ namespace Kans
         document.Bind(m_Service);
         document.SetAssetChoices(m_Choices);
         document.SetRenderer(m_Renderer, m_PreviewAssets);
-        document.SetResolvers(m_UIResolver, m_FontResolver);
+        document.SetResolvers(m_UIResolver, m_FontResolver, m_StyleResolver);
         document.ShareSceneBackdrop(m_Scene);
     }
 
     void UIDesignerWindow::Bind(EditorAssetImportService* service)
     {
         m_Service = service;
+        for (auto* style : m_Styles.FileDocuments<UIStyleDocument>())
+            style->Service = service;
         for (UIDesignerPanel* document : Documents())
             document->Bind(service);
     }
     void UIDesignerWindow::SetAssetChoices(std::vector<EditorAssetChoice> choices)
     {
         m_Choices = std::move(choices);
+        for (auto* style : m_Styles.FileDocuments<UIStyleDocument>())
+        {
+            style->Choices = m_Choices;
+            style->BindID();
+        }
         for (UIDesignerPanel* document : Documents())
             document->SetAssetChoices(m_Choices);
     }
@@ -57,15 +84,18 @@ namespace Kans
     {
         m_Renderer      = std::move(renderer);
         m_PreviewAssets = std::move(assets);
+        for (auto* style : m_Styles.FileDocuments<UIStyleDocument>())
+            style->SetRenderer(m_Renderer, m_PreviewAssets);
         for (UIDesignerPanel* document : Documents())
             document->SetRenderer(m_Renderer, m_PreviewAssets);
     }
-    void UIDesignerWindow::SetResolvers(UIAssetResolver ui, UIInstance::FontResolver fonts)
+    void UIDesignerWindow::SetResolvers(UIAssetResolver ui, UIInstance::FontResolver fonts, UIStyleResolver styles)
     {
         m_UIResolver   = std::move(ui);
+        m_StyleResolver = std::move(styles);
         m_FontResolver = std::move(fonts);
         for (UIDesignerPanel* document : Documents())
-            document->SetResolvers(m_UIResolver, m_FontResolver);
+            document->SetResolvers(m_UIResolver, m_FontResolver, m_StyleResolver);
     }
     void UIDesignerWindow::SetScene(UIDesignerPanel::SceneSource scene, UIDesignerPanel::SceneRenderer render,
                                     UIDesignerPanel::SceneVersion version)
