@@ -35,6 +35,8 @@ namespace Kans::Player
             };
             if (key == "--project")
                 result.Project = fs::u8path(value());
+            else if (key == "--profile")
+                result.Profile = true;
             else if (key == "--scene")
                 result.Scene = fs::u8path(value());
             else if (key == "--log")

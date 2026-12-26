@@ -12,6 +12,7 @@ namespace Kans::Player
         std::optional<GameWindowMode> Mode;
         std::optional<glm::uvec2>     Resolution;
         unsigned                      Frames = 0;
+        bool                          Profile = false;
     };
 
     Options               Parse(const std::vector<std::string>& args);

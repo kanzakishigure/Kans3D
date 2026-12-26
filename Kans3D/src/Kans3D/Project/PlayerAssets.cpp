@@ -1,32 +1,64 @@
 #include "kspch.h"
 #include "PlayerAssets.h"
 #include "Kans3D/Asset/AssetScanner.h"
+#include "Kans3D/Asset/Importer/ShaderImporter.h"
+#include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/Core/Log/Log.h"
+#include "Kans3D/VFX/VfxAsset.h"
 
 namespace Kans::Player
 {
     namespace fs = std::filesystem;
 
+    ModuleIndex ReadModuleIndex()
+    {
+        FileDigestCache digests;
+        ModuleIndex     modules;
+        for (const auto& [id, path] : Vfx::FindBuiltinModules())
+        {
+            ModuleSource source {path.filename().u8string(), Require(digests.Digest(path), path)};
+            if (!modules.emplace(id.GetSourceID(), source).second)
+                throw std::runtime_error("Duplicate VFX module source in " + path.u8string());
+        }
+        return modules;
+    }
+
     Scope<AssetManager> OpenAssets(const ProjectConfig&     config,
                                    const std::set<AssetID>& roots,
                                    const PluginHost*        plugins,
-                                   const PluginResolution*  resolution)
+                                   const PluginResolution*  resolution,
+                                   const ModuleIndex*       modules)
     {
         const auto                products = config.RootDirectory / config.CacheDirectory / "Products";
         const auto                catalog  = products / "catalog.yaml";
         AssetManagerSpecification spec;
         spec.Target = "vulkan12";
-        if (!fs::exists(catalog) && roots.empty())
+        std::vector<AssetID> pending;
+        auto                 enqueue = [&](AssetID id) {
+            if (id.IsValid() && !IsBuiltinAsset(id))
+                pending.push_back(id);
+        };
+        for (auto id : roots)
+            enqueue(id);
+        enqueue(config.AudioBusLayout);
+        enqueue(config.AudioHRTF);
+        for (const auto& style : config.UIStyles)
+            enqueue(style.second);
+        if (!fs::exists(catalog) && pending.empty())
             return CreateScope<AssetManager>(
                 Require(LooseFileAssetProvider::Open(config.RootDirectory), config.RootDirectory),
                 CreateRef<AssetRegistry>(),
                 spec);
 
         std::map<SourceAssetID, SourceProducts> sources;
-        auto       registry  = Require(ProductStore::ReadSnapshot(products, &sources), catalog, ImportHint);
+        auto                                    snapshot = ProductStore::ReadSnapshot(products, &sources);
+        if (const auto* error = std::get_if<AssetError>(&snapshot))
+            throw std::runtime_error(config.Name + ": " + catalog.u8string() + ": " + error->Message + ImportHint);
+        auto       registry  = std::get<Ref<const AssetRegistry>>(std::move(snapshot));
         const auto assetRoot = config.RootDirectory / config.AssetDirectory;
         std::map<SourceAssetID, std::pair<SourceAssetMetadata, fs::path>> files;
-        auto                                                              index = [&](const fs::path& directory) {
+        std::set<SourceAssetID>                                           engineFiles;
+        auto index = [&](const fs::path& directory, bool engine = false) {
             auto result = AssetScanner::Scan(directory, true);
             if (auto* error = std::get_if<AssetError>(&result))
             {
@@ -37,15 +69,32 @@ namespace Kans::Player
             for (const auto& error : scan.Errors)
                 CORE_WARN("{}", error.Message);
             for (const auto& source : scan.Database.GetAllSources())
-                files.try_emplace(source.sourceAssetID, source, directory / source.Path.GetPath());
+                if (files.try_emplace(source.sourceAssetID, source, directory / source.Path.GetPath()).second && engine)
+                    engineFiles.insert(source.sourceAssetID);
         };
         index(assetRoot);
         if (resolution)
             for (const auto& entry : resolution->Plugins)
             {
                 const auto& plugin = entry.second;
-                if (plugin.Enabled && !plugin.Manifest.Content.empty())
-                    index(plugin.Directory / plugin.Manifest.Content);
+                if (!plugin.Enabled)
+                    continue;
+                const auto content = plugin.Directory / plugin.Manifest.Content;
+                if (!plugin.Manifest.Content.empty() && fs::is_directory(content))
+                    index(content, !plugin.ProjectOwned);
+                const auto shaders = plugin.Directory / plugin.Manifest.Shaders;
+                if (plugin.Manifest.Shaders.empty() || !fs::is_directory(shaders))
+                    continue;
+                for (const auto& file : fs::recursive_directory_iterator(shaders))
+                {
+                    if (!file.is_regular_file())
+                        continue;
+                    const auto name = entry.first + "/" + file.path().lexically_relative(shaders).generic_u8string();
+                    const auto id   = PluginShaderSourceID(name);
+                    files.try_emplace(id, SourceAssetMetadata {}, file.path());
+                    if (!plugin.ProjectOwned)
+                        engineFiles.insert(id);
+                }
             }
         const auto importers =
             Require(plugins ? plugins->CreateImporters() : CreateDefaultImporterRegistry(), assetRoot);
@@ -53,7 +102,8 @@ namespace Kans::Player
         options.Target = spec.Target;
         FileDigestCache       digests;
         std::set<AssetID>     required;
-        std::vector<AssetID>  pending(roots.begin(), roots.end());
+        ModuleIndex           liveModules;
+        bool                  engineOnly = true;
         std::set<std::string> problems;
         while (!pending.empty())
         {
@@ -64,17 +114,27 @@ namespace Kans::Player
             const auto product = registry->Find(id, spec.Target);
             if (!product)
             {
-                problems.insert(catalog.u8string() + ": missing " + id.ToString());
+                const auto file = files.find(id.GetSourceID());
+                if (file == files.end())
+                    problems.insert(catalog.u8string() + ": missing " + id.ToString());
+                else
+                    problems.insert(file->second.second.u8string() + ": missing product");
+                engineOnly = false;
                 continue;
             }
             const auto& deps = product->Metadata.Dependencies;
-            pending.insert(pending.end(), deps.begin(), deps.end());
+            for (auto dep : deps)
+                enqueue(dep);
             const auto& inputs = sources.at(id.GetSourceID()).Targets.at(spec.Target).ProductInputs;
-            pending.insert(pending.end(), inputs.begin(), inputs.end());
+            for (auto input : inputs)
+                enqueue(input);
         }
-        auto report = [&](bool needed, const std::string& message) {
+        auto report = [&](bool needed, const std::string& message, bool engine = false) {
             if (needed)
+            {
+                engineOnly &= engine;
                 problems.insert(message);
+            }
             else
                 CORE_WARN("Unused product: {}", message);
         };
@@ -112,11 +172,52 @@ namespace Kans::Player
                 inputs.PreviousLocalIDs = inputs.Source.LocalIDs;
                 inputs.PreviousLocalIDs.insert(source.LocalIDs.begin(), source.LocalIDs.end());
                 inputs.ProductInputs = build.ProductInputs;
+                const bool vfx = inputs.Importer.Name == "VfxImporter" && inputs.SourceFile.extension() != ".vfxfield";
+                if (vfx && !build.SourceInputs.empty() && !modules)
+                {
+                    liveModules = ReadModuleIndex();
+                    modules     = &liveModules;
+                }
+                std::vector<SourceFingerprintInput> embedded;
                 for (auto input : build.SourceInputs)
-                    inputs.SourceInputs.emplace(lookup(input).second, input);
+                {
+                    if (vfx)
+                    {
+                        const auto module = modules->find(input);
+                        if (module == modules->end())
+                            throw std::runtime_error(inputs.SourceFile.u8string() + ": missing engine module");
+                        embedded.push_back({input, module->second.Digest});
+                    }
+                    else
+                    {
+                        if (!files.count(input))
+                            throw std::runtime_error(inputs.SourceFile.u8string() + ": missing source input " +
+                                                     input.ToString());
+                        inputs.SourceInputs.emplace(lookup(input).second, input);
+                    }
+                }
                 auto key = Require(PrepareImportKey(inputs, options, *registry, digests), inputs.SourceFile);
-                if (Require(ComputeImportFingerprint(key), inputs.SourceFile) != build.Fingerprint)
-                    report(needed, inputs.SourceFile.u8string());
+                key.Sources.insert(key.Sources.end(), embedded.begin(), embedded.end());
+                if (Require(ComputeImportFingerprint(key), inputs.SourceFile) == build.Fingerprint)
+                    continue;
+
+                // Recheck with the published include digests to distinguish an engine-only
+                // update from a simultaneous edit to the project or importer.
+                bool changed = false;
+                for (auto& input : key.Sources)
+                {
+                    const auto stamp = build.Files.find(input.ID);
+                    if (stamp == build.Files.end() || input.ContentDigest == stamp->second.Digest)
+                        continue;
+                    if (vfx)
+                        report(needed, "VFX/Modules/" + modules->at(input.ID).Path, true);
+                    else
+                        report(needed, files.at(input.ID).second.u8string(), engineFiles.count(input.ID) != 0);
+                    input.ContentDigest = stamp->second.Digest;
+                    changed             = true;
+                }
+                if (!changed || Require(ComputeImportFingerprint(key), inputs.SourceFile) != build.Fingerprint)
+                    report(needed, inputs.SourceFile.u8string(), engineFiles.count(id) != 0);
             }
             catch (const std::exception& error)
             {
@@ -125,9 +226,17 @@ namespace Kans::Player
         }
         if (!problems.empty())
         {
-            std::string missing = "Missing or outdated products:";
+            std::string missing =
+                config.Name + (engineOnly ? ": Outdated engine content:" : ": Missing or outdated products:");
+            size_t shown = 0;
             for (const auto& problem : problems)
-                missing += "\n" + problem;
+            {
+                CORE_WARN("Product validation for {}: {}", config.Name, problem);
+                if (shown++ < 5)
+                    missing += "\n" + problem;
+            }
+            if (shown > 5)
+                missing += "\nand " + std::to_string(shown - 5) + " more";
             throw std::runtime_error(missing + ImportHint);
         }
         return CreateScope<AssetManager>(Require(LooseFileAssetProvider::Open(products), products), registry, spec);

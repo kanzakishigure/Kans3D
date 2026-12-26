@@ -18,6 +18,11 @@
 
 namespace Kans
 {
+    SourceAssetID PluginShaderSourceID(const std::string& includeName)
+    {
+        return SourceAssetID::FromString(Utils::Uint64ToHex(Hash::Generate64MD5Hash("PluginShader/__plugins__/" + includeName)));
+    }
+
     namespace
     {
         namespace fs = std::filesystem;
@@ -76,9 +81,7 @@ namespace Kans
                 if (file != m_Context.SourceFile.lexically_normal())
                 {
                     if (plugin)
-                        m_PluginFiles.emplace(file,
-                                              SourceAssetID::FromString(
-                                                  Utils::Uint64ToHex(Hash::Generate64MD5Hash("PluginShader/" + name))));
+                        m_PluginFiles.emplace(file, PluginShaderSourceID(name.substr(12)));
                     else
                         m_Files.push_back(file);
                 }

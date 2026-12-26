@@ -54,4 +54,21 @@ add_library(KansEditorPlugins STATIC "${_kans_plugin_generated}/EditorPlugins.cp
 target_link_libraries(KansEditorPlugins PUBLIC KansEditorCore)
 target_link_libraries(KansEditor PRIVATE KansEditorPlugins)
 set_target_properties(KansEditorPlugins PROPERTIES FOLDER "Plugins")
+# Stage only the runtime files declared by each engine plugin's manifest.
+add_custom_target(KansPlayerPlugins)
+add_dependencies(KansPlayer KansPlayerPlugins)
+function(kans_stage_player_plugin directory content shaders)
+    get_filename_component(folder "${directory}" NAME)
+    set(destination "$<TARGET_FILE_DIR:KansPlayer>/Plugins/${folder}")
+    add_custom_command(TARGET KansPlayerPlugins POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${destination}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${directory}/kansplugin.yaml" "${destination}" VERBATIM)
+    foreach(resource IN ITEMS "${content}" "${shaders}")
+        if(resource AND IS_DIRECTORY "${directory}/${resource}")
+            add_custom_command(TARGET KansPlayerPlugins POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_directory_if_different
+                    "${directory}/${resource}" "${destination}/${resource}" VERBATIM)
+        endif()
+    endforeach()
+endfunction()
 include("${_kans_plugin_generated}/Plugins.cmake")

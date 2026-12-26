@@ -6,6 +6,7 @@
 namespace Kans
 {
     std::string CheckStandardSurface();
+    SourceAssetID PluginShaderSourceID(const std::string& includeName);
     // Engine-owned sources use the same compiler and Product validation as project sources.
     std::variant<ShaderData, AssetError> CompileEmbeddedShaderProgram(const std::string& manifest,
                                                                       const std::map<std::string, std::string>& stages,

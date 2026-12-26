@@ -122,7 +122,7 @@ namespace Kans
         // Editor imports enter through an async worker. Preserve names already assigned
         // by the application and asset loader when they build a product directly.
         [[maybe_unused]] static thread_local const bool named = [] {
-            if (!tracy::GetThreadNameData(tracy::GetThreadHandle()))
+            if (TracyIsStarted && !tracy::GetThreadNameData(tracy::GetThreadHandle()))
                 KANS_PROFILE_THREAD("Asset importer");
             return true;
         }();

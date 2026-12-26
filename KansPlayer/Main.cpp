@@ -8,6 +8,7 @@
 #include "Kans3D/Audio/AudioSystem.h"
 #include "Kans3D/Core/Application.h"
 #include "Kans3D/Core/Debug/FatalError.h"
+#include "Kans3D/Core/Debug/Profiler.h"
 #include "Kans3D/Core/Events/KeyEvent.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
 #include "Kans3D/Core/Log/Log.h"
@@ -58,7 +59,10 @@ namespace Kans::Player
             if (auto error = Plugins.Start(resolution, CompiledRuntimePluginModules(), false))
                 throw std::runtime_error(error->Message);
             Document           = Require(SceneSerializer::ReadChecked(Path), Path);
-            Assets             = OpenAssets(Config, CollectSceneAssetReferences(*Document), &Plugins, &resolution);
+            static const ModuleIndex modules {
+#include "ModuleIndex.inc"
+            };
+            Assets = OpenAssets(Config, CollectSceneAssetReferences(*Document), &Plugins, &resolution, &modules);
             const auto scripts = Config.RootDirectory / "Scripts";
             if (fs::exists(scripts / "GameScripts.csproj"))
             {
@@ -446,6 +450,15 @@ namespace Kans::Player
         try
         {
             const auto options = Parse(args);
+            if (options.Profile)
+            {
+#ifdef TRACY_ENABLE
+                // Outlive any function-local static locks created during play.
+                static ProfilerSession profiler;
+#else
+                throw std::invalid_argument("This player was built without Tracy profiling");
+#endif
+            }
             if (!options.LogFile.empty())
                 log = fs::absolute(options.LogFile);
             const auto executable = KansFileSystem::GetExecutableDirectory();

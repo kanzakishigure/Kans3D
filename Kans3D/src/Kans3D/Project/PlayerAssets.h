@@ -14,8 +14,16 @@ namespace Kans::Player
         return std::get<T>(std::move(result));
     }
 
+    struct ModuleSource
+    {
+        std::string Path, Digest;
+    };
+    using ModuleIndex = std::map<SourceAssetID, ModuleSource>;
+    ModuleIndex ReadModuleIndex();
+
     Scope<AssetManager> OpenAssets(const ProjectConfig&     config,
                                    const std::set<AssetID>& roots,
                                    const PluginHost*        plugins    = nullptr,
-                                   const PluginResolution*  resolution = nullptr);
+                                   const PluginResolution*  resolution = nullptr,
+                                   const ModuleIndex*       modules    = nullptr);
 } // namespace Kans::Player

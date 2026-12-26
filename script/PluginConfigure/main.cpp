@@ -76,6 +76,9 @@ int main(int argc, char** argv)
             const auto& p = plugins.Plugins.at(name);
             cmake << "set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "
                   << Quote(p.Directory / "kansplugin.yaml") << ")\n";
+            if (!p.ProjectOwned && p.Manifest.Type == Kans::PluginType::Runtime)
+                cmake << "kans_stage_player_plugin(" << Quote(p.Directory) << " " << Quote(p.Manifest.Content)
+                      << " " << Quote(p.Manifest.Shaders) << ")\n";
             for (const auto& module : p.Manifest.Modules)
             {
                 if (!names.insert(module).second)

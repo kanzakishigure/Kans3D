@@ -708,7 +708,7 @@ namespace Kans
                                                                                        bool bindless)
     {
 #ifdef TRACY_ENABLE
-        ZoneNamedN(grouping, "Group scene instances", true);
+        ZoneNamedN(grouping, "Group scene instances", TracyIsStarted);
 #endif
         const bool specialize = bindless && Assets() && !Assets()->ForceStandardUber;
         // Moving a draw across different bindings can change the winner at equal depth.

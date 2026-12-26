@@ -19,6 +19,7 @@ add_library(Kans3D STATIC
 
 option(KANS_TRACY "Enable on-demand Tracy profiling in Debug and Release" ON)
 option(KANS_TRACY_MEMORY "Track global C++ allocations in Tracy" OFF)
+option(KANS_TRACY_REMOTE "Allow Tracy connections and discovery from other computers" OFF)
 if(KANS_TRACY AND NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/vendor/tracy/public/TracyClient.cpp")
     message(WARNING "Tracy profiling disabled: Kans3D/vendor/tracy is not checked out "
                     "(run: git submodule update --init Kans3D/vendor/tracy)")
@@ -33,7 +34,13 @@ if(KANS_TRACY)
     set_source_files_properties("${kans_tracy_client}" PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     target_include_directories(Kans3D SYSTEM PUBLIC "$<${kans_tracy_config}:${kans_tracy_public}>")
     # Hosts that mask invariant TSC can use Tracy's monotonic clock fallback.
-    target_compile_definitions(Kans3D PUBLIC "$<${kans_tracy_config}:TRACY_ENABLE;TRACY_ON_DEMAND;TRACY_TIMER_FALLBACK>"
+    # Instrument the shared library once. Only the player defers startup to its command line.
+    target_sources(Kans3D INTERFACE
+        "$<$<AND:${kans_tracy_config},$<STREQUAL:$<TARGET_PROPERTY:TYPE>,EXECUTABLE>,$<NOT:$<BOOL:$<TARGET_PROPERTY:KANS_MANUAL_PROFILER>>>>:${CMAKE_CURRENT_SOURCE_DIR}/profiling/AutoStart.cpp>")
+    if(NOT KANS_TRACY_REMOTE)
+        target_compile_definitions(Kans3D PRIVATE "$<${kans_tracy_config}:TRACY_ONLY_LOCALHOST;TRACY_NO_BROADCAST>")
+    endif()
+    target_compile_definitions(Kans3D PUBLIC "$<${kans_tracy_config}:TRACY_ENABLE;TRACY_ON_DEMAND;TRACY_MANUAL_LIFETIME;TRACY_TIMER_FALLBACK>"
         PRIVATE "$<${kans_tracy_config}:TRACY_NO_CRASH_HANDLER;TRACY_NO_SYSTEM_TRACING>")
     find_package(Threads REQUIRED)
     target_link_libraries(Kans3D PRIVATE "$<${kans_tracy_config}:Threads::Threads;${CMAKE_DL_LIBS}>")
