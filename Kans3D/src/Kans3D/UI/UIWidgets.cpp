@@ -220,10 +220,10 @@ namespace Kans
                                 break;
                         }
                     }
-                    const auto& p      = w.Data.Properties;
-                    auto        states = p["States"];
-                    auto        style  = states ? states[state] : YAML::Node();
-                    auto        target = style && style["Color"] ? UIVec4(style["Color"]) : glm::vec4(1);
+                    const auto&      p      = w.Data.Properties;
+                    const YAML::Node states = p["States"];
+                    const YAML::Node style  = states ? states[state] : YAML::Node(YAML::NodeType::Undefined);
+                    auto             target = style && style["Color"] ? UIVec4(style["Color"]) : glm::vec4(1);
                     if (state != w.VisualState || target != w.FadeTo)
                     {
                         w.VisualState = state;
@@ -255,9 +255,9 @@ namespace Kans
                                 handle->Tint = w.Tint;
                         }
                     }
-                    YAML::Node texture = style ? style["Texture"] : YAML::Node();
-                    w.HasVisualTexture = bool(texture);
-                    w.VisualTexture    = AssetID::FromString(texture ? texture.as<std::string>() : "");
+                    w.HasVisualTexture = style && style["Texture"];
+                    w.VisualTexture =
+                        w.HasVisualTexture ? AssetID::FromString(style["Texture"].as<std::string>()) : AssetID {};
                 }
                 if (w.Data.Type == UIWidgetType::InputField)
                 {

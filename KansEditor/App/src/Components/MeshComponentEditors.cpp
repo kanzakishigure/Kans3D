@@ -49,35 +49,12 @@ namespace Kans::ComponentEditors
             return;
 
         // Replace a material on every part of this instance that uses it.
-        struct Use
-        {
-            Entity   Part;
-            uint32_t Slot;
-        };
-        std::vector<std::pair<AssetID, std::vector<Use>>> materials;
-        for (Entity part : scene->GetMeshEntities(root))
-        {
-            if (!part.HasComponent<PrefabOwnedComponent>())
-                continue;
-            const auto& key   = part.GetComponent<PrefabOwnedComponent>().NodeKey;
-            auto        state = instance.Nodes.find(key);
-            if (state == instance.Nodes.end())
-                continue;
-            const auto& base = state->second.BaseMesh.Materials;
-            for (uint32_t slot = 0; slot < base.size(); ++slot)
-            {
-                auto found = std::find_if(materials.begin(), materials.end(),
-                                          [&](const auto& item) { return item.first == base[slot]; });
-                if (found == materials.end())
-                    found = materials.insert(materials.end(), {base[slot], {}});
-                found->second.push_back({part, slot});
-            }
-        }
+        const auto materials = PrefabMaterialRows(*scene, root);
         if (PropertyGrid::BeginGroup(("Materials (" + std::to_string(materials.size()) + ")").c_str()))
         {
             // A row stands for an imported material and replaces it on every part using it.
             PropertyGrid::BeginFree();
-            for (const auto& [imported, uses] : materials)
+            for (const auto& [imported, uses, partCount] : materials)
             {
                 ImGui::PushID(imported.ToString().c_str());
                 // Shown as replaced only when every use carries the same replacement.
@@ -90,7 +67,7 @@ namespace Kans::ComponentEditors
                     parts.push_back({use.Part.GetUUID(), use.Slot});
                 AssetID chosen;
                 if (Widgets::MaterialSlotRow(
-                        ui, ui.MaterialName(imported), Parts(uses.size()), parts, imported, current, chosen))
+                        ui, ui.MaterialName(imported), Parts(partCount), parts, imported, current, chosen))
                     for (const auto& use : uses)
                         scene->SetPrefabMaterialOverride(
                             root, use.Part.GetComponent<PrefabOwnedComponent>().NodeKey, use.Slot, chosen);

@@ -26,7 +26,9 @@ layout(location=4) flat out vec4 outline;
 layout(location=5) flat out vec4 shadow;
 layout(location=6) flat out vec4 effects;
 layout(location=7) out vec2 canvasPosition;
+layout(location=8) out vec2 borderUV;
 void main() {
+    borderUV=inRect.xy;
     uv=inUV; color=inColor; rect=inRect; metrics=inMetrics;
     outline=inOutline; shadow=inShadow; effects=inEffects; canvasPosition=position;
     gl_Position=d.MVP*vec4(position,0,1);
@@ -43,6 +45,7 @@ layout(location=4) flat in vec4 outline;
 layout(location=5) flat in vec4 shadow;
 layout(location=6) flat in vec4 effects;
 layout(location=7) in vec2 canvasPosition;
+layout(location=8) in vec2 borderUV;
 layout(location=0) out vec4 outputColor;
 vec3 linearColor(vec3 c) { return mix(c/12.92,pow((max(c,vec3(0))+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045))); }
 vec4 tint(vec4 c) { return vec4(d.Flags.x>0 ? linearColor(c.rgb) : c.rgb,c.a); }
@@ -65,7 +68,11 @@ void main() {
     vec4 c=tint(color);
     if(metrics.z<.5) {
         vec2 p=metrics.w>.5 ? mix(rect.xy,rect.zw,fract(uv)) : uv;
-        outputColor=texture(image,p)*c;
+        // The sliced UVs stretch independently, but the sampling footprint follows the borders.
+        if(metrics.z<0)
+            outputColor=textureGrad(image,p,dFdx(borderUV),dFdy(borderUV))*c;
+        else
+            outputColor=texture(image,p)*c;
     } else {
         float range=msdfScreenPixelRange(uv,vec2(textureSize(image,0)),metrics.x);
         float pixelsPerEm=range*metrics.y/metrics.x;
@@ -230,7 +237,7 @@ void main() {
                 vertices.push_back({glm::vec2(w.Transform * glm::vec4(pos[i], 0, 1)),
                                     tex[i],
                                     color,
-                                    uvBounds,
+                                    metrics.z < 0 ? glm::vec4(pos[i] * glm::vec2(metrics), 0, 0) : uvBounds,
                                     metrics,
                                     outline,
                                     shadow,
@@ -305,6 +312,13 @@ void main() {
                                     uv.y + (uv.w - uv.y) * b.y / std::max(.001f, source.y),
                                     uv.w - (uv.w - uv.y) * b.w / std::max(.001f, source.y),
                                     uv.w};
+                    // A borderless axis scales the entire source region to the drawn extent.
+                    auto scale = ui.Instance->PixelScale() * glm::vec2(fx, fy);
+                    if (b.x + b.z == 0 && source.x > 0)
+                        scale.x = (x[3] - x[0]) / source.x;
+                    if (b.y + b.w == 0 && source.y > 0)
+                        scale.y = (y[3] - y[0]) / source.y;
+                    const auto borderUV = scale.x > 0 && scale.y > 0 ? 1.f / (texSize * scale) : glm::vec2(0);
                     for (int j = 0; j < 3; ++j)
                         for (int i = 0; i < 3; ++i)
                             quad(w,
@@ -313,7 +327,8 @@ void main() {
                                  color,
                                  texture,
                                  sampler,
-                                 uv);
+                                 uv,
+                                 {borderUV, -1, 0});
                 }
                 else if (mode == "Tiled")
                 {

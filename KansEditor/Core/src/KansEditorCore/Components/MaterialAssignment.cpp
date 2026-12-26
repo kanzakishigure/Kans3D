@@ -69,6 +69,37 @@ namespace Kans
         }
     } // namespace
 
+    std::vector<PrefabMaterialRow> PrefabMaterialRows(const Scene& scene, Entity root)
+    {
+        const auto&                    instance = root.GetComponent<PrefabInstanceComponent>();
+        std::vector<PrefabMaterialRow> rows;
+        for (Entity part : scene.GetMeshEntities(root))
+        {
+            if (!part.HasComponent<PrefabOwnedComponent>())
+                continue;
+            const auto& owned = part.GetComponent<PrefabOwnedComponent>();
+            if (owned.Instance != root.GetUUID())
+                continue;
+            auto state = instance.Nodes.find(owned.NodeKey);
+            if (state == instance.Nodes.end())
+                continue;
+            const auto& base = state->second.BaseMesh.Materials;
+            for (uint32_t slot : DrawnSlots(scene, part, base.size(), nullptr))
+            {
+                const auto imported = base.at(slot);
+                auto       row =
+                    std::find_if(rows.begin(), rows.end(), [&](const auto& item) { return item.Imported == imported; });
+                if (row == rows.end())
+                    row = rows.insert(rows.end(), PrefabMaterialRow {imported, {}});
+                // One part can draw several slots with the same imported material.
+                if (row->Uses.empty() || row->Uses.back().Part != part)
+                    ++row->PartCount;
+                row->Uses.push_back({part, slot});
+            }
+        }
+        return rows;
+    }
+
     std::vector<MaterialUse> FindMaterialUses(const Scene& scene, AssetID material, AssetManager* assets)
     {
         std::vector<MaterialUse> uses;

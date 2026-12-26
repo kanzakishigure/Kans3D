@@ -14,6 +14,19 @@ namespace Kans
     // material restores the imported one. False when the entity has no such mesh.
     bool AssignMaterial(Scene& scene, Entity entity, uint32_t slot, AssetID material);
 
+    struct PrefabMaterialRow
+    {
+        struct Use
+        {
+            Entity   Part;
+            uint32_t Slot;
+        };
+        AssetID          Imported;
+        std::vector<Use> Uses;
+        size_t           PartCount = 0;
+    };
+    std::vector<PrefabMaterialRow> PrefabMaterialRows(const Scene& scene, Entity root);
+
     // A mesh slot drawn with a given material.
     struct MaterialUse
     {
