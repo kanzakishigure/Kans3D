@@ -331,6 +331,8 @@ namespace Kans
         };
         for (const auto& b : d.Bindings)
         {
+            if (names.count(b.ID) || ids.count(b.Name))
+                return error("A binding name matches another binding's ID. Use a different name.");
             if (b.ID.empty() || b.Name.empty() || !text(b.ID) || !text(b.Name) || !ids.insert(b.ID).second ||
                 !names.insert(b.Name).second)
                 return error("invalid or duplicate binding ID/name");

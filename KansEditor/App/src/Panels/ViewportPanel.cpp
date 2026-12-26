@@ -1,4 +1,5 @@
 #include "ViewportPanel.h"
+#include "Panels/PanelFocus.h"
 #include "../CaptureControls.h"
 #include "Components/ComponentEditors.h"
 #include "VolumeShell.h"
@@ -474,7 +475,7 @@ namespace Kans
             return;
         }
         // Accepted every frame of the hover, so the model can be previewed where it would land.
-        const auto* data = ImGui::AcceptDragDropPayload("asset_payload",
+        const auto* data = Kans::AcceptPanelDrop("asset_payload",
                                                         ImGuiDragDropFlags_AcceptBeforeDelivery |
                                                             ImGuiDragDropFlags_AcceptNoDrawDefaultRect);
         if (data)

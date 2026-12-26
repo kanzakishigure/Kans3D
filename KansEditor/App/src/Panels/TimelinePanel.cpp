@@ -18,6 +18,7 @@
 #include "Kans3D/Physics/RigidBake.h"
 #include "Kans3D/Scene/Components.h"
 #include "Kans3D/Scene/Scene.h"
+#include "Kans3D/Timeline/Import/TimelineImporter.h"
 #include "Kans3D/Timeline/TimelineAudioPlayer.h"
 #include "Kans3D/Timeline/TimelinePatternPhase.h"
 #include "Kans3D/Timeline/TimelineProduct.h"
@@ -31,6 +32,7 @@
 #include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/Panels/ContentBrowser/BrowserModel.h"
 #include "KansEditorCore/UI/SourceBuild.h"
+#include "Panels/PanelFocus.h"
 #include "UI/AssetChoiceRow.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
@@ -1037,9 +1039,27 @@ namespace Kans
             if (auto problem = ValidateTimelineTree(data, id, [this](AssetID child) { return ChildAsset(child); });
                 problem.index())
                 throw std::runtime_error(std::get<AssetError>(problem).Message);
-            YAML::Emitter out;
-            out << EncodeTimelineNode(data);
-            std::string text = std::string(out.c_str()) + '\n';
+            auto text = TimelineImporter::SerializeSource(data);
+            if (m_Assets)
+            {
+                const auto registry = m_Assets->GetRegistry();
+                const auto inputs   = TimelineImporter::Inputs(data);
+                for (const auto& [asset, type] : inputs.ProductsWithDependencies)
+                {
+                    auto record = registry->Find(asset, m_Assets->GetTarget());
+                    if (!record || record->Metadata.Type != type)
+                        throw std::runtime_error("Missing asset " + asset.ToString() + ". Import it before saving.");
+                    if (type == AssetType::AnimationClip)
+                    {
+                        auto clip = m_Assets->Load<AnimationClipAsset>(asset);
+                        if (auto error = std::get_if<AssetError>(&clip))
+                            throw std::runtime_error(error->Message);
+                        const auto duration = std::get<Ref<const AnimationClipAsset>>(clip)->GetData().Duration;
+                        if (auto error = TimelineImporter::CheckTrim(data, asset, duration))
+                            throw std::runtime_error(error->Message);
+                    }
+                }
+            }
             {
                 std::ifstream input(path, std::ios::binary);
                 if (!input || std::string(std::istreambuf_iterator<char>(input), {}) != source.Text)
@@ -1100,6 +1120,14 @@ namespace Kans
     void TimelinePanel::DiscardChanges()
     {
         StopPreview();
+        std::error_code error;
+        if (m_Scene == GetScene() && !m_File.empty() && std::filesystem::is_regular_file(m_File, error))
+        {
+            auto file = m_Parents.empty() ? m_File : m_Parents.front().File;
+            auto id   = m_Parents.empty() ? m_Asset : m_Parents.front().ID;
+            Start(m_Owner, id, file);
+            return;
+        }
         m_Parents.clear();
         m_Owner = 0;
         m_Asset = {};
@@ -1125,9 +1153,7 @@ namespace Kans
                     file = folder / std::filesystem::u8path(name + std::to_string(i) + ".timeline");
                 TimelineData data;
                 data.Length = 5;
-                YAML::Emitter out;
-                out << EncodeTimelineNode(data);
-                if (auto error = WriteEditorSource(file, std::string(out.c_str()) + "\n", false))
+                if (auto error = WriteEditorSource(file, TimelineImporter::SerializeSource(data), false))
                     throw std::runtime_error(error->Message);
                 Remember();
                 Start(owner ? owner.GetUUID() : UUID(0), {}, file);
@@ -2616,12 +2642,17 @@ namespace Kans
         Scene* scene     = GetScene();
         Refresh();
         const bool play = m_PlayMode && m_PlayMode();
-        if (!m_FileNotice.empty())
-            ImGui::TextWrapped("%s", m_FileNotice.c_str());
-        if (!m_Notice.empty() && ImGui::GetTime() < m_NoticeUntil)
-            ImGui::TextWrapped("%s", m_Notice.c_str());
-        if (m_Loaded && !m_Data.PatternPreset && !m_Status.empty())
-            ImGui::TextWrapped("%s", m_Status.c_str());
+        auto       status = [&] {
+            const auto& message = !m_FileNotice.empty()                                 ? m_FileNotice :
+                                        !m_Notice.empty() && ImGui::GetTime() < m_NoticeUntil ? m_Notice :
+                                                                                                m_Status;
+            if (message.empty())
+                return;
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(message.c_str());
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("%s", message.c_str());
+        };
         TimelinePlayerComponent defaults;
         auto*                   c = Component();
         if (!c)
@@ -2674,8 +2705,8 @@ namespace Kans
             if (ImGui::Button("Save preset"))
                 Save();
             LockedTooltip(readOnly);
-            if (!m_Status.empty())
-                ImGui::TextWrapped("%s", m_Status.c_str());
+            ImGui::SameLine();
+            status();
             if (ImGui::BeginChild("##patternEditor", {std::min(EditorTheme::Px(520), ImGui::GetContentRegionAvail().x), 0}))
                 DrawInspector();
             ImGui::EndChild();
@@ -2707,7 +2738,7 @@ namespace Kans
         m_Layout.TimeArea     = {timeLeft, top, mainEnd, rowsEnd};
         m_Layout.Transport    = {origin.x, rowsEnd + spacing, origin.x + list, bottom};
         m_Layout.RangeBar     = {timeLeft, rowsEnd + spacing, mainEnd, bottom};
-        m_Layout.Inspector    = {mainEnd + spacing, top, right, bottom};
+        m_Layout.Inspector    = {mainEnd + spacing, top, right, rowsEnd};
         m_ToolbarItems.clear();
 
         ImGui::SetCursorScreenPos(m_Layout.Toolbar.Min);
@@ -2787,7 +2818,7 @@ namespace Kans
 
         if (!open && ImGui::BeginDragDropTargetCustom({origin, {right, bottom}}, ImGui::GetID("##dropTimeline")))
         {
-            if (auto payload = ImGui::AcceptDragDropPayload("asset_payload"))
+            if (auto payload = Kans::AcceptPanelDrop("asset_payload"))
             {
                 auto file =
                     std::filesystem::u8path(std::string(static_cast<const char*>(payload->Data), payload->DataSize));
@@ -2803,6 +2834,9 @@ namespace Kans
         ImGui::EndChild();
         if (child("##range", m_Layout.RangeBar))
             DrawRangeBar(open);
+        ImGui::EndChild();
+        if (child("##status", {mainEnd + spacing, rowsEnd + spacing, right, bottom}))
+            status();
         ImGui::EndChild();
 
         ImGui::SetCursorScreenPos(m_Layout.Inspector.Min);
@@ -2873,7 +2907,7 @@ namespace Kans
             ImGui::SetTooltip("A 2D audio track (drop an audio clip here to add one with it)");
         if (open && !readOnly && ImGui::BeginDragDropTarget())
         {
-            if (const auto* payload = ImGui::AcceptDragDropPayload("asset_payload"))
+            if (const auto* payload = Kans::AcceptPanelDrop("asset_payload"))
                 if (const AssetID clip = AudioChoice(*payload); clip.IsValid())
                     AddAudioClip(AddAudioTrack(), clip, Snap(m_Time));
             ImGui::EndDragDropTarget();
@@ -3165,8 +3199,53 @@ namespace Kans
             BeginTake();
     }
 
+    bool TimelinePanel::RememberEditScene(Scene& scene)
+    {
+        m_Take.RememberScene(scene);
+        if (!HasChanges() || !m_Loaded || &scene != GetScene())
+            return true;
+
+        // Only the runtime Player is transient in a scene snapshot. Keep the component's
+        // source, bindings and the open documents unchanged across Play and Stop.
+        std::map<AssetID, Ref<const TimelineAsset>> open;
+        for (const auto& parent : m_Parents)
+            open[parent.ID] = CreateRef<TimelineAsset>(parent.Data);
+        open[m_Asset]    = CreateRef<TimelineAsset>(m_Data);
+        const auto root  = m_Parents.empty() ? m_Asset : m_Parents.front().ID;
+        auto       valid = ValidateTimelineTree(open.at(root)->GetData(), root, [&](AssetID id) {
+            auto found = open.find(id);
+            return found == open.end() ? ChildAsset(id) : found->second;
+        });
+        if (auto error = std::get_if<AssetError>(&valid))
+        {
+            m_Status = "Cannot play the open timeline. " + error->Message;
+            return false;
+        }
+        for (auto entity : Players())
+        {
+            auto& c     = entity.GetComponent<TimelinePlayerComponent>();
+            auto  found = open.find(c.Timeline);
+            if (found == open.end() || (!c.Timeline.IsValid() && entity.GetUUID() != m_Owner))
+                continue;
+            auto player       = CreateRef<TimelinePlayer>(scene, entity.GetUUID(), found->second);
+            player->Timelines = open;
+            m_PreviousPlayers.emplace_back(entity.GetUUID(), c.Player);
+            c.Player = std::move(player);
+        }
+        return true;
+    }
+
+    void TimelinePanel::PlayFailed()
+    {
+        for (auto& [id, player] : m_PreviousPlayers)
+            if (auto entity = GetScene()->GetEntityByUUID(id); entity && entity.HasComponent<TimelinePlayerComponent>())
+                entity.GetComponent<TimelinePlayerComponent>().Player = std::move(player);
+        m_PreviousPlayers.clear();
+    }
+
     void TimelinePanel::PlayStarted()
     {
+        m_PreviousPlayers.clear();
         if (m_Waiting)
         {
             m_Waiting  = false;
@@ -3966,7 +4045,7 @@ namespace Kans
         if (!TakeBusy() && ImGui::BeginDragDropTargetCustom({top, {end.x + ImGui::GetContentRegionAvail().x, end.y}},
                                                             ImGui::GetID("##dropSource")))
         {
-            if (auto payload = ImGui::AcceptDragDropPayload("entity_payload");
+            if (auto payload = Kans::AcceptPanelDrop("entity_payload");
                 payload && payload->DataSize == sizeof(uint64_t))
             {
                 UUID dropped = *static_cast<const uint64_t*>(payload->Data);
@@ -4478,7 +4557,7 @@ namespace Kans
         if (!locked && !DraggingTimeline() && ImGui::BeginDragDropTarget())
         {
             // An audio clip from the Content Browser starts a 2D audio track at the playhead.
-            if (const auto* payload = ImGui::AcceptDragDropPayload("asset_payload"))
+            if (const auto* payload = Kans::AcceptPanelDrop("asset_payload"))
                 if (const AssetID clip = AudioChoice(*payload); clip.IsValid())
                     AddAudioClip(AddAudioTrack(), clip, Snap(m_Time));
 
@@ -5148,7 +5227,7 @@ namespace Kans
         {
             const auto file =
                 std::filesystem::u8path(std::string(static_cast<const char*>(payload->Data), payload->DataSize));
-            if (file.extension() == ".timeline" && ImGui::AcceptDragDropPayload("asset_payload", flags))
+            if (file.extension() == ".timeline" && Kans::AcceptPanelDrop("asset_payload", flags))
             {
                 const auto paths = DraggedFiles ? DraggedFiles(file) : std::vector<std::filesystem::path> {file};
                 for (const auto& path : paths)
@@ -5160,7 +5239,7 @@ namespace Kans
             }
         }
         else if (payload->IsDataType("entity_payload") && payload->DataSize == sizeof(uint64_t) && GetScene() &&
-                 ImGui::AcceptDragDropPayload("entity_payload", flags))
+                 Kans::AcceptPanelDrop("entity_payload", flags))
         {
             drop.EntityID = *static_cast<const uint64_t*>(payload->Data);
             auto entity   = GetScene()->GetEntityByUUID(drop.EntityID);
@@ -5795,7 +5874,7 @@ namespace Kans
         // An audio clip dropped from the Content Browser lands where it is dropped.
         if (row.Kind == RowKind::Audio && !DraggingTimeline() && ImGui::BeginDragDropTarget())
         {
-            if (const auto* payload = ImGui::AcceptDragDropPayload("asset_payload"))
+            if (const auto* payload = Kans::AcceptPanelDrop("asset_payload"))
                 if (const AssetID clip = AudioChoice(*payload); clip.IsValid())
                     AddAudioClip(row.Track, clip, Snap(std::max(0.0, ToTime(io.MousePos.x))));
             ImGui::EndDragDropTarget();
@@ -6469,11 +6548,19 @@ namespace Kans
                                         TimelineData data;
                                         data.Length = 1;
                                         data.PatternPreset = c.Pattern;
-                                        if (!m_File.empty() && !ValidateTimeline(data).index() &&
-                                            (std::ofstream(path) << YAML::Dump(EncodeTimelineNode(data))))
+                                        try
+                                        {
+                                            if (m_File.empty())
+                                                throw std::runtime_error("Save the timeline first.");
+                                            if (auto error = WriteEditorSource(
+                                                    path, TimelineImporter::SerializeSource(data), false))
+                                                throw std::runtime_error(error->Message);
                                             m_Status = BuildSavedSource(m_Service, path);
-                                        else
-                                            m_Status = "Cannot save pattern";
+                                        }
+                                        catch (const std::exception& error)
+                                        {
+                                            m_Status = "Cannot save pattern. " + std::string(error.what());
+                                        }
                                         ImGui::CloseCurrentPopup();
                                     }
                                     ImGui::EndDisabled();

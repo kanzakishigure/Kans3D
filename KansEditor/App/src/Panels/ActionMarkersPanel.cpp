@@ -1,4 +1,5 @@
 #include "ActionMarkersPanel.h"
+#include "Panels/PanelFocus.h"
 #include "UI/AssetChoiceRow.h"
 #include <algorithm>
 #include <cstdio>
@@ -383,7 +384,7 @@ namespace Kans
             ImGui::SetTooltip("%s\nDrop an audio file or .audioevent here.", current ? current->Name.c_str() : "");
         if (ImGui::BeginDragDropTarget())
         {
-            if (const auto* drop = ImGui::AcceptDragDropPayload(AssetPayload))
+            if (const auto* drop = Kans::AcceptPanelDrop(AssetPayload))
             {
                 const auto file = Canonical(
                     std::filesystem::u8path(std::string(static_cast<const char*>(drop->Data), drop->DataSize)));

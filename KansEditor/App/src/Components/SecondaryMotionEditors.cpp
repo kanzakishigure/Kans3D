@@ -1,4 +1,5 @@
 #include <imgui.h>
+#include "Panels/PanelFocus.h"
 #include <cfloat>
 #include <cstring>
 #include <sstream>
@@ -221,7 +222,7 @@ namespace Kans::ComponentEditors
                     ids.push_back(UUID(0)), changed = true;
                 if (ImGui::BeginDragDropTarget())
                 {
-                    if (const auto* payload = ImGui::AcceptDragDropPayload("entity_payload");
+                    if (const auto* payload = Kans::AcceptPanelDrop("entity_payload");
                         payload && payload->DataSize == sizeof(uint64_t))
                     {
                         const UUID dropped(*static_cast<const uint64_t*>(payload->Data));

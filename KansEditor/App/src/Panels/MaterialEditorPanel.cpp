@@ -1,4 +1,5 @@
 #include "../CaptureControls.h"
+#include "Panels/PanelFocus.h"
 #include "UI/AssetChoiceRow.h"
 #include "MaterialShaderDiagnostic.h"
 #include "MaterialEditorPanel.h"
@@ -545,7 +546,7 @@ namespace Kans
         // Drop an image from the content browser on the row.
         if (ImGui::BeginDragDropTarget())
         {
-            if (const auto* payload = ImGui::AcceptDragDropPayload("asset_payload"))
+            if (const auto* payload = Kans::AcceptPanelDrop("asset_payload"))
                 AssignDroppedFile(name,
                                   std::filesystem::u8path(std::string(
                                       static_cast<const char*>(payload->Data), size_t(payload->DataSize))));

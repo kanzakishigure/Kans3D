@@ -31,6 +31,7 @@ namespace Kans::Browser
 
         // Called for each file or folder that Rename or Move has given another path: open documents follow it.
         std::function<void(const fs::path& from, const fs::path& to)> Moved;
+        std::function<void(const fs::path&)> SkippedLink;
 
         // Absolute, normalized asset folder.
         fs::path AssetRoot() const;

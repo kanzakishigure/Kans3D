@@ -9,7 +9,7 @@ namespace Kans
     {
         std::variant<TimelineData, AssetError> Read(const ImportContext& c)
         {
-            auto bytes = ReadProductFile(c.SourceFile, 1024 * 1024);
+            auto bytes = ReadProductFile(c.SourceFile, TimelineImporter::SourceBytes);
             if (auto error = std::get_if<AssetError>(&bytes))
                 return *error;
             const auto& b = std::get<std::vector<std::byte>>(bytes);
@@ -23,13 +23,38 @@ namespace Kans
             }
         }
     } // namespace
+    std::string TimelineImporter::SerializeSource(const TimelineData& data)
+    {
+        if (auto valid = ValidateTimeline(data); valid.index())
+            throw std::runtime_error(std::get<AssetError>(valid).Message);
+        YAML::Emitter out;
+        out << EncodeTimelineNode(data);
+        if (!out.good())
+            throw std::runtime_error(out.GetLastError());
+        if (out.size() >= SourceBytes)
+            throw std::runtime_error("The timeline exceeds 1 MiB. Shorten it or move tracks into a sequence.");
+        return std::string(out.c_str(), out.size()) + '\n';
+    }
+
+    std::optional<AssetError> TimelineImporter::CheckTrim(const TimelineData& data, AssetID clip, double duration)
+    {
+        for (const auto& track : data.Animations)
+            for (const auto& section : track.Clips)
+                if (section.Clip == clip && (section.ClipIn >= duration || section.ClipOut > duration))
+                    return AssetError {AssetErrorCode::InvalidData, "Timeline clip trim exceeds duration"};
+        return {};
+    }
+
     std::variant<ImportInputs, AssetError> TimelineImporter::DiscoverInputs(const ImportContext& c) const
     {
         auto data = Read(c);
         if (auto e = std::get_if<AssetError>(&data))
             return *e;
+        return Inputs(std::get<TimelineData>(data));
+    }
+    ImportInputs TimelineImporter::Inputs(const TimelineData& d)
+    {
         ImportInputs inputs;
-        const auto&  d = std::get<TimelineData>(data);
         for (const auto& track : d.Patterns)
             for (const auto& clip : track.Clips)
                 if (clip.Preset.IsValid())
@@ -79,10 +104,8 @@ namespace Kans
             auto data = Read(c);
             if (auto error = std::get_if<AssetError>(&data))
                 return *error;
-            auto inputs = DiscoverInputs(c);
-            if (auto error = std::get_if<AssetError>(&inputs))
-                return *error;
-            for (const auto& [id, type] : std::get<ImportInputs>(inputs).ProductsWithDependencies)
+            auto inputs = Inputs(std::get<TimelineData>(data));
+            for (const auto& [id, type] : inputs.ProductsWithDependencies)
             {
                 auto found = c.ProductBytes.find(id);
                 if (found == c.ProductBytes.end())
@@ -92,11 +115,9 @@ namespace Kans
                     auto clip = DecodeAnimationClipProduct(found->second.data(), found->second.size());
                     if (auto error = std::get_if<AssetError>(&clip))
                         return *error;
-                    for (const auto& track : std::get<TimelineData>(data).Animations)
-                        for (const auto& section : track.Clips)
-                            if (section.Clip == id && (section.ClipIn >= std::get<AnimationClipData>(clip).Duration ||
-                                                       section.ClipOut > std::get<AnimationClipData>(clip).Duration))
-                                return AssetError {AssetErrorCode::InvalidData, "Timeline clip trim exceeds duration"};
+                    if (auto error =
+                            CheckTrim(std::get<TimelineData>(data), id, std::get<AnimationClipData>(clip).Duration))
+                        return *error;
                 }
             }
             auto ids = AllocateLocalIDs(c.PreviousLocalIDs, {RootObjectKey});
@@ -121,7 +142,7 @@ namespace Kans
             if (auto error = std::get_if<AssetError>(&bytes))
                 return *error;
             out.Products.push_back({local, AssetType::Timeline, std::to_string(local) + ".ktln", {}});
-            for (const auto& [id, type] : std::get<ImportInputs>(inputs).ProductsWithDependencies)
+            for (const auto& [id, type] : inputs.ProductsWithDependencies)
                 out.Products[0].Dependencies.push_back(id);
             auto written = WriteProductFile(c.StagingDirectory / out.Products[0].StagedFile,
                                             std::get<std::vector<std::byte>>(bytes));

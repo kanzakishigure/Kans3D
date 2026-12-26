@@ -89,6 +89,16 @@ namespace Kans::ScriptTimeline
         Frame.clear();
         Frame.swap(Pending);
     }
+    void RetireSceneEntities(Scene& scene)
+    {
+        Pending.erase(std::remove_if(Pending.begin(),
+                                     Pending.end(),
+                                     [&](const Event& event) {
+                                         return !scene.GetEntityByUUID(UUID(event.Player)) ||
+                                                (event.Target && !scene.GetEntityByUUID(UUID(event.Target)));
+                                     }),
+                      Pending.end());
+    }
     void Reset()
     {
         Pending.clear();

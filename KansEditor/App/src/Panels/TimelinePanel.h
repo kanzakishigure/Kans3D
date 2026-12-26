@@ -53,12 +53,14 @@ namespace Kans
         TakeSettings          Recorder;
         std::function<void()> ShowRecorder, ShowTimeline;
         std::function<std::vector<std::filesystem::path>(const std::filesystem::path&)> DraggedFiles;
-        void RememberEditScene(Scene& scene) { m_Take.RememberScene(scene); }
+        bool RememberEditScene(Scene& scene);
+        void PlayFailed();
         void SetProgress(EditorProgress* value) { m_Progress = value; }
         // Edits the timeline of `owner`, an entity with a Timeline Player.
         void Open(Entity owner);
         void                                             OpenFile(const std::filesystem::path& file);
         bool                                             HasChanges() const;
+        bool                                             IsLoaded() const { return m_Loaded; }
         bool                                             SaveChanges(bool includeParents);
         void                                             DiscardChanges();
         std::function<void(bool, std::function<void()>)> ConfirmSwitch;
@@ -399,6 +401,7 @@ namespace Kans
         std::function<void(bool)>      m_ViewThrough;
 
         Scene*                m_Scene = nullptr;
+        std::vector<std::pair<UUID, Ref<TimelinePlayer>>> m_PreviousPlayers;
         UUID                  m_Owner = 0;
         struct Source
         {

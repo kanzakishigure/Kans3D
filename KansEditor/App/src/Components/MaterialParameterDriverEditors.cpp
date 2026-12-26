@@ -1,4 +1,5 @@
 #include <imgui.h>
+#include "Panels/PanelFocus.h"
 #include <algorithm>
 #include <cmath>
 #include "ComponentEditors.h"
@@ -144,7 +145,7 @@ namespace Kans::ComponentEditors
                     ImGui::SetTooltip("%s%s",
                                       entity ? EntityLabel(entity).c_str() : "(missing)",
                                       *refused ? refused : "  (cannot be used here)");
-                else if (ImGui::AcceptDragDropPayload("entity_payload"))
+                else if (Kans::AcceptPanelDrop("entity_payload"))
                     id = dropped, changed = true;
             }
             ImGui::EndDragDropTarget();

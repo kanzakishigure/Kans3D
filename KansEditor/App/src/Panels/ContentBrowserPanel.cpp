@@ -1,4 +1,5 @@
 #include "../CaptureControls.h"
+#include "Panels/PanelFocus.h"
 #include "ContentBrowserPanel.h"
 #include <imgui_internal.h>
 #include <algorithm>
@@ -295,6 +296,10 @@ namespace Kans
 
     ContentBrowserPanel::ContentBrowserPanel()
     {
+        m_Operations.SkippedLink = [this](const fs::path& path) {
+            if (m_ReportError)
+                m_ReportError("Skipped link while copying: " + path.u8string());
+        };
         m_Root    = Normal(KansFileSystem::GetAssetFolder());
         m_Current = m_Root;
     }
@@ -1552,7 +1557,7 @@ namespace Kans
     {
         if (!ImGui::BeginDragDropTarget())
             return;
-        if (const auto* payload = ImGui::AcceptDragDropPayload("asset_payload"))
+        if (const auto* payload = Kans::AcceptPanelDrop("asset_payload"))
         {
             const fs::path dropped =
                 fs::u8path(std::string(static_cast<const char*>(payload->Data), size_t(payload->DataSize)));

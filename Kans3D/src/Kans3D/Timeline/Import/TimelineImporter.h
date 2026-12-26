@@ -2,9 +2,14 @@
 #include "Kans3D/Asset/Importer/AssetImporterBase.h"
 namespace Kans
 {
+    struct TimelineData;
     class TimelineImporter final : public AssetImporterBase
     {
     public:
+        static constexpr size_t                   SourceBytes = 1024 * 1024;
+        static std::string                        SerializeSource(const TimelineData& data);
+        static ImportInputs                       Inputs(const TimelineData& data);
+        static std::optional<AssetError>          CheckTrim(const TimelineData& data, AssetID clip, double duration);
         inline static constexpr const char*       RootObjectKey = "timeline:root";
         bool                                      RequiresProductBytes() const override { return true; }
         std::variant<ImportInputs, AssetError>    DiscoverInputs(const ImportContext&) const override;

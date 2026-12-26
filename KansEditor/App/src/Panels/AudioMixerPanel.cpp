@@ -1,4 +1,5 @@
 #include "AudioMixerPanel.h"
+#include "Panels/PanelFocus.h"
 #include <imgui_internal.h>
 #include <algorithm>
 #include <cmath>
@@ -1103,7 +1104,7 @@ namespace Kans
                 box.Grip = grip;
                 if (ImGui::BeginDragDropTargetCustom(ImRect(bmin, bmax), ImGui::GetID("##drop")))
                 {
-                    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(EffectPayload))
+                    if (const ImGuiPayload* payload = Kans::AcceptPanelDrop(EffectPayload))
                     {
                         size_t dragged[2];
                         std::memcpy(dragged, payload->Data, sizeof(dragged));

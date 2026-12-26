@@ -1,4 +1,5 @@
 #include "VfxSystemEditorPanel.h"
+#include "Panels/PanelFocus.h"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <algorithm>
@@ -132,7 +133,7 @@ namespace Kans
             ImGui::SetTooltip("%s\nA %s asset; drop one from the Content Browser.", preview.c_str(), AssetTypeLabel(type).c_str());
         if (ImGui::BeginDragDropTarget())
         {
-            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("asset_payload"))
+            if (const ImGuiPayload* payload = Kans::AcceptPanelDrop("asset_payload"))
                 if (auto dropped = DroppedAsset(*payload, type); dropped && *dropped != asset)
                     asset = *dropped, changed = true;
             ImGui::EndDragDropTarget();
@@ -1311,7 +1312,7 @@ namespace Kans
         // Dropping a row here moves it to the end of this stack.
         if (ImGui::BeginDragDropTarget())
         {
-            if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(UsePayload))
+            if (const ImGuiPayload* payload = Kans::AcceptPanelDrop(UsePayload))
             {
                 const std::string use(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
                 const auto        handle = h.Guid;
@@ -1425,7 +1426,7 @@ namespace Kans
             // Drop onto a band: the dragged row goes before it.
             if (ImGui::BeginDragDropTargetCustom(ImRect(bmin, bmax), ImGui::GetID("##drop")))
             {
-                if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(UsePayload))
+                if (const ImGuiPayload* payload = Kans::AcceptPanelDrop(UsePayload))
                 {
                     const std::string dragged(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
                     Apply([&](Vfx::System& s, const Context& c) { return MoveModule(s, c, handle, dragged, ref, index); });
@@ -1551,7 +1552,7 @@ namespace Kans
                     // A curve module dropped from the Content Browser references its table instead.
                     if (ImGui::BeginDragDropTargetCustom(ImRect(min, {min.x + width, min.y + high}), ImGui::GetID("##curvedrop")))
                     {
-                        if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("asset_payload"))
+                        if (const ImGuiPayload* payload = Kans::AcceptPanelDrop("asset_payload"))
                             if (auto dropped = DroppedAsset(*payload, AssetType::VfxModule))
                                 Apply([&](Vfx::System& s, const Context& c) {
                                     return PickInputAsset(s, c, handle, use.Guid, path, *dropped, AssetType::VfxModule);
@@ -1676,7 +1677,7 @@ namespace Kans
                 // Parameters dropped on the value link the input.
                 if (ImGui::BeginDragDropTarget())
                 {
-                    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(ParameterPayload))
+                    if (const ImGuiPayload* payload = Kans::AcceptPanelDrop(ParameterPayload))
                     {
                         const std::string parameter(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
                         Apply([&](Vfx::System& s, const Context& c) { return LinkInput(s, c, handle, use.Guid, path, parameter); });

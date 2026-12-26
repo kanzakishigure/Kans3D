@@ -18,6 +18,7 @@
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Script/ScriptEngine.h"
 #include "Kans3D/Script/ScriptInput.h"
+#include "Kans3D/Script/ScriptTimeline.h"
 #include "Kans3D/VFX/VfxWorld.h"
 #include "ComponentRegistry.h"
 #include "Entity.h"
@@ -611,6 +612,7 @@ namespace Kans
         }
         m_UnloadCreations.reset();
         // Retire per-entity state while only survivors exist, before the next snapshot reuses IDs.
+        ScriptTimeline::RetireSceneEntities(*this);
         if (m_PhysicsWorld)
             m_PhysicsWorld->RetireSceneEntities();
         auto prune = [&](auto& history) {

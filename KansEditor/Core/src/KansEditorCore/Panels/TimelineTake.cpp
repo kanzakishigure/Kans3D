@@ -6,7 +6,7 @@
 #include <cstring>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Physics/RigidBake.h"
-#include "Kans3D/Timeline/TimelineProduct.h"
+#include "Kans3D/Timeline/Import/TimelineImporter.h"
 #include "Kans3D/Timeline/TimelineProperty.h"
 
 namespace Kans
@@ -335,12 +335,7 @@ namespace Kans
                                              Writer                       write,
                                              unsigned                     number)
     {
-        if (auto result = ValidateTimeline(data); std::holds_alternative<AssetError>(result))
-            throw std::runtime_error(std::get<AssetError>(result).Message);
-        YAML::Emitter out;
-        out << EncodeTimelineNode(data);
-        if (!out.good())
-            throw std::runtime_error(out.GetLastError());
+        const auto out = TimelineImporter::SerializeSource(data);
         std::filesystem::create_directories(folder);
         for (unsigned i = number;; ++i)
         {

@@ -84,6 +84,14 @@ namespace Kans
     void Scene::OnComponentAdd<VideoPlayerComponent>(Entity, VideoPlayerComponent&)
     {}
 
+    static void StopRemovedTimeline(bool& clearing, entt::registry& registry, entt::entity handle)
+    {
+        // Bulk scene replacement clears storage in arbitrary component order.
+        if (!clearing)
+            if (auto player = registry.get<TimelinePlayerComponent>(handle).Player)
+                player->Stop();
+    }
+
     Scene::Scene(const std::string& name) : m_Name(name)
     {
         m_RenderWorld = std::make_unique<RenderWorld>(*this);
@@ -202,6 +210,7 @@ namespace Kans
         m_Registry.on_construct<ShapeKeysComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_update<ShapeKeysComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_destroy<ShapeKeysComponent>().connect<&Scene::OnTransformChanged>(this);
+        m_Registry.on_destroy<TimelinePlayerComponent>().connect<&StopRemovedTimeline>(m_SuppressNotifications);
         m_Registry.on_destroy<VideoPlayerComponent>().connect<&Scene::OnVideoPlayerRemoved>(this);
         connect(static_cast<MeshComponent*>(nullptr));
         connect(static_cast<TextComponent*>(nullptr));

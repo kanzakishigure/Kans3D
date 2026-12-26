@@ -1,4 +1,5 @@
 #include "AudioEventEditorPanel.h"
+#include "Panels/PanelFocus.h"
 #include "UI/AssetChoiceRow.h"
 #include <imgui_internal.h>
 #include <algorithm>
@@ -258,7 +259,7 @@ namespace Kans
             ImGui::SetTooltip("%s\nDrop an audio file here to replace it.", current->Name.c_str());
         if (ImGui::BeginDragDropTarget())
         {
-            if (const auto* payload = ImGui::AcceptDragDropPayload(AssetPayload))
+            if (const auto* payload = Kans::AcceptPanelDrop(AssetPayload))
                 if (const AssetID dropped = ClipAt(PayloadPath(*payload)); dropped.IsValid())
                 {
                     changed = dropped != clip;
@@ -301,7 +302,7 @@ namespace Kans
                               ".audioattenuation file here.");
         if (ImGui::BeginDragDropTarget())
         {
-            if (const auto* payload = ImGui::AcceptDragDropPayload(AssetPayload))
+            if (const auto* payload = Kans::AcceptPanelDrop(AssetPayload))
             {
                 const auto file = Canonical(PayloadPath(*payload));
                 for (const auto& choice : m_Attenuations)
@@ -833,7 +834,7 @@ namespace Kans
                 ImGui::PopClipRect();
                 if (target)
                 {
-                    if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload(EntryPayload))
+                    if (const ImGuiPayload* payload = Kans::AcceptPanelDrop(EntryPayload))
                     {
                         EntryDrag drag;
                         std::memcpy(&drag, payload->Data, sizeof(drag));
@@ -858,7 +859,7 @@ namespace Kans
         m_Boxes.Entries = {start, {start.x + ImGui::GetContentRegionAvail().x, ImGui::GetItemRectMax().y}};
         if (ImGui::BeginDragDropTargetCustom(m_Boxes.Entries, ImGui::GetID("##entries-drop")))
         {
-            if (const auto* payload = ImGui::AcceptDragDropPayload(AssetPayload))
+            if (const auto* payload = Kans::AcceptPanelDrop(AssetPayload))
             {
                 if (const AssetID dropped = ClipAt(PayloadPath(*payload)); dropped.IsValid())
                     Edit([dropped](AudioEventData& next) { AddEntry(next, dropped); });

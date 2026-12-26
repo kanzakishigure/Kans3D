@@ -26,17 +26,16 @@ namespace Kans
                                        const TimelineData*                data,
                                        const std::map<std::string, UUID>& spawned)
         {
-            const bool bound =
-                (component && !component->Bindings.empty()) || (data && !data->Bindings.empty()) || !spawned.empty();
-            scene.ResetTransformConstraints();
-            if (!bound)
-            {
-                scene.ResetSecondaryMotion();
+            if (!data)
                 return;
-            }
+            if (!data->Transforms.empty() || !data->Spaces.empty() || !data->Animations.empty() ||
+                !data->Properties.empty() || !data->Patterns.empty())
+                scene.ResetTransformConstraints();
             if (component)
-                for (const auto& [binding, id] : component->Bindings)
-                    scene.ResetSecondaryMotion(scene.GetEntityByUUID(id));
+                for (const auto& binding : data->Bindings)
+                    if (auto found = component->Bindings.find(binding.ID); found != component->Bindings.end())
+                        if (auto entity = scene.GetEntityByUUID(found->second))
+                            scene.ResetSecondaryMotion(entity);
             for (const auto& [binding, id] : spawned)
                 scene.ResetSecondaryMotion(scene.GetEntityByUUID(id));
         }
@@ -245,21 +244,29 @@ namespace Kans
         struct Entry
         {
             TransformComponent                                                            Transform;
+            bool Moved = false, Activated = false, Posed = false, Spaced = false, Expanded = false;
+            bool Geometry = false;
             std::optional<ActiveComponent>                                                Active;
             std::optional<CameraComponent>                                                Camera;
-            std::optional<WindZoneComponent>                                              Wind;
-            std::optional<ForceFieldComponent>                                            Force;
-            std::optional<PointLightComponent>                                            Point;
-            std::optional<DirLightComponent>                                              Directional;
-            std::optional<SpotLightComponent>                                             Spot;
-            std::optional<AreaLightComponent>                                             Area;
-            std::optional<TextComponent>                                                  Text;
-            std::optional<SpriteRendererComponent>                                        Sprite;
+            std::optional<LightEmission>                                                  Point, Directional;
+            void RestoreEmission(Entity e) const
+            {
+                auto restore = [](LightEmission& light, const LightEmission& base) {
+                    light.Color          = base.Color;
+                    light.Intensity      = base.Intensity;
+                    light.UseTemperature = base.UseTemperature;
+                    light.DiffuseScale   = base.DiffuseScale;
+                    light.SpecularScale  = base.SpecularScale;
+                };
+                if (Point && e.HasComponent<PointLightComponent>())
+                    e.PatchComponent<PointLightComponent>([&](auto& light) { restore(light, *Point); });
+                if (Directional && e.HasComponent<DirLightComponent>())
+                    e.PatchComponent<DirLightComponent>([&](auto& light) { restore(light, *Directional); });
+            }
             std::optional<PrefabInstanceComponent>                                        Prefab;
             std::optional<AnimatorComponent>                                              AnimatorData;
             std::optional<Animator>                                                       AnimatorValue;
             std::optional<ModelPoseComponent>                                             ModelPose;
-            std::optional<AimConstraintComponent>                                         AimConstraint;
             std::optional<MultiParentConstraintComponent>                                 MultiParentConstraint;
             std::optional<IKComponent>                                                    IK;
             Ref<IKRuntime>                                                                IKState;
@@ -274,15 +281,40 @@ namespace Kans
         };
         std::map<UUID, RigidBodyType>                     OriginalBodies;
         std::map<UUID, Ref<ClothPlayback>>                Simulations;
+        void                                              ReleaseSimulation(Scene& scene)
+        {
+            for (auto [id, type] : OriginalBodies)
+                if (auto e = scene.GetEntityByUUID(id); e && e.HasComponent<RigidBodyComponent>())
+                    e.PatchComponent<RigidBodyComponent>([&](auto& body) { body.Type = type; });
+            OriginalBodies.clear();
+            for (const auto& [id, simulation] : Simulations)
+                if (auto e = scene.GetEntityByUUID(id); simulation && e && e.HasComponent<ClothComponent>())
+                    if (auto& runtime = e.GetComponent<ClothComponent>().Runtime; runtime && runtime->TimelineDriven)
+                    {
+                        runtime->TimelineDriven = false;
+                        runtime->ResetPending   = true;
+                    }
+            Simulations.clear();
+        }
         std::map<UUID, Entry>                             Entities;
         std::map<UUID, bool>                              Cameras;
         std::map<UUID, Animator>                          Bases;
         std::set<UUID>                                    EvaluatedAnimators;
+        std::set<std::pair<UUID, std::string>>            Slots;
+        void                                              ReleaseSlots(Scene& scene)
+        {
+            for (const auto& [id, slot] : Slots)
+                if (auto e = scene.GetEntityByUUID(id); e && e.HasComponent<AnimatorComponent>())
+                    if (auto& player = e.GetComponent<AnimatorComponent>().Player)
+                        player->ClearTimelinePose(slot);
+        }
         bool                                              LiveAdvance = false;
+        using Pass                                                    = std::vector<std::pair<size_t, double>>;
+        std::set<std::pair<Pass, size_t>>                 NestedEvents;
+        std::optional<double>                             MusicClock;
         std::map<std::string, glm::vec4>                  MaterialParameters;
         // Paths refer to the immutable tracks in the player's source asset.
         std::map<std::pair<UUID, std::string_view>, glm::vec4> Properties;
-        std::vector<UUID>                                      RestoredLights;
         std::vector<std::pair<std::string, UUID>>              Bindings;
         struct AnimationBinding
         {
@@ -377,18 +409,9 @@ namespace Kans
         s.Transform = e.GetComponent<TransformComponent>();
         Save(e, s.Active);
         Save(e, s.Camera);
-        Save(e, s.Wind);
-        Save(e, s.Force);
-        Save(e, s.Point);
-        Save(e, s.Directional);
-        Save(e, s.Spot);
-        Save(e, s.Area);
-        Save(e, s.Text);
-        Save(e, s.Sprite);
         Save(e, s.Prefab);
         Save(e, s.ModelPose);
         Save(e, s.Drivers);
-        Save(e, s.AimConstraint);
         Save(e, s.MultiParentConstraint);
         Save(e, s.IK);
         if (s.IK)
@@ -477,14 +500,6 @@ namespace Kans
                     continue;
                 m_State->MaterialParameters.emplace(track.Path, base);
             }
-        auto cameras = [&](auto&& self, Entity e) -> void {
-            if (e.HasComponent<CameraComponent>())
-                m_State->Cameras[e.GetUUID()] = e.GetComponent<CameraComponent>().Primary;
-            for (auto child : m_Scene.GetChildren(e))
-                self(self, child);
-        };
-        for (auto e : m_Scene.GetRootEntities())
-            cameras(cameras, e);
         return true;
     }
     void TimelinePlayer::RestoreCameras()
@@ -494,6 +509,7 @@ namespace Kans
         for (const auto& [id, primary] : m_State->Cameras)
             if (auto e = m_Scene.GetEntityByUUID(id); e && e.HasComponent<CameraComponent>())
                 e.GetComponent<CameraComponent>().Primary = primary;
+        m_State->Cameras.clear();
     }
     void TimelinePlayer::RemoveSpawned()
     {
@@ -542,18 +558,24 @@ namespace Kans
         }
         m_Audio.reset();
         m_Playing = false;
-        m_Scene.ResetTransformConstraints();
         RemoveSpawned();
         if (!m_State)
             return;
+        m_State->ReleaseSimulation(m_Scene);
+        // A section ending during playback releases its pose onto the current controller.
+        // Only a scrub or reset should rewind that controller to the captured state.
+        const bool liveExit = m_Root && m_Root->m_State && m_Root->m_State->LiveAdvance;
+        if (liveExit)
+            m_State->ReleaseSlots(m_Scene);
         RestoreCameras();
         for (auto& [path, value] : m_State->MaterialParameters)
             TimelineProperty(m_Scene, {}, path, value, true);
-        // Restore only keyed stack fields so unrelated mesh edits survive preview.
         for (auto& [key, value] : m_State->Properties)
-            if (key.second.rfind("Deformer.", 0) == 0)
-                if (auto e = m_Scene.GetEntityByUUID(key.first))
+            if (auto e = m_Scene.GetEntityByUUID(key.first))
+            {
+                if (key.second.rfind("Material.", 0) != 0)
                     TimelineProperty(m_Scene, e, std::string(key.second), value, true);
+            }
         for (const auto& [binding, state] : m_State->Particles)
             if (auto instance = m_Scene.GetVfxWorld().Find(state.Entity);
                 instance && instance == state.Instance && instance->Asset() == state.Source)
@@ -569,69 +591,62 @@ namespace Kans
         for (const auto& [id, s] : m_State->Entities)
             if (auto e = m_Scene.GetEntityByUUID(id))
             {
-                if (e.HasComponent<GeometryCacheComponent>() && e.GetComponent<GeometryCacheComponent>().Timeline)
+                auto keyed = [&](std::string_view prefix) {
+                    auto it = m_State->Properties.lower_bound({id, prefix});
+                    return it != m_State->Properties.end() && it->first.first == id &&
+                           it->first.second.rfind(prefix, 0) == 0;
+                };
+                if (s.Geometry && e.HasComponent<GeometryCacheComponent>())
                 {
                     e.GetComponent<GeometryCacheComponent>().Runtime.reset();
                     m_Scene.DirtySubtree(e);
                 }
-                if (m_State->OriginalBodies.count(id) && e.HasComponent<RigidBodyComponent>())
-                    e.PatchComponent<RigidBodyComponent>(
-                        [&](auto& body) { body.Type = m_State->OriginalBodies.at(id); });
-                if (m_State->Simulations.count(id) && e.HasComponent<ClothComponent>())
-                {
-                    auto& runtime = e.GetComponent<ClothComponent>().Runtime;
-                    if (runtime)
-                    {
-                        runtime->TimelineDriven = false;
-                        runtime->ResetPending   = true;
-                    }
-                }
-                e.SetComponent<TransformComponent>(s.Transform);
-                if (s.Active)
+                if (s.Moved)
+                    e.SetComponent<TransformComponent>(s.Transform);
+                if (s.Activated && s.Active)
                     m_Scene.SetEntityActive(e, s.Active->Active);
-                else
+                else if (s.Activated)
                 {
                     m_Scene.SetEntityActive(e, true);
                     if (e.HasComponent<ActiveComponent>())
                         e.RemoveComponent<ActiveComponent>();
                 }
-                Restore(e, s.Camera);
-                Restore(e, s.Wind);
-                Restore(e, s.Force);
-                Restore(e, s.Point);
-                Restore(e, s.Directional);
-                Restore(e, s.Spot);
-                Restore(e, s.Area);
-                Restore(e, s.Text);
-                Restore(e, s.Sprite);
-                Restore(e, s.Prefab);
-                if (s.AnimatorData)
+                if (s.Camera && e.HasComponent<CameraComponent>() &&
+                    (keyed("Camera.Exposure") || keyed("Camera.Aperture") || keyed("Camera.DepthOfField.") ||
+                     keyed("Camera.ColorGrading.") || keyed("Camera.Lens.")))
+                    e.GetComponent<CameraComponent>().SceneCamera.SetPostProcessOverride(
+                        s.Camera->SceneCamera.GetPostProcessOverride());
+                s.RestoreEmission(e);
+                if (s.Expanded)
+                    Restore(e, s.Prefab);
+                if ((s.Posed || keyed("IK.")) && !(liveExit && m_State->Bases.count(id)))
                 {
-                    auto a = RuntimeCopy(*s.AnimatorData);
-                    if (a.Player && s.AnimatorValue)
-                        *a.Player = *s.AnimatorValue;
-                    if (a.SkinPose && s.Skin)
-                        *a.SkinPose = *s.Skin;
+                    if (s.AnimatorData)
+                    {
+                        auto a = RuntimeCopy(*s.AnimatorData);
+                        if (a.Player && s.AnimatorValue)
+                            *a.Player = *s.AnimatorValue;
+                        if (a.SkinPose && s.Skin)
+                            *a.SkinPose = *s.Skin;
+                        if (e.HasComponent<AnimatorComponent>())
+                            e.GetComponent<AnimatorComponent>() = std::move(a);
+                        else
+                            e.AddComponent<AnimatorComponent>(std::move(a));
+                    }
+                    else if (e.HasComponent<AnimatorComponent>())
+                        e.RemoveComponent<AnimatorComponent>();
                     if (e.HasComponent<AnimatorComponent>())
-                        e.GetComponent<AnimatorComponent>() = std::move(a);
-                    else
-                        e.AddComponent<AnimatorComponent>(std::move(a));
+                        e.PatchComponent<AnimatorComponent>([](auto&) {});
+                    Restore(e, s.ModelPose);
+                    if (s.ModelPose && s.ModelPose->SkinPose && s.Skin)
+                        *s.ModelPose->SkinPose = *s.Skin;
                 }
-                else if (e.HasComponent<AnimatorComponent>())
-                    e.RemoveComponent<AnimatorComponent>();
-                if (e.HasComponent<AnimatorComponent>())
-                    e.PatchComponent<AnimatorComponent>([](auto&) {});
-                Restore(e, s.ModelPose);
-                Restore(e, s.AimConstraint);
-                if (s.MultiParentConstraint && e.HasComponent<MultiParentConstraintComponent>())
+                if (s.Spaced && s.MultiParentConstraint && e.HasComponent<MultiParentConstraintComponent>())
                     e.SetComponent<MultiParentConstraintComponent>(SpaceBase(e, *s.MultiParentConstraint));
-                else
-                    Restore(e, s.MultiParentConstraint);
-                Restore(e, s.IK);
-                if (s.IK)
+                if (keyed("IK.") && s.IK && e.HasComponent<IKComponent>())
                     e.GetComponent<IKComponent>().Runtime = s.IKState;
-                if (s.ModelPose && s.ModelPose->SkinPose && s.Skin)
-                    *s.ModelPose->SkinPose = *s.Skin;
+                if (!keyed("Material."))
+                    continue;
                 Restore(e, s.Drivers);
                 if (s.Drivers)
                 {
@@ -647,6 +662,11 @@ namespace Kans
                             *d.SlotValues[slot] = v;
                 }
             }
+        if (liveExit)
+            for (const auto& [id, base] : m_State->Bases)
+                if (auto e = m_Scene.GetEntityByUUID(id); e && e.HasComponent<AnimatorComponent>())
+                    if (auto& player = e.GetComponent<AnimatorComponent>().Player)
+                        m_Scene.ApplyAnimatorPose(e, player->GetPose());
         m_State.reset();
         if (!m_Local)
         {
@@ -667,12 +687,23 @@ namespace Kans
         for (const auto& b : m_Source->GetData().Bindings)
             if (b.Name == name || b.ID == name)
             {
+                const auto& bindings = m_Source->GetData().Bindings;
+                if (std::any_of(bindings.begin(), bindings.end(), [&](const TimelineBinding& other) {
+                        return &other != &b && (other.Name == name || other.ID == name);
+                    }))
+                    return Fail("More than one binding matches ", name);
                 if (b.Kind != TimelineBindingKind::Possessable)
                     return false;
                 // Release the old actor before taking a new baseline, including while paused in preview.
                 bool   playing = m_Playing, captured = bool(m_State), entered = m_Entered, completed = m_Completed;
                 double time  = m_Time;
-                auto   fired = m_Fired;
+                auto               fired = m_Fired;
+                TimelineBoundState previous;
+                if (m_State)
+                {
+                    previous.NestedEvents = std::move(m_State->NestedEvents);
+                    previous.MusicClock   = m_State->MusicClock;
+                }
                 RestoreBoundState();
                 Component()->Bindings[b.ID] = id;
                 if (captured && (!CaptureBoundState() || !Evaluate(time)))
@@ -682,6 +713,11 @@ namespace Kans
                 m_Entered   = entered;
                 m_Completed = completed;
                 m_Fired     = std::move(fired);
+                if (m_State)
+                {
+                    m_State->NestedEvents = std::move(previous.NestedEvents);
+                    m_State->MusicClock   = previous.MusicClock;
+                }
                 return true;
             }
         return false;
@@ -997,10 +1033,15 @@ namespace Kans
             }
             else
                 animator->ClearTimelinePose(slot);
+            m_State->Slots.emplace(id, slot);
             if (!overlays.empty())
             {
                 apply(animator->MutablePose());
                 BuildModelPose(skeleton->GetData(), animator->MutablePose());
+                const auto& component = e.GetComponent<AnimatorComponent>();
+                if (!component.InlineController && !component.ControllerSource &&
+                    !animator->SetTimelinePose(slot, animator->GetPose(), 1))
+                    return Fail("Animator has no requested slot ", slot, &track);
             }
             m_Scene.ApplyAnimatorPose(e, animator->GetPose());
         }
@@ -1166,17 +1207,47 @@ namespace Kans
     {
         if (!std::isfinite(t))
             return Fail("non-finite evaluation time");
-        if (!m_State || !m_State->LiveAdvance)
-            ResetBoundSecondaryMotion(m_Scene, Component(), m_Source ? &m_Source->GetData() : nullptr, m_Spawned);
         if (!CaptureBoundState())
             return false;
+        if (m_Root)
+            m_State->LiveAdvance = m_Root->m_State->LiveAdvance;
+        if (!m_State->LiveAdvance)
+            ResetBoundSecondaryMotion(m_Scene, Component(), &m_Source->GetData(), m_Spawned);
         m_Error.reset();
         for (auto& entry : m_Failures)
             entry.second.Seen = false;
         m_WaitingForAssets = false;
         const auto& data = m_Source->GetData();
-        RestoreChildren();
-        t                = std::clamp(TimelineMap(data.Warp, std::clamp(t, 0.0, data.Length)), 0.0, data.Length);
+        t                  = std::clamp(TimelineMap(data.Warp, std::clamp(t, 0.0, data.Length)), 0.0, data.Length);
+        if (!m_State->LiveAdvance)
+            RestoreChildren();
+        else if (!m_Root)
+        {
+            // Unwind ended layers before applying this frame's parent tracks. A continuing
+            // layer keeps its actors, simulation and Animator. Cuts are stacked each frame.
+            auto unwind = [&](auto&& self, TimelinePlayer& parent, double time) -> void {
+                const auto& source = parent.m_Source->GetData();
+                for (size_t i = parent.m_Children.size(); i > 0; --i)
+                {
+                    auto& child = *parent.m_Children[i - 1];
+                    if (!child.m_State)
+                        continue;
+                    const auto& nested = child.m_Source->GetData();
+                    auto        local  = source.Subsequences[i - 1].Local(time, nested.Length, source.Length);
+                    if (local)
+                    {
+                        self(self, child, TimelineMap(nested.Warp, *local));
+                        child.RestoreCameras();
+                    }
+                    else
+                    {
+                        child.RestoreChildren();
+                        child.RestoreBoundState();
+                    }
+                }
+            };
+            unwind(unwind, *this, t);
+        }
         auto* component  = Component();
         if (!component)
             return false;
@@ -1322,6 +1393,7 @@ namespace Kans
                         Fail("missing possessable skeleton ", b.ID, &b);
                         continue;
                     }
+                    m_State->Entities.at(e.GetUUID()).Expanded = true;
                     e.PatchComponent<PrefabInstanceComponent>([&](auto& c) { c.Source = source; });
                     m_Scene.UpdatePrefabs();
                     for (auto child : m_Scene.GetChildren(e))
@@ -1358,6 +1430,7 @@ namespace Kans
         for (const auto& tr : data.Transforms)
             if (auto e = entity(tr.Binding))
             {
+                m_State->Entities.at(e.GetUUID()).Moved = true;
                 if (tr.SimulationBake && e.HasComponent<RigidBodyComponent>() &&
                     !m_State->OriginalBodies.count(e.GetUUID()))
                 {
@@ -1406,6 +1479,7 @@ namespace Kans
                 auto& base = m_State->Entities.at(e.GetUUID()).MultiParentConstraint;
                 if (!base)
                     continue;
+                m_State->Entities.at(e.GetUUID()).Spaced = true;
                 auto c = SpaceBase(e, *base);
                 for (size_t i = 0; i < track.Keys.size(); ++i)
                 {
@@ -1450,12 +1524,13 @@ namespace Kans
             {
                 bool active =
                     std::any_of(tr.Ranges.begin(), tr.Ranges.end(), [&](const auto& r) { return r.Contains(t, m_Source->GetData().Length); });
+                m_State->Entities.at(e.GetUUID()).Activated = true;
                 m_Scene.SetEntityActive(e, active);
             }
         // Legacy RGB channel tracks decompose radiance into colour and magnitude.
         // Reusing last frame's decomposition accumulates rounding in untouched channels.
-        // Start light tracks from the captured component and capture every property base
-        // before writing any track, so seeks and forward playback give identical values.
+        // Only legacy conversions need an emission reset. Modern properties retain
+        // independent baselines, including individual colour channels.
         auto lightPath = [](const std::string& path) {
             return path.rfind("Light.", 0) == 0 || path.rfind("PointLight.", 0) == 0 ||
                    path.rfind("DirLight.", 0) == 0 || path.rfind("SpotLight.", 0) == 0 ||
@@ -1463,27 +1538,20 @@ namespace Kans
         };
         {
             KANS_PROFILE_SCOPE("Evaluate timeline properties");
-            auto& restoredLights = m_State->RestoredLights;
-            restoredLights.clear();
             for (const auto& tr : data.Properties)
-                if (lightPath(tr.Path))
-                    if (auto e = entity(tr.Binding); e)
+                if (tr.Path.rfind("Light.", 0) == 0 || tr.Path.find("_Intensity") != std::string::npos)
+                    if (auto e = entity(tr.Binding))
                     {
-                        const auto id = e.GetUUID();
-                        if (std::find(restoredLights.begin(), restoredLights.end(), id) != restoredLights.end())
-                            continue;
-                        restoredLights.push_back(id);
-                        if (auto captured = m_State->Entities.find(e.GetUUID()); captured != m_State->Entities.end())
+                        auto& captured = m_State->Entities.at(e.GetUUID());
+                        if (tr.Path.rfind("DirLight.", 0) != 0 && e.HasComponent<PointLightComponent>())
                         {
-                            if (captured->second.Point)
-                                e.SetComponent<PointLightComponent>(*captured->second.Point);
-                            if (captured->second.Directional)
-                                e.SetComponent<DirLightComponent>(*captured->second.Directional);
-                            if (captured->second.Spot)
-                                e.SetComponent<SpotLightComponent>(*captured->second.Spot);
-                            if (captured->second.Area)
-                                e.SetComponent<AreaLightComponent>(*captured->second.Area);
+                            if (!captured.Point)
+                                captured.Point = e.GetComponent<PointLightComponent>();
                         }
+                        else if (tr.Path.rfind("PointLight.", 0) != 0 && e.HasComponent<DirLightComponent>() &&
+                                 !captured.Directional)
+                            captured.Directional = e.GetComponent<DirLightComponent>();
+                        captured.RestoreEmission(e);
                     }
             for (const auto& tr : data.Properties)
                 if (lightPath(tr.Path))
@@ -1582,7 +1650,19 @@ namespace Kans
             KANS_PROFILE_SCOPE("Evaluate timeline animations");
             for (const auto& tr : data.Animations)
                 if (auto e = entity(tr.Binding))
+                {
+                    m_State->Entities.at(e.GetUUID()).Posed = true;
                     EvaluateAnimation(tr, e.GetUUID(), t);
+                    auto markJoints = [&](const auto& joints) {
+                        for (auto joint : joints)
+                            if (auto found = m_State->Entities.find(joint); found != m_State->Entities.end())
+                                found->second.Moved = true;
+                    };
+                    if (e.HasComponent<AnimatorComponent>())
+                        markJoints(e.GetComponent<AnimatorComponent>().JointEntities);
+                    else if (e.HasComponent<ModelPoseComponent>())
+                        markJoints(e.GetComponent<ModelPoseComponent>().JointEntities);
+                }
         }
         if (!m_Scene.m_DeferIK)
         {
@@ -1617,16 +1697,15 @@ namespace Kans
                     Fail("camera cut target is not a camera ", cut.Binding, &cut);
                     continue;
                 }
-                for (const auto& [id, primary] : m_State->Cameras)
-                    if (auto e = m_Scene.GetEntityByUUID(id); e && e.HasComponent<CameraComponent>())
-                        e.GetComponent<CameraComponent>().Primary = false;
-                for (const auto& [b, id] : m_Spawned)
-                    if (auto e = m_Scene.GetEntityByUUID(id); e && e.HasComponent<CameraComponent>())
-                        e.GetComponent<CameraComponent>().Primary = false;
-                target.GetComponent<CameraComponent>().Primary = true;
+                for (auto handle : m_Scene.m_Registry.view<CameraComponent, IDComponent>())
+                {
+                    Entity camera {handle, &m_Scene};
+                    auto&  primary = camera.GetComponent<CameraComponent>().Primary;
+                    m_State->Cameras.emplace(camera.GetUUID(), primary);
+                    primary = camera == target;
+                }
             }
-        // Child layers capture after the parent and unwind in reverse on the next sample.
-        // Thus a child cut wins while active and gaps expose the current parent cut.
+        // Children take precedence over parent cuts while their shot is active.
         for (size_t i = 0; i < m_Children.size(); ++i)
         {
             auto& child   = *m_Children[i];
@@ -1719,6 +1798,7 @@ namespace Kans
                 auto& c = target.GetComponent<GeometryCacheComponent>();
                 if (!c.Timeline)
                     continue;
+                m_State->Entities.at(target.GetUUID()).Geometry = true;
                 if (!c.Runtime)
                     c.Runtime = CreateRef<GeometryPlayback>();
                 GeometrySettings settings = c;
@@ -1758,7 +1838,7 @@ namespace Kans
         if (!CaptureBoundState())
             return false;
         m_Playing = true;
-        if (!Evaluate(m_Time))
+        if (!m_Entered && !Evaluate(m_Time))
         {
             m_Playing = false;
             return false;
@@ -1906,16 +1986,9 @@ namespace Kans
             RemoveSpawned();
             if (m_State)
             {
+                m_State->ReleaseSimulation(m_Scene);
                 m_State->ReleaseParticles(m_Scene);
-                for (const auto& [id, base] : m_State->Bases)
-                    if (auto e = m_Scene.GetEntityByUUID(id); e && e.HasComponent<AnimatorComponent>())
-                    {
-                        auto& a = e.GetComponent<AnimatorComponent>();
-                        if (a.Player)
-                            for (const auto& s : a.Player->GetActions())
-                                if (!s.Slot.empty())
-                                    a.Player->ClearTimelinePose(s.Slot);
-                    }
+                m_State->ReleaseSlots(m_Scene);
             }
             m_State.reset();
         }
@@ -1927,80 +2000,117 @@ namespace Kans
     }
     void TimelinePlayer::CrossEvents(double from, double to, bool includeZero)
     {
-        if (to < from)
+        if (to < from || !m_State)
             return;
-        // Cross (from,to] in local time, splitting every repeat even on a large seek.
-        // Include the trimmed entry marker once on entering each pass. Evaluate stays silent.
-        auto& data = m_Source->GetData();
-        auto& root = m_Root ? *m_Root : *this;
-        from       = from < 0 ? -1 : TimelineMap(data.Warp, from);
-        to         = std::clamp(TimelineMap(data.Warp, to), 0., data.Length);
-        for (size_t i = 0; i < m_Children.size() && root.m_Playing; ++i)
+        struct Crossing
         {
-            auto& s = data.Subsequences[i];
-            if (to < s.Start || from >= s.End || (from == to && !includeZero))
-                continue;
-            auto&  child = *m_Children[i];
-            double span  = (s.TrimOut ? s.TrimOut : child.m_Source->GetData().Length) - s.TrimIn;
-            double a = s.Elapsed(from), b = s.Elapsed(to);
-            double pass = std::floor(a / span);
-            for (; root.m_Playing && (!s.Loops || pass < s.Loops); ++pass)
+            double        Time;
+            TimelineEvent Event;
+            UUID          Target;
+        };
+        // Warps are validated monotone. Find the first input that reaches a marker,
+        // including a marker on a plateau. Straight sections need no inversion.
+        auto inverse = [](const TimelineCurve& warp, double value, double end) {
+            if (warp.Keys.empty())
+                return value;
+            double left = 0, right = end;
+            if (value <= TimelineMap(warp, left))
+                return left;
+            for (;;)
             {
-                double start = pass * span;
-                bool   entry = from < s.Start || start > a || (includeZero && from == s.Start);
-                if (entry)
-                    child.m_Fired.clear();
-                child.CrossEvents(s.TrimIn + std::max(0.0, a - start), s.TrimIn + std::min(span, b - start), entry);
-                if (!root.m_Playing)
-                    return; // A callback may stop the host and destroy its child players.
-                double next = (pass + 1) * span;
-                if (next > b || (next == b && to >= s.End) || next <= start)
-                    break;
+                double middle = left + (right - left) / 2;
+                if (middle == left || middle == right)
+                    return right;
+                if (TimelineMap(warp, middle) < value)
+                    left = middle;
+                else
+                    right = middle;
             }
-        }
-        const auto& events = data.Events;
-        for (size_t i = 0; i < events.size(); ++i)
-        {
-            const auto e = events[i];
-            if ((e.Time > from || (includeZero && e.Time == (from < 0 ? 0 : from))) && e.Time <= to &&
-                m_Fired.insert(i).second)
+        };
+        std::vector<Crossing>    pending;
+        TimelineBoundState::Pass path;
+        auto collect = [&](auto&& self, TimelinePlayer& player, double begin, double end, bool entering) -> void {
+            const auto& data   = player.m_Source->GetData();
+            double      first  = begin < 0 ? -1 : TimelineMap(data.Warp, begin);
+            double      last   = std::clamp(TimelineMap(data.Warp, end), 0., data.Length);
+            size_t      offset = pending.size();
+            for (size_t i = 0; i < data.Events.size(); ++i)
             {
-                auto sinks = root.m_Events;
-                for (const auto& [id, sink] : sinks)
-                    if (root.m_Events.count(id) && sink)
-                        sink(e);
-                if (!root.m_Playing)
-                    return;
-                if (ScriptEngine::GetSceneContext() == &m_Scene)
-                {
-                    UUID target = 0;
-                    if (auto c = Component())
-                    {
-                        auto found = c->Bindings.find(e.Binding);
-                        if (found != c->Bindings.end())
-                            target = found->second;
-                    }
-                    if (auto found = m_Spawned.find(e.Binding); found != m_Spawned.end())
+                const auto& event = data.Events[i];
+                if (event.Time > last || event.Time < first || (event.Time == first && !entering))
+                    continue;
+                if (path.empty() ? !m_Fired.insert(i).second : !m_State->NestedEvents.emplace(path, i).second)
+                    continue;
+                UUID target = 0;
+                if (auto component = player.Component())
+                    if (auto found = component->Bindings.find(event.Binding); found != component->Bindings.end())
                         target = found->second;
-                    ScriptTimeline::Queue(m_Owner, target, e, false);
-                }
-                if (!root.m_Playing)
-                    break;
+                if (auto found = player.m_Spawned.find(event.Binding); found != player.m_Spawned.end())
+                    target = found->second;
+                pending.push_back({event.Time, event, target});
             }
+            for (size_t i = 0; i < player.m_Children.size(); ++i)
+            {
+                auto& section = data.Subsequences[i];
+                if (last < section.Start || first >= section.End || (first == last && !entering))
+                    continue;
+                auto&  child = *player.m_Children[i];
+                double span  = (section.TrimOut ? section.TrimOut : child.m_Source->GetData().Length) - section.TrimIn;
+                double a = section.Elapsed(first), b = section.Elapsed(last);
+                for (double pass = std::floor(a / span); !section.Loops || pass < section.Loops; ++pass)
+                {
+                    double start = pass * span;
+                    bool   entry = first < section.Start || start > a || (entering && first == section.Start);
+                    path.emplace_back(i, pass);
+                    size_t base = pending.size();
+                    self(self,
+                         child,
+                         section.TrimIn + std::max(0., a - start),
+                         section.TrimIn + std::min(span, b - start),
+                         entry);
+                    path.pop_back();
+                    for (size_t j = base; j < pending.size(); ++j)
+                    {
+                        double elapsed  = (start + (pending[j].Time - section.TrimIn)) / section.Rate;
+                        pending[j].Time = section.Start + inverse(section.Warp, elapsed, section.End - section.Start);
+                    }
+                    double next = (pass + 1) * span;
+                    if (next > b || (next == b && last >= section.End) || next <= start)
+                        break;
+                }
+            }
+            if (!path.empty())
+                for (size_t j = offset; j < pending.size(); ++j)
+                    pending[j].Time = inverse(data.Warp, pending[j].Time, data.Length);
+        };
+        collect(collect, *this, from, to, includeZero);
+        std::stable_sort(
+            pending.begin(), pending.end(), [](const Crossing& a, const Crossing& b) { return a.Time < b.Time; });
+        // Callbacks may stop the player and destroy the entire child tree.
+        for (const auto& crossing : pending)
+        {
+            auto sinks = m_Events;
+            for (const auto& [id, sink] : sinks)
+                if (m_Events.count(id) && sink)
+                    sink(crossing.Event);
+            if (!m_Playing)
+                return;
+            if (ScriptEngine::GetSceneContext() == &m_Scene)
+                ScriptTimeline::Queue(m_Owner, crossing.Target, crossing.Event, false);
         }
     }
     bool TimelinePlayer::Seek(double time)
     {
         if (!std::isfinite(time) || !m_Source)
             return false;
-        ResetBoundSecondaryMotion(m_Scene, Component(), &m_Source->GetData(), m_Spawned);
         double to = std::clamp(time, 0.0, m_Source->GetData().Length), from = m_Time;
         if (!Evaluate(to))
             return false;
         m_Time = to;
         if (const auto* c = Component(); c && c->ClockSource == TimelineClockSource::MusicSet)
             if (auto* music = m_Scene.GetMusicSetPlayer(m_Scene.GetEntityByUUID(m_Owner)))
-                music->SeekSeconds(std::max(0.0, to - c->AudioOffset));
+                if (music->SeekSeconds(std::max(0.0, to - c->AudioOffset)))
+                    m_State->MusicClock = to;
         UpdateAudio(true);
         // Per pass dedup survives backward seeks: rewinding alone does not rearm a marker.
         if (m_Playing && to > from)
@@ -2013,25 +2123,12 @@ namespace Kans
     {
         if (m_Completed)
             return;
-        m_Audio.reset();
-        m_Playing   = false;
+        const double end   = m_Time;
+        auto         fired = std::move(m_Fired);
+        Stop();
+        m_Fired     = std::move(fired);
+        m_Time      = end;
         m_Completed = true;
-        for (auto& child : m_Children)
-            child->Pause();
-        if (Component() && Component()->WrapMode == TimelineWrapMode::Reset)
-        {
-            double end = m_Time;
-            RestoreBoundState();
-            m_Time      = end;
-            m_Completed = true;
-        }
-        else
-        {
-            RestoreCameras();
-            RemoveSpawned();
-            if (m_State)
-                m_State->ReleaseParticles(m_Scene);
-        }
         if (ScriptEngine::GetSceneContext() == &m_Scene)
             ScriptTimeline::Queue(m_Owner, 0, {}, true);
         auto sinks = m_Finished;
@@ -2054,7 +2151,7 @@ namespace Kans
         }
         const auto evaluate = [&](double time) {
             if (m_State)
-                m_State->LiveAdvance = m_Source->GetData().Warp.Keys.empty() && m_Children.empty();
+                m_State->LiveAdvance = true;
             const bool evaluated = Evaluate(time);
             if (m_State)
                 m_State->LiveAdvance = false;
@@ -2075,7 +2172,25 @@ namespace Kans
             else if (c->ClockSource == TimelineClockSource::MusicSet)
                 if (const auto* music = m_Scene.GetMusicSetPlayer(m_Scene.GetEntityByUUID(m_Owner)))
                     if (auto position = music->GetPosition())
-                        clock = position->Seconds + c->AudioOffset;
+                    {
+                        const double target = std::max(0., position->Seconds + c->AudioOffset);
+                        if (c->Loop && m_State)
+                        {
+                            auto& previous = m_State->MusicClock;
+                            if (previous && target < *previous)
+                            {
+                                previous = target;
+                                m_Time   = std::fmod(target, length);
+                                if (evaluate(m_Time))
+                                    UpdateAudio(true);
+                                return;
+                            }
+                            remaining = target - previous.value_or(m_Time);
+                            previous  = target;
+                        }
+                        else
+                            clock = target;
+                    }
         }
         if (clock)
         {
@@ -2100,6 +2215,7 @@ namespace Kans
                 wrapped   = true;
                 remaining = std::fmod(remaining, length);
                 m_Fired.clear();
+                m_State->NestedEvents.clear();
                 if (remaining == 0)
                     break;
             }
@@ -2123,6 +2239,7 @@ namespace Kans
                 }
                 m_Time = 0;
                 m_Fired.clear();
+                m_State->NestedEvents.clear();
                 if (!evaluate(0))
                     return;
                 wrapped = true;

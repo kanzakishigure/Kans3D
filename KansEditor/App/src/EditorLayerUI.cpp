@@ -1,5 +1,6 @@
 #include <imgui.h>
 #include <imgui_internal.h>
+#include "Panels/PanelFocus.h"
 #include <cstring>
 #include <glm/gtc/constants.hpp>
 #include <glm/gtc/type_ptr.hpp>
@@ -40,6 +41,9 @@ namespace Kans
     void EditorLayer::RegisterPanels()
     {
         m_Panels.SetCloseHandler([this](const std::string& id, std::function<void()> close) {
+            // Discard can close a deleted document while its prompt is still resolving.
+            if (id == PanelID::Timeline && !m_TimelinePanel.HasChanges())
+                return close();
             ConfirmDocuments("closing this panel", std::move(close), id, true);
         });
         m_AudioMixerPanel.SetConfirmSwitch([this](std::function<void()> open) {
@@ -357,7 +361,9 @@ namespace Kans
         }
         // The scene's panels (none in its layout while an asset tab shows: the viewport does not render), or the asset
         // tab's.
+        auto* previousFocus = GImGui->NavWindow;
         m_MajorTabs.DrawPanels(m_Panels, dockspace);
+        RevealFocusedPanel(m_Panels, previousFocus);
         m_ContentBrowserPanel.DrawDragTooltip();
         DrawPlayWindow();
         DrawProjectBrowser();
@@ -821,7 +827,7 @@ namespace Kans
     {
         if (!m_Play.IsActive() && !FinishClothPaint())
             return;
-        m_TimelinePanel.StopPreview(); // Play starts from the scene as saved, not a previewed frame.
+        m_TimelinePanel.StopPreview();
         m_AudioPreview.Stop();         // The scene's own sources take over.
         m_AudioEvents.StopAuditions();
         m_MusicSetPanel.StopPreview();
@@ -844,11 +850,16 @@ namespace Kans
                 });
         }
         const bool starting = !m_Play.IsActive();
-        if (starting)
-            m_TimelinePanel.RememberEditScene(*m_ActiveScene);
+        if (starting && !m_TimelinePanel.RememberEditScene(*m_ActiveScene))
+        {
+            m_Panels.Open(PanelID::Timeline);
+            return Record(AssetError {AssetErrorCode::InvalidData, m_TimelinePanel.GetStatus()});
+        }
         m_Play.Play(*m_ActiveScene);
         if (starting && m_Play.IsActive())
             m_TimelinePanel.PlayStarted();
+        else if (starting)
+            m_TimelinePanel.PlayFailed();
         m_PropertiesPanel.SetPlaying(m_Play.IsActive());
         if (!m_Play.IsActive() && !m_Play.GetLastUpdateError().empty())
             m_PlayErrorNotification = true;

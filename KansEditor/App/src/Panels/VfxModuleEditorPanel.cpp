@@ -1,4 +1,5 @@
 #include "../CaptureControls.h"
+#include "Panels/PanelFocus.h"
 #include "../CaptureControls.h"
 #include "VfxModuleEditorPanel.h"
 #include <imgui.h>
@@ -574,7 +575,7 @@ namespace Kans
             const ImVec2 origin = {m_Canvas.GetView().Origin.x, m_Canvas.GetView().Origin.y};
             if (ImGui::BeginDragDropTargetCustom({origin, {origin.x + size.x, origin.y + size.y}}, ImGui::GetID("##graphdrop")))
             {
-                if (const ImGuiPayload* payload = ImGui::AcceptDragDropPayload("KANS_VFX_PARAMETER"))
+                if (const ImGuiPayload* payload = Kans::AcceptPanelDrop("KANS_VFX_PARAMETER"))
                 {
                     const std::string name(static_cast<const char*>(payload->Data), size_t(payload->DataSize));
                     for (const auto& p : Parameters(m_Document.Data()))

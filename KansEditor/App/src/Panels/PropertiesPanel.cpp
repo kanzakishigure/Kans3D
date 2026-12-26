@@ -1,4 +1,5 @@
 #include "KansEditorCore/EntityNames.h"
+#include "Panels/PanelFocus.h"
 #include "KansEditorCore/SceneOperations.h"
 #include "UI/AssetChoiceRow.h"
 #include "UI/NormalMapWarning.h"
@@ -69,7 +70,7 @@ namespace Kans
             if (file.extension() == ".cs" &&
                 ImGui::BeginDragDropTargetCustom(ImGui::GetCurrentWindow()->InnerRect, ImGui::GetID("##ScriptDrop")))
             {
-                if (ImGui::AcceptDragDropPayload("asset_payload"))
+                if (Kans::AcceptPanelDrop("asset_payload"))
                     DropScript(file);
                 ImGui::EndDragDropTarget();
             }
@@ -478,7 +479,7 @@ namespace Kans
         // Accept a source file dragged from the content browser.
         if (ImGui::BeginDragDropTarget())
         {
-            if (const auto* payload = ImGui::AcceptDragDropPayload("asset_payload"))
+            if (const auto* payload = Kans::AcceptPanelDrop("asset_payload"))
                 if (const AssetID dropped = ChoiceFor(std::filesystem::u8path(std::string(
                                                           static_cast<const char*>(payload->Data), payload->DataSize)),
                                                       type);
@@ -653,7 +654,7 @@ namespace Kans
         {
             const auto file =
                 std::filesystem::u8path(std::string(static_cast<const char*>(dragged->Data), dragged->DataSize));
-            if (file.extension() == ".material" && ImGui::AcceptDragDropPayload("asset_payload"))
+            if (file.extension() == ".material" && Kans::AcceptPanelDrop("asset_payload"))
             {
                 dropped = ChoiceFor(file, AssetType::Material);
                 AssetChoiceImport::Get().Use(dropped);

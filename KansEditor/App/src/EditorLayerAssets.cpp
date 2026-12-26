@@ -2068,6 +2068,8 @@ namespace Kans
                                  },
                                  [this] {
                                      m_TimelinePanel.DiscardChanges();
+                                     if (!m_TimelinePanel.IsLoaded())
+                                         m_Panels.Close(PanelID::Timeline);
                                      return true;
                                  }});
         }

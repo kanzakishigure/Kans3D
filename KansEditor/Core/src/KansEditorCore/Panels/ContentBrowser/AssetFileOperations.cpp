@@ -256,12 +256,17 @@ namespace Kans::Browser
                         const auto type = it->symlink_status(error);
                         if (error)
                             return failed(child);
-                        if (fs::is_symlink(type))
+                        if (fs::is_symlink(type)
+#ifdef _MSC_VER
+                            || type.type() == fs::file_type::junction
+#endif
+                        )
                         {
-                            error = std::make_error_code(std::errc::operation_not_supported);
-                            return failed(child);
+                            it.disable_recursion_pending();
+                            if (SkippedLink)
+                                SkippedLink(child);
                         }
-                        if (fs::is_directory(type))
+                        else if (fs::is_directory(type))
                         {
                             if (!fs::create_directory(destination, error))
                             {

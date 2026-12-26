@@ -1,4 +1,5 @@
 #include "HierarchyPanel.h"
+#include "Panels/PanelFocus.h"
 #include <imgui.h>
 #include <imgui_internal.h>
 #include <algorithm>
@@ -684,7 +685,7 @@ namespace Kans
                 place = DropPlace::After;
         }
         const ImGuiDragDropFlags flags = ImGuiDragDropFlags_AcceptBeforeDelivery | ImGuiDragDropFlags_AcceptNoDrawDefaultRect;
-        if (const auto* payload = ImGui::AcceptDragDropPayload(EntityPayload, flags))
+        if (const auto* payload = Kans::AcceptPanelDrop(EntityPayload, flags))
         {
             Entity dragged = m_Scene->GetEntityByUUID(UUID(*static_cast<const uint64_t*>(payload->Data)));
             // An entity cannot move into (or next to an entity inside) its own subtree, a prefab part not at all.
@@ -710,7 +711,7 @@ namespace Kans
                 Move(dragged, target, place);
         }
         // Files from the content browser (e.g. models to place).
-        if (const auto* payload = ImGui::AcceptDragDropPayload("asset_payload"))
+        if (const auto* payload = Kans::AcceptPanelDrop("asset_payload"))
             if (m_FileDrop)
                 m_FileDrop(std::filesystem::u8path(std::string(static_cast<const char*>(payload->Data),
                                                                size_t(payload->DataSize))),
