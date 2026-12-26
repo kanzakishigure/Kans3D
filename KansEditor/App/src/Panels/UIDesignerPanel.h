@@ -26,6 +26,7 @@ namespace Kans
     class UIDesignerPanel : public AssetEditorDocument
     {
     public:
+        static constexpr const char* AnimationsPanel = "UIDesigner.Animations";
         static constexpr const char* PalettePanel    = "UIDesigner.Palette";
         static constexpr const char* WidgetTreePanel = "UIDesigner.Hierarchy";
         static constexpr const char* DesignerPanel   = "UIDesigner.Designer";
@@ -113,6 +114,11 @@ namespace Kans
         void     Select(uint64_t id) { m_Selected = id; }
         uint64_t Selected() const { return m_Selected; }
         bool     DeleteSelected();
+        bool     SelectAnimation(const std::string& name);
+        bool     RenameAnimation(const std::string& name);
+        void     SeekAnimation(double seconds);
+        void     SetRecording(bool record) { m_Recording = record; }
+        void     KeyProperty(const std::string&, glm::vec4 value);
         // A widget with everything below it. The copy goes next to the selected widget (to the root without one), gets
         // a free name there and is selected. What was copied can be pasted into every open document.
         bool     CopySelected() const;
@@ -165,7 +171,7 @@ namespace Kans
         size_t RedoDepth() const { return m_RedoStack.size(); }
 
     private:
-        uint64_t Insert(UIWidget widget);
+        uint64_t Insert(UIWidget widget, bool copyTracks);
         // Ctrl+C, X, V and D of the canvas and of the widget tree.
         void HandleClipboardKeys();
         UIWidget* Find(uint64_t id, std::vector<UIWidget>** siblings = nullptr, UIWidget** parent = nullptr);
@@ -194,6 +200,22 @@ namespace Kans
         void                   UpdatePreview(float zoom);
         ImVec2                 ToScreen(glm::vec2 canvas) const;
         void                   DrawDetails();
+        void                   DrawAnimations();
+        bool                   AnimationChoice(const char* label, std::string& name);
+        UIAnimation*           SelectedAnimation();
+        void                   RemoveAnimation();
+        void                   ReplaceTrigger(const std::string& name);
+        void                   KeyButton(const char* property, glm::vec4 value);
+        std::string            m_Animation, m_Rename;
+        ImVec2                 m_BoxStart {};
+        bool                   m_SelectingKeys = false;
+        std::optional<double> m_DragKeyTime;
+        void                   DrawAnimationKeys(UIAnimation&, ImVec2, float, float, float);
+        double                 m_AnimationTime = 0;
+        size_t                 m_TrackIndex = 0, m_KeyIndex = 0;
+        bool                   m_Recording = false, m_Playing = false, m_Sampling = false, m_ShowCurve = false;
+        std::vector<std::pair<size_t, size_t>>      m_KeySelection;
+        std::vector<std::pair<size_t, TimelineKey>> m_CopiedKeys;
         void                   DrawAnchorPresets();
         void                   DrawProperties(UIWidget& w);
         bool                   AssetCombo(const char* label, AssetType type, std::string& value, bool reset = false);

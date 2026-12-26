@@ -513,6 +513,15 @@ namespace Kans
                 if (type == "openAssetEditor")
                 {
                     LayoutAsset(s, path);
+                    if (s.contains("animation"))
+                    {
+                        auto* designer = e.m_UIDesigner.Find(path);
+                        const auto name = s.at("animation").get<std::string>();
+                        if (!designer || !designer->SelectAnimation(name))
+                            throw std::runtime_error("Missing UI animation " + name);
+                        designer->SeekAnimation(s.value("seconds", 0.0));
+                        Frame(2);
+                    }
                     if (s.contains("widgetID"))
                     {
                         auto* designer = e.m_UIDesigner.Find(path);

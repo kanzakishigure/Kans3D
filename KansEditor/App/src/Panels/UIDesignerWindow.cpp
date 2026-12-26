@@ -18,11 +18,12 @@ namespace Kans
             {UIDesignerPanel::PalettePanel, "Palette", ICON_FA_SHAPES, PanelDock::Left, true, 0},
             tree,
             {UIDesignerPanel::DesignerPanel, "Designer", ICON_FA_DESKTOP, PanelDock::Center, false, fixed},
+            {UIDesignerPanel::AnimationsPanel, "Animations", ICON_FA_PLAY, PanelDock::Bottom, true, 0},
             {UIDesignerPanel::DetailsPanel, "Details", ICON_FA_SLIDERS, PanelDock::Right, true, 0},
         };
         config.LeftShare   = 0.2f;
         config.RightShare  = 0.26f;
-        config.BottomShare = 0.0f;
+        config.BottomShare = 0.28f;
         return config;
     }
 

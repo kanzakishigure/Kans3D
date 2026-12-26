@@ -145,6 +145,7 @@ namespace Kans
         };
         prefix(w);
         nodes.push_back(std::move(w));
+        RebindAnimations();
         BindStyles();
         ++m_RenderRevision;
         if (parent)
@@ -172,6 +173,7 @@ namespace Kans
                     if (at != i)
                         survivors.push_back(std::move(*at));
                 nodes = std::move(survivors);
+                RebindAnimations();
                 ++m_RenderRevision;
                 if (parent)
                     Invalidate(parentPath);
@@ -360,6 +362,7 @@ namespace Kans
 
     void UIInstance::Tick(float seconds, const std::string& hover, const std::string& press, const std::string& focus)
     {
+        AdvanceAnimations(seconds);
         UpdateInteraction(seconds, hover, press, focus, false, nullptr);
     }
     UIShape UIShape::Read(const YAML::Node& properties, const YAML::Node& state)
@@ -445,6 +448,8 @@ namespace Kans
                         const bool initial = w.VisualState.empty();
                         if (w.VisualState != state)
                             w.VisualState = state;
+                        if (entered && !snap && !retain && m_Shown && !m_Placements.empty())
+                            StateAnimation(w);
                         const auto& owner = inherited ? *control : w;
                         const auto style = owner.StyleID.IsValid() ? m_Styles.at(owner.StyleID) : nullptr;
                         const auto project = owner.ProjectID.IsValid() ? m_Styles.at(owner.ProjectID) : nullptr;

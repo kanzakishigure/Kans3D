@@ -86,7 +86,7 @@ namespace Kans
                                  0,
                                  nullptr,
                                  OPEN_EXISTING,
-                                 SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                                 FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                                  nullptr);
             if (h == Invalid && GetLastError() == ERROR_PIPE_BUSY)
             {
@@ -96,7 +96,7 @@ namespace Kans
                                 0,
                                 nullptr,
                                 OPEN_EXISTING,
-                                SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
+                                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION,
                                 nullptr);
                 if (h == Invalid)
                     throw std::runtime_error("Editor busy");
@@ -104,7 +104,7 @@ namespace Kans
             if (h == Invalid && GetLastError() != ERROR_FILE_NOT_FOUND)
                 throw std::runtime_error("Cannot open editor pipe (Windows error " + std::to_string(GetLastError()) +
                                          ")");
-            DWORD mode = PIPE_NOWAIT;
+            DWORD mode = PIPE_WAIT;
             if (h != Invalid && !SetNamedPipeHandleState(h, &mode, nullptr, nullptr))
             {
                 Close(h);
@@ -482,11 +482,40 @@ namespace Kans
                             op == "open" || op == "save" || op == "delete" || op == "batch" ? 65 :
                             op == "wait" || op == "watch" ? 40 : op == "capture" || op == "play_start" ? 30 : 10;
         const auto deadline = Clock::now() + std::chrono::seconds(seconds);
-        auto transfer = [&](char* ptr, size_t length, bool writing) {
+        auto       transfer = [&](char* ptr, size_t length, bool writing) {
+#ifndef _WIN32
             auto spinUntil = Clock::now() + std::chrono::microseconds(400);
+#endif
             while (Clock::now() < deadline)
             {
+#ifdef _WIN32
+                // One outstanding operation per connection. Wake on the reply instead of sleeping
+                // through the editor's short window for processing a second request this frame.
+                OVERLAPPED operation {};
+                DWORD      count = 0;
+                bool       done  = writing ? WriteFile(Data->Pipe, ptr, DWORD(length), &count, &operation) != 0 :
+                                             ReadFile(Data->Pipe, ptr, DWORD(length), &count, &operation) != 0;
+                if (!done && GetLastError() == ERROR_IO_PENDING)
+                {
+                    const auto remaining = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+                    const auto wait      = remaining.count() > 0 ?
+                                               WaitForSingleObject(Data->Pipe, DWORD(remaining.count())) :
+                                               WAIT_TIMEOUT;
+                    if (wait != WAIT_OBJECT_0)
+                    {
+                        // The kernel must release the stack buffer before we leave this scope.
+                        CancelIoEx(Data->Pipe, &operation);
+                        GetOverlappedResult(Data->Pipe, &operation, &count, TRUE);
+                        if (wait == WAIT_TIMEOUT)
+                            break;
+                    }
+                    else
+                        done = GetOverlappedResult(Data->Pipe, &operation, &count, FALSE) != 0;
+                }
+                int n = done && count ? int(count) : -1;
+#else
                 int n = Transfer(Data->Pipe, ptr, length, writing);
+#endif
                 if (n > 0)
                     return size_t(n);
                 if (n < 0)
@@ -495,10 +524,12 @@ namespace Kans
                     Data->Pipe = Invalid;
                     throw std::runtime_error("Editor closed or rejected " + op);
                 }
+#ifndef _WIN32
                 if (Clock::now() >= spinUntil)
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 else
                     std::this_thread::yield();
+#endif
             }
             Close(Data->Pipe);
             Data->Pipe = Invalid;

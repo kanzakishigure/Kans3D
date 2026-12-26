@@ -31,7 +31,8 @@ namespace Kans
                 v |= uint32_t(p[at + i]) << (i * 8);
             return v;
         };
-        if (u(0) != 0x4249554b || u(4) != UIProductVersion || u(8) != uint32_t(AssetType::UI) || u(12) != size - 16)
+        if (u(0) != 0x4249554b || (u(4) != 1 && u(4) != UIProductVersion) || u(8) != uint32_t(AssetType::UI) ||
+            u(12) != size - 16)
             return AssetError {AssetErrorCode::InvalidData, "Invalid or unsupported UI Product header/version"};
         return ParseUISource(p + 16, size - 16);
     }

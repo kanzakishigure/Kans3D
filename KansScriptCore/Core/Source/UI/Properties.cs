@@ -1,6 +1,8 @@
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Kans.Interop;
 
 namespace Kans
@@ -101,6 +103,21 @@ namespace Kans
         public bool Visible { get => Read("Visible").Integer != 0; set => Write("Visible", new() { Integer = value ? 1 : 0 }); }
         public int SortOrder { get => (int)Read("SortOrder").Integer; set => Write("SortOrder", new() { Integer = value }); }
         public UIWidget? Root => UIWidget.Resolve(Entity.ID, Screen, "");
+        public bool PlayAnimation(string name) => Root?.PlayAnimation(name) ?? false;
+        public bool StopAnimation(string name) => Root?.StopAnimation(name) ?? false;
+        public bool IsAnimationPlaying(string name) => Root?.IsAnimationPlaying(name) ?? false;
+        public Task<bool> PlayAnimationAsync(string name, CancellationToken token = default) =>
+            Root?.PlayAnimationAsync(name, token) ?? Task.FromResult(false);
+        public Task<bool> OpenAsync(CancellationToken token = default)
+        {
+            Visible = true;
+            return Root?.RunAnimation(4, "", token) ?? Task.FromResult(false);
+        }
+        public Task<bool> CloseAsync(CancellationToken token = default)
+        {
+            Visible = false;
+            return Root?.RunAnimation(5, "", token) ?? Task.FromResult(false);
+        }
     }
     public enum UIScreenMode
     {

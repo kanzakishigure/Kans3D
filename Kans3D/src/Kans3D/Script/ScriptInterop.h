@@ -14,7 +14,7 @@
 namespace Kans::Scripting
 {
     // Native and managed tables must change together.
-    constexpr uint32_t ApiVersion = 20;
+    constexpr uint32_t ApiVersion = 21;
     enum class ComponentType : uint32_t
     {
 #define KANS_COMPONENT(id, name) name = id,
@@ -169,6 +169,7 @@ namespace Kans::Scripting
         int32_t(KANS_SCRIPT_CALL* LoadScene)(const char*) = nullptr;
         int32_t(KANS_SCRIPT_CALL* AudioCommand)(uint64_t, int32_t, AudioCommandData*) = nullptr;
         uint64_t(KANS_SCRIPT_CALL* SceneCall)(uint32_t, uint64_t, uint64_t, const char*, void*, int32_t) = nullptr;
+        int32_t(KANS_SCRIPT_CALL* UIAnimationCommand)(int32_t, const WidgetAddress*, const char*, uint64_t*) = nullptr;
     };
     struct ManagedApi
     {
@@ -199,6 +200,6 @@ namespace Kans::Scripting
     static_assert(sizeof(Vector3) == 12);
     static_assert(sizeof(Value) == 24);
     static_assert(sizeof(UIEventData) == 64);
-    static_assert(sizeof(NativeApi) == 8 + 27 * sizeof(void*));
+    static_assert(sizeof(NativeApi) == 8 + 28 * sizeof(void*));
     static_assert(sizeof(ManagedApi) == 8 + 21 * sizeof(void*));
 } // namespace Kans::Scripting

@@ -279,6 +279,26 @@ namespace Kans
         }
         return {start, binding.Lifetime.End == 0 ? d.Length : binding.Lifetime.End};
     }
+    bool ValidateTimelineCurve(const TimelineCurve& c, double length, unsigned width)
+    {
+        auto valid = [width](glm::vec4 v) {
+            for (unsigned i = 0; i < 4; ++i)
+                if (!std::isfinite(v[i]) || (i >= width && v[i] != 0))
+                    return false;
+            return true;
+        };
+        if (c.Keys.size() > 1000000)
+            return false;
+        double prev = -1;
+        for (const auto& k : c.Keys)
+        {
+            if (!std::isfinite(k.Time) || k.Time < 0 || k.Time > length || k.Time <= prev || !valid(k.Value) ||
+                !valid(k.InTangent) || !valid(k.OutTangent) || unsigned(k.Interpolation) > 2)
+                return false;
+            prev = k.Time;
+        }
+        return true;
+    }
     AnimationValidation ValidateTimeline(const TimelineData& d)
     {
         auto error = [](std::string text) -> AnimationValidation {
@@ -334,17 +354,7 @@ namespace Kans
         }
         auto known = [&](const auto& t) { return ids.count(t.Binding) != 0; };
         auto curve = [&](const TimelineCurve& c, bool normalized = false) {
-            if (c.Keys.size() > 1000000)
-                return false;
-            double prev = -1;
-            for (const auto& k : c.Keys)
-            {
-                if (!std::isfinite(k.Time) || k.Time < 0 || k.Time > (normalized ? 1.0 : d.Length) || k.Time <= prev ||
-                    !finite(k.Value) || !finite(k.InTangent) || !finite(k.OutTangent) || unsigned(k.Interpolation) > 2)
-                    return false;
-                prev = k.Time;
-            }
-            return true;
+            return ValidateTimelineCurve(c, normalized ? 1.0 : d.Length);
         };
         auto warp = [&](const TimelineCurve& w) {
             if (!curve(w))
@@ -598,7 +608,7 @@ namespace Kans
             if (n && (!n.IsSequence() || n.size() > 1000000))
                 throw std::runtime_error("Timeline: invalid sequence");
         }
-        TimelineCurve Curve(const YAML::Node& n)
+        TimelineCurve Curve(const YAML::Node& n, unsigned width = 0)
         {
             TimelineCurve c;
             Sequence(n);
@@ -606,6 +616,11 @@ namespace Kans
                 return c;
             for (const auto& v : n)
             {
+                if (width)
+                    for (const char* field : {"Value", "InTangent", "OutTangent"})
+                        if (const YAML::Node lanes = v[field];
+                            lanes && lanes.IsSequence() && lanes.size() != width && lanes.size() != 4)
+                            throw std::runtime_error("Timeline: wrong key width");
                 if (!v["Value"])
                     throw std::runtime_error("Timeline: key Value is required");
                 TimelineKey k;
@@ -639,6 +654,8 @@ namespace Kans
             return id;
         }
     } // namespace
+    YAML::Node    EncodeTimelineCurve(const TimelineCurve& curve) { return Curve(curve); }
+    TimelineCurve DecodeTimelineCurve(const YAML::Node& node, unsigned width) { return Curve(node, width); }
     YAML::Node EncodeTimelineNode(const TimelineData& d)
     {
         Valid(d);

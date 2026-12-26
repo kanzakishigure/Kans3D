@@ -44,9 +44,24 @@ namespace Kans
         bool StateTexture = false;
     };
     struct ShaderData;
+    struct UIAnimationPose
+    {
+        std::optional<glm::vec2> Position, Size, Scale;
+        std::optional<float> Rotation, Opacity;
+        std::optional<glm::vec4> Color, TextColor;
+        Ref<InstanceMaterialParameters> Parameters;
+        UIRect Rect;
+    };
     struct UIRuntimeWidget
     {
         UIWidget Data;
+        Ref<UIAnimationPose> Pose;
+        void ResolveAnimatedRect();
+        const UIRect& EffectiveRect() const { return Pose ? Pose->Rect : Data.Rect; }
+        const Ref<InstanceMaterialParameters>& EffectiveParameters() const
+        {
+            return Pose && Pose->Parameters ? Pose->Parameters : Parameters;
+        }
         YAML::Node Authored {YAML::NodeType::Undefined};
         AssetID StyleID, ProjectID;
         std::map<std::string, UIAppearance> Looks;
@@ -104,6 +119,13 @@ namespace Kans
                                     const std::string& hovered = {},
                                     const std::string& pressed = {},
                                     const std::string& focused = {});
+        bool PlayAnimation(const std::string& name, const std::string& placement = {});
+        bool StopAnimation(const std::string& name, const std::string& placement = {});
+        bool IsAnimationPlaying(const std::string& name, const std::string& placement = {}) const;
+        void AdvanceAnimations(double seconds);
+        std::shared_ptr<bool> WatchAnimation(const std::string& name, const std::string& placement);
+        bool SetSurfaceVisible(bool visible);
+        bool Closing() const { return m_Closing; }
         std::shared_ptr<UIInstance> CreatePreviewSnapshot() const;
         void                        ApplyStaticVisualState(const UIStateOverride*);
         bool                   SetValue(const std::string& path, const YAML::Node& value);
@@ -138,6 +160,32 @@ namespace Kans
 
     private:
         friend class UIContext;
+        struct AnimationBinding
+        {
+            size_t Track;
+            std::vector<size_t> Path;
+            std::optional<glm::vec4> Last;
+        };
+        struct Playback
+        {
+            std::string Scope, StateOwner;
+            Ref<const UIAsset> Source;
+            const UIAnimation* Clip = nullptr;
+            double Time = 0;
+            std::vector<AnimationBinding> Bindings;
+            std::shared_ptr<bool> Completed;
+        };
+        std::map<std::string, Ref<const UIAsset>> m_Placements;
+        std::vector<Playback> m_Playbacks;
+        std::map<std::string, std::vector<size_t>> m_AnimationPaths;
+        std::string AnimationScope(const std::string& placement) const;
+        bool StartAnimation(const std::string& name, const std::string& scope, const std::string& owner = {});
+        void ApplySample(AnimationBinding&, const UIAnimationTrack&, std::optional<glm::vec4>);
+        bool m_Closing = false, m_Shown = true;
+        void RebindAnimations();
+        void StateAnimation(const UIRuntimeWidget&);
+        void Sample(Playback&, bool release = false);
+        void ReleaseHeld(const UIRuntimeWidget&, const std::string&);
         void BindStyles();
         bool RefreshStyles();
         UIStyleResolver m_StyleResolver;

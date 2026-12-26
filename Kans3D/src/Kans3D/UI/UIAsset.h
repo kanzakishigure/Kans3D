@@ -1,5 +1,6 @@
 #pragma once
 #include <map>
+#include "Kans3D/Timeline/TimelineCurve.h"
 #include <variant>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Asset.h"
@@ -68,6 +69,18 @@ namespace Kans
         uint64_t    WidgetID = 0;
         std::string Property;
     };
+    struct UIAnimationTrack
+    {
+        uint64_t WidgetID = 0;
+        std::string Property;
+        TimelineCurve Curve;
+    };
+    struct UIAnimation
+    {
+        std::string Name;
+        double Length = 1, FrameRate = 30;
+        std::vector<UIAnimationTrack> Tracks;
+    };
     struct UIData
     {
         glm::vec2                      ReferenceResolution {1920, 1080};
@@ -75,6 +88,8 @@ namespace Kans
         float                          Match     = .5f;
         std::vector<UIWidget>          Widgets;
         std::vector<UIExposedProperty> Exposed;
+        std::vector<UIAnimation> Animations;
+        std::string OnOpen, OnClose;
     };
     class UIStyle final : public Asset
     {

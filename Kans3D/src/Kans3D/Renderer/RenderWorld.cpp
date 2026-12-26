@@ -639,6 +639,9 @@ namespace Kans
                 auto s = assets->Request<UIAsset>(id);
                 return s.IsReady() ? s.Asset : Ref<const UIAsset>();
             });
+            if (!(world ? entity.GetComponent<UIWorldComponent>().Visible :
+                          entity.GetComponent<UIScreenComponent>().Visible))
+                r.Instance->SetSurfaceVisible(false);
             r.Instance->SetStyles([assets](AssetID id) -> Ref<const UIStyle> {
                 auto s = assets->Request<UIStyle>(id);
                 return s.IsReady() ? s.Asset : Ref<const UIStyle>();
@@ -661,24 +664,46 @@ namespace Kans
             else
                 ++it;
         m_Scene->SyncScreens();
+        auto surface = [&](Entity entity, bool world, AssetID id, bool visible) -> std::shared_ptr<UIInstance> {
+            const auto key = std::make_pair(entt::entity(entity), world);
+            if (!m_Scene->IsEntityActive(entity) || !id.IsValid())
+            {
+                m_UIRecords.erase(key);
+                return {};
+            }
+            if (!visible)
+            {
+                auto found = m_UIRecords.find(key);
+                if (found == m_UIRecords.end())
+                    return {};
+                if (found->second.ID != id)
+                {
+                    m_UIRecords.erase(found);
+                    return {};
+                }
+            }
+            auto instance = GetUIInstance(entity, world);
+            if (!instance || !instance->SetSurfaceVisible(visible) || hidden.count(entity.GetUUID()))
+                return {};
+            return instance;
+        };
         for (auto handle : m_Scene->m_Registry.view<UIScreenComponent, IDComponent>())
         {
             Entity e {handle, m_Scene};
             auto&  c = e.GetComponent<UIScreenComponent>();
-            if (!c.Visible || hidden.count(e.GetUUID()) || !m_Scene->IsEntityActive(e))
-                continue;
-            int rank = m_Scene->UI().Rank(e.GetUUID());
-            if (rank >= 0)
-                if (auto instance = GetUIInstance(e))
-                    result.push_back({instance, glm::mat4(1), true, true, true, c.SortOrder, e.GetUUID(), {}, rank});
+            auto   instance = surface(e, false, c.UI, c.Visible);
+            int    rank     = m_Scene->UI().Rank(e.GetUUID());
+            // SyncScreens has already returned input to the screen below the departing dialog.
+            if (instance && instance->Closing() && c.Mode != UIScreenMode::Overlay)
+                rank = int(m_Scene->UI().Stack().size()) + 1;
+            if (instance && rank >= 0)
+                result.push_back({instance, glm::mat4(1), true, true, true, c.SortOrder, e.GetUUID(), {}, rank});
         }
         for (auto handle : m_Scene->m_Registry.view<UIWorldComponent, TransformComponent, IDComponent>())
         {
             Entity e {handle, m_Scene};
             auto&  c = e.GetComponent<UIWorldComponent>();
-            if (!c.Visible || hidden.count(e.GetUUID()) || !m_Scene->IsEntityActive(e))
-                continue;
-            if (auto instance = GetUIInstance(e, true))
+            if (auto instance = surface(e, true, c.UI, c.Visible))
             {
                 auto          ref = instance->Data() ? instance->Data()->ReferenceResolution : glm::vec2(1920, 1080);
                 TextComponent style;

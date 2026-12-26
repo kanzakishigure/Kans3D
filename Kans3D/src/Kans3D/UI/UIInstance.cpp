@@ -69,6 +69,8 @@ namespace Kans
     std::shared_ptr<UIInstance> UIInstance::CreatePreviewSnapshot() const
     {
         auto       snapshot = std::make_shared<UIInstance>(*this);
+        for (auto& play : snapshot->m_Playbacks)
+            play.Completed.reset();
         const auto detach   = [](auto& w) {
             w.Data.Properties.reset(YAML::Clone(w.Data.Properties));
             if (w.Authored)
@@ -76,6 +78,12 @@ namespace Kans
             for (auto& [state, look] : w.Looks)
                 look.Properties.reset(YAML::Clone(look.Properties));
             w.State.reset(YAML::Clone(w.State));
+            if (w.Pose)
+            {
+                w.Pose = CreateRef<UIAnimationPose>(*w.Pose);
+                if (w.Pose->Parameters)
+                    w.Pose->Parameters = CreateRef<InstanceMaterialParameters>(*w.Pose->Parameters);
+            }
             if (w.Parameters)
                 w.Parameters = CreateRef<InstanceMaterialParameters>(*w.Parameters);
         };
@@ -105,6 +113,9 @@ namespace Kans
         if (!changed)
             return RefreshStyles();
         std::map<AssetID, Ref<const UIAsset>> sources;
+        std::map<std::string, Ref<const UIAsset>> placements;
+        if (!asset->GetData().Animations.empty())
+            placements.emplace("", asset);
         std::set<AssetID>                     active;
         if (m_ID.IsValid())
             active.insert(m_ID);
@@ -166,7 +177,10 @@ namespace Kans
                                 if (auto err = std::get_if<AssetError>(&applied))
                                     throw std::runtime_error(err->Message);
                             }
-                        auto children = expand(data.Widgets, w.Key + ':' + id.ToString() + ':', w.Path, depth + 1);
+                        const auto prefix = w.Key + ':' + id.ToString() + ':';
+                        if (!data.Animations.empty())
+                            placements.emplace(prefix, nested);
+                        auto children = expand(data.Widgets, prefix, w.Path, depth + 1);
                         for (auto& c : children)
                         {
                             if (std::any_of(w.Children.begin(), w.Children.end(), [&](auto& old) {
@@ -248,6 +262,33 @@ namespace Kans
             m_Styles.clear();
             BindStyles();
             m_Sources = std::move(sources);
+            auto previousPlacements = std::move(m_Placements);
+            m_Placements            = std::move(placements);
+            RebindAnimations();
+            if (m_Shown && !m_Placements.empty())
+            {
+                auto open = [&](const std::string& scope) {
+                    auto placement = m_Placements.find(scope);
+                    if (placement != m_Placements.end() && !previousPlacements.count(scope))
+                    {
+                        const auto& name = placement->second->GetData().OnOpen;
+                        if (!name.empty())
+                            StartAnimation(name, scope);
+                    }
+                };
+                open({});
+                auto visit = [&](auto&& self, const auto& nodes) -> void {
+                    for (const auto& node : nodes)
+                        if (node.Data.Visible)
+                        {
+                            if (node.Data.Type == UIWidgetType::UIInstance)
+                                open(node.Key + ':' + UIProperty<std::string>(node.Data, "UI", "") + ':');
+                            self(self, node.Children);
+                        }
+                };
+                if (!m_Sources.empty())
+                    visit(visit, m_Widgets);
+            }
             m_Dirty   = true;
             ++m_Revision;
             ++m_RenderRevision;
@@ -310,7 +351,7 @@ namespace Kans
                         layoutAgain    = true;
                     }
                 }
-                const auto& r         = w.Data.Rect;
+                const auto& r         = w.EffectiveRect();
                 bool        rectDirty = parentDirty || w.RectDirty;
                 if (rectDirty)
                 {
@@ -334,9 +375,9 @@ namespace Kans
                         size = w.LayoutSize;
                     }
                     pos += w.ExternalOffset;
-                    if (UIProperty<bool>(w.Data, "FitWidth", false))
+                    if (w.Data.Properties.size() && UIProperty<bool>(w.Data, "FitWidth", false))
                         size.x = w.Preferred.x;
-                    if (UIProperty<bool>(w.Data, "FitHeight", false))
+                    if (w.Data.Properties.size() && UIProperty<bool>(w.Data, "FitHeight", false))
                         size.y = w.Preferred.y;
                     if (size != w.Size)
                         w.GroupDirty = true;
@@ -362,8 +403,22 @@ namespace Kans
                 w.Clip    = clip;
                 w.Visible = visible && w.Data.Visible;
                 w.Enabled = enabled && w.Data.Enabled;
+                if (visible && !w.Data.Visible && w.Data.Type == UIWidgetType::UIInstance)
+                {
+                    w.Enabled = false;
+                    for (const auto& play : m_Playbacks)
+                        if (play.Time < play.Clip->Length && play.Clip->Name == play.Source->GetData().OnClose &&
+                            play.Scope.size() > w.Key.size() && play.Scope[w.Key.size()] == ':' &&
+                            play.Scope.compare(0, w.Key.size(), w.Key) == 0)
+                        {
+                            w.Visible = true;
+                            break;
+                        }
+                }
                 const bool hasProperties = w.Data.Properties.size() != 0;
-                w.Opacity                = hasProperties ? opacity * UIProperty<float>(w.Data, "Opacity", 1) : opacity;
+                w.Opacity                = opacity * (w.Pose && w.Pose->Opacity ? *w.Pose->Opacity :
+                                                      hasProperties ? UIProperty<float>(w.Data, "Opacity", 1) :
+                                                                      1.f);
                 if (w.Data.Type == UIWidgetType::Text || w.Data.Type == UIWidgetType::InputField)
                 {
                     auto id   = AssetID::FromString(UIProperty<std::string>(w.Data, "Font", ""));
@@ -441,7 +496,7 @@ namespace Kans
                     if (content)
                     {
                         auto estimate = [&](const UIRuntimeWidget& node, glm::vec2 parentSize) {
-                            auto size = node.Driven ? node.LayoutSize : node.Data.Rect.Size * scale;
+                            auto size = node.Driven ? node.LayoutSize : node.EffectiveRect().Size * scale;
                             if (!node.Driven)
                                 for (int axis = 0; axis < 2; ++axis)
                                     if (node.Data.Rect.AnchorsMin[axis] != node.Data.Rect.AnchorsMax[axis])
@@ -552,9 +607,50 @@ namespace Kans
             }
         }
         if (before && YAML::Dump(before) == YAML::Dump(v))
+        {
+            ReleaseHeld(*w, p);
             return true;
+        }
         if (std::holds_alternative<AssetError>(UISetProperty(w->Data, p, v)))
             return false;
+        ReleaseHeld(*w, p);
+        if (p == "Visible" && m_Shown && !m_Placements.empty() && !m_Sources.empty())
+        {
+            // A placement owns the playbacks inside it. Tracks on the wrapper belong to its parent.
+            auto transition = [&](auto&& self, const UIRuntimeWidget& node) -> void {
+                if (node.Data.Type == UIWidgetType::UIInstance)
+                {
+                    const auto scope  = node.Key + ':' + UIProperty<std::string>(node.Data, "UI", "") + ':';
+                    auto       source = m_Placements.find(scope);
+                    if (source != m_Placements.end())
+                    {
+                        auto&      data    = source->second->GetData();
+                        const bool closing = !w->Data.Visible && &node == w && !data.OnClose.empty();
+                        if (!closing)
+                            for (auto it = m_Playbacks.begin(); it != m_Playbacks.end();)
+                            {
+                                if (it->Scope != scope)
+                                {
+                                    ++it;
+                                    continue;
+                                }
+                                Sample(*it, true);
+                                it = m_Playbacks.erase(it);
+                            }
+                        if (closing)
+                            StartAnimation(data.OnClose, scope);
+                        else if (w->Data.Visible && !data.OnOpen.empty())
+                            StartAnimation(data.OnOpen, scope);
+                    }
+                }
+                for (const auto& child : node.Children)
+                    if (child.Data.Visible)
+                        self(self, child);
+            };
+            transition(transition, *w);
+        }
+        if (p == "Rect" || p == "FitWidth" || p == "FitHeight")
+            w->ResolveAnimatedRect();
         if (w->Authored && p != "Visible" && p != "Enabled" && p != "Rect")
         {
             w->Authored[p] = YAML::Clone(v);
@@ -631,6 +727,22 @@ namespace Kans
         return true;
     }
 
+    namespace
+    {
+        void SyncAnimatedParameters(const UIRuntimeWidget& w)
+        {
+            if (!w.Pose || !w.Pose->Parameters)
+                return;
+            // Typed script values precede width-independent animation overrides in the renderer.
+            auto& values = *w.Pose->Parameters;
+            auto  first =
+                std::find_if(values.begin(), values.end(), [](const auto& parameter) { return !parameter.Width; });
+            values.erase(values.begin(), first);
+            if (w.Parameters)
+                values.insert(values.begin(), w.Parameters->begin(), w.Parameters->end());
+        }
+    } // namespace
+
     void UIRuntimeWidget::ValidatePendingParameters(const ShaderData& shader) const
     {
         if (PendingParameters.empty())
@@ -655,6 +767,7 @@ namespace Kans
                                   Material().ToString(),
                                   it->Parameter);
                     it = Parameters->erase(it);
+                    SyncAnimatedParameters(*this);
                     continue;
                 }
             }
@@ -672,6 +785,8 @@ namespace Kans
         if (!w || !w->Material().IsValid() || name.empty() || name.size() > 255 || !width || width > 4 ||
             (value && !std::all_of(value->begin(), value->end(), [](float x) { return std::isfinite(x); })))
             return false;
+        if (w->Pose)
+            ReleaseHeld(*w, "Material." + name);
         if (!w->Parameters)
         {
             if (!value)
@@ -705,6 +820,7 @@ namespace Kans
             else
                 w->PendingParameters.erase(key);
         }
+        SyncAnimatedParameters(*w);
         ++m_RenderRevision;
         return true;
     }

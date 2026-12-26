@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Threading;
+using System.Threading.Tasks;
 using Kans.Interop;
 
 namespace Kans
@@ -20,6 +22,44 @@ namespace Kans
         internal int Generation;
         internal virtual int ExpectedType => -2;
         internal UIWidget() { }
+        internal unsafe int AnimationCommand(int operation, string name, ref ulong ticket)
+        {
+            if (operation < 6 && (!UI.Playing || Generation != UI.Generation)) return 0;
+            fixed (ulong* id = &ticket)
+            {
+                if (operation >= 6) return InternalCalls.Api.UIAnimationCommand(operation, null, null, id);
+                fixed (byte* path = Properties.Utf8(HandlePath), key = Properties.Utf8(Key), clip = Properties.Utf8(name))
+                {
+                    WidgetAddress address = new() { Entity = EntityID, Screen = Screen ? 1 : 0, Path = path, Key = key };
+                    return InternalCalls.Api.UIAnimationCommand(operation, &address, clip, id);
+                }
+            }
+        }
+        private bool Command(int operation, string name)
+        {
+            ulong ticket = 0;
+            return AnimationCommand(operation, name, ref ticket) > 0;
+        }
+        public bool PlayAnimation(string name) => Command(0, name);
+        public bool StopAnimation(string name) => Command(1, name);
+        public bool IsAnimationPlaying(string name) => Command(2, name);
+        public Task<bool> PlayAnimationAsync(string name, CancellationToken token = default) => RunAnimation(3, name, token);
+        internal async Task<bool> RunAnimation(int operation, string name, CancellationToken token)
+        {
+            ulong ticket = 0;
+            if (AnimationCommand(operation, name, ref ticket) <= 0) return false;
+            if (ticket == 0) return true;
+            try
+            {
+                int result = 0;
+                await Wait.Until(() => (result = AnimationCommand(6, "", ref ticket)) != 0, token);
+                return result > 0;
+            }
+            finally
+            {
+                AnimationCommand(7, "", ref ticket);
+            }
+        }
         internal static UIWidget? Resolve(ulong entity, bool screen, string path)
         {
             var w = new UIWidget { EntityID = entity, Screen = screen, HandlePath = path, Generation = UI.Generation };

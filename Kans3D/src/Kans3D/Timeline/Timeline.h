@@ -1,5 +1,6 @@
 #pragma once
 #include <set>
+#include "TimelineCurve.h"
 #include "Kans3D/Animation/Animation.h"
 #include "Kans3D/Audio/AudioEngine.h"
 #include "Kans3D/Core/UUID.h"
@@ -8,24 +9,6 @@
 namespace Kans
 {
     class VfxSystemAsset;
-    // Tangents are derivatives (value/second). Bezier uses controls V0 + out*dt/3, V1 - in*dt/3.
-    enum class TimelineInterpolation : uint8_t
-    {
-        Constant,
-        Linear,
-        Bezier
-    };
-    struct TimelineKey
-    {
-        double                Time = 0;
-        glm::vec4             Value {0}, InTangent {0}, OutTangent {0};
-        TimelineInterpolation Interpolation = TimelineInterpolation::Linear;
-    };
-    struct TimelineCurve
-    {
-        std::vector<TimelineKey> Keys;
-        glm::vec4                Sample(double time, glm::vec4 fallback = {}) const;
-    };
     struct TimelineRange
     {
         double Start = 0, End = 0;

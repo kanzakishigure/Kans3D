@@ -253,7 +253,19 @@ namespace Kans::ScriptUI
             auto copy   = e.GetComponent<T>();
             int  result = operation(copy);
             if (write && result > 0)
+            {
+                if constexpr (std::is_same_v<T, UIScreenComponent> || std::is_same_v<T, UIWorldComponent>)
+                    if (copy.Visible != e.GetComponent<T>().Visible)
+                        if (auto ui =
+                                SceneContext()->GetRenderWorld().GetUIInstance(e, std::is_same_v<T, UIWorldComponent>))
+                        {
+                            ui->SetSurfaceVisible(copy.Visible);
+                            auto& input = SceneContext()->UI();
+                            if (!copy.Visible && input.Focus().Instance.lock() == ui)
+                                input.SetFocus({});
+                        }
                 e.SetComponent<T>(copy);
+            }
             return result;
         }
         int32_t KANS_SCRIPT_CALL ComponentProperty(uint64_t    id,
@@ -409,6 +421,84 @@ namespace Kans::ScriptUI
                 return {};
             auto e = Resolve(address->Entity);
             return e ? SceneContext()->GetRenderWorld().GetUIInstance(e, !address->Screen) : nullptr;
+        }
+        struct AnimationWait
+        {
+            std::shared_ptr<bool> Completed;
+            size_t                Observers = 1;
+        };
+        std::map<uint64_t, AnimationWait> AnimationWaits;
+        uint64_t                          NextWait = 0;
+
+        int32_t KANS_SCRIPT_CALL UIAnimationCommand(int32_t              op,
+                                                    const WidgetAddress* address,
+                                                    const char*          text,
+                                                    uint64_t*            token) noexcept
+        {
+            try
+            {
+                if (!token)
+                    return 0;
+                if (op == 6 || op == 7)
+                {
+                    auto found = AnimationWaits.find(*token);
+                    if (found == AnimationWaits.end())
+                        return -1;
+                    if (op == 7)
+                    {
+                        if (!--found->second.Observers)
+                            AnimationWaits.erase(found);
+                        return 1;
+                    }
+                    // All waits share one reference. The playback owns the other until stopped or displaced.
+                    const auto& completed = found->second.Completed;
+                    return *completed ? 1 : completed.use_count() == 1 ? -1 : 0;
+                }
+                auto ui = Instance(address);
+                if (!ui || !ui->Data() || !address->Path || !text ||
+                    !SceneContext()->IsEntityActive(Resolve(address->Entity)))
+                    return 0;
+                const std::string path(address->Path);
+                std::string       name(text);
+                if (op == 1)
+                    return ui->StopAnimation(name, path);
+                if (op == 2)
+                    return ui->IsAnimationPlaying(name, path);
+                if (op == 4 || op == 5)
+                {
+                    name = op == 4 ? ui->Data()->OnOpen : ui->Data()->OnClose;
+                    if (name.empty() || !ui->IsAnimationPlaying(name))
+                        return 1;
+                }
+                else
+                {
+                    if (!ui->PlayAnimation(name, path))
+                    {
+                        CORE_WARN("Cannot play UI animation '{}' on entity {}", name, address->Entity);
+                        return 0;
+                    }
+                    if (op == 0)
+                        return 1;
+                }
+                auto ticket = ui->WatchAnimation(name, path);
+                if (!ticket)
+                    return 0;
+                for (auto& [id, wait] : AnimationWaits)
+                    if (wait.Completed == ticket)
+                    {
+                        *token = id;
+                        ++wait.Observers;
+                        return 1;
+                    }
+                *token = ++NextWait;
+                AnimationWaits.emplace(*token, AnimationWait {std::move(ticket)});
+                return 1;
+            }
+            catch (const std::exception& error)
+            {
+                CORE_WARN("UI animation failed: {}", error.what());
+                return 0;
+            }
         }
         UITarget Target(const WidgetAddress& a, const std::shared_ptr<UIInstance>& i, const UIRuntimeWidget& w)
         {
@@ -885,6 +975,7 @@ namespace Kans::ScriptUI
         api.WidgetProperty    = &WidgetProperty;
         api.ReadUIEvent       = &ReadUIEvent;
         api.UIUtility         = &UIUtility;
+        api.UIAnimationCommand = &UIAnimationCommand;
     }
     void BeginFrame()
     {
@@ -894,6 +985,7 @@ namespace Kans::ScriptUI
     }
     void Reset()
     {
+        AnimationWaits.clear();
         Seen = 0;
         Pending.clear();
         Frame.clear();

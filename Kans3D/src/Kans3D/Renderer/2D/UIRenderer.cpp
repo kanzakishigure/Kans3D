@@ -44,15 +44,23 @@ void main() {
     }
     ivec2 last = textureSize(source,0) - 1;
     ivec2 pos = ivec2(point);
-    int r = int(u.shape.w);
+    int r = int(min(32., u.shape.w));
     float sigma = max(.5,u.shape.w/3.);
     vec4 sum = texelFetch(source,pos,0);
     float total = 1.;
     for (int i=1; i<=r; ++i) {
-        float weight = exp(-float(i*i)/(2.*sigma*sigma));
-        ivec2 offset = i * ivec2(u.direction.xy);
-        sum += weight * (texelFetch(source,min(pos+offset,last),0) +
-                         texelFetch(source,max(pos-offset,ivec2(0)),0));
+        float distancePixels = float(i) * (u.shape.w / float(r));
+        float weight = exp(-distancePixels*distancePixels/(2.*sigma*sigma));
+        if (u.shape.w <= 32.) {
+            ivec2 offset = i * ivec2(u.direction.xy);
+            sum += weight * (texelFetch(source,min(pos+offset,last),0) +
+                             texelFetch(source,max(pos-offset,ivec2(0)),0));
+        } else {
+            vec2 offset = distancePixels * u.direction.xy;
+            vec2 extent = vec2(last) + 1.;
+            sum += weight * (textureLod(source,min(point+offset,extent-.5)/extent,0.) +
+                             textureLod(source,max(point-offset,vec2(.5))/extent,0.));
+        }
         total += 2.*weight;
     }
     color = mix(texelFetch(original,pos,0),sum/total,coverage);
@@ -96,7 +104,7 @@ void main() {
             auto commands = m_Renderer.GetDevice()->CreateCommandList();
             commands->CopyBufferToTextureRegion(staging, 0, m_White, 0, 0, 1, 1);
             m_Renderer.GetDevice()->Submit(commands);
-            m_WhiteSampler = m_Renderer.GetDevice()->CreateSampler({});
+            m_WhiteSampler = m_Samplers.Get(*m_Renderer.GetDevice(), {});
         }
         auto fontsByID = [&](AssetID id) -> Ref<const FontAsset> {
             if (preview)
@@ -194,7 +202,7 @@ void main() {
             const auto id = w.Material();
             if (!assets || (!id.IsValid() && !(preview && preview->Shader)))
                 return {};
-            if (!w.Parameters && shared.count(id))
+            if (!w.EffectiveParameters() && shared.count(id))
                 return shared.at(id);
             if (preview && id.IsValid())
                 preview->Dependencies.insert(id);
@@ -229,15 +237,16 @@ void main() {
             }
             if (!bindings)
                 return fallback(false, "widget requires a UI shader");
-            if (w.Parameters)
+            if (w.EffectiveParameters())
             {
                 w.ValidatePendingParameters(*shader->Source());
-                for (auto& parameter : *w.Parameters)
+                for (auto& parameter : *w.EffectiveParameters())
                     parameter.Resolved = std::any_of(
                         bindings->ParameterSlots.begin(), bindings->ParameterSlots.end(), [&](const auto& slot) {
-                            return slot.Name == parameter.Parameter && slot.Components == parameter.Width;
+                            return slot.Name == parameter.Parameter &&
+                                   (!parameter.Width || slot.Components == parameter.Width);
                         });
-                bindings = assets->GetInstanceMaterialBindings(*bindings, w.Parameters);
+                bindings = assets->GetInstanceMaterialBindings(*bindings, w.EffectiveParameters());
             }
             bool ready = false;
             auto group = assets->GetMaterialGroup(*shader, *bindings, &ready);
@@ -262,12 +271,11 @@ void main() {
                                                                        shader->MaterialLayout,
                                                                        group,
                                                                        bindings->Images});
-            if (!w.Parameters)
+            if (!w.EffectiveParameters())
                 shared[id] = result;
             return result;
         };
         std::vector<Vertex>                                 vertices;
-        std::map<const Texture2D*, RH::Handle<RH::Sampler>> samplers;
         // Pictures reuse text effect fields, so shapes need neither extra attributes nor a batch key.
         glm::vec4  shapeBox(0), radii(0), stroke(0);
         float      width    = 0;
@@ -372,7 +380,7 @@ void main() {
                 const glm::vec2 scale(ui.Transform[0][0], ui.Transform[1][1]);
                 const float     pixels = ui.Instance->PixelScale();
                 const float     radius =
-                    glm::clamp(std::round(UIProperty<int>(w.Data, "BlurRadius", 8) * pixels * scale.x), 0.f, 32.f);
+                    std::round(std::clamp(UIProperty<int>(w.Data, "BlurRadius", 8), 0, 32) * pixels * scale.x);
                 const auto lo = glm::max(glm::vec2(w.Bounds), glm::vec2(w.Clip));
                 const auto hi = glm::min(glm::vec2(w.Bounds.z, w.Bounds.w), glm::vec2(w.Clip.z, w.Clip.w));
                 if (!ui.Screen)
@@ -402,7 +410,9 @@ void main() {
                 draw = resolve(w);
             if (panel && !id.IsValid() && !draw)
             {
-                auto c = w.Styled ? w.Tint : UIVec4(p["BackgroundColor"]) * w.Tint;
+                auto c = w.Pose && w.Pose->Color ? *w.Pose->Color :
+                         w.Styled                ? w.Tint :
+                                                   UIVec4(p["BackgroundColor"]) * w.Tint;
                 setShape(shape, {}, w.Size);
                 if (c.a > 0 || width > 0)
                     quad(w, {0, 0, w.Size.x, w.Size.y}, {0, 0, 1, 1}, c, m_White, m_WhiteSampler, {});
@@ -423,16 +433,12 @@ void main() {
                 auto texture = image ? image->GetResource() : m_White;
                 auto sampler = m_WhiteSampler;
                 if (image)
-                {
-                    auto& cached = samplers[image.get()];
-                    if (!cached)
-                        cached = m_Renderer.GetDevice()->CreateSampler(image->GetSampling());
-                    sampler = cached;
-                }
+                    sampler = m_Samplers.Get(*m_Renderer.GetDevice(), image->GetSampling());
                 glm::vec2  texSize = image ? glm::vec2(image->GetWidth(), image->GetHeight()) : glm::vec2(1);
                 auto       uv      = UIVec4(p["UVRect"], {0, 0, 1, 1});
-                const auto color   = panel && draw && !p["BackgroundColor"] && w.Styled && !w.VisualMaterial.IsValid() ?
-                                         glm::vec4(1) :
+                const auto color   = w.Pose && w.Pose->Color ? *w.Pose->Color :
+                                     panel && draw && !p["BackgroundColor"] && w.Styled && !w.VisualMaterial.IsValid() ?
+                                                               glm::vec4(1) :
                                      w.Styled ? w.Tint :
                                                 UIVec4(p[panel ? "BackgroundColor" : "Color"], glm::vec4(1)) * w.Tint;
                 auto       mode    = UIProperty<std::string>(w.Data, "DrawMode", "Simple");
@@ -503,6 +509,12 @@ void main() {
                     style.Color = w.TextTint;
                 else
                     style.Color *= w.Tint;
+                if (w.Pose)
+                {
+                    const auto& tint = w.Data.Type == UIWidgetType::Text ? w.Pose->Color : w.Pose->TextColor;
+                    if (tint)
+                        style.Color = *tint;
+                }
                 if (w.Data.Type == UIWidgetType::InputField && w.Anchor != w.Caret)
                 {
                     auto lo = std::min(w.Anchor, w.Caret), hi = std::max(w.Anchor, w.Caret);

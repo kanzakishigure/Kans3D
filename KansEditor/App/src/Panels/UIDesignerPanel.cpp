@@ -10,6 +10,7 @@
 #include "Kans3D/Renderer/RenderView.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
+#include "Kans3D/Renderer/Resource/RenderAssetCache.h"
 #include "Kans3D/Scene/Scene.h"
 #include "Kans3D/Scene/SceneFields.h"
 #include "Kans3D/Text/FontSystem.h"
@@ -20,8 +21,10 @@
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/AssetChoiceRow.h"
+#include "UI/CurveEditor.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
+#include "UI/TimelineKeys.h"
 #include "UIStyleValue.h"
 
 namespace Kans
@@ -179,6 +182,8 @@ namespace Kans
             return false;
         ResetHistory();
         m_Selected     = 0;
+        m_Animation.clear();
+        m_Recording = m_Playing = m_Sampling = false;
         m_Resolution   = m_Data.ReferenceResolution;
         m_PreviewState = UIVisualState::Normal;
         return true;
@@ -419,7 +424,9 @@ namespace Kans
     {
         if (!m_Layout || m_LayoutDirty)
         {
-            m_Layout      = std::make_shared<UIInstance>(CreateRef<const UIAsset>(m_Data), m_UIResolver);
+            auto preview = m_Data;
+            preview.OnOpen.clear();
+            m_Layout = std::make_shared<UIInstance>(CreateRef<const UIAsset>(std::move(preview)), m_UIResolver);
             m_Layout->SetStyles(m_StyleResolver);
             m_LayoutDirty = false;
         }
@@ -427,6 +434,8 @@ namespace Kans
         const auto refreshed = m_Layout->Refresh();
         const auto* error    = std::get_if<AssetError>(&refreshed);
         m_LayoutError        = error ? error->Message : std::string();
+        if (!error && std::get<bool>(refreshed) && m_Sampling && m_Layout->PlayAnimation(m_Animation))
+            m_Layout->AdvanceAnimations(m_AnimationTime);
         // Laid out with the fonts the game and the preview use (text that fits its size measures the same).
         m_Layout->Update(m_Resolution, &FontSystem::Default(), m_FontResolver);
         return *m_Layout;
@@ -662,6 +671,14 @@ namespace Kans
                     return true;
             return false;
         };
+        for (auto& animation : m_Data.Animations)
+        {
+            auto& tracks = animation.Tracks;
+            tracks.erase(std::remove_if(tracks.begin(),
+                                        tracks.end(),
+                                        [&](const auto& t) { return removed(removed, *w, t.WidgetID); }),
+                         tracks.end());
+        }
         auto& exposed = m_Data.Exposed;
         exposed.erase(
             std::remove_if(exposed.begin(),
@@ -679,11 +696,20 @@ namespace Kans
     {
         std::optional<UIWidget> CopiedWidget;
 
-        void Renumber(UIWidget& widget, uint64_t& next)
+        std::filesystem::path CopiedFrom;
+        void Renumber(UIWidget& widget, uint64_t& next, std::map<uint64_t, uint64_t>& ids, const UIData& data)
         {
+            ids.emplace(widget.ID, next);
             widget.ID = next++;
+            if (const YAML::Node states = std::as_const(widget.Properties)["States"])
+                for (const auto& entry : states)
+                    if (const YAML::Node trigger = entry.second["Animation"])
+                        if (std::none_of(data.Animations.begin(), data.Animations.end(), [&](const auto& clip) {
+                                return clip.Name == trigger.Scalar();
+                            }))
+                            widget.Properties["States"][entry.first.Scalar()].remove("Animation");
             for (auto& child : widget.Children)
-                Renumber(child, next);
+                Renumber(child, next, ids, data);
         }
 
         // "Button2" becomes the first of "Button3", "Button4", ... that no sibling has.
@@ -704,7 +730,7 @@ namespace Kans
         }
     } // namespace
 
-    uint64_t UIDesignerPanel::Insert(UIWidget widget)
+    uint64_t UIDesignerPanel::Insert(UIWidget widget, bool copyTracks)
     {
         std::vector<UIWidget>* siblings = nullptr;
         UIWidget*              parent   = nullptr;
@@ -719,7 +745,20 @@ namespace Kans
         const auto             at       = selected ? selected - target.data() + 1 : std::ptrdiff_t(target.size());
         uint64_t               next     = MaxID(m_Data.Widgets) + 1;
         const uint64_t         id       = next;
-        Renumber(widget, next);
+        std::map<uint64_t, uint64_t> ids;
+        Renumber(widget, next, ids, m_Data);
+        if (copyTracks)
+            for (auto& clip : m_Data.Animations)
+            {
+                const auto count = clip.Tracks.size();
+                for (size_t i = 0; i < count; ++i)
+                    if (auto found = ids.find(clip.Tracks[i].WidgetID); found != ids.end())
+                    {
+                        auto track     = clip.Tracks[i];
+                        track.WidgetID = found->second;
+                        clip.Tracks.push_back(std::move(track));
+                    }
+            }
         // Beside the original, not hidden exactly on it.
         const auto covers = [&](const UIWidget& w) {
             return w.Rect.AnchorsMin == widget.Rect.AnchorsMin && w.Rect.AnchorsMax == widget.Rect.AnchorsMax &&
@@ -742,16 +781,16 @@ namespace Kans
     {
         const UIWidget* selected = const_cast<UIDesignerPanel*>(this)->Find(m_Selected);
         if (selected)
-            CopiedWidget = *selected;
+            CopiedWidget = *selected, CopiedFrom = m_File;
         return selected != nullptr;
     }
 
-    uint64_t UIDesignerPanel::Paste() { return CopiedWidget ? Insert(*CopiedWidget) : 0; }
+    uint64_t UIDesignerPanel::Paste() { return CopiedWidget ? Insert(*CopiedWidget, CopiedFrom == m_File) : 0; }
 
     uint64_t UIDesignerPanel::DuplicateSelected()
     {
         const UIWidget* selected = Find(m_Selected);
-        return selected ? Insert(*selected) : 0;
+        return selected ? Insert(*selected, true) : 0;
     }
 
     void UIDesignerPanel::HandleClipboardKeys()
@@ -777,6 +816,21 @@ namespace Kans
             return;
         const float scale = std::max(Layout().PixelScale(), 1e-6f);
         const auto  d     = delta / scale;
+        if (m_Recording && SelectedAnimation())
+        {
+            auto runtime = RuntimeOf(w->ID);
+            if (!runtime || runtime->Driven)
+                return;
+            auto rect  = runtime->EffectiveRect();
+            auto value = resize ? rect.Size : rect.Position;
+            for (int i = 0; i < 2; ++i)
+                if (rect.AnchorsMin[i] == rect.AnchorsMax[i])
+                    value[i] += d[i];
+            if (resize)
+                value = glm::max(value, glm::vec2(0));
+            KeyProperty(resize ? "Rect.Size" : "Rect.Position", {value, 0, 0});
+            return;
+        }
         auto&       r     = w->Rect;
         for (int i = 0; i < 2; ++i)
         {
@@ -847,6 +901,8 @@ namespace Kans
             DrawWidgetTree();
         else if (panel == DesignerPanel)
             DrawCanvas();
+        else if (panel == AnimationsPanel)
+            DrawAnimations();
         else if (panel == DetailsPanel)
             DrawDetails();
     }
@@ -1518,6 +1574,13 @@ namespace Kans
         YAML::Node source;
         source["WidgetTypes"].push_back(UITypeName(widget->Type));
         source["States"] = props["States"] ? YAML::Clone(props["States"]) : YAML::Node(YAML::NodeType::Map);
+        YAML::Node triggers(YAML::NodeType::Map);
+        for (auto entry : source["States"])
+            if (const YAML::Node animation = std::as_const(entry.second)["Animation"])
+            {
+                triggers[entry.first.Scalar()]["Animation"] = YAML::Clone(animation);
+                entry.second.remove("Animation");
+            }
         for (const auto& key : UIStyleKeys())
             if (props[key] && !source["States"]["Normal"][key])
                 source["States"]["Normal"][widget->Type == UIWidgetType::Text && key == "Color" ? "TextColor" : key] =
@@ -1560,6 +1623,8 @@ namespace Kans
         for (const auto& key : UIStyleKeys())
             widget->Properties.remove(key);
         widget->Properties.remove("States");
+        if (triggers.size())
+            widget->Properties["States"] = triggers;
         widget->Properties["Style"] = id.ToString();
         Changed();
         TrackEdits();
@@ -1671,6 +1736,8 @@ namespace Kans
                                 const char* label  = nullptr) {
             if (!label)
                 label = name;
+            if (std::string(name) == "Opacity")
+                KeyButton("Opacity", {UIProperty<float>(w, name, fallback), 0, 0, 0});
             if (styledRow(name, label, nullptr, YAML::Node(fallback)))
                 return;
             float value = UIProperty<float>(w, name, fallback);
@@ -1756,6 +1823,16 @@ namespace Kans
                 props["Text"] = value, changed = true;
         };
         const auto color = [&](const char* name, glm::vec4 fallback, std::optional<glm::vec4> reset = {}) {
+            if (SelectedAnimation() && (std::string(name) == "Color" || std::string(name) == "BackgroundColor" ||
+                                        std::string(name) == "TextColor"))
+            {
+                auto       runtime = RuntimeOf(w.ID);
+                const bool text    = std::string(name) == "TextColor";
+                auto       value   = runtime && runtime->Styled ?
+                                         (text || w.Type == UIWidgetType::Text ? runtime->TextTint : runtime->Tint) :
+                                         UIVec4(std::as_const(props)[name], fallback);
+                KeyButton(text ? "TextColor" : "Color", value);
+            }
             if (styledRow(name, name, nullptr, UIEncode(fallback)))
                 return;
             glm::vec4       value = UIVec4(props[name], fallback);
@@ -2086,6 +2163,9 @@ namespace Kans
                 ImGui::TextUnformatted(state);
                 const auto states = std::as_const(props)["States"];
                 const auto block = states ? states[state] : YAML::Node();
+                std::string animation = block && block["Animation"] ? block["Animation"].as<std::string>() : "";
+                if (AnimationChoice("Animation", animation))
+                    SetControlProperty("Animation", YAML::Node(animation), state);
                 auto tint = block && block["Color"] ? UIVec4(block["Color"]) : white;
                 auto texture = block && block["Texture"] ? block["Texture"].as<std::string>() : std::string();
                 if (!styledRow("Color", "Color", state, UIEncode(white)) && PropertyGrid::Color4("Color", tint, &white))
@@ -2164,6 +2244,529 @@ namespace Kans
             Changed();
     }
 
+    UIAnimation* UIDesignerPanel::SelectedAnimation()
+    {
+        for (auto& animation : m_Data.Animations)
+            if (animation.Name == m_Animation)
+                return &animation;
+        return nullptr;
+    }
+
+    bool UIDesignerPanel::SelectAnimation(const std::string& name)
+    {
+        m_DragKeyTime.reset();
+        m_Animation  = name;
+        m_TrackIndex = m_KeyIndex = 0;
+        m_KeySelection.clear();
+        m_CopiedKeys.clear();
+        m_Playing       = false;
+        m_LayoutDirty   = true;
+        m_AnimationTime = 0;
+        m_Sampling      = SelectedAnimation() != nullptr;
+        return m_Sampling;
+    }
+
+    void UIDesignerPanel::SeekAnimation(double seconds)
+    {
+        if (auto clip = SelectedAnimation())
+        {
+            const double before = m_AnimationTime;
+            m_AnimationTime     = std::clamp(seconds, 0., clip->Length);
+            if (m_Layout && !m_LayoutDirty)
+            {
+                const bool restart = !m_Sampling || m_AnimationTime < before;
+                if (restart)
+                    m_Layout->PlayAnimation(m_Animation);
+                m_Layout->AdvanceAnimations(restart ? m_AnimationTime : m_AnimationTime - before);
+            }
+            m_Sampling = true;
+        }
+    }
+
+    void UIDesignerPanel::ReplaceTrigger(const std::string& name)
+    {
+        for (auto* trigger : {&m_Data.OnOpen, &m_Data.OnClose})
+            if (*trigger == m_Animation)
+                *trigger = name;
+        auto visit = [&](auto&& self, auto& nodes) -> void {
+            for (auto& w : nodes)
+            {
+                const YAML::Node states = std::as_const(w.Properties)["States"];
+                if (states)
+                    for (const auto& entry : states)
+                        if (entry.second["Animation"].as<std::string>("") == m_Animation)
+                        {
+                            auto state = w.Properties["States"][entry.first.Scalar()];
+                            if (name.empty())
+                                state.remove("Animation");
+                            else
+                                state["Animation"] = name;
+                        }
+                self(self, w.Children);
+            }
+        };
+        visit(visit, m_Data.Widgets);
+    }
+
+    bool UIDesignerPanel::RenameAnimation(const std::string& name)
+    {
+        auto clip = SelectedAnimation();
+        if (!clip || name.empty() || name == m_Animation)
+            return false;
+        TrackEdits(true);
+        auto before = m_Data;
+        ReplaceTrigger(name);
+        clip->Name = name;
+        auto valid = ValidateUI(m_Data);
+        if (auto error = std::get_if<AssetError>(&valid))
+        {
+            m_Data   = std::move(before);
+            m_Status = error->Message;
+            return false;
+        }
+        m_Animation = name;
+        Changed();
+        TrackEdits(true);
+        return true;
+    }
+
+    void UIDesignerPanel::RemoveAnimation()
+    {
+        if (auto clip = SelectedAnimation())
+        {
+            TrackEdits(true);
+            ReplaceTrigger({});
+            m_Data.Animations.erase(m_Data.Animations.begin() + (clip - m_Data.Animations.data()));
+            SelectAnimation({});
+            Changed();
+            TrackEdits(true);
+        }
+    }
+
+    void UIDesignerPanel::KeyProperty(const std::string& property, glm::vec4 value)
+    {
+        auto clip = SelectedAnimation();
+        if (!clip || !Find(m_Selected))
+            return;
+        auto& tracks = clip->Tracks;
+        auto  it     = std::find_if(tracks.begin(), tracks.end(), [&](const UIAnimationTrack& t) {
+            return t.WidgetID == m_Selected && t.Property == property;
+        });
+        if (it == tracks.end())
+        {
+            tracks.push_back({m_Selected, property, {}});
+            it = std::prev(tracks.end());
+        }
+        m_TrackIndex = size_t(it - tracks.begin());
+        TimelineKeys::SetKey(it->Curve, m_AnimationTime, value, true);
+        auto& keys = it->Curve.Keys;
+        m_KeyIndex =
+            size_t(std::find_if(keys.begin(),
+                                keys.end(),
+                                [&](const TimelineKey& key) { return std::abs(key.Time - m_AnimationTime) < 1e-6; }) -
+                   keys.begin());
+        m_KeySelection = {{m_TrackIndex, m_KeyIndex}};
+        m_Sampling     = true;
+        Changed();
+        TrackEdits();
+    }
+
+    bool UIDesignerPanel::AnimationChoice(const char* label, std::string& name)
+    {
+        if (m_Data.Animations.empty() || !PropertyGrid::Row(label))
+            return false;
+        bool changed = false;
+        ImGui::PushID(label);
+        if (ImGui::BeginCombo("##animation", name.empty() ? "None" : name.c_str()))
+        {
+            if (ImGui::Selectable("None", name.empty()))
+                name.clear(), changed = true;
+            for (const auto& clip : m_Data.Animations)
+                if (ImGui::Selectable(clip.Name.c_str(), name == clip.Name))
+                    name = clip.Name, changed = true;
+            ImGui::EndCombo();
+        }
+        ImGui::PopID();
+        return changed;
+    }
+
+    void UIDesignerPanel::KeyButton(const char* property, glm::vec4 value)
+    {
+        if (!SelectedAnimation())
+            return;
+        ImGui::PushID(property);
+        if (ImGui::SmallButton(ICON_FA_KEY))
+            KeyProperty(property, value);
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Key %s at %.3f s", property, m_AnimationTime);
+        ImGui::PopID();
+        ImGui::SameLine();
+    }
+
+    void UIDesignerPanel::DrawAnimations()
+    {
+        using EditorTheme::Px;
+        auto clip = SelectedAnimation();
+        ImGui::BeginChild("##clips", {Px(196), 0});
+        auto create = [&](UIAnimation animation) {
+            TrackEdits(true);
+            const std::string base = animation.Name.empty() ? "Animation" : animation.Name;
+            animation.Name         = base;
+            for (int n = 2; std::any_of(m_Data.Animations.begin(),
+                                        m_Data.Animations.end(),
+                                        [&](const auto& item) { return item.Name == animation.Name; });
+                 ++n)
+                animation.Name = base + " " + std::to_string(n);
+            m_Data.Animations.push_back(std::move(animation));
+            SelectAnimation(m_Data.Animations.back().Name);
+            Changed();
+            TrackEdits(true);
+        };
+        ImGui::BeginDisabled(m_Data.Animations.size() >= 256);
+        if (ImGui::Button(ICON_FA_PLUS " Add"))
+            create({});
+        ImGui::SameLine();
+        clip = SelectedAnimation();
+        ImGui::BeginDisabled(!clip);
+        if (ImGui::Button("Duplicate") && clip)
+            create(*clip);
+        ImGui::EndDisabled();
+        ImGui::EndDisabled();
+        for (auto& item : m_Data.Animations)
+            if (ImGui::Selectable(item.Name.c_str(), item.Name == m_Animation))
+                SelectAnimation(item.Name);
+        clip = SelectedAnimation();
+        if (clip)
+        {
+            if (ImGui::Button("Rename"))
+            {
+                m_Rename = clip->Name;
+                ImGui::OpenPopup("Rename animation");
+            }
+            if (ImGui::BeginPopup("Rename animation"))
+            {
+                if (ImGui::InputText("Name", &m_Rename, ImGuiInputTextFlags_EnterReturnsTrue) || ImGui::Button("Apply"))
+                {
+                    RenameAnimation(m_Rename);
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button(ICON_FA_TRASH " Delete"))
+                RemoveAnimation();
+        }
+        ImGui::EndChild();
+        clip = SelectedAnimation();
+        if (!clip)
+            return;
+        ImGui::SameLine();
+        ImGui::BeginChild("##tracks");
+        if (ImGui::Button(m_Playing ? ICON_FA_PAUSE "###transport" : ICON_FA_PLAY "###transport"))
+        {
+            if (m_AnimationTime >= clip->Length)
+                SeekAnimation(0);
+            m_Playing = !m_Playing;
+        }
+        if (m_Playing)
+        {
+            SeekAnimation(m_AnimationTime + ImGui::GetIO().DeltaTime);
+            m_Playing = m_AnimationTime < clip->Length;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_FA_STOP))
+        {
+            m_Playing = m_Sampling = false;
+            m_LayoutDirty          = true;
+            m_AnimationTime        = 0;
+        }
+        ImGui::SameLine();
+        ImGui::Checkbox("Record", &m_Recording);
+        ImGui::SameLine();
+        ImGui::Checkbox("Curve", &m_ShowCurve);
+        ImGui::SameLine();
+        ImGui::Text("%.3f s", m_AnimationTime);
+        if (PropertyGrid::Begin("Timing", Px(88)))
+        {
+            double length = clip->Length, rate = clip->FrameRate;
+            if (PropertyGrid::Row("Length") && ImGui::InputDouble("##length", &length, 0, 0, "%.3f"))
+            {
+                if (length > 0 && length <= 3600 &&
+                    std::none_of(clip->Tracks.begin(), clip->Tracks.end(), [&](const auto& track) {
+                        return !track.Curve.Keys.empty() && track.Curve.Keys.back().Time > length;
+                    }))
+                {
+                    clip->Length = length;
+                    SeekAnimation(m_AnimationTime);
+                    Changed();
+                }
+                else
+                    m_Status = "Choose a positive length that includes all keys, up to 3600 seconds.";
+            }
+            if (PropertyGrid::Row("Frame rate") && ImGui::InputDouble("##fps", &rate, 0, 0, "%.2f") && rate >= 1 &&
+                rate <= 240)
+                clip->FrameRate = rate, Changed();
+            PropertyGrid::End();
+        }
+        const float row    = ImGui::GetFrameHeightWithSpacing();
+        const auto  origin = ImGui::GetCursorScreenPos();
+        const float label = Px(190), width = std::max(Px(60), ImGui::GetContentRegionAvail().x - label - Px(16));
+        auto*       draw   = ImGui::GetWindowDrawList();
+        const auto& colors = EditorTheme::Colors();
+        const auto  accent = ImGui::GetColorU32(colors.Accent);
+        const auto  dim    = ImGui::GetColorU32(colors.TextDim);
+        auto        xAt    = [&](double t) { return origin.x + label + float(t / clip->Length) * width; };
+        auto        timeAt = [&](float x) {
+            const double t = (x - origin.x - label) / width * clip->Length;
+            return std::clamp(ImGui::GetIO().KeyAlt ? t : TimelineKeys::Snap(t, clip->FrameRate), 0., clip->Length);
+        };
+        ImGui::InvisibleButton("##ruler", {label + width, row});
+        if (ImGui::IsItemActive())
+            SeekAnimation(timeAt(ImGui::GetMousePos().x));
+        draw->AddText(origin, dim, "Frames");
+        const double frames = clip->Length * clip->FrameRate;
+        const double step   = std::max(1., std::ceil(frames * Px(56) / width));
+        for (double frame = 0; frame <= frames; frame += step)
+        {
+            const float x      = xAt(frame / clip->FrameRate);
+            const auto  number = std::to_string(int(frame));
+            const float half   = ImGui::CalcTextSize(number.c_str()).x * .5f;
+            draw->AddText({std::min(x - half, xAt(clip->Length) + Px(12) - half * 2), origin.y}, dim, number.c_str());
+            draw->AddLine({x, origin.y + row - Px(8)}, {x, origin.y + row}, dim);
+        }
+        const float cursor = xAt(m_AnimationTime);
+        draw->AddTriangleFilled({cursor - Px(5), origin.y + row - Px(7)},
+                                {cursor + Px(5), origin.y + row - Px(7)},
+                                {cursor, origin.y + row},
+                                accent);
+        if (clip->Tracks.empty())
+            ImGui::TextDisabled("Select a widget and use a key button in Details.");
+        for (size_t index = 0; index < clip->Tracks.size(); ++index)
+        {
+            auto& track  = clip->Tracks[index];
+            auto* widget = Find(track.WidgetID);
+            if (!widget)
+                continue;
+            ImGui::PushID(int(index));
+            const auto at      = ImGui::GetCursorScreenPos();
+            const auto display = track.Property.compare(0, 5, "Rect.") == 0 ? track.Property.substr(5) :
+                                 track.Property == "TextColor"              ? std::string("Text color") :
+                                                                              track.Property;
+            auto       name    = widget->Name + " / " + display;
+            if (track.Property == "Rect.Position" || track.Property == "Rect.Size")
+            {
+                const auto* runtime = RuntimeOf(widget->ID);
+                const auto& rect    = widget->Rect;
+                const bool  size    = track.Property == "Rect.Size";
+                if (runtime && runtime->Driven)
+                {
+                    UIWidget* parent = nullptr;
+                    Find(widget->ID, nullptr, &parent);
+                    if (!size || !parent || UIProperty<std::string>(*parent, "Layout", "None") == "Grid" ||
+                        (UIProperty<bool>(*parent, "ControlWidth", true) &&
+                         UIProperty<bool>(*parent, "ControlHeight", true)))
+                        name = "Layout controls " + name;
+                }
+                else if ((rect.AnchorsMin.x != rect.AnchorsMax.x ||
+                          (size && UIProperty<bool>(*widget, "FitWidth", false))) &&
+                         (rect.AnchorsMin.y != rect.AnchorsMax.y ||
+                          (size && UIProperty<bool>(*widget, "FitHeight", false))))
+                    name = "Anchors or fit control " + name;
+            }
+            ImGui::InvisibleButton("##track", {label + width + Px(8), row});
+            draw->PushClipRect(at, {at.x + label - Px(4), at.y + row}, true);
+            draw->AddText(at, index == m_TrackIndex ? accent : dim, name.c_str());
+            draw->PopClipRect();
+            if (ImGui::IsItemHovered() && ImGui::GetMousePos().x < xAt(0))
+                ImGui::SetTooltip("%s", name.c_str());
+            if (ImGui::IsItemClicked())
+            {
+                m_TrackIndex = index;
+                m_Selected   = track.WidgetID;
+                if (!ImGui::GetIO().KeyCtrl)
+                    m_KeySelection.clear();
+                m_BoxStart      = ImGui::GetMousePos();
+                m_SelectingKeys = true;
+            }
+            for (size_t j = 0; j < track.Curve.Keys.size(); ++j)
+            {
+                auto&       key = track.Curve.Keys[j];
+                const float x = xAt(key.Time), y = at.y + row * .4f, radius = Px(5);
+                const auto  id = std::make_pair(index, j);
+                if (ImGui::IsItemClicked() && std::abs(ImGui::GetMousePos().x - x) <= radius)
+                {
+                    m_KeyIndex      = j;
+                    m_SelectingKeys = false;
+                    m_KeySelection.push_back(id);
+                    m_DragKeyTime = key.Time;
+                    m_Playing     = false;
+                    SeekAnimation(key.Time);
+                }
+                if (m_DragKeyTime && index == m_TrackIndex && j == m_KeyIndex && ImGui::IsItemActive())
+                {
+                    const bool   cancel = ImGui::IsKeyPressed(ImGuiKey_Escape);
+                    const double t      = cancel ? *m_DragKeyTime : timeAt(ImGui::GetMousePos().x);
+                    if ((cancel || ImGui::IsMouseDragging(ImGuiMouseButton_Left)) && t != key.Time &&
+                        (!j || track.Curve.Keys[j - 1].Time < t) &&
+                        (j + 1 == track.Curve.Keys.size() || track.Curve.Keys[j + 1].Time > t))
+                    {
+                        key.Time = t;
+                        Changed();
+                        SeekAnimation(t);
+                    }
+                    if (cancel)
+                        m_DragKeyTime.reset();
+                }
+                bool selected = std::find(m_KeySelection.begin(), m_KeySelection.end(), id) != m_KeySelection.end();
+                draw->AddQuadFilled(
+                    {x - radius, y}, {x, y - radius}, {x + radius, y}, {x, y + radius}, selected ? accent : dim);
+            }
+            ImGui::PopID();
+        }
+        draw->AddLine(
+            {xAt(m_AnimationTime), origin.y + row}, {xAt(m_AnimationTime), ImGui::GetCursorScreenPos().y}, accent);
+        DrawAnimationKeys(*clip, origin, label, width, row);
+        ImGui::EndChild();
+    }
+    void UIDesignerPanel::DrawAnimationKeys(UIAnimation& clip, ImVec2 origin, float label, float width, float row)
+    {
+        auto& tracks = clip.Tracks;
+        if (m_TrackIndex >= tracks.size())
+            return;
+        auto& track = tracks[m_TrackIndex];
+        auto& keys  = track.Curve.Keys;
+        auto  valid = [&](const auto& id) {
+            return id.first < tracks.size() && id.second < tracks[id.first].Curve.Keys.size();
+        };
+        const auto& io        = ImGui::GetIO();
+        auto&       selection = m_KeySelection;
+        if (m_SelectingKeys && ImGui::IsMouseDragging(ImGuiMouseButton_Left))
+        {
+            auto   mouse = ImGui::GetMousePos();
+            ImRect box(ImMin(mouse, m_BoxStart), ImMax(mouse, m_BoxStart));
+            ImGui::GetWindowDrawList()->AddRect(box.Min, box.Max, ImGui::GetColorU32(EditorTheme::Colors().Accent));
+            selection.clear();
+            for (size_t i = 0; i < tracks.size(); ++i)
+                for (size_t j = 0; j < tracks[i].Curve.Keys.size(); ++j)
+                {
+                    const float x = origin.x + label + float(tracks[i].Curve.Keys[j].Time / clip.Length) * width;
+                    const float y = origin.y + (float(i) + 1) * (row + ImGui::GetStyle().ItemSpacing.y) + row * .4f;
+                    if (box.Contains(ImVec2(x, y)))
+                        selection.emplace_back(i, j);
+                }
+        }
+        if (!ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        {
+            m_DragKeyTime.reset();
+            m_SelectingKeys = false;
+        }
+        if (ImGui::IsWindowFocused() && !io.WantTextInput)
+        {
+            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false))
+            {
+                m_CopiedKeys.clear();
+                for (auto id : selection)
+                    if (valid(id))
+                        m_CopiedKeys.emplace_back(id.first, tracks[id.first].Curve.Keys[id.second]);
+            }
+            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false) && !m_CopiedKeys.empty())
+            {
+                auto bounds =
+                    std::minmax_element(m_CopiedKeys.begin(), m_CopiedKeys.end(), [](const auto& a, const auto& b) {
+                        return a.second.Time < b.second.Time;
+                    });
+                const double offset = m_AnimationTime - bounds.first->second.Time;
+                if (bounds.second->second.Time + offset <= clip.Length)
+                {
+                    for (auto [index, key] : m_CopiedKeys)
+                        if (index < tracks.size())
+                        {
+                            auto& curve = tracks[index].Curve;
+                            key.Time += offset;
+                            TimelineKeys::SetKey(curve, key.Time, key.Value);
+                            for (auto& item : curve.Keys)
+                                if (std::abs(item.Time - key.Time) < 1e-6)
+                                    item = key;
+                        }
+                    selection.clear();
+                    Changed();
+                }
+            }
+            if (ImGui::IsKeyPressed(ImGuiKey_Delete, false) && !selection.empty())
+            {
+                std::sort(selection.begin(), selection.end(), std::greater<>());
+                selection.erase(std::unique(selection.begin(), selection.end()), selection.end());
+                for (auto id : selection)
+                    if (valid(id))
+                    {
+                        auto& list = tracks[id.first].Curve.Keys;
+                        list.erase(list.begin() + id.second);
+                    }
+                selection.clear();
+                Changed();
+            }
+        }
+        if (keys.empty())
+            return;
+        const auto& p          = track.Property;
+        const int   components = p == "Opacity" || p == "Rect.Rotation" ? 1 : p.compare(0, 5, "Rect.") == 0 ? 2 : 4;
+        if (m_ShowCurve)
+        {
+            // The common graph uses normalized time. Scale derivatives with the time axis.
+            auto curve = track.Curve;
+            for (auto& key : curve.Keys)
+            {
+                key.Time /= clip.Length;
+                key.InTangent *= float(clip.Length);
+                key.OutTangent *= float(clip.Length);
+            }
+            if (CurveEditor::Draw(
+                    "##curve", curve, components, {}, .01f, "Start", "End", &m_KeyIndex, m_AnimationTime / clip.Length))
+            {
+                for (auto& key : curve.Keys)
+                {
+                    key.Time *= clip.Length;
+                    key.InTangent /= float(clip.Length);
+                    key.OutTangent /= float(clip.Length);
+                    for (int i = components; i < 4; ++i)
+                        key.Value[i] = 0;
+                }
+                if (ValidateTimelineCurve(curve, clip.Length, components))
+                {
+                    track.Curve = std::move(curve);
+                    selection.clear();
+                    Changed();
+                }
+            }
+        }
+        if (m_KeyIndex < keys.size() && PropertyGrid::Begin("Key"))
+        {
+            auto&  key  = keys[m_KeyIndex];
+            double time = key.Time;
+            if (PropertyGrid::Row("Time") && ImGui::InputDouble("##time", &time, 0, 0, "%.4f") && time >= 0 &&
+                time <= clip.Length && (!m_KeyIndex || keys[m_KeyIndex - 1].Time < time) &&
+                (m_KeyIndex + 1 == keys.size() || time < keys[m_KeyIndex + 1].Time))
+                key.Time = time, Changed();
+            const char* modes[] {"Constant", "Linear", "Bezier"};
+            int         mode = int(key.Interpolation);
+            if (PropertyGrid::Combo("Interpolation", modes, 3, mode))
+                key.Interpolation = TimelineInterpolation(mode), Changed();
+            auto edit = [&](const char* name, glm::vec4& value) {
+                if (PropertyGrid::Row(name) &&
+                    ImGui::DragScalarN(
+                        (std::string("##") + name).c_str(), ImGuiDataType_Float, &value.x, components, .01f))
+                    Changed();
+            };
+            edit("Value", key.Value);
+            if (mode == 2 || (m_KeyIndex && keys[m_KeyIndex - 1].Interpolation == TimelineInterpolation::Bezier))
+            {
+                edit("In tangent", key.InTangent);
+                edit("Out tangent", key.OutTangent);
+            }
+            PropertyGrid::End();
+        }
+    }
+
     void UIDesignerPanel::DrawDetails()
     {
         UIWidget* w = Find(m_Selected);
@@ -2178,6 +2781,8 @@ namespace Kans
                     ImGui::SetNextItemWidth(-FLT_MIN);
                     changed |= ImGui::DragFloat2("##reference", &m_Data.ReferenceResolution.x, 1, 16, 16384, "%.0f");
                 }
+                changed |= AnimationChoice("Open", m_Data.OnOpen);
+                changed |= AnimationChoice("Close", m_Data.OnClose);
                 const char* modes[] {"Constant pixel size", "Scale with screen size"};
                 int         mode = int(m_Data.ScaleMode);
                 if (PropertyGrid::Combo("Scale mode", modes, 2, mode))
@@ -2219,7 +2824,9 @@ namespace Kans
             const bool stretchX = r.AnchorsMin.x != r.AnchorsMax.x, stretchY = r.AnchorsMin.y != r.AnchorsMax.y;
             if (!stretchX || !stretchY)
             {
+                KeyButton("Rect.Position", {r.Position, 0, 0});
                 pair("Position", r.Position, 1, -1e5f, 1e5f);
+                KeyButton("Rect.Size", {r.Size, 0, 0});
                 pair("Size", r.Size, 1, 0, 1e5f);
             }
             if (stretchX || stretchY)
@@ -2233,13 +2840,35 @@ namespace Kans
             pair("Anchor min", r.AnchorsMin, 0.01f, 0, 1);
             pair("Anchor max", r.AnchorsMax, 0.01f, 0, 1);
             pair("Pivot", r.Pivot, 0.01f, 0, 1);
+            KeyButton("Rect.Rotation", {r.Rotation, 0, 0, 0});
             changed |= PropertyGrid::Float("Rotation", r.Rotation, 0.5f, -360, 360, "%.1f deg");
+            KeyButton("Rect.Scale", {r.Scale, 0, 0});
             pair("Scale", r.Scale, 0.01f, 0, 100);
             PropertyGrid::EndGroup();
         }
         if (changed)
             Changed();
         DrawProperties(*w);
+        if (SelectedAnimation() && m_PreviewAssets)
+            if (auto runtime = RuntimeOf(w->ID); runtime && runtime->Material().IsValid())
+                if (auto bindings = m_PreviewAssets->GetMaterialBindings(runtime->Material());
+                    bindings && !bindings->ParameterSlots.empty() && PropertyGrid::BeginGroup("Material parameters"))
+                {
+                    for (const auto& slot : bindings->ParameterSlots)
+                    {
+                        glm::vec4 value(0);
+                        if (slot.Components > 4 || slot.Block >= bindings->Defaults.size())
+                            continue;
+                        const auto& bytes = bindings->Defaults[slot.Block].Bytes;
+                        if (slot.Offset + slot.Components * sizeof(float) > bytes.size())
+                            continue;
+                        std::memcpy(&value, bytes.data() + slot.Offset, slot.Components * sizeof(float));
+                        const auto property = "Material." + slot.Name;
+                        KeyButton(property.c_str(), value);
+                        PropertyGrid::Text(slot.Name.c_str(), std::to_string(slot.Components) + " channels");
+                    }
+                    PropertyGrid::EndGroup();
+                }
         ImGui::Spacing();
         if (ImGui::Button(ICON_FA_TRASH "  Delete widget", {-FLT_MIN, 0}))
             DeleteSelected();

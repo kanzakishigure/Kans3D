@@ -1,5 +1,6 @@
 #pragma once
 #include <map>
+#include "Kans3D/Renderer/2D/PictureSamplers.h"
 #include <set>
 #include "Kans3D/Renderer/2D/GpuFontAtlas.h"
 #include "Kans3D/Renderer/Graph/RenderGraph.h"
@@ -54,7 +55,10 @@ namespace Kans
         };
         const Statistics& Stats() const { return m_Stats; }
 
+        size_t SamplerCount() const { return m_Samplers.Count(); }
+
     private:
+        PictureSamplers m_Samplers;
         struct Vertex
         {
             glm::vec2 Position, UV;

@@ -6,7 +6,7 @@ namespace Kans
     {
     public:
         inline static constexpr const char*       RootObjectKey = "ui:root";
-        uint32_t                                  GetVersion() const override { return 2; }
+        uint32_t                                  GetVersion() const override { return 3; }
         std::optional<RootProduct> GetRootProduct(const std::filesystem::path&) const override
         {
             return RootProduct {RootObjectKey, AssetType::UI};

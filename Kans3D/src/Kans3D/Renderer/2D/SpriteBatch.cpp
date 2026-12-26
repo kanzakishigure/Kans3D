@@ -3,6 +3,7 @@
 #include <iostream>
 #include "Kans3D/RHI/Backend.h"
 #include "Kans3D/RHI/PipelineKey.h"
+#include "Kans3D/Renderer/2D/PictureSamplers.h"
 #include "Kans3D/Renderer/RenderStatistics.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
 
@@ -50,6 +51,7 @@ void main() { Color = V_Color * texture(Image,V_UV * V_Tiling); }
     struct SpriteBatch::Impl
     {
         std::shared_ptr<Device>                           GPU;
+        PictureSamplers                                   Samplers;
         Handle<RenderHardware::Shader>                    Program;
         Handle<BindGroupLayout>                           Layout;
         std::unordered_map<std::string, Handle<Pipeline>> Pipelines;
@@ -253,7 +255,7 @@ void main() { Color = V_Color * texture(Image,V_UV * V_Tiling); }
         commands->BindPipeline(pipeline);
         auto group = device.CreateBindGroup(
             {m_Data->Layout,
-             {{0, frame, 0, sizeof(glm::mat4), {}, {}}, {1, {}, 0, 0, image, device.CreateSampler(sampling)}}});
+             {{0, frame, 0, sizeof(glm::mat4), {}, {}}, {1, {}, 0, 0, image, m_Data->Samplers.Get(device, sampling)}}});
         commands->BindGroup(group);
         commands->BindVertexBuffers({{0, vertices, 0}});
         commands->BindIndexBuffer(m_Data->Indices, IndexType::Uint32);

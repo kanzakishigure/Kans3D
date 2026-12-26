@@ -34,6 +34,7 @@
 #include "UI/AssetChoiceRow.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
+#include "UI/TimelineKeys.h"
 
 namespace Kans
 {
@@ -65,25 +66,7 @@ namespace Kans
             return text;
         }
 
-        // Inserts (or replaces) the key at `time`, keeping the keys ordered.
-        void SetKey(TimelineCurve& curve, double time, glm::vec4 value, bool inherit = false)
-        {
-            for (auto& key : curve.Keys)
-                if (std::abs(key.Time - time) < 1e-6)
-                {
-                    key.Value = value;
-                    return;
-                }
-            TimelineKey key;
-            key.Time  = time;
-            key.Value = value;
-            auto at = std::upper_bound(curve.Keys.begin(), curve.Keys.end(), time,
-                                       [](double t, const TimelineKey& k) { return t < k.Time; });
-            if (inherit && !curve.Keys.empty())
-                key.Interpolation = (at == curve.Keys.begin() ? at : std::prev(at))->Interpolation;
-            curve.Keys.insert(at, key);
-        }
-
+        using TimelineKeys::SetKey;
         void SortKeys(TimelineCurve& curve)
         {
             std::stable_sort(
@@ -2555,7 +2538,7 @@ namespace Kans
             return time;
         const double fps = m_Data.FrameRate > 0 ? m_Data.FrameRate : 30;
         if (m_SnapMode == SnapMode::Frame)
-            return std::round(time * fps) / fps;
+            return TimelineKeys::Snap(time, fps);
         if (m_SnapMode == SnapMode::Off)
             return time;
         return SnapBeat(m_Data.Tempo, time, (1 << (int(m_SnapMode) - 1)) >> 1);

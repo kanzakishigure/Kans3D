@@ -448,6 +448,129 @@ namespace Kans
             names.push_back(name);
         return names;
     }
+    namespace
+    {
+        constexpr size_t AnimationLimit = 256, TrackLimit = 4096, KeyLimit = 65536;
+
+        unsigned ChannelWidth(const std::string& property)
+        {
+            if (property == "Opacity" || property == "Rect.Rotation")
+                return 1;
+            if (property == "Rect.Position" || property == "Rect.Size" || property == "Rect.Scale")
+                return 2;
+            if (property == "Color" || property == "TextColor")
+                return 4;
+            if (property.size() > 9 && property.compare(0, 9, "Material.") == 0)
+                return 0; // Reflected when the effective material is available.
+            throw std::runtime_error("Unknown animation property " + property);
+        }
+
+        bool AnimationName(const std::string& name)
+        {
+            if (name.empty() || name.size() > 128)
+                return false;
+            for (size_t i = 0; i < name.size();)
+            {
+                unsigned c = static_cast<unsigned char>(name[i++]);
+                if (c < 32 || c == 127 || (c >= 128 && c < 194) || c > 244)
+                    return false;
+                if (c < 128)
+                    continue;
+                unsigned count = c < 224 ? 1 : c < 240 ? 2 : 3;
+                unsigned code  = c & (63 >> count);
+                for (unsigned j = 0; j < count; ++j)
+                {
+                    if (i == name.size() || (name[i] & 192) != 128)
+                        return false;
+                    code = (code << 6) | (name[i++] & 63);
+                }
+                if (code < 160 || (count == 2 && code < 2048) || (count == 3 && code < 65536) ||
+                    (code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff)
+                    return false;
+            }
+            return true;
+        }
+
+        void CheckAnimations(const UIData& data, const std::map<uint64_t, const UIWidget*>& ids)
+        {
+            if (data.Animations.size() > AnimationLimit)
+                throw std::runtime_error("Too many UI animations");
+            std::set<std::string> names;
+            size_t                tracks = 0, keys = 0;
+            for (const auto& animation : data.Animations)
+            {
+                if (!AnimationName(animation.Name) || !names.insert(animation.Name).second)
+                    throw std::runtime_error("Invalid or duplicate animation name " + animation.Name);
+                if (!(animation.Length > 0 && animation.Length <= 3600 && animation.FrameRate >= 1 &&
+                      animation.FrameRate <= 240))
+                    throw std::runtime_error("Invalid duration or frame rate for " + animation.Name);
+                std::set<std::pair<uint64_t, std::string>> channels;
+                for (const auto& track : animation.Tracks)
+                {
+                    const unsigned width = ChannelWidth(track.Property);
+                    keys += track.Curve.Keys.size();
+                    if (++tracks > TrackLimit || keys > KeyLimit)
+                        throw std::runtime_error("Too many animation tracks or keys");
+                    if (!ids.count(track.WidgetID) || !channels.emplace(track.WidgetID, track.Property).second ||
+                        !ValidateTimelineCurve(track.Curve, animation.Length, width ? width : 4))
+                        throw std::runtime_error("Invalid track in " + animation.Name + " for widget " +
+                                                 std::to_string(track.WidgetID) + " " + track.Property);
+                }
+            }
+            for (const auto& trigger : {data.OnOpen, data.OnClose})
+                if (!trigger.empty() && !names.count(trigger))
+                    throw std::runtime_error("Unknown UI animation " + trigger);
+            for (const auto& entry : ids)
+                if (const YAML::Node states = entry.second->Properties["States"])
+                    for (const auto& state : states)
+                        if (const YAML::Node trigger = state.second["Animation"])
+                        {
+                            const auto key = state.first.Scalar();
+                            if ((key != "Normal" && key != "Hovered" && key != "Pressed" && key != "Selected" &&
+                                 key != "Disabled") ||
+                                !names.count(trigger.as<std::string>()))
+                                throw std::runtime_error("Invalid state animation on " + entry.second->Name);
+                        }
+        }
+
+        void ReadAnimations(UIData& data, const YAML::Node& root)
+        {
+            if (root["OnOpen"])
+                data.OnOpen = root["OnOpen"].as<std::string>();
+            if (root["OnClose"])
+                data.OnClose = root["OnClose"].as<std::string>();
+            const YAML::Node list = root["Animations"];
+            if (!list)
+                return;
+            if (!list.IsSequence() || list.size() > AnimationLimit)
+                throw std::runtime_error("Invalid animation list");
+            size_t tracks = 0, keys = 0;
+            for (const YAML::Node item : list)
+            {
+                auto& animation = data.Animations.emplace_back();
+                animation.Name  = item["Name"].as<std::string>();
+                if (item["Length"])
+                    animation.Length = item["Length"].as<double>();
+                if (item["FrameRate"])
+                    animation.FrameRate = item["FrameRate"].as<double>();
+                const YAML::Node rows = item["Tracks"];
+                if (!rows)
+                    continue;
+                if (!rows.IsSequence() || (tracks += rows.size()) > TrackLimit)
+                    throw std::runtime_error("Invalid animation track list");
+                for (const YAML::Node row : rows)
+                {
+                    auto& track             = animation.Tracks.emplace_back();
+                    track.WidgetID          = row["WidgetID"].as<uint64_t>();
+                    track.Property          = row["Property"].as<std::string>();
+                    const YAML::Node values = row["Keys"];
+                    if ((keys += values.size()) > KeyLimit)
+                        throw std::runtime_error("Too many animation keys");
+                    track.Curve = DecodeTimelineCurve(values, ChannelWidth(track.Property));
+                }
+            }
+        }
+    } // namespace
     std::variant<std::monostate, AssetError> ValidateUI(const UIData& d)
     {
         try
@@ -489,6 +612,7 @@ namespace Kans
                 }
             };
             visit(d.Widgets, 0);
+            CheckAnimations(d, ids);
             (void)UIDependencies(d);
             std::set<std::string> names;
             for (const auto& e : d.Exposed)
@@ -517,7 +641,7 @@ namespace Kans
             if (!bytes || size > 16 * 1024 * 1024)
                 throw std::runtime_error("Invalid source size");
             auto n = YAML::Load(std::string(reinterpret_cast<const char*>(bytes), size));
-            if (!n.IsMap() || n["Version"].as<int>(1) != 1)
+            if (!n.IsMap() || (n["Version"] && n["Version"].as<int>() != 1 && n["Version"].as<int>() != 2))
                 throw std::runtime_error("Unsupported UI source version");
             UIData d;
             d.ReferenceResolution = UIVec2(n["ReferenceResolution"], d.ReferenceResolution);
@@ -545,6 +669,7 @@ namespace Kans
                     if (e.Property == "Color" && migrated.count(e.WidgetID))
                         e.Property = "BackgroundColor";
             }
+            ReadAnimations(d, n);
             auto valid = ValidateUI(d);
             if (auto e = std::get_if<AssetError>(&valid))
                 return *e;
@@ -568,7 +693,7 @@ namespace Kans
     std::string DumpUISource(const UIData& d)
     {
         YAML::Node n;
-        n["Version"]             = 1;
+        n["Version"]             = d.Animations.empty() ? 1 : 2;
         n["ReferenceResolution"] = UIEncode(d.ReferenceResolution);
         n["ScaleMode"] = d.ScaleMode == UIScaleMode::ConstantPixelSize ? "ConstantPixelSize" : "ScaleWithScreenSize";
         n["Match"]     = d.Match;
@@ -582,6 +707,27 @@ namespace Kans
             p["WidgetID"] = e.WidgetID;
             p["Property"] = e.Property;
             n["Exposed"].push_back(p);
+        }
+        if (!d.OnOpen.empty())
+            n["OnOpen"] = d.OnOpen;
+        if (!d.OnClose.empty())
+            n["OnClose"] = d.OnClose;
+        for (const auto& animation : d.Animations)
+        {
+            YAML::Node item;
+            item["Name"]      = animation.Name;
+            item["Length"]    = animation.Length;
+            item["FrameRate"] = animation.FrameRate;
+            item["Tracks"]    = YAML::Node(YAML::NodeType::Sequence);
+            for (const auto& track : animation.Tracks)
+            {
+                YAML::Node row;
+                row["WidgetID"] = track.WidgetID;
+                row["Property"] = track.Property;
+                row["Keys"]     = EncodeTimelineCurve(track.Curve);
+                item["Tracks"].push_back(row);
+            }
+            n["Animations"].push_back(item);
         }
         return YAML::Dump(n);
     }

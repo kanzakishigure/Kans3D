@@ -45,7 +45,7 @@ namespace Kans
         ++m_Stats.MeasurePasses;
         auto oldPreferred = w.Preferred;
         auto s            = m_PixelScale;
-        auto size         = w.Data.Rect.Size * s;
+        auto size         = w.EffectiveRect().Size * s;
         for (int i = 0; i < 2; ++i)
             if (w.Data.Rect.AnchorsMin[i] != w.Data.Rect.AnchorsMax[i])
                 size[i] = std::max(0.f,
@@ -59,6 +59,10 @@ namespace Kans
         size_t    n = 0;
         for (auto& c : w.Children)
         {
+            if (c.Pose && c.Pose->Size && group != "None" && Included(c))
+                for (int axis = 0; axis < 2; ++axis)
+                    if (group == "Grid" || UIProperty<bool>(w.Data, axis ? "ControlHeight" : "ControlWidth", true))
+                        c.Pose->Rect.Size[axis] = c.Data.Rect.Size[axis];
             auto previous = c.Preferred;
             Measure(c, inner, fonts, resolver);
             if (previous != c.Preferred)
@@ -76,7 +80,7 @@ namespace Kans
                 content.x = std::max(content.x, c.Preferred.x);
             }
             else
-                content = glm::max(content, c.Preferred + c.Data.Rect.Position * s);
+                content = glm::max(content, c.Preferred + c.EffectiveRect().Position * s);
             ++n;
         }
         if (n && (group == "Horizontal" || group == "Vertical"))
@@ -148,6 +152,7 @@ namespace Kans
             else if (c.Driven)
             {
                 c.Driven    = false;
+                c.ResolveAnimatedRect();
                 c.RectDirty = true;
             }
         }
@@ -166,6 +171,7 @@ namespace Kans
                 }
             }
             c.Driven         = true;
+            c.ResolveAnimatedRect();
             c.LayoutPosition = pos;
             c.LayoutSize     = size;
         };
@@ -194,17 +200,26 @@ namespace Kans
             auto value = std::max(0.f, UIProperty<float>(c.Data, i == 0 ? "FlexibleWidth" : "FlexibleHeight", 0));
             return expand[i] ? (value > 0 ? value : 1.f) : value;
         };
+        auto authoredSize = [&](const UIRuntimeWidget& child) {
+            auto size = child.Data.Rect.Size;
+            if (child.Pose && child.Pose->Size)
+                for (int i = 0; i < 2; ++i)
+                    if (!control[i] && child.Data.Rect.AnchorsMin[i] == child.Data.Rect.AnchorsMax[i] &&
+                        !UIProperty<bool>(child.Data, i ? "FitHeight" : "FitWidth", false))
+                        size[i] = (*child.Pose->Size)[i];
+            return size * s;
+        };
         float total = space * (children.size() - 1), weights = 0;
         for (auto c : children)
         {
-            total += control[axis] ? c->Preferred[axis] : c->Data.Rect.Size[axis] * s;
+            total += control[axis] ? c->Preferred[axis] : authoredSize(*c)[axis];
             weights += flex(*c, axis);
         }
         float extra  = std::max(0.f, inner[axis] - total),
               cursor = (inner[axis] - total - (weights > 0 ? extra : 0)) * align[axis];
         for (auto c : children)
         {
-            auto size = c->Data.Rect.Size * s;
+            auto size = authoredSize(*c);
             if (control[axis])
                 size[axis] = c->Preferred[axis];
             if (control[axis] && weights > 0)

@@ -10,6 +10,7 @@
 #include <set>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Product/ContentDigest.h"
 #include "Kans3D/Asset/Runtime/MaterialBindings.h"
 #include "Kans3D/Asset/Runtime/TextureData.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
@@ -2157,6 +2158,10 @@ namespace Kans
 {"name":"wait","description":"Step until a field compares true, exists changes, scene loads or seconds pass","access":"run","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"compare":{"type":"string"},"value":{},"exists":{"type":"boolean"},"scene":{"type":"string"},"log":{"type":"string"},"since":{"type":"integer"},"seconds":{"type":"number"},"timeout":{"type":"number"}},"required":[],"additionalProperties":false}},
 {"name":"watch","description":"Sample 1 to 16 entity and path pairs every interval seconds","access":"run","schema":{"type":"object","properties":{"values":{"type":"array"},"seconds":{"type":"number"},"interval":{"type":"number"}},"required":["values","seconds"],"additionalProperties":false}},
 )ops") + R"ops(
+{"name":"ui_animations","description":"List animations, keys and triggers in an asset-relative .kui file.","access":"read","schema":{"type":"object","properties":{"asset":{"type":"string"},"file":{"type":"string"}},"required":[],"additionalProperties":false}},
+{"name":"ui_animation_sample","description":"Sample a named animation in seconds. Returns four lanes per keyed channel.","access":"read","schema":{"type":"object","properties":{"asset":{"type":"string"},"file":{"type":"string"},"name":{"type":"string"},"seconds":{"type":"number"}},"required":["name","seconds"],"additionalProperties":false}},
+{"name":"ui_animation_set","description":"Create or replace one animation using source fields Name, Length, FrameRate, Tracks. Or remove by name. Assign onOpen, onClose and states [{widgetID,state,animation}]. Empty names clear triggers.","access":"edit","schema":{"type":"object","properties":{"asset":{"type":"string"},"file":{"type":"string"},"revision":{"type":"string"},"animation":{"type":"object"},"remove":{"type":"string"},"onOpen":{"type":"string"},"onClose":{"type":"string"},"states":{"type":"array"}},"required":[],"additionalProperties":false}},
+)ops" + R"ops(
 {"name":"ui_visual_get","description":"Read the five states, sources and material parameters of a widget by slash path in an asset-relative .kui file.","access":"read","schema":{"type":"object","properties":{"file":{"type":"string"},"widget":{"type":"string"}},"required":["file","widget"],"additionalProperties":false}},
 {"name":"ui_visual_set","description":"Edit material, style or blurRadius. Null removes an override. Empty material disables it. Only material takes state Normal, Hovered, Pressed, Selected or Disabled.","access":"edit","schema":{"type":"object","properties":{"file":{"type":"string"},"widget":{"type":"string"},"state":{"type":"string"},"material":{},"style":{},"blurRadius":{}},"required":["file","widget"],"additionalProperties":false}},
 {"name":"ui_new","description":"Create a .kui source file. Each widget needs name, type and center-relative rect [x,y,width,height] at 1920x1080. Types include Panel, Image, Text, UIInstance (ui asset ID), Button, Toggle, Slider, ScrollView, InputField and BackgroundBlur. Optional children, text, texture, material, style, states (each with material) and blurRadius. Use assets_import on the returned file then write UIScreenComponent.UI with the imported ID.","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"},"widgets":{"type":"array"}},"required":["name","widgets"],"additionalProperties":false}},
@@ -2446,8 +2451,10 @@ namespace Kans
             const auto& owner    = inherited ? *control : widget;
             const auto  styleID  = AssetID::FromString(UIProperty<std::string>(owner, "Style", ""));
             const auto  project  = defaults->find(owner.Type);
-            const auto  style    = styleID.IsValid() ? products.Styles.at(styleID).get() : nullptr;
-            const auto  fallback = project == defaults->end() ? nullptr : products.Styles.at(project->second).get();
+            const auto  style    = products.Styles.count(styleID) ? products.Styles.at(styleID).get() : nullptr;
+            const auto  fallback = project == defaults->end() || !products.Styles.count(project->second) ?
+                                       nullptr :
+                                       products.Styles.at(project->second).get();
             const auto& props    = widget.Properties;
             J           result   = {{"type", UITypeName(widget.Type)},
                                     {"material", LookValue(props["Material"])},
@@ -2505,7 +2512,7 @@ namespace Kans
                     if (key == "Material")
                     {
                         const auto id     = AssetID::FromString(resolved.Value.as<std::string>(""));
-                        row["parameters"] = id.IsValid() ? products.Parameters.at(id) : J::array();
+                        row["parameters"] = products.Parameters.count(id) ? products.Parameters.at(id) : J::array();
                     }
                 }
             }
@@ -2526,6 +2533,215 @@ namespace Kans
                 throw std::runtime_error(error->Message);
             }
         }
+        void CheckAnimationMaterials(const UIData& data, const std::string& name, AssetManager* assets)
+        {
+            LookProducts products {assets, {}, {}};
+            for (const auto& clip : data.Animations)
+            {
+                if (clip.Name != name)
+                    continue;
+                std::map<uint64_t, const UIWidget*> widgets;
+                auto index = [&](auto&& self, const std::vector<UIWidget>& nodes) -> void {
+                    for (const auto& widget : nodes)
+                    {
+                        widgets.emplace(widget.ID, &widget);
+                        self(self, widget.Children);
+                    }
+                };
+                for (const auto& track : clip.Tracks)
+                {
+                    if (track.Property.compare(0, 9, "Material.") != 0)
+                        continue;
+                    if (widgets.empty())
+                        index(index, data.Widgets);
+                    const auto& widget   = *widgets.at(track.WidgetID);
+                    const auto  style    = AssetID::FromString(UIProperty<std::string>(widget, "Style", ""));
+                    auto        defaults = ProjectUIStyles();
+                    if (style.IsValid())
+                        products.Validate({{style, AssetType::UIStyle}});
+                    if (defaults->count(widget.Type))
+                        products.Validate({{defaults->at(widget.Type), AssetType::UIStyle}});
+                    const auto fallback =
+                        defaults->count(widget.Type) ? products.Styles.at(defaults->at(widget.Type)).get() : nullptr;
+                    bool found = false;
+                    for (const auto& state : VisualStates)
+                    {
+                        auto resolved = ResolveUIValue(widget.Properties,
+                                                       state,
+                                                       "Material",
+                                                       style.IsValid() ? products.Styles.at(style).get() : nullptr,
+                                                       fallback,
+                                                       YAML::Node(),
+                                                       false);
+                        auto id       = AssetID::FromString(resolved.Value.as<std::string>(""));
+                        if (!id.IsValid())
+                            continue;
+                        products.Validate({{id, AssetType::Material}});
+                        for (const auto& parameter : products.Parameters.at(id))
+                            if (parameter.at("name") == track.Property.substr(9) &&
+                                ValidateTimelineCurve(track.Curve, clip.Length, parameter.at("width").get<unsigned>()))
+                                found = true;
+                    }
+                    Require(found, "No matching material parameter " + track.Property + " on " + widget.Name);
+                }
+            }
+        }
+
+        J AnimationFile(const fs::path&               file,
+                        const std::string&            op,
+                        const J&                      args,
+                        UIData&                       data,
+                        const std::vector<std::byte>& bytes,
+                        AssetManager*                 assets)
+        {
+            const bool  edit     = op == "ui_animation_set";
+            std::string revision = ComputeContentDigest(bytes);
+            bool        changed  = false;
+            if (edit)
+            {
+                Require(!args.contains("revision") || revision == args.at("revision"),
+                        "UI file changed. Read it again.");
+                Require(args.contains("animation") || args.contains("remove") || args.contains("onOpen") ||
+                            args.contains("onClose") || args.contains("states"),
+                        "Choose an animation or a trigger");
+                Require(!args.contains("animation") || !args.contains("remove"), "Choose one animation operation");
+                Require((fs::status(file).permissions() & (fs::perms::owner_write | fs::perms::group_write |
+                                                           fs::perms::others_write)) != fs::perms::none,
+                        "UI file is read-only");
+                auto before = DumpUISource(data);
+                auto node   = YAML::Load(before);
+                if (args.contains("animation") || args.contains("remove"))
+                {
+                    const bool remove = args.contains("remove");
+                    const auto name = (remove ? args.at("remove") : args.at("animation").at("Name")).get<std::string>();
+                    auto&      clips = data.Animations;
+                    auto       it =
+                        std::find_if(clips.begin(), clips.end(), [&](const auto& clip) { return clip.Name == name; });
+                    if (remove)
+                    {
+                        Require(it != clips.end(), "Unknown animation " + name);
+                        node["Animations"].remove(size_t(it - clips.begin()));
+                    }
+                    else if (it != clips.end())
+                        node["Animations"][size_t(it - clips.begin())] = Encode(args.at("animation"));
+                    else
+                        node["Animations"].push_back(Encode(args.at("animation")));
+                }
+                for (const std::string key : {"onOpen", "onClose"})
+                    if (args.contains(key))
+                        node[key == "onOpen" ? "OnOpen" : "OnClose"] = args.at(key).get<std::string>();
+                if (args.contains("states"))
+                    for (const auto& assignment : args.at("states"))
+                    {
+                        const auto& field  = assignment.at("widgetID");
+                        const auto  text   = field.is_string() ? field.get<std::string>() : field.dump();
+                        uint64_t    id     = 0;
+                        auto        parsed = std::from_chars(text.data(), text.data() + text.size(), id);
+                        Require(parsed.ec == std::errc {} && parsed.ptr == text.data() + text.size(),
+                                "Invalid widget ID");
+                        const auto state = assignment.at("state").get<std::string>();
+                        const auto name  = assignment.at("animation").get<std::string>();
+                        Require(std::find(VisualStates.begin(), VisualStates.end(), state) != VisualStates.end(),
+                                "Unknown widget state");
+                        auto apply = [&](auto&& self, YAML::Node widgets) -> bool {
+                            for (YAML::Node widget : widgets)
+                            {
+                                if (widget["ID"].as<uint64_t>() == id)
+                                {
+                                    auto block = widget["Properties"]["States"][state];
+                                    if (name.empty())
+                                        block.remove("Animation");
+                                    else
+                                        block["Animation"] = name;
+                                    return true;
+                                }
+                                if (widget["Children"] && self(self, widget["Children"]))
+                                    return true;
+                            }
+                            return false;
+                        };
+                        Require(apply(apply, node["Widgets"]), "Unknown widget ID " + std::to_string(id));
+                    }
+                const auto yaml = YAML::Dump(node);
+                data = CheckedUI(ParseUISource(reinterpret_cast<const std::byte*>(yaml.data()), yaml.size()));
+                if (args.contains("animation"))
+                    CheckAnimationMaterials(data, args.at("animation").at("Name").get<std::string>(), assets);
+                const auto source = CheckedUI(SerializeUISource(data));
+                changed           = source != before;
+                if (changed)
+                {
+                    const auto* start = reinterpret_cast<const std::byte*>(source.data());
+                    revision          = ComputeContentDigest({start, start + source.size()});
+                    StoreUI(file, source);
+                }
+            }
+            J result = {{"file", file.generic_u8string()}, {"changed", changed}, {"revision", revision}};
+            if (op == "ui_animation_sample")
+            {
+                const auto   name    = args.at("name").get<std::string>();
+                const double seconds = args.at("seconds").get<double>();
+                Require(std::isfinite(seconds), "Choose a finite time");
+                auto& values = result["values"] = J::array();
+                for (const auto& clip : data.Animations)
+                    if (clip.Name == name)
+                    {
+                        for (const auto& track : clip.Tracks)
+                            if (!track.Curve.Keys.empty())
+                            {
+                                auto value = track.Curve.Sample(seconds);
+                                if (track.Property == "Opacity")
+                                    value.x = std::clamp(value.x, 0.f, 1.f);
+                                if (track.Property == "Rect.Size")
+                                    value = glm::max(value, glm::vec4(0));
+                                values.push_back({{"widgetID", std::to_string(track.WidgetID)},
+                                                  {"property", track.Property},
+                                                  {"value", {value.x, value.y, value.z, value.w}}});
+                            }
+                        return result;
+                    }
+                throw std::invalid_argument("Unknown UI animation " + name);
+            }
+            result["onOpen"]  = data.OnOpen;
+            result["onClose"] = data.OnClose;
+            auto& states = result["states"] = J::array();
+            auto  visit                     = [&](auto&& self, const std::vector<UIWidget>& nodes) -> void {
+                for (const auto& w : nodes)
+                {
+                    if (const YAML::Node blocks = w.Properties["States"])
+                        for (const auto& entry : blocks)
+                            if (const YAML::Node value = entry.second["Animation"])
+                                states.push_back({{"widgetID", std::to_string(w.ID)},
+                                                  {"state", entry.first.Scalar()},
+                                                  {"animation", value.Scalar()}});
+                    self(self, w.Children);
+                }
+            };
+            visit(visit, data.Widgets);
+            auto& clips = result["animations"] = J::array();
+            for (const auto& clip : data.Animations)
+            {
+                J tracks = J::array();
+                for (const auto& track : clip.Tracks)
+                {
+                    J keys = J::array();
+                    for (const YAML::Node key : EncodeTimelineCurve(track.Curve))
+                    {
+                        J fields = J::object();
+                        for (const auto& field : key)
+                            fields[field.first.Scalar()] = LookValue(field.second);
+                        keys.push_back(std::move(fields));
+                    }
+                    tracks.push_back({{"WidgetID", std::to_string(track.WidgetID)},
+                                      {"Property", track.Property},
+                                      {"Keys", std::move(keys)}});
+                }
+                clips.push_back({{"Name", clip.Name},
+                                 {"Length", clip.Length},
+                                 {"FrameRate", clip.FrameRate},
+                                 {"Tracks", std::move(tracks)}});
+            }
+            return result;
+        }
     } // namespace
 
     J SceneOperations::UIFile(const fs::path&                             directory,
@@ -2543,6 +2759,7 @@ namespace Kans
         UIWidget*       selected = nullptr;
         const UIWidget* control  = nullptr;
         bool            changed  = create;
+        std::map<AssetID, AssetType> introduced;
         if (create)
         {
             const auto name = args.at("name").get<std::string>();
@@ -2559,7 +2776,9 @@ namespace Kans
         }
         else
         {
-            const auto path     = args.at("file").get<std::string>();
+            const bool animations = op == "ui_animations" || op == "ui_animation_sample" || op == "ui_animation_set";
+            Require(args.contains("file") != args.contains("asset"), "Choose a UI file");
+            const auto path     = args.at(args.contains("file") ? "file" : "asset").get<std::string>();
             const auto relative = fs::u8path(path);
             Require(!relative.has_root_path() && relative.extension() == ".kui" && path.find('\0') == path.npos &&
                         path.find(':') == path.npos &&
@@ -2573,6 +2792,8 @@ namespace Kans
             Require(!dirty || !dirty(file), "Save or revert unsaved changes to " + path + " first");
             auto bytes            = CheckedUI(ReadProductFile(file, 16 * 1024 * 1024));
             data                  = CheckedUI(ParseUISource(bytes.data(), bytes.size()));
+            if (animations)
+                return AnimationFile(file, op, args, data, bytes, assets);
             const auto widgetPath = args.at("widget").get<std::string>();
             auto*      nodes      = &data.Widgets;
             size_t     start      = 0;
@@ -2602,6 +2823,20 @@ namespace Kans
                 const auto before = YAML::Dump(selected->Properties);
                 const auto state  = args.value("state", "");
                 Require(!args.contains("state") || !state.empty(), "Choose a visual state");
+                const YAML::Node props = selected->Properties;
+                for (const std::string key : {"style", "material"})
+                {
+                    if (!args.contains(key) || !args.at(key).is_string())
+                        continue;
+                    const auto       value = args.at(key).get<std::string>();
+                    const auto       id    = AssetID::FromString(value);
+                    const YAML::Node block = state.empty()   ? props :
+                                             props["States"] ? props["States"][state] :
+                                                               YAML::Node();
+                    if (id.IsValid() &&
+                        (!block || block[key == "style" ? "Style" : "Material"].as<std::string>("") != value))
+                        introduced[id] = key == "style" ? AssetType::UIStyle : AssetType::Material;
+                }
                 SetLook(*selected, args, state);
                 changed = before != YAML::Dump(selected->Properties);
             }
@@ -2609,15 +2844,29 @@ namespace Kans
         const auto   source = CheckedUI(SerializeUISource(data));
         LookProducts products {assets, {}, {}};
         const auto   dependencies = UIDependencies(data);
-        products.Validate(dependencies);
-        if (std::any_of(
-                dependencies.begin(), dependencies.end(), [](const auto& ref) { return ref.second == AssetType::UI; }))
+        products.Validate(create ? dependencies : introduced);
+        J missing = J::object();
+        if (!create)
+            for (const auto& ref : dependencies)
+                try
+                {
+                    products.Validate({ref});
+                }
+                catch (const std::exception& error)
+                {
+                    missing[ref.first.ToString()] = error.what();
+                }
+        if (create && std::any_of(dependencies.begin(), dependencies.end(), [](const auto& ref) {
+                return ref.second == AssetType::UI;
+            }))
         {
             UIInstance expanded(CreateRef<UIAsset>(data),
                                 [assets](AssetID id) { return UIProduct<UIAsset>(assets, id); });
             CheckedUI(expanded.Refresh());
         }
         J result          = selected ? DescribeLook(*selected, control, products) : J::object();
+        if (!missing.empty())
+            result["missingAssets"] = std::move(missing);
         result["file"]    = file.generic_u8string();
         result["changed"] = changed;
         if (selected)
@@ -3787,9 +4036,12 @@ namespace Kans
             return Stats(Play, args);
         if (name == "log_read")
             return LogRead(args);
-        if (name == "ui_new" || name == "ui_visual_get" || name == "ui_visual_set")
+        if (name == "ui_new" || name == "ui_visual_get" || name == "ui_visual_set" || name == "ui_animations" ||
+            name == "ui_animation_sample" || name == "ui_animation_set")
         {
-            Require(!Play.IsActive() || name == "ui_visual_get", "Stop Play before editing UI");
+            Require(!Play.IsActive() || name == "ui_visual_get" || name == "ui_animations" ||
+                        name == "ui_animation_sample",
+                    "Stop Play before editing UI");
             return UIFile(AssetDirectory, name, args, GameAssets ? GameAssets() : nullptr);
         }
         if (name == "script_new")

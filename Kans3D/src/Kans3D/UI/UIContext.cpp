@@ -418,6 +418,13 @@ namespace Kans
         order.clear();
         for (auto& ui : uis)
         {
+            if (ui.Instance)
+            {
+                const bool closing = ui.Instance->Closing();
+                ui.Instance->AdvanceAnimations(seconds);
+                if (closing)
+                    continue;
+            }
             if (!m_Stack.empty() && (!ui.Screen || ui.EntityID != TopScreen()))
                 continue;
             if (!ui.Instance || !ui.Instance->Data())
@@ -724,7 +731,7 @@ namespace Kans
                 }
             };
             remember(remember, ui->Instance->Widgets());
-            ui->Instance->Tick(seconds, same(m_Hover), same(m_Press), same(m_Focus));
+            ui->Instance->UpdateInteraction(seconds, same(m_Hover), same(m_Press), same(m_Focus), false, nullptr);
             for (auto& [target, before] : scrolling)
                 if (before != YAML::Dump(ui->Instance->Value(target.Path)))
                     Emit(target, UIEventType::Changed);
