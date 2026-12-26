@@ -51,7 +51,7 @@ namespace Kans
         // the selection on the system clipboard; Paste adds it next to the primary entity.
         void DeleteSelection();
         void DuplicateSelection();
-        void CopySelection();
+        bool CopySelection();
         void CutSelection();
         void Paste();
         bool CanPaste() const;

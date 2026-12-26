@@ -17,6 +17,8 @@
 #include "Kans3D/Physics/PhysicsSerialization.h"
 #include "Kans3D/UI/UIAsset.h"
 #include "ComponentRegistry.h"
+#include "SceneSnapshot.h"
+#include "SceneAssetReferences.h"
 #include "Entity.h"
 namespace Kans
 {
@@ -213,7 +215,7 @@ namespace Kans
                     item["Fields"][key] = value;
                     if (value.find("$asset") == std::string::npos)
                         continue;
-                    // Asset collectors walk scalar IDs in the scene document, including prefab overrides.
+                    // Materialize typed script asset envelopes for the project scanner.
                     const auto collect = [&](auto&& self, const YAML::Node& node) -> void {
                         if (node.IsMap())
                         {
@@ -227,7 +229,9 @@ namespace Kans
                             for (const auto& child : node)
                                 self(self, child);
                     };
-                    collect(collect, YAML::Load(value));
+                    const YAML::Node field = YAML::Load(value);
+                    ValidateSceneGraph(field);
+                    collect(collect, field);
                 }
                 list.push_back(item);
             }
@@ -1635,16 +1639,68 @@ namespace Kans
             return p;
         }
 
-        YAML::Node EncodePrefab(const PrefabInstanceComponent& prefab)
+        // Use the ordinary entity codec so component fields and validation stay identical.
+        YAML::Node EncodePartComponents(const EntitySnapshot& edits, Ref<Scene>& scratch)
         {
-            YAML::Node value;
-            value["Prefab"]    = IdentityText(prefab.Prefab);
-            value["DrawOrder"] = prefab.SubmissionOrder;
-            if (prefab.SceneryMobility == Mobility::Static)
-                value["SceneryMobility"] = "Static";
-            value["Overrides"] = YAML::Node(YAML::NodeType::Sequence);
-            Require(prefab.Overrides.size() <= 65536, "Too many prefab overrides");
-            for (const auto& [key, change] : prefab.Overrides)
+            if (!scratch)
+                scratch = CreateRef<Scene>();
+            auto part = scratch->CreateEntity("Part");
+            VisitPrefabComponents([&](const char*, auto member) {
+                const auto& slot = edits.*member;
+                using T = typename std::decay_t<decltype(slot)>::value_type;
+                if (slot)
+                    part.AddComponent<T>(*slot);
+            });
+            auto row = SceneSerializer::SerializeRow(part);
+            // DestroyEntity stops playback, which a copied Timeline player can share with the source.
+            if (part.HasComponent<TimelinePlayerComponent>())
+                part.GetComponent<TimelinePlayerComponent>().Player.reset();
+            scratch->DestroyEntity(part);
+            row.remove("Entity");
+            row.remove("TagComponent");
+            row.remove("TransformComponent");
+            if (!edits.PluginComponents.empty())
+                row["PluginComponents"] = edits.PluginComponents;
+            return row;
+        }
+
+        bool PartComponentKey(const std::string& key)
+        {
+            bool known = false;
+            VisitPrefabComponents([&](const char* name, auto) { known |= key == name; });
+            return known;
+        }
+
+        using PartDecoder = std::function<std::shared_ptr<const EntitySnapshot>(const YAML::Node&)>;
+
+        YAML::Node PartDocument(const YAML::Node& fields)
+        {
+            Require(fields.IsMap(), "Invalid part components");
+            YAML::Node row;
+            row["Entity"] = 1;
+            row["TagComponent"]["Tag"] = "Part";
+            row["TransformComponent"] = EncodeTransform(TransformComponent {});
+            for (const auto& pair : fields)
+            {
+                const auto key = Text(pair.first);
+                Require(PartComponentKey(key) || key == "PluginComponents", "Unknown part component");
+                // Keep the scratch row independent of the full document's YAML arena.
+                row[key] = YAML::Clone(pair.second);
+            }
+            YAML::Node document;
+            document["Version"] = 1;
+            document["Scene"] = "Part";
+            document["Entities"].push_back(row);
+            document["PostProcess"] = YAML::Node(YAML::NodeType::Map);
+            return document;
+        }
+
+        using OverrideMap = std::map<std::string, PrefabNodeOverride>;
+        YAML::Node EncodeOverrides(const OverrideMap& overrides, unsigned depth, Ref<Scene>& scratch)
+        {
+            Require(depth <= 64 && overrides.size() <= 65536, "Too many or too deeply nested prefab overrides");
+            YAML::Node list(YAML::NodeType::Sequence);
+            for (const auto& [key, change] : overrides)
             {
                 Require(!key.empty() && key.size() <= 4096, "Invalid prefab node key");
                 if (change.Empty())
@@ -1652,6 +1708,14 @@ namespace Kans
                 YAML::Node item;
                 item["Node"]    = key;
                 item["Removed"] = change.Removed;
+                if (change.Components)
+                    item["Components"] = EncodePartComponents(*change.Components, scratch);
+                if (!change.RemovedComponents.empty())
+                    item["RemovedComponents"] = change.RemovedComponents;
+                if (change.RemovedScripts)
+                    item["RemovedScripts"] = *change.RemovedScripts;
+                if (!change.Nested.empty())
+                    item["Nested"] = EncodeOverrides(change.Nested, depth + 1, scratch);
                 if (change.RenderCustomDepth)
                     item["RenderCustomDepth"] = *change.RenderCustomDepth;
                 if (change.CustomStencil)
@@ -1731,27 +1795,31 @@ namespace Kans
                     binding["Material"] = IdentityText(material);
                     item["Materials"].push_back(binding);
                 }
-                value["Overrides"].push_back(item);
+                list.push_back(item);
             }
+            return list;
+        }
+        YAML::Node EncodePrefab(const PrefabInstanceComponent& prefab, Ref<Scene>& scratch)
+        {
+            YAML::Node value;
+            value["Prefab"]    = IdentityText(prefab.Prefab);
+            value["DrawOrder"] = prefab.SubmissionOrder;
+            if (prefab.SceneryMobility == Mobility::Static)
+                value["SceneryMobility"] = "Static";
+            value["Overrides"] = EncodeOverrides(prefab.Overrides, 0, scratch);
             if (prefab.LegacyPending)
                 value["LegacyPending"] = EncodeModel(*prefab.LegacyPending);
             return value;
         }
-        PrefabInstanceComponent DecodePrefab(const YAML::Node& value)
+        OverrideMap DecodeOverrides(const YAML::Node& overrides, unsigned depth, const PartDecoder& decodePart)
         {
-            Keys(value, {"Prefab", "DrawOrder", "Overrides", "LegacyPending", "SceneryMobility"});
-            PrefabInstanceComponent prefab;
-            prefab.Prefab    = Identity(value["Prefab"]);
-            prefab.SceneryMobility = DecodeMobility(value["SceneryMobility"]);
-            prefab.SubmissionOrder = UInt(value["DrawOrder"]);
-            Require(prefab.SubmissionOrder < UINT64_MAX, "Invalid prefab draw order");
-            const auto overrides = value["Overrides"];
-            Require(overrides.IsSequence() && overrides.size() <= 65536, "Invalid prefab overrides");
+            OverrideMap result;
+            Require(depth <= 64 && overrides.IsSequence() && overrides.size() <= 65536, "Invalid prefab overrides");
             for (const auto& item : overrides)
             {
                 Keys(item,
                      {"Node",
-                      "Removed",
+                      "Removed", "Components", "RemovedComponents", "RemovedScripts", "Nested",
                       "Transform",
                       "Materials",
                       "RenderCustomDepth",
@@ -1789,8 +1857,20 @@ namespace Kans
                       "UIScreen",
                       "UIWorld"});
                 const auto key = Text(item["Node"]);
-                Require(!key.empty() && !prefab.Overrides.count(key), "Duplicate/empty prefab override key");
-                auto& change   = prefab.Overrides[key];
+                Require(!key.empty() && !result.count(key), "Duplicate/empty prefab override key");
+                auto& change = result[key];
+                if (item["Components"])
+                    change.Components = decodePart(item["Components"]);
+                if (item["RemovedComponents"])
+                {
+                    change.RemovedComponents = item["RemovedComponents"].as<std::vector<std::string>>();
+                    for (const auto& name : change.RemovedComponents)
+                        Require(PartComponentKey(name), "Unknown removed component");
+                }
+                if (item["RemovedScripts"])
+                    change.RemovedScripts = item["RemovedScripts"].as<std::vector<uint64_t>>();
+                if (item["Nested"])
+                    change.Nested = DecodeOverrides(item["Nested"], depth + 1, decodePart);
                 change.Removed = item["Removed"].as<bool>();
                 if (item["RigidBodyComponent"])
                 {
@@ -1940,6 +2020,17 @@ namespace Kans
                     change.Materials[slot] = Identity(binding["Material"]);
                 }
             }
+            return result;
+        }
+        PrefabInstanceComponent DecodePrefab(const YAML::Node& value, const PartDecoder& decodePart)
+        {
+            Keys(value, {"Prefab", "DrawOrder", "Overrides", "LegacyPending", "SceneryMobility"});
+            PrefabInstanceComponent prefab;
+            prefab.Prefab    = Identity(value["Prefab"]);
+            prefab.SceneryMobility = DecodeMobility(value["SceneryMobility"]);
+            prefab.SubmissionOrder = UInt(value["DrawOrder"]);
+            Require(prefab.SubmissionOrder < UINT64_MAX, "Invalid prefab draw order");
+            prefab.Overrides = DecodeOverrides(value["Overrides"], 0, decodePart);
             if (value["LegacyPending"])
                 prefab.LegacyPending = DecodeModel(value["LegacyPending"]);
             return prefab;
@@ -2398,7 +2489,7 @@ namespace Kans
                          camera.GetProjectionType() == SceneCamera::ProjectionType::Orthographic),
                     "Invalid Scene camera");
         }
-        YAML::Node EncodeEntity(Entity entity, bool clipboard = false)
+        YAML::Node EncodeEntity(Entity entity, Ref<Scene>& scratch, bool clipboard = false)
         {
             Require(entity.HasComponent<TagComponent>() && entity.HasComponent<TransformComponent>(),
                     "Incomplete Scene entity");
@@ -2424,7 +2515,7 @@ namespace Kans
                 node["PrefabOwnedComponent"]["Order"]    = owned.Order;
             }
             if (entity.HasComponent<PrefabInstanceComponent>())
-                node["PrefabInstanceComponent"] = EncodePrefab(entity.GetComponent<PrefabInstanceComponent>());
+                node["PrefabInstanceComponent"] = EncodePrefab(entity.GetComponent<PrefabInstanceComponent>(), scratch);
             if (entity.HasComponent<RigidBodyComponent>())
                 node["RigidBodyComponent"] = PhysicsYaml::Encode(entity.GetComponent<RigidBodyComponent>());
             if (entity.HasComponent<BoxColliderComponent>())
@@ -2595,6 +2686,8 @@ namespace Kans
                 const auto& attachment           = entity.GetComponent<PrefabAttachmentComponent>();
                 node["PrefabParent"]["Instance"] = uint64_t(attachment.Instance);
                 node["PrefabParent"]["Node"]     = attachment.NodeKey;
+                for (auto ancestor : attachment.Ancestors)
+                    node["PrefabParent"]["Ancestors"].push_back(uint64_t(ancestor));
             }
             if (entity.HasComponent<CameraComponent>())
             {
@@ -2750,7 +2843,8 @@ namespace Kans
 
     YAML::Node SceneSerializer::SerializeRow(Entity entity)
     {
-        return EncodeEntity(entity);
+        Ref<Scene> scratch;
+        return EncodeEntity(entity, scratch);
     }
 
     YAML::Node SceneSerializer::SerializeNode(const Scene& scene, bool includeGenerated, bool settingsOnly)
@@ -2828,7 +2922,7 @@ namespace Kans
             if (settingsOnly || settings.SkyboxIntensity != 1)
                 environment["SkyboxIntensity"] = settings.SkyboxIntensity;
             if (settingsOnly || !settings.ShowSkybox)
-                environment["ShowSkybox"] = false;
+                environment["ShowSkybox"] = settings.ShowSkybox;
             if (settingsOnly || settings.BackgroundColor != glm::vec3(0))
                 environment["BackgroundColor"] = Vector(settings.BackgroundColor, 3);
         }
@@ -2859,11 +2953,12 @@ namespace Kans
                 budget.AddEditable(*editable);
         });
         // Parents before children, siblings in order.
+        Ref<Scene> scratch;
         size_t                      encoded = 0;
         std::function<void(Entity)> write   = [&](Entity entity) {
             if (includeGenerated || !entity.HasComponent<PrefabOwnedComponent>())
             {
-                root["Entities"].push_back(EncodeEntity(entity));
+                root["Entities"].push_back(EncodeEntity(entity, scratch));
                 ++encoded;
             }
             for (Entity child : scene.GetChildren(entity))
@@ -2891,10 +2986,9 @@ namespace Kans
                 if (!entity.HasComponent<PrefabOwnedComponent>() && parent &&
                     parent.HasComponent<PrefabOwnedComponent>())
                 {
-                    const auto& owner = parent.GetComponent<PrefabOwnedComponent>();
                     if (!entity.HasComponent<PrefabAttachmentComponent>())
                         entity.AddComponent<PrefabAttachmentComponent>();
-                    entity.GetComponent<PrefabAttachmentComponent>() = {owner.Instance, owner.NodeKey};
+                    entity.GetComponent<PrefabAttachmentComponent>() = m_Scene->PrefabAttachment(parent);
                 }
             }
             if (!m_Scene->m_Registry.view<NativeScriptComponent>().empty())
@@ -2906,6 +3000,10 @@ namespace Kans
             output.SetDoublePrecision(std::numeric_limits<double>::max_digits10);
             output << root;
             Require(output.good() && output.size() <= SceneBytes, "Scene serialization exceeds byte limit");
+            // Check the exact bytes, including scalar quoting, before touching the destination.
+            auto checked = DeserializeNodeChecked(YAML::Load(std::string(output.c_str(), output.size())));
+            if (auto failure = std::get_if<AssetError>(&checked))
+                return *failure;
             std::error_code error;
             auto            status = std::filesystem::symlink_status(path, error);
             if (error && error != std::errc::no_such_file_or_directory)
@@ -2963,6 +3061,7 @@ namespace Kans
             Require(text.find('\0') == std::string::npos, "NUL in Scene file");
             auto documents = YAML::LoadAll(text);
             Require(documents.size() == 1, "Scene requires one YAML document");
+            ValidateSceneGraph(documents.front());
             return std::make_shared<const YAML::Node>(std::move(documents.front()));
         }
         catch (const std::exception& error)
@@ -2972,14 +3071,36 @@ namespace Kans
     }
     std::variant<Ref<Scene>, AssetError> SceneSerializer::DeserializeNodeChecked(const YAML::Node& root, bool clipboard)
     {
+        return DecodeDocument(root, clipboard, nullptr);
+    }
+
+    std::variant<Ref<Scene>, AssetError>
+    SceneSerializer::DecodeDocument(const YAML::Node& root, bool clipboard, Ref<Scene> candidate)
+    {
         KANS_PROFILE_SCOPE("Decode scene components");
+        std::string context;
         try
         {
+            ValidateSceneGraph(root);
             Keys(root, {"Version", "Scene", "Entities", "Environment", "PostProcess", "MaterialParameterCollections"});
             Require(UInt(root["Version"]) == 1, "Unsupported Scene version");
             auto entities = root["Entities"];
             Require(entities.IsSequence() && entities.size() <= 65536, "Invalid Scene entities");
-            auto candidate = CreateRef<Scene>(Text(root["Scene"]));
+            if (!candidate)
+                candidate = CreateRef<Scene>(Text(root["Scene"]));
+            Ref<Scene> scratch;
+            const PartDecoder decodePart = [&](const YAML::Node& fields) {
+                if (!scratch)
+                    scratch = CreateRef<Scene>("Part");
+                auto decoded = DecodeDocument(PartDocument(fields), true, scratch);
+                if (auto error = std::get_if<AssetError>(&decoded))
+                    throw std::runtime_error(error->Message);
+                auto part = scratch->GetEntityByUUID(UUID(1));
+                PrefabNodeOverride change;
+                CapturePartComponents(part, nullptr, change);
+                scratch->DestroyEntity(part);
+                return change.Components;
+            };
             if (auto environment = root["Environment"])
             {
                 Keys(environment,
@@ -3141,6 +3262,7 @@ namespace Kans
                 Keys(node["TagComponent"], {"Tag"});
                 Keys(node["TransformComponent"], {"Position", "Rotation", "Scale", "Matrix", "Mobility"});
                 auto tag       = Text(node["TagComponent"]["Tag"]);
+                context = "Entity " + std::to_string(id) + " (" + tag.substr(0, 128) + ") ";
                 auto textBytes = tag.size();
                 if (node["TextComponent"])
                 {
@@ -3173,7 +3295,7 @@ namespace Kans
                 if (node["PrefabInstanceComponent"])
                 {
                     Require(!model, "Scene entity has both prefab and legacy model");
-                    auto prefab = DecodePrefab(node["PrefabInstanceComponent"]);
+                    auto prefab = DecodePrefab(node["PrefabInstanceComponent"], decodePart);
                     if (!prefab.SubmissionOrder || !submissions.insert(prefab.SubmissionOrder).second)
                     {
                         Require(candidate->m_NextSubmissionOrder < UINT64_MAX, "Prefab submission order exhausted");
@@ -3503,11 +3625,17 @@ namespace Kans
                 if (node["PrefabParent"])
                 {
                     const auto attachment = node["PrefabParent"];
-                    Keys(attachment, {"Instance", "Node"});
+                    Keys(attachment, {"Instance", "Node", "Ancestors"});
                     const UUID instance = UInt(attachment["Instance"]);
                     const auto key      = Text(attachment["Node"]);
                     Require(instance && !key.empty(), "Invalid prefab parent");
-                    entity.AddComponent<PrefabAttachmentComponent>(instance, key);
+                    auto& link = entity.AddComponent<PrefabAttachmentComponent>(instance, key);
+                    if (auto ancestors = attachment["Ancestors"])
+                    {
+                        Require(ancestors.IsSequence() && ancestors.size() <= 256, "Invalid prefab ancestors");
+                        for (const auto& ancestor : ancestors)
+                            link.Ancestors.emplace_back(UInt(ancestor));
+                    }
                 }
                 if (model)
                 {
@@ -3831,6 +3959,7 @@ namespace Kans
                     sprite.SortingOrder = value["SortingOrder"].as<int>(0);
                 }
             }
+            context.clear();
             for (const auto& node : entities)
                 if (const auto plugins = node["PluginComponents"])
                 {
@@ -3890,7 +4019,7 @@ namespace Kans
                 if (!owner && entity.HasComponent<PrefabAttachmentComponent>())
                 {
                     const auto& attachment = entity.GetComponent<PrefabAttachmentComponent>();
-                    Entity      root       = candidate->GetEntityByUUID(attachment.Instance);
+                    Entity root = candidate->PendingPrefabParent(attachment);
                     Require(root && root.HasComponent<PrefabInstanceComponent>() &&
                                 Scene::PrefabEntityUUID(attachment.Instance, attachment.NodeKey) == UUID(parent),
                             "Invalid pending prefab parent");
@@ -3907,7 +4036,7 @@ namespace Kans
         }
         catch (const std::exception& error)
         {
-            return AssetError {AssetErrorCode::InvalidData, std::string(error.what()).substr(0, 2048)};
+            return AssetError {AssetErrorCode::InvalidData, (context + error.what()).substr(0, 2048)};
         }
     }
     void SceneSerializer::Serialize(const std::filesystem::path& path)
@@ -3926,7 +4055,8 @@ namespace Kans
     }
     void SceneSerializer::SerializeEntity(YAML::Emitter& output, Entity entity, bool clipboard)
     {
-        output << EncodeEntity(entity, clipboard);
+        Ref<Scene> scratch;
+        output << EncodeEntity(entity, scratch, clipboard);
     }
     void SceneSerializer::SerializeRuntime(const std::filesystem::path& path) { Serialize(path); }
     void SceneSerializer::DeserializeEntity(YAML::Node&, Ref<Scene>)

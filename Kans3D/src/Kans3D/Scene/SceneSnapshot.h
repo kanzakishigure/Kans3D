@@ -69,6 +69,34 @@ namespace Kans
         std::optional<JointComponent>                    Joint;
     };
 
+    class Entity;
+    // Component-level prefab edits share the ordinary snapshot and scene codecs.
+    // Transform, mesh, scripts and legacy override fields have their own merge rules.
+    template<class F>
+    void VisitPrefabComponents(F visit)
+    {
+        visit("TextComponent", &EntitySnapshot::Text);
+        visit("CameraComponent", &EntitySnapshot::Camera);
+        visit("SpriteRendererComponent", &EntitySnapshot::Sprite);
+        visit("ActiveComponent", &EntitySnapshot::Active);
+        visit("AnimatorComponent", &EntitySnapshot::Animator);
+        visit("ShapeKeysComponent", &EntitySnapshot::ShapeKeys);
+        visit("MaterialParameterDriversComponent", &EntitySnapshot::MaterialDrivers);
+        visit("TimelinePlayerComponent", &EntitySnapshot::Timeline);
+        visit("VideoPlayerComponent", &EntitySnapshot::Video);
+        visit("AudioListenerComponent", &EntitySnapshot::AudioListener);
+        visit("DirLightComponent", &EntitySnapshot::DirLight);
+        visit("PointLightComponent", &EntitySnapshot::PointLight);
+        visit("SpotLightComponent", &EntitySnapshot::SpotLight);
+        visit("AreaLightComponent", &EntitySnapshot::AreaLight);
+        visit("FogVolumeComponent", &EntitySnapshot::FogVolume);
+    }
+
+    void CapturePartComponents(Entity part, const EntitySnapshot* base, PrefabNodeOverride& change);
+    void ApplyPartComponents(Entity part, const EntitySnapshot* base, const PrefabNodeOverride* change);
+    bool SameOverrides(const std::map<std::string, PrefabNodeOverride>& a,
+                       const std::map<std::string, PrefabNodeOverride>& b);
+
     class Scene;
     EntitySnapshot CaptureEntity(const Scene& scene, UUID id);
 

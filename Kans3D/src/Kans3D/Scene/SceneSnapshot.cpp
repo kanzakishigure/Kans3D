@@ -55,7 +55,7 @@ namespace Kans
         bool Same(const EditableMeshComponent& a, const EditableMeshComponent& b) { return a == b; }
         bool Same(const PrefabAttachmentComponent& a, const PrefabAttachmentComponent& b)
         {
-            return a.Instance == b.Instance && a.NodeKey == b.NodeKey;
+            return a.Instance == b.Instance && a.NodeKey == b.NodeKey && a.Ancestors == b.Ancestors;
         }
         bool Same(const PrefabInstanceComponent& a, const PrefabInstanceComponent& b)
         {
@@ -64,40 +64,7 @@ namespace Kans
                 (a.LegacyPending && !Same(*a.LegacyPending, *b.LegacyPending)) ||
                 a.Overrides.size() != b.Overrides.size())
                 return false;
-            auto x = a.Overrides.begin(), y = b.Overrides.begin();
-            for (; x != a.Overrides.end(); ++x, ++y)
-                if (x->first != y->first || x->second.Removed != y->second.Removed ||
-                    x->second.Materials != y->second.Materials || x->second.UIScreen != y->second.UIScreen ||
-                    x->second.UIWorld != y->second.UIWorld || x->second.RigidBody != y->second.RigidBody ||
-                    x->second.BoxCollider != y->second.BoxCollider ||
-                    x->second.SphereCollider != y->second.SphereCollider ||
-                    x->second.CapsuleCollider != y->second.CapsuleCollider ||
-                    x->second.MeshCollider != y->second.MeshCollider || x->second.Volume != y->second.Volume ||
-                    x->second.IrradianceVolume != y->second.IrradianceVolume ||
-                    x->second.ReflectionProbe != y->second.ReflectionProbe ||
-                    x->second.GlobalWind != y->second.GlobalWind || !(x->second.AudioSource == y->second.AudioSource) ||
-                    x->second.Scripts != y->second.Scripts ||
-                    x->second.MusicSet != y->second.MusicSet ||
-                    x->second.AudioReverbZone != y->second.AudioReverbZone ||
-                    x->second.ForceField != y->second.ForceField || x->second.Ragdoll != y->second.Ragdoll ||
-                    x->second.Particles != y->second.Particles || x->second.Vehicle != y->second.Vehicle ||
-                    x->second.CharacterController != y->second.CharacterController ||
-                    x->second.MultiParentConstraint != y->second.MultiParentConstraint ||
-                    x->second.SurfaceAnchor != y->second.SurfaceAnchor ||
-                    x->second.AimConstraint != y->second.AimConstraint || x->second.Joint != y->second.Joint ||
-                    !(x->second.IK == y->second.IK) || !(x->second.PoseDrivers == y->second.PoseDrivers) ||
-                    x->second.SpringBone != y->second.SpringBone ||
-                    x->second.GeometryCache != y->second.GeometryCache || x->second.Cloth != y->second.Cloth ||
-                    x->second.MotionCollider != y->second.MotionCollider ||
-
-                    x->second.RenderCustomDepth != y->second.RenderCustomDepth ||
-                    x->second.CustomStencil != y->second.CustomStencil ||
-                    x->second.Deformation != y->second.Deformation ||
-                    x->second.CullScreenSize != y->second.CullScreenSize ||
-                    x->second.LocalTransform.has_value() != y->second.LocalTransform.has_value() ||
-                    (x->second.LocalTransform && !Same(*x->second.LocalTransform, *y->second.LocalTransform)))
-                    return false;
-            return true;
+            return SameOverrides(a.Overrides, b.Overrides);
         }
         bool Same(const DirLightComponent& a, const DirLightComponent& b) { return a == b; }
         bool Same(const PointLightComponent& a, const PointLightComponent& b) { return a == b; }
@@ -168,6 +135,78 @@ namespace Kans
                 entity.AddComponent<T>(*slot);
         }
     } // namespace
+
+    void CapturePartComponents(Entity part, const EntitySnapshot* base, PrefabNodeOverride& change)
+    {
+        std::shared_ptr<EntitySnapshot> edits;
+        change.RemovedComponents.clear();
+        VisitPrefabComponents([&](const char* name, auto member) {
+            using Slot = std::decay_t<decltype(base->*member)>;
+            using T = typename Slot::value_type;
+            if (!part.HasComponent<T>())
+            {
+                if (base && (base->*member))
+                    change.RemovedComponents.emplace_back(name);
+                return;
+            }
+            const auto& value = part.GetComponent<T>();
+            if constexpr (std::is_same_v<T, AnimatorComponent>)
+                if (part.HasComponent<PrefabInstanceComponent>() &&
+                    part.GetComponent<PrefabInstanceComponent>().IsGeneratedAnimator(value))
+                    return;
+            if (base && (base->*member) && Same(value, *(base->*member)))
+                return;
+            if (!edits)
+                edits = std::make_shared<EntitySnapshot>();
+            (*edits).*member = value;
+        });
+        for (const auto& entry : ComponentRegistry::Runtime().Entries())
+            if (entry.Serialize && entry.Has(part))
+            {
+                if (!edits)
+                    edits = std::make_shared<EntitySnapshot>();
+                edits->PluginComponents.emplace(entry.Name, entry.Serialize(part));
+            }
+        change.Components = std::move(edits);
+    }
+
+    void ApplyPartComponents(Entity part, const EntitySnapshot* base, const PrefabNodeOverride* change)
+    {
+        const auto* edits = change ? change->Components.get() : nullptr;
+        VisitPrefabComponents([&](const char* name, auto member) {
+            using Slot = std::decay_t<decltype(base->*member)>;
+            using T = typename Slot::value_type;
+            const T* value = base && (base->*member) ? &*(base->*member) : nullptr;
+            if (edits && (edits->*member))
+                value = &*(edits->*member);
+            if (change && std::find(change->RemovedComponents.begin(), change->RemovedComponents.end(), name) !=
+                              change->RemovedComponents.end())
+                value = nullptr;
+            if (value)
+            {
+                if (!part.HasComponent<T>())
+                    part.AddComponent<T>(*value);
+                else if (!Same(part.GetComponent<T>(), *value))
+                    part.SetComponent<T>(*value);
+            }
+            else if (part.HasComponent<T>())
+            {
+                if constexpr (std::is_same_v<T, AnimatorComponent>)
+                    if (part.HasComponent<PrefabInstanceComponent>() &&
+                        part.GetComponent<PrefabInstanceComponent>().IsGeneratedAnimator(part.GetComponent<T>()))
+                        return;
+                part.RemoveComponent<T>();
+            }
+        });
+        for (const auto& entry : ComponentRegistry::Runtime().Entries())
+            if (entry.Serialize && entry.Deserialize)
+            {
+                if (edits && edits->PluginComponents.count(entry.Name))
+                    entry.Deserialize(part, edits->PluginComponents.at(entry.Name));
+                else if (entry.Has(part))
+                    entry.Remove(part);
+            }
+    }
 
     const EntitySnapshot* SceneSnapshot::Find(UUID id) const
     {
@@ -250,10 +289,7 @@ namespace Kans
         }
         const auto parent = scene.GetParent(entity);
         if (parent && parent.HasComponent<PrefabOwnedComponent>())
-        {
-            const auto& owned = parent.GetComponent<PrefabOwnedComponent>();
-            item.PrefabParent = PrefabAttachmentComponent {owned.Instance, owned.NodeKey};
-        }
+            item.PrefabParent = scene.PrefabAttachment(parent);
         // Attachments wait under the instance root while its products load.
         // Capture their authored parent, independent of that temporary hierarchy.
         if (item.PrefabParent)
@@ -443,7 +479,7 @@ namespace Kans
             if (!GetParent(entity))
             {
                 const auto& attachment = entity.GetComponent<PrefabAttachmentComponent>();
-                SetParent(entity, GetEntityByUUID(attachment.Instance), {}, false);
+                SetParent(entity, PendingPrefabParent(attachment), {}, false);
             }
         }
         m_ReconcilingPrefab = false;

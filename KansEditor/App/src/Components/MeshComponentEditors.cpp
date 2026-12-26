@@ -25,7 +25,9 @@ namespace Kans::ComponentEditors
     {
         Scene* scene    = ui.GetScene();
         auto&  instance = root.GetComponent<PrefabInstanceComponent>();
-        if (PropertyGrid::Begin("##Prefab"))
+        if (root.HasComponent<PrefabOwnedComponent>())
+            ImGui::TextDisabled("The parent prefab sets this model.");
+        else if (PropertyGrid::Begin("##Prefab"))
         {
             AssetID chosen = instance.Prefab;
             if (ui.AssetPicker("Prefab", AssetType::Model, chosen))

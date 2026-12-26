@@ -134,9 +134,8 @@ namespace Kans
     void HierarchyPanel::DuplicateSelection()
     {
         std::vector<UUID> copies;
-        for (Entity entity : TopMostSelected())
-            if (Entity copy = m_Scene->DuplicateEntity(entity))
-                copies.push_back(copy.GetUUID());
+        for (auto copy : m_Scene->DuplicateEntities(TopMostSelected()))
+            copies.push_back(copy.GetUUID());
         // The duplicates become the selection, the last one primary.
         m_Selection.Clear();
         for (auto id : copies)
@@ -144,17 +143,36 @@ namespace Kans
         m_Reveal = m_Selection.Primary();
     }
 
-    void HierarchyPanel::CopySelection()
+    bool HierarchyPanel::CopySelection()
     {
         const auto entities = TopMostSelected();
-        if (!entities.empty())
-            ImGui::SetClipboardText(SceneClipboard::Copy(*m_Scene, entities).c_str());
+        if (entities.empty())
+            return false;
+        try
+        {
+            const auto text = SceneClipboard::Copy(*m_Scene, entities);
+            Scene scratch;
+            auto result = SceneClipboard::Paste(scratch, text);
+            if (auto error = std::get_if<AssetError>(&result))
+                throw std::runtime_error(error->Message);
+            ImGui::SetClipboardText(text.c_str());
+            const char* transferred = ImGui::GetClipboardText();
+            if (!transferred || text != transferred)
+                throw std::runtime_error("The clipboard did not keep the selection.");
+            return true;
+        }
+        catch (const std::exception& error)
+        {
+            CORE_ERROR("Could not copy selection. {}", error.what());
+            return false;
+        }
     }
 
     void HierarchyPanel::CutSelection()
     {
-        CopySelection();
-        DeleteSelection();
+        CommitRename();
+        if (CopySelection())
+            DeleteSelection();
     }
 
     // The system clipboard is read once per question: on Windows each read opens the clipboard

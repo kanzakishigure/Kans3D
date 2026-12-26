@@ -2,6 +2,7 @@
 #include "Kans3D/Renderer/Shading/Deformer.h"
 #include <string.h>
 #include <map>
+#include <memory>
 #include <functional>
 #include <optional>
 #include <type_traits>
@@ -212,6 +213,8 @@ namespace Kans
     {
         UUID        Instance = 0;
         std::string NodeKey;
+        // Outermost persisted instance first, ending just above Instance.
+        std::vector<UUID> Ancestors;
     };
     enum class IrradianceOrder { L1 = 1, L2 = 2 };
     enum class VolumeShape { Global, Box, Sphere };
@@ -379,8 +382,14 @@ namespace Kans
         bool operator==(const ScriptComponent& other) const { return Entries == other.Entries; }
     };
 
+    struct EntitySnapshot;
     struct PrefabNodeOverride
     {
+        // Immutable so history and live instances can share sparse edits safely.
+        std::shared_ptr<const EntitySnapshot> Components;
+        std::vector<std::string> RemovedComponents;
+        std::optional<std::vector<uint64_t>> RemovedScripts;
+        std::map<std::string, PrefabNodeOverride> Nested;
         std::optional<RigidBodyComponent>           RigidBody;
         std::optional<BoxColliderComponent>         BoxCollider;
         std::optional<SphereColliderComponent>      SphereCollider;
@@ -420,7 +429,8 @@ namespace Kans
         std::optional<MeshDeformation> Deformation;
         bool                                        Empty() const
         {
-            return !LocalTransform && Materials.empty() && !Removed && !RenderCustomDepth && !CustomStencil &&
+            return !Components && RemovedComponents.empty() && Nested.empty() &&
+                   !LocalTransform && Materials.empty() && !Removed && !RenderCustomDepth && !CustomStencil &&
                    !Deformation && !CullScreenSize && !UIScreen && !UIWorld && !RigidBody && !BoxCollider && !SphereCollider &&
                    !CapsuleCollider && !MeshCollider && !ForceField && !Ragdoll && !Particles && !Vehicle &&
                    !ReflectionProbe && !Volume && !IrradianceVolume && !GlobalWind && !AudioSource && !MusicSet && !Scripts &&
@@ -434,6 +444,7 @@ namespace Kans
         TransformComponent BaseTransform, AppliedTransform;
         MeshComponent      BaseMesh, AppliedMesh;
         ScriptComponent    BaseScripts;
+        std::shared_ptr<const EntitySnapshot> BaseComponents;
     };
     struct PrefabInstanceComponent
     {

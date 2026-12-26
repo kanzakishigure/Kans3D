@@ -1371,6 +1371,15 @@ namespace Kans
                                               (top == "Environment" || top == "PostProcess" ||
                                                top == "MaterialParameterCollections")),
                         "Invalid editable path " + path);
+                if (e && e.HasComponent<PrefabOwnedComponent>())
+                {
+                    Require(top != "TagComponent" && top != "PrefabInstanceComponent",
+                            "The parent prefab sets this part's name and model");
+                    Require(path != "MeshComponent" && path != "MeshComponent.Mesh" &&
+                                path != "MeshComponent.Section" && path != "MeshComponent.CastShadows" &&
+                                path != "MeshComponent.ReceiveShadows",
+                            "The prefab sets this part's mesh and shadow flags");
+                }
                 auto node = Field(row, path);
 
                 J    old = Value(node, path), next = old;
@@ -1635,6 +1644,7 @@ namespace Kans
             }
             else if (op == "rename")
             {
+                Require(!e.HasComponent<PrefabOwnedComponent>(), "The prefab sets this name");
                 Require(name.size() <= 4096 && name.find('\0') == std::string::npos, "Invalid name");
                 if (journal)
                     journal->emplace_back(SceneHistory::FieldChange {
@@ -1686,8 +1696,9 @@ namespace Kans
                 {
                     Require(op != "remove" || (component != "MeshComponent" && component != "PrefabInstanceComponent"),
                             "Cannot remove generated prefab data");
-                    Require(op != "add" || component != "EditableMeshComponent",
-                            "Cannot add editable mesh to prefab part");
+                    Require(component != "PrefabInstanceComponent" &&
+                                (op != "add" || (component != "MeshComponent" && component != "EditableMeshComponent")),
+                            "The prefab sets this part's model and mesh");
                 }
                 Require(type.Has(e) == (op != "add"), "Component already present or missing: " + component);
                 if (journal)

@@ -46,6 +46,7 @@ namespace Kans
     struct TransformComponent;
     struct AudioReverbZoneComponent;
     struct PrefabNodeOverride;
+    struct PrefabAttachmentComponent;
     struct Bounds;
     struct MeshMaterialSlot;
     class Entity;
@@ -158,6 +159,9 @@ namespace Kans
         void SetWorldTransform(Entity entity, const glm::mat4& world);
         // Copies the entity with its children (new IDs), placed right after it.
         Entity DuplicateEntity(Entity entity);
+        std::vector<Entity> DuplicateEntities(const std::vector<Entity>& entities);
+        PrefabAttachmentComponent PrefabAttachment(Entity parent) const;
+        Entity PendingPrefabParent(const PrefabAttachmentComponent& attachment) const;
 
         // Nonblocking; also called by rendering and runtime updates.
         // Scene-thread snapshot of outstanding Product loads, prefab expansion and VFX pipeline preparation.
@@ -528,6 +532,8 @@ namespace Kans
         bool                                 m_ResetConstraintSmoothing = false;
         bool                                 m_ConstraintsVisible       = true;
         void                                 OnTransformChanged(entt::registry&, entt::entity entity);
+        void OnPrefabRemoved(entt::registry&, entt::entity);
+        void PublishNestedOverrides(Entity root);
         void                                 OnPrefabChanged(entt::registry&, entt::entity entity);
         void                                 DirtySubtree(Entity entity);
         void                                 DirtyBounds(Entity entity);

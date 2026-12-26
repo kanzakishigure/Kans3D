@@ -17,6 +17,7 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "Kans3D/VFX/VfxWorld.h"
 #include "ComponentRegistry.h"
+#include "SceneSnapshot.h"
 #include "Components.h"
 #include "Entity.h"
 #include "Scene.h"
@@ -225,7 +226,14 @@ namespace Kans
         m_Registry.on_update<RelationshipComponent>().connect<&Scene::OnTransformChanged>(this);
         m_Registry.on_construct<PrefabInstanceComponent>().connect<&Scene::OnPrefabChanged>(this);
         m_Registry.on_update<PrefabInstanceComponent>().connect<&Scene::OnPrefabChanged>(this);
-        m_Registry.on_destroy<PrefabInstanceComponent>().connect<&Scene::OnPrefabChanged>(this);
+        m_Registry.on_destroy<PrefabInstanceComponent>().connect<&Scene::OnPrefabRemoved>(this);
+        VisitPrefabComponents([&](const char*, auto member) {
+            using Slot = std::decay_t<decltype(std::declval<EntitySnapshot>().*member)>;
+            using T = typename Slot::value_type;
+            m_Registry.on_construct<T>().template connect<&Scene::OnPhysicsPrefabChanged>(this);
+            m_Registry.on_update<T>().template connect<&Scene::OnPhysicsPrefabChanged>(this);
+            m_Registry.on_destroy<T>().template connect<&Scene::OnPhysicsPrefabChanged>(this);
+        });
     }
 
     Scene::~Scene()
@@ -327,6 +335,60 @@ namespace Kans
         }
         return built;
     }
+    PrefabAttachmentComponent Scene::PrefabAttachment(Entity parent) const
+    {
+        const auto& owned = parent.GetComponent<PrefabOwnedComponent>();
+        PrefabAttachmentComponent attachment {owned.Instance, owned.NodeKey};
+        auto root = GetEntityByUUID(owned.Instance);
+        while (root && root.HasComponent<PrefabOwnedComponent>())
+        {
+            const auto owner = root.GetComponent<PrefabOwnedComponent>().Instance;
+            attachment.Ancestors.push_back(owner);
+            root = GetEntityByUUID(owner);
+        }
+        std::reverse(attachment.Ancestors.begin(), attachment.Ancestors.end());
+        return attachment;
+    }
+
+    Entity Scene::PendingPrefabParent(const PrefabAttachmentComponent& attachment) const
+    {
+        if (auto instance = GetEntityByUUID(attachment.Instance))
+            return instance;
+        for (auto it = attachment.Ancestors.rbegin(); it != attachment.Ancestors.rend(); ++it)
+            if (auto ancestor = GetEntityByUUID(*it))
+                return ancestor;
+        return {};
+    }
+
+    void Scene::OnPrefabRemoved(entt::registry& registry, entt::entity handle)
+    {
+        if (m_SuppressNotifications || m_ReconcilingPrefab || m_DestroyingEntities.count(handle))
+            return;
+        const auto id = registry.get<IDComponent>(handle).ID;
+        for (auto part : registry.view<PrefabOwnedComponent>())
+            if (registry.get<PrefabOwnedComponent>(part).Instance == id)
+            {
+                registry.remove<PrefabOwnedComponent>(part);
+                if (auto* nested = registry.try_get<PrefabInstanceComponent>(part))
+                    nested->GeneratedInstance = false;
+            }
+        for (auto child : registry.view<PrefabAttachmentComponent>())
+        {
+            auto& attachment = registry.get<PrefabAttachmentComponent>(child);
+            if (attachment.Instance == id)
+                registry.remove<PrefabAttachmentComponent>(child);
+            else if (!attachment.Ancestors.empty() && attachment.Ancestors.front() == id)
+                attachment.Ancestors.erase(attachment.Ancestors.begin());
+        }
+        if (auto found = m_PrefabDependencies.find(handle); found != m_PrefabDependencies.end())
+        {
+            for (auto asset : found->second)
+                m_PrefabAssetUsers[asset].erase(handle);
+            m_PrefabDependencies.erase(found);
+        }
+        OnPrefabChanged(registry, handle);
+    }
+
     void Scene::OnPrefabChanged(entt::registry&, entt::entity handle)
     {
         if (m_SuppressNotifications)
@@ -984,10 +1046,9 @@ namespace Kans
         {
             if (parent && parent.HasComponent<PrefabOwnedComponent>())
             {
-                const auto& owned = parent.GetComponent<PrefabOwnedComponent>();
                 if (!entity.HasComponent<PrefabAttachmentComponent>())
                     entity.AddComponent<PrefabAttachmentComponent>();
-                entity.GetComponent<PrefabAttachmentComponent>() = {owned.Instance, owned.NodeKey};
+                entity.GetComponent<PrefabAttachmentComponent>() = PrefabAttachment(parent);
             }
             else if (entity.HasComponent<PrefabAttachmentComponent>())
                 entity.RemoveComponent<PrefabAttachmentComponent>();
@@ -1167,6 +1228,7 @@ namespace Kans
     Entity Scene::CopyEntity(Entity source, Entity parent, Entity before)
     {
         Entity copy = CreateEntity(source.GetComponent<TagComponent>().Tag);
+        copy.GetComponent<TagComponent>().Tag = source.GetComponent<TagComponent>().Tag;
         CopyComponent<TransformComponent>(source, copy);
         CopyComponent<CameraComponent>(source, copy);
         CopyComponent<TextComponent>(source, copy);
@@ -1210,11 +1272,18 @@ namespace Kans
         if (source.HasComponent<PrefabInstanceComponent>())
         {
             auto instance     = source.GetComponent<PrefabInstanceComponent>();
+            auto newSlots = [&](auto&& self, auto& overrides) -> void {
+                for (auto& [key, change] : overrides)
+                {
+                    if (change.Scripts)
+                        for (auto& entry : change.Scripts->Entries)
+                            if (!entry.Patch)
+                                entry.InstanceID = UUID();
+                    self(self, change.Nested);
+                }
+            };
+            newSlots(newSlots, instance.Overrides);
             instance.Expanded = false;
-            for (auto& [key, change] : instance.Overrides)
-                if (change.Scripts)
-                    for (auto& entry : change.Scripts->Entries)
-                        if (!entry.Patch) entry.InstanceID = UUID();
             instance.Nodes.clear();
             instance.SubmissionOrder = 0;
             copy.AddComponent<PrefabInstanceComponent>(std::move(instance));
@@ -1240,26 +1309,44 @@ namespace Kans
         for (Entity child : GetChildren(source))
             if (!child.HasComponent<PrefabOwnedComponent>())
                 CopyEntity(child, copy, {});
-        if (source.HasComponent<PrefabInstanceComponent>())
-        {
-            const auto& instance = source.GetComponent<PrefabInstanceComponent>();
+        // Each nested instance owns its own generated subtree. Expand from the
+        // same ready products before pairing children and remapping references.
+        auto additions = [&](auto&& self, Entity original, Entity target) -> void {
+            const auto& instance = original.GetComponent<PrefabInstanceComponent>();
             for (const auto& [key, state] : instance.Nodes)
-                if (auto part = GetEntityByUUID(PrefabEntityUUID(source.GetUUID(), key)))
-                    for (auto child : GetChildren(part))
-                        if (!child.HasComponent<PrefabOwnedComponent>())
-                            CopyEntity(child, GetEntityByUUID(PrefabEntityUUID(copy.GetUUID(), key)), {});
-        }
+            {
+                auto part = GetEntityByUUID(PrefabEntityUUID(original.GetUUID(), key));
+                auto clone = GetEntityByUUID(PrefabEntityUUID(target.GetUUID(), key));
+                if (!part || !clone)
+                    continue;
+                if (part.HasComponent<PrefabInstanceComponent>() && clone.HasComponent<PrefabInstanceComponent>())
+                {
+                    const auto& nested = part.GetComponent<PrefabInstanceComponent>();
+                    auto& copied = clone.GetComponent<PrefabInstanceComponent>();
+                    copied.Source = nested.Source;
+                    copied.MeshSources = nested.MeshSources;
+                    if (nested.Expanded && ExpandPrefab(clone))
+                        self(self, part, clone);
+                }
+                for (auto child : GetChildren(part))
+                    if (!child.HasComponent<PrefabOwnedComponent>())
+                        CopyEntity(child, clone, {});
+            }
+        };
+        if (source.HasComponent<PrefabInstanceComponent>())
+            additions(additions, source, copy);
         return copy;
     }
 
     Entity Scene::DuplicateEntity(Entity entity)
     {
-        // Insert after the original: before its next sibling.
-        const Entity parent   = GetParent(entity);
-        const auto&  siblings = parent ? parent.GetComponent<RelationshipComponent>().Children : m_RootOrder;
-        auto         at       = std::find(siblings.begin(), siblings.end(), entity.GetUUID());
-        const Entity next = at != siblings.end() && at + 1 != siblings.end() ? GetEntityByUUID(*(at + 1)) : Entity {};
-        auto         copy = CopyEntity(entity, parent, next);
+        return DuplicateEntities({entity}).front();
+    }
+
+    std::vector<Entity> Scene::DuplicateEntities(const std::vector<Entity>& entities)
+    {
+        CapturePrefabOverrides();
+        std::vector<Entity> copies;
         std::unordered_map<UUID, UUID> remap;
         auto                           pair = [&](auto&& self, Entity source, Entity target) -> void {
             remap.emplace(source.GetUUID(), target.GetUUID());
@@ -1286,7 +1373,15 @@ namespace Kans
                     self(self, child, copied);
             }
         };
-        pair(pair, entity, copy);
+        for (Entity entity : entities)
+        {
+            const Entity parent = GetParent(entity);
+            const auto& siblings = parent ? parent.GetComponent<RelationshipComponent>().Children : m_RootOrder;
+            const auto at = std::find(siblings.begin(), siblings.end(), entity.GetUUID());
+            const Entity next = at != siblings.end() && at + 1 != siblings.end() ? GetEntityByUUID(*(at + 1)) : Entity {};
+            copies.push_back(CopyEntity(entity, parent, next));
+            pair(pair, entity, copies.back());
+        }
         for (const auto& [source, target] : remap)
             if (auto copied = GetEntityByUUID(target); copied.HasComponent<MaterialParameterDriversComponent>())
                 for (auto& binding : copied.GetComponent<MaterialParameterDriversComponent>().Bindings)
@@ -1366,6 +1461,13 @@ namespace Kans
         for (const auto& [source, target] : remap)
         {
             auto e = GetEntityByUUID(target);
+            if (e.HasComponent<PrefabOwnedComponent>())
+                m_CapturePrefabNodes.insert(e);
+            if (e.HasComponent<MeshComponent>())
+                e.PatchComponent<MeshComponent>([&](auto& mesh) {
+                    for (auto& deformer : mesh.Deformation.Stack)
+                        deformer.Entity = springRemap(deformer.Entity);
+                });
             if (e.HasComponent<ScriptComponent>())
             {
                 e.GetComponent<ScriptComponent>().RemapEntities(springRemap);
@@ -1386,6 +1488,9 @@ namespace Kans
             if (e.HasComponent<PrefabInstanceComponent>())
                 for (auto& [key, change] : e.GetComponent<PrefabInstanceComponent>().Overrides)
                 {
+                    if (change.Deformation)
+                        for (auto& deformer : change.Deformation->Stack)
+                            deformer.Entity = springRemap(deformer.Entity);
                     if (change.PoseDrivers)
                         change.PoseDrivers->RemapEntities(springRemap);
                     if (change.IK)
@@ -1403,10 +1508,14 @@ namespace Kans
                     if (change.SpringBone)
                         change.SpringBone->RemapEntities(springRemap);
                     if (change.Scripts)
+                    {
                         change.Scripts->RemapEntities(springRemap);
+                        RemapScriptSlots(*change.Scripts, slots);
+                    }
                 }
         }
-        return copy;
+        CapturePrefabOverrides();
+        return copies;
     }
 
     Entity Scene::GetEntityByUUID(UUID uuid) const

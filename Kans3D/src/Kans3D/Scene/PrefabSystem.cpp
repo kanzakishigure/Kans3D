@@ -9,6 +9,7 @@
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Shading/Skinning.h"
 #include "Entity.h"
+#include "SceneSnapshot.h"
 
 namespace Kans
 {
@@ -44,46 +45,56 @@ namespace Kans
         {
             return a.RenderMobility == b.RenderMobility && a.GetTransform() == b.GetTransform();
         }
-        bool SameOverrides(const std::map<std::string, PrefabNodeOverride>& a,
-                           const std::map<std::string, PrefabNodeOverride>& b)
-        {
-            if (a.size() != b.size())
-                return false;
-            auto x = a.begin(), y = b.begin();
-            for (; x != a.end(); ++x, ++y)
-                if (x->first != y->first || x->second.Removed != y->second.Removed ||
-                    x->second.Materials != y->second.Materials || x->second.UIScreen != y->second.UIScreen ||
-                    x->second.UIWorld != y->second.UIWorld || x->second.RigidBody != y->second.RigidBody ||
-                    x->second.BoxCollider != y->second.BoxCollider ||
-                    x->second.SphereCollider != y->second.SphereCollider ||
-                    x->second.CapsuleCollider != y->second.CapsuleCollider ||
-                    x->second.MeshCollider != y->second.MeshCollider || x->second.Volume != y->second.Volume ||
-                    x->second.IrradianceVolume != y->second.IrradianceVolume ||
-                    x->second.ReflectionProbe != y->second.ReflectionProbe ||
-                    x->second.GlobalWind != y->second.GlobalWind || !(x->second.AudioSource == y->second.AudioSource) ||
-                    x->second.Scripts != y->second.Scripts ||
-                    x->second.MusicSet != y->second.MusicSet ||
-                    x->second.AudioReverbZone != y->second.AudioReverbZone ||
-                    x->second.ForceField != y->second.ForceField || x->second.Ragdoll != y->second.Ragdoll ||
-                    x->second.Particles != y->second.Particles || x->second.Vehicle != y->second.Vehicle ||
-                    x->second.CharacterController != y->second.CharacterController ||
-                    x->second.MultiParentConstraint != y->second.MultiParentConstraint ||
-                    x->second.SurfaceAnchor != y->second.SurfaceAnchor ||
-                    x->second.AimConstraint != y->second.AimConstraint || x->second.Joint != y->second.Joint ||
-                    !(x->second.IK == y->second.IK) || !(x->second.PoseDrivers == y->second.PoseDrivers) ||
-                    x->second.SpringBone != y->second.SpringBone ||
-                    x->second.GeometryCache != y->second.GeometryCache || x->second.Cloth != y->second.Cloth ||
-                    x->second.MotionCollider != y->second.MotionCollider ||
+    } // namespace
 
-                    x->second.RenderCustomDepth != y->second.RenderCustomDepth ||
-                    x->second.CustomStencil != y->second.CustomStencil ||
-                    x->second.Deformation != y->second.Deformation ||
-                    x->second.CullScreenSize != y->second.CullScreenSize ||
-                    x->second.LocalTransform.has_value() != y->second.LocalTransform.has_value() ||
-                    (x->second.LocalTransform && !Same(*x->second.LocalTransform, *y->second.LocalTransform)))
-                    return false;
-            return true;
-        }
+    bool SameOverrides(const std::map<std::string, PrefabNodeOverride>& a,
+                       const std::map<std::string, PrefabNodeOverride>& b)
+    {
+        if (a.size() != b.size())
+            return false;
+        auto x = a.begin(), y = b.begin();
+        for (; x != a.end(); ++x, ++y)
+            if (x->first != y->first || x->second.Removed != y->second.Removed ||
+                x->second.RemovedScripts != y->second.RemovedScripts ||
+                x->second.RemovedComponents != y->second.RemovedComponents ||
+                bool(x->second.Components) != bool(y->second.Components) ||
+                (x->second.Components && !(*x->second.Components == *y->second.Components)) ||
+                !SameOverrides(x->second.Nested, y->second.Nested) ||
+                x->second.Materials != y->second.Materials || x->second.UIScreen != y->second.UIScreen ||
+                x->second.UIWorld != y->second.UIWorld || x->second.RigidBody != y->second.RigidBody ||
+                x->second.BoxCollider != y->second.BoxCollider ||
+                x->second.SphereCollider != y->second.SphereCollider ||
+                x->second.CapsuleCollider != y->second.CapsuleCollider ||
+                x->second.MeshCollider != y->second.MeshCollider || x->second.Volume != y->second.Volume ||
+                x->second.IrradianceVolume != y->second.IrradianceVolume ||
+                x->second.ReflectionProbe != y->second.ReflectionProbe ||
+                x->second.GlobalWind != y->second.GlobalWind || !(x->second.AudioSource == y->second.AudioSource) ||
+                x->second.Scripts != y->second.Scripts ||
+                x->second.MusicSet != y->second.MusicSet ||
+                x->second.AudioReverbZone != y->second.AudioReverbZone ||
+                x->second.ForceField != y->second.ForceField || x->second.Ragdoll != y->second.Ragdoll ||
+                x->second.Particles != y->second.Particles || x->second.Vehicle != y->second.Vehicle ||
+                x->second.CharacterController != y->second.CharacterController ||
+                x->second.MultiParentConstraint != y->second.MultiParentConstraint ||
+                x->second.SurfaceAnchor != y->second.SurfaceAnchor ||
+                x->second.AimConstraint != y->second.AimConstraint || x->second.Joint != y->second.Joint ||
+                !(x->second.IK == y->second.IK) || !(x->second.PoseDrivers == y->second.PoseDrivers) ||
+                x->second.SpringBone != y->second.SpringBone ||
+                x->second.GeometryCache != y->second.GeometryCache || x->second.Cloth != y->second.Cloth ||
+                x->second.MotionCollider != y->second.MotionCollider ||
+
+                x->second.RenderCustomDepth != y->second.RenderCustomDepth ||
+                x->second.CustomStencil != y->second.CustomStencil ||
+                x->second.Deformation != y->second.Deformation ||
+                x->second.CullScreenSize != y->second.CullScreenSize ||
+                x->second.LocalTransform.has_value() != y->second.LocalTransform.has_value() ||
+                (x->second.LocalTransform && !Same(*x->second.LocalTransform, *y->second.LocalTransform)))
+                return false;
+        return true;
+    }
+
+    namespace
+    {
         TransformComponent Transform(const std::array<float, 16>& values)
         {
             TransformComponent result;
@@ -127,7 +138,8 @@ namespace Kans
             return result;
         }
 
-        ScriptComponent ResolveScripts(const ScriptComponent& base, const ScriptComponent& changes)
+        ScriptComponent ResolveScripts(const ScriptComponent& base, const ScriptComponent& changes,
+                                       const std::optional<std::vector<uint64_t>>& removed)
         {
             ScriptComponent result;
             for (const auto& entry : changes.Entries)
@@ -152,6 +164,15 @@ namespace Kans
                     else
                         merged.Fields[name] = value;
             }
+            // Older files store a complete slot list. New files distinguish deleted
+            // inherited slots from slots introduced by a later import.
+            if (removed)
+                for (const auto& entry : base.Entries)
+                    if (std::find(removed->begin(), removed->end(), entry.InstanceID) == removed->end() &&
+                        std::none_of(changes.Entries.begin(), changes.Entries.end(), [&](const ScriptEntry& patch) {
+                            return patch.InstanceID == entry.InstanceID;
+                        }))
+                        result.Entries.push_back(entry);
             return result;
         }
 
@@ -194,6 +215,28 @@ namespace Kans
             if (current.HasComponent<PrefabInstanceComponent>())
                 return current;
         return {};
+    }
+
+    void Scene::PublishNestedOverrides(Entity root)
+    {
+        while (root.HasComponent<PrefabOwnedComponent>())
+        {
+            const auto& owned = root.GetComponent<PrefabOwnedComponent>();
+            auto parent = GetEntityByUUID(owned.Instance);
+            if (!parent || !parent.HasComponent<PrefabInstanceComponent>())
+                return;
+            auto& outer = parent.GetComponent<PrefabInstanceComponent>();
+            auto& change = outer.Overrides[owned.NodeKey];
+            change.Nested = root.GetComponent<PrefabInstanceComponent>().Overrides;
+            if (change.Empty())
+            {
+                outer.Overrides.erase(owned.NodeKey);
+                outer.AppliedOverrides.erase(owned.NodeKey);
+            }
+            else
+                outer.AppliedOverrides[owned.NodeKey] = change;
+            root = parent;
+        }
     }
 
     void Scene::CapturePrefabOverrides()
@@ -293,8 +336,20 @@ namespace Kans
             change.AudioSource = part.HasComponent<AudioSourceComponent>() ?
                                      std::optional<AudioSourceComponent>(part.GetComponent<AudioSourceComponent>()) :
                                      std::nullopt;
-            change.Scripts = ScriptOverrides(state.BaseScripts, part.HasComponent<ScriptComponent>() ?
-                part.GetComponent<ScriptComponent>() : ScriptComponent{});
+            CapturePartComponents(part, state.BaseComponents.get(), change);
+            const ScriptComponent empty;
+            const auto& scripts = part.HasComponent<ScriptComponent>() ? part.GetComponent<ScriptComponent>() : empty;
+            change.Scripts = ScriptOverrides(state.BaseScripts, scripts);
+            change.RemovedScripts.reset();
+            if (change.Scripts)
+            {
+                auto& removed = change.RemovedScripts.emplace();
+                for (const auto& entry : state.BaseScripts.Entries)
+                    if (std::none_of(scripts.Entries.begin(), scripts.Entries.end(), [&](const ScriptEntry& current) {
+                            return current.InstanceID == entry.InstanceID;
+                        }))
+                        removed.push_back(entry.InstanceID);
+            }
             change.MusicSet        = part.HasComponent<MusicSetPlayerComponent>() ?
                                          std::optional(part.GetComponent<MusicSetPlayerComponent>()) :
                                          std::nullopt;
@@ -358,6 +413,28 @@ namespace Kans
             }
             else
                 instance.AppliedOverrides[owned.NodeKey] = change;
+            PublishNestedOverrides(root);
+        }
+    }
+
+    static void RefreshGeneratedAnimator(Entity root)
+    {
+        auto& instance = root.GetComponent<PrefabInstanceComponent>();
+        if (!instance.Source)
+            return;
+        const auto skeleton = instance.Source->GetMeshData().Skeleton;
+        if (root.HasComponent<AnimatorComponent>())
+        {
+            if (instance.GeneratedAnimatorSkeleton == skeleton ||
+                !instance.IsGeneratedAnimator(root.GetComponent<AnimatorComponent>()))
+                return;
+            root.RemoveComponent<AnimatorComponent>();
+            instance.GeneratedAnimatorSkeleton = {};
+        }
+        if (skeleton.IsValid() && !root.HasComponent<IKComponent>() && !root.HasComponent<ShapeKeysComponent>())
+        {
+            root.AddComponent<AnimatorComponent>().Skeleton = skeleton;
+            instance.GeneratedAnimatorSkeleton = skeleton;
         }
     }
 
@@ -367,12 +444,7 @@ namespace Kans
         auto& instance = root.GetComponent<PrefabInstanceComponent>();
         if (!instance.Source)
             return false;
-        if (instance.Source->GetMeshData().Skeleton.IsValid() && !root.HasComponent<AnimatorComponent>() &&
-            !root.HasComponent<IKComponent>() && !root.HasComponent<ShapeKeysComponent>())
-        {
-            root.AddComponent<AnimatorComponent>().Skeleton = instance.Source->GetMeshData().Skeleton;
-            instance.GeneratedAnimatorSkeleton              = instance.Source->GetMeshData().Skeleton;
-        }
+        RefreshGeneratedAnimator(root);
         const auto& nodes = instance.Source->GetEntities();
         // Require all CPU meshes before migration: a missing material table must not
         // silently discard a pending old-part override.
@@ -455,6 +527,21 @@ namespace Kans
                 if (entity.GetComponent<PrefabOwnedComponent>().Instance == rootID && !desired.count(entity.GetUUID()))
                     stale.push_back(entity);
             }
+        // A nested instance is destroyed together with its generated descendants.
+        // Move each ordinary branch out before teardown, retaining its attachment.
+        auto preserveAdditions = [&](auto&& self, Entity parent) -> void {
+            for (auto child : GetChildren(parent))
+            {
+                if (child.HasComponent<PrefabOwnedComponent>())
+                    self(self, child);
+                else
+                {
+                    if (!child.HasComponent<PrefabAttachmentComponent>())
+                        child.AddComponent<PrefabAttachmentComponent>(PrefabAttachment(parent));
+                    SetParent(child, root, {}, false);
+                }
+            }
+        };
         // Detach all stale nodes first so destruction cannot take retained nodes or
         // ordinary user additions with it. Attachments retain their original key.
         for (Entity entity : stale)
@@ -463,12 +550,12 @@ namespace Kans
             {
                 if (entity.HasComponent<PrefabInstanceComponent>() && child.HasComponent<PrefabOwnedComponent>() &&
                     child.GetComponent<PrefabOwnedComponent>().Instance == entity.GetUUID())
-                    continue; // Destroy the nested generated subtree with its instance.
-                if (!child.HasComponent<PrefabOwnedComponent>() && !child.HasComponent<PrefabAttachmentComponent>())
                 {
-                    const auto& owned = entity.GetComponent<PrefabOwnedComponent>();
-                    child.AddComponent<PrefabAttachmentComponent>(owned.Instance, owned.NodeKey);
+                    preserveAdditions(preserveAdditions, child);
+                    continue;
                 }
+                if (!child.HasComponent<PrefabOwnedComponent>() && !child.HasComponent<PrefabAttachmentComponent>())
+                    child.AddComponent<PrefabAttachmentComponent>(PrefabAttachment(entity));
                 SetParent(child, root, {}, false);
             }
             SetParent(entity, root, {}, false);
@@ -522,14 +609,19 @@ namespace Kans
                 parent.GetComponent<RelationshipComponent>().Children.push_back(id);
                 entity.GetComponent<PrefabOwnedComponent>().Order = i;
             }
+            entity.GetComponent<TagComponent>().Tag = node.Name;
             entities[i] = entity;
             if (node.Prefab.IsValid())
             {
                 if (!entity.HasComponent<PrefabInstanceComponent>())
                     entity.AddComponent<PrefabInstanceComponent>().GeneratedInstance = true;
                 auto& nested = entity.GetComponent<PrefabInstanceComponent>();
-                if (nested.Prefab != node.Prefab)
+                const auto saved = instance.Overrides.find(node.Key);
+                const std::map<std::string, PrefabNodeOverride> empty;
+                const auto& edits = saved == instance.Overrides.end() ? empty : saved->second.Nested;
+                if (nested.Prefab != node.Prefab || !SameOverrides(nested.Overrides, edits))
                     entity.PatchComponent<PrefabInstanceComponent>([&](auto& prefab) {
+                        prefab.Overrides       = edits;
                         prefab.Prefab          = node.Prefab;
                         prefab.SceneryMobility = instance.SceneryMobility;
                     });
@@ -540,7 +632,10 @@ namespace Kans
                 for (auto child : GetChildren(entity))
                     if (child.HasComponent<PrefabOwnedComponent>() &&
                         child.GetComponent<PrefabOwnedComponent>().Instance == id)
+                    {
+                        preserveAdditions(preserveAdditions, child);
                         DestroyEntity(child);
+                    }
                 entity.RemoveComponent<PrefabInstanceComponent>();
             }
             auto& state         = states[node.Key];
@@ -712,7 +807,8 @@ namespace Kans
                 return found == scriptTargets.end() ? target : found->second;
             });
             auto scripts = change != instance.Overrides.end() && change->second.Scripts ?
-                ResolveScripts(state.BaseScripts, *change->second.Scripts) : state.BaseScripts;
+                ResolveScripts(state.BaseScripts, *change->second.Scripts, change->second.RemovedScripts) :
+                state.BaseScripts;
             if (!scripts.Entries.empty())
             {
                 if (!entity.HasComponent<ScriptComponent>())
@@ -886,34 +982,29 @@ namespace Kans
             if (node.Component)
             {
                 const auto& c     = *node.Component;
-                auto        apply = [&](auto value) {
-                    using T = decltype(value);
-                    if (!entity.HasComponent<T>())
-                        entity.AddComponent<T>();
-                    entity.SetComponent<T>(value);
-                };
+                auto base = std::make_shared<EntitySnapshot>();
                 auto light = [&](auto value) {
                     value.Intensity = (std::max)({0.f, c.Radiance[0], c.Radiance[1], c.Radiance[2]});
                     if (value.Intensity > 0)
                         value.Color = glm::vec3(c.Radiance[0], c.Radiance[1], c.Radiance[2]) / value.Intensity;
-                    apply(value);
+                    return value;
                 };
                 switch (c.Type)
                 {
                     case ModelComponent::Kind::Point:
-                        light(PointLightComponent {});
+                        base->PointLight = light(PointLightComponent {});
                         break;
                     case ModelComponent::Kind::Directional: {
                         DirLightComponent sun;
                         sun.Shadows.Enabled = c.DirectionalShadows;
-                        light(sun);
+                        base->DirLight = light(sun);
                         break;
                     }
                     case ModelComponent::Kind::Spot: {
                         SpotLightComponent spot;
                         spot.InnerConeAngle = c.InnerDegrees;
                         spot.OuterConeAngle = c.OuterDegrees;
-                        light(spot);
+                        base->SpotLight = light(spot);
                         break;
                     }
                     case ModelComponent::Kind::Camera: {
@@ -922,11 +1013,18 @@ namespace Kans
                         camera.SceneCamera.SetPerspectiveVerticalFOV(c.VerticalDegrees);
                         camera.SceneCamera.SetPerspectiveNearClip(c.NearClip);
                         camera.SceneCamera.SetPerspectiveFarClip(c.FarClip);
-                        apply(camera);
+                        base->Camera = camera;
                         break;
                     }
                 }
+                state.BaseComponents = std::move(base);
             }
+            if (node.Component || change != instance.Overrides.end() || instance.Nodes.count(node.Key))
+                ApplyPartComponents(entity, state.BaseComponents.get(),
+                                    change == instance.Overrides.end() ? nullptr : &change->second);
+            // Reverting an authored Animator can leave an already expanded nested root bare.
+            if (node.Prefab.IsValid() && !entity.HasComponent<AnimatorComponent>())
+                RefreshGeneratedAnimator(entity);
             state.AppliedTransform = transform;
             state.AppliedMesh      = mesh;
         }
@@ -962,8 +1060,16 @@ namespace Kans
             {
                 const auto attachment = child.GetComponent<PrefabAttachmentComponent>();
                 if (Entity parent = GetEntityByUUID(PrefabEntityUUID(attachment.Instance, attachment.NodeKey)))
+                {
                     if (GetParent(child) != parent)
                         SetParent(child, parent, {}, false);
+                }
+                else if (auto pending = PendingPrefabParent(attachment); pending && pending != root)
+                {
+                    m_ReconcilingPrefab = true;
+                    SetParent(child, pending, {}, false);
+                    m_ReconcilingPrefab = false;
+                }
             }
         return true;
     }
@@ -1129,36 +1235,16 @@ namespace Kans
     {
         CapturePrefabOverrides();
         root.GetComponent<PrefabInstanceComponent>().Overrides[key].Removed = removed;
+        PublishNestedOverrides(root);
         ExpandPrefab(root);
     }
     void Scene::ClearPrefabOverride(Entity root, const std::string& key)
     {
         CapturePrefabOverrides();
-        auto&      instance   = root.GetComponent<PrefabInstanceComponent>();
-        const auto previous   = instance.Overrides.find(key);
-        const bool structural = previous != instance.Overrides.end() && previous->second.Removed;
+        auto& instance = root.GetComponent<PrefabInstanceComponent>();
         instance.Overrides.erase(key);
-        const auto state = instance.Nodes.find(key);
-        if (auto part = GetEntityByUUID(PrefabEntityUUID(root.GetUUID(), key));
-            part && state != instance.Nodes.end() && !structural)
-        {
-            const auto& scripts = state->second.BaseScripts;
-            if (scripts.Entries.empty())
-            {
-                if (part.HasComponent<ScriptComponent>())
-                    part.RemoveComponent<ScriptComponent>();
-            }
-            else if (part.HasComponent<ScriptComponent>())
-                part.SetComponent<ScriptComponent>(scripts);
-            else
-                part.AddComponent<ScriptComponent>(scripts);
-            part.SetComponent<TransformComponent>(state->second.BaseTransform);
-            if (part.HasComponent<MeshComponent>())
-                part.SetComponent<MeshComponent>(state->second.BaseMesh);
-            CapturePrefabOverrides();
-        }
-        else
-            ExpandPrefab(root);
+        PublishNestedOverrides(root);
+        ExpandPrefab(root);
     }
 
     void Scene::ChildBounds::Set(entt::entity child, const Bounds& bounds)

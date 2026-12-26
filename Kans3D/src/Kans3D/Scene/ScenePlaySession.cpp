@@ -355,9 +355,24 @@ namespace Kans
                     const auto& root = std::get<std::shared_ptr<const YAML::Node>>(document);
                     if (auto progress = owner.lock())
                         ++*progress;
+                    auto usesPlugins = [](auto&& self, const YAML::Node& node) -> bool {
+                        if (!node.IsMap())
+                            return false;
+                        if (node["PluginComponents"])
+                            return true;
+                        if (const auto fields = node["Components"]; fields && fields.IsMap() && fields["PluginComponents"])
+                            return true;
+                        const auto prefab = node["PrefabInstanceComponent"];
+                        const YAML::Node edits = prefab && prefab.IsMap() ? prefab["Overrides"] : node["Nested"];
+                        if (edits && edits.IsSequence())
+                            for (const auto& change : edits)
+                                if (self(self, change))
+                                    return true;
+                        return false;
+                    };
                     if (root->IsMap() && (*root)["Entities"].IsSequence())
                         for (const auto& node : (*root)["Entities"])
-                            if (node.IsMap() && node["PluginComponents"])
+                            if (usesPlugins(usesPlugins, node))
                             {
                                 result.PluginDocument = root;
                                 return result;

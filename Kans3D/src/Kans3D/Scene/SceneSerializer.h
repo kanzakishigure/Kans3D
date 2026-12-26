@@ -44,6 +44,8 @@ namespace Kans
                                                                            bool              clipboard = false);
 
     private:
+        static std::variant<Ref<Scene>, AssetError>
+        DecodeDocument(const YAML::Node& root, bool clipboard, Ref<Scene> candidate);
         Ref<Scene> m_Scene;
     };
 } // namespace Kans

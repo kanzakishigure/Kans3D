@@ -533,7 +533,7 @@ namespace Kans
         char       name[256] = {};
         const auto label     = EntityLabel(entity);
         // A part of a mesh shows what it is; its stored name is the key it is found by.
-        const bool key = label != tag;
+        const bool key = label != tag || entity.HasComponent<PrefabOwnedComponent>();
         label.copy(name, sizeof(name) - 1);
         ImGui::SetNextItemWidth(-FLT_MIN);
         if (ImGui::InputText("##Name", name, sizeof(name), key ? ImGuiInputTextFlags_ReadOnly : 0) && !key)
@@ -582,9 +582,11 @@ namespace Kans
                     any = true;
                 }
             }
-            if (component.Reset && ImGui::MenuItem(ICON_FA_ROTATE_RIGHT "  Reset"))
+            const bool canReset = component.Reset &&
+                                  !(component.Type == typeid(PrefabInstanceComponent) && entity.HasComponent<PrefabOwnedComponent>());
+            if (canReset && ImGui::MenuItem(ICON_FA_ROTATE_RIGHT "  Reset"))
                 component.Reset(entity);
-            any |= bool(component.Reset);
+            any |= canReset;
             if (component.Copy)
             {
                 if (ImGui::MenuItem(ICON_FA_COPY "  Copy values"))

@@ -5,6 +5,8 @@
 #include <set>
 #include <yaml-cpp/yaml.h>
 #include "SceneSerializer.h"
+#include "ComponentRegistry.h"
+#include "SceneAssetReferences.h"
 
 namespace Kans
 {
@@ -35,6 +37,9 @@ namespace Kans
         static void Clone(Entity source, Entity target, ComponentGroup<T...>)
         {
             (CloneComponent<T>(source, target), ...);
+            for (const auto& entry : ComponentRegistry::Runtime().Entries())
+                if (entry.Serialize && entry.Has(source))
+                    entry.Deserialize(target, entry.Serialize(source));
         }
         static void FinishCopy(Scene& scratch, Scene& source, const std::vector<Entity>& ordered)
         {
@@ -65,6 +70,23 @@ namespace Kans
             try
             {
                 ScriptSlotMap slots;
+                auto assign = [&](UUID owner, ScriptEntry& entry) {
+                    auto& slot = slots[{owner, entry.InstanceID}];
+                    if (!slot)
+                        slot = UUID();
+                    entry.InstanceID = slot;
+                };
+                auto assignOverrides = [&](auto&& self, UUID owner, auto& overrides) -> void {
+                    for (auto& [key, change] : overrides)
+                    {
+                        const auto part = Scene::PrefabEntityUUID(owner, key);
+                        if (change.Scripts)
+                            for (auto& entry : change.Scripts->Entries)
+                                if (!entry.Patch)
+                                    assign(part, entry);
+                        self(self, part, change.Nested);
+                    }
+                };
                 created.reserve(ordered.size());
                 for (auto entity : ordered)
                 {
@@ -73,25 +95,37 @@ namespace Kans
                     // Reset the decoded scratch copy before AddComponent issues the destination serial.
                     if (entity.HasComponent<PrefabInstanceComponent>())
                         entity.GetComponent<PrefabInstanceComponent>().SubmissionOrder = 0;
-                    if (entity.HasComponent<PrefabInstanceComponent>())
-                        for (auto& [key, change] : entity.GetComponent<PrefabInstanceComponent>().Overrides)
-                            if (change.Scripts)
-                                for (auto& entry : change.Scripts->Entries)
-                                    if (!entry.Patch) entry.InstanceID = UUID();
                     Clone(entity, copy, AllComponents {});
-                    if (copy.HasComponent<ScriptComponent>())
+                    if (copy.HasComponent<PrefabInstanceComponent>())
+                        assignOverrides(assignOverrides, copy.GetUUID(), copy.GetComponent<PrefabInstanceComponent>().Overrides);
+                    if (copy.HasComponent<ScriptComponent>() && !copy.HasComponent<PrefabOwnedComponent>())
                         for (auto& entry : copy.GetComponent<ScriptComponent>().Entries)
-                        {
-                            auto old = entry.InstanceID;
-                            entry.InstanceID = UUID();
-                            slots[{copy.GetUUID(),old}] = entry.InstanceID;
-                        }
+                            assign(copy.GetUUID(), entry);
                 }
                 for (auto entity : ordered)
                 {
                     auto copy  = destination.GetEntityByUUID(entity.GetUUID());
                     if (copy.HasComponent<ScriptComponent>())
-                        RemapScriptSlots(copy.GetComponent<ScriptComponent>(),slots);
+                    {
+                        auto& scripts = copy.GetComponent<ScriptComponent>();
+                        if (copy.HasComponent<PrefabOwnedComponent>())
+                            for (auto& entry : scripts.Entries)
+                                if (auto found = slots.find({copy.GetUUID(), entry.InstanceID}); found != slots.end())
+                                    entry.InstanceID = found->second;
+                        RemapScriptSlots(scripts, slots);
+                    }
+                    if (copy.HasComponent<PrefabInstanceComponent>())
+                    {
+                        auto fix = [&](auto&& self, auto& overrides) -> void {
+                            for (auto& [key, change] : overrides)
+                            {
+                                if (change.Scripts)
+                                    RemapScriptSlots(*change.Scripts, slots);
+                                self(self, change.Nested);
+                            }
+                        };
+                        fix(fix, copy.GetComponent<PrefabInstanceComponent>().Overrides);
+                    }
                     auto owner = source.GetParent(entity);
                     destination.SetParent(
                         copy, owner ? destination.GetEntityByUUID(owner.GetUUID()) : parent, {}, false);
@@ -102,10 +136,9 @@ namespace Kans
                 if (parent && parent.HasComponent<PrefabOwnedComponent>())
                     for (auto root : roots)
                     {
-                        const auto& owned = parent.GetComponent<PrefabOwnedComponent>();
                         if (!root.HasComponent<PrefabAttachmentComponent>())
                             root.AddComponent<PrefabAttachmentComponent>();
-                        root.GetComponent<PrefabAttachmentComponent>() = {owned.Instance, owned.NodeKey};
+                        root.GetComponent<PrefabAttachmentComponent>() = destination.PrefabAttachment(parent);
                     }
                 return roots;
             }
@@ -159,12 +192,15 @@ namespace Kans::SceneClipboard
             if (SceneClipboardAccess::Owns(scene, entity))
                 selected.insert(entity.GetUUID());
         std::vector<Entity> ordered;
-        auto                visit = [&](auto&& self, Entity entity) -> void {
+        auto visit = [&](auto&& self, Entity entity, unsigned depth) -> void {
             if (!included.insert(entity.GetUUID()).second)
                 return;
+            Require(depth <= 256, "The selection is more than 256 levels deep.");
+            Require(ordered.size() < 65536, "Select at most 65,536 entities.");
+            Require(!entity.HasComponent<NativeScriptComponent>(), "Native scripts cannot be copied.");
             ordered.push_back(entity);
             for (auto child : scene.GetChildren(entity))
-                self(self, child);
+                self(self, child, depth + 1);
         };
         for (auto entity : entities)
         {
@@ -174,7 +210,7 @@ namespace Kans::SceneClipboard
             for (auto ancestor = scene.GetParent(entity); ancestor; ancestor = scene.GetParent(ancestor))
                 covered |= selected.count(ancestor.GetUUID()) != 0;
             if (!covered)
-                visit(visit, entity);
+                visit(visit, entity, 0);
         }
 
         // Capture pending prefab edits on a private copy; Copy must not flush or
@@ -194,12 +230,16 @@ namespace Kans::SceneClipboard
         }
         SceneClipboardAccess::FinishCopy(scratch, scene, ordered);
         YAML::Emitter out;
+        out.SetFloatPrecision(std::numeric_limits<float>::max_digits10);
+        out.SetDoublePrecision(std::numeric_limits<double>::max_digits10);
         out << YAML::BeginMap << YAML::Key << "KansClipboard" << YAML::Value << 1 << YAML::Key << "Scene" << YAML::Value
             << scene.GetName() << YAML::Key << "Entities" << YAML::Value << YAML::BeginSeq;
         SceneSerializer serializer(nullptr);
         for (auto entity : Ordered(scratch))
             serializer.SerializeEntity(out, entity, true);
         out << YAML::EndSeq << YAML::EndMap;
+        Require(out.good(), "Could not encode the selection.");
+        Require(out.size() < MaxBytes, "The selection exceeds the 64 MiB clipboard limit.");
         return std::string(out.c_str()) + '\n';
     }
 
@@ -216,6 +256,7 @@ namespace Kans::SceneClipboard
             const auto documents = YAML::LoadAll(std::string(text));
             Require(documents.size() == 1, "Clipboard requires one YAML document");
             auto root = documents.front();
+            ValidateSceneGraph(root);
             Require(root.IsMap() && root["KansClipboard"] && root["KansClipboard"].IsScalar(),
                     "Missing clipboard version");
             const auto version = root["KansClipboard"].as<std::string>();
@@ -305,23 +346,7 @@ namespace Kans::SceneClipboard
                 const auto id = value.as<uint64_t>();
                 value         = remap.count(id) ? remap.at(id) : (scene.GetEntityByUUID(UUID(id)) ? id : 0);
             };
-            for (auto node : nodes)
-            {
-                node["Entity"] = remap.at(node["Entity"].as<uint64_t>());
-                if (node["Parent"])
-                {
-                    const auto id = node["Parent"].as<uint64_t>();
-                    Require(remap.count(id), "Clipboard parent outside copied forest");
-                    node["Parent"] = remap.at(id);
-                }
-                if (auto owned = node["PrefabOwnedComponent"])
-                    reference(owned["Instance"]);
-                if (auto attachment = node["PrefabParent"])
-                {
-                    reference(attachment["Instance"]);
-                    if (!attachment["Instance"].as<uint64_t>())
-                        node.remove("PrefabParent");
-                }
+            auto remapComponents = [&](auto&& self, const YAML::Node& node) -> void {
                 if (auto camera = node["CameraComponent"])
                     if (auto post = camera["PostProcessOverride"])
                         if (auto dof = post["DepthOfField"])
@@ -371,22 +396,16 @@ namespace Kans::SceneClipboard
                             reference(wheel["Visual"]);
                 };
                 vehicleReferences(node["VehicleComponent"]);
-                if (auto prefab = node["PrefabInstanceComponent"])
-                    for (auto change : prefab["Overrides"])
-                    {
-                        deformerReferences(change["Deformation"]);
-                        aimReferences(change["AimConstraintComponent"]);
-                        if (auto anchor = change["SurfaceAnchorComponent"])
-                            reference(anchor["Mesh"]);
-                        aimReferences(change["MultiParentConstraintComponent"]);
-                        springReferences(change["SpringBoneComponent"]);
-                        springReferences(change["ClothComponent"]);
-                        vehicleReferences(change["VehicleComponent"]);
-                    }
                 jointReferences(node["JointComponent"]);
+                deformerReferences(node["Deformation"]);
                 if (auto prefab = node["PrefabInstanceComponent"])
-                    for (auto change : prefab["Overrides"])
-                        jointReferences(change["JointComponent"]);
+                    for (const auto& change : prefab["Overrides"])
+                        self(self, change);
+                if (auto components = node["Components"])
+                    self(self, components);
+                if (auto nested = node["Nested"])
+                    for (const auto& change : nested)
+                        self(self, change);
                 if (auto drivers = node["MaterialParameterDriversComponent"])
                     for (auto binding : drivers["Bindings"])
                         reference(binding["SourceEntity"]);
@@ -428,12 +447,6 @@ namespace Kans::SceneClipboard
                 };
                 poseReferences(node["PoseDriverComponent"]);
                 ikReferences(node["IKComponent"]);
-                if (auto prefab = node["PrefabInstanceComponent"])
-                    for (auto change : prefab["Overrides"])
-                    {
-                        ikReferences(change["IKComponent"]);
-                        poseReferences(change["PoseDriverComponent"]);
-                    }
                 if (auto timeline = node["TimelinePlayerComponent"])
                     for (auto binding : timeline["Bindings"])
                         reference(binding.second);
@@ -456,6 +469,27 @@ namespace Kans::SceneClipboard
                             reference(constraint["target"]["entity"]);
                     }
                 }
+            };
+            for (auto node : nodes)
+            {
+                node["Entity"] = remap.at(node["Entity"].as<uint64_t>());
+                if (node["Parent"])
+                {
+                    const auto id = node["Parent"].as<uint64_t>();
+                    Require(remap.count(id), "Clipboard parent outside copied forest");
+                    node["Parent"] = remap.at(id);
+                }
+                if (auto owned = node["PrefabOwnedComponent"])
+                    reference(owned["Instance"]);
+                if (auto attachment = node["PrefabParent"])
+                {
+                    reference(attachment["Instance"]);
+                    for (auto ancestor : attachment["Ancestors"])
+                        reference(ancestor);
+                    if (!attachment["Instance"].as<uint64_t>())
+                        node.remove("PrefabParent");
+                }
+                remapComponents(remapComponents, node);
             }
             YAML::Node document;
             document["Version"]  = 1;
@@ -476,9 +510,17 @@ namespace Kans::SceneClipboard
                 if (entity.HasComponent<ScriptComponent>())
                     entity.GetComponent<ScriptComponent>().RemapEntities(scriptTarget);
                 if (entity.HasComponent<PrefabInstanceComponent>())
-                    for (auto& [key, change] : entity.GetComponent<PrefabInstanceComponent>().Overrides)
-                        if (change.Scripts)
-                            change.Scripts->RemapEntities(scriptTarget);
+                {
+                    auto fix = [&](auto&& self, auto& overrides) -> void {
+                        for (auto& [key, change] : overrides)
+                        {
+                            if (change.Scripts)
+                                change.Scripts->RemapEntities(scriptTarget);
+                            self(self, change.Nested);
+                        }
+                    };
+                    fix(fix, entity.GetComponent<PrefabInstanceComponent>().Overrides);
+                }
             }
             return SceneClipboardAccess::Insert(scene, *candidate, ordered, parent);
         }

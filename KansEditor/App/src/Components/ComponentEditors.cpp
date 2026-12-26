@@ -75,6 +75,7 @@ namespace Kans
 
         auto& prefab      = registry.Register<PrefabInstanceComponent>("Prefab", ICON_FA_CUBES, "Rendering");
         prefab.IconRank   = 4;
+        prefab.CanAdd     = [](Entity e) { return !IsPrefabPart(e); };
         prefab.CanRemove  = [](Entity e) { return !IsPrefabPart(e); };
         prefab.Reset      = ResetEditorPrefab;
         prefab.Copy       = {};
@@ -91,7 +92,7 @@ namespace Kans
         mesh.Paste     = {};
         mesh.Draw      = DrawMesh;
         // Exclusive with an editable mesh, which renders the entity itself.
-        mesh.CanAdd = [](Entity e) { return !e.HasComponent<EditableMeshComponent>(); };
+        mesh.CanAdd = [](Entity e) { return !e.HasComponent<EditableMeshComponent>() && !IsPrefabPart(e); };
         mesh.Overridden = [](Entity e, Scene& scene) {
             const auto* change = PartOverride(e, scene);
             return change && !change->Materials.empty();

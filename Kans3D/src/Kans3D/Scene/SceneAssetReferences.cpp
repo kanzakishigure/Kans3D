@@ -5,33 +5,138 @@
 
 namespace Kans
 {
+    void ValidateSceneGraph(const YAML::Node& document)
+    {
+        // Aliases share identity. Bound visits as well as depth so a DAG cannot
+        // expand into unbounded work, even if it contains no cycle.
+        std::vector<YAML::Node> path;
+        size_t visits = 0;
+        auto visit = [&](auto&& self, const YAML::Node& node) -> void {
+            if (++visits > 4 * 1024 * 1024 || path.size() > 256)
+                throw std::runtime_error("Scene document is too large or too deeply nested");
+            if (!node.IsMap() && !node.IsSequence())
+                return;
+            for (const auto& parent : path)
+                if (node.is(parent))
+                    throw std::runtime_error("Scene document contains a cyclic alias");
+            path.push_back(node);
+            if (node.IsMap())
+                for (const auto& pair : node)
+                {
+                    self(self, pair.first);
+                    self(self, pair.second);
+                }
+            else
+                for (const auto& child : node)
+                    self(self, child);
+            path.pop_back();
+        };
+        visit(visit, document);
+    }
+
     std::set<AssetID> CollectSceneAssetReferences(const Scene& scene)
     {
         KANS_PROFILE_SCOPE("Collect scene asset references");
-        // Use the persistence encoder rather than a second component/field list:
-        // every future component serializing an AssetID is automatically covered,
-        // including IDs nested in inline controllers, prefab overrides and settings.
         return CollectSceneAssetReferences(SceneSerializer::SerializeNode(scene, true));
     }
 
     std::set<AssetID> CollectSceneAssetReferences(const YAML::Node& document)
     {
+        ValidateSceneGraph(document);
         std::set<AssetID> references;
-        const auto visit = [&](const auto& self, const YAML::Node& node) -> void {
-            if (node.IsScalar())
+        // Only descend along asset-bearing schema paths. Sequences share their
+        // field's type. In particular, script Fields and user maps are opaque.
+        const auto field = [&](auto&& self, const YAML::Node& node, std::string_view path) -> void {
+            if (!node)
+                return;
+            if (node.IsSequence())
+            {
+                for (const auto& value : node)
+                    self(self, value, path);
+            }
+            else if ((path.empty() || path == "*") && node.IsScalar())
             {
                 const auto id = AssetID::FromString(node.Scalar());
                 if (id.IsValid())
                     references.insert(id);
             }
-            else if (node.IsMap())
+            else if (node.IsMap() && path == "*")
+            {
+                // Plugin payloads have no engine schema. Inspect every scalar value.
                 for (const auto& entry : node)
-                    self(self, entry.second);
-            else if (node.IsSequence())
-                for (const auto& entry : node)
-                    self(self, entry);
+                    self(self, entry.second, path);
+            }
+            else if (node.IsMap() && !path.empty())
+            {
+                const auto dot = path.find('.');
+                self(self, node[std::string(path.substr(0, dot))],
+                     dot == std::string_view::npos ? std::string_view{} : path.substr(dot + 1));
+            }
         };
-        visit(visit, document);
+        const auto post = [&](const YAML::Node& settings) {
+            for (auto path : {"Bloom.DirtTexture", "Materials.Material", "ColorGrading.LUT"})
+                field(field, settings, path);
+        };
+        const auto deformation = [&](const YAML::Node& settings) {
+            for (auto path : {"BlendTexture", "Stack.MaskTexture", "Stack.Shader"})
+                field(field, settings, path);
+        };
+        const auto legacy = [&](const YAML::Node& model) {
+            for (auto path : {"Model", "Overrides.Authored", "Overrides.Replacement"})
+                field(field, model, path);
+        };
+        const auto row = [&](auto&& self, const YAML::Node& node) -> void {
+            if (!node || !node.IsMap())
+                return;
+            for (auto path : {
+                     "PluginComponents.*", "MeshComponent.Mesh", "MeshComponent.Materials",
+                     "EditableMeshComponent.Materials",
+                     "PrefabInstanceComponent.Prefab", "TextComponent.Font", "SpriteRendererComponent.TextureAsset",
+                     "UIScreenComponent.UI", "UIWorldComponent.UI", "UIScreen.UI", "UIWorld.UI",
+                     "TimelinePlayerComponent.Timeline", "VideoPlayerComponent.Clip", "VideoPlayerComponent.Target",
+                     "AnimatorComponent.Skeleton", "AnimatorComponent.Controller", "AnimatorComponent.RetargetProfile",
+                     "AnimatorComponent.InlineController.motions.clip", "AnimatorComponent.InlineController.motions.profile",
+                     "IKComponent.Skeleton", "ShapeKeysComponent.Skeleton", "ShapeKeysComponent.Expression",
+                     "AudioSourceComponent.Clip", "AudioSourceComponent.Event", "AudioSourceComponent.AttenuationAsset",
+                     "MusicSetPlayerComponent.Asset", "ScriptComponent.Entries.Assets", "ParticleSystemComponent.System",
+                     "GeometryCacheComponent.Asset", "ClothComponent.Asset", "RagdollComponent.Asset",
+                     "BoxColliderComponent.Material.Asset", "SphereColliderComponent.Material.Asset",
+                     "CapsuleColliderComponent.Material.Asset", "MeshColliderComponent.Material.Asset",
+                     "MeshColliderComponent.Shape.Mesh", "CharacterControllerComponent.Material.Asset",
+                     "VehicleComponent.Wheels.MaterialFriction.Material", "VolumeComponent.Profile",
+                     "IrradianceVolumeComponent.Baked", "ReflectionProbeComponent.Baked",
+                     "ReflectionProbeComponent.Custom", "SpotLightComponent.Cookie", "AreaLightComponent.SourceTexture"})
+                field(field, node, path);
+            if (const auto mesh = node["MeshComponent"]; mesh && mesh.IsMap())
+                deformation(mesh["Deformation"]);
+            if (const auto camera = node["CameraComponent"]; camera && camera.IsMap())
+                post(camera["PostProcessOverride"]);
+            legacy(node["ProductModelComponent"]);
+            if (const auto prefab = node["PrefabInstanceComponent"]; prefab && prefab.IsMap())
+            {
+                legacy(prefab["LegacyPending"]);
+                if (const auto overrides = prefab["Overrides"]; overrides && overrides.IsSequence())
+                    for (const auto& change : overrides)
+                        self(self, change);
+            }
+            if (node["Node"])
+            {
+                field(field, node, "Materials.Material");
+                deformation(node["Deformation"]);
+                self(self, node["Components"]);
+                if (const auto nested = node["Nested"]; nested && nested.IsSequence())
+                    for (const auto& change : nested)
+                        self(self, change);
+            }
+        };
+        if (document.IsMap())
+        {
+            field(field, document, "MaterialParameterCollections");
+            post(document["PostProcess"]);
+            if (const auto entities = document["Entities"]; entities && entities.IsSequence())
+                for (const auto& entity : entities)
+                    row(row, entity);
+        }
         return references;
     }
 } // namespace Kans
