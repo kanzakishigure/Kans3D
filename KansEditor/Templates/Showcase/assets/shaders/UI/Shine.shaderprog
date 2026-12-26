@@ -1,0 +1,15 @@
+KansShaderProgram 1
+domain=ui
+fragment=Shine.glsl
+
+default ShineColor = 1 1 1 0.55
+default Interval = 2.6
+default Width = 0.45
+default Slant = 0.6
+default HoverLift = 0
+
+hint ShineColor = color
+hint Interval = range 0.5 10
+hint Width = range 0.05 2
+hint Slant = range -2 2
+hint HoverLift = range 0 1

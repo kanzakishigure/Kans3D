@@ -1,0 +1,11 @@
+magic: KansMaterial
+version: 4
+name: Cooldown
+shader: "576064d6faa90ce9:0000000000000001"
+render: {alpha_mode: opaque, alpha_cutoff: 0.5, double_sided: false}
+parameters:
+  FillColor: [0.16, 0.56, 0.95, 1]
+  TrackColor: [1, 1, 1, 0.1]
+  Thickness: 6
+textures:
+  {}

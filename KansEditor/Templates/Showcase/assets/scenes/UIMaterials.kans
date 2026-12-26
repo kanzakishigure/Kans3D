@@ -1,0 +1,30 @@
+Version: 1
+Scene: UIMaterials
+Entities:
+  - Entity: 1
+    TagComponent: {Tag: Main Camera}
+    TransformComponent:
+      Position: [0, 0, 10]
+      Rotation: [0, 0, 0]
+      Scale: [1, 1, 1]
+    CameraComponent:
+      ProjectionType: 0
+      PerspectiveFOV: 45
+      PerspectiveNearClip: 0.1
+      PerspectiveFarClip: 100
+      OrthographicSize: 10
+      OrthographicNearClip: -1
+      OrthographicFarClip: 1
+      AspectRatio: 1.7777778
+      Primary: true
+      FixedAspectRatio: false
+  - Entity: 2
+    TagComponent: {Tag: UI Materials}
+    TransformComponent:
+      Position: [0, 0, 0]
+      Rotation: [0, 0, 0]
+      Scale: [1, 1, 1]
+    UIScreenComponent:
+      UI: 6eb01b01a1a1a93c:0000000000000001
+      SortOrder: 0
+      Visible: true

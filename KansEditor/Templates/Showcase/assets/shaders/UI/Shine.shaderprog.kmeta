@@ -1,0 +1,7 @@
+version: 3
+source_id: '0d567e8e94be73c0'
+import:
+  importer: ''
+  settings: {}
+local_ids:
+  shader:root: '0000000000000001'

@@ -1,0 +1,17 @@
+KansShaderProgram 1
+domain=ui
+fragment=Liquid.glsl
+
+default Amount = 0.65
+default FillColor = 0.93 0.28 0.36 1
+default DeepColor = 0.42 0.05 0.16 1
+default EmptyColor = 0.02 0.03 0.05 0.7
+default WaveHeight = 5
+default WaveSpeed = 2.2
+
+hint Amount = range 0 1
+hint FillColor = color
+hint DeepColor = color
+hint EmptyColor = color
+hint WaveHeight = range 0 24
+hint WaveSpeed = range 0 8

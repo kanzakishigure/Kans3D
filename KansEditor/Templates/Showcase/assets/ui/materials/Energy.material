@@ -1,0 +1,12 @@
+magic: KansMaterial
+version: 4
+name: Energy
+shader: "f59ef9c6fa223368:0000000000000001"
+render: {alpha_mode: opaque, alpha_cutoff: 0.5, double_sided: false}
+parameters:
+  FillColor: [0.06, 0.36, 0.78, 1]
+  DeepColor: [0.02, 0.1, 0.36, 1]
+  EmptyColor: [0.004, 0.006, 0.012, 0.75]
+  WaveHeight: 4
+textures:
+  {}

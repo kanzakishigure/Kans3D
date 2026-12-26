@@ -1,0 +1,11 @@
+magic: KansMaterial
+version: 4
+name: Health
+shader: "f59ef9c6fa223368:0000000000000001"
+render: {alpha_mode: opaque, alpha_cutoff: 0.5, double_sided: false}
+parameters:
+  FillColor: [0.72, 0.07, 0.13, 1]
+  DeepColor: [0.3, 0.02, 0.09, 1]
+  EmptyColor: [0.004, 0.006, 0.012, 0.75]
+textures:
+  {}

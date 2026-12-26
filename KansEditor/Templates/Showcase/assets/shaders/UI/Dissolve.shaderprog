@@ -1,0 +1,13 @@
+KansShaderProgram 1
+domain=ui
+fragment=Dissolve.glsl
+
+default Amount = 0
+default CellSize = 26
+default EdgeWidth = 0.09
+default EdgeColor = 1 0.42 0.12 1
+
+hint Amount = range 0 1
+hint CellSize = range 4 128
+hint EdgeWidth = range 0 0.4
+hint EdgeColor = color
