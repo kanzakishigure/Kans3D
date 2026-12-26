@@ -168,6 +168,7 @@ endfunction()
 #   Linux:   system-installed packages (vulkan, shaderc, spirv-cross, SPIRV-Tools)
 # ============================================================
 if(WIN32)
+    message(STATUS "Kans3D supports Vulkan SDK 1.3.290 or newer, including 1.4.370")
     if(NOT DEFINED ENV{VULKAN_SDK})
         message(WARNING "VULKAN_SDK environment variable is not set. Vulkan features may not build.")
         set(VULKAN_SDK_DIR "" CACHE INTERNAL "")

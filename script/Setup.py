@@ -398,7 +398,7 @@ def windows_dependencies():
         Dependency("CMake", check_cmake, {"winget": "Kitware.CMake"}),
         Dependency("Visual Studio 2026 (C++)", check_visual_studio,
                    {"winget": "Microsoft.VisualStudio.Community --override \"--add Microsoft.VisualStudio.Workload.NativeDesktop --includeRecommended --passive\""}),
-        Dependency("Vulkan SDK", check_vulkan_sdk, {"winget": "KhronosGroup.VulkanSDK"}),
+        Dependency("Vulkan SDK (1.3.290 or newer, including 1.4.370)", check_vulkan_sdk, {"winget": "KhronosGroup.VulkanSDK"}),
         Dependency(".NET SDK 10 (C# scripting)", check_dotnet, {"winget": "Microsoft.DotNet.SDK.10"}, required=False,
                    note="without it the engine builds with C# scripting disabled"),
         Dependency("FFmpeg (video decoding)", check_windows_ffmpeg, {}, required=False,

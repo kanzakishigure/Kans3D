@@ -2,7 +2,7 @@
 #include "Kans3D/Renderer/Shading/Skinning.h"
 #include <glm/gtc/quaternion.hpp>
 #include <shaderc/shaderc.hpp>
-#include <spirv_cross/spirv_glsl.hpp>
+#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
@@ -221,11 +221,7 @@ if(factor>0 && dot(kans_Weights,vec4(1))>0){
                 for (auto& module : code.Modules)
                     if (module.Stage == ShaderProductStage::Vertex)
                     {
-                        spirv_cross::CompilerGLSL compiler(module.Words);
-                        auto                      options = compiler.get_common_options();
-                        options.version                   = 450;
-                        options.vulkan_semantics          = true;
-                        compiler.set_common_options(options);
+                        VulkanGlslCompiler compiler(module.Words);
                         bool position = false, normal = false, tangent = false, normalLines = false,
                              smoothNormal = false;
                         for (const auto& input : compiler.get_shader_resources().stage_inputs)

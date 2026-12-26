@@ -4,7 +4,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <shaderc/shaderc.hpp>
-#include <spirv_cross/spirv_glsl.hpp>
+#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
@@ -515,11 +515,7 @@ namespace Kans
             for (const auto& module : std::get<ShaderData>(product).Code.Modules)
                 if (module.Stage == ShaderProductStage::Fragment)
                 {
-                    spirv_cross::CompilerGLSL cross(module.Words);
-                    auto                      options = cross.get_common_options();
-                    options.version                   = 450;
-                    options.vulkan_semantics          = true;
-                    cross.set_common_options(options);
+                    VulkanGlslCompiler cross(module.Words);
                     // Retain the shared spot functions, but omit unused environment/area/point descriptors.
                     // The full lighting set plus three beam inputs would exceed a 32-sampler stage budget.
                     cross.set_enabled_interface_variables(cross.get_active_interface_variables());
@@ -1656,11 +1652,7 @@ void main() {
             {
                 if (module.Stage != ShaderProductStage::Fragment)
                     continue;
-                spirv_cross::CompilerGLSL cross(module.Words);
-                auto                      options = cross.get_common_options();
-                options.version                   = 450;
-                options.vulkan_semantics          = true;
-                cross.set_common_options(options);
+                VulkanGlslCompiler cross(module.Words);
                 std::string output;
                 const auto  resources = cross.get_shader_resources();
                 for (const auto& image : resources.sampled_images)

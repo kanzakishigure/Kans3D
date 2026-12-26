@@ -1,7 +1,7 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/Particles/ParticleSprite.h"
 #include <shaderc/shaderc.hpp>
-#include <spirv_cross/spirv_glsl.hpp>
+#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
@@ -50,11 +50,7 @@ namespace Kans
             auto convert = [&](ShaderProgramCode& code, std::map<ShaderProductStage, std::string>& sources) {
                 for (auto& module : code.Modules)
                 {
-                    spirv_cross::CompilerGLSL cross(module.Words);
-                    auto                      options = cross.get_common_options();
-                    options.version                   = 450;
-                    options.vulkan_semantics          = true;
-                    cross.set_common_options(options);
+                    VulkanGlslCompiler cross(module.Words);
                     std::map<uint32_t, std::string> inputs;
                     std::string                     colorOutput, uvInput;
                     if (module.Stage == ShaderProductStage::Vertex)

@@ -2,7 +2,7 @@
 #include "DepthNormals.h"
 #include <mutex>
 #include <shaderc/shaderc.hpp>
-#include <spirv_cross/spirv_glsl.hpp>
+#include "Kans3D/Renderer/Shading/VulkanGlslCompiler.h"
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
@@ -62,11 +62,7 @@ namespace Kans
             {
                 if (module.Stage != ShaderProductStage::Fragment)
                     continue;
-                spirv_cross::CompilerGLSL cross(module.Words);
-                auto                      options = cross.get_common_options();
-                options.version                   = 450;
-                options.vulkan_semantics          = true;
-                cross.set_common_options(options);
+                VulkanGlslCompiler cross(module.Words);
                 std::string color, mask = "kans_GeneratedTemporalResponse";
                 bool        authored = false;
                 for (const auto& output : cross.get_shader_resources().stage_outputs)
@@ -325,11 +321,7 @@ namespace Kans
             for (auto& module : result.Code.Modules)
                 if (module.Stage == ShaderProductStage::Fragment)
                 {
-                    spirv_cross::CompilerGLSL cross(module.Words);
-                    auto                      options = cross.get_common_options();
-                    options.version                   = 450;
-                    options.vulkan_semantics          = true;
-                    cross.set_common_options(options);
+                    VulkanGlslCompiler cross(module.Words);
                     const auto outputs = cross.get_shader_resources().stage_outputs;
                     if (replace && !outputs.empty())
                         cross.set_name(outputs[0].id, ShaderText::Depth_kans_PrepassFlag);
