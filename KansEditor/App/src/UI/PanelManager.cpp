@@ -663,18 +663,44 @@ namespace Kans
         ImGui::InvisibleButton("##Height", gripSize);
         const float edgeAt = edge == SlideEdge::Bottom ? window->Pos.y : edge == SlideEdge::Left ? window->Pos.x + width : window->Pos.x;
         const float mouse  = side ? io.MousePos.x : io.MousePos.y;
-        if (ImGui::IsItemHovered() || ImGui::IsItemActive())
-        {
+        const bool  resizing = ImGui::IsItemHovered() || ImGui::IsItemActive();
+        if (resizing)
             ImGui::SetMouseCursor(side ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_ResizeNS);
-            const ImU32 accent = ImGui::GetColorU32(EditorTheme::Colors().Accent);
-            if (side)
-            {
-                const float x = edge == SlideEdge::Left ? edgeAt - 1.0f : edgeAt + 1.0f;
-                window->DrawList->AddLine({x, window->Pos.y}, {x, window->Pos.y + window->Size.y}, accent, Px(2.0f));
-            }
-            else
-                window->DrawList->AddLine({window->Pos.x, window->Pos.y + 1.0f}, {window->Pos.x + width, window->Pos.y + 1.0f}, accent, Px(2.0f));
+
+        // Stay in the slide-out's draw order, behind its children and any popups.
+        auto*        draw      = window->DrawList;
+        const ImRect box       = window->Rect();
+        const ImU32  shadow    = ImGui::GetColorU32(EditorTheme::Colors().DrawerShadow);
+        const ImU32  clear     = shadow & ~IM_COL32_A_MASK;
+        const ImU32  line      = ImGui::GetColorU32(ImGuiCol_Separator);
+        const ImU32  color     = resizing ? ImGui::GetColorU32(EditorTheme::Colors().Accent) : line;
+        const float  depth     = std::round(Px(12));
+        const float  border    = std::round(Px(1));
+        const float  thickness = resizing ? std::round(Px(2)) : border;
+        draw->PushClipRect(main->WorkPos, {main->WorkPos.x + main->WorkSize.x, area.Max.y}, false);
+        if (!side)
+        {
+            draw->AddRectFilledMultiColor(
+                {box.Min.x, box.Min.y - depth}, {box.Max.x, box.Min.y}, clear, clear, shadow, shadow);
+            draw->AddRectFilled(box.Min, {box.Max.x, box.Min.y + thickness}, color);
         }
+        const auto vertical = [&](bool left) {
+            const float x      = left ? box.Min.x : box.Max.x;
+            const float top    = box.Min.y + (side ? 0 : thickness);
+            const float weight = side ? thickness : border;
+            draw->AddRectFilledMultiColor({left ? x - depth : x, box.Min.y},
+                                          {left ? x : x + depth, box.Max.y},
+                                          left ? clear : shadow,
+                                          left ? shadow : clear,
+                                          left ? shadow : clear,
+                                          left ? clear : shadow);
+            draw->AddRectFilled({left ? x : x - weight, top}, {left ? x + weight : x, box.Max.y}, side ? color : line);
+        };
+        if (edge != SlideEdge::Left)
+            vertical(true);
+        if (edge != SlideEdge::Right)
+            vertical(false);
+        draw->PopClipRect();
         if (ImGui::IsItemActivated())
             state.Grab = mouse - edgeAt;
         if (ImGui::IsItemActive() && state.Reveal >= 1.0f)
@@ -695,8 +721,8 @@ namespace Kans
         header(window);
 
         // The panel itself, as in its docked window (clear of a side grip, which stays reachable).
-        const float bodyLeft  = window->Pos.x + (edge == SlideEdge::Right ? grip : 0.0f);
-        const float bodyWidth = side ? std::max(1.0f, width - grip) : 0.0f;
+        const float bodyLeft  = window->Pos.x + (side ? (edge == SlideEdge::Right ? grip : 0.0f) : border);
+        const float bodyWidth = std::max(1.0f, width - (side ? grip : 2 * border));
         ImGui::SetCursorScreenPos({bodyLeft, window->Pos.y + Px(6.0f) + row + Px(4.0f)});
         const ImGuiWindowFlags bodyFlags = panel.Spec.Flags & (ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
         if (ImGui::BeginChild("##Body", {bodyWidth, 0.0f}, panel.Spec.NoPadding ? ImGuiChildFlags_None : ImGuiChildFlags_AlwaysUseWindowPadding, bodyFlags))

@@ -40,6 +40,7 @@ namespace Kans::EditorTheme
         ImVec4 TypeAction;
         ImVec4 TypeExpression;
         ImVec4 TypePhysics;
+        ImVec4 DrawerShadow {0.0f, 0.0f, 0.0f, 0.42f};
     };
 
     const Palette& Colors();
