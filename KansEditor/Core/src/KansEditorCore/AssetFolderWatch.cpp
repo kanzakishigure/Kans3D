@@ -33,28 +33,25 @@ namespace Kans
 #endif
     }
 
-    namespace
+    std::optional<AssetFolderWatch::Stamp> AssetFolderWatch::EntryStamp(const fs::directory_entry& entry)
     {
-        std::optional<AssetFolderWatch::Stamp> EntryStamp(const fs::directory_entry& entry)
-        {
 #ifdef _WIN32
-            std::error_code error;
-            if (!entry.is_regular_file(error))
-                return {};
-            const auto time = entry.last_write_time(error);
-            if (error)
-                return {};
-            const auto size = entry.file_size(error);
-            if (error)
-                return {};
-            return AssetFolderWatch::Stamp {time.time_since_epoch().count(), size};
+        std::error_code error;
+        if (!entry.is_regular_file(error))
+            return {};
+        const auto time = entry.last_write_time(error);
+        if (error)
+            return {};
+        const auto size = entry.file_size(error);
+        if (error)
+            return {};
+        return AssetFolderWatch::Stamp {time.time_since_epoch().count(), size};
 #else
-            return AssetFolderWatch::Revision(entry.path());
+        return AssetFolderWatch::Revision(entry.path());
 #endif
-        }
-    } // namespace
+    }
 
-    std::optional<AssetFolderWatch::Files> AssetFolderWatch::List(const Path& root, const Files& reported)
+    std::optional<AssetFolderWatch::Files> AssetFolderWatch::List(const Path& root, const Files& reported, Reader read)
     {
         Files           files;
         std::error_code error;
@@ -78,7 +75,7 @@ namespace Kans
             }
             std::optional<Stamp> stamp;
             if (!entryError)
-                stamp = path.extension() == ".cs" ? Stamp {} : EntryStamp(*it);
+                stamp = path.extension() == ".cs" ? Stamp {} : read(*it);
             if (stamp)
                 files.emplace(path, *stamp);
             else if (auto previous = reported.find(path); previous != reported.end())
@@ -122,7 +119,7 @@ namespace Kans
         m_Last.clear();
     }
 
-    AssetFolderWatch::Change AssetFolderWatch::Poll(Time now)
+    AssetFolderWatch::Change AssetFolderWatch::Poll(Time now, Reader read)
     {
         Change change;
         if (m_Root.empty())
@@ -130,7 +127,7 @@ namespace Kans
         if (!m_Listing.valid())
         {
             if (now >= m_Next)
-                m_Listing = std::async(std::launch::async, List, m_Root, std::cref(m_Reported));
+                m_Listing = std::async(std::launch::async, List, m_Root, std::cref(m_Reported), read);
             return change;
         }
         if (m_Listing.wait_for(std::chrono::seconds(0)) != std::future_status::ready)

@@ -120,9 +120,16 @@ namespace Kans::Player
                     return;
                 }
             }
-            if (Ready && Input.GameFocused &&
-                (event.IsInCategory(EventCategoryKeyboard) || event.IsInCategory(EventCategoryMouse)))
+            // GLFW can deliver the activating click before the next update samples focus.
+            if (Ready && (event.IsInCategory(EventCategoryKeyboard) || event.IsInCategory(EventCategoryMouse)) &&
+                (Limit || glfwGetWindowAttrib(Handle, GLFW_FOCUSED)))
             {
+                if (!Input.GameFocused && event.GetEventType() == EventType::MouseButtonPressed)
+                {
+                    double x, y;
+                    glfwGetCursorPos(Handle, &x, &y);
+                    Input.Pointer = {float(x), float(y)};
+                }
                 if (!ScriptInput::CursorLocked() || event.GetEventType() != EventType::MouseMoved)
                     Input.Feed(event);
                 event.Handled = true;
@@ -182,6 +189,7 @@ namespace Kans::Player
                 return;
             ScenePlaySession::ReleaseInput(Input);
             ScriptInput::Frame(Input, {}, false);
+            Input.NextFrame();
         }
 
         void ApplyMode(bool toggle)

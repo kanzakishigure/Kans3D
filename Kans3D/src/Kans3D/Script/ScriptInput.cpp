@@ -34,11 +34,91 @@ namespace Kans::ScriptInput
         uint32_t                 frameNumber = 0;
         int                      cursor = 0;
         bool                     allowCapture = true;
-        glm::vec2                lastCursor {};
+        glm::vec2                          lastCursor {};
         std::array<Pad, 4>                 pads, previousPads;
         Buttons                            suppressed;
         std::array<std::array<bool, 4>, 4> blockedAxes {};
-        bool                               baseline = false, simulatedLast = false, blocked = false;
+        bool                               simulatedLast = false, blocked = false;
+        enum class Boundary
+        {
+            None,
+            Start,
+            Resume
+        };
+        Boundary boundary = Boundary::None;
+        // Remember raw controls while the game has no input. Filter before UI dispatch so
+        // widgets and scripts see the same presses, including the one that restores focus.
+        struct InactiveInput
+        {
+            std::set<KeyCode>   Keys;
+            std::array<bool, 8> Buttons {};
+            std::array<Pad, 4>  Pads {};
+
+            void Filter(UIInputState& input)
+            {
+                if (input.Baseline)
+                {
+                    Keys    = input.Keys;
+                    Buttons = input.Buttons;
+                    Pads    = input.Pads;
+                }
+                if (!input.GameFocused)
+                    return;
+                if (input.Baseline)
+                {
+                    input.KeyDown.clear();
+                    input.Typed.clear();
+                    input.ButtonDown.fill(false);
+                    input.Scroll = {};
+                }
+                if (!focused)
+                    for (auto key : input.Keys)
+                        if (!input.KeyDown.count(key))
+                            Keys.insert(key);
+                if (!Keys.empty())
+                {
+                    for (auto it = Keys.begin(); it != Keys.end();)
+                    {
+                        auto key = *it;
+                        input.KeyDown.erase(key);
+                        input.KeyUp.erase(key);
+                        if (input.Keys.erase(key))
+                            ++it;
+                        else
+                            it = Keys.erase(it);
+                    }
+                    input.Modifiers();
+                }
+                for (size_t i = 0; i < Buttons.size(); ++i)
+                    if (Buttons[i])
+                    {
+                        Buttons[i]       = input.Buttons[i];
+                        input.Buttons[i] = input.ButtonDown[i] = input.ButtonUp[i] = false;
+                    }
+                for (size_t i = 0; i < Pads.size(); ++i)
+                {
+                    auto& old = Pads[i];
+                    auto& pad = input.Pads[i];
+                    pad.Down &= ~old.Buttons;
+                    pad.Up &= ~old.Buttons;
+                    old.Buttons &= pad.Buttons;
+                    pad.Buttons &= ~old.Buttons;
+                    const auto filter = [](auto& prior, auto& value) {
+                        if (glm::length(prior) >= .35f)
+                        {
+                            prior = value;
+                            if (glm::length(value) >= .35f)
+                                value = {};
+                        }
+                    };
+                    filter(old.Left, pad.Left);
+                    filter(old.Right, pad.Right);
+                    filter(old.Triggers.x, pad.Triggers.x);
+                    filter(old.Triggers.y, pad.Triggers.y);
+                }
+            }
+        };
+        InactiveInput                      inactive;
         bool                               navigation = false, submit = false, back = false, stacked = false;
         GLFWwindow*                        previousWindow = nullptr;
         uint32_t                           ownership      = 0;
@@ -240,7 +320,9 @@ namespace Kans::ScriptInput
 
     void Suspend()
     {
-        baseline = true;
+        // A player paused on focus loss resumes with the activating window events.
+        if (focused)
+            boundary = Boundary::Resume;
         pending = frame = {};
         suppressed |= held;
         held.reset();
@@ -256,15 +338,15 @@ namespace Kans::ScriptInput
         if (simulatedLast != bool(simulated) || window != previousWindow)
         {
             previousPads = {};
-            baseline     = !simulated;
+            boundary     = simulated ? Boundary::None : Boundary::Start;
+            inactive     = {};
             pending      = {};
             ++ownership;
         }
         previousWindow = window;
         simulatedLast  = bool(simulated);
-        input.Baseline = !simulated && (baseline || !input.GameFocused);
+        input.Baseline = !simulated && (boundary != Boundary::None || !input.GameFocused);
         input.Sampled  = true;
-        baseline       = !input.GameFocused;
         for (int slot = 0; slot < 4; ++slot)
         {
             auto& pad = input.Pads[slot];
@@ -280,13 +362,10 @@ namespace Kans::ScriptInput
             if (input.Baseline)
                 pad.Down = pad.Up = 0;
         }
-        if (input.Baseline && input.GameFocused)
-        {
-            input.KeyDown.clear();
-            input.ButtonDown.fill(false);
-            input.Typed.clear();
-            input.Scroll = {};
-        }
+        if (!simulated)
+            inactive.Filter(input);
+        if (input.GameFocused || boundary != Boundary::Resume)
+            boundary = Boundary::None;
     }
 
     void Route(const UIContext& ui)
@@ -415,20 +494,19 @@ namespace Kans::ScriptInput
                 frame.Up[base + j]   = (pad.Up & (1u << j)) != 0;
                 mask[base + j]       = (j == 0 && submit) || (j == 1 && back) || (j >= 11 && navigation);
             }
-            auto&      axes      = blockedAxes[i];
-            const bool resetAxes = blocked || input.Baseline;
-            bool       usedStick = navigation && input.KeyDown.empty() && !(pad.Buttons >> 11) &&
-                                   glm::max(std::abs(pad.Left.x), std::abs(pad.Left.y)) >= .55f;
-            axes[0]              = (resetAxes || usedStick || axes[0]) && glm::length(pad.Left) >= .35f;
-            axes[1]              = (resetAxes || axes[1]) && glm::length(pad.Right) >= .35f;
-            if (resetAxes || axes[0])
+            auto& axes      = blockedAxes[i];
+            bool  usedStick = navigation && input.KeyDown.empty() && !(pad.Buttons >> 11) &&
+                              glm::max(std::abs(pad.Left.x), std::abs(pad.Left.y)) >= .55f;
+            axes[0]         = (blocked || usedStick || axes[0]) && glm::length(pad.Left) >= .35f;
+            axes[1]         = (blocked || axes[1]) && glm::length(pad.Right) >= .35f;
+            if (blocked || axes[0])
                 pad.Left = {};
-            if (resetAxes || axes[1])
+            if (blocked || axes[1])
                 pad.Right = {};
             for (int t = 0; t < 2; ++t)
             {
-                axes[2 + t] = (resetAxes || axes[2 + t]) && pad.Triggers[t] >= .35f;
-                if (resetAxes || axes[2 + t])
+                axes[2 + t] = (blocked || axes[2 + t]) && pad.Triggers[t] >= .35f;
+                if (blocked || axes[2 + t])
                     pad.Triggers[t] = 0;
             }
         }
@@ -438,8 +516,6 @@ namespace Kans::ScriptInput
             frame = pending = {};
             mouse           = ScriptMouseFrame {s_Mouse.Position};
         }
-        if (input.Baseline && focused)
-            mask |= next & ~connections;
         suppressed |= mask;
         frame.Down |= next & ~held;
         frame.Up |= held & ~next;
@@ -473,22 +549,25 @@ namespace Kans::ScriptInput
             held[MouseBase + i] = mouse.Buttons[i];
     }
     const ScriptMouseFrame& Mouse() { return s_Mouse; }
-    void RequestQuit() { s_Quit = true; }
-    bool TakeQuit() { return std::exchange(s_Quit, false); }
+    void                    RequestQuit() { s_Quit = true; }
+    bool                    TakeQuit() { return std::exchange(s_Quit, false); }
 
-    void                    Reset()
+    void Reset()
     {
-        baseline    = baseline || (held << (held.size() - PadBase)).any() ||
-                      std::any_of(previousPads.begin(), previousPads.end(), [](const Pad& p) {
-                       return p.Buttons || p.Left != glm::vec2(0);
-                      });
+        if ((held << (held.size() - PadBase)).any() ||
+            std::any_of(previousPads.begin(), previousPads.end(), [](const Pad& pad) {
+                return pad.Buttons || pad.Left != glm::vec2(0) || pad.Right != glm::vec2(0) ||
+                       pad.Triggers != glm::vec2(0);
+            }))
+            boundary = Boundary::Start;
+        inactive    = {};
         blockedAxes = {};
         suppressed.reset();
         previousPads = {};
         blocked = navigation = submit = back = stacked = false;
         previousWindow                                 = Window();
         simulatedLast                                  = false;
-        s_Quit = false;
+        s_Quit                                         = false;
         s_Ticket              = 0;
         allowCapture          = true;
         Cursor(0);

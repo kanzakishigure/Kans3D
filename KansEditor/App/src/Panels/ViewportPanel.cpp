@@ -247,10 +247,7 @@ namespace Kans
                     (mouse.x <= m_ToolbarLayout.LeftEnd || mouse.x >= m_ToolbarLayout.RightStart);
                 m_ImageHovered &= !toolbar && !ImGui::IsAnyItemHovered() && !ImGui::IsAnyItemActive();
             }
-            m_GameClick = m_ImageHovered && (ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1) ||
-                                             ImGui::IsMouseClicked(2));
-            if (m_GameClick)
-                ImGui::SetWindowFocus();
+            m_GameClick = FocusGameImage(m_ImageHovered);
             if (m_GameInput->Owned || m_GameClick)
             {
                 if (m_Navigation == Navigation::Look)

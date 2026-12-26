@@ -16,6 +16,14 @@ namespace Kans
         return ImGui::IsItemHovered();
     }
 
+    bool FocusGameImage(bool overImage)
+    {
+        if (!overImage || !(ImGui::IsMouseClicked(0) || ImGui::IsMouseClicked(1) || ImGui::IsMouseClicked(2)))
+            return false;
+        ImGui::SetWindowFocus();
+        return true;
+    }
+
     void GameImageInput(bool overImage, UIInputState& input)
     {
         const ImGuiIO& io   = ImGui::GetIO();
@@ -153,7 +161,6 @@ namespace Kans
         if (shown)
         {
             m_Viewport            = ImGui::GetWindowViewport();
-            m_Focused             = ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
             const ImVec2 min      = ImGui::GetWindowPos();
             const ImVec2 extent   = ImGui::GetWindowSize();
             const bool   owned    = m_Viewport && m_Viewport != ImGui::GetMainViewport();
@@ -200,6 +207,8 @@ namespace Kans
             const ImTextureID out = render ? render(m_Rendered) : ImTextureID {};
             m_Hovered             = DrawGameImage(out, m_Image, body, {body.x + area.x, body.y + area.y});
         }
+        FocusGameImage(m_Hovered);
+        m_Focused = shown && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows);
         CaptureKeyboard();
         ImGui::End();
         if (!open)

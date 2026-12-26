@@ -17,6 +17,7 @@ namespace Kans
     // the image rectangle, the image (bottom-left origin) inside it. True when the pointer is over
     // the image itself.
     bool DrawGameImage(ImTextureID texture, const ViewportImageRect& image, ImVec2 panelMin, ImVec2 panelMax);
+    bool FocusGameImage(bool overImage);
     // The game's pointer input: presses and the wheel only over the image; releases anywhere, so a
     // drag can end outside it.
     void GameImageInput(bool overImage, UIInputState& input);

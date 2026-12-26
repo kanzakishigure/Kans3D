@@ -31,13 +31,15 @@ namespace Kans
         void Open(Path root);
         void Close();
         // What changed since the last report, once two listings in a row agree: a copy in progress is one change.
-        Change Poll(Time now = std::chrono::steady_clock::now());
+        using Reader = std::optional<Stamp> (*)(const std::filesystem::directory_entry&);
+        static std::optional<Stamp> EntryStamp(const std::filesystem::directory_entry& entry);
+        Change                      Poll(Time now = std::chrono::steady_clock::now(), Reader read = EntryStamp);
 
         size_t Listed() const { return m_Count; } // Finished listings.
 
         // Every file below the folder but the hidden ones of the Content Browser and script build output.
         // Nothing when the walk could not be finished (a folder was deleted meanwhile).
-        static std::optional<Files> List(const Path& root, const Files& reported = {});
+        static std::optional<Files> List(const Path& root, const Files& reported = {}, Reader read = EntryStamp);
         static std::optional<Stamp> Revision(const Path& file);
 
     private:
