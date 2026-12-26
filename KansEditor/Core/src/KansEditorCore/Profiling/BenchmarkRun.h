@@ -1,10 +1,12 @@
 #pragma once
 #include <memory>
+#include <vector>
 #include "KansEditorCore/Profiling/BenchmarkReport.h"
 
 namespace Kans
 {
     class Project;
+    struct PassStatistics;
     class Scene;
     class AssetManager;
     namespace RenderHardware
@@ -15,6 +17,7 @@ namespace Kans
 
 namespace Kans::Benchmark
 {
+    std::string PassCapacityError(const std::vector<PassStatistics>& passes, size_t limit);
     YAML::Node RunComplex(const Options& options, const std::shared_ptr<RenderHardware::Device>& device);
     YAML::Node RunScene(Scene&                                         scene,
                         AssetManager&                                  assets,

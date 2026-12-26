@@ -126,7 +126,7 @@ vec3 shade(KansRayHit h,vec3 p,vec3 d) {
     emission+=.04*KansProbeSpecular(p,reflect(d,n),1.);
 #else
     if(limits.z!=0) {
-        vec4 prev=KansDynamic(grid,(grid.inverseBasis*vec4(p,1)).xyz,n,n*grid.sampling.z-d*grid.sampling.w);
+        vec4 prev=KansDynamic(grid,(grid.inverseBasis*vec4(p,1)).xyz,n,n*grid.sampling.z-d*grid.sampling.w,power.w);
         if(prev.w>0.) lit+=prev.rgb/prev.w;
     }
 #endif
@@ -170,7 +170,7 @@ void main() {
             float side=float(textureSize(sky,0).x);
             float lod=.5*log2(6.*side*side/float(limits.x));
             vec3 rotated=vec3(settings.z*d.x-settings.w*d.z,d.y,settings.w*d.x+settings.z*d.z);
-            value=textureLod(sky,rotated,lod).rgb*power.w;
+            value=textureLod(sky,rotated,lod).rgb;
         }
 #endif
         rays[firstRay+i]=Ray(vec4(d,t),vec4(value,float(found)));
@@ -189,12 +189,14 @@ void main() {
         float state=KansState(id).w;
         if(state>0.) {
             vec3 mean=vec3(0);
-            for(int i=0;i<limits.x;++i) mean+=cache[i].light.rgb;
+            for(int i=0;i<limits.x;++i) mean+=cache[i].light.rgb*(cache[i].light.w==0.?power.w:1.);
             float current=length(mean)/limits.x;
             vec3 previous=vec3(0);
             float old=0.;
             for(int i=0;i<64;++i) {
-                vec3 rgb=KansTexel(KansTile(id,false)+2*(11+i%8+i/8*10),false);
+                int b=KansTile(id,false)+2*(11+i%8+i/8*10);
+                vec3 rgb=KansTexel(b,false);
+                if(KansSkyWords()!=0) rgb+=power.w*KansTexel(b+kansVolumes.header.y*200,false);
                 previous+=rgb;
                 old+=length(rgb)/64.;
             }
@@ -222,7 +224,7 @@ void main() {
         vec3 d=vec3(uv,1.-abs(uv.x)-abs(uv.y));
         if(d.z<0.) d.xy=KansFold(d.xy);
         d=normalize(d);
-        vec3 sum=vec3(0);
+        vec3 sum=vec3(0), skySum=vec3(0);
         float total=0., misses=0.;
         for(int i=0;i<limits.x;++i) {
             Ray r=cache[i];
@@ -231,16 +233,25 @@ void main() {
                 w=pow(w,32.);
                 float t=min(abs(r.direction.w),255.);
                 sum.xy+=w*vec2(t,t*t);
-            } else { sum+=w*r.light.rgb; misses+=w*(1.-r.light.w); }
+            } else if(r.light.w==0.) {
+                skySum+=w*r.light.rgb;
+                misses+=w;
+            } else sum+=w*r.light.rgb;
             total+=w;
         }
-        vec3 value=clamp(sum/max(total,1e-10),vec3(0),vec3(65504));
+        float weight=total>1e-10?total:1e-10;
+        vec3 value=clamp(sum/weight,vec3(0),vec3(65504));
         int stride=moments?1:2;
         int start=KansTile(id,moments);
         ivec2 p=xy+1;
         int b=start+stride*(p.x+p.y*(side+2));
         if(history>0.) value=mix(value,KansTexel(b,moments),history);
-        float skyFraction=misses/max(total,1e-10);
+        // Misses and hits use the same solid angle, history and seam layout.
+        bool storeSky=!moments && KansSkyWords()!=0;
+        int skyOffset=kansVolumes.header.y*200;
+        vec3 skyValue=clamp(skySum/weight,vec3(0),vec3(65504));
+        if(storeSky && history>0.) skyValue=mix(skyValue,KansTexel(b+skyOffset,false),history);
+        float skyFraction=misses/weight;
         if(!moments && history>0.)
             skyFraction=mix(skyFraction,unpackHalf2x16(kansVolumes.atlas[b+1]).y,history);
         // Reflect along each seam. Corners map to the opposite corner.
@@ -258,6 +269,10 @@ void main() {
             int outIndex=start+stride*(dst.x+dst.y*(side+2));
             kansVolumes.atlas[outIndex]=packHalf2x16(value.xy);
             if(!moments) kansVolumes.atlas[outIndex+1]=packHalf2x16(vec2(value.z,skyFraction));
+            if(storeSky) {
+                kansVolumes.atlas[outIndex+skyOffset]=packHalf2x16(skyValue.xy);
+                kansVolumes.atlas[outIndex+skyOffset+1]=packHalf2x16(vec2(skyValue.z,0));
+            }
         }
     }
 }

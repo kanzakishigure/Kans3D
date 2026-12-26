@@ -72,7 +72,9 @@ namespace Kans
         Bounds ParticleBounds(const Vfx::SystemInstance& instance, const Vfx::EmitterInstance& e)
         {
             const auto& settings = e.Compiled->Settings;
-            Bounds      bounds   = settings.FixedBounds.value_or(e.DynamicBounds);
+            // A previous burst's bounds cannot cull particles spawned since that readback.
+            Bounds bounds = settings.FixedBounds.value_or(
+                e.ReadbackSpawnRevision == e.SpawnRevision ? e.DynamicBounds : Bounds {});
             if (settings.SimulationSpace == Vfx::Space::Local)
                 bounds = bounds.Transformed(instance.OwnerTransform());
             if (!settings.FixedBounds && !instance.FixedBounds && bounds.IsValid())
@@ -105,7 +107,7 @@ namespace Kans
             for (const auto& e : instance->Emitters())
             {
                 if (frame.View.HiddenHierarchy.count(id) || !e.Failure.empty() || e.HiddenByDistance ||
-                    (!e.ParticleCount && e.Pending.empty() && e.Alive.empty()))
+                    !Vfx::GpuEmitter::CanDraw(e))
                     continue;
                 const auto bounds = ParticleBounds(*instance, e);
                 if (bounds.IsValid() && !frustum.Intersects(bounds))
@@ -260,7 +262,8 @@ namespace Kans
         for (const auto& [id, instance] : world->Instances())
             for (auto& e : instance->Emitters())
             {
-                if (frame.View.HiddenHierarchy.count(id) || !e.Failure.empty() || !e.GPU || e.HiddenByDistance)
+                if (frame.View.HiddenHierarchy.count(id) || !e.Failure.empty() || e.HiddenByDistance ||
+                    !Vfx::GpuEmitter::CanDraw(e))
                     continue;
                 const auto first = graph.PassCount();
                 try
@@ -570,13 +573,14 @@ namespace Kans
         for (const auto& [id, instance] : world->Instances())
             for (auto& e : instance->Emitters())
             {
-                if (context.View.HiddenHierarchy.count(id) || !e.Failure.empty() || !e.GPU)
+                if (context.View.HiddenHierarchy.count(id) || !e.Failure.empty())
                     continue;
+                // Collision uses the previous frame, even on the first tick of a delayed burst.
                 if (point == RenderExtensionPoint::AfterTransparent &&
                     e.Compiled->Settings.Target == Vfx::SimTarget::GPU)
                     for (const auto& [stage, program] : e.Compiled->Programs)
                         needsCollisionDepth |= Vfx::UsesDepthCollision(program);
-                if (e.HiddenByDistance)
+                if (e.HiddenByDistance || !Vfx::GpuEmitter::CanDraw(e))
                     continue;
                 const auto& settings = e.Compiled->Settings;
                 const auto bounds = ParticleBounds(*instance, e);
@@ -749,7 +753,6 @@ namespace Kans
             return graph.CreateTexture(name, desc);
         };
         std::map<std::pair<Vfx::EmitterInstance*, const Vfx::Renderer*>, Handle<RenderHardware::Buffer>>      sorted;
-        std::map<std::tuple<Vfx::EmitterInstance*, const Vfx::Renderer*, uint32_t>, Vfx::GpuEmitter::MeshBin> bins;
         std::array<std::optional<ParticleLightingVolume>, 2> lightingVolumes;
         for (const auto& draw : draws)
         {
@@ -925,11 +928,11 @@ namespace Kans
                                                IsTransparentMaterial(bindings->Render.AlphaMode));
                 pass.IndirectArguments = gpu->DrawArgs;
                 pass.Section           = draw.Section;
+                auto drawIndices = indices;
                 if (draw.Mesh)
                 {
-                    auto& bin = bins[{draw.Emitter, &r, draw.Entry}];
-                    if (!bin.Indices)
-                        bin = gpu->BinMesh(graph, r, draw.Entry, draw.Mesh->Sections, indices);
+                    auto bin = gpu->BinMesh(graph, r, draw.Entry, draw.Mesh->Sections, indices);
+                    drawIndices = bin.Indices;
                     pass.IndirectArguments = bin.Arguments;
                     pass.IndirectOffset    = draw.Section * 20;
                 }
@@ -940,9 +943,8 @@ namespace Kans
                         gpu->BuildRibbon(graph, *draw.Emitter, r, camera.viewMatrix, draw.System->OwnerTransform());
                     attributes             = data.Vertices;
                     pass.IndirectArguments = data.Arguments;
-                    indices                = gpu->Alive;
+                    drawIndices            = gpu->Alive;
                 }
-                auto drawIndices        = draw.Mesh ? bins.at({draw.Emitter, &r, draw.Entry}).Indices : indices;
                 pass.Environment        = frame->GetMaterialEnvironment();
                 pass.EnvironmentSampler = frame->Services.GetMaterialEnvironmentSampler();
                 pass.AreaLighting       = frame->View.AreaLighting;

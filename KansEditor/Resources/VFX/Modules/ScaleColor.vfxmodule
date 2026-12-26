@@ -3,7 +3,7 @@ AssetID: 880ed147ec438c44:0000000000000001
 Usage: Module
 AllowedStages: 32
 Category: Built-in
-Description: ScaleColor
+Description: Scales particle color over time. On Standard particles, VertexColorStrength tints base color and emission. Alpha controls opacity.
 Inputs:
 - Name: Module.Curve
   Type: color

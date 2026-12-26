@@ -77,6 +77,8 @@ namespace Kans::Vfx
                                                                    const glm::mat4& view,
                                                                    const glm::mat4& owner);
         RenderHardware::Handle<RenderHardware::Buffer> UploadUniform(RenderGraph&, const void*, size_t);
+        static bool HasDrawWork(const EmitterInstance&);
+        static bool CanDraw(const EmitterInstance&);
         struct MeshBin
         {
             RenderHardware::Handle<RenderHardware::Buffer> Indices, Arguments;
@@ -123,7 +125,15 @@ namespace Kans::Vfx
             const Renderer*                                RendererKey = nullptr;
             RenderHardware::Buffer*                        Input       = nullptr;
             std::vector<MeshBin>                           Bins;
+            std::vector<bool>                              Prepared;
         };
+        struct UniformBatch
+        {
+            std::weak_ptr<const void> Graph;
+            GraphPass Pass;
+            std::vector<std::pair<RenderHardware::Handle<RenderHardware::Buffer>, std::vector<uint8_t>>> Writes;
+        };
+        std::weak_ptr<UniformBatch> UniformUploads;
         std::vector<Workspace> SortWorkspaces, BinWorkspaces, RibbonWorkspaces, UniformWorkspaces, ParameterWorkspaces,
             InterfaceWorkspaces;
         RenderHardware::Handle<RenderHardware::Buffer> BoundsPartials;
@@ -158,6 +168,7 @@ namespace Kans::Vfx
         std::string                                                              DebugName;
         bool                                                                     Initialized  = false;
         bool                                                                     ResetPending = false;
+        uint32_t                                                                 UploadedCount = 0, UploadedNextID = 0;
         RenderHardware::Handle<RenderHardware::Buffer> EmitterState;
         Kernel Make(const std::string& name,
                     const std::string&,

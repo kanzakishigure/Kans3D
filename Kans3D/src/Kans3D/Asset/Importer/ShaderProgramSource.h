@@ -15,6 +15,7 @@ namespace Kans
         AssetPath          Path;
         bool Surface = false;
         std::string Lighting, SurfaceRT;
+        bool GenerateOutline = false;
     };
     struct ShaderPassSource
     {

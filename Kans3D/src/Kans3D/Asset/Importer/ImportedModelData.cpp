@@ -14,6 +14,7 @@
 #include <fstream>
 #include <limits>
 #include <mutex>
+#include <set>
 #include <string_view>
 #include <assimp/cfileio.h>
 #include <assimp/cimport.h>
@@ -100,28 +101,88 @@ namespace Kans
     {
         // Assimp prioritizes BasisU/WebP over a core fallback and ignores MSFT_texture_dds.
         // Present the selected image as a core source through the existing closed IO adapter.
-        std::vector<char> SelectImageSources(const std::string& json, std::istream& input, bool binary)
+        std::vector<char> PrepareGltf(std::string&                        json,
+                                      std::istream&                       input,
+                                      bool                                binary,
+                                      std::vector<std::string>&           warnings,
+                                      std::map<std::string, std::string>& originalNames)
         {
-            if (json.find("KHR_texture_basisu") == std::string::npos &&
-                json.find("EXT_texture_webp") == std::string::npos &&
-                json.find("MSFT_texture_dds") == std::string::npos)
-                return {};
             auto doc = nlohmann::json::parse(json);
-            if (!doc.contains("textures"))
-                return {};
-            for (auto& texture : doc.at("textures"))
+            // Assimp resolves the file's joint and animation indices before exposing
+            // name-only bone and channel references. Make those names unique first.
+            bool changed = false;
+            if (doc.contains("nodes") && (doc.contains("skins") || doc.contains("animations")))
             {
-                if (!texture.contains("extensions"))
-                    continue;
-                auto& extensions = texture.at("extensions");
-                for (auto name : {"MSFT_texture_dds", "KHR_texture_basisu", "EXT_texture_webp"})
-                    if (extensions.contains(name))
+                auto&                    nodes = doc.at("nodes");
+                std::set<std::string>    reserved, referenced;
+                std::vector<std::string> names;
+                for (const auto& node : nodes)
+                {
+                    auto name = node.value("name", std::string());
+                    if (name.empty())
+                        name = "nodes[" + std::to_string(names.size()) + "]";
+                    names.push_back(std::move(name));
+                    reserved.insert(names.back());
+                }
+                std::vector<bool> joint(nodes.size());
+                if (doc.contains("skins"))
+                    for (const auto& skin : doc.at("skins"))
+                        for (const auto& index : skin.at("joints"))
+                        {
+                            const auto i = index.get<size_t>();
+                            joint.at(i)  = true;
+                            referenced.insert(names[i]);
+                        }
+                if (doc.contains("animations"))
+                    for (const auto& animation : doc.at("animations"))
+                        for (const auto& channel : animation.at("channels"))
+                            if (const auto& target = channel.at("target"); target.contains("node"))
+                                referenced.insert(names.at(target.at("node").get<size_t>()));
+                std::map<std::string, size_t> occurrences;
+                for (bool jointsFirst : {true, false})
+                    for (size_t i = 0; i < nodes.size(); ++i)
                     {
-                        if (!texture.contains("source"))
-                            texture["source"] = extensions.at(name).at("source");
-                        extensions.erase(name);
+                        if (joint[i] != jointsFirst || !referenced.count(names[i]))
+                            continue;
+                        const auto& name  = names[i];
+                        const auto  entry = occurrences.emplace(name, 1);
+                        if (entry.second)
+                            continue;
+                        std::string unique;
+                        do
+                            unique = name + "_" + std::to_string(entry.first->second++);
+                        while (!reserved.insert(unique).second);
+                        nodes[i]["name"] = unique;
+                        // Both the first occurrence and its aliases need path-based tracks.
+                        originalNames.emplace(name, name);
+                        originalNames.emplace(unique, name);
+                        changed          = true;
+                        warnings.push_back("Duplicate glTF node name '" + name + "' at index " + std::to_string(i) +
+                                           " uses temporary binding '" + unique + "'");
                     }
             }
+            if (changed)
+                json = doc.dump();
+            auto textures = doc.find("textures");
+            if (textures != doc.end())
+            {
+                for (auto& texture : *textures)
+                {
+                    if (!texture.contains("extensions"))
+                        continue;
+                    auto& extensions = texture.at("extensions");
+                    for (auto name : {"MSFT_texture_dds", "KHR_texture_basisu", "EXT_texture_webp"})
+                        if (extensions.contains(name))
+                        {
+                            if (!texture.contains("source"))
+                                texture["source"] = extensions.at(name).at("source");
+                            extensions.erase(name);
+                            changed = true;
+                        }
+                }
+            }
+            if (!changed)
+                return {};
             auto text = doc.dump();
             if (!binary)
                 return {text.begin(), text.end()};
@@ -774,6 +835,8 @@ namespace Kans
                 return AssetError {AssetErrorCode::InvalidData, std::string("Binary FBX: ") + error.what()};
             }
         }
+        ImportedModelData                  result;
+        std::map<std::string, std::string> originalNames;
         const bool              gltfSource = extensionText == ".gltf" || extensionText == ".glb";
         YAML::Node              gltf;
         std::vector<YAML::Node> gltfMeshes, gltfPrimitives;
@@ -803,7 +866,7 @@ namespace Kans
                 }
                 if (!input)
                     throw std::runtime_error("Cannot read glTF JSON");
-                context.Prepared = SelectImageSources(json, input, extensionText == ".glb");
+                context.Prepared = PrepareGltf(json, input, extensionText == ".glb", result.Warnings, originalNames);
                 if (!context.Prepared.empty())
                     context.PreparedPath = normalized;
                 if (!inputsOnly)
@@ -899,7 +962,6 @@ namespace Kans
         if (!scene || !scene->mRootNode || (!scene->mNumMeshes && !scene->mNumAnimations))
             return AssetError {AssetErrorCode::InvalidData, "Model parse failed: " + parseError};
         // Unsupported content is skipped so the static geometry still imports.
-        ImportedModelData result;
         result.SourceFiles = context.Files;
         for (uint32_t i = 0; i < scene->mNumMaterials; ++i)
         {
@@ -1320,8 +1382,10 @@ namespace Kans
                 world[i]           = node.Parent < 0 ? matrix : world[node.Parent] * matrix;
                 SkeletonJoint joint;
                 joint.Name            = node.Name.empty() ? "unnamed" : node.Name;
+                const auto original   = originalNames.find(joint.Name);
+                const auto& pathName  = original == originalNames.end() ? joint.Name : original->second;
                 joint.Path            = (node.Parent < 0 ? std::string() : skeleton.Joints[node.Parent].Path) + "/" +
-                                        std::to_string(joint.Name.size()) + ":" + joint.Name;
+                                        std::to_string(pathName.size()) + ":" + pathName;
                 const auto occurrence = paths[joint.Path]++;
                 if (occurrence)
                     joint.Path += "#" + std::to_string(occurrence);
@@ -1489,19 +1553,22 @@ namespace Kans
                     const auto&             channel     = *animation.mMorphMeshChannels[c];
                     const std::string       channelName = channel.mName.C_Str();
                     const ImportedMeshData* mesh        = nullptr;
-                    for (const auto& m : result.Meshes)
-                        if (m.Name == channelName || (m.Node >= 0 && result.Nodes[m.Node].Name == channelName))
-                        {
-                            mesh = &m;
-                            break;
-                        }
+                    // glTF weights address the node, including instances of a shared mesh.
+                    // All primitives of that mesh share the same target order.
+                    if (!gltfSource)
+                        for (const auto& m : result.Meshes)
+                            if (m.Name == channelName || (m.Node >= 0 && result.Nodes[m.Node].Name == channelName))
+                            {
+                                mesh = &m;
+                                break;
+                            }
                     if (!mesh)
                     {
                         // Assimp FBX names morph channels "node*primitiveIndex" for split material meshes.
                         auto       nodeName  = channelName;
                         size_t     primitive = 0;
                         const auto star      = channelName.find_last_of('*');
-                        if (star != std::string::npos && star + 1 < channelName.size())
+                        if (!gltfSource && star != std::string::npos && star + 1 < channelName.size())
                         {
                             char*      end  = nullptr;
                             const auto part = std::strtoul(channelName.c_str() + star + 1, &end, 10);
@@ -1662,6 +1729,30 @@ namespace Kans
                                    "Cannot read glTF animation metadata: " + std::string(e.what())};
             }
         }
+        // Assimp names were needed through skin binding and interpolation recovery.
+        // Persist original names and use the existing unambiguous path syntax for duplicate tracks.
+        if (!originalNames.empty())
+        {
+            std::map<std::string, std::string> trackPaths;
+            for (size_t i = 0; i < result.Nodes.size(); ++i)
+            {
+                auto& name = result.Nodes[i].Name;
+                const auto found = originalNames.find(name);
+                if (found == originalNames.end())
+                    continue;
+                if (result.Skeleton)
+                {
+                    auto& joint = result.Skeleton->Joints[i];
+                    trackPaths.emplace(name, joint.Path);
+                    joint.Name = found->second;
+                }
+                name = found->second;
+            }
+            for (auto& clip : result.Clips)
+                for (auto& track : clip.Tracks)
+                    if (const auto found = trackPaths.find(track.Joint); found != trackPaths.end())
+                        track.Joint = found->second;
+        }
         // The engine works in meters. FBX records its unit as centimeters per unit.
         double unit = 0;
         if (scene->mMetaData)
@@ -1756,7 +1847,7 @@ namespace Kans
                     j.BindLocal.Scale *= scale;
                     for (auto& clip : model.Clips)
                         for (auto& track : clip.Tracks)
-                            if (track.Joint == j.Name)
+                            if (track.Joint == j.Path || track.Joint == j.Name)
                             {
                                 for (auto& k : track.Translation.Keys)
                                     k.Value *= scale;

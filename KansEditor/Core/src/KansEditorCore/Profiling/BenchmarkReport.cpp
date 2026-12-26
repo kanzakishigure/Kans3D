@@ -308,6 +308,7 @@ namespace Kans::Benchmark
             sample["acquire_wait_ms"]   = frame.AcquireWaitMilliseconds();
             sample["present_wait_ms"]   = frame.PresentWaitMilliseconds();
             sample["draw_calls"]        = frame.DrawCalls;
+            sample["pass_count"]        = frame.PassCount;
             sample["triangles"]         = frame.Triangles;
             sample["shader_compiles"]   = frame.ShaderCompiles();
             sample["pipeline_compiles"] = frame.PipelineCompiles();

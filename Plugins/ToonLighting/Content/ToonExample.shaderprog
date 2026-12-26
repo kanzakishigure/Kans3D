@@ -1,4 +1,5 @@
 KansShaderProgram 1
 surface=ToonExample.glsl
+outline=on
 lighting=ToonLighting.glsl
 output_space=linear_hdr

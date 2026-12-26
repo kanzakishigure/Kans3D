@@ -313,6 +313,7 @@ namespace Kans
         m_PluginsPanel.Bind({});
         m_UIDesigner.Bind(nullptr);
         m_MaterialEditor.Bind(nullptr);
+        m_PropertiesPanel.SetImportService(nullptr);
         // The VFX documents go before the services they use (a running compile is waited for; each system's preview
         // client holds asset leases).
         m_VfxModules.Window().DiscardAll();

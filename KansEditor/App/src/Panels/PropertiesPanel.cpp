@@ -1,6 +1,7 @@
 #include "KansEditorCore/EntityNames.h"
 #include "KansEditorCore/SceneOperations.h"
 #include "UI/AssetChoiceRow.h"
+#include "UI/NormalMapWarning.h"
 #include "KansEditorCore/Physics/PhysicsEditing.h"
 #include "PropertiesPanel.h"
 #include <imgui.h>
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <cctype>
 #include <filesystem>
+#include <set>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/Asset/Runtime/MaterialParameterCollection.h"
 #include "Kans3D/Asset/Runtime/MeshData.h"
@@ -927,7 +929,21 @@ namespace Kans
             ImGui::SetTooltip(overridden ? "Replaced; imported: %s" : "Imported material: %s",
                               MaterialName(imported).c_str());
         if (!open)
+        {
+            if (m_Assets && m_Imports && current.IsValid())
+            {
+                const auto material = m_Assets->Request<MaterialDataAsset>(current);
+                if (material.IsReady())
+                {
+                    std::set<AssetID> shown;
+                    for (const auto& binding : material.Asset->GetData().Textures)
+                        if (binding.Semantic == uint32_t(MaterialTextureSemantic::Normal) &&
+                            shown.insert(binding.Texture).second)
+                            Widgets::NormalMapWarning(m_Assets, m_Imports, binding.Texture);
+                }
+            }
             return false;
+        }
         Picker::Filter();
         if (Picker::None(("Imported: " + MaterialName(imported)).c_str(), !overridden))
         {

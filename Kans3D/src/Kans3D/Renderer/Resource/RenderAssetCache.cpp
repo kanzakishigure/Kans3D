@@ -1530,6 +1530,10 @@ namespace Kans
                 if (textureBinding == binding && id.IsValid())
                 {
                     const auto status = m_Assets.Request<TextureAsset>(id);
+                    if (status.IsReady() && unit == ShaderTextureFallback::Normal &&
+                        status.Asset->GetData().Usage != TextureUsage::Normal && m_WarnedNormalMaps.insert(id).second)
+                        CORE_WARN("Texture {} is used as a normal map. Set import usage to normal and reimport it.",
+                                  id.ToString());
                     stable &= status.IsReady() && !status.Asset->GetData().RenderTexture;
                     texture = GetTexture(id, shader.Domain == ShaderDomain::Surface);
                     if (texture)

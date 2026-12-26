@@ -59,7 +59,8 @@ namespace Kans
         std::shared_ptr<struct PendingRayMaterials> PendingMaterials;
         bool AdaptingSky = false;
         SkyLighting Sky;
-        // Component probes occupy the prefix of each of the three atlas planes.
+        // Each plane starts with the shared component probes. Sky is optional.
+        static constexpr size_t StateBytes = 16, LightBytes = 10 * 10 * 8, MomentBytes = 18 * 18 * 4;
         struct Components
         {
             std::shared_ptr<struct PendingRayMaterials> PendingMaterials;

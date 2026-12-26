@@ -32,6 +32,7 @@ namespace Kans::Benchmark
         double                StartSeconds          = 0;
         bool                  PassFrames            = false;
         ComplexOptions        Complex;
+        bool                  SceneCamera = false;
     };
 
     inline constexpr const char* ComplexScene     = "builtin:complex";

@@ -10,6 +10,7 @@
 #include "Kans3D/Asset/Runtime/StandardShader.h"
 #include "UI/EditorIcons.h"
 #include "UI/PropertyGrid.h"
+#include "UI/NormalMapWarning.h"
 #include "Kans3D/ImGui/EditorTheme.h"
 
 namespace Kans
@@ -551,6 +552,10 @@ namespace Kans
                                       static_cast<const char*>(payload->Data), size_t(payload->DataSize))));
             ImGui::EndDragDropTarget();
         }
+        const auto& shader   = m_SchemaShader ? m_SchemaShader->GetData() : GetStandardShader();
+        const auto  fallback = shader.TextureFallbacks.find(name);
+        if (fallback != shader.TextureFallbacks.end() && fallback->second == ShaderTextureFallback::Normal)
+            Widgets::NormalMapWarning(m_Assets, m_Service, current);
         ImGui::PopID();
     }
 

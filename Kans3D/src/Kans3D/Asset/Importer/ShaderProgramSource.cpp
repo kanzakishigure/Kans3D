@@ -91,6 +91,7 @@ namespace Kans
         if (auto* error = std::get_if<AssetError>(&passes))
             return *error;
         std::string lighting, surfaceRT;
+        bool outline = false;
         bool                           inPass = false;
         std::vector<ShaderStageSource> result;
         std::set<ShaderProductStage>   stages;
@@ -117,6 +118,13 @@ namespace Kans
                 return AssetError {AssetErrorCode::InvalidData, "Invalid Shader program stage field"};
             const auto key   = line.substr(0, split);
             const auto path  = line.substr(split + 1);
+            if (key == "outline")
+            {
+                if (outline || path != "on")
+                    return AssetError {AssetErrorCode::InvalidData, "Expected a single outline=on"};
+                outline = true;
+                continue;
+            }
             const bool surface = key == "surface";
             const bool auxiliary = key == "lighting" || key == "surface_rt";
             const auto stage = key == "vertex"   ? ShaderProductStage::Vertex :
@@ -146,10 +154,11 @@ namespace Kans
             }
             result.push_back({stage, std::move(logical), surface});
         }
-        if (!lighting.empty() || !surfaceRT.empty())
+        if (!lighting.empty() || !surfaceRT.empty() || outline)
         {
             if (result.empty() || !result.back().Surface)
-                return AssetError {AssetErrorCode::InvalidData, "lighting and surface_rt require surface"};
+                return AssetError {AssetErrorCode::InvalidData, "lighting, surface_rt and outline require surface"};
+            result.back().GenerateOutline = outline;
             result.back().Lighting = lighting;
             result.back().SurfaceRT = surfaceRT;
         }

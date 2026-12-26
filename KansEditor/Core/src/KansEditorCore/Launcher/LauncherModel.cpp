@@ -297,6 +297,12 @@ namespace Kans::Launcher
                         throw invalid(flag, "unknown built-in scene");
                     benchmark.Scene = value;
                 }
+                else if (flag == "--benchmark-camera")
+                {
+                    if (value != "scene")
+                        throw invalid(flag, "expected scene");
+                    benchmark.SceneCamera = true;
+                }
                 else if (flag == "--benchmark-frames")
                     benchmark.Frames = integer(flag, value, 1, 10000);
                 else if (flag == "--benchmark-warmup")
@@ -378,6 +384,8 @@ namespace Kans::Launcher
                 return arguments;
             if (benchmark.Scene.empty())
                 throw invalid(firstBenchmarkFlag, "requires --benchmark");
+            if (benchmark.SceneCamera && benchmark.Scene == Benchmark::ComplexScene)
+                throw invalid("--benchmark-camera", "requires a project scene");
             if (!firstComplexFlag.empty() && benchmark.Scene != Benchmark::ComplexScene)
                 throw invalid(firstComplexFlag, "requires --benchmark builtin:complex");
             if (benchmark.Scene == Benchmark::ComplexScene &&

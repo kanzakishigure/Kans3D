@@ -2,6 +2,9 @@
 #include <chrono>
 #include <cstring>
 #include <fstream>
+#include <map>
+#include "Kans3D/Script/ScriptEngine.h"
+#include "Kans3D/Script/ScriptInput.h"
 #include <set>
 #include <thread>
 #include <glm/gtc/matrix_transform.hpp>
@@ -163,8 +166,14 @@ namespace Kans::Benchmark
             Camera Lens;
             Bounds WorldBounds;
 
-            void Apply(Scene& scene, RenderView& view, double phase) const
+            void Apply(Scene& scene, RenderView& view, double phase, bool usePrimary)
             {
+                if (usePrimary)
+                {
+                    Authored = scene.GetCameraEntity();
+                    if (!Authored)
+                        throw std::runtime_error("--benchmark-camera scene requires an active primary camera");
+                }
                 auto& camera = view.Scene.sceneCamera;
                 if (Authored)
                 {
@@ -275,9 +284,12 @@ namespace Kans::Benchmark
             node["fixed_timestep_seconds"] = FixedStepSeconds;
             node["mode"]                   = JsonString("offscreen_render_only");
             node["vsync"]                  = false;
-            node["camera_path"]            = JsonString(path.Authored ? "BenchmarkCamera" : "bounds_orbit");
+            node["camera_path"] = JsonString(options.SceneCamera ? "scene" : path.Authored ? "BenchmarkCamera" : "bounds_orbit");
             if (path.Authored)
+            {
                 node["camera_entity"] = uint64_t(path.Authored.GetUUID());
+                node["camera_name"] = JsonString(path.Authored.GetComponent<TagComponent>().Tag);
+            }
             const auto& lens                   = view.Scene.sceneCamera.camera;
             node["anti_aliasing"]["requested"] = JsonString(AaName(lens.GetAntiAliasing()));
             node["anti_aliasing"]["effective"] = JsonString(AaName(effective.EffectiveAA));
@@ -374,6 +386,13 @@ namespace Kans::Benchmark
             uint32_t           readyDraws      = 0;
             bool               firstFrameReady = false, initialized = false;
             std::optional<HeadlessPlayback> playback;
+            const auto updatePlayback = [&](TimeStep step) {
+                scene.OnUpdate(step);
+                // A benchmark report describes one scene and its imported assets.
+                if (options.SceneCamera)
+                    if (auto path = ScriptInput::TakeSceneLoad())
+                        throw std::runtime_error("A benchmark cannot change scenes. A script requested " + *path);
+            };
             double             firstFrameSeconds = 0, lastUploadSeconds = 0, openUploadMilliseconds = 0;
             const auto         recordStreaming = [&](const FrameStatistics& stats, bool opening) {
                 const auto elapsed = std::chrono::duration<double>(LoadClock::now() - loadStart).count();
@@ -399,15 +418,17 @@ namespace Kans::Benchmark
                 if (!initialized && state.PendingCount() == state.PendingRayMaterials)
                 {
                     const auto entities = Entities(scene);
-                    if (std::any_of(entities.begin(), entities.end(), [](Entity entity) {
+                    if (options.SceneCamera || std::any_of(entities.begin(), entities.end(), [](Entity entity) {
                             return entity.HasComponent<VideoPlayerComponent>() &&
                                    entity.GetComponent<VideoPlayerComponent>().PlayOnStart;
                         }))
                     {
-                        playback.emplace(scene);
+                        if (options.SceneCamera && !options.Scene.empty())
+                            scene.RuntimePath = options.Scene;
+                        playback.emplace(scene, options.SceneCamera);
                         if (options.StartSeconds > 0)
                             playback->Seek(assets, options.StartSeconds);
-                        scene.OnUpdate(TimeStep(0));
+                        updatePlayback(TimeStep(0));
                     }
                     else
                         StartTimelines(scene, entities, options.StartSeconds);
@@ -419,9 +440,10 @@ namespace Kans::Benchmark
                         scene.PumpLoad();
                     initialized = true;
                 }
-                path = MakeCameraPath(scene, resolution, Entities(scene));
-                path.Apply(scene, view, 0);
-                if (initialized && !complex)
+                if (!options.SceneCamera || !initialized)
+                    path = MakeCameraPath(scene, resolution, Entities(scene));
+                path.Apply(scene, view, 0, options.SceneCamera && initialized);
+                if (initialized && !complex && !options.SceneCamera)
                     scene.UpdateVfxPreview(0, view.Scene.sceneCamera.Position);
                 RH::PrepareVulkanHeadlessFrame(*device);
                 view.Scene.PostProcess  = scene.GetPostProcessSettings();
@@ -521,7 +543,7 @@ namespace Kans::Benchmark
                     if (i == options.Warmup)
                         initialDrops = scene.GetVideoPlayerStats().DroppedFrames;
                     playback->MixAudio(step);
-                    scene.OnUpdate(TimeStep(step));
+                    updatePlayback(TimeStep(step));
                     scene.UpdateMaterialParameterDrivers();
                 }
                 else
@@ -534,7 +556,7 @@ namespace Kans::Benchmark
                 }
                 const double phase =
                     measured ? double(i - options.Warmup) / double(options.Frames) : double(i) / double(options.Warmup);
-                path.Apply(scene, view, phase);
+                path.Apply(scene, view, phase, options.SceneCamera);
                 if (!complex && !playback)
                     scene.UpdateVfxPreview(float(step), view.Scene.sceneCamera.Position);
                 view.Scene.PostProcess  = scene.GetPostProcessSettings();
@@ -577,7 +599,7 @@ namespace Kans::Benchmark
                         throw std::runtime_error("Scene render incomplete during measurement:" + state.Describe());
                     }
                     if (result.FrameStats.Passes.size() > PassCapacity)
-                        throw std::runtime_error("Benchmark exceeded frame history pass capacity");
+                        throw std::runtime_error(PassCapacityError(result.FrameStats.Passes, PassCapacity));
                     uint64_t shaderCompiles = 0;
                     KANS_FRAME_STAT(shaderCompiles = ProfileShaderCompiles - shaderStart;)
                     (void)shaderStart;
@@ -695,6 +717,22 @@ namespace Kans::Benchmark
 
     } // namespace
 
+    std::string PassCapacityError(const std::vector<PassStatistics>& passes, size_t limit)
+    {
+        std::map<std::string, size_t> counts;
+        for (const auto& pass : passes)
+            ++counts[pass.Name];
+        std::vector<std::pair<std::string, size_t>> ranking(counts.begin(), counts.end());
+        const size_t top = (std::min)(size_t(10), ranking.size());
+        std::partial_sort(ranking.begin(), ranking.begin() + top, ranking.end(), [](const auto& a, const auto& b) {
+            return a.second == b.second ? a.first < b.first : a.second > b.second;
+        });
+        auto message = fmt::format("Benchmark exceeded frame history pass capacity ({} passes, limit {})", passes.size(), limit);
+        for (size_t i = 0; i < top; ++i)
+            message += fmt::format("\n{} x {}", ranking[i].second, ranking[i].first);
+        return message;
+    }
+
     YAML::Node RunComplex(const Options& options, const std::shared_ptr<RH::Device>& device)
     {
         auto assets                 = PrepareComplexAssets();
@@ -731,6 +769,29 @@ namespace Kans::Benchmark
         reportOptions.Scene                     = (relative.empty() ? sceneFile : relative).generic_u8string();
         FileDigestCache digests;
         const auto      digest             = Checked(digests.Digest(sceneFile));
+        struct ScriptLifetime
+        {
+            bool Owned = false;
+            ~ScriptLifetime()
+            {
+                if (Owned)
+                    ScriptEngine::ShutDown();
+            }
+        } scripts;
+        if (options.SceneCamera)
+        {
+            const auto assembly = project.GetConfig().RootDirectory / "Scripts/bin/Debug/net10.0/GameScripts.dll";
+            const auto entities = Entities(*scene);
+            if (fs::is_regular_file(assembly) || std::any_of(entities.begin(), entities.end(), [](Entity entity) {
+                    return entity.HasComponent<ScriptComponent>();
+                }))
+            {
+                if (!ScriptEngine::IsInitialized())
+                    scripts.Owned = ScriptEngine::Init();
+                if (!ScriptEngine::IsInitialized() || !ScriptEngine::LoadAppAssembly(assembly))
+                    throw std::runtime_error("Cannot load benchmark scripts " + assembly.string() + " " + ScriptEngine::GetLastError());
+            }
+        }
         auto            report             = Run(*scene, *assets, reportOptions, device, nullptr, loadStart, asyncLoad);
         report["settings"]["scene_digest"] = JsonString(digest);
         report["load"]["source_build_ms"]  = published;

@@ -575,7 +575,9 @@ void main(){
                     shared->Count += grid.Lattice.Count();
                 shared->Inactive.resize(shared->Count);
             }
-            s.Reset = !s.Atlas || grids.size() != s.Grids.size() || s.CoverBytes != coverBytes;
+            const auto atlasBytes = uint64_t(count) * (s.MomentBytes + s.LightBytes * (sky.Radiance ? 2 : 1));
+            s.Reset = !s.Atlas || grids.size() != s.Grids.size() || s.CoverBytes != coverBytes ||
+                      s.AtlasBytes != atlasBytes;
             shared->Sky = sky;
             const bool skyChanged = s.Sky.RequiresReset(sky);
             s.AdaptingSky = !skyChanged && s.Sky != sky;
@@ -596,7 +598,7 @@ void main(){
             {
                 s.CoverBytes = coverBytes;
                 s.UploadedCover.reset();
-                s.AtlasBytes = uint64_t(count) * (10*10*8 + 18*18*4);
+                s.AtlasBytes = atlasBytes;
                 s.Atlas = m_Device->CreateBuffer({sizeof(s.Data) + count*sizeof(glm::vec4) + s.AtlasBytes + coverBytes,
                     RH::BufferUsage::Storage | RH::BufferUsage::CopyDestination | RH::BufferUsage::CopySource,
                     RH::MemoryUsage::DeviceLocal});

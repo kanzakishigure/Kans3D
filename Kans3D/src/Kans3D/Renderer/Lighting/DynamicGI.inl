@@ -29,6 +29,7 @@ namespace Kans
         stats.Probes         = count;
         stats.Grids          = uint32_t(s.Grids.size());
         stats.AtlasBytes     = s.AtlasBytes;
+        const size_t skyBytes = s.Sky.Radiance ? s.LightBytes : 0;
         auto& shared = *s.Shared;
         const auto hash = scene->MaterialHash();
         if (View.RequireRayMaterials && !hash)
@@ -59,8 +60,23 @@ namespace Kans
         while (!s.Readbacks.empty() && s.Readbacks.front().first->IsReadbackReady())
         {
             auto bytes = s.Readbacks.front().first->Read(0, s.Readbacks.front().second);
-            if (bytes.size() > count * 16)
+            if (bytes.size() > count * s.StateBytes)
+            {
                 s.DebugAtlas = bytes;
+                // The editor displays diffuse lighting, including the sky.
+                if (skyBytes)
+                    for (size_t i = 0; i < count * s.LightBytes; i += 8)
+                    {
+                        auto* texel = s.DebugAtlas.data() + count * s.StateBytes + i;
+                        uint16_t local[3], sky[3];
+                        std::memcpy(local, texel, sizeof(local));
+                        std::memcpy(sky, texel + count * s.LightBytes, sizeof(sky));
+                        for (int channel = 0; channel < 3; ++channel)
+                            local[channel] = glm::packHalf1x16(glm::unpackHalf1x16(local[channel]) +
+                                glm::unpackHalf1x16(sky[channel]) * s.Sky.DiffuseIntensity);
+                        std::memcpy(texel, local, sizeof(local));
+                    }
+            }
             for (uint32_t i = 0; i < count; ++i)
             {
                 float state;
@@ -136,8 +152,11 @@ namespace Kans
                  {dest, GraphAccess::TransferWrite}},
                 [=](RenderGraphContext& c) {
                     size_t offset = 0;
-                    for (size_t stride : {16, 800, 1296})
+                    for (size_t stride : {DynamicGIStorage::StateBytes, DynamicGIStorage::LightBytes,
+                                          skyBytes, DynamicGIStorage::MomentBytes})
                     {
+                        if (!stride)
+                            continue;
                         c.Commands.CopyBuffer(source, headerSize + total * offset, atlas,
                                               headerSize + count * offset, componentCount * stride);
                         offset += stride;
@@ -406,7 +425,7 @@ namespace Kans
         run((reuse ? 4 : 0) + (sky ? 2 : 0) + (scene->m_Materials ? 1 : 0), "Dynamic GI trace", GIShaders::Trace);
         run(8, "Dynamic GI blend", GIShaders::Blend);
         run(9, "Dynamic GI relocate", GIShaders::Relocate);
-        size_t readSize = (s.ShowSamples ? 816 : 16) * count;
+        size_t readSize = (s.StateBytes + (s.ShowSamples ? s.LightBytes + skyBytes : 0)) * count;
         s.ShowSamples   = false;
         auto read = reserve(&Transfers::States, readSize, BufferUsage::CopyDestination, MemoryUsage::Readback);
         s.Readbacks.emplace_back(read, readSize);

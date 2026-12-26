@@ -20,6 +20,7 @@
 
 namespace Kans
 {
+    class EditorAssetImportService;
     // Edits the components of the entity selected in the hierarchy: a header
     // with the entity name, one collapsible section per component (generated from
     // the ComponentRegistry, with Reset, Copy/Paste, Revert and Remove) and an
@@ -52,6 +53,7 @@ namespace Kans
         const std::vector<EditorAssetChoice>& AssetChoices() const { return m_AssetChoices; }
         // Used to show model parts and material names; may be null.
         void SetAssetManager(AssetManager* assets) { m_Assets = assets; }
+        void SetImportService(EditorAssetImportService* imports) { m_Imports = imports; }
         // Material previews (as the Content Browser shows them) and its selected files; set by the editor.
         using ThumbnailProvider = std::function<Ref<Texture2D>(AssetID, uint32_t size)>;
         void SetMaterialThumbnailProvider(ThumbnailProvider provider) { m_Thumbnail = std::move(provider); }
@@ -213,6 +215,7 @@ namespace Kans
         HierarchyPanel&                m_Hierarchy;
         std::vector<EditorAssetChoice> m_AssetChoices;
         AssetManager*                  m_Assets = nullptr;
+        EditorAssetImportService*      m_Imports = nullptr;
         std::string                    m_Search;
         bool                           m_ModifiedOnly = false;
         struct FilePick

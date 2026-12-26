@@ -7,7 +7,7 @@
 
 namespace Kans
 {
-    HeadlessPlayback::HeadlessPlayback(Scene& scene) : m_Scene(scene)
+    HeadlessPlayback::HeadlessPlayback(Scene& scene, bool runScripts) : m_Scene(scene)
     {
         AudioEngineConfig config;
         config.Mode = AudioOutputMode::Offline;
@@ -16,7 +16,7 @@ namespace Kans
         m_Scene.SetAudioEngine(&m_Audio);
         try
         {
-            m_Scene.OnRuntimeStart({false});
+            m_Scene.OnRuntimeStart({runScripts});
         }
         catch (...)
         {

@@ -28,6 +28,12 @@ layout(set=0,binding=9) uniform sampler2D PreviousNormal;
 vec3 unproject(vec2 uv,float z) {
     vec4 q=p.inverseProjection*vec4(uv*2-1,z,1); return q.xyz/q.w;
 }
+vec2 receiverUV(ivec2 id,ivec2 size) {
+    if(p.shape.w<.5) return (vec2(id)+.5)/vec2(size);
+    // Match the ray origin, including the final row of an odd viewport.
+    ivec2 extent=textureSize(Normal,0);
+    return (vec2(((2*id+1)*extent)/(2*size))+.5)/vec2(extent);
+}
 vec3 normalAt(vec2 uv) {
     vec2 f=textureLod(Normal,uv,0).rg*2-1;
     vec3 n=vec3(f,1-abs(f.x)-abs(f.y));
@@ -85,7 +91,7 @@ void main() {
     imageStore(Result,id,vec4(0));
     imageStore(Ray,id,vec4(0));
     if(p.reprojection.z<.5) return;
-    vec2 uv=(vec2(id)+.5)/vec2(size);
+    vec2 uv=receiverUV(id,size);
     vec4 packed=textureLod(Normal,uv,0);
     float depth=textureLod(HiZ,uv,0).r, roughness=packed.b;
     // Receiver weight threshold .02 excludes black metals; unsupported surfaces have zero coverage.
@@ -205,12 +211,13 @@ void main() {
     ivec2 id=ivec2(gl_GlobalInvocationID.xy), size=imageSize(Result);
     if(any(greaterThanEqual(id,size))) return;
     imageStore(Result,id,vec4(0));
-    vec2 uv=(vec2(id)+.5)/vec2(size);
+    vec2 uv=receiverUV(id,size);
     vec4 packed=textureLod(Normal,uv,0);
     float depth=textureLod(HiZ,uv,0).r, roughness=packed.b;
     if((packed.a!=1 && packed.a!=3) || depth>=1 || roughness>p.search.y || textureLod(Surface,uv,0).a<.5) return;
     vec3 origin=unproject(uv,depth), n=normalAt(uv);
-    vec4 center=texelFetch(Source,id,0);
+    ivec2 sourceSize=textureSize(Source,0);
+    vec4 center=texelFetch(Source,id*sourceSize/size,0);
 #if SSR_STAGE == 0
     // Stachowiak ratio estimator: sum(L * BRDF*cos/PDF) / sum(BRDF*cos/PDF).
     // Confidence includes misses in the denominator, avoiding bright hit-only bias.
@@ -222,7 +229,7 @@ void main() {
     for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x) {
         ivec2 q=id+ivec2(x,y);
         if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,size))) continue;
-        vec2 other=(vec2(q)+.5)/vec2(size);
+        vec2 other=receiverUV(q,size);
         vec4 ray=texelFetch(Ray,q,0), radiance=texelFetch(Source,q,0);
         if(ray.w<=0) continue;
         vec3 l=normalize(ray.xyz-origin), h=normalize(l+v);
@@ -245,7 +252,7 @@ void main() {
     float loAlpha=1, hiAlpha=0;
     for(int y=-1;y<=1;++y) for(int x=-1;x<=1;++x) {
         ivec2 q=clamp(id+ivec2(x,y),ivec2(0),size-1);
-        vec2 other=(vec2(q)+.5)/vec2(size);
+        vec2 other=receiverUV(q,size);
         vec4 c=texelFetch(Source,q,0);
         if(c.a<=0 || surfaceWeight(uv,other,origin,n,roughness)<.1) continue;
         mean+=c.rgb; square+=c.rgb*c.rgb; count+=1;
@@ -259,14 +266,20 @@ void main() {
     float weight=.9*exp(-length(textureLod(Velocity,uv,0).rg)*40);
     imageStore(Result,id,mix(center,old,weight));
 #else
-    if(roughness<.02 || center.a<=0) { imageStore(Result,id,center); return; }
+    bool upsample=any(notEqual(size,sourceSize));
+    if(!upsample && (roughness<.02 || center.a<=0)) { imageStore(Result,id,center); return; }
     vec3 sum=vec3(0); float hits=0, weights=0;
     float radius=mix(.5,1.5,roughness);
-    for(int y=-2;y<=2;++y) for(int x=-2;x<=2;++x) {
-        ivec2 q=id+ivec2(x,y);
-        if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,size))) continue;
-        vec2 other=(vec2(q)+.5)/vec2(size);
-        float w=exp(-float(x*x+y*y)/(2*radius*radius))*surfaceWeight(uv,other,origin,n,roughness);
+    // Resolve the last spatial filter directly onto the receiver. Reject
+    // off-floor samples before normalizing confidence and radiance.
+    ivec2 base=upsample?id/2:id;
+    int reach=upsample && roughness<.25 ? 1 : 2;
+    for(int y=-reach;y<=reach;++y) for(int x=-reach;x<=reach;++x) {
+        ivec2 q=base+ivec2(x,y);
+        if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,sourceSize))) continue;
+        vec2 other=receiverUV(q,sourceSize);
+        vec2 delta=upsample?(other-uv)*vec2(sourceSize):vec2(x,y);
+        float w=exp(-dot(delta,delta)/(2*radius*radius))*surfaceWeight(uv,other,origin,n,roughness);
         vec4 c=texelFetch(Source,q,0);
         sum+=c.rgb*c.a*w; hits+=c.a*w; weights+=w;
     }
@@ -322,8 +335,9 @@ void main() {
                    Format::RGBA16Float,
                    RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::Storage |
                        RenderHardware::TextureUsage::CopySource);
+        const auto filteredSize = TraceReflections ? View.Viewport : size;
         ensure(state.ReflectionFiltered,
-               size,
+               filteredSize,
                Format::RGBA16Float,
                RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::Storage |
                    RenderHardware::TextureUsage::CopySource);
@@ -399,11 +413,11 @@ void main() {
                             inputs.PreviousClipFromView,
                             inputs.PreviousInverseProjection,
                             {settings.MaxSteps, settings.MaxRoughness, settings.Thickness, settings.Intensity},
-                            {0, 100, float(valid), 0},
+                            {0, 100, float(valid), float(size != filteredSize)},
                             {inputs.JitterDelta, float(valid), 1}};
         auto             uniform = ReflectionUniform(*device, state, true, sizeof(p));
         uniform->Write(0, &p, sizeof(p));
-        auto       desc     = state.ReflectionFiltered->GetDesc();
+        auto       desc     = state.ReflectionHistory[0]->GetDesc();
         const auto resolved = graph.CreateTexture("SSR ratio estimator radiance confidence", desc);
         // BuildSsrTrace increments ReflectionFrame; alternate histories without reading the write target.
         const auto old =
@@ -422,6 +436,7 @@ void main() {
             for (auto image : images)
                 uses.push_back({image, GraphAccess::SampledRead});
             uses.push_back({outputs[i], GraphAccess::StorageWrite});
+            const auto dispatchSize = i == 2 ? filteredSize : size;
             const auto pass =
                 graph.AddPass(names[i],
                               GraphPassKind::Compute,
@@ -440,7 +455,7 @@ void main() {
                                   group.Entries.push_back({10, {}, 0, 0, c.Texture(surface), sampler});
                                   c.Commands.BindComputePipeline(pipeline);
                                   c.Commands.BindGroup(c.Device.CreateBindGroup(group));
-                                  c.Commands.Dispatch((size.x + 7) / 8, (size.y + 7) / 8);
+                                  c.Commands.Dispatch((dispatchSize.x + 7) / 8, (dispatchSize.y + 7) / 8);
                               });
             if (pass)
                 graph.OrderAfter(pass, pass - 1);
@@ -550,7 +565,7 @@ void main() {
                       inputs.PreviousClipFromView,
                       inputs.PreviousInverseProjection,
                       {settings.MaxSteps, settings.MaxRoughness, settings.Thickness, settings.Intensity},
-                      {state.ReflectionFrame++ % 64, 100, 0, 0},
+                      {state.ReflectionFrame++ % 64, 100, 0, float(state.RayReflections && settings.HalfResolution)},
                       {inputs.JitterDelta, float(inputs.HistoryValid), float(inputs.Velocity != uint32_t(-1))}};
         // A pure ray dispatch initializes both images itself.
         if (state.RayReflections && !settings.Enabled)

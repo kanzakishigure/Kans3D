@@ -32,7 +32,7 @@ float KansRainExposure(vec3 world) {
     int base=0;
 #else
     int size=kansVolumes.header.z>>1;
-    int base=kansVolumes.header.y*528;
+    int base=kansVolumes.header.y*(528+KansSkyWords());
 #endif
     if(size<=0) return 1.;
     mat4 transform;
@@ -222,6 +222,22 @@ struct KansSurface {
 KansSurface KansDefaultSurface(KansSurfaceInput i) {
     return KansSurface(vec3(1),1,0,i.Normal,.5,0,vec3(.04),1,vec3(0),
                        0,0,i.Normal,vec3(0),0,vec3(0),0,0,0u);
+}
+vec3 KansRestoreNormalZ(vec3 mapped)
+{
+    // Sampling BC5 supplies zero for blue, which decodes to -1.
+    if (mapped.z == -1.0)
+        mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
+    return mapped;
+}
+vec3 KansUnpackNormal(sampler2D normalMap, vec2 uv)
+{
+#ifdef KANS_RAY_TRACING
+    vec3 encoded = textureLod(normalMap, uv, 0.0).xyz;
+#else
+    vec3 encoded = texture(normalMap, uv).xyz;
+#endif
+    return normalize(KansRestoreNormalZ(encoded * 2.0 - 1.0));
 }
 // Four registers. Binary16 for finite material values and unit-vector
 // components. The high half of the last word stores the model verbatim.
@@ -1629,9 +1645,11 @@ vec3 KansIndirectSpecular(KansEnergy energy, vec3 P, vec3 N, vec3 V, float rough
     if(kansVolumes.header.y>0 && kansVolumes.header.w>=0) {
         float cutoff=intBitsToFloat(kansVolumes.header.w);
         hit.a*=KansReflectionWeight(roughness,cutoff);
-        if(hit.a<1. && u_Frame.EnvironmentInfo.x>0.) {
-            float scale=u_Frame.EnvironmentInfo.y/u_Frame.EnvironmentInfo.x;
-            sky=scale>0.?KansRoughGI(P,N,V,reflect(-V,N),sky/scale)*scale:vec3(0);
+        if(hit.a<1.) {
+            sky=KansRoughGI(P,N,V,reflect(-V,N),sky);
+            // The broader multiple-scattering lobe is still a specular response.
+            if(u_Frame.EnvironmentInfo.x!=u_Frame.EnvironmentInfo.y)
+                irradiance=KansVolumeIrradiance(P,KansDiffuseNormal(N),V,u_Frame.EnvironmentInfo.y);
         }
     }
 #endif

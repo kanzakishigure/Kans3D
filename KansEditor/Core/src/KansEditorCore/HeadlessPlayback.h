@@ -11,7 +11,7 @@ namespace Kans
     class HeadlessPlayback
     {
     public:
-        explicit HeadlessPlayback(Scene& scene);
+        explicit HeadlessPlayback(Scene& scene, bool runScripts = false);
         ~HeadlessPlayback();
         void Seek(AssetManager& assets, double seconds);
         void MixAudio(double seconds);

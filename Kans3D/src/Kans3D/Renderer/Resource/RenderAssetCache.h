@@ -349,7 +349,7 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Buffer>  m_EmptyClusterLights;
         RenderHardware::Handle<RenderHardware::Texture> m_EmptyVolume;
         std::unordered_set<AssetID>                     m_PendingRenderTextures;
-        std::unordered_set<AssetID> m_WarnedPost, m_WarnedMesh;
+        std::unordered_set<AssetID> m_WarnedPost, m_WarnedMesh, m_WarnedNormalMaps;
         struct BindingsEntry
         {
             Ref<const MaterialDataAsset>  Material;

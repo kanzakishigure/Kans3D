@@ -3,7 +3,7 @@ AssetID: 82f92b6d396e781e:0000000000000001
 Usage: Module
 AllowedStages: 16
 Category: Built-in
-Description: InitializeParticle
+Description: Sets initial particle attributes. On Standard particles, VertexColorStrength applies Color to base color and emission. Alpha controls opacity.
 Inputs:
 - Name: Module.Lifetime
   Type: float

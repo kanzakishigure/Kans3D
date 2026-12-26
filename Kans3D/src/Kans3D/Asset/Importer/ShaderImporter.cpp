@@ -392,6 +392,8 @@ namespace Kans
                         ShaderPassState state;
                         if (std::string_view(tag) == "Outline")
                         {
+                            if (!surface.GenerateOutline)
+                                continue;
                             state.Cull = ShaderCullMode::Front;
                             state.DepthWrite = false;
                             state.DepthCompare = ShaderDepthCompare::LessEqual;

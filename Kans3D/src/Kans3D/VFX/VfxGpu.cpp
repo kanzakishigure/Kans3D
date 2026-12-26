@@ -977,6 +977,27 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
             ReadbackCursor                         = (ReadbackCursor + 1) % 3;
         }
     }
+    bool GpuEmitter::HasDrawWork(const EmitterInstance& emitter)
+    {
+        // A zero from an older asynchronous readback cannot rule out a later spawn.
+        return !emitter.Alive.empty() || emitter.ParticleCount ||
+               (emitter.SpawnRevision && (!emitter.HasReadback ||
+                                           emitter.ReadbackSpawnRevision != emitter.SpawnRevision)) ||
+               std::any_of(emitter.Pending.begin(), emitter.Pending.end(),
+                           [](const auto& tick) { return tick.SpawnCount != 0; });
+    }
+
+    bool GpuEmitter::CanDraw(const EmitterInstance& emitter)
+    {
+        const auto& gpu = emitter.GPU;
+        if (!gpu || gpu->NeedsInitialization() || !HasDrawWork(emitter))
+            return false;
+        // CPU sorting uses the current alive list. It must describe the same slots
+        // as the uploaded attributes and indirect count, even in a capture.
+        return emitter.Compiled->Settings.Target == SimTarget::GPU ||
+               (gpu->UploadedCount == emitter.Alive.size() && gpu->UploadedNextID == emitter.NextID);
+    }
+
     void GpuEmitter::AddSystemPasses(RenderGraph&             graph,
                                      SystemInstance&          instance,
                                      RenderHardware::Device&  device,
@@ -1032,12 +1053,21 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
                 continue;
             if (&e.GPU->Device != &device)
                 throw std::logic_error("VFX instance rendered on a different device");
+            if (e.Compiled->Settings.Target == SimTarget::GPU && !instance.TimelineDesiredAge)
+                e.GPU->Poll(e);
+            // Validate pipelines even while idle. Siblings can read counters and
+            // events, and fog can read flags or grids without a particle draw.
+            if (emitters.size() == 1 && e.Pending.empty() && !HasDrawWork(e) && !e.GPU->ResetPending)
+            {
+                const auto& renderers = e.Compiled->Settings.Renderers;
+                if (e.GPU->Initialized || std::none_of(renderers.begin(), renderers.end(),
+                                                        [](const auto& r) { return r.InjectVolumetricFog; }))
+                    continue;
+            }
             if (e.Compiled->Settings.Target == SimTarget::CPU)
                 e.GPU->UploadCpu(graph, e);
             else
             {
-                if (!instance.TimelineDesiredAge)
-                    e.GPU->Poll(e);
                 for (auto& tick : e.Pending)
                     tick.Context.Depth = instance.Depth;
                 ticks[i] = std::move(e.Pending);
@@ -1051,7 +1081,9 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
                 if (step < ticks[i].size())
                 {
                     emitters[i].Pending = {std::move(ticks[i][step])};
-                    emitters[i].GPU->AddPasses(graph, emitters[i], !instance.TimelineDesiredAge);
+                    // Only the final tick represents the spawn revision of this batch.
+                    const bool last = step + 1 == ticks[i].size();
+                    emitters[i].GPU->AddPasses(graph, emitters[i], last && !instance.TimelineDesiredAge);
                 }
     }
     void GpuEmitter::UploadCpu(RenderGraph& graph, const EmitterInstance& e)
@@ -1077,6 +1109,10 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
                 Upload(c.Device, c.Commands, d, args.data(), 16);
             },
             true);
+        UploadedCount  = args[1];
+        UploadedNextID = e.NextID;
+        Initialized    = true;
+        ResetPending   = false;
     }
     std::vector<uint32_t> GpuEmitter::SortCpu(const EmitterInstance& emitter,
                                               const Renderer&        renderer,
@@ -1461,6 +1497,7 @@ void main(){uint s=gl_GlobalInvocationID.x;if(s<p.sections)args[s*5+1]=counts[(p
             ensure(workspace->Scan, size_t(entries) * groups * 4, BufferUsage::Storage);
             ensure(workspace->Gather, size_t(entries) * cap * 4, BufferUsage::Storage | BufferUsage::CopySource);
             workspace->Bins.resize(entries);
+            workspace->Prepared.assign(entries, false);
             uint32_t attribute = 0;
             for (const auto& a : Compiled.Attributes)
                 if (a.Name == renderer.Bindings.at("MeshIndex"))
@@ -1528,6 +1565,8 @@ void main(){uint s=gl_GlobalInvocationID.x;if(s<p.sections)args[s*5+1]=counts[(p
                 true);
         }
         auto& result = workspace->Bins.at(entry);
+        if (workspace->Prepared[entry])
+            return result;
         if (!result.Indices)
             result.Indices = Device.CreateBuffer(
                 {size_t(cap) * 4, BufferUsage::Storage | BufferUsage::CopySource | BufferUsage::CopyDestination});
@@ -1568,6 +1607,7 @@ void main(){uint s=gl_GlobalInvocationID.x;if(s<p.sections)args[s*5+1]=counts[(p
                 c.Commands.Dispatch(std::max(1u, (n + 63) / 64));
             },
             true);
+        workspace->Prepared[entry] = true;
         return result;
     }
     Handle<Buffer> GpuEmitter::UploadUniform(RenderGraph& graph, const void* data, size_t bytes)
@@ -1578,12 +1618,21 @@ void main(){uint s=gl_GlobalInvocationID.x;if(s<p.sections)args[s*5+1]=counts[(p
         std::vector<uint8_t> copy(bytes);
         std::memcpy(copy.data(), data, bytes);
         auto out = w.Uniform;
-        graph.AddPass(
-            "VFX render uniform upload",
-            GraphPassKind::Transfer,
-            {{graph.ImportBuffer("VFX render uniform", out), GraphAccess::TransferWrite}},
-            [out, copy = std::move(copy)](auto& c) { c.Commands.UpdateBuffer(out, 0, copy.data(), copy.size()); },
-            true);
+        auto batch = UniformUploads.lock();
+        if (!batch || batch->Graph.lock() != graph.Lifetime().lock())
+        {
+            batch = std::make_shared<UniformBatch>();
+            batch->Graph = graph.Lifetime();
+            batch->Pass = graph.AddPass(
+                "VFX render uniform upload", GraphPassKind::Transfer, {},
+                [batch](auto& c) {
+                    for (const auto& [buffer, data] : batch->Writes)
+                        c.Commands.UpdateBuffer(buffer, 0, data.data(), data.size());
+                }, true);
+            UniformUploads = batch;
+        }
+        graph.AddUse(batch->Pass, {graph.ImportBuffer("VFX render uniform", out), GraphAccess::TransferWrite});
+        batch->Writes.emplace_back(out, std::move(copy));
         return out;
     }
     void GpuEmitter::PrepareRibbon()

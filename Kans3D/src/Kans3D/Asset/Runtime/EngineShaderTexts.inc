@@ -151,9 +151,7 @@ layout(constant_id = 0) const uint kans_StandardFeatures = 31u;
 #endif
 vec3 StandardDecode(vec3 mapped, float strength)
 {
-    // BC5 supplies zero for the missing blue channel.
-    if (mapped.z == -1.0)
-        mapped.z = sqrt(max(0.0, 1.0 - dot(mapped.xy, mapped.xy)));
+    mapped = KansRestoreNormalZ(mapped);
     mapped.xy *= strength;
     return mapped;
 }
@@ -287,6 +285,10 @@ KansSurface Surface(KansSurfaceInput i)
     }
 #endif
     s.Emission = KANS_STANDARD_PARAMETERS.EmissiveColor * KANS_STANDARD_PARAMETERS.EmissiveIntensity * STANDARD_SAMPLE(EmissiveMap).rgb;
+#ifdef KANS_PARTICLE_DIFFUSE_ONLY
+    // Particle alpha already reaches the blend stage through baseColor.a.
+    s.Emission *= mix(vec3(1), i.VertexColor.rgb, KANS_STANDARD_PARAMETERS.VertexColorStrength);
+#endif
     return s;
 }
 #ifdef KANS_SCATTER

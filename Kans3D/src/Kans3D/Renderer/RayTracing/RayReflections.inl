@@ -114,11 +114,11 @@ void main() {
         imageStore(Result,id,vec4(0));
         imageStore(Ray,id,vec4(0));
     }
-    vec2 uv=(vec2(id)+.5)/vec2(size);
     // A half-resolution texel can lie on a full-resolution pixel boundary.
     // Reconstruct at the centre of the same texel as the nearest depth sample.
-    vec2 extent=vec2(textureSize(Normal,0));
-    uv=(floor(uv*extent)+.5)*(1./extent);
+    ivec2 pixels=textureSize(Normal,0);
+    vec2 extent=vec2(pixels);
+    vec2 uv=(vec2(((2*id+1)*pixels)/(2*size))+.5)*(1./extent);
     vec4 packed=textureLod(Normal,uv,0);
     float depth=textureLod(HiZ,uv,0).r, roughness=packed.b;
     if((packed.a!=1 && packed.a!=3) || depth>=1 || roughness>p.shape.y || textureLod(Surface,uv,0).a<.5) return;

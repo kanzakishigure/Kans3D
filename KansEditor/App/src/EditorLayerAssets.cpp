@@ -11,6 +11,7 @@
 #include <utility>
 #include <set>
 #include "Kans3D/Asset/Importer/MaterialSource.h"
+#include "KansEditorCore/SurfaceShaderTemplate.h"
 #include "Kans3D/Asset/Storage/AssetProvider.h"
 #include "Kans3D/Audio/AudioSystem.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
@@ -134,6 +135,7 @@ namespace Kans
         m_AssetImports = std::get<Scope<EditorAssetImportService>>(std::move(controller));
         m_ProductImportPanel.Bind(m_AssetImports.get());
         m_MaterialEditor.Bind(m_AssetImports.get());
+        m_PropertiesPanel.SetImportService(m_AssetImports.get());
         m_TimelinePanel.Bind(m_AssetImports.get());
         m_PhysicsMaterialPanel.Bind(m_AssetImports.get());
         m_AudioMixerPanel.Bind(AudioSystem::Get(), m_AssetImports.get(), m_ProjectFile);
@@ -542,6 +544,7 @@ namespace Kans
             return VideoEditing::CreateRenderTextureFile(folder, stem, {});
         });
         assets.push_back({ICON_FA_CODE, "C# Script", "NewScript", ".cs", m_CreateScriptFile});
+        add(ICON_FA_CODE, "Surface Shader", "NewSurface", ".shaderprog", CreateSurfaceShader, false);
         assets.push_back({ICON_FA_PALETTE, "Material", "NewMaterial", ".material", [this](Folder folder, Stem stem) {
                               std::filesystem::path file;
                               const auto error = m_MaterialEditor.Create(folder, stem, &file);

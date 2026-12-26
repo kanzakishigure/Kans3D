@@ -1,8 +1,6 @@
 #include "KansEditorCore/ViewportClient.h"
 #include "Kans3D/ImGui/OffscreenSession.h"
-#include "Kans3D/Renderer/Features/BloomFeature.h"
-#include "Kans3D/Renderer/Features/DepthOfFieldFeature.h"
-#include "Kans3D/Renderer/Features/MaterialPassFeature.h"
+#include "Kans3D/Renderer/Features/GameFeatures.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
 #include "KansEditorCore/Renderer/EditorRenderFeatures.h"
@@ -20,13 +18,7 @@ namespace Kans
         m_Renderer(Renderer::Acquire()), m_Target(std::make_unique<ViewTarget>(m_Renderer->GetDevice())),
         m_Visibility(std::move(visibilityFile))
     {
-        // Authored material passes first, then the editor features, in their drawing order.
-        m_Features.Register("MaterialOutline",
-                            std::make_unique<MaterialPassFeature>("Outline", RenderExtensionPoint::AfterTransparent));
-        RegisterDefaultEditorFeatures(m_Features);
-        // Post-processing reads the camera's settings (the editor or the scene camera).
-        m_Features.Register("Depth of Field", std::make_unique<DepthOfFieldFeature>());
-        m_Features.Register("Bloom", std::make_unique<BloomFeature>());
+        RegisterGameFeatures(m_Features, RegisterDefaultEditorFeatures);
     }
 
     ViewportClient::~ViewportClient()

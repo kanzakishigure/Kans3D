@@ -234,10 +234,7 @@ namespace Kans::Vfx
             }
         }
         for (const auto& e : m_Emitters)
-            if (e.ParticleCount || e.PendingBurst ||
-                (e.Compiled->Settings.Target == SimTarget::GPU && e.SpawnRevision > 0 &&
-                 (!e.GPU || !e.HasReadback || e.ReadbackSpawnRevision != e.SpawnRevision)) ||
-                std::any_of(e.Pending.begin(), e.Pending.end(), [](const auto& tick) { return tick.SpawnCount > 0; }))
+            if (e.PendingBurst || GpuEmitter::HasDrawWork(e))
                 return false;
         return true;
     }
@@ -578,15 +575,10 @@ namespace Kans::Vfx
                 params["Transient.AllowSpawning"] = Value::Bool(spawning);
                 if (e.GPU && !TimelineDesiredAge)
                     e.GPU->Poll(e);
-                bool queued = std::any_of(
-                    e.Pending.begin(), e.Pending.end(), [](const auto& tick) { return tick.SpawnCount > 0; });
                 if (TimelineDesiredAge || !compiled.SimulationStages.empty() || !compiled.Handlers.empty() ||
                     !compiled.EventLayouts.empty() ||
                     (emitterProgram != compiled.Programs.end() && emitterProgram->second.Target == SimTarget::GPU) ||
-                    e.Siblings->size() > 1 || count || e.ParticleCount || queued ||
-                    (e.SpawnRevision > 0 && !e.HasReadback) ||
-                    (e.GPU && e.GPU->HasPendingReadback() &&
-                     (!e.HasReadback || e.ReadbackSpawnRevision != e.SpawnRevision)))
+                    e.Siblings->size() > 1 || GpuEmitter::HasDrawWork(e))
                 {
                     auto gpuContext         = context;
                     gpuContext.Physics      = nullptr;
