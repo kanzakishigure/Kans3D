@@ -26,7 +26,10 @@ namespace Kans
     Application* Application::s_Instance = nullptr;
     // 使用在bind中使用this指针会永久的将函数this指针绑定为第一个参数
 
-    Application::Application(const ApplicationSpecification& spec) : m_Specification(spec)
+    Application::Application(const ApplicationSpecification& spec) : Application(spec, {}) {}
+
+    Application::Application(const ApplicationSpecification& spec, const ScriptInitOptions& scripts) :
+        m_Specification(spec)
     {
         FatalError::SetShowDialog(spec.ShowFatalErrorDialog);
 
@@ -83,7 +86,7 @@ namespace Kans
         m_ImGuiLayer = new ImGuiLayer();
         PushOverlay(m_ImGuiLayer);
         //-------------Init the ScriptEengine-----------------------//
-        ScriptEngine::Init();
+        ScriptEngine::Init(scripts);
     }
     Application::~Application()
     {

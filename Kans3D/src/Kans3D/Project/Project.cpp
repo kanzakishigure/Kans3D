@@ -43,6 +43,7 @@ namespace Kans
         {}
 
         const ImporterRegistry&                   Importers;
+        DigestUpdates                             UpdatedFiles;
         std::set<SourceAssetID>                   Selected;
         AssetBuildOptions                         Options;
         std::map<SourceAssetID, AssetBuildResult> Done;
@@ -619,6 +620,8 @@ namespace Kans
             }
         if (!session.Done.empty())
         {
+            if (auto error = m_ProductStore->RefreshDigests(options.Target, session.UpdatedFiles))
+                m_AssetWarnings.push_back(*error);
             auto cached = SaveSourceCache();
             if (auto* error = std::get_if<AssetError>(&cached))
                 m_AssetWarnings.push_back(std::move(*error));
@@ -722,6 +725,8 @@ namespace Kans
                 result.Root.Disposition = AssetBuildDisposition::Published;
             result.Root.Warnings.insert(result.Root.Warnings.end(), checked.Warnings.begin(), checked.Warnings.end());
         }
+        if (auto error = m_ProductStore->RefreshDigests(options.Target, session.UpdatedFiles))
+            m_AssetWarnings.push_back(*error);
         auto cached          = SaveSourceCache();
         if (auto* error = std::get_if<AssetError>(&cached))
             m_AssetWarnings.push_back(*error);
@@ -942,7 +947,7 @@ namespace Kans
         options.Force          = options.Force && session.Selected.count(id);
         options.VerifyProducts = options.VerifyProducts && session.Selected.count(id);
         auto built             = AssetBuildService::Build(
-            inputs, options, *m_ProductStore, m_Digests, m_Config.CacheDirectory / "ImportWork");
+            inputs, options, *m_ProductStore, m_Digests, m_Config.CacheDirectory / "ImportWork", &session.UpdatedFiles);
         if (auto* error = std::get_if<AssetError>(&built))
             return AssetError {error->Code, metadata.Path.ToString() + ": " + error->Message};
         auto& result = std::get<AssetBuildResult>(built);
@@ -981,11 +986,22 @@ namespace Kans
                 // verify different products concurrently.
                 // Mesh aliases and their geometry must come from the same snapshot.
                 if (record.Metadata.Type == AssetType::StaticMesh)
-                    return ReadRegisteredProduct(Owner.GetProductDirectory(), record);
+                {
+                    auto mesh = ReadRegisteredProduct(Owner.GetProductDirectory(), record);
+                    if (const auto* failure = std::get_if<AssetError>(&mesh);
+                        failure && failure->Code == AssetErrorCode::DamagedProduct)
+                        return Repair(record, failure);
+                    return mesh;
+                }
+
                 const auto current = Owner.GetRuntimeAssetRegistry()->Find(record.Metadata.assetID, record.Target);
                 if (!current)
                     return AssetError {AssetErrorCode::NotFound, "Project product is no longer published"};
+
                 auto data = ReadRegisteredProduct(Owner.GetProductDirectory(), *current);
+                if (const auto* failure = std::get_if<AssetError>(&data);
+                    failure && failure->Code == AssetErrorCode::DamagedProduct)
+                    return Repair(*current, failure);
                 if (current->Metadata.Type == AssetType::Texture)
                     if (const auto* bytes = std::get_if<std::vector<std::byte>>(&data);
                         bytes && TextureProductNeedsReimport(bytes->data(), bytes->size()) &&
@@ -995,26 +1011,57 @@ namespace Kans
             }
             std::variant<std::vector<std::byte>, AssetError> RebuildStale(const ProductRecord& record) const override
             {
+                return Repair(record, nullptr);
+            }
+
+        private:
+            std::variant<std::vector<std::byte>, AssetError> Repair(const ProductRecord& record,
+                                                                    const AssetError*    failure) const
+            {
                 std::lock_guard<std::mutex> lock(Mutex);
                 // Another material may already have repaired this dependency while we decoded it.
                 const auto current = Owner.GetRuntimeAssetRegistry()->Find(record.Metadata.assetID, record.Target);
-                if (current && current->Location.ContentDigest != record.Location.ContentDigest)
+                if (!current)
+                    return AssetError {AssetErrorCode::NotFound, "Project product is no longer published"};
+                if (current->Location.RelativeFile != record.Location.RelativeFile)
+                {
+                    if (record.Metadata.Type == AssetType::StaticMesh && !SameProductContent(record, *current))
+                        return AssetError {AssetErrorCode::InvalidData,
+                                           "Mesh changed during repair; refresh the registry"};
                     return ReadRegisteredProduct(Owner.GetProductDirectory(), *current);
+                }
+                if (failure)
+                {
+                    const auto failed = Failures.find(record.Location.RelativeFile);
+                    if (failed != Failures.end())
+                        return failed->second;
+                    if (Log::GetCoreLogger())
+                        CORE_WARN("Rebuilding a damaged product. {}", failure->Message);
+                }
                 AssetBuildOptions options;
                 options.Target = record.Target;
                 options.Force  = true;
                 auto built     = Owner.BuildAsset(record.Metadata.assetID.GetSourceID(), options);
                 if (auto* error = std::get_if<AssetError>(&built))
+                {
+                    if (failure)
+                    {
+                        error->Message = failure->Message + ": " + error->Message;
+                        Failures.emplace(record.Location.RelativeFile, *error);
+                    }
                     return *error;
+                }
                 const auto fresh = Owner.GetRuntimeAssetRegistry()->Find(record.Metadata.assetID, options.Target);
                 if (!fresh)
                     return AssetError {AssetErrorCode::NotFound, "Rebuilt source no longer produces requested asset"};
+                if (record.Metadata.Type == AssetType::StaticMesh && !SameProductContent(record, *fresh))
+                    return AssetError {AssetErrorCode::InvalidData, "Mesh changed during repair; refresh the registry"};
                 return ReadRegisteredProduct(Owner.GetProductDirectory(), *fresh);
             }
 
-        private:
             Project&           Owner;
             mutable std::mutex Mutex;
+            mutable std::unordered_map<AssetPath, AssetError> Failures;
         };
         return CreateRef<Provider>(*this);
     }

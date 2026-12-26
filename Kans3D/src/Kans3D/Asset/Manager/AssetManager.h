@@ -4,10 +4,11 @@
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <functional>
 #include <map>
-#include <set>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include <type_traits>
 #include <unordered_map>
@@ -65,6 +66,9 @@ namespace Kans
         std::string         Target      = "default";
         uint32_t            WorkerCount = 2;
         AssetLoaderRegistry Loaders     = AssetLoaderRegistry::CreateDefault();
+        // Handle damage once per file on the loader thread. A handled failure still reaches
+        // the typed caller, but does not block loading the rest of the scene.
+        std::function<void(const ProductRecord&, const AssetError&)> ProductDamaged;
     };
 
     // Each observer drains its own queue on the scene thread. Workers only enqueue IDs.
@@ -134,6 +138,13 @@ namespace Kans
             return std::static_pointer_cast<const T>(GetLoadedUntyped(id, T::GetStaticType()));
         }
 
+        bool HandlesDamage(const std::optional<AssetError>& error) const
+        {
+            return m_ProductDamaged && error && error->Code == AssetErrorCode::DamagedProduct;
+        }
+        void    IndexModels(const std::unordered_map<SourceAssetID, AssetPath>& sources);
+        AssetID ResolveModelPath(const std::string& name);
+
         // Replace the Registry. Cached assets whose Product content changed or was
         // removed are evicted, so the next request loads the new version.
         [[nodiscard]] std::variant<ProductChangeSet, AssetError> SetRegistry(Ref<const AssetRegistry> registry);
@@ -182,6 +193,10 @@ namespace Kans
         Ref<IAssetProvider>       m_Provider;
         const std::string         m_Target;
         const AssetLoaderRegistry m_Loaders;
+        const std::function<void(const ProductRecord&, const AssetError&)> m_ProductDamaged;
+        std::unordered_map<AssetPath, AssetID>                             m_Models;
+        bool                                                               m_IndexedModels = false;
+        std::set<std::string>                                              m_ReportedFiles;
 
         mutable KANS_PROFILE_LOCKABLE(std::mutex, m_Mutex, "Asset registry and load queue");
         ProfilerConditionVariable                m_Changed;

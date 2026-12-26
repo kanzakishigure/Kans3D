@@ -22,6 +22,18 @@ namespace Kans
                 return AssetError {AssetErrorCode::InvalidData, e.what()};
             }
         }
+        std::vector<AssetID> Dependencies(const RagdollData& data)
+        {
+            std::vector<AssetID> result;
+            if (data.Skeleton.IsValid())
+                result.push_back(data.Skeleton);
+            for (const auto& body : data.Bodies)
+                if (body.Material.IsValid())
+                    result.push_back(body.Material);
+            std::sort(result.begin(), result.end());
+            result.erase(std::unique(result.begin(), result.end()), result.end());
+            return result;
+        }
     } // namespace
     std::variant<ImportInputs, AssetError> RagdollImporter::DiscoverInputs(const ImportContext& c) const
     {
@@ -29,14 +41,7 @@ namespace Kans
         if (auto e = std::get_if<AssetError>(&data))
             return *e;
         ImportInputs inputs;
-        const auto   id = std::get<RagdollData>(data).Skeleton;
-        if (id.IsValid())
-            inputs.Products.push_back(id);
-        for (const auto& body : std::get<RagdollData>(data).Bodies)
-            if (body.Material.IsValid())
-                inputs.Products.push_back(body.Material);
-        std::sort(inputs.Products.begin(), inputs.Products.end());
-        inputs.Products.erase(std::unique(inputs.Products.begin(), inputs.Products.end()), inputs.Products.end());
+        inputs.Products = Dependencies(std::get<RagdollData>(data));
         return inputs;
     }
     std::variant<SourceInventory, AssetError> RagdollImporter::Inspect(const ImportContext& c) const
@@ -75,10 +80,7 @@ namespace Kans
             out.Products.push_back({local,
                                     AssetType::Ragdoll,
                                     std::to_string(local) + ".kragdoll",
-                                    {std::get<RagdollData>(data).Skeleton}});
-            for (const auto& body : std::get<RagdollData>(data).Bodies)
-                if (body.Material.IsValid())
-                    out.Products[0].Dependencies.push_back(body.Material);
+                                    Dependencies(std::get<RagdollData>(data))});
             auto written = WriteProductFile(c.StagingDirectory / out.Products[0].StagedFile, bytes);
             if (auto error = std::get_if<AssetError>(&written))
                 return *error;

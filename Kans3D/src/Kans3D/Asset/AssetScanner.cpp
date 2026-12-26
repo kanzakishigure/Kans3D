@@ -34,36 +34,30 @@ namespace Kans
         }
 
         std::variant<SourceAssetMetadata, AssetError>
-        ReadSource(const fs::path& file, const fs::path& root, bool readOnly)
+        ReadSource(const fs::directory_entry& entry, const fs::path& root, bool readOnly)
         {
+            const auto&     file = entry.path();
             const AssetPath logicalPath(file.lexically_relative(root));
             if (!logicalPath.IsValid())
                 return Error(AssetErrorCode::InvalidArgument, file, "Invalid source path");
 
+            // Reuse enumeration data when available. Digest validation takes a fresh stamp.
             std::error_code ec;
-            const auto      size = fs::file_size(file, ec);
+            const auto      size = entry.file_size(ec);
             if (ec)
                 return Error(AssetErrorCode::IoError, file, ec.message());
-            const auto modified = fs::last_write_time(file, ec);
+            const auto modified = entry.last_write_time(ec);
             if (ec)
                 return Error(AssetErrorCode::IoError, file, ec.message());
 
             fs::path metaPath = file;
             metaPath += ".kmeta";
-            const auto metaStatus = fs::symlink_status(metaPath, ec);
-            if (ec && ec != std::errc::no_such_file_or_directory)
-                return Error(AssetErrorCode::IoError, metaPath, ec.message());
-            const bool missing = metaStatus.type() == fs::file_type::not_found;
-            // In particular, do not follow a sidecar link or replace a dangling link.
-            if (!missing && !fs::is_regular_file(metaStatus))
-                return Error(
-                    AssetErrorCode::InvalidData, metaPath, "Sidecar must be a regular file, not a link or directory");
-
+            // Load checks symlink_status before reading, including dangling links.
             auto                loaded = SourceAssetMetaSerializer::Load(metaPath, logicalPath);
             SourceAssetMetadata metadata;
             if (const auto* error = std::get_if<AssetError>(&loaded))
             {
-                if (error->Code != AssetErrorCode::NotFound || !missing)
+                if (error->Code != AssetErrorCode::NotFound)
                     return *error;
                 if (readOnly)
                     return Error(
@@ -131,7 +125,7 @@ namespace Kans
                                                                      bool                         readOnly)
     {
         AssetScanResult                  result;
-        std::vector<fs::path>            files;
+        std::vector<fs::directory_entry> files;
         std::error_code                  ec;
         fs::recursive_directory_iterator it(assetRoot, fs::directory_options::none, ec);
         if (ec)
@@ -151,7 +145,7 @@ namespace Kans
             }
             else if (fs::is_regular_file(status))
             {
-                files.push_back(path);
+                files.push_back(*it);
             }
             it.increment(ec);
             if (ec)
@@ -167,7 +161,7 @@ namespace Kans
             if (const auto* error = std::get_if<AssetError>(&loaded))
             {
                 result.Errors.push_back(*error);
-                result.Skipped.emplace_back(file.lexically_relative(assetRoot));
+                result.Skipped.emplace_back(file.path().lexically_relative(assetRoot));
                 continue;
             }
             auto metadata = std::get<SourceAssetMetadata>(loaded);

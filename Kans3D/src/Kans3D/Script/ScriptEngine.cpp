@@ -165,9 +165,13 @@ namespace Kans
 
     bool ScriptEngine::Init(const ScriptInitOptions& options)
     {
-        if (s_Initialized)
-            return true;
         s_Error.clear();
+        if (s_Initialized)
+        {
+            if (options.Backend != s_Backend)
+                return Fail("Stop the script engine before changing the backend.");
+            return true;
+        }
         s_Backend = options.Backend;
         if (s_Backend == ScriptBackend::Disabled)
             return Fail("backend unavailable (disabled by init option)");
@@ -179,7 +183,7 @@ namespace Kans
                 auto assembly =
                     options.CoreAssembly.empty() ? KansFileSystem::GetScriptAssemblyPath() : options.CoreAssembly;
                 if (assembly.empty() || !std::filesystem::exists(assembly))
-                    return Fail("core assembly missing: " + assembly.string());
+                    return Fail("core assembly missing: " + assembly.u8string());
                 s_Initialize = HostedInitialize(std::filesystem::absolute(assembly));
 #else
                 return Fail("dotnet was not available at configure time");
@@ -189,13 +193,13 @@ namespace Kans
             {
                 // NativeAOT runtime libraries cannot safely be unloaded. Keep each loaded
                 // library mapped for process lifetime, just as we retain hosted CoreCLR.
-                static std::unordered_map<std::string, void*> libraries;
-                auto  path    = std::filesystem::absolute(options.AotLibrary).string();
+                static std::unordered_map<std::filesystem::path, void*> libraries;
+                const auto path = std::filesystem::absolute(options.AotLibrary);
                 auto& library = libraries[path];
                 if (!library)
                     library = OpenLibrary(path);
                 if (!library)
-                    return Fail("cannot load NativeAOT library: " + path);
+                    return Fail("cannot load NativeAOT library: " + path.u8string());
                 s_Initialize = reinterpret_cast<Scripting::InitializeFn>(Symbol(library, "kans_scripts_initialize"));
             }
             if (!s_Initialize)

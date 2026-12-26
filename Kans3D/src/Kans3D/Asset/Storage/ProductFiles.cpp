@@ -244,7 +244,9 @@ namespace Kans
             return *error;
         const auto& data = std::get<std::vector<std::byte>>(bytes);
         if (data.size() != record.Location.ByteSize || ComputeContentDigest(data) != record.Location.ContentDigest)
-            return AssetError {AssetErrorCode::InvalidData, "Registered Product size/digest mismatch"};
+            return AssetError {AssetErrorCode::DamagedProduct,
+                               record.Location.RelativeFile.ToString() +
+                                   ": product is damaged (size or digest mismatch)"};
         return bytes;
     }
 } // namespace Kans

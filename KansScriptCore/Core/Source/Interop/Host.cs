@@ -113,7 +113,15 @@ namespace Kans.Interop
             catch (Exception e) { Error(e); }
         }
 
+        private static bool stopping;
         private static void EndInstances(bool reload = false)
+        {
+            stopping = true;
+            try { StopInstances(reload); }
+            finally { stopping = false; }
+        }
+
+        private static void StopInstances(bool reload)
         {
             UI.Playing = false;
             Rebuild();
@@ -162,10 +170,11 @@ namespace Kans.Interop
         private static void Fail(Instance i, Exception error)
         {
             Error(error, i.Owner, i.Class);
+            var failedContext = i.Context;
             i.Failed = true;
             if (i.Script != null) Enable(i.Script, false);
             Disable(i);
-            i.Context.Close();
+            failedContext.Close();
         }
 
         private static void PublishMask(Instance i)
@@ -279,8 +288,9 @@ namespace Kans.Interop
         }
 
         // Use only the affected subtree for synchronous creation and teardown.
-        private static void CollectTree(ulong id, List<Instance> items)
+        private static void CollectTree(ulong id, List<Instance> items, bool destroying = false)
         {
+            if (destroying) Scene.Resolve(id)!.PendingDestroy = true;
             if (groups.TryGetValue(id, out var group))
             {
                 int rank = items.Count;
@@ -292,7 +302,7 @@ namespace Kans.Interop
             }
             ulong count = Scene.Call(SceneOp.Count, id);
             for (ulong n = 0; n < count; ++n)
-                CollectTree(Scene.Call(SceneOp.Child, id, n), items);
+                CollectTree(Scene.Call(SceneOp.Child, id, n), items, destroying);
         }
 
         internal static void ActivateTree(ulong id)
@@ -346,7 +356,11 @@ namespace Kans.Interop
                 if (i.Target == script)
                 {
                     Scene.Call(SceneOp.EnableScript, script.Entity.ID, i.ID, size: value ? 1 : 0);
-                    if (value) i.Failed = false;
+                    if (value && i.Failed)
+                    {
+                        OpenLifetime(i);
+                        i.Failed = false;
+                    }
                     Activate(i);
                     return;
                 }
@@ -367,9 +381,21 @@ namespace Kans.Interop
             return null;
         }
 
+        private static void CheckAttachment(ulong id, bool checkParents = false)
+        {
+            if (stopping) throw new InvalidOperationException("Cannot add a script while scripts are stopping.");
+            if (!s_Playing) throw new InvalidOperationException("Play has stopped");
+            if (id == 0) throw new ArgumentException("Invalid entity");
+            // Before queued destruction runs, only the root is marked. Check the current
+            // parents when adding a component, since a child can move before the queue drains.
+            for (; id != 0; id = checkParents ? Scene.Call(SceneOp.Parent, id) : 0)
+                if (Scene.Resolve(id)!.PendingDestroy)
+                    throw new InvalidOperationException("Cannot add a script while the entity is being destroyed.");
+        }
+
         internal static T Add<T>(Entity entity) where T : Component, new()
         {
-            if (!s_Playing) throw new InvalidOperationException("Play has stopped");
+            CheckAttachment(entity.ID, checkParents: true);
             string name = s_Registry?.NameFor(typeof(T)) ??
                 throw new ArgumentException($"Unknown component {typeof(T).FullName}. Use a native component type or a registered Script.");
             ulong id = Scene.Text(SceneOp.AppendScript, name, entity.ID);
@@ -577,10 +603,16 @@ namespace Kans.Interop
             catch (Exception ex) { Error(ex, null, key, id); return 0; }
         }
 
+        private static void OpenLifetime(Instance i)
+        {
+            i.Context = new(i.Handle, i.Order);
+            i.Context.Label = $"entity={i.Owner.ID} class={i.Class}";
+            if (i.Script != null) i.Script.Lifetime = i.Context;
+        }
+
         private static Instance Attach(ulong id, string name, ulong instanceID, bool enabled)
         {
-            if (!s_Playing) throw new InvalidOperationException("Play has stopped");
-            if (id == 0) throw new ArgumentException("Invalid entity");
+            CheckAttachment(id);
             if (!groups.TryGetValue(id, out var group)) group = new();
             if (s_Registry != null && Array.IndexOf(s_Registry.ServiceNames, name) >= 0)
                 throw new ArgumentException("Services cannot be attached to an entity");
@@ -596,10 +628,8 @@ namespace Kans.Interop
             var i = new Instance { Target = target, Owner = owner, ID = instanceID, Class = name,
                 Handle = ++s_NextHandle, Mask = s_Registry!.CallbackMask(target), Order = s_Registry.Order(target),
                 Rank = group.Count == 0 ? nextRank++ : group[0].Rank };
-            i.Context = new(i.Handle, i.Order);
+            OpenLifetime(i);
             live.Add(i.Handle, i);
-            i.Context.Label = $"entity={i.Owner.ID} class={i.Class}";
-            if (i.Script != null) i.Script.Lifetime = i.Context;
             if ((i.Mask & 256) != 0) i.BrokenJoint = new Joint { Entity = owner };
             if (group.Count == 0) rankDirty = true;
             group.Add(i);
@@ -614,6 +644,7 @@ namespace Kans.Interop
         {
             try
             {
+                Scene.Resolve(id)!.PendingDestroy = true;
                 if (subtree == 0 && groups.TryGetValue(id, out var group) && group.Count == 1)
                 {
                     var item = group[0];
@@ -626,7 +657,7 @@ namespace Kans.Interop
                 else if (subtree != 0 || groups.ContainsKey(id))
                 {
                     var items = new List<Instance>();
-                    CollectTree(id, items);
+                    CollectTree(id, items, destroying: true);
                     items.Sort(Compare);
                     foreach (var i in items) i.Removed = true;
                     foreach (var i in items) Disable(i);

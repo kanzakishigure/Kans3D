@@ -1141,6 +1141,8 @@ namespace Kans
                     if (!status.IsReady())
                     {
                         TrackPrefabAssets(root);
+                        if (m_PrefabAssets->HandlesDamage(status.Error))
+                            m_PendingPrefabs.erase(handle);
                         continue;
                     }
                     instance.Source = status.Asset;

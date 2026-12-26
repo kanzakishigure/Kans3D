@@ -3,6 +3,7 @@
 #include <cmath>
 #include <fstream>
 #include <limits>
+#include <string_view>
 #include "Kans3D/Physics/PhysicsSerialization.h"
 #include "ProjectYaml.h"
 
@@ -55,10 +56,29 @@ namespace Kans
 
     bool IsValidProjectName(const std::string& name)
     {
-        return !name.empty() && name != "." && name != ".." &&
-               std::none_of(name.begin(), name.end(), [](unsigned char c) {
-                   return c < 32 || c == 127 || std::string("<>:\"/\\|?*").find(c) != std::string::npos;
-               });
+        if (name.empty() || name.back() == '.' || name.back() == ' ' ||
+            std::any_of(name.begin(), name.end(), [](unsigned char c) {
+                return c < 32 || c == 127 || std::string_view("<>:\"/\\|?*").find(c) != std::string_view::npos;
+            }))
+            return false;
+        // Windows also reserves device names with an extension.
+        auto stem = name.substr(0, name.find('.'));
+        while (!stem.empty() && stem.back() == ' ')
+            stem.pop_back();
+        for (auto& c : stem)
+            if (c >= 'a' && c <= 'z')
+                c = char(c - 'a' + 'A');
+        if (stem == "CON" || stem == "PRN" || stem == "AUX" || stem == "NUL" ||
+            stem == "CONIN$" || stem == "CONOUT$")
+            return false;
+        if (stem.compare(0, 3, "COM") == 0 || stem.compare(0, 3, "LPT") == 0)
+        {
+            const auto suffix = stem.substr(3);
+            if ((suffix.size() == 1 && suffix[0] >= '1' && suffix[0] <= '9') ||
+                suffix == "\xc2\xb9" || suffix == "\xc2\xb2" || suffix == "\xc2\xb3")
+                return false;
+        }
+        return true;
     }
 
     std::variant<ProjectFile, AssetError> LoadProjectFile(const fs::path& kproj)
@@ -89,8 +109,14 @@ namespace Kans
                     if (id.IsValid())
                         project.UIStyles[entry.first.as<std::string>()] = id;
                 }
-            if (const auto layout = node["AudioBusLayout"]; layout && layout.IsScalar())
-                project.AudioBusLayout = AssetID::FromString(layout.Scalar());
+            if (const auto layout = node["AudioBusLayout"])
+            {
+                if (layout.IsScalar())
+                    project.AudioBusLayout = AssetID::FromString(layout.Scalar());
+                if (!project.AudioBusLayout.IsValid())
+                    return ProjectYaml::Error(AssetErrorCode::InvalidData, kproj,
+                                              "AudioBusLayout must be a valid asset ID.");
+            }
             if (const auto hrtf = node["AudioHRTF"])
             {
                 project.AudioHRTF = AssetID::FromString(hrtf.as<std::string>());

@@ -4,6 +4,8 @@
 #include "Kans3D/Asset/Runtime/MeshData.h"
 #include "Kans3D/Asset/Runtime/ModelData.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Asset/SourceAssetMetaSerializer.h"
+#include "Kans3D/Core/FileSystem/FileSystem.h"
 
 namespace Kans
 {
@@ -20,7 +22,7 @@ namespace Kans
     void AssetManager::RecordLoadIssue(AssetID id, AssetType type, const std::optional<AssetError>& error) const
     {
         const auto* scope = AssetRequestScope::s_Current;
-        if (!scope || scope->m_Manager != this)
+        if (!scope || scope->m_Manager != this || HandlesDamage(error))
             return;
         if (error)
             scope->m_Requests.Items.insert_or_assign(std::pair(id, type), error);
@@ -38,7 +40,8 @@ namespace Kans
             const auto& [id, type] = it->first;
             const auto found       = m_Entries.find(id);
             if (found == m_Entries.end() ||
-                (found->second.Type == type && found->second.State == AssetLoadState::Ready))
+                (found->second.Type == type &&
+                 (found->second.State == AssetLoadState::Ready || HandlesDamage(found->second.Error))))
                 it = requests.Items.erase(it);
             else
             {
@@ -149,7 +152,7 @@ namespace Kans
                                Ref<const AssetRegistry>  registry,
                                AssetManagerSpecification spec) :
         m_Provider(std::move(provider)), m_Target(std::move(spec.Target)), m_Loaders(std::move(spec.Loaders)),
-        m_Registry(std::move(registry))
+        m_ProductDamaged(std::move(spec.ProductDamaged)), m_Registry(std::move(registry))
     {
         CORE_ASSERT(m_Provider, "AssetManager requires a Product provider");
         if (!m_Registry)
@@ -306,7 +309,19 @@ namespace Kans
                 return m_Provider->Read(*record);
             }();
             if (auto* error = std::get_if<AssetError>(&bytes))
+            {
+                if (m_ProductDamaged && error->Code == AssetErrorCode::DamagedProduct)
+                {
+                    bool report;
+                    {
+                        std::lock_guard lock(m_Mutex);
+                        report = m_ReportedFiles.insert(record->Location.RelativeFile.ToString()).second;
+                    }
+                    if (report)
+                        m_ProductDamaged(*record, *error);
+                }
                 return std::move(*error);
+            }
             const auto&      data = std::get<std::vector<std::byte>>(bytes);
             if (record->IsMeshAlias())
             {
@@ -464,7 +479,8 @@ namespace Kans
                     continue;
                 }
                 if (entry.Type == type && (entry.Ticket == attempted || expectedGeometry ||
-                                           (entry.Error && entry.Error->Code == AssetErrorCode::StaleShaderContract)))
+                                           (entry.Error && (entry.Error->Code == AssetErrorCode::StaleShaderContract ||
+                                                            HandlesDamage(entry.Error)))))
                     return *entry.Error;
             }
             attempted = BeginLoad(id, type);
@@ -582,6 +598,9 @@ namespace Kans
                 retired.push_back(std::move(found->second.Value));
                 m_Entries.erase(found);
             };
+            // A worker may still be publishing a miss from the previous registry.
+            for (AssetID id : changes.Added)
+                evict(id);
             for (AssetID id : changes.Modified)
                 evict(id);
             for (AssetID id : changes.Removed)
@@ -589,8 +608,17 @@ namespace Kans
             // Failures may have been caused by the previous Registry; allow a retry.
             for (auto it = m_Entries.begin(); it != m_Entries.end();)
             {
+                // A repair can publish identical content before the worker has returned
+                // the failure for the old file. Retire that ticket too.
+                bool replaced = false;
+                if (m_ProductDamaged && it->second.State == AssetLoadState::Loading)
+                {
+                    const auto prior = m_Registry->Find(it->first, m_Target);
+                    const auto fresh = registry->Find(it->first, m_Target);
+                    replaced         = prior && fresh && prior->Location.RelativeFile != fresh->Location.RelativeFile;
+                }
                 // Part views have no Registry entry. Their bindings may change on reimport.
-                if (it->second.State == AssetLoadState::Failed ||
+                if (replaced || it->second.State == AssetLoadState::Failed ||
                     (it->first != StandardShaderID() && it->first != SixWaySmokeShaderID() &&
                      it->first != SixWaySmokeMaterialID() && !registry->Find(it->first, m_Target)))
                 {
@@ -601,10 +629,72 @@ namespace Kans
                 else
                     ++it;
             }
+            if (m_Registry != registry)
+            {
+                m_Models.clear();
+                m_IndexedModels = false;
+            }
             m_Registry = std::move(registry);
         }
         m_Changed.notify_all();
         return changes;
+    }
+
+    void AssetManager::IndexModels(const std::unordered_map<SourceAssetID, AssetPath>& sources)
+    {
+        std::lock_guard lock(m_Mutex);
+        m_IndexedModels = true;
+        for (auto it = m_Models.begin(); it != m_Models.end();)
+            it = it->second.IsValid() ? m_Models.erase(it) : std::next(it);
+        if (sources.empty())
+            return;
+        for (const auto& product : m_Registry->GetAllProducts())
+            if (product.Target == m_Target && product.Metadata.Type == AssetType::Model)
+            {
+                const auto source = sources.find(product.Metadata.assetID.GetSourceID());
+                if (source != sources.end())
+                    m_Models.insert_or_assign(source->second, product.Metadata.assetID);
+            }
+    }
+
+    AssetID AssetManager::ResolveModelPath(const std::string& name)
+    {
+        const AssetPath  path(std::filesystem::u8path(name));
+        std::unique_lock lock(m_Mutex);
+        const auto       found = m_Models.find(path);
+        if (found != m_Models.end())
+            return found->second;
+        const auto registry = m_Registry;
+        const auto indexed  = m_IndexedModels;
+        lock.unlock();
+        // Standalone managers can have a registry without a project source index.
+        AssetID     asset;
+        std::string reason;
+        const auto& root = KansFileSystem::GetAssetFolder();
+        if (!indexed && path.IsValid() && !root.empty())
+        {
+            auto sidecar = root / path.GetPath();
+            sidecar += ".kmeta";
+            auto metadata = SourceAssetMetaSerializer::Load(sidecar, path);
+            if (const auto* error = std::get_if<AssetError>(&metadata))
+                reason = ": " + error->Message;
+            else if (const auto* source = std::get_if<SourceAssetMetadata>(&metadata))
+                for (const auto& product : registry->GetAllProducts())
+                    if (product.Target == m_Target && product.Metadata.Type == AssetType::Model &&
+                        product.Metadata.assetID.GetSourceID() == source->sourceAssetID)
+                    {
+                        asset = product.Metadata.assetID;
+                        break;
+                    }
+        }
+        lock.lock();
+        if (registry != m_Registry)
+            return {};
+        const auto inserted = m_Models.emplace(path, asset).second;
+        lock.unlock();
+        if (inserted && !asset.IsValid() && Log::GetCoreLogger())
+            CORE_WARN("Cannot instantiate {}: unknown model path{}", name, reason);
+        return asset;
     }
 
     Ref<const AssetRegistry> AssetManager::GetRegistry() const

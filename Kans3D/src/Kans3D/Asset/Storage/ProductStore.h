@@ -18,11 +18,24 @@ namespace Kans
 
     struct PublishedDigest
     {
-        uintmax_t Size;
-        int64_t WriteTicks;
+        uintmax_t   Size       = 0;
+        int64_t     WriteTicks = 0;
         std::string Digest;
+        int64_t     ChangeTicks = 0;
+        std::string FileID;
+        // A change in the clock tick of the read could still be hidden by that tick.
+        bool Racy = false;
+        bool SameVersion(const PublishedDigest& other) const
+        {
+            return Size == other.Size && WriteTicks == other.WriteTicks && ChangeTicks == other.ChangeTicks &&
+                   FileID == other.FileID;
+        }
+        bool CanReuse(const PublishedDigest& other) const { return !Racy && SameVersion(other); }
+        bool Persistent() const { return !Racy && ChangeTicks && !FileID.empty(); }
     };
     using PublishedFiles = std::map<SourceAssetID, PublishedDigest>;
+
+    using DigestUpdates = std::map<SourceAssetID, PublishedFiles>;
 
     // The last successful build of one source for one target.
     struct ProductBuildRecord
@@ -77,6 +90,8 @@ namespace Kans
         ~ProductStore();
 
         Ref<const AssetRegistry>          Snapshot() const;
+        [[nodiscard]] std::optional<AssetError> VerifyProducts(const std::string& target) const;
+        [[nodiscard]] std::optional<AssetError> RefreshDigests(const std::string& target, const DigestUpdates& updates);
         std::optional<SourceProducts>     FindSource(SourceAssetID source) const;
         std::optional<ProductBuildRecord> FindBuild(SourceAssetID source, const std::string& target) const;
         // Sources with builds that read `source` or use one of its Products.

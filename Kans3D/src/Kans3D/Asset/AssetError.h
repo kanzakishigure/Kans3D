@@ -17,6 +17,7 @@ namespace Kans
         NotImplemented,
         Cancelled,
         StaleShaderContract,
+        DamagedProduct,
     };
 
     struct AssetError

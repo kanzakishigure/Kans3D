@@ -172,12 +172,7 @@ SceneCall(uint32_t command, uint64_t id, uint64_t arg, const char* text, void* d
                 return 0;
             auto asset = AssetID::FromString(text);
             if (!asset.IsValid())
-                for (const auto& product : assets->GetRegistry()->GetAllProducts())
-                    if (product.Location.RelativeFile.GetPath() == std::filesystem::u8path(text))
-                    {
-                        asset = product.Metadata.assetID;
-                        break;
-                    }
+                asset = assets->ResolveModelPath(text);
             if (!asset.IsValid() || !std::holds_alternative<Ref<const PrefabAsset>>(assets->Load<PrefabAsset>(asset)))
                 return 0;
             auto root = scene.InstantiatePrefab(asset, {}, id);

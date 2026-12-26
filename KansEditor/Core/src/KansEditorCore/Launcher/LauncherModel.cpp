@@ -162,7 +162,7 @@ namespace Kans::Launcher
         if (name.empty())
             return "Enter a project name.";
         if (!IsValidProjectName(name))
-            return "The name cannot contain < > : \" / \\ | ? * or control characters.";
+            return "Choose a valid folder name. Avoid reserved names, trailing spaces and trailing dots.";
         if (location.empty())
             return "Choose a location.";
         if (!location.is_absolute())

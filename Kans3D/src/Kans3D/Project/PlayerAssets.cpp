@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "PlayerAssets.h"
+#include <future>
 #include "Kans3D/Asset/AssetScanner.h"
 #include "Kans3D/Asset/Importer/ShaderImporter.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
@@ -51,14 +52,14 @@ namespace Kans::Player
                 spec);
 
         std::map<SourceAssetID, SourceProducts> sources;
-        auto                                    snapshot = ProductStore::ReadSnapshot(products, &sources);
-        if (const auto* error = std::get_if<AssetError>(&snapshot))
-            throw std::runtime_error(config.Name + ": " + catalog.u8string() + ": " + error->Message + ImportHint);
-        auto       registry  = std::get<Ref<const AssetRegistry>>(std::move(snapshot));
+        // Catalog decoding and the read-only source scan are independent.
+        auto reading =
+            std::async(std::launch::async | std::launch::deferred, ProductStore::ReadSnapshot, products, &sources);
         const auto assetRoot = config.RootDirectory / config.AssetDirectory;
         std::map<SourceAssetID, std::pair<SourceAssetMetadata, fs::path>> files;
         std::set<SourceAssetID>                                           engineFiles;
-        auto index = [&](const fs::path& directory, bool engine = false) {
+        std::unordered_map<SourceAssetID, AssetPath>                      paths;
+        auto index = [&](const fs::path& directory, bool engine = false, const fs::path& prefix = {}) {
             auto result = AssetScanner::Scan(directory, true);
             if (auto* error = std::get_if<AssetError>(&result))
             {
@@ -69,8 +70,13 @@ namespace Kans::Player
             for (const auto& error : scan.Errors)
                 CORE_WARN("{}", error.Message);
             for (const auto& source : scan.Database.GetAllSources())
-                if (files.try_emplace(source.sourceAssetID, source, directory / source.Path.GetPath()).second && engine)
-                    engineFiles.insert(source.sourceAssetID);
+                if (files.try_emplace(source.sourceAssetID, source, directory / source.Path.GetPath()).second)
+                {
+                    if (!prefix.empty())
+                        files.at(source.sourceAssetID).first.Path = AssetPath(prefix / source.Path.GetPath());
+                    if (engine)
+                        engineFiles.insert(source.sourceAssetID);
+                }
         };
         index(assetRoot);
         if (resolution)
@@ -81,7 +87,7 @@ namespace Kans::Player
                     continue;
                 const auto content = plugin.Directory / plugin.Manifest.Content;
                 if (!plugin.Manifest.Content.empty() && fs::is_directory(content))
-                    index(content, !plugin.ProjectOwned);
+                    index(content, !plugin.ProjectOwned, fs::u8path("Plugins/" + entry.first));
                 const auto shaders = plugin.Directory / plugin.Manifest.Shaders;
                 if (plugin.Manifest.Shaders.empty() || !fs::is_directory(shaders))
                     continue;
@@ -96,6 +102,10 @@ namespace Kans::Player
                         engineFiles.insert(id);
                 }
             }
+        auto snapshot = reading.get();
+        if (const auto* error = std::get_if<AssetError>(&snapshot))
+            throw std::runtime_error(config.Name + ": " + catalog.u8string() + ": " + error->Message + ImportHint);
+        auto       registry = std::get<Ref<const AssetRegistry>>(std::move(snapshot));
         const auto importers =
             Require(plugins ? plugins->CreateImporters() : CreateDefaultImporterRegistry(), assetRoot);
         AssetBuildOptions options;
@@ -149,6 +159,9 @@ namespace Kans::Player
             {
                 const bool used = required.count(product.Metadata.assetID) != 0;
                 needed |= used;
+                if (product.Metadata.Type == AssetType::Model)
+                    if (const auto file = files.find(id); file != files.end())
+                        paths.emplace(id, file->second.first.Path);
                 const auto      path = products / product.Location.RelativeFile.GetPath();
                 std::error_code ec;
                 if (fs::file_size(path, ec) != product.Location.ByteSize || ec)
@@ -239,6 +252,10 @@ namespace Kans::Player
                 missing += "\nand " + std::to_string(shown - 5) + " more";
             throw std::runtime_error(missing + ImportHint);
         }
-        return CreateScope<AssetManager>(Require(LooseFileAssetProvider::Open(products), products), registry, spec);
+        spec.ProductDamaged = [](const ProductRecord&, const AssetError& error) { CORE_ERROR("{}", error.Message); };
+        auto manager =
+            CreateScope<AssetManager>(Require(LooseFileAssetProvider::Open(products), products), registry, spec);
+        manager->IndexModels(paths);
+        return manager;
     }
 } // namespace Kans::Player

@@ -57,24 +57,18 @@ namespace Kans
         std::vector<std::string> Warnings;
     };
 
-    // Content digests of files, reused while a file's size and write time are unchanged.
+    // Only a stable change time and file identity can carry a digest across sessions.
     class FileDigestCache
     {
     public:
         [[nodiscard]] std::variant<std::string, AssetError> Digest(const std::filesystem::path& file);
 
         PublishedDigest Describe(const std::filesystem::path& file);
-        void Seed(const std::filesystem::path& file, const PublishedDigest& value);
+        void            Seed(const std::filesystem::path& file, const PublishedDigest& value);
 
     private:
-        struct Entry
-        {
-            uintmax_t                       Size = 0;
-            std::filesystem::file_time_type Time;
-            std::string                     Digest;
-        };
         KANS_PROFILE_LOCKABLE(std::mutex, m_Mutex, "Asset file digest cache");
-        std::unordered_map<std::string, Entry> m_Entries;
+        std::unordered_map<std::string, PublishedDigest> m_Entries;
     };
 
     // One source build with all inputs already resolved by the coordinator.
@@ -108,6 +102,7 @@ namespace Kans
                                                                               const AssetBuildOptions&     options,
                                                                               ProductStore&                store,
                                                                               FileDigestCache&             digests,
-                                                                              const std::filesystem::path& workRoot);
+                                                                              const std::filesystem::path& workRoot,
+                                                                              DigestUpdates* updates = nullptr);
     };
 } // namespace Kans

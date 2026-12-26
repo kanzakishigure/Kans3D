@@ -453,11 +453,41 @@ namespace Kans
         return std::monostate {};
     }
 
+    std::function<void(const ProductRecord&, const AssetError&)> EditorAssetImportService::RepairOnDamage() const
+    {
+        return [repairs = m_Repairs](const ProductRecord& product, const AssetError& error) {
+            std::lock_guard lock(repairs->Mutex);
+            if (repairs->Pending.try_emplace(product.Metadata.assetID.GetSourceID(), product).second)
+                CORE_WARN("Queued for rebuild. {}", error.Message);
+        };
+    }
+
     std::variant<bool, AssetError> EditorAssetImportService::Poll()
     {
         if (auto error = CheckOwner())
             return *error;
-        if (!m_Future.valid() || m_Future.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
+        if (!m_Future.valid())
+        {
+            std::unique_lock lock(m_Repairs->Mutex);
+            while (!m_Repairs->Pending.empty())
+            {
+                auto        pending = m_Repairs->Pending.extract(m_Repairs->Pending.begin());
+                const auto& product = pending.mapped();
+                const auto  current = GetRuntimeAssetRegistry()->Find(product.Metadata.assetID, product.Target);
+                if (!current || current->Location.RelativeFile != product.Location.RelativeFile)
+                    continue;
+                lock.unlock();
+                AssetBuildOptions options;
+                options.Force  = true;
+                options.Target = product.Target;
+                auto started   = Start(pending.key(), options);
+                if (auto* error = std::get_if<AssetError>(&started))
+                    return AssetError {error->Code, product.Location.RelativeFile.ToString() + ": " + error->Message};
+                return false;
+            }
+            return false;
+        }
+        if (m_Future.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready)
             return false;
         auto result = m_Future.get();
         if (auto* error = std::get_if<AssetError>(&result))

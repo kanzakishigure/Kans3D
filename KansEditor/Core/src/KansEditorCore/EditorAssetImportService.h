@@ -116,6 +116,8 @@ namespace Kans
         bool CanUndoTextureExtraction(SourceAssetID source) const { return m_Extractions.count(source) != 0; }
         // The published Registry after a source deletion or refresh, consumed once.
         [[nodiscard]] std::variant<std::optional<Ref<const AssetRegistry>>, AssetError> ConsumeRuntimeRegistryChange();
+        // Loader threads enqueue repairs. Poll starts them on the owner thread between imports.
+        std::function<void(const ProductRecord&, const AssetError&)> RepairOnDamage() const;
         // Safe while a build runs.
         Ref<const AssetRegistry> GetRuntimeAssetRegistry() const { return m_Project->GetRuntimeAssetRegistry(); }
         [[nodiscard]] std::variant<std::vector<AssetError>, AssetError> GetProjectWarnings() const;
@@ -139,6 +141,12 @@ namespace Kans
             std::map<std::filesystem::path, std::string> Files;
         };
         std::map<SourceAssetID, Extraction> m_Extractions;
+        struct Repairs
+        {
+            std::mutex                             Mutex;
+            std::map<SourceAssetID, ProductRecord> Pending;
+        };
+        Ref<Repairs> m_Repairs = CreateRef<Repairs>();
         struct Job
         {
             std::atomic<bool> Cancel {false};

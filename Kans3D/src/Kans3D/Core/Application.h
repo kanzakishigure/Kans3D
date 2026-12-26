@@ -38,10 +38,12 @@ namespace Kans
         bool        Player = false;
     };
 
+    struct ScriptInitOptions;
     class Application
     {
     public:
         Application(const ApplicationSpecification& spec);
+        Application(const ApplicationSpecification& spec, const ScriptInitOptions& scripts);
 
         // 保证application在派生类调用时，能调用到派生类的虚析构函数
         virtual ~Application();

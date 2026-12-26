@@ -119,6 +119,8 @@ internal sealed class PlayContext(ulong handle, int order) : SynchronizationCont
     internal bool Warned;
     internal LinkedList<Scheduler.Job>? Jobs;
     internal HashSet<Action>? Subscriptions;
+    internal HashSet<Action>? WaitSubscriptions;
+    internal bool RegisteringWait;
     private CancellationTokenSource? source;
     internal CancellationToken Token => Closed ? new(true) : (source ??= new()).Token;
     internal void Close()
@@ -130,14 +132,16 @@ internal sealed class PlayContext(ulong handle, int order) : SynchronizationCont
         catch (Exception ex) { Host.Report(Handle, ex); }
         source = null;
         Scheduler.Cancel(this);
+        Cleanup(ref WaitSubscriptions);
         Unsubscribe();
     }
-    internal void Unsubscribe()
+    internal void Unsubscribe() => Cleanup(ref Subscriptions);
+    private static void Cleanup(ref HashSet<Action>? subscriptions)
     {
-        if (Subscriptions != null)
+        if (subscriptions != null)
         {
-            var cleanup = Subscriptions;
-            Subscriptions = null;
+            var cleanup = subscriptions;
+            subscriptions = null;
             foreach (var remove in cleanup) remove();
         }
     }

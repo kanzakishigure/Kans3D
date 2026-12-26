@@ -8,11 +8,20 @@ namespace Kans;
 
 internal static class NextEvent
 {
+    private static void Register<T>(Action<T> add, T receiver)
+    {
+        var owner = Scheduler.Current;
+        bool previous = owner.RegisteringWait;
+        owner.RegisteringWait = true;
+        try { add(receiver); }
+        finally { owner.RegisteringWait = previous; }
+    }
+
     internal static async Task Listen(Action<Action> add, Action<Action> remove, CancellationToken token)
     {
         bool done = false;
         void Receive() => done = true;
-        add(Receive);
+        Register(add, Receive);
         try { await Wait.Until(() => done, token); }
         finally { remove(Receive); }
     }
@@ -28,7 +37,7 @@ internal static class NextEvent
             result = value;
             done = true;
         }
-        add(Receive);
+        Register(add, Receive);
         try { await Wait.Until(() => done, token); return result; }
         finally { remove(Receive); }
     }
@@ -38,7 +47,7 @@ internal static class NextEvent
     {
         (string, string)? result = null;
         void Receive(string a, string b) => result ??= (a, b);
-        add(Receive);
+        Register(add, Receive);
         try { await Wait.Until(() => result.HasValue, token); return result!.Value; }
         finally { remove(Receive); }
     }
@@ -55,6 +64,7 @@ internal sealed class Subscriptions<T>
     {
         var owner = Scheduler.Current;
         if (owner.Closed) return;
+        bool wait = owner.RegisteringWait;
         var node = items.AddLast(value);
         snapshot = null;
         void Remove()
@@ -63,11 +73,12 @@ internal sealed class Subscriptions<T>
             items.Remove(node);
             snapshot = null;
             removals.Remove(node);
-            owner.Subscriptions?.Remove(Remove);
+            (wait ? owner.WaitSubscriptions : owner.Subscriptions)?.Remove(Remove);
             changed?.Invoke();
         }
         removals.Add(node, Remove);
-        (owner.Subscriptions ??= new()).Add(Remove);
+        if (wait) (owner.WaitSubscriptions ??= new()).Add(Remove);
+        else (owner.Subscriptions ??= new()).Add(Remove);
     }
     internal void Clear()
     {

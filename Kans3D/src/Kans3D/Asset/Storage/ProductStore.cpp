@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ProductStore.h"
+#include "ProductFiles.h"
 #include <set>
 #include <unordered_set>
 #include <yaml-cpp/yaml.h>
@@ -116,8 +117,13 @@ namespace Kans
                     out << YAML::Key << "fingerprint" << YAML::Value << build.Fingerprint;
                     out << YAML::Key << "files" << YAML::Value << YAML::BeginMap;
                     for (const auto& [id, file] : build.Files)
-                        out << YAML::Key << id.ToString() << YAML::Value << YAML::Flow << YAML::BeginSeq
-                            << file.Size << file.WriteTicks << file.Digest << YAML::EndSeq;
+                    {
+                        out << YAML::Key << id.ToString() << YAML::Value << YAML::Flow << YAML::BeginSeq << file.Size
+                            << file.WriteTicks << file.Digest;
+                        if (file.Persistent())
+                            out << file.ChangeTicks << file.FileID;
+                        out << YAML::EndSeq;
+                    }
                     out << YAML::EndMap;
                     std::vector<std::string> text;
                     for (auto id : build.SourceInputs)
@@ -179,8 +185,16 @@ namespace Kans
                     for (const auto& file : node["files"])
                     {
                         const auto fields = file.second;
-                        build.Files.emplace(SourceAssetID::FromString(file.first.as<std::string>()),
-                            PublishedDigest{fields[0].as<uintmax_t>(), fields[1].as<int64_t>(), fields[2].as<std::string>()});
+                        PublishedDigest stamp;
+                        stamp.Size       = fields[0].as<uintmax_t>();
+                        stamp.WriteTicks = fields[1].as<int64_t>();
+                        stamp.Digest     = fields[2].as<std::string>();
+                        if (fields.size() >= 5)
+                        {
+                            stamp.ChangeTicks = fields[3].as<int64_t>();
+                            stamp.FileID      = fields[4].as<std::string>();
+                        }
+                        build.Files.emplace(SourceAssetID::FromString(file.first.as<std::string>()), std::move(stamp));
                     }
                     build.Generation  = node["generation"].as<std::string>();
                     build.Fingerprint = node["fingerprint"].as<std::string>();
@@ -255,7 +269,7 @@ namespace Kans
                     const auto& data = std::get<std::vector<std::byte>>(bytes);
                     catalog->Sources = DecodeCatalog(
                         std::string(reinterpret_cast<const char*>(data.data()), data.size()), store->m_Root);
-                    // Drop builds whose files are gone; their sources are imported again.
+                    // Drop missing or truncated builds so their sources are imported again.
                     for (auto& [source, state] : catalog->Sources)
                         for (auto it = state.Targets.begin(); it != state.Targets.end();)
                         {
@@ -263,13 +277,16 @@ namespace Kans
                             for (const auto& product : it->second.Products)
                             {
                                 const auto path = store->m_Root / product.Location.RelativeFile.GetPath();
-                                complete &= fs::is_regular_file(path, ec) &&
-                                            fs::file_size(path, ec) == product.Location.ByteSize;
+                                if (!fs::is_regular_file(path, ec) ||
+                                    fs::file_size(path, ec) != product.Location.ByteSize || ec)
+                                {
+                                    store->m_Warnings.push_back({AssetErrorCode::NotFound,
+                                                                 path.u8string() + " will be rebuilt: " +
+                                                                     (ec ? ec.message() : "unexpected file size")});
+                                    complete = false;
+                                    break;
+                                }
                             }
-                            if (!complete)
-                                store->m_Warnings.push_back({AssetErrorCode::NotFound,
-                                                             "Products of " + source.ToString() + " [" + it->first +
-                                                                 "] are missing and will be rebuilt"});
                             it = complete ? std::next(it) : state.Targets.erase(it);
                         }
                     auto registry = BuildRegistry(catalog->Sources);
@@ -315,6 +332,36 @@ namespace Kans
         {
             return AssetError {AssetErrorCode::InvalidData, e.what()};
         }
+    }
+
+    std::optional<AssetError> ProductStore::VerifyProducts(const std::string& target) const
+    {
+        for (const auto& product : Snapshot()->GetAllProducts())
+            if (product.Target == target)
+            {
+                auto bytes = ReadRegisteredProduct(m_Root, product);
+                if (const auto* error = std::get_if<AssetError>(&bytes))
+                    return *error;
+            }
+        return {};
+    }
+
+    std::optional<AssetError> ProductStore::RefreshDigests(const std::string& target, const DigestUpdates& updates)
+    {
+        if (updates.empty())
+            return {};
+        // Upgrade cache metadata once per batch without changing the published registry.
+        auto next = CreateRef<Catalog>(*Current());
+        for (const auto& [source, files] : updates)
+        {
+            auto& build = next->Sources.at(source).Targets.at(target);
+            for (const auto& [input, stamp] : files)
+                build.Files.insert_or_assign(input, stamp);
+        }
+        auto result = Commit(next);
+        if (const auto* error = std::get_if<AssetError>(&result))
+            return *error;
+        return {};
     }
 
     ProductStore::~ProductStore() = default;

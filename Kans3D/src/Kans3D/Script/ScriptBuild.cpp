@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "ScriptBuild.h"
+#include <algorithm>
 #include <regex>
 #include <fstream>
 #if defined(_WIN32)
@@ -201,7 +202,8 @@ namespace Kans
                                        "-m:1",
                                        "-nr:false",
                                        "--nologo",
-                                       "-p:UseSharedCompilation=false"};
+                                       "-p:UseSharedCompilation=false",
+                                       "-p:NuGetAudit=false"};
         if (!scriptCoreDir.empty())
             args.push_back("-p:KansScriptCoreDir=" + std::filesystem::absolute(scriptCoreDir).generic_u8string());
         return args;
@@ -462,6 +464,8 @@ namespace Kans
                                           match[5],
                                           match[6]});
         }
+        std::stable_partition(result.Diagnostics.begin(), result.Diagnostics.end(),
+                              [](const Diagnostic& diagnostic) { return diagnostic.Severity == "error"; });
         result.ErrorCount = std::max(result.ErrorCount, unsigned(errors.size()));
         return result;
     }

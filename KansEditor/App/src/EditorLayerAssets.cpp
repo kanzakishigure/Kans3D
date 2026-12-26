@@ -394,11 +394,19 @@ namespace Kans
                 m_AudioEventNames[choice.ID] = std::filesystem::u8path(choice.Name).stem().u8string();
         m_PropertiesPanel.SetAssetChoices(std::move(choices));
         m_SceneSettingsPanel.InvalidateEnvironmentMaps();
+        auto indexModels = [&] {
+            std::unordered_map<SourceAssetID, AssetPath> paths;
+            for (const auto& source : m_AssetImports->GetKnownSources())
+                if (source.Exists)
+                    paths.emplace(source.sourceAssetID, source.Path);
+            m_Assets->IndexModels(paths);
+        };
         if (m_Assets)
         {
             auto changed = m_Assets->SetRegistry(std::move(snapshot));
             if (const auto* error = std::get_if<AssetError>(&changed))
                 return *error;
+            indexModels();
             const auto& products = std::get<ProductChangeSet>(changed);
             RefreshVfxEditors(&products);
             m_MaterialThumbnails->Publish(*m_Assets->GetRegistry(), m_PropertiesPanel.AssetChoices(), EditorAssetTarget);
@@ -413,11 +421,13 @@ namespace Kans
         if (const auto* error = std::get_if<AssetError>(&provider))
             return *error;
         AssetManagerSpecification spec;
+        spec.ProductDamaged = m_AssetImports->RepairOnDamage();
         spec.Target = EditorAssetTarget;
         if (!OffscreenSession::Current && AsyncSceneOpenEnabled())
             spec.WorkerCount = 4;
         m_Assets    = CreateScope<AssetManager>(
             std::get<Ref<LooseFileAssetProvider>>(std::move(provider)), std::move(snapshot), std::move(spec));
+        indexModels();
         RefreshVfxEditors();
         AudioSystem::LoadProjectBusLayout(m_ProjectConfig, *m_Assets);
         m_Viewport->SetAssetManager(m_Assets.get());

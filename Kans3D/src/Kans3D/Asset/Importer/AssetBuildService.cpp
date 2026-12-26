@@ -4,46 +4,114 @@
 #include "Kans3D/Asset/Product/ContentDigest.h"
 #include "ImportFingerprint.h"
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#elif defined(__linux__)
+#include <time.h>
+#include <sys/stat.h>
+#endif
+
 namespace Kans
 {
     namespace fs = std::filesystem;
 
+    namespace
+    {
+        PublishedDigest Inspect(const fs::path& file, std::error_code& error)
+        {
+            PublishedDigest stamp;
+#ifdef _WIN32
+            FILETIME now;
+            GetSystemTimeAsFileTime(&now);
+            const auto handle = CreateFileW(file.c_str(),
+                                            FILE_READ_ATTRIBUTES,
+                                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                            nullptr,
+                                            OPEN_EXISTING,
+                                            0,
+                                            nullptr);
+            if (handle != INVALID_HANDLE_VALUE)
+            {
+                BY_HANDLE_FILE_INFORMATION info {};
+                FILE_BASIC_INFO            basic {};
+                const bool                 valid = GetFileInformationByHandle(handle, &info) &&
+                                   GetFileInformationByHandleEx(handle, FileBasicInfo, &basic, sizeof(basic));
+                CloseHandle(handle);
+                if (valid && basic.ChangeTime.QuadPart && (info.nFileIndexHigh || info.nFileIndexLow))
+                {
+                    stamp.Size        = (uint64_t(info.nFileSizeHigh) << 32) | info.nFileSizeLow;
+                    stamp.WriteTicks  = basic.LastWriteTime.QuadPart;
+                    stamp.ChangeTicks = basic.ChangeTime.QuadPart;
+                    stamp.FileID      = std::to_string(info.dwVolumeSerialNumber) + "-" +
+                                   std::to_string((uint64_t(info.nFileIndexHigh) << 32) | info.nFileIndexLow);
+                    stamp.Racy = stamp.ChangeTicks >= ((int64_t(now.dwHighDateTime) << 32) | now.dwLowDateTime);
+                    return stamp;
+                }
+            }
+#elif defined(__linux__)
+            timespec    now {};
+            struct stat info {};
+            if (clock_gettime(CLOCK_REALTIME_COARSE, &now) == 0 && stat(file.c_str(), &info) == 0 && info.st_ino &&
+                (info.st_ctim.tv_sec || info.st_ctim.tv_nsec))
+            {
+                const auto ticks  = [](timespec time) { return int64_t(time.tv_sec) * 1000000000 + time.tv_nsec; };
+                stamp.Size        = info.st_size;
+                stamp.WriteTicks  = ticks(info.st_mtim);
+                stamp.ChangeTicks = ticks(info.st_ctim);
+                stamp.FileID      = std::to_string(info.st_dev) + "-" + std::to_string(info.st_ino);
+                stamp.Racy        = stamp.ChangeTicks >= ticks(now);
+                return stamp;
+            }
+#endif
+            stamp.Size = fs::file_size(file, error);
+            if (!error)
+                stamp.WriteTicks = fs::last_write_time(file, error).time_since_epoch().count();
+            return stamp;
+        }
+
+    } // namespace
+
+    void FileDigestCache::Seed(const fs::path& file, const PublishedDigest& value)
+    {
+        if (!value.Persistent() || !IsContentDigest(value.Digest))
+            return;
+        std::lock_guard lock(m_Mutex);
+        m_Entries.try_emplace(file.lexically_normal().u8string(), value);
+    }
+
     std::variant<std::string, AssetError> FileDigestCache::Digest(const fs::path& file)
     {
         std::error_code error;
-        const auto      size = fs::file_size(file, error);
-        const auto      time = error ? fs::file_time_type {} : fs::last_write_time(file, error);
+        auto            stamp = Inspect(file, error);
         if (error)
             return AssetError {AssetErrorCode::NotFound, "Cannot read " + file.u8string() + ": " + error.message()};
         const auto key = file.lexically_normal().u8string();
         {
-            std::lock_guard             lock(m_Mutex);
-            const auto                  found = m_Entries.find(key);
-            if (found != m_Entries.end() && found->second.Size == size && found->second.Time == time)
+            std::lock_guard lock(m_Mutex);
+            const auto      found = m_Entries.find(key);
+            if (found != m_Entries.end() && found->second.CanReuse(stamp))
                 return found->second.Digest;
         }
         auto bytes = ReadProductFile(file, 1024ull * 1024 * 1024);
         if (auto* failure = std::get_if<AssetError>(&bytes))
             return std::move(*failure);
-        auto                        digest = ComputeContentDigest(std::get<std::vector<std::byte>>(bytes));
-        std::lock_guard             lock(m_Mutex);
-        m_Entries[key] = {size, time, digest};
-        return digest;
+        stamp.Digest     = ComputeContentDigest(std::get<std::vector<std::byte>>(bytes));
+        const auto after = Inspect(file, error);
+        if (error || !after.SameVersion(stamp))
+            return AssetError {AssetErrorCode::IoError,
+                               file.u8string() + ": " + (error ? error.message() : "File changed while reading")};
+        std::lock_guard lock(m_Mutex);
+        m_Entries[key] = stamp;
+        return stamp.Digest;
     }
 
     PublishedDigest FileDigestCache::Describe(const fs::path& file)
     {
         std::lock_guard lock(m_Mutex);
-        const auto& entry = m_Entries.at(file.lexically_normal().u8string());
-        return {entry.Size, entry.Time.time_since_epoch().count(), entry.Digest};
-    }
-
-    void FileDigestCache::Seed(const fs::path& file, const PublishedDigest& value)
-    {
-        std::lock_guard lock(m_Mutex);
-        using Time = fs::file_time_type;
-        m_Entries.emplace(file.lexically_normal().u8string(),
-                          Entry{value.Size, Time(Time::duration(value.WriteTicks)), value.Digest});
+        return m_Entries.at(file.lexically_normal().u8string());
     }
 
     namespace
@@ -116,7 +184,8 @@ namespace Kans
                                                                         const AssetBuildOptions& options,
                                                                         ProductStore&            store,
                                                                         FileDigestCache&         digests,
-                                                                        const fs::path&          workRoot)
+                                                                        const fs::path&          workRoot,
+                                                                        DigestUpdates*           updates)
     {
 #ifdef TRACY_ENABLE
         // Editor imports enter through an async worker. Preserve names already assigned
@@ -134,7 +203,19 @@ namespace Kans
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid asset build request"};
         try
         {
-            const auto registry = store.Snapshot();
+            const auto registry   = store.Snapshot();
+            const auto previous   = store.FindBuild(source, options.Target);
+            auto       visitFiles = [&](const auto& visit) {
+                visit(source, inputs.SourceFile);
+                for (const auto& [file, id] : inputs.SourceInputs)
+                    visit(id, file);
+            };
+            if (previous)
+                visitFiles([&](SourceAssetID id, const fs::path& file) {
+                    const auto found = previous->Files.find(id);
+                    if (found != previous->Files.end())
+                        digests.Seed(file, found->second);
+                });
             auto prepared = PrepareImportKey(inputs, options, *registry, digests);
             if (auto* error = std::get_if<AssetError>(&prepared))
                 return *error;
@@ -147,7 +228,7 @@ namespace Kans
             if (auto* error = std::get_if<AssetError>(&fingerprint))
                 return std::move(*error);
             result.Fingerprint  = std::get<std::string>(std::move(fingerprint));
-            const auto previous = store.FindBuild(source, options.Target);
+
             const auto intact   = [&] {
                 for (const auto& product : previous->Products)
                 {
@@ -183,6 +264,14 @@ namespace Kans
             };
             if (!options.Force && previous && previous->Fingerprint == result.Fingerprint && intact())
             {
+                if (updates)
+                    visitFiles([&](SourceAssetID id, const fs::path& file) {
+                        auto       stamp = digests.Describe(file);
+                        const auto old   = previous->Files.find(id);
+                        if (stamp.Persistent() && (old == previous->Files.end() || !old->second.CanReuse(stamp) ||
+                                                   old->second.Digest != stamp.Digest))
+                            (*updates)[source].insert_or_assign(id, std::move(stamp));
+                    });
                 result.Disposition = AssetBuildDisposition::UpToDate;
                 result.Registry    = registry;
                 result.LocalIDs    = inputs.PreviousLocalIDs;
@@ -246,9 +335,8 @@ namespace Kans
             result.Fingerprint = std::get<std::string>(std::move(final));
 
             PublishRequest request;
-            request.Files.emplace(source, digests.Describe(inputs.SourceFile));
-            for (const auto& [file, id] : inputs.SourceInputs)
-                request.Files.emplace(id, digests.Describe(file));
+            visitFiles(
+                [&](SourceAssetID id, const fs::path& file) { request.Files.emplace(id, digests.Describe(file)); });
             request.Source           = source;
             request.Target           = options.Target;
             request.Fingerprint      = result.Fingerprint;
