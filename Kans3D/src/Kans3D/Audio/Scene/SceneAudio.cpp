@@ -18,6 +18,12 @@ namespace Kans
             else
                 std::fprintf(stderr, "Audio: %s\n", message.c_str());
         }
+        AssetError VoiceStartError(bool rejectedByLimit)
+        {
+            if (rejectedByLimit)
+                return {AssetErrorCode::InvalidArgument, "Audio voice limit reached"};
+            return {AssetErrorCode::InvalidData, "Audio playback failed"};
+        }
         glm::vec3 Direction(const glm::mat4& world, const glm::vec3& axis)
         {
             const auto v      = glm::vec3(world * glm::vec4(axis, 0));
@@ -44,18 +50,18 @@ namespace Kans
 
         void Listen(bool listen)
         {
-            Read = Size = 0;
+            Events.clear();
+            Read = 0;
             if (!listen)
                 Player.SetEventCallback({});
             else
-                Player.SetEventCallback([this](const MusicSetEvent& event) {
-                    if (Size == Events.size())
-                        return;
-                    Events[(Read + Size++) % Events.size()] = event;
-                });
+            {
+                Events.reserve(256);
+                Player.SetEventCallback([this](const MusicSetEvent& event) { Events.push_back(event); });
+            }
         }
-        std::array<MusicSetEvent, 256> Events;
-        size_t                         Read = 0, Size = 0;
+        std::vector<MusicSetEvent> Events;
+        size_t                     Read = 0;
     };
 
     MusicSetPlayerComponent::MusicSetPlayerComponent()  = default;
@@ -97,6 +103,7 @@ namespace Kans
         {
             if (!current->Player.GetData())
                 return false;
+            current->Player.SetOwnerActive(IsEntityActive(entity));
             if (current->Settings != static_cast<const MusicSetPlayerSettings&>(component))
             {
                 const auto& parameters = current->Player.GetData()->Parameters;
@@ -139,6 +146,7 @@ namespace Kans
         next->Source = std::get<Ref<const MusicSetAsset>>(asset);
         if (auto error = next->Player.Load(next->Source, resolve, component.BusOverride, uint64_t(entity.GetUUID())))
             return fail(*error);
+        next->Player.SetOwnerActive(IsEntityActive(entity));
         for (const auto& [name, value] : component.Parameters)
             next->Player.SetParameter(name, value);
         next->Listen(component.m_Listen);
@@ -201,11 +209,14 @@ namespace Kans
         if (!entity || entity.m_Scene != this || !entity.HasComponent<MusicSetPlayerComponent>())
             return false;
         auto* runtime = entity.GetComponent<MusicSetPlayerComponent>().m_Runtime.get();
-        if (!runtime || !runtime->Size)
+        if (!runtime || runtime->Events.empty())
             return false;
-        event         = runtime->Events[runtime->Read];
-        runtime->Read = (runtime->Read + 1) % runtime->Events.size();
-        --runtime->Size;
+        event = runtime->Events[runtime->Read++];
+        if (runtime->Read == runtime->Events.size())
+        {
+            runtime->Events.clear();
+            runtime->Read = 0;
+        }
         return true;
     }
 
@@ -235,7 +246,10 @@ namespace Kans
                 (!runtime && component.Asset.IsValid()))
                 PrepareMusicSet({handle, this}, false, reload);
             if (component.m_Runtime)
+            {
+                component.m_Runtime->Player.SetOwnerActive(IsEntityActive({handle, this}));
                 component.m_Runtime->Player.Update();
+            }
         }
     }
 
@@ -352,6 +366,7 @@ namespace Kans
         m_AudioZones.clear();
         if (m_AudioEngine && m_AudioRunning)
         {
+            m_AudioEngine->GetEventPlayer().ResetGameplayHistory();
             m_AudioEngine->ClearOcclusionQuery(this);
             m_AudioEngine->SetGamePaused(false);
             m_AudioEngine->SetTimeScale(1);
@@ -367,6 +382,8 @@ namespace Kans
         auto& c = entity.GetComponent<AudioSourceComponent>();
         if (c.m_Runtime && !c.m_Runtime->MatchesSource(c))
             c.m_Runtime.reset();
+        if (c.m_Runtime)
+            m_AudioEngine->SetOwnerActive(c.m_Runtime->Voice, IsEntityActive(entity));
         if (c.GetSourceKind() == AudioSourceKind::Event)
         {
             if (!c.m_Runtime)
@@ -382,9 +399,14 @@ namespace Kans
         if (c.m_Runtime && m_AudioEngine->IsVoiceValid(c.m_Runtime->Voice) &&
             !m_AudioEngine->HasEnded(c.m_Runtime->Voice))
         {
-            c.m_Runtime->HasPosition = false;
+            auto& r       = *c.m_Runtime;
+            r.HasPosition = false;
             PushAudioSource(entity, 0);
-            m_AudioEngine->Play(c.m_Runtime->Voice);
+            bool rejected = false;
+            if (m_AudioEngine->PlayVoice(r.Voice, &rejected))
+                r.LastError.reset();
+            else
+                r.LastError = VoiceStartError(rejected);
             return;
         }
         const auto seek = c.m_Runtime ? c.m_Runtime->PendingSeek : std::nullopt;
@@ -420,6 +442,13 @@ namespace Kans
     {
         if (emitter.m_Scene != this || !m_Registry.valid(emitter.m_EntityHandle))
             return {};
+        if (!IsEntityActive(emitter))
+        {
+            if (m_AudioRunning && m_AudioEngine)
+                m_AudioEngine->ProfileRejection(AudioVoiceReason::InvalidSource,
+                                                {AudioVoiceOwnerKind::Event, emitter.GetUUID(), event});
+            return {{}, AudioEventTriggerStatus::Paused};
+        }
         params.OwnerEntity     = emitter.GetUUID();
         params.EntityTransform = GetWorldTransform(emitter);
         params.Position        = glm::vec3((*params.EntityTransform)[3]);
@@ -469,6 +498,13 @@ namespace Kans
     {
         if (entity.m_Scene != this || !m_Registry.valid(entity.m_EntityHandle))
             return {};
+        if (!IsEntityActive(entity))
+        {
+            if (m_AudioRunning && m_AudioEngine)
+                m_AudioEngine->ProfileRejection(
+                    AudioVoiceReason::InvalidSource, {AudioVoiceOwnerKind::OneShot, entity.GetUUID(), {}}, clip);
+            return {};
+        }
         params.OwnerEntity = entity.GetUUID();
         if (OwnsAudioSource(entity))
             params.Occlusion = entity.GetComponent<AudioSourceComponent>().Occlusion.Over(params.Occlusion);
@@ -538,10 +574,13 @@ namespace Kans
                 }
                 if (params.Bus)
                     clipParams.Bus = *params.Bus;
-                if (m_AudioEngine->IsBusPaused(clipParams.Bus))
+                const bool inactive = emitter && !IsEntityActive(emitter);
+                if (inactive || m_AudioEngine->IsBusPaused(clipParams.Bus))
                 {
                     m_AudioEngine->ProfileRejection(
-                        AudioVoiceReason::PausedBus, {AudioVoiceOwnerKind::OneShot, clipParams.OwnerEntity, {}}, asset);
+                        inactive ? AudioVoiceReason::InvalidSource : AudioVoiceReason::PausedBus,
+                        {AudioVoiceOwnerKind::OneShot, clipParams.OwnerEntity, {}},
+                        asset);
                     return {{}, AudioEventTriggerStatus::Paused};
                 }
                 auto loaded = m_PrefabAssets->Load<AudioClipAsset>(asset);
@@ -580,8 +619,16 @@ namespace Kans
     }
     bool Scene::UnPauseAudioSource(Entity entity)
     {
-        return m_AudioEngine && m_AudioRunning && OwnsAudioSource(entity) &&
-               m_AudioEngine->UnPause(entity.GetComponent<AudioSourceComponent>().GetVoiceHandle());
+        if (!m_AudioEngine || !m_AudioRunning || !OwnsAudioSource(entity))
+            return false;
+        auto* runtime = entity.GetComponent<AudioSourceComponent>().m_Runtime.get();
+        if (!runtime)
+            return false;
+        m_AudioEngine->SetOwnerActive(runtime->Voice, IsEntityActive(entity));
+        if (!m_AudioEngine->UnPause(runtime->Voice))
+            return false;
+        runtime->LastError.reset();
+        return true;
     }
 
     void Scene::SetAudioSourceTime(Entity entity, double seconds)
@@ -647,7 +694,8 @@ namespace Kans
         auto& c = entity.GetComponent<AudioSourceComponent>();
         auto& r = *c.m_Runtime;
         const auto kind = c.GetSourceKind();
-        if (!r.PendingStart || r.LastError || (kind == AudioSourceKind::Clip && m_AudioEngine->IsBusPaused(c.Bus)))
+        if (!r.PendingStart || r.LastError || !IsEntityActive(entity) ||
+            (kind == AudioSourceKind::Clip && m_AudioEngine->IsBusPaused(c.Bus)))
             return;
         auto fail = [&](AssetError error) {
             r.LastError    = std::move(error);
@@ -778,8 +826,10 @@ namespace Kans
         if (r.PendingSeek)
             m_AudioEngine->SeekSeconds(r.Voice, *std::exchange(r.PendingSeek, std::nullopt));
         PushAudioSource(entity, 0);
-        if (!m_AudioEngine->Play(r.Voice))
+        bool rejected = false;
+        if (!m_AudioEngine->PlayVoice(r.Voice, &rejected))
         {
+            r.LastError = VoiceStartError(rejected);
             m_AudioEngine->DestroyVoice(r.Voice);
             r.Voice = {};
             if (r.Acquired)
@@ -851,13 +901,13 @@ namespace Kans
         const size_t                          capacity = m_AudioEngine->GetMaxListeners();
         for (auto handle : m_Registry.view<AudioListenerComponent, IDComponent>())
         {
+            Entity entity {handle, this};
             auto& component = m_Registry.get<AudioListenerComponent>(handle);
-            if (!component.Active)
+            if (!component.Active || !IsEntityActive(entity))
             {
                 component.m_HasPosition = false;
                 continue;
             }
-            Entity entity {handle, this};
             size_t index = 0;
             while (index < count && selected[index].GetUUID() < entity.GetUUID())
                 ++index;
@@ -924,16 +974,17 @@ namespace Kans
 
     std::optional<uint32_t> Scene::GetAudioListenerSlot(Entity entity) const
     {
-        if (!m_Registry.valid(entity) || !m_Registry.all_of<AudioListenerComponent, IDComponent>(entity))
+        if (entity.m_Scene != this || !m_Registry.valid(entity) ||
+            !m_Registry.all_of<AudioListenerComponent, IDComponent>(entity))
             return std::nullopt;
-        if (!m_Registry.get<AudioListenerComponent>(entity).Active)
+        if (!m_Registry.get<AudioListenerComponent>(entity).Active || !IsEntityActive(entity))
             return std::nullopt;
         // UpdateAudioListeners' order: the active listeners with a lower UUID come first.
         const uint64_t id   = m_Registry.get<IDComponent>(entity).ID;
         uint32_t       slot = 0;
         for (auto handle : m_Registry.view<AudioListenerComponent, IDComponent>())
             if (m_Registry.get<AudioListenerComponent>(handle).Active &&
-                uint64_t(m_Registry.get<IDComponent>(handle).ID) < id)
+                uint64_t(m_Registry.get<IDComponent>(handle).ID) < id && IsEntityActive({handle, entity.m_Scene}))
                 ++slot;
         return slot < GetAudioListenerCapacity() ? std::optional<uint32_t>(slot) : std::nullopt;
     }
@@ -943,13 +994,13 @@ namespace Kans
         m_AudioZones.clear();
         for (auto handle : m_Registry.view<AudioReverbZoneComponent, IDComponent>())
         {
+            Entity entity {handle, this};
+            if (!IsEntityActive(entity))
+                continue;
             const auto& zone = m_Registry.get<AudioReverbZoneComponent>(handle);
             const auto  bus  = m_AudioEngine->ResolveReverbBus(zone.Bus);
             if (bus && IsValidAudioBusLevel(zone.SendDb))
-            {
-                Entity entity {handle, this};
                 m_AudioZones.push_back({&zone, GetWorldTransform(entity), entity.GetUUID(), *bus});
-            }
         }
         std::sort(m_AudioZones.begin(), m_AudioZones.end(), [](const auto& a, const auto& b) {
             return a.Zone->Priority != b.Zone->Priority ? a.Zone->Priority > b.Zone->Priority : a.ID < b.ID;
@@ -1020,9 +1071,15 @@ namespace Kans
         UpdateAudioListeners(seconds);
         const auto expired =
             std::remove_if(m_EntityAudioEvents.begin(), m_EntityAudioEvents.end(), [&](EntityAudioEvent& instance) {
-                if (!m_AudioEngine->IsVoiceValid(instance.Voice) || !m_Registry.valid(instance.Emitter))
+                if (!m_AudioEngine->IsVoiceValid(instance.Voice))
                     return true;
+                if (!m_Registry.valid(instance.Emitter))
+                {
+                    m_AudioEngine->ReleaseEmitter(instance.Voice);
+                    return true;
+                }
                 Entity emitter {instance.Emitter, this};
+                m_AudioEngine->SetOwnerActive(instance.Voice, IsEntityActive(emitter));
                 auto   spatial            = GetAudioSpatialParams(emitter);
                 spatial.Velocity          = Velocity(spatial.Position, instance.PreviousPosition, true, seconds);
                 instance.PreviousPosition = spatial.Position;
@@ -1040,7 +1097,12 @@ namespace Kans
             PrepareAudioSource(e);
             if (m_AudioEngine->IsVoiceValid(c.m_Runtime->Voice))
             {
-                PushAudioSource(e, seconds);
+                const bool active = IsEntityActive(e);
+                m_AudioEngine->SetOwnerActive(c.m_Runtime->Voice, active);
+                if (active)
+                    PushAudioSource(e, seconds);
+                else
+                    c.m_Runtime->HasPosition = false;
                 if (m_AudioEngine->HasEnded(c.m_Runtime->Voice))
                     c.m_Runtime.reset();
             }

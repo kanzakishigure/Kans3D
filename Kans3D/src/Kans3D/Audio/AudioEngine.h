@@ -439,6 +439,8 @@ namespace Kans
         void             DefineEventGroup(AssetID id, const AudioConcurrencyGroup& group);
         uint32_t         CountEventInstances(AssetID id) const;
         bool             PlayVoice(AudioVoiceHandle handle, bool* rejectedByLimit);
+        void             SetOwnerActive(AudioVoiceHandle handle, bool active);
+        void             ReleaseEmitter(AudioVoiceHandle handle);
         void             RefreshBusPolicy(AudioVoiceHandle handle);
         void             RefreshBusPolicies();
         void             ApplyVoicePitch(AudioVoiceHandle handle, bool ramp);

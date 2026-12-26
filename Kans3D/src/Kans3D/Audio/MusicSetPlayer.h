@@ -77,6 +77,9 @@ namespace Kans
         const MusicSetData*             GetData() const { return m_Asset ? &m_Asset->GetData() : nullptr; }
 
     private:
+        friend class Scene;
+        void SetOwnerActive(bool active);
+
         struct Layer
         {
             AudioVoiceHandle Voice;
@@ -119,6 +122,9 @@ namespace Kans
             uint64_t NextEvent = 0;
             double   Offset = 0, Rate = 1;
             bool     Via = false, StateChange = false, Started = false, Transition = false, Cut = false;
+            bool     ContinuePlaylist = false;
+            size_t   NextSegment = SIZE_MAX;
+            uint64_t NextSync = 0;
         };
 
         void       Clear();
@@ -136,6 +142,7 @@ namespace Kans
                             bool             stateChange = false,
                             Bank*            tail        = nullptr);
         void       EndRun(Run& run, uint64_t sync, const MusicFade& fade);
+        void       CancelRun(size_t index);
         Run*       At(double clock);
         const Run* At(double clock) const;
         uint64_t   Earliest() const;
@@ -147,7 +154,7 @@ namespace Kans
         double     EntryPoint(size_t segment, const MusicTransition& rule, double relative) const;
         void       Dispatch(Run& run, uint64_t heard);
         void       Reap(uint64_t heard);
-        void       RefreshTransport();
+        void       RefreshTransport(bool holdChanged = false);
 
         AudioEngine&                         m_Engine;
         Ref<const MusicSetAsset>             m_Asset;
@@ -162,6 +169,7 @@ namespace Kans
         std::optional<uint64_t>              m_PauseFrame;
         double                               m_SecondsPerFrame = 0;
         bool                                 m_UserPaused      = false;
+        bool                                 m_OwnerActive     = true;
         size_t                               m_RequestedState  = SIZE_MAX;
         uint64_t                             m_Revision        = 0;
         bool                                 m_Updating        = false;

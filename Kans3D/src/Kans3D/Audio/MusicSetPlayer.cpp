@@ -52,6 +52,7 @@ namespace Kans
         m_Asset.reset();
         m_PauseFrame.reset();
         m_UserPaused     = false;
+        m_OwnerActive    = true;
         m_RequestedState = SIZE_MAX;
         ++m_Revision;
     }
@@ -406,11 +407,12 @@ namespace Kans
                 0;
         const auto source = std::max(0.0, offset - double(preEntry) * rate * m_SecondsPerFrame);
         Run        run {index, state, bank, sync - preEntry, sync};
-        run.NextEvent   = sync;
-        run.Offset      = source;
-        run.Rate        = rate;
-        run.Via         = via;
-        run.StateChange = stateChange;
+        run.NextEvent        = sync;
+        run.Offset           = source;
+        run.Rate             = rate;
+        run.Via              = via;
+        run.StateChange      = stateChange;
+        run.ContinuePlaylist = !via && !m_Playlists[state].Segments.empty();
         if (!loop)
         {
             run.End     = FrameAt(run, segment.Exit);
@@ -441,13 +443,23 @@ namespace Kans
         return true;
     }
 
+    void MusicSetPlayer::CancelRun(size_t index)
+    {
+        auto& bank = *m_Runs[index].Voices;
+        for (const auto& layer : bank.Layers)
+            m_Engine.Stop(layer.Voice);
+        bank.Busy = false;
+        m_Runs.erase(m_Runs.begin() + index);
+    }
+
     void MusicSetPlayer::EndRun(Run& run, uint64_t sync, const MusicFade& fade)
     {
         const auto fadeFrames = Frames(fade.Seconds / m_SecondsPerFrame);
         const auto end        = std::min(run.Release, Add(sync, fadeFrames));
-        if (end != run.Release)
+        // A fade still changes the gain when it ends exactly at the scheduled release.
+        if (sync < run.Release)
             for (const auto& layer : run.Voices->Layers)
-                m_Engine.ScheduleStop(layer.Voice, end, end > sync ? end - sync : 0, fade.Curve);
+                m_Engine.ScheduleStop(layer.Voice, end, end - sync, fade.Curve);
         run.End     = std::min(run.End, sync);
         run.Release = end;
         run.Cut     = true;
@@ -513,6 +525,7 @@ namespace Kans
                 for (const auto& layer : run.Voices->Layers)
                     m_Engine.Stop(layer.Voice);
                 run.Release = run.End = now;
+                run.Cut = true;
             }
             else
                 EndRun(run, now, {fadeSeconds});
@@ -538,9 +551,15 @@ namespace Kans
         RefreshTransport();
         const auto clock    = Heard();
         auto*      outgoing = At(clock);
-        if (m_PauseFrame || std::any_of(m_Runs.begin(), m_Runs.end(), [&](const Run& run) {
-                return run.Sync > clock && run.Sync < run.End;
-            }))
+        // A playlist entry prepared ahead of time must not postpone an explicit state change.
+        // Keep it until the new transition has been scheduled successfully.
+        const auto pending = std::find_if(m_Runs.begin(), m_Runs.end(), [&](const Run& run) {
+            return run.Sync > clock && run.Sync < run.End;
+        });
+        const auto upcoming = size_t(pending - m_Runs.begin());
+        if (m_PauseFrame || (pending != m_Runs.end() &&
+                             (!outgoing || !pending->Transition || pending->Via || pending->StateChange ||
+                              pending->Start <= Add(Earliest(), m_Engine.GetSampleRate() / 4))))
         {
             m_RequestedState = index;
             return true;
@@ -614,17 +633,13 @@ namespace Kans
             ++m_Revision;
             m_Engine.RecordMusicEvent(
                 AudioProfileEventType::TransitionScheduled, m_Runs[original].Voices->Layers.front().Voice, sync);
+            if (upcoming != original)
+                CancelRun(upcoming);
         }
         else
         {
             while (m_Runs.size() > original)
-            {
-                auto& bank = *m_Runs.back().Voices;
-                for (const auto& layer : bank.Layers)
-                    m_Engine.Stop(layer.Voice);
-                bank.Busy = false;
-                m_Runs.pop_back();
-            }
+                CancelRun(m_Runs.size() - 1);
         }
         m_Engine.EndMusicSchedule();
         return success;
@@ -656,7 +671,7 @@ namespace Kans
 
     bool MusicSetPlayer::TriggerStinger(std::string_view name)
     {
-        if (!GetData())
+        if (!GetData() || !m_OwnerActive)
             return false;
         const auto index = Named(GetData()->Stingers, name);
         if (index == SIZE_MAX)
@@ -776,7 +791,8 @@ namespace Kans
         m_Runs.erase(std::remove_if(m_Runs.begin(),
                                     m_Runs.end(),
                                     [&](const Run& run) {
-                                        if (heard < run.Release)
+                                        // A late update still needs the exit and playlist cursor, even after EOF.
+                                        if (heard < run.Release || (run.ContinuePlaylist && !run.Cut))
                                             return false;
                                         run.Voices->Busy = false;
                                         return true;
@@ -784,7 +800,7 @@ namespace Kans
                      m_Runs.end());
     }
 
-    void MusicSetPlayer::RefreshTransport()
+    void MusicSetPlayer::RefreshTransport(bool holdChanged)
     {
         if (m_Runs.empty())
             return;
@@ -792,13 +808,15 @@ namespace Kans
         const auto* current   = At(Heard());
         const auto& reference = current ? *current : m_Runs.front();
         const auto& bus       = m_Segments[reference.SegmentIndex].Bus;
-        const bool  busPaused = m_Engine.IsBusPaused(bus);
-        const bool  paused    = m_UserPaused || busPaused;
+        const bool  held      = m_UserPaused || !m_OwnerActive;
+        const bool  paused    = held || m_Engine.IsBusPaused(bus);
         const auto  shift     = [](uint64_t frame, uint64_t delay) { return Add(frame, delay); };
-        if (paused && !m_PauseFrame)
+        if (paused && (!m_PauseFrame || holdChanged))
         {
-            m_PauseFrame = m_Engine.GetClockFrames();
-            if (m_UserPaused && !busPaused)
+            if (!m_PauseFrame)
+                m_PauseFrame = m_Engine.GetClockFrames();
+            // Claim a bus-held pause too, so releasing the bus cannot restart a held player.
+            if (held)
                 for (auto& run : m_Runs)
                     if (run.Release > *m_PauseFrame)
                         for (const auto& layer : run.Voices->Layers)
@@ -817,6 +835,8 @@ namespace Kans
                 run.End       = shift(run.End, delay);
                 run.Release   = shift(run.Release, delay);
                 run.NextEvent = shift(run.NextEvent, delay);
+                if (run.NextSegment != SIZE_MAX)
+                    run.NextSync = shift(run.NextSync, delay);
                 for (const auto& layer : run.Voices->Layers)
                     m_Engine.UnPause(layer.Voice);
             }
@@ -824,6 +844,20 @@ namespace Kans
         }
         if (paused)
             return;
+        // Only one automatic successor is prepared. A rate change moves its parent's exit.
+        // Preserve the playlist choice and let Update schedule it again on the new grid.
+        if (m_Runs.size() >= 2)
+        {
+            const auto& next  = m_Runs.back();
+            auto&       prior = m_Runs[m_Runs.size() - 2];
+            if (next.Transition && !next.StateChange && !next.Via && !next.Cut && next.Start > now &&
+                prior.NextSegment == next.SegmentIndex && prior.End > now &&
+                prior.Rate != m_Engine.MusicBusRate(m_Segments[prior.SegmentIndex].Bus))
+            {
+                prior.ContinuePlaylist = true;
+                CancelRun(m_Runs.size() - 1);
+            }
+        }
         for (auto& run : m_Runs)
         {
             const auto rate = m_Engine.MusicBusRate(m_Segments[run.SegmentIndex].Bus);
@@ -847,6 +881,8 @@ namespace Kans
                 run.Offset           = position + std::max(0.0, cycles) * period;
                 run.Start            = now;
                 run.End              = logical;
+                if (run.NextSegment != SIZE_MAX)
+                    run.NextSync = remap(run.NextSync);
                 if (release != run.Release)
                     for (const auto& layer : run.Voices->Layers)
                         m_Engine.ScheduleStop(layer.Voice, release);
@@ -858,8 +894,17 @@ namespace Kans
 
     void MusicSetPlayer::SetPaused(bool paused)
     {
-        m_UserPaused = paused;
-        RefreshTransport();
+        const bool changed = std::exchange(m_UserPaused, paused) != paused;
+        RefreshTransport(changed);
+    }
+
+    void MusicSetPlayer::SetOwnerActive(bool active)
+    {
+        if (std::exchange(m_OwnerActive, active) == active)
+            return;
+        for (const auto& stinger : m_Stingers)
+            m_Engine.SetOwnerActive(stinger.Voice, active);
+        RefreshTransport(true);
     }
 
     bool MusicSetPlayer::SeekSeconds(double seconds)
@@ -884,7 +929,7 @@ namespace Kans
 
     void MusicSetPlayer::Update()
     {
-        if (!GetData() || m_Updating)
+        if (!GetData() || m_Updating || !m_OwnerActive)
             return;
         struct UpdateScope
         {
@@ -926,29 +971,54 @@ namespace Kans
         if (m_PauseFrame || m_Runs.empty())
             return;
         auto* current = At(double(heard));
-        if (!current || std::any_of(m_Runs.begin(), m_Runs.end(), [&](const Run& run) {
+        if (std::any_of(m_Runs.begin(), m_Runs.end(), [&](const Run& run) {
                 return run.Sync > heard && run.Sync < run.End;
             }))
             return;
-        if (m_RequestedState != SIZE_MAX)
+        if (current && m_RequestedState != SIZE_MAX)
         {
             const auto requested = std::exchange(m_RequestedState, SIZE_MAX);
-            if (SetState(GetData()->States[requested].Name) && requested != current->StateIndex)
+            if (requested != current->StateIndex && SetState(GetData()->States[requested].Name))
                 return;
         }
-        if (current->Via || m_Playlists[current->StateIndex].Segments.empty())
+        if (!current)
+            current = &m_Runs.back();
+        if (!current->ContinuePlaylist || current->Cut)
             return;
         const auto oldest = Earliest();
-        const auto ahead  = Add(oldest, m_Engine.GetSampleRate() / 4);
-        if (current->End < oldest || current->End > ahead)
+        if (current->End > Add(oldest, m_Engine.GetSampleRate()))
             return;
-        const auto next = Choose(current->StateIndex, current->SegmentIndex);
-        m_Engine.BeginMusicSchedule();
-        if (StartRun(next, current->StateIndex, current->End, m_Segments[next].Entry, false, {}))
+        // Prepare one successor. Keep the choice across retries when an overlapping tail
+        // still owns the bank. A hitch may have crossed several complete entries.
+        if (current->NextSegment == SIZE_MAX)
         {
+            current->NextSegment = Choose(current->StateIndex, current->SegmentIndex);
+            current->NextSync    = current->End;
+        }
+        auto offset = m_Segments[current->NextSegment].Entry;
+        while (current->NextSync < oldest)
+        {
+            const auto& next     = m_Segments[current->NextSegment];
+            const auto  step     = m_Engine.MusicBusRate(next.Bus) * m_SecondsPerFrame;
+            const auto  duration = Frames((next.Exit - next.Entry) / step);
+            const auto  late     = oldest - current->NextSync;
+            if (late < duration)
+            {
+                offset = next.Entry + late * step;
+                break;
+            }
+            current->NextSync += duration ? duration : 1;
+            current->NextSegment = Choose(current->StateIndex, current->NextSegment);
+            offset               = m_Segments[current->NextSegment].Entry;
+        }
+        const auto sync = oldest > current->NextSync ? oldest : current->NextSync;
+        m_Engine.BeginMusicSchedule();
+        if (StartRun(current->NextSegment, current->StateIndex, sync, offset, false, {}))
+        {
+            current->ContinuePlaylist = false;
             m_Runs.back().Transition = true;
             m_Engine.RecordMusicEvent(
-                AudioProfileEventType::TransitionScheduled, m_Runs.back().Voices->Layers.front().Voice, current->End);
+                AudioProfileEventType::TransitionScheduled, m_Runs.back().Voices->Layers.front().Voice, sync);
         }
         m_Engine.EndMusicSchedule();
     }

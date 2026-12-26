@@ -589,7 +589,18 @@ namespace Kans
                 read = count;
                 return MA_SUCCESS;
             }
-            uint64_t                        LoopStart = 0, LoopEnd = 0;
+            // The mixer and decoder each own a snapshot. Publish the cursor and both loop
+            // points together so a refill cannot combine two different regions.
+            struct StreamPosition
+            {
+                uint64_t Frame = 0, Begin = 0, End = 0;
+                bool operator==(const StreamPosition& other) const
+                {
+                    return Frame == other.Frame && Begin == other.Begin && End == other.End;
+                }
+            };
+            MixMailbox<StreamPosition> StreamSeek;
+            StreamPosition             DecoderPosition;
             uint64_t                        DecoderFrame = 0;
             uint64_t                        Capacity     = 0;
             std::vector<float>              PCM;
@@ -717,9 +728,22 @@ namespace Kans
                 return result;
             }
             std::atomic<uint64_t>           ReadFrame {0}, WriteFrame {0}, Cursor {0};
-            std::atomic<uint64_t>           RequestedSeek {0}, SeekRevision {0}, ReadyRevision {0};
+            std::atomic<uint64_t>           SeekRevision {0}, ReadyRevision {0};
             std::atomic<bool>               Eof {false};
             std::atomic<bool>               Producing {false};
+
+            // Called by the mixer, or by the control thread with this voice detached.
+            void SeekStream(uint64_t frame, uint64_t begin, uint64_t end)
+            {
+                if (end && frame >= end)
+                    frame = begin + (frame - end) % (end - begin);
+                if (frame == Cursor.load(std::memory_order_relaxed) && begin == StreamSeek.Published.Begin &&
+                    end == StreamSeek.Published.End)
+                    return;
+                Cursor.store(frame, std::memory_order_relaxed);
+                StreamSeek.Publish({frame, begin, end});
+                SeekRevision.fetch_add(1, std::memory_order_release);
+            }
 
             ma_result Init(ma_resource_manager* resources,
                            MemoryVFS&           vfs,
@@ -740,8 +764,6 @@ namespace Kans
                 Offline = offline;
                 Stream    = stream;
                 Info      = info;
-                LoopStart = loopStart;
-                LoopEnd   = loopEnd;
                 ma_result result;
                 if (Generator)
                 {
@@ -757,6 +779,8 @@ namespace Kans
                     DecoderReady = true;
                     Capacity     = streamBufferFrames ? streamBufferFrames : std::max(2048u, Info.SampleRate / 4);
                     PCM.resize(Capacity * Info.Channels);
+                    DecoderPosition = {0, loopStart, loopEnd};
+                    StreamSeek.Reset(DecoderPosition);
                     SeekRevision.store(1);
                 }
                 else
@@ -784,12 +808,7 @@ namespace Kans
                             return MA_SUCCESS;
                         if (!self.Stream)
                             return ma_data_source_seek_to_pcm_frame(&self.Data, frame);
-                        if (frame != self.Cursor.load(std::memory_order_relaxed))
-                        {
-                            self.Cursor.store(frame, std::memory_order_relaxed);
-                            self.RequestedSeek.store(frame, std::memory_order_relaxed);
-                            self.SeekRevision.fetch_add(1, std::memory_order_release);
-                        }
+                        self.SeekStream(frame, self.StreamSeek.Published.Begin, self.StreamSeek.Published.End);
                         return MA_SUCCESS;
                     },
                     [](ma_data_source* source,
@@ -850,7 +869,8 @@ namespace Kans
                 if (reset)
                 {
                     ReadFrame.store(write, std::memory_order_relaxed);
-                    const auto target = RequestedSeek.load(std::memory_order_relaxed);
+                    StreamSeek.Consume(DecoderPosition);
+                    const auto target = DecoderPosition.Frame;
                     Eof.store(ma_decoder_seek_to_pcm_frame(&Decoder, target) != MA_SUCCESS, std::memory_order_relaxed);
                     DecoderFrame = target;
                 }
@@ -859,19 +879,19 @@ namespace Kans
                     auto room = Capacity - (write - ReadFrame.load(std::memory_order_acquire));
                     while (room != 0 && (Offline || Producing.load(std::memory_order_relaxed)))
                     {
-                        if (LoopEnd != 0 && DecoderFrame == LoopEnd)
+                        if (DecoderPosition.End && DecoderFrame == DecoderPosition.End)
                         {
-                            if (ma_decoder_seek_to_pcm_frame(&Decoder, LoopStart) != MA_SUCCESS)
+                            if (ma_decoder_seek_to_pcm_frame(&Decoder, DecoderPosition.Begin) != MA_SUCCESS)
                             {
                                 Eof.store(true, std::memory_order_release);
                                 break;
                             }
-                            DecoderFrame = LoopStart;
+                            DecoderFrame = DecoderPosition.Begin;
                         }
                         const auto offset = write % Capacity;
                         auto       count  = std::min(room, Capacity - offset);
-                        if (LoopEnd != 0)
-                            count = std::min(count, LoopEnd - DecoderFrame);
+                        if (DecoderPosition.End && count > DecoderPosition.End - DecoderFrame)
+                            count = DecoderPosition.End - DecoderFrame;
                         ma_uint64  read = 0;
                         const auto result =
                             ma_decoder_read_pcm_frames(&Decoder, PCM.data() + offset * Info.Channels, count, &read);
@@ -919,8 +939,9 @@ namespace Kans
                         samples + first * Info.Channels, PCM.data(), (read - first) * Info.Channels * sizeof(float));
                 }
                 const auto next = Cursor.load(std::memory_order_relaxed) + read;
-                Cursor.store(LoopEnd == 0 || next < LoopEnd ? next :
-                                                              LoopStart + (next - LoopEnd) % (LoopEnd - LoopStart),
+                const auto& loop = StreamSeek.Published;
+                Cursor.store(!loop.End || next < loop.End ? next :
+                                                           loop.Begin + (next - loop.End) % (loop.End - loop.Begin),
                              std::memory_order_relaxed);
                 ReadFrame.store(start + read, std::memory_order_release);
                 return MA_SUCCESS;
@@ -1013,6 +1034,7 @@ namespace Kans
                 SteamAudioVoice                                Binaural;
                 uint32_t                                       BinauralTail = 0;
                 std::atomic<bool>                              BinauralBuffered {false}, ResetBinauralPending {false};
+                std::atomic<bool>                              OutputConsumed {false};
 
                 void SetSpatialTarget()
                 {
@@ -1307,6 +1329,23 @@ namespace Kans
                     }
                 }
 
+                bool LastFrameMixed() const
+                {
+                    // A pull ending exactly at EOF does not give miniaudio a chance to read zero frames.
+                    // Only the mixer can see whether the decoder's last read is still waiting in its cache.
+                    if (processingCacheFramesRemaining || Owner->Source->Generator || ma_sound_is_looping(this))
+                        return false;
+                    ma_uint64 cursor = 0;
+                    if (ma_data_source_get_cursor_in_pcm_frames(pDataSource, &cursor) != MA_SUCCESS ||
+                        cursor < Owner->Info.LengthFrames)
+                        return false;
+                    ma_uint64 required = 0;
+                    return engineNode.isPitchDisabled ||
+                           (ma_resampler_get_required_input_frame_count(&engineNode.resampler, 1, &required) ==
+                                MA_SUCCESS &&
+                            required != 0);
+                }
+
                 static void
                 Process(ma_node* node, const float** in, ma_uint32* inCount, float** out, ma_uint32* outCount)
                 {
@@ -1321,12 +1360,23 @@ namespace Kans
                     self.PitchMailbox.Consume(self.Pitch);
                     if (self.Pitch.Driven && !voice.Source->Generator)
                         self.engineNode.isPitchDisabled = false;
-                    if (voice.Timed.load(std::memory_order_relaxed))
+                    const bool timed   = voice.Timed.load(std::memory_order_relaxed);
+                    const auto pending = voice.PendingSeek.exchange(NoFrame);
+                    if (pending != NoFrame)
                     {
-                        const auto pending = voice.PendingSeek.exchange(NoFrame);
-                        if (pending != NoFrame)
-                            self.Seek(pending);
-                        else if (self.ResumeAt != NoFrame && self.Next > self.ResumeAt)
+                        // Discard both the decoder's prefetched block and the old interpolation pair.
+                        self.Seek(pending);
+                        if (!timed)
+                        {
+                            // A start offset on a fresh voice still has the normal resampler startup delay.
+                            if (!self.HasMixed)
+                                ma_resampler_reset(&self.engineNode.resampler);
+                            ma_node_set_time(node, pending);
+                        }
+                    }
+                    if (timed)
+                    {
+                        if (pending == NoFrame && self.ResumeAt != NoFrame && self.Next > self.ResumeAt)
                             self.Seek(self.ResumeTransport.Position(static_cast<double>(self.Next),
                                                                     voice.StreamDelay.load()));
                         self.ResumeAt = NoFrame;
@@ -1375,6 +1425,8 @@ namespace Kans
                         self.ProcessPitch(node, in, inCount, out, outCount);
                     else
                         self.ProcessNative(node, in, inCount, out, outCount);
+                    if (*outCount && *outCount == requested && self.LastFrameMixed())
+                        self.OutputConsumed.store(true, std::memory_order_release);
                     if (*outCount < requested && voice.Source->Stream && !self.BinauralTail && !ma_sound_at_end(&self))
                     {
                         const auto missing = requested - *outCount;
@@ -1401,10 +1453,8 @@ namespace Kans
                         gainer.t                         = nativeSmoothFrames;
                     }
                     if (voice.Desc.Spatial)
-                    {
                         self.ProcessSpatial(out[0], *outCount, requested, channels);
-                        self.HasMixed |= *outCount != 0;
-                    }
+                    self.HasMixed |= *outCount != 0;
                     if (self.ResumeRemaining || self.Envelope.Out || self.Envelope.In.From != 1 ||
                         self.Envelope.In.To != 1 || self.Envelope.User.From != 1 || self.Envelope.User.To != 1)
                         for (uint32_t i = 0; i < *outCount; ++i)
@@ -1437,16 +1487,59 @@ namespace Kans
                     static_cast<ma_linear_resampler*>(engineNode.resampler.pBackend)->inTimeInt = 2;
                 }
 
-                void Seek(double position)
+                ma_result Seek(double position)
                 {
+                    const auto frame  = static_cast<uint64_t>(position);
+                    const auto result = ma_data_source_seek_to_pcm_frame(pDataSource, frame);
+                    if (result != MA_SUCCESS)
+                        return result;
+                    OutputConsumed.store(false, std::memory_order_release);
                     ResetBinaural();
-                    const auto frame = static_cast<uint64_t>(position);
-                    ma_data_source_seek_to_pcm_frame(pDataSource, frame);
                     processingCacheFramesRemaining = 0;
                     ResetResampler();
                     auto& resampler      = *static_cast<ma_linear_resampler*>(engineNode.resampler.pBackend);
                     FractionalSeek       = position != frame;
                     resampler.inTimeFrac = static_cast<ma_uint32>((position - frame) * resampler.config.sampleRateOut);
+                    return MA_SUCCESS;
+                }
+
+                double NextSourcePosition(ma_uint64 cursor) const
+                {
+                    if (seekTarget != NoFrame)
+                        return double(seekTarget);
+                    double position = double(cursor) - processingCacheFramesRemaining;
+                    if (!engineNode.isPitchDisabled && ma_node_get_time(this) != 0)
+                    {
+                        const auto& phase = *static_cast<const ma_linear_resampler*>(engineNode.resampler.pBackend);
+                        position += double(phase.inTimeInt) - 2 + double(phase.inTimeFrac) / phase.config.sampleRateOut;
+                    }
+                    return position;
+                }
+
+                ma_result PrepareLoop(uint64_t begin, uint64_t end)
+                {
+                    if (const auto pending = Owner->PendingSeek.load(); pending != NoFrame)
+                    {
+                        if (pending >= end)
+                            Owner->PendingSeek.store(begin + (pending - end) % (end - begin));
+                        return MA_SUCCESS;
+                    }
+                    ma_uint64 cursor = 0;
+                    const auto result = ma_sound_get_cursor_in_pcm_frames(this, &cursor);
+                    if (result != MA_SUCCESS || cursor <= end)
+                        return result;
+
+                    // Keep the intro, interpolation phase and spatial history up to the first wrap.
+                    const auto outro = cursor - end;
+                    if (outro <= processingCacheFramesRemaining)
+                    {
+                        const auto seek = ma_data_source_seek_to_pcm_frame(pDataSource, begin);
+                        if (seek == MA_SUCCESS)
+                            processingCacheFramesRemaining -= static_cast<ma_uint32>(outro);
+                        return seek;
+                    }
+                    // The outro is already playing. Continue at its equivalent loop position.
+                    return Seek(WrapPosition(NextSourcePosition(cursor), begin, end, true));
                 }
             };
 
@@ -1734,14 +1827,18 @@ namespace Kans
                 float                  Clear = 1;
             } Acoustics;
             uint64_t                 PausedAt = NoFrame, RemainingStart = 0, RemainingStop = NoFrame;
-            bool                               Initialized = false, Scheduled = false, BusHeld = false;
+            bool                               Initialized = false, Scheduled = false;
+            bool                               OwnerActive = true, PolicyHeld = false;
             ~Voice() { if (Initialized) ma_sound_uninit(&Sound); }
 
             const Transport& Current() const { return History.back(); }
 
+            bool ShouldPause(const AudioEngine& engine) const { return !OwnerActive || engine.IsBusPaused(Desc.Bus); }
+
             bool NativeEnded() const
             {
-                return ma_sound_at_end(&Sound) && !Sound.BinauralBuffered.load(std::memory_order_acquire);
+                return (ma_sound_at_end(&Sound) || Sound.OutputConsumed.load(std::memory_order_acquire)) &&
+                       PendingSeek.load() == NoFrame && !Sound.BinauralBuffered.load(std::memory_order_acquire);
             }
 
             bool Ended(double clock) const
@@ -1843,8 +1940,6 @@ namespace Kans
             {
                 ma_sound_stop(&sound);
                 ma_sound_start(&sound);
-                if (voice->Timed.load(std::memory_order_relaxed))
-                    sound.Seek(0);
             }
             ma_sound_set_start_time_in_pcm_frames(&sound, state.Start);
             ma_sound_set_stop_time_in_pcm_frames(&sound, state.Stop);
@@ -3155,7 +3250,7 @@ namespace Kans
         config.flags |= MA_SOUND_FLAG_NO_DEFAULT_ATTACHMENT;
         if (!voice.Desc.Spatial)
             config.flags |= MA_SOUND_FLAG_NO_SPATIALIZATION;
-        if (voice.Desc.Loop && !(voice.Source->Stream && loopEnd != 0))
+        if (voice.Desc.Loop && !voice.Source->Stream)
             config.flags |= MA_SOUND_FLAG_LOOPING;
         if (loopEnd != 0 && !voice.Source->Stream && !voice.Source->Generator)
         {
@@ -3678,14 +3773,7 @@ namespace Kans
                 auto&     node   = v.Sound;
                 ma_uint64 cursor = 0;
                 ma_sound_get_cursor_in_pcm_frames(&node, &cursor);
-                double position = double(cursor) - node.processingCacheFramesRemaining;
-                if (!node.engineNode.isPitchDisabled && ma_node_get_time(&node) != 0)
-                {
-                    const auto& phase = *static_cast<const ma_linear_resampler*>(node.engineNode.resampler.pBackend);
-                    position += double(phase.inTimeInt) - 2 + double(phase.inTimeFrac) / phase.config.sampleRateOut;
-                }
-                if (node.seekTarget != NoFrame)
-                    position = double(node.seekTarget);
+                double position = node.NextSourcePosition(cursor);
                 if (position < 0 && v.Desc.Loop && cursor >= v.Current().LoopBegin)
                     position += double(v.Current().LoopEnd - v.Current().LoopBegin);
                 states.push_back({&v,
@@ -3696,7 +3784,7 @@ namespace Kans
                                   ma_node_get_time(&node),
                                   ma_node_get_state(&node),
                                   v.Attached,
-                                  ma_sound_at_end(&node) != MA_FALSE,
+                                  ma_sound_at_end(&node) != MA_FALSE || v.NativeEnded(),
                                   node.engineNode.isPitchDisabled != MA_FALSE});
             }
         for (auto& [id, sound] : p.Sounds)
@@ -3923,7 +4011,7 @@ namespace Kans
                 p.UpdateVoiceSends(voice);
             ++p.Stats.AllocatedVoices;
             const bool active = voice.Active(now);
-            if ((active || voice.BusHeld) && !voice.Stolen && !voice.Desc.ConcurrencyGroup.empty())
+            if ((active || voice.PolicyHeld) && !voice.Stolen && !voice.Desc.ConcurrencyGroup.empty())
                 if (auto group = p.Stats.GroupActiveCounts.find(voice.Desc.ConcurrencyGroup);
                     group != p.Stats.GroupActiveCounts.end())
                     ++group->second;
@@ -4075,7 +4163,7 @@ namespace Kans
             row.Spatializer      = p.Spatializer(voice);
             row.SpatialBlend     = voice.Desc.SpatialBlend;
             row.HRTFFallback     = p.HRTFFallback(voice);
-            if (voice.BusHeld)
+            if (voice.PolicyHeld && voice.OwnerActive)
             {
                 row.State  = AudioVoiceState::HeldByGamePause;
                 row.Reason = AudioVoiceReason::PausedBus;
@@ -4174,7 +4262,7 @@ namespace Kans
         const auto now = GetClockFrames();
         return static_cast<uint32_t>(std::count_if(m_Impl->Slots.begin(), m_Impl->Slots.end(), [&](const auto& slot) {
             return slot.Value && slot.Value->EventGroup == id && !slot.Value->Stolen &&
-                   (slot.Value->BusHeld || slot.Value->Active(now));
+                   (slot.Value->PolicyHeld || slot.Value->Active(now));
         }));
     }
 
@@ -4419,17 +4507,35 @@ namespace Kans
                 RefreshBusPolicy({i, slot.Generation});
     }
 
+    void AudioEngine::ReleaseEmitter(AudioVoiceHandle handle)
+    {
+        // Audible one-shots finish at the last emitter position. Loops and inactive
+        // emitters would otherwise keep a voice that can never finish on its own.
+        if (const auto* voice = m_Impl->Find(handle); voice && (voice->Desc.Loop || !voice->OwnerActive))
+            DestroyVoice(handle);
+    }
+
+    void AudioEngine::SetOwnerActive(AudioVoiceHandle handle, bool active)
+    {
+        if (auto* voice = m_Impl->Find(handle); voice && voice->OwnerActive != active)
+        {
+            voice->OwnerActive = active;
+            RefreshBusPolicy(handle);
+        }
+    }
+
     void AudioEngine::RefreshBusPolicy(AudioVoiceHandle handle)
     {
         auto&      voice = *m_Impl->Find(handle);
-        const bool held  = IsBusPaused(voice.Desc.Bus);
+        const bool held  = voice.ShouldPause(*this);
+        // Only a pause applied here can resume automatically. An explicit Pause clears PolicyHeld.
         if (held && voice.Active(GetClockFrames()))
         {
             Pause(handle);
-            voice.BusHeld = true;
+            voice.PolicyHeld = true;
         }
         ApplyVoicePitch(handle, true);
-        if (!held && voice.BusHeld)
+        if (!held && voice.PolicyHeld)
             Play(handle);
     }
 
@@ -4814,7 +4920,8 @@ namespace Kans
         {
             voice->History.resize(1);
             voice->History.front() = transport;
-            voice->Virtual = voice->Stolen = voice->Scheduled = voice->BusHeld = false;
+            voice->Virtual = voice->Stolen = voice->Scheduled = voice->PolicyHeld = false;
+            voice->OwnerActive = true;
             voice->PausedAt = voice->PinnedStart = NoFrame;
             voice->Timed.store(false);
             voice->PendingSeek.store(NoFrame);
@@ -4860,8 +4967,8 @@ namespace Kans
                                     stream,
                                     GetMode() == AudioOutputMode::Offline,
                                     info,
-                                    loopStart,
-                                    loopEnd,
+                                    transport.Loop ? transport.LoopBegin : 0,
+                                    transport.Loop ? transport.LoopEnd : 0,
                                     sound ? sound->ChannelMap.data() : generatorMap.data(),
                                     m_Impl->Engine.listeners[0].config.pChannelMapOut,
                                     GetChannels(),
@@ -4976,8 +5083,9 @@ namespace Kans
             voice->EventAttenuationAsset = eventAttenuation;
             SetVoiceAttenuationAsset(handle, assets, attenuationOverride);
         }
-        if (desc.Loop)
-            SetLoopRegion(handle, clip->GetData().LoopBegin, clip->GetData().LoopEnd);
+        const auto& data = clip->GetData();
+        if (data.LoopBegin != 0 || data.LoopEnd != voice->Info.LengthFrames)
+            SetLoopRegion(handle, data.LoopBegin, data.LoopEnd);
         if (startOffsetSeconds > 0 && voice->Info.LengthFrames > 0)
         {
             // Keep an out-of-range offset on a playable source frame, including an authored loop region.
@@ -5098,14 +5206,14 @@ namespace Kans
                 {
                     const auto& slot = p.Slots[i];
                     if (!slot.Value || i == handle.Index || slot.Value->Stolen || !belongs(*slot.Value) ||
-                        (!slot.Value->BusHeld && !slot.Value->Active(now)) ||
+                        (!slot.Value->PolicyHeld && !slot.Value->Active(now)) ||
                         std::any_of(victims.begin(), victims.end(), [i](const auto& v) { return v.Handle.Index == i; }))
                         continue;
                     ++count;
                     const auto& member = *slot.Value;
                     float       score  = 0;
                     if (definition.Rule == AudioConcurrencyRule::StopQuietest)
-                        score = member.BusHeld ? 0 : p.Audibility(member, now);
+                        score = member.PolicyHeld ? 0 : p.Audibility(member, now);
                     else if (definition.Rule == AudioConcurrencyRule::StopLowestPriority)
                         score = member.Desc.Priority;
                     if (score < worst || (score == worst && member.PlayOrder < oldest))
@@ -5186,9 +5294,9 @@ namespace Kans
             const bool ended = voice->Ended(static_cast<double>(now)) || voice->NativeEnded();
             if (voice->Active(now) && !voice->Stolen)
                 return true;
-            if (voice->BusHeld && IsBusPaused(voice->Desc.Bus))
+            if (voice->PolicyHeld && voice->ShouldPause(*this))
                 return true;
-            if (!std::exchange(voice->BusHeld, false) && !AdmitVoice(handle, now))
+            if (!std::exchange(voice->PolicyHeld, false) && !AdmitVoice(handle, now))
             {
                 if (rejectedByLimit)
                     *rejectedByLimit = true;
@@ -5199,6 +5307,14 @@ namespace Kans
                 m_Impl->ObserveVoice(*voice, now, GetPlaybackClockFrames());
                 m_Impl->ProfileStop(*voice, now);
                 state.Source = 0;
+                // The native node can still be started until its next pull. All real voices
+                // rewind on the mixer, including ordinary voices with only a scheduled stop.
+                if (!voice->Virtual)
+                {
+                    if (!voice->Scheduled)
+                        ma_sound_stop(&voice->Sound);
+                    voice->PendingSeek.store(0);
+                }
             }
             else
                 state.Source = state.Position(static_cast<double>(now), voice->StreamDelay.load());
@@ -5227,10 +5343,10 @@ namespace Kans
                 voice->PinnedStart = NoFrame;
             }
             voice->Record(state, GetPlaybackClockFrames());
-            if (IsBusPaused(voice->Desc.Bus))
+            if (voice->ShouldPause(*this))
             {
                 Pause(handle);
-                voice->BusHeld = true;
+                voice->PolicyHeld = true;
                 return true;
             }
             if (!voice->Protected(now))
@@ -5369,11 +5485,11 @@ namespace Kans
         if (voice->Source->Stream && !voice->Source->Offline)
             m_Impl->WakeStreams();
         voice->Record(state, GetPlaybackClockFrames());
-        if (IsBusPaused(voice->Desc.Bus))
+        if (voice->ShouldPause(*this))
         {
             voice->Scheduled = true;
             Pause(handle);
-            voice->BusHeld = true;
+            voice->PolicyHeld = true;
         }
         else
             m_Impl->Queue(*voice);
@@ -5544,7 +5660,7 @@ namespace Kans
             m_Impl->CountReal(*voice, false);
             m_Impl->SetStreamActive(*voice, false);
             voice->PinnedStart = NoFrame;
-            voice->BusHeld     = false;
+            voice->PolicyHeld = false;
             voice->PausedAt = NoFrame;
             auto state      = voice->Current();
             state.Frame     = GetClockFrames();
@@ -5555,21 +5671,18 @@ namespace Kans
             {
                 voice->Envelope.In = {};
                 voice->Envelope.Out.reset();
+            }
+            if (!voice->Source->Generator)
                 voice->PendingSeek.store(0);
-            }
-            else
-            {
-                ma_sound_seek_to_pcm_frame(&voice->Sound, 0);
-                if (voice->HasHRTFEffect)
-                    voice->Sound.ResetBinauralPending.store(true, std::memory_order_release);
-            }
+            if (voice->HasHRTFEffect)
+                voice->Sound.ResetBinauralPending.store(true, std::memory_order_release);
         }
     }
     void AudioEngine::Pause(AudioVoiceHandle handle)
     {
         if (auto* voice = m_Impl->Find(handle))
         {
-            voice->BusHeld   = false;
+            voice->PolicyHeld = false;
             auto       state = voice->Current();
             const auto now   = GetClockFrames();
             if (state.Start == NoFrame || state.Stop <= now)
@@ -5666,15 +5779,40 @@ namespace Kans
     {
         if (auto* voice = m_Impl->Find(handle); voice && !voice->Source->Generator && voice->Desc.Loop != looping)
         {
+            auto state = voice->Current();
+            auto& source = *voice->Source;
+            const bool prepare = looping && !voice->Virtual && state.LoopEnd < state.Length;
+            const bool detach = prepare || source.Stream;
+            const bool reattach = detach && voice->Attached;
+            if (detach)
+                m_Impl->Detach(*voice);
+            if (prepare)
+            {
+                if (const auto result = voice->Sound.PrepareLoop(state.LoopBegin, state.LoopEnd); result != MA_SUCCESS)
+                {
+                    if (reattach)
+                        m_Impl->Attach(*voice);
+                    Warn(Error("Enable audio loop", result));
+                    return;
+                }
+            }
             voice->Desc.Loop = looping;
-            ma_sound_set_looping(&voice->Sound, looping);
-            auto state   = voice->Current();
+            if (source.Stream)
+            {
+                source.SeekStream(source.Cursor.load(), looping ? state.LoopBegin : 0, looping ? state.LoopEnd : 0);
+                if (!source.Offline)
+                    m_Impl->WakeStreams();
+            }
+            else
+                ma_sound_set_looping(&voice->Sound, looping);
             state.Frame  = GetClockFrames();
             state.Source          = state.Position(static_cast<double>(state.Frame), voice->StreamDelay.load());
             state.StreamDelayBase = voice->StreamDelay.load();
             state.Start  = std::max(state.Start, state.Frame);
             state.Loop   = looping;
             voice->Record(state, GetPlaybackClockFrames());
+            if (reattach)
+                m_Impl->Attach(*voice);
         }
     }
     void AudioEngine::SeekFrames(AudioVoiceHandle handle, uint64_t frame)
@@ -5689,13 +5827,22 @@ namespace Kans
             const bool binaural = voice->HasHRTFEffect && m_Impl->Spatializer(*voice) == AudioSpatializer::HRTF &&
                                   voice->Desc.SpatialBlend > 0 &&
                                   m_Impl->HRTFFallback(*voice) == AudioHRTFFallback::None;
-            const bool prepare  = (streamingDevice || binaural) && !voice->Virtual;
+            // An exhausted node may already be stopped. It cannot consume a queued seek until
+            // Play starts it again, and the native start would first rewind a stale end flag.
+            const bool ended   = voice->Ended(double(GetClockFrames())) ||
+                                 (state.Start == NoFrame && ma_sound_at_end(&voice->Sound));
+            const bool prepare = (streamingDevice || binaural || ended) && !voice->Virtual;
+            if (ended)
+            {
+                state.Start = state.Stop = NoFrame;
+                m_Impl->CountReal(*voice, false);
+            }
             if (prepare)
             {
                 const bool attached = voice->Attached;
                 m_Impl->CancelSchedule(*voice);
                 m_Impl->Detach(*voice);
-                if (voice->Scheduled)
+                if (voice->Scheduled || ended)
                     ma_sound_stop(&voice->Sound);
                 voice->PendingSeek.store(NoFrame);
                 voice->Sound.seekTarget = NoFrame;
@@ -5714,12 +5861,10 @@ namespace Kans
             voice->Record(state, GetPlaybackClockFrames());
             if (voice->Virtual)
                 return;
-            if (prepare && voice->Scheduled)
+            if (prepare && voice->Scheduled && !ended)
                 m_Impl->Queue(*voice);
-            else if (!prepare && voice->Timed.load())
-                voice->PendingSeek.store(frame);
             else if (!prepare)
-                ma_sound_seek_to_pcm_frame(&voice->Sound, frame);
+                voice->PendingSeek.store(frame);
         }
     }
     void AudioEngine::SeekSeconds(AudioVoiceHandle handle, double seconds)
@@ -5776,19 +5921,27 @@ namespace Kans
             const auto end = endFrame == 0 ? length : std::min(endFrame, length);
             if (beginFrame < end)
             {
-                // Detaching waits for a current mixer read; only this source owns the loop points, not the stream worker.
+                // Detach before changing the mixer's cursor or the decoder's prefetch region.
                 const bool attached = voice->Attached;
                 m_Impl->Detach(*voice);
-                ma_data_source_set_loop_point_in_pcm_frames(ma_sound_get_data_source(&voice->Sound), beginFrame, end);
-                ma_uint64 cursor = 0;
-                ma_sound_get_cursor_in_pcm_frames(&voice->Sound, &cursor);
-                // A shortened loop may put the prefetched source cursor beyond its new end.
-                // Queue a public seek so that only the current processing block can retain old loop samples.
-                if (ma_sound_is_looping(&voice->Sound) && cursor >= end)
+                auto& source = *voice->Source;
+                auto  result = MA_SUCCESS;
+                if (voice->Desc.Loop && !voice->Virtual)
+                    result = voice->Sound.PrepareLoop(beginFrame, end);
+                if (result == MA_SUCCESS && !source.Stream)
+                    result = ma_data_source_set_loop_point_in_pcm_frames(&source, beginFrame, end);
+                if (result != MA_SUCCESS)
                 {
-                    if (voice->HasHRTFEffect)
-                        voice->Sound.ResetBinaural();
-                    ma_sound_seek_to_pcm_frame(&voice->Sound, beginFrame);
+                    if (attached)
+                        m_Impl->Attach(*voice);
+                    Warn(Error("Set audio loop points", result));
+                    return;
+                }
+                if (source.Stream && voice->Desc.Loop)
+                {
+                    source.SeekStream(GetCursorFrames(handle), beginFrame, end);
+                    if (!source.Offline && attached)
+                        m_Impl->WakeStreams();
                 }
                 if (attached)
                     m_Impl->Attach(*voice);

@@ -26,6 +26,8 @@ namespace Kans
         std::vector<AssetID> GetTriggeredEvents() const;
         // Drops the selection, cooldown and statistics kept for `event` (playing instances continue).
         void Forget(AssetID event);
+        // End a play session. Keep engine statistics and the editor's independent preview IDs.
+        void ResetGameplayHistory();
         // Reseed per-event RNGs for their next draw. Existing selection and cooldown state are preserved.
         void SetSeed(uint64_t seed);
 
@@ -53,7 +55,7 @@ namespace Kans
             std::vector<uint8_t>       Excluded;
             std::optional<size_t>      LastShuffled;
             size_t                     Next = 0, Remaining = 0, HistoryHead = 0, HistorySize = 0;
-            bool                       Valid = false;
+            bool                       Valid = false, Gameplay = false;
 
             void   Update(Ref<const AudioEventAsset> event);
             size_t Pick();

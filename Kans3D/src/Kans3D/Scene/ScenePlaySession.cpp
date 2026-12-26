@@ -722,7 +722,10 @@ namespace Kans
         scene.EndSceneEntities();
         OmitSurvivors(scene, loaded);
         scene.SetTimeScale(1);
-        scene.OnRuntimeResume();
+        if (m_State == State::Paused)
+            scene.OnRuntimePause();
+        else
+            scene.OnRuntimeResume();
         scene.m_PhysicsSingleStep = false;
         scene.ScriptLines.clear();
         scene.GetDebugDraw().BeginFrame();

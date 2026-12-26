@@ -950,6 +950,17 @@ namespace Kans
                 DestroyEntity(value);
         if (auto* script = m_Registry.try_get<NativeScriptComponent>(handle))
             script->DestroyInstance();
+        if (!m_EntityAudioEvents.empty())
+        {
+            const auto removed = std::remove_if(
+                m_EntityAudioEvents.begin(), m_EntityAudioEvents.end(), [&](const EntityAudioEvent& instance) {
+                    if (instance.Emitter != handle)
+                        return false;
+                    m_AudioEngine->ReleaseEmitter(instance.Voice);
+                    return true;
+                });
+            m_EntityAudioEvents.erase(removed, m_EntityAudioEvents.end());
+        }
         DirtyBounds(entity);
         m_RenderWorld->Dirty(entity);
         m_DirtyPrefabs.erase(entity);

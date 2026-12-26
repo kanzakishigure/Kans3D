@@ -48,6 +48,19 @@ namespace Kans
 
     void AudioEventPlayer::Clear() { m_Events.clear(); }
 
+    void AudioEventPlayer::ResetGameplayHistory()
+    {
+        for (auto& [id, state] : m_Events)
+        {
+            if (!state.Gameplay)
+                continue;
+            state.Event.reset(); // State::Update initializes all selection modes on the next trigger.
+            state.LastTrigger.reset();
+            state.Rng.seed(m_Seed);
+            state.Gameplay = false;
+        }
+    }
+
     void AudioEventPlayer::State::Update(Ref<const AudioEventAsset> event)
     {
         const auto& data     = event->GetData();
@@ -159,6 +172,7 @@ namespace Kans
         if (!m_Engine.IsInitialized() || !event.IsValid())
             return {};
         auto& state = StateOf(event);
+        state.Gameplay = true;
         ++state.Stats.TotalTriggers;
         if (!ValidParams(params))
             return {};
