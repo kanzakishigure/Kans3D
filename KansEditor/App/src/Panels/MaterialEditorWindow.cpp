@@ -1,4 +1,5 @@
 #include "MaterialEditorWindow.h"
+#include "KansEditorCore/UI/SourceBuild.h"
 #include "UI/EditorIcons.h"
 
 namespace Kans
@@ -44,6 +45,8 @@ namespace Kans
 
     void MaterialEditorWindow::Bind(EditorAssetImportService* service)
     {
+        if (!service || m_Service != service)
+            m_Background.clear();
         m_Service = service;
         KANS_EACH_DOCUMENT(document.Bind(service));
     }
@@ -81,7 +84,28 @@ namespace Kans
         auto document = std::make_unique<MaterialEditorPanel>();
         Apply(*document);
         document->Open(file);
+        auto found = m_Background.find(CanonicalFile(file));
+        if (found != m_Background.end() && document->GetStatus().empty())
+        {
+            auto& saved = found->second;
+            if (!saved.Current.empty() && (saved.Dirty() || saved.Disk == document->ToolDocument().Disk))
+            {
+                document->ToolDocument() = std::move(saved);
+                document->ApplySnapshot();
+            }
+            m_Background.erase(found);
+        }
         return static_cast<MaterialEditorPanel&>(m_Window.Open(std::move(document)));
+    }
+
+    AssetDocument* MaterialEditorWindow::ToolDocument(const std::filesystem::path& file, bool editing)
+    {
+        if (auto* panel = Find(file))
+            return &panel->ToolDocument();
+        if (editing)
+            return &m_Background[file];
+        const auto found = m_Background.find(file);
+        return found == m_Background.end() ? nullptr : &found->second;
     }
 
     std::optional<std::string> MaterialEditorWindow::Create(const std::filesystem::path& directory,

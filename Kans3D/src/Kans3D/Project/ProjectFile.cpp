@@ -12,6 +12,42 @@ namespace Kans
     namespace fs = std::filesystem;
     namespace
     {
+        std::optional<AssetError> IgnoreProjectLock(const fs::path& root)
+        {
+            const auto      file = root / ".gitignore";
+            std::error_code ec;
+            const auto      status = fs::symlink_status(file, ec);
+            if (status.type() == fs::file_type::not_found)
+            {
+                const std::string rule    = ".kans-project.lock\n";
+                const auto*       first   = reinterpret_cast<const std::byte*>(rule.data());
+                auto              written = WriteProductFile(file, {first, first + rule.size()});
+                if (auto* error = std::get_if<AssetError>(&written))
+                    return *error;
+                return {};
+            }
+            if (ec || !fs::is_regular_file(status))
+                return ProjectYaml::Error(AssetErrorCode::IoError, file, ec ? ec.message() : "Expected a regular file");
+            std::ifstream input(file, std::ios::binary);
+            std::string   line;
+            while (std::getline(input, line))
+            {
+                if (!line.empty() && line.back() == '\r')
+                    line.pop_back();
+                if (line == ".kans-project.lock" || line == "/.kans-project.lock")
+                    return {};
+            }
+            if (!input.eof() || input.bad())
+                return ProjectYaml::Error(AssetErrorCode::IoError, file, "Cannot read ignore rules");
+            input.close();
+            std::ofstream output(file, std::ios::app | std::ios::binary);
+            output << "\n.kans-project.lock\n";
+            output.close();
+            if (!output)
+                return ProjectYaml::Error(AssetErrorCode::IoError, file, "Cannot add the project lock to ignore rules");
+            return {};
+        }
+
         // Treat Windows separators/drive roots consistently even when reading a project on Linux.
         bool RelativePath(const fs::path& path)
         {
@@ -293,6 +329,9 @@ namespace Kans
             out << YAML::EndMap;
         }
         out << YAML::EndMap;
+        if (mode == ProjectFileMode::Create)
+            if (auto error = IgnoreProjectLock(kproj.parent_path()))
+                return error;
         return ProjectYaml::Save(kproj, out, mode == ProjectFileMode::Create);
     }
 
@@ -422,7 +461,10 @@ namespace Kans
             if (copied != renamed)
                 fs::rename(copied, renamed);
             project.Name = name;
-            if (auto error = SaveProjectFile(renamed, project))
+            auto error   = IgnoreProjectLock(target);
+            if (!error)
+                error = SaveProjectFile(renamed, project);
+            if (error)
             {
                 if (created)
                 {

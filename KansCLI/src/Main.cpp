@@ -161,6 +161,14 @@ namespace Kans::CLI
                     for (const auto& entry : SceneOperations::Catalog())
                         if (entry.at("name") == operation && entry.at("access") == "run" && Access != OperationAccess::Run)
                             throw std::invalid_argument(operation + " requires --access run");
+                    if (operation == "capture" && args.contains("asset"))
+                    {
+                        const auto path = fs::absolute(fs::u8path(args.value("out", "material.png")));
+                        args["out"] = path.generic_u8string();
+                        if (Link)
+                            return Link->Call(operation, args, Access == OperationAccess::Read);
+                        return Local->Invoke(tool, {{"name", operation}, {"args", args}});
+                    }
                     if (operation == "capture" && (!Link || args.contains("size") || args.contains("out") ||
                                                    args.contains("strictRayMaterials") || args.contains("times")))
                     {

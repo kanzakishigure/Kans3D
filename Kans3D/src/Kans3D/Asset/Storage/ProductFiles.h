@@ -11,7 +11,8 @@ namespace Kans
         ~ProductStoreLock();
         ProductStoreLock(const ProductStoreLock&)                                                   = delete;
         ProductStoreLock&                                        operator=(const ProductStoreLock&) = delete;
-        static std::variant<Scope<ProductStoreLock>, AssetError> Acquire(const std::filesystem::path& file);
+        static std::variant<Scope<ProductStoreLock>, AssetError> Acquire(const std::filesystem::path& file,
+                                                                         bool* inUse = nullptr);
 
     private:
         explicit ProductStoreLock(intptr_t handle) : m_Handle(handle) {}

@@ -5,6 +5,7 @@
 #include <typeindex>
 #include <nlohmann/json.hpp>
 #include "SceneHistory.h"
+#include "AssetDocuments.h"
 #include "Kans3D/Scene/ScenePlaySession.h"
 #include "Kans3D/Script/ScriptBuild.h"
 
@@ -70,6 +71,7 @@ namespace Kans
         std::function<AssetManager*()> GameAssets;
         std::function<Json()> AssetRows;
         std::filesystem::path AssetDirectory;
+        AssetDocuments AssetEdits;
         static bool           EntityReference(const std::string& path);
         static Json           ToJson(const YAML::Node& node, const std::string& path);
         static std::string    ComponentKey(std::type_index type);

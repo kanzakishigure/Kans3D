@@ -32,6 +32,7 @@ script/__pycache__
 build/
 build_clangd/
 # Rebuildable local source asset snapshots
+.kans-project.lock
 SourceAssetDatabase.cache.yaml
 SourceAssetDatabase.cache.yaml.tmp-*/
 # SDK-style managed projects and intermediates

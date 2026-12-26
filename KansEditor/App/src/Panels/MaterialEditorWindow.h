@@ -30,6 +30,7 @@ namespace Kans
                                           const std::string&           stem = "NewMaterial",
                                           std::filesystem::path*       created = nullptr);
         MaterialEditorPanel*       Find(const std::filesystem::path& file) const;
+        AssetDocument*             ToolDocument(const std::filesystem::path& file, bool editing);
         MaterialEditorPanel*       Active() const;
         MaterialEditorPanel&       GetDocument(size_t index) const;
 
@@ -44,6 +45,7 @@ namespace Kans
         void Apply(MaterialEditorPanel& document) const;
 
         AssetEditorWindow                 m_Window;
+        std::map<std::filesystem::path, AssetDocument> m_Background;
         EditorAssetImportService*         m_Service = nullptr;
         AssetManager*                     m_Assets  = nullptr;
         std::vector<EditorAssetChoice>    m_Choices;

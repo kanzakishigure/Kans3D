@@ -957,7 +957,8 @@ namespace Kans
                 for (auto& entry : fs::directory_iterator(runner.original))
                 {
                     auto relative = temp.lexically_relative(entry.path());
-                    if ((!relative.empty() && *relative.begin() != "..") || entry.path().filename() == ".git")
+                    if ((!relative.empty() && *relative.begin() != "..") || entry.path().filename() == ".git" ||
+                        entry.path().filename() == ".kans-project.lock")
                         continue;
                     fs::copy(entry.path(),
                              temp / entry.path().filename(),

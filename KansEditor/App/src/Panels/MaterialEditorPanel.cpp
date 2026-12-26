@@ -37,20 +37,6 @@ namespace Kans
             return error ? path.lexically_normal() : result;
         }
 
-        MaterialSource DeclaredValues(MaterialSource source, const MaterialSchema& schema)
-        {
-            for (auto it = source.Parameters.begin(); it != source.Parameters.end();)
-                it = std::any_of(schema.Parameters.begin(),
-                                 schema.Parameters.end(),
-                                 [&](const auto& p) { return p.Name == it->first; }) ?
-                         std::next(it) :
-                         source.Parameters.erase(it);
-            for (auto it = source.Textures.begin(); it != source.Textures.end();)
-                it = std::find(schema.Textures.begin(), schema.Textures.end(), it->first) != schema.Textures.end() ?
-                         std::next(it) :
-                         source.Textures.erase(it);
-            return source;
-        }
 
         bool TextureChanged(const MaterialSource& before, const MaterialSource& after, const std::string& slot)
         {
@@ -68,6 +54,7 @@ namespace Kans
     {
         m_Dirty  = false;
         m_File   = file;
+        m_Document = {};
         m_Source = {};
         m_Status.clear();
         m_PendingTexture.reset();
@@ -89,91 +76,77 @@ namespace Kans
             m_Status = error->Message + " (saving replaces the file)";
         else
             m_Source = std::get<MaterialSource>(std::move(parsed));
+        m_Document.Disk.assign(reinterpret_cast<const char*>(data.data()), data.size());
         ResetHistory();
-    }
-
-    void MaterialEditorPanel::ResetHistory()
-    {
-        m_UndoStack.clear();
-        m_RedoStack.clear();
-        m_CommittedText = SerializeMaterialSource(m_Source);
-        m_SavedText     = m_CommittedText;
-        m_Dirty         = false;
     }
 
     void MaterialEditorPanel::TrackEdits()
     {
         if (ImGui::IsAnyItemActive())
             return;
-        const auto text = SerializeMaterialSource(m_Source);
-        if (text != m_CommittedText)
+        const auto generation = m_Document.Generation;
+        m_Document.Commit(CurrentText());
+        if (generation != m_Document.Generation || !m_Document.Dirty())
+            m_Document.UserEdited = m_Document.Dirty();
+        m_Dirty = m_Document.Dirty();
+    }
+
+    AssetDocument& MaterialEditorPanel::ToolDocument()
+    {
+        if (m_PendingTexture || m_Document.Current != CurrentText())
+            throw std::runtime_error("Finish editing the material before using tools");
+        if (!m_Document.Dirty())
         {
-            m_UndoStack.push_back(std::move(m_CommittedText));
-            if (m_UndoStack.size() > MaxHistory)
-                m_UndoStack.erase(m_UndoStack.begin());
-            m_RedoStack.clear();
-            m_CommittedText = text;
+            const auto& disk = m_Document.Disk;
+            auto parsed = ParseMaterialSource(reinterpret_cast<const std::byte*>(disk.data()), disk.size());
+            if (const auto* error = std::get_if<AssetError>(&parsed))
+                throw std::runtime_error(m_File.u8string() + ". " + error->Message);
         }
-        m_Dirty = m_CommittedText != m_SavedText;
+        return m_Document;
+    }
+
+    void MaterialEditorPanel::ApplySnapshot()
+    {
+        const auto& text = m_Document.Current;
+        auto parsed = ParseMaterialSource(reinterpret_cast<const std::byte*>(text.data()), text.size());
+        if (auto* error = std::get_if<AssetError>(&parsed))
+        {
+            m_Status = error->Message;
+            return;
+        }
+        auto& source = std::get<MaterialSource>(parsed);
+        if (m_PendingTexture && TextureChanged(m_Source, source, m_PendingTexture->first))
+            m_PendingTexture.reset();
+        m_Source = std::move(source);
+        m_Dirty = m_Document.Dirty();
     }
 
     void MaterialEditorPanel::Undo()
     {
-        TrackEdits(); // A pending edit becomes a step first.
-        if (m_UndoStack.empty())
-            return;
-        m_RedoStack.push_back(std::move(m_CommittedText));
-        m_CommittedText = std::move(m_UndoStack.back());
-        m_UndoStack.pop_back();
-        auto parsed = ParseMaterialSource(reinterpret_cast<const std::byte*>(m_CommittedText.data()),
-                                          m_CommittedText.size());
-        if (auto* source = std::get_if<MaterialSource>(&parsed))
+        TrackEdits();
+        if (!m_Document.Undo.empty())
         {
-            if (m_PendingTexture && TextureChanged(m_Source, *source, m_PendingTexture->first))
-                m_PendingTexture.reset();
-            m_Source = std::move(*source);
+            m_Document.Step(false);
+            m_Document.UserEdited = m_Document.Dirty();
+            ApplySnapshot();
         }
-        m_Dirty = m_CommittedText != m_SavedText;
     }
 
     void MaterialEditorPanel::Redo()
     {
         TrackEdits();
-        if (m_RedoStack.empty())
-            return;
-        m_UndoStack.push_back(std::move(m_CommittedText));
-        m_CommittedText = std::move(m_RedoStack.back());
-        m_RedoStack.pop_back();
-        auto parsed = ParseMaterialSource(reinterpret_cast<const std::byte*>(m_CommittedText.data()),
-                                          m_CommittedText.size());
-        if (auto* source = std::get_if<MaterialSource>(&parsed))
+        if (CanRedo())
         {
-            if (m_PendingTexture && TextureChanged(m_Source, *source, m_PendingTexture->first))
-                m_PendingTexture.reset();
-            m_Source = std::move(*source);
+            m_Document.Step(true);
+            m_Document.UserEdited = m_Document.Dirty();
+            ApplySnapshot();
         }
-        m_Dirty = m_CommittedText != m_SavedText;
     }
 
     std::variant<std::filesystem::path, AssetError>
     MaterialEditorPanel::CreateSource(const std::filesystem::path& directory, const std::string& stem, AssetID parent)
     {
-        for (int index = 0; index < 1000; ++index)
-        {
-            MaterialSource source;
-            source.Parent = parent;
-            source.Name = stem + (index ? std::to_string(index) : std::string());
-            const auto file = directory / std::filesystem::u8path(source.Name + ".material");
-            std::error_code error;
-            if (std::filesystem::exists(file, error))
-                continue;
-            if (error)
-                return AssetError {AssetErrorCode::IoError, "Cannot check " + file.u8string() + ". " + error.message()};
-            if (auto failure = WriteEditorSource(file, SerializeMaterialSource(source), false))
-                return *failure;
-            return file;
-        }
-        return AssetError {AssetErrorCode::IoError, "All names for " + stem + " are taken. Choose another name."};
+        return CreateMaterialSource(directory, stem, parent, true);
     }
 
     void MaterialEditorPanel::Create(const std::filesystem::path& directory, const std::string& stem)
@@ -645,6 +618,20 @@ namespace Kans
             return false;
         }
         // A failed write must keep the previous shader's values and undo history intact.
+        const auto disk = ReadProductFile(m_File, 1024 * 1024);
+        if (const auto* error = std::get_if<AssetError>(&disk))
+        {
+            m_Status = error->Message;
+            return false;
+        }
+        const auto& bytes = std::get<std::vector<std::byte>>(disk);
+        if (std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()) != m_Document.Disk)
+        {
+            m_Status = "File changed on disk. Review the changes before reverting.";
+            return false;
+        }
+        if (!m_Document.Dirty() && m_Document.Current == CurrentText())
+            return true;
         const auto* schema = Schema();
         auto        sourceToSave = schema ? DeclaredValues(m_Source, *schema) : m_Source;
         auto        text = SerializeMaterialSource(sourceToSave);
@@ -654,8 +641,8 @@ namespace Kans
             return false;
         }
         m_Source = std::move(sourceToSave);
-        TrackEdits();
-        m_SavedText = std::move(text);
+        m_Document.Commit(std::move(text));
+        m_Document.MarkSaved();
         m_Dirty     = false;
         if (!m_Service)
             return true;

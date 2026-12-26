@@ -3,14 +3,17 @@
 #include <stb_image.h>
 #include <cmath>
 #include <fstream>
+#include <regex>
 #include <thread>
 #include <glm/gtc/matrix_transform.hpp>
 #include <yaml-cpp/yaml.h>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Asset/Runtime/StandardShader.h"
+#include "Kans3D/Core/FileSystem/ToolPicture.h"
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
-#include "Kans3D/Renderer/RenderWorld.h"
+#include "Kans3D/Renderer/MaterialPreviewRenderer.h"
 #include "Kans3D/Renderer/RayTracing/RayTracingScene.h"
+#include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Renderer/ViewTarget.h"
 #include "Kans3D/Scene/Entity.h"
@@ -18,7 +21,6 @@
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "KansEditorCore/HeadlessPlayback.h"
 #include "KansEditorCore/ImageMeasurements.h"
-#include "Kans3D/Core/FileSystem/ToolPicture.h"
 
 #define STB_IMAGE_WRITE_STATIC
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -301,7 +303,8 @@ namespace Kans::SceneQueries
         }
     }
 
-    Json WritePng(RH::Device& device, ViewTarget& target, glm::uvec2 size, const fs::path& file, const Json& arguments)
+    Json
+    WritePng(RH::Device& device, const ViewTarget& target, glm::uvec2 size, const fs::path& file, const Json& arguments)
     {
         const size_t stride = size_t(size.x) * 4;
         const auto   bytes  = stride * size.y;
@@ -344,6 +347,35 @@ namespace Kans::SceneQueries
             stats = MeasureFrame(rgba, bytes / 4);
         save(file, rgba);
         return stats;
+    }
+
+    Json MaterialPicture(const std::shared_ptr<Renderer>&         renderer,
+                         const std::shared_ptr<RenderAssetCache>& cache,
+                         const MaterialData&                      material,
+                         const ShaderData*                        shader,
+                         const Json&                              args)
+    {
+        MaterialPreviewOptions options;
+        const auto             shape = args.value("shape", "sphere");
+        if (shape == "cube")
+            options.Shape = MaterialPreviewShape::Cube;
+        else if (shape == "plane")
+            options.Shape = MaterialPreviewShape::Plane;
+        else if (shape != "sphere")
+            throw std::invalid_argument("Choose sphere, cube or plane");
+        const auto size = args.value("size", "256x256");
+        if (!std::regex_match(size, std::regex("[1-9][0-9]{0,3}x[1-9][0-9]{0,3}")) || std::stoul(size) > 8192 ||
+            std::stoul(size.substr(size.find('x') + 1)) > 8192)
+            throw std::invalid_argument("Choose a preview size from 1x1 to 8192x8192");
+        options.Size    = {std::stoul(size), std::stoul(size.substr(size.find('x') + 1))};
+        const auto file = fs::absolute(fs::u8path(args.value("out", "material.png")));
+        CheckPictureFiles({{{"out", file.generic_u8string()}}});
+        MaterialPreviewRenderer preview(renderer, cache);
+        auto                    image = preview.RenderImage(material, shader, options);
+        if (!image.Target || !image.Complete)
+            throw std::runtime_error("Material preview incomplete. Check the shader and texture imports");
+        WritePng(*renderer->GetDevice(), preview.GetViewTarget(), options.Size, file, Json::object());
+        return {{"path", file.generic_u8string()}, {"shape", shape}, {"size", size}};
     }
 
     RenderView CaptureView(Scene& scene, glm::uvec2 size)

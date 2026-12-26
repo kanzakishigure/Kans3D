@@ -989,7 +989,9 @@ namespace Kans
                 Require(level == OperationAccess::Run || op["access"] != "run", "Operation requires --access run");
                 Require(args.is_object(), "Expected object");
                 auto& schema = op["schema"];
-                for (auto& key : schema["required"])
+                const auto& required = schema.contains("anyOf") && !AssetDocuments::Handles(name, args) ?
+                                           schema.at("anyOf").front().at("required") : schema.at("required");
+                for (auto& key : required)
                     Require(args.contains(key.get<std::string>()), "Missing " + key.dump());
                 for (auto& [key, v] : args.items())
                 {
@@ -2143,7 +2145,8 @@ namespace Kans
 
     const SceneOperations::Json& SceneOperations::Catalog()
     {
-        static const J catalog = J::parse(std::string(R"ops([
+        static const J catalog = [] {
+            J entries = J::parse(std::string(R"ops([
 {"name":"timeline_tracks","description":"List script and fade tracks in an asset-relative .timeline file and optionally sample at seconds.","access":"read","schema":{"type":"object","properties":{"asset":{"type":"string"},"seconds":{"type":"number"}},"required":["asset"],"additionalProperties":false}},
 {"name":"timeline_script_set","description":"Set a script property track with Binding, Path, FieldType, optional InstanceID and Keys. To remove, supply remove with Binding, Path and optional InstanceID.","access":"edit","schema":{"type":"object","properties":{"asset":{"type":"string"},"revision":{"type":"string"},"track":{"type":"object"},"remove":{"type":"object"}},"required":["asset","revision"],"additionalProperties":false}},
 {"name":"timeline_fade_set","description":"Set the fade track with Color and Keys or pass remove=true.","access":"edit","schema":{"type":"object","properties":{"asset":{"type":"string"},"revision":{"type":"string"},"track":{"type":"object"},"remove":{"type":"boolean"}},"required":["asset","revision"],"additionalProperties":false}},
@@ -2213,6 +2216,9 @@ namespace Kans
 {"name":"uses","description":"Find product references in open documents and saved project scenes. Page with offset and limit.","access":"read","schema":{"type":"object","properties":{"asset":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["asset"],"additionalProperties":false}},
 {"name":"text","description":"Read UTF-8 source asset. Page by Unicode character.","access":"read","schema":{"type":"object","properties":{"asset":{"type":"string"},"offset":{"type":"integer"},"limit":{"type":"integer"}},"required":["asset"],"additionalProperties":false}}
 ])ops");
+            AssetDocuments::ExtendCatalog(entries);
+            return entries;
+        }();
         return catalog;
     }
     SceneOperations::SceneOperations(fs::path root, OperationAccess level) : Root(fs::canonical(root)), Level(level) {}
@@ -3801,6 +3807,7 @@ namespace Kans
                      const std::function<J()>& assetRows   = {})
     {
         auto             definition = Check(name, inputArgs, level);
+        Require(!AssetDocuments::Handles(name, inputArgs), "Use the asset document for asset edits");
         std::optional<J> prepared;
         if (name == "write" || name == "insert" || name == "batch" || name == "place")
             prepared = PrepareAssets(name, inputArgs, assetRows);
@@ -3911,6 +3918,7 @@ namespace Kans
                         auto alias = step.value("as", "");
                         step.erase("as");
                         Check(op, step, level);
+                        Require(!AssetDocuments::Handles(op, step), "Asset edits need an asset batch");
                         auto row = run(op, step);
                         if (!alias.empty())
                             Require(refs.emplace("$" + alias, row.at("id").get<std::string>()).second,
@@ -4164,6 +4172,13 @@ namespace Kans
     J SceneOperations::Call(const std::string& name, const J& args)
     {
         Check(name, args, Level);
+        if (AssetDocuments::Handles(name, args))
+        {
+            AssetEdits.Rows = AssetRows;
+            AssetEdits.Assets = GameAssets;
+            return AssetEdits.Call(AssetDirectory, Documents.count(Selected) ? Documents.at(Selected).Current.get() : nullptr,
+                                   name, args, Play.IsActive());
+        }
         auto       project     = Root / "Scripts/GameScripts.csproj";
         const auto assembly    = project.parent_path() / "bin/Debug/net10.0/GameScripts.dll";
         auto       loadScripts = [&]() {

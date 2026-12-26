@@ -224,9 +224,13 @@ namespace Kans
             if (!RelativePathWithin(project->m_SourceAssetCachePath, resolved.AssetDirectory).empty())
                 return AssetError {AssetErrorCode::InvalidArgument,
                                    "Source asset cache must be outside the asset directory"};
-            auto lock = ProductStoreLock::Acquire(resolved.RootDirectory / ".kans-project.lock");
+            bool inUse;
+            auto lock = ProductStoreLock::Acquire(resolved.RootDirectory / ".kans-project.lock", &inUse);
             if (auto* error = std::get_if<AssetError>(&lock))
-                return AssetError {error->Code, "Project is in use by another process: " + error->Message};
+                return AssetError {error->Code,
+                                   (inUse ? "Project is in use by another process: " :
+                                            "Cannot write the project lock. Check that the project folder is writable: ") +
+                                       error->Message};
             project->m_Lock = std::get<Scope<ProductStoreLock>>(std::move(lock));
             fs::create_directories(resolved.CacheDirectory);
 
@@ -1200,6 +1204,14 @@ namespace Kans
             const auto to    = ResolveSourcePath(toPath);
             excluded         = {from, to};
             const bool moved = Exists(to);
+            if (!moved && !Exists(from) && !Exists(Sidecar(from)) && !Exists(Sidecar(to)))
+            {
+                fs::remove(journal);
+                excluded.clear();
+                return AssetError {AssetErrorCode::NotFound,
+                                   "Cleared interrupted move. The source and metadata are gone from both " +
+                                       fromPath.ToString() + " and " + toPath.ToString()};
+            }
             if (moved == Exists(from) || Exists(Sidecar(from)) == Exists(Sidecar(to)) ||
                 (!moved && !Exists(Sidecar(from))) || IsReadOnly(fromPath) || IsReadOnly(toPath))
                 throw std::runtime_error("Check the source and .kmeta files for " + fromPath.ToString() + " and " +

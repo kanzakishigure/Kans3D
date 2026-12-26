@@ -10,9 +10,11 @@
 #include <fstream>
 #include <future>
 #include <regex>
+#include "Kans3D/Core/FileSystem/ToolOutput.h"
+#include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/Scene/Scene.h"
 #include "KansEditorCore/EditorAssetImportService.h"
-#include "Kans3D/Core/FileSystem/ToolOutput.h"
+#include "KansEditorCore/SceneQueries.h"
 
 namespace Kans::CLI
 {
@@ -261,6 +263,27 @@ namespace Kans::CLI
         };
         m_Operations.AssetDirectory = opened.GetConfig().AssetDirectory;
         m_Operations.AssetRows      = [this]() { return AssetsList(Json::object()).at("assets"); };
+        m_Operations.AssetEdits.Preview = [this](const MaterialData& data, const ShaderData* shader, const Json& args) {
+            if (!m_Renderer)
+                m_Renderer = Renderer::Acquire(m_Session.Device());
+            if (!m_RenderCache)
+                m_RenderCache = m_Renderer->AcquireAssetCache(*m_Operations.GameAssets());
+            return SceneQueries::MaterialPicture(m_Renderer, m_RenderCache, data, shader, args);
+        };
+        m_Operations.AssetEdits.Resolve = [this](const AssetPath& path) {
+            return m_Session.GetProject().ResolveSourcePath(path);
+        };
+        m_Operations.AssetEdits.ReadOnly = [this](const AssetPath& path) {
+            return m_Session.GetProject().IsReadOnly(path);
+        };
+        m_Operations.AssetEdits.Build = [this](const std::string& path) {
+            auto refreshed = m_Session.GetProject().RefreshAssets();
+            if (auto* error = std::get_if<AssetError>(&refreshed))
+                throw std::runtime_error(error->Message);
+            auto result = Build({}, {{"paths", {path}}});
+            m_Operations.GameAssets();
+            return result;
+        };
         std::ifstream input(ImportStatusFile(opened));
         const auto    status = input ? Json::parse(input, nullptr, false) : Json();
         if (!live && !status.is_object())

@@ -36,8 +36,8 @@ namespace Kans
                 for (auto& entry : SceneOperations::Catalog())
                 {
                     auto op = entry.at("name");
-                    if (op != "new" && op != "close" && op != "save_as" && op != "revert" && op != "asset" &&
-                        op != "assets" && op != "text")
+                    if (op != "new" && op != "close" && op != "save_as" && op != "asset" && op != "assets" &&
+                        op != "text")
                         all.push_back(entry);
                 }
                 auto add = [&](const char* name,
@@ -320,7 +320,8 @@ namespace Kans
                                       std::any_of(args.at("steps").begin(), args.at("steps").end(), [](const J& step) {
                                           return step.is_object() && step.value("op", "") == "place";
                                       }));
-                if (m_AssetImports && (placesModel || op == "assets_import" || op == "assets_list"))
+                const bool assetEdit = AssetDocuments::Handles(op, args);
+                if (m_AssetImports && (placesModel || assetEdit || op == "assets_import" || op == "assets_list"))
                 {
                     auto snapshot = m_AssetImports->GetSnapshot();
                     if (auto* error = std::get_if<AssetError>(&snapshot))
@@ -391,15 +392,15 @@ namespace Kans
                     row.Label  = op + " " + target;
                 }
                 std::string critical;
-                if (op == "open")
+                if (op == "open" && !assetEdit)
                     CommitSceneEdits();
-                if (op == "open" && m_History.IsModified())
+                if (op == "open" && !assetEdit && m_History.IsModified())
                 {
                     if (!args.value("discard", false))
                         throw std::runtime_error("Unsaved changes. Set discard to open another scene.");
                     critical = "Discard unsaved changes";
                 }
-                if (op == "save" && !m_ScenePath.empty())
+                if (op == "save" && !assetEdit && !m_ScenePath.empty())
                 {
                     std::error_code ec;
                     auto            disk = fs::last_write_time(m_ScenePath, ec);
@@ -449,7 +450,56 @@ namespace Kans
                     m_Question = 0;
                 auto before = m_History.UndoStamp();
                 J    result = J::object();
-                if (op == "search" || op == "describe")
+                if (assetEdit)
+                {
+                    if (!m_AssetImports)
+                        throw std::runtime_error("Asset service unavailable");
+                    if (!user.Pending->empty())
+                    {
+                        if (user.Pending->at("build").empty())
+                            return J(J::value_t::discarded);
+                        result = std::move(*user.Pending);
+                    }
+                    else
+                    {
+                        AssetDocuments documents;
+                        documents.Preview = [this](const MaterialData& data, const ShaderData* shader, const J& args) {
+                            if (!m_Viewport)
+                                throw std::runtime_error("Material preview unavailable");
+                            return SceneQueries::MaterialPicture(
+                                m_Viewport->GetRenderer(), m_Viewport->GetAssetCache(), data, shader, args);
+                        };
+                        documents.Resolve = [this](const AssetPath& path) {
+                            return m_AssetImports->ResolveSourcePath(path);
+                        };
+                        documents.ReadOnly = [this](const AssetPath& path) {
+                            return m_AssetImports->IsReadOnly(m_AssetImports->ResolveSourcePath(path));
+                        };
+                        documents.Rows   = [this] { return m_AssetImports->ReferenceAssets(); };
+                        documents.Assets = [this] { return m_Assets.get(); };
+                        documents.Panel  = [this](const fs::path& file, bool editing) {
+                            return m_MaterialEditor.ToolDocument(file, editing);
+                        };
+                        documents.RefreshPanel = [this](const fs::path& file) {
+                            if (auto* panel = m_MaterialEditor.Find(file))
+                                panel->ApplySnapshot();
+                        };
+                        result = documents.Call(
+                            m_AssetImports->GetConfig().AssetDirectory, &scene, op, args, m_Play.IsActive());
+                        if (op == "save" || op == "create")
+                        {
+                            *user.Pending = result;
+                            auto reply    = std::shared_ptr<J>(user.Pending, &(*user.Pending)["build"]);
+                            auto started  = m_AssetImports->StartToolImport({{"paths", {result.at("asset")}}}, reply);
+                            if (auto* error = std::get_if<AssetError>(&started))
+                                throw std::runtime_error("Saved but import failed. " + error->Message);
+                            return J(J::value_t::discarded);
+                        }
+                    }
+                }
+                else if (op == "revert")
+                    throw std::runtime_error("Choose an asset to revert");
+                else if (op == "search" || op == "describe")
                 {
                     auto query = args.value("query", "");
                     J    rows  = J::array();
@@ -949,6 +999,12 @@ namespace Kans
                     row.Label = "Apply " + std::to_string(args.at("steps").size()) + " edits";
                 if (op == "add" || op == "remove" || op == "reset")
                     row.Label = op + " " + target + " / " + args.value("component", "");
+                if (assetEdit)
+                {
+                    row.Label = op + " " + result.value("asset", result.value("kind", ""));
+                    if (op == "write" || op == "add" || op == "remove")
+                        row.Label += " / " + args.value("path", "");
+                }
                 if (row.Label.rfind("AI ", 0) == 0)
                     row.Label.erase(0, 3);
                 if (op.rfind("play_", 0) == 0 || op == "script_build")

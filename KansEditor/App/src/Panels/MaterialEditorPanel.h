@@ -3,6 +3,7 @@
 #include "Kans3D/Asset/Importer/MaterialSource.h"
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "KansEditorCore/EditorAssetChoice.h"
+#include "KansEditorCore/AssetDocuments.h"
 #include "KansEditorCore/EditorAssetImportService.h"
 #include "Kans3D/Renderer/MaterialPreviewRenderer.h"
 #include "Kans3D/Renderer/Resource/Texture.h"
@@ -56,8 +57,10 @@ namespace Kans
         bool                         IsDirty() const override { return m_Dirty; }
         bool                         Save() override;
         void                         Revert() override { Open(m_File); }
-        bool                         CanUndo() const override { return !m_UndoStack.empty() || m_CommittedText != CurrentText(); }
-        bool                         CanRedo() const override { return !m_RedoStack.empty(); }
+        bool CanUndo() const override { return !m_Document.Undo.empty() || m_Document.Current != CurrentText(); }
+        bool CanRedo() const override { return !m_Document.Redo.empty(); }
+        AssetDocument& ToolDocument();
+        void ApplySnapshot();
         void                         Undo() override;
         void                         Redo() override;
         void                         DrawPanel(const std::string& panel) override;
@@ -110,7 +113,7 @@ namespace Kans
         // Undo history of the edited source, as serialized snapshots. An edit is
         // recorded once the interaction that made it ends (one drag, one step).
         void        TrackEdits();
-        void        ResetHistory();
+        void        ResetHistory() { m_Document.Reset(m_Document.Disk, CurrentText()); m_Dirty = false; }
         std::string ChoiceName(AssetID id) const;
 
         EditorAssetImportService*      m_Service = nullptr;
@@ -120,9 +123,7 @@ namespace Kans
         std::vector<EditorAssetChoice> m_Choices;
 
         bool                     m_Dirty   = false;
-        std::string              m_SavedText, m_CommittedText;
-        std::vector<std::string> m_UndoStack, m_RedoStack;
-        static constexpr size_t  MaxHistory = 100;
+        AssetDocument            m_Document;
         std::filesystem::path    m_File;
         MaterialSource           m_Source;
         std::string              m_Status;

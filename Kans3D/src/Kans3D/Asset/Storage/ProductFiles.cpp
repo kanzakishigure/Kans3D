@@ -55,8 +55,11 @@ namespace Kans
 #endif
     }
 
-    std::variant<Scope<ProductStoreLock>, AssetError> ProductStoreLock::Acquire(const std::filesystem::path& file)
+    std::variant<Scope<ProductStoreLock>, AssetError> ProductStoreLock::Acquire(const std::filesystem::path& file,
+                                                                               bool* inUse)
     {
+        if (inUse)
+            *inUse = false;
 #ifdef _WIN32
         const HANDLE handle = CreateFileW(file.c_str(),
                                           GENERIC_READ | GENERIC_WRITE,
@@ -66,7 +69,12 @@ namespace Kans
                                           FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
                                           nullptr);
         if (handle == INVALID_HANDLE_VALUE)
-            return FileError(file, "acquire exclusive writer lock", GetLastError());
+        {
+            const auto error = GetLastError();
+            if (inUse)
+                *inUse = error == ERROR_SHARING_VIOLATION || error == ERROR_LOCK_VIOLATION;
+            return FileError(file, "acquire exclusive writer lock", error);
+        }
         BY_HANDLE_FILE_INFORMATION info {};
         if (!GetFileInformationByHandle(handle, &info) || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
         {
@@ -81,6 +89,8 @@ namespace Kans
         if (flock(handle, LOCK_EX | LOCK_NB) != 0)
         {
             const int error = errno;
+            if (inUse)
+                *inUse = error == EWOULDBLOCK;
             close(handle);
             return FileError(file, "acquire exclusive writer lock", error);
         }

@@ -475,8 +475,9 @@ namespace Kans
             "\n";
         if (request.size() > Limit)
             throw std::runtime_error("Editor request exceeds 1 MiB");
-        // Listing products and placing a model can now wait for an active import to publish.
+        // Asset requests can wait for imports to publish. Create and save also start an import.
         const int seconds = op == "test_run" ? 3600 :
+                            (args.contains("asset") || (op == "create" && args.contains("path"))) ? 180 :
                             op == "assets_import" || op == "assets_list" || op == "place" ||
                             op == "render_frame" || op == "script_build" ? 180 :
                             op == "open" || op == "save" || op == "delete" || op == "batch" ? 65 :
