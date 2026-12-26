@@ -207,9 +207,12 @@ vec3 KansRoughGI(vec3 position,vec3 normal,vec3 viewDir,vec3 direction,vec3 sky)
 vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir) {
     vec2 cs=u_Frame.EnvironmentInfo.zw;
     vec3 d=cs==vec2(1,0)?normal:vec3(cs.x*normal.x-cs.y*normal.z,normal.y,cs.y*normal.x+cs.x*normal.z);
-    vec3 sky=textureLod(u_IrradianceMap,d,0.).rgb;
-    if(kansFogPair) sky=.5*(sky+textureLod(u_IrradianceMap,-d,0.).rgb);
-    if(u_Frame.EnvironmentInfo.x!=1.) sky*=u_Frame.EnvironmentInfo.x;
+    vec3 forwardSky=textureLod(u_IrradianceMap,d,0.).rgb*u_Frame.EnvironmentInfo.x;
+    vec3 sky=forwardSky, reverseSky=vec3(0);
+    if(kansFogPair) {
+        reverseSky=textureLod(u_IrradianceMap,-d,0.).rgb*u_Frame.EnvironmentInfo.x;
+        sky=.5*(forwardSky+reverseSky);
+    }
     if(kansVolumes.header.x==0) return sky;
     float x=normal.x,y=normal.y,z=normal.z;
     const float b0=1., b1=2./3., b2=.25;
@@ -275,8 +278,10 @@ vec3 KansVolumeIrradiance(vec3 position, vec3 normal, vec3 viewDir) {
     }
     if(accumulated<1. && kansVolumes.header.y>0) {
         float visibility=KansSkyVisibility(position,normal);
-        if(kansFogPair) visibility=.5*(visibility+KansSkyVisibility(position,-normal));
-        sky*=visibility;
+        // Visibility is directional. A clear opposite hemisphere must not
+        // admit light from the occluded one.
+        sky=forwardSky*visibility;
+        if(kansFogPair) sky=.5*(sky+reverseSky*KansSkyVisibility(position,-normal));
     }
     return result+sky*(1.-accumulated);
 }

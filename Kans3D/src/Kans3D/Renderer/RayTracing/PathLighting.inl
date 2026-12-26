@@ -86,11 +86,8 @@ float mis(float p,float q){
     if(counts.z==2)return 0.;
     return 1./(1.+square(q/max(p,1e-20)));
 }
-bool visibleTo(vec3 x,vec3 d,float t){
-    return t>2.*EPS&&!KansAnyHit(scene,3u,x,EPS,d,t-EPS);
-}
 vec3 direct(BSDF b,vec3 x,vec3 v,vec3 d,float t,vec3 energy,vec2 scale,float p,bool delta,bool unshadowed){
-    if(p<=0.||(!delta&&counts.z==2)||(!unshadowed&&!visibleTo(x,d,t)))return vec3(0);
+    if(p<=0.||(!delta&&counts.z==2)||(!unshadowed&&KansAnyHit(scene,3u,x,EPS,d,t-EPS)))return vec3(0);
     vec3 spec;
 #ifdef PATH_FOG
     energy*=transmission(x,d,t);
@@ -124,6 +121,7 @@ vec3 source(uint i,BSDF b,vec3 x,vec3 v,bool generate,vec3 d,float limit,
         if(kind<4&&a.pos.w>0.)e*=square(max(0.,1.-pow(dist/a.pos.w,4.)));
         if(kind==1){
             float radius=a.axisX.w;
+            if(dist==0.)return vec3(0);
             vec3 axis=r/dist;
             if(a.dir.w>=0.)e*=smoothstep(a.dir.w,a.axisY.w,dot(-axis,a.dir.xyz));
             delta=radius<=0.;
@@ -160,7 +158,7 @@ vec3 source(uint i,BSDF b,vec3 x,vec3 v,bool generate,vec3 d,float limit,
                 vec3 h=t*d-r;
                 vec2 uv=vec2(dot(h,a.axisX.xyz)/dot(a.axisX.xyz,a.axisX.xyz),
                              dot(h,a.axisY.xyz)/dot(a.axisY.xyz,a.axisY.xyz));
-                if(t<=EPS||(kind==3?dot(uv,uv)>1.:any(greaterThan(abs(uv),vec2(1)))))return vec3(0);
+                if(kind==3?dot(uv,uv)>1.:any(greaterThan(abs(uv),vec2(1))))return vec3(0);
             }
             float cosine=-dot(normal,d);
             if(a.info.w!=0)cosine=abs(cosine);
@@ -168,6 +166,9 @@ vec3 source(uint i,BSDF b,vec3 x,vec3 v,bool generate,vec3 d,float limit,
             p*=t*t/(cosine*area);
         }
     }
+    // Both light and continuation samples need a valid segment to the source.
+    // Volumetric shadows only control blockers along that segment.
+    if(!(t>2.*EPS)||isinf(t))return vec3(0);
     bool unshadowed=false;
 #ifdef PATH_FOG
     unshadowed=b.alpha<0.&&kind<2&&a.scales.w>0.;

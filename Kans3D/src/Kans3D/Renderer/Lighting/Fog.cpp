@@ -1,11 +1,14 @@
 #include "kspch.h"
 #include "Fog.h"
 #include "FogMedium.h"
+#include <unordered_map>
+#include <unordered_set>
 #include <shaderc/shaderc.hpp>
 #include <spirv_cross/spirv_glsl.hpp>
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Asset/Runtime/RuntimeShaderCache.h"
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
+#include "Kans3D/Core/Hash.h"
 #include "Kans3D/Renderer/Passes/ExposureBinding.h"
 #include "Kans3D/Renderer/RenderFrame.h"
 #include "Kans3D/Renderer/Shading/InternalShader.h"
@@ -137,15 +140,27 @@ namespace Kans
                        EntityID == b.EntityID;
             }
         };
+        struct KeyHash
+        {
+            size_t operator()(const Influence& bounds) const
+            {
+                size_t key = 0;
+                for (int i = 0; i < 4; ++i)
+                {
+                    key = Hash::HashCombine(key, std::hash<float> {}(bounds.PositionRange[i]));
+                    key = Hash::HashCombine(key, std::hash<float> {}(bounds.DirectionOuter[i]));
+                }
+                return key;
+            }
+            size_t operator()(const Light& light) const
+            {
+                return Hash::HashCombine(uint64_t(light.EntityID), (*this)(light.Bounds));
+            }
+        };
         std::vector<Light> Lights;
         // Keep the shorter response for a few frames after a light stops or
         // disappears. Otherwise a single edit leaves a long stationary tail.
-        struct Recent
-        {
-            Influence Bounds;
-            unsigned  Frames;
-        };
-        std::vector<Recent> Changes;
+        std::unordered_map<Influence, unsigned, KeyHash> Changes;
     };
     RenderHardware::Handle<RenderHardware::BindGroupLayout> CreateFogSampleLayout(RenderHardware::Device& device)
     {
@@ -171,13 +186,76 @@ namespace Kans
         {
             glm::vec4 Points[EnginePointLightLimit / 4] {}, Spots[16] {}, Areas[4] {}, Directional {0};
         };
-        std::vector<FogLightHistory::Light>
-        FogLights(const SceneInfo& scene, const EngineFrameUniforms& frame, const LightScales& scales)
+        // A spot is a sector of its range sphere. Test its furthest point along
+        // the plane normal, including cones with no distance limit.
+        bool ReachesPlane(const FogLightHistory::Influence& light, glm::vec4 plane)
+        {
+            const float distance = glm::dot(glm::vec3(plane), glm::vec3(light.PositionRange)) + plane.w + 1e-4f;
+            if (distance >= 0)
+                return true;
+            const float range = light.PositionRange.w;
+            if (range > 0 && distance < -range)
+                return false;
+            const float cosine = light.DirectionOuter.w;
+            if (cosine <= 0)
+                return true;
+            const float axial = glm::dot(glm::vec3(plane), glm::vec3(light.DirectionOuter));
+            if (axial >= cosine)
+                return true;
+            const float reach = axial * cosine + std::sqrt(std::max(0.f, (1 - axial * axial) * (1 - cosine * cosine)));
+            return reach > 0 && (range <= 0 || distance + range * reach >= 0);
+        }
+
+        struct FogClusters
+        {
+            glm::uvec3 Size;
+            glm::vec4  Planes[3][17];
+            int        FirstAxis = 0;
+
+            FogClusters(const glm::mat4& view, const glm::mat4& projection, glm::uvec3 grid, float distance) :
+                Size(glm::min(grid, glm::uvec3(16, 9, 16)))
+            {
+                // Match integer cell-to-cluster division in lightResponse. Fog starts
+                // at the eye and ends at its own distance, independent of raster clipping.
+                const auto rows  = glm::transpose(projection * view);
+                const auto depth = -glm::transpose(view)[2];
+                // A custom projection may flip the clip W sign within the fog.
+                // In that case only depth planes can safely reject a light.
+                if (projection[0].w != 0 || projection[1].w != 0 || projection[3].w < 0 ||
+                    projection[3].w - distance * projection[2].w < 0)
+                {
+                    Size.x = Size.y = 1;
+                    FirstAxis       = 2;
+                }
+                for (int axis = FirstAxis; axis < 3; ++axis)
+                    for (unsigned i = 0; i <= Size[axis]; ++i)
+                    {
+                        const float edge  = float((i * grid[axis] + Size[axis] - 1) / Size[axis]);
+                        const auto  plane = axis == 2 ?
+                                                depth - glm::vec4(0, 0, 0, FogSliceDepth(edge, grid.z, distance)) :
+                                                rows[axis] - rows[3] * (2 * edge / grid[axis] - 1);
+                        Planes[axis][i]   = plane / glm::length(glm::vec3(plane));
+                    }
+            }
+
+            bool Intersects(const FogLightHistory::Influence& light) const
+            {
+                for (int axis = 2; axis >= FirstAxis; --axis)
+                    if (!ReachesPlane(light, Planes[axis][0]) || !ReachesPlane(light, -Planes[axis][Size[axis]]))
+                        return false;
+                return true;
+            }
+        };
+
+        std::vector<FogLightHistory::Light> FogLights(const SceneInfo&           scene,
+                                                      const EngineFrameUniforms& frame,
+                                                      const LightScales&         scales,
+                                                      const FogClusters&         clusters)
         {
             std::vector<FogLightHistory::Light> lights;
             auto                                add = [&](FogLightHistory::Light light, UUID entity) {
                 light.EntityID = entity;
-                if (light.Scale != 0 && glm::vec3(light.Radiance) != glm::vec3(0))
+                if (light.Scale != 0 && glm::vec3(light.Radiance) != glm::vec3(0) && clusters.Intersects(light.Bounds))
                     lights.push_back(light);
             };
             auto entityAt = [](const auto& list, size_t i) { return i < list.size() ? list[i].EntityID : UUID(0); };
@@ -225,31 +303,81 @@ namespace Kans
             // Match effective inputs and entity IDs across slot reordering.
             if (history.Lights == current)
                 return;
-            auto unmatched = std::move(history.Lights);
-            auto add = [&](const auto& bounds) {
-                constexpr unsigned responseFrames = 5;
-                auto& recent = history.Changes;
-                auto it = std::find_if(recent.begin(), recent.end(), [&](const auto& entry) {
-                    return entry.Bounds == bounds;
-                });
-                if (it == recent.end())
-                    recent.push_back({bounds, responseFrames});
-                else
-                    it->Frames = responseFrames;
-            };
+            constexpr unsigned responseFrames = 5;
+            using Lights = std::unordered_multiset<FogLightHistory::Light, FogLightHistory::KeyHash>;
+            Lights unmatched(history.Lights.begin(), history.Lights.end());
             for (const auto& light : current)
             {
-                const auto match = std::find(unmatched.begin(), unmatched.end(), light);
+                const auto match = unmatched.find(light);
                 if (match == unmatched.end())
-                    add(light.Bounds);
+                    history.Changes[light.Bounds] = responseFrames;
                 else
-                {
-                    *match = unmatched.back();
-                    unmatched.pop_back();
-                }
+                    unmatched.erase(match);
             }
             for (const auto& light : unmatched)
-                add(light.Bounds);
+                history.Changes[light.Bounds] = responseFrames;
+        }
+
+        struct FogChanges
+        {
+            std::vector<FogLightHistory::Influence> Lights;
+            std::vector<uint32_t>                   Indices;
+            bool                                    Global = false;
+        };
+        FogChanges ClusterChanges(FogLightHistory& history, const FogClusters& clusters)
+        {
+            FogChanges result;
+            auto&      recent = history.Changes;
+            if (recent.empty())
+                return result;
+
+            // A sun edit already requests the maximum response in every cell.
+            result.Global = std::any_of(recent.begin(), recent.end(), [](const auto& entry) {
+                return entry.first.PositionRange.w <= 0 && entry.first.DirectionOuter.w == 0;
+            });
+            const auto                         size = clusters.Size;
+            std::vector<std::vector<uint32_t>> lists;
+            for (auto it = recent.begin(); it != recent.end();)
+            {
+                const auto light = it->first;
+                if (--it->second == 0)
+                    it = recent.erase(it);
+                else
+                    ++it;
+                // Retained bounds can leave the fog when the camera moves.
+                if (result.Global || !clusters.Intersects(light))
+                    continue;
+                glm::uvec3 start(0), end(size);
+                for (int axis = clusters.FirstAxis; axis < 3; ++axis)
+                {
+                    const auto& cuts = clusters.Planes[axis];
+                    while (start[axis] + 1 < end[axis] && !ReachesPlane(light, -cuts[start[axis] + 1]))
+                        ++start[axis];
+                    while (end[axis] > start[axis] + 1 && !ReachesPlane(light, cuts[end[axis] - 1]))
+                        --end[axis];
+                }
+                if (lists.empty())
+                    lists.resize(size.x * size.y * size.z);
+                const auto index = uint32_t(result.Lights.size());
+                result.Lights.push_back(light);
+                for (auto z = start.z; z < end.z; ++z)
+                    for (auto y = start.y; y < end.y; ++y)
+                        for (auto x = start.x; x < end.x; ++x)
+                            lists[(z * size.y + y) * size.x + x].push_back(index);
+            }
+            if (!lists.empty())
+            {
+                // Each adjacent pair of offsets delimits a cluster's list.
+                auto& indices = result.Indices;
+                indices.resize(lists.size() + 1);
+                for (size_t i = 0; i < lists.size(); ++i)
+                {
+                    indices[i] = uint32_t(indices.size());
+                    indices.insert(indices.end(), lists[i].begin(), lists[i].end());
+                }
+                indices[lists.size()] = uint32_t(indices.size());
+            }
+            return result;
         }
         template<class T>
         Handle<RenderHardware::Buffer> Upload(Device& device, const T& value, bool writable = false)
@@ -354,7 +482,10 @@ namespace Kans
                     layout.Entries.push_back({5, BindingType::UniformBuffer});
                 }
                 if (i == 2)
+                {
                     layout.Entries.push_back({4, BindingType::ReadOnlyStorageBuffer});
+                    layout.Entries.push_back({5, BindingType::ReadOnlyStorageBuffer});
+                }
                 state.ComputeLayouts[i] = device.CreateBindGroupLayout(layout);
                 std::vector<Handle<BindGroupLayout>> groups {state.ComputeLayouts[i]};
                 if (i == 1)
@@ -414,7 +545,7 @@ namespace Kans
             ef.InverseView        = p.InverseView;
             ef.InverseProjection  = p.InverseProjection;
             const float angle     = glm::radians(frame.View.Environment.Rotation);
-            ef.EnvironmentInfo    = {frame.View.Environment.DiffuseIntensity,
+            ef.EnvironmentInfo    = {frame.View.EnvironmentMaps.IrradianceMap ? frame.View.Environment.DiffuseIntensity : 0.f,
                                      frame.View.Environment.SpecularIntensity,
                                      std::cos(angle),
                                      std::sin(angle)};
@@ -703,7 +834,6 @@ namespace Kans
         p.PreviousView      = state->PreviousView;
         p.Grid              = {glm::vec3(size), settings.VolumetricFogDistance};
         auto packed              = FogMedium::Pack(p, settings, frame.View, frame.View.Time);
-        p.PreviousDepth = {state->Settings.VolumetricFogDistance, 0, 0, 0};
         auto        volumeBuffer = Upload(*device, packed);
         LightScales scales;
         // Sign encodes shadow sampling without growing the per-light uniform block.
@@ -728,38 +858,36 @@ namespace Kans
         // Extinction is never removed. Beam intensity scales only the replacement in-scattering.
         for (auto i : SelectVisibleSpotBeams(frame))
             scales.Spots[i / 4][i % 4] = 0;
-        scales.Directional.x   = scaleFor(scene.dirLight);
-        const auto lighting         = frame.View.LightingUniforms.value_or(MakeLightingUniforms(scene));
-        auto       lights           = FogLights(scene, lighting, scales);
-        valid                       = valid && settings.HistoryWeight > 0;
-        auto& recent = state->LightHistory->Changes;
+        scales.Directional.x       = scaleFor(scene.dirLight);
+        const auto        lighting = frame.View.LightingUniforms.value_or(MakeLightingUniforms(scene));
+        const FogClusters clusters(view, projection, size, settings.VolumetricFogDistance);
+        auto              lights = FogLights(scene, lighting, scales, clusters);
+        valid                    = valid && settings.HistoryWeight > 0;
         if (valid)
             MarkLightChanges(*state->LightHistory, lights);
         else
-            recent.clear();
+            state->LightHistory->Changes.clear();
         state->LightHistory->Lights = std::move(lights);
-        std::vector<FogLightHistory::Influence> changes;
-        changes.reserve(recent.size());
-        for (auto& entry : recent)
-        {
-            changes.push_back(entry.Bounds);
-            --entry.Frames;
-        }
-        recent.erase(std::remove_if(recent.begin(), recent.end(), [](const auto& entry) { return !entry.Frames; }),
-                     recent.end());
-        const bool stationary = state->PreviousView == view && state->PreviousProjection == projection &&
+        auto changes                = ClusterChanges(*state->LightHistory, clusters);
+        p.PreviousDepth             = {state->Settings.VolumetricFogDistance, glm::vec3(clusters.Size)};
+        const bool stationary       = state->PreviousView == view && state->PreviousProjection == projection &&
                                 state->Settings.VolumetricFogDistance == settings.VolumetricFogDistance;
-        p.Temporal = {settings.HistoryWeight,
+        p.Temporal         = {settings.HistoryWeight,
                       valid ? (stationary ? 2 : 1) : 0,
-                      float(changes.size()),
+                      changes.Global ? -1.f : float(changes.Lights.size()),
                       settings.HistoryWeight > 0 ? float(frame.Output.GetFrameNumber() % 1024) : 1024.f};
-        if (changes.empty())
-            changes.emplace_back(); // A storage binding still needs a buffer when the list is empty.
-        const auto bytes         = changes.size() * sizeof(changes.front());
-        auto       changedLights = device->CreateBuffer({bytes, BufferUsage::Storage, MemoryUsage::Upload});
-        changedLights->Write(0, changes.data(), bytes);
-        auto uniform     = Upload(*device, p);
-        auto lightBuffer = Upload(*device, scales);
+        auto storageBuffer = [&](const auto& values) {
+            const auto bytes  = values.size() * sizeof(values.front());
+            auto       buffer = device->CreateBuffer({bytes, BufferUsage::Storage, MemoryUsage::Upload});
+            buffer->Write(0, values.data(), bytes);
+            return buffer;
+        };
+        if (changes.Lights.empty())
+            changes.Lights.emplace_back(); // Empty storage bindings still need a buffer.
+        auto changedLights = storageBuffer(changes.Lights);
+        auto changeLists   = changes.Indices.empty() ? changedLights : storageBuffer(changes.Indices);
+        auto uniform       = Upload(*device, p);
+        auto lightBuffer   = Upload(*device, scales);
         auto engine      = LightingGroup(frame, *state, p, lighting, false, false, true);
         if (HasSpotBeams(frame))
         {
@@ -786,8 +914,16 @@ namespace Kans
                 graph.AddPass(std::move(name),
                               GraphPassKind::Compute,
                               std::move(uses),
-                              [state, uniform, volumeBuffer, lightBuffer, changedLights, engine, stage, images, size](
-                                  auto& c) {
+                              [state,
+                               uniform,
+                               volumeBuffer,
+                               lightBuffer,
+                               changedLights,
+                               changeLists,
+                               engine,
+                               stage,
+                               images,
+                               size](auto& c) {
                                   BindGroupDesc group;
                                   group.Layout  = state->ComputeLayouts[stage];
                                   group.Entries = {{0, uniform}};
@@ -809,7 +945,10 @@ namespace Kans
                                   if (stage == 1)
                                       group.Entries.push_back({5, volumeBuffer});
                                   if (stage == 2)
+                                  {
                                       group.Entries.push_back({4, changedLights});
+                                      group.Entries.push_back({5, changeLists});
+                                  }
                                   c.Commands.BindComputePipeline(state->ComputePipelines[stage]);
                                   if (stage == 1)
                                       c.Commands.BindGroup(engine);
@@ -873,6 +1012,8 @@ namespace Kans
             {raw, GraphAccess::SampledRead},
             {filtered, GraphAccess::StorageWrite},
             {graph.ImportBuffer("Fog changed lights", changedLights), GraphAccess::StorageRead}};
+        if (changeLists != changedLights)
+            temporalUses.push_back({graph.ImportBuffer("Fog change lists", changeLists), GraphAccess::StorageRead});
         if (valid)
             temporalUses.push_back({history, GraphAccess::SampledRead});
         add(2, "Fog temporal", std::move(temporalUses), {{1, raw}, {2, valid ? history : raw}, {3, filtered}});

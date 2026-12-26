@@ -5,7 +5,7 @@ namespace Kans::FogShaders
 layout(set=1,binding=0,std140) uniform FogParameters {
     mat4 inverseView; mat4 inverseProjection; mat4 previousVP; mat4 previousView;
     vec4 grid; vec4 medium; vec4 albedoG;
-    vec4 temporal; // weight, history mode (0 reset, 1 reproject, 2 stationary), changed-light count, jitter frame
+    vec4 temporal; // weight, history mode (0 reset, 1 reproject, 2 stationary), changed-light count (-1 global), jitter frame
     vec4 noise; vec4 scroll; vec4 previousDepth;
 } f;
 float sliceDepth(float z) { return .1*(exp(log(1+f.grid.w/.1)*z/f.grid.z)-1); }
@@ -187,11 +187,18 @@ void main() {
     vec3 dy=f.inverseProjection[1].xyz*(projectionScale/f.grid.y);
     // Twice the squared half-diagonal gives one cell width for square cells.
     float radius2=2*(dot(dx,dx)+dot(dy,dy)+2*abs(dot(dx,dy)));
-    // Pair opposite directions so a sky-ground gradient cancels even during light edits.
-    int axis=(cell.z+2*cell.x+cell.y+int(f.temporal.w))%3;
-    vec3 normal=vec3(0);
-    normal[axis]=1;
-    vec3 light=KansVolumeIrradiance(p,normal,toCamera);
+    vec3 light=vec3(0);
+    if(u_Frame.EnvironmentInfo.x!=0||kansVolumes.header.x!=0) {
+        // With no temporal accumulation every column needs the full six-direction mean.
+        int pairs=f.temporal.x>0 ? 1 : 3;
+        int axis=pairs==1 ? (cell.z+2*cell.x+cell.y+int(f.temporal.w))%3 : 0;
+        for(int i=0;i<pairs;++i) {
+            vec3 normal=vec3(0);
+            normal[axis+i]=1;
+            light+=KansVolumeIrradiance(p,normal,toCamera);
+        }
+        light/=float(pairs);
+    }
     if(u_Frame.DirectionalDirection.w>0&&directionalScale.x!=0)
         light+=u_Frame.DirectionalRadiance.rgb*abs(directionalScale.x)*phase(dot(u_Frame.DirectionalDirection.xyz,toCamera))*(directionalScale.x>0 ? directionalShadow(p) : 1);
     int cluster=KansClusterCellAt(uv,depth);
@@ -312,15 +319,22 @@ layout(set=1,binding=2) uniform sampler3D history;
 layout(set=1,binding=3,rgba16f) writeonly uniform image3D result;
 struct Influence { vec4 positionRange; vec4 directionOuter; };
 layout(set=1,binding=4,std430) readonly buffer ChangedLights { Influence changedLights[]; };
+layout(set=1,binding=5,std430) readonly buffer ChangeLists { uint indices[]; };
 // Fade over the cell radius at either end of a light edit. An unbounded
 // non-spot has full influence everywhere, but still retains history.
 float lightResponse(ivec3 cell) {
     int count=int(f.temporal.z);
     if(count==0)return 0;
+    if(count<0)return 1;
+    ivec3 size=ivec3(f.previousDepth.yzw);
+    ivec3 tile=cell*size/ivec3(f.grid.xyz);
+    int cluster=(tile.z*size.y+tile.y)*size.x+tile.x;
+    uint first=indices[cluster],end=indices[cluster+1];
+    if(first==end)return 0;
     FroxelSphere sphere=froxelSphere(cell,cellDepths(cell));
     float radius=max(sphere.radius,1e-6),response=0;
-    for(int i=0;i<count;++i) {
-        Influence light=changedLights[i];
+    for(uint i=first;i<end;++i) {
+        Influence light=changedLights[indices[i]];
         vec3 d=sphere.center-light.positionRange.xyz;
         float edge=light.positionRange.w>0 ? length(d)-light.positionRange.w : -radius;
         if(light.directionOuter.w>0) {
@@ -357,7 +371,14 @@ vec4 filterHistory(ivec3 cell,vec4 current) {
     // former update to resolve thin cones. Keep the authored extinction weight.
     float stable=f.temporal.y==2 ? 2*weight/(1+weight) : weight;
     float rgbWeight=mix(stable,min(weight*.75,.65),lightResponse(cell));
-    return mix(current,previous,vec4(vec3(rgbWeight),weight));
+    if(current.a==previous.a)return mix(current,previous,rgbWeight);
+    // History stores premultiplied scattering. A missing sample has no
+    // lighting estimate. Carry the other one with its share of the medium.
+    if(current.a==0)return previous*weight;
+    if(previous.a==0)return current*(1-weight);
+    float extinction=mix(current.a,previous.a,weight);
+    vec3 incident=mix(current.rgb/current.a,previous.rgb/previous.a,rgbWeight);
+    return vec4(min(incident*extinction,vec3(60000)),extinction);
 }
 void main() {
     ivec3 cell=ivec3(gl_GlobalInvocationID),size=ivec3(f.grid.xyz); if(any(greaterThanEqual(cell,size)))return;
