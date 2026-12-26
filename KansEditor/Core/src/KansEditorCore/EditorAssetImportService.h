@@ -3,8 +3,10 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <thread>
 #include "Kans3D/Project/Project.h"
+#include "KansEditorCore/AssetFolderWatch.h"
 
 namespace Kans
 {
@@ -58,6 +60,17 @@ namespace Kans
         [[nodiscard]] std::variant<std::monostate, AssetError>            Cancel();
         [[nodiscard]] std::variant<std::monostate, AssetError>            Shutdown();
         [[nodiscard]] std::variant<EditorAssetImportSnapshot, AssetError> GetSnapshot() const;
+
+        // Keep a compact result for hidden tabs even after the next queued import starts.
+        struct SourceBuild
+        {
+            std::optional<AssetFolderWatch::Stamp> Revision;
+            std::string                            Status;
+            bool                                   Failed = false;
+        };
+        const SourceBuild* LastBuild(const std::filesystem::path& file) const;
+        std::variant<std::vector<std::filesystem::path>, AssetError>
+        ImportsForChanges(const AssetFolderWatch::Files& modified, const std::set<SourceAssetID>& expected = {}) const;
 
         // Owner thread, idle only. While a worker owns Project these return
         // Cancelled ("Project is busy importing") before reading project state.
@@ -139,5 +152,6 @@ namespace Kans
         Ref<Job>                                                     m_Job;
         std::future<std::variant<AssetBuildGraphResult, AssetError>> m_Future;
         EditorAssetImportSnapshot                                    m_Snapshot;
+        std::map<std::string, SourceBuild>                           m_Builds;
     };
 } // namespace Kans

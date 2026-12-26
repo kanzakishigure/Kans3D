@@ -2779,7 +2779,7 @@ namespace Kans
     {
         using EditorTheme::Px;
         ImGui::SameLine();
-        const std::string label = m_Recording ? ICON_FA_CIRCLE " " + Seconds(m_Take.Elapsed) + "##StopTake" : "Record";
+        const std::string label = m_Recording ? ICON_FA_CIRCLE " " + Seconds(m_Take.Elapsed) + "###StopTake" : "Record";
         if (m_Recording)
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, .25f, .2f, 1));
         bool pressed = ImGui::Button(label.c_str());
@@ -3048,7 +3048,7 @@ namespace Kans
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4 {tone.x, tone.y, tone.z, choose ? 0.30f : 0.18f});
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4 {tone.x, tone.y, tone.z, choose ? 0.40f : 0.18f});
         ImGui::PushStyleColor(ImGuiCol_Text, following ? p.Text : p.TextDim);
-        if (ImGui::Button((label + "##follow").c_str()) && choose)
+        if (ImGui::Button((label + "###follow").c_str()) && choose)
             ImGui::OpenPopup("##FollowTargets");
         ImGui::PopStyleColor(4);
         ImGui::PopStyleVar(2);

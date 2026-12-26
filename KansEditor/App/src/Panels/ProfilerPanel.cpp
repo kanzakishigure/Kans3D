@@ -209,7 +209,7 @@ namespace Kans
         const auto  button = [&](const char* label) { return text(label) + style.FramePadding.x * 2.0f; };
         const bool  paused = m_History.IsPaused();
         std::vector<HeaderLayoutItem> items(size_t(HeaderLegend) + size_t(CpuStage::Count) + 1);
-        items[HeaderPause].Width = button(paused ? ICON_FA_PLAY " Resume##pause" : ICON_FA_PAUSE " Pause##pause");
+        items[HeaderPause].Width = button(paused ? ICON_FA_PLAY " Resume###pause" : ICON_FA_PAUSE " Pause###pause");
         items[HeaderClear]       = {button(ICON_FA_TRASH_CAN " Clear##clear"), 0, 0, style.ItemSpacing.x};
         items[HeaderStep] = {button(ICON_FA_BACKWARD_STEP "##previous") + Px(2.0f) + button(ICON_FA_FORWARD_STEP "##next"), 0, 0,
                              Px(16.0f)};
@@ -282,7 +282,7 @@ namespace Kans
         // Items wrap onto the next row when they do not fit, and only at very small widths do the Tracy address,
         // the legend's text and the frame count hide (in that order); the item left shows them as a tooltip.
         ImGui::SetCursorPosX(m_HeaderStartX + header[HeaderPause].X);
-        if (ToggleButton(paused ? ICON_FA_PLAY " Resume##pause" : ICON_FA_PAUSE " Pause##pause",
+        if (ToggleButton(paused ? ICON_FA_PLAY " Resume###pause" : ICON_FA_PAUSE " Pause###pause",
                          paused ? "Records new frames again (the history is kept)" :
                                   "Stops recording and keeps the history, to step through it",
                          paused,

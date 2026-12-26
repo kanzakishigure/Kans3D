@@ -20,9 +20,9 @@ namespace Kans
             const auto& b = std::get<std::vector<std::byte>>(bytes);
             return YAML::Load(std::string(reinterpret_cast<const char*>(b.data()), b.size()));
         }
-        void Dependencies(const YAML::Node&                               n,
-                          ImportInputs&                                   inputs,
-                          const std::map<AssetID, std::filesystem::path>& builtins)
+        using BuiltinModules = std::map<AssetID, std::filesystem::path>;
+
+        void Dependencies(const YAML::Node& n, ImportInputs& inputs, std::optional<BuiltinModules>& builtins)
         {
             if (n.IsMap())
                 for (const auto& p : n)
@@ -35,26 +35,33 @@ namespace Kans
                         auto id = AssetID::FromString(p.second.as<std::string>());
                         if (!id.IsValid() || (key == "Material" && id == SixWaySmokeMaterialID()))
                             continue;
-                        if (auto b = builtins.find(id); b != builtins.end())
+                        // Systems that only reference emitters need no module scan. Their emitter products
+                        // already contain the built-ins they use.
+                        if (key == "Script" || key == "Function" || key == "Asset")
                         {
-                            if (inputs.BuiltinSourceFiles.emplace(b->second, id.GetSourceID()).second)
-                                Dependencies(ReadVfx(b->second), inputs, builtins);
+                            if (!builtins)
+                                builtins = Vfx::FindBuiltinModules();
+                            if (auto b = builtins->find(id); b != builtins->end())
+                            {
+                                if (inputs.BuiltinSourceFiles.emplace(b->second, id.GetSourceID()).second)
+                                    Dependencies(ReadVfx(b->second), inputs, builtins);
+                                continue;
+                            }
                         }
-                        else
-                            inputs.ProductsWithDependencies[id] =
-                                key == "Script" || key == "Function"  ? AssetType::VfxModule :
-                                key == "Reference" || key == "Parent" ? AssetType::VfxEmitter :
-                                key == "Material"                     ? AssetType::Material :
-                                key == "Mesh"                         ? AssetType::StaticMesh :
-                                key == "Skeleton"                     ? AssetType::Skeleton :
-                                n["Kind"] && n["Kind"].as<std::string>() == "VectorField" ?
-                                                    AssetType::VectorField :
-                                n["Kind"] && (n["Kind"].as<std::string>() == "StaticMesh" ||
-                                              n["Kind"].as<std::string>() == "SkeletalMesh") ?
-                                                    AssetType::StaticMesh :
-                                                    (n["Kind"] && n["Kind"].as<std::string>() != "Texture2D" ?
-                                                         AssetType::VfxModule :
-                                                         AssetType::Texture);
+                        inputs.ProductsWithDependencies[id] =
+                            key == "Script" || key == "Function"  ? AssetType::VfxModule :
+                            key == "Reference" || key == "Parent" ? AssetType::VfxEmitter :
+                            key == "Material"                     ? AssetType::Material :
+                            key == "Mesh"                         ? AssetType::StaticMesh :
+                            key == "Skeleton"                     ? AssetType::Skeleton :
+                            n["Kind"] && n["Kind"].as<std::string>() == "VectorField" ?
+                                                AssetType::VectorField :
+                            n["Kind"] && (n["Kind"].as<std::string>() == "StaticMesh" ||
+                                          n["Kind"].as<std::string>() == "SkeletalMesh") ?
+                                                AssetType::StaticMesh :
+                                                (n["Kind"] && n["Kind"].as<std::string>() != "Texture2D" ?
+                                                     AssetType::VfxModule :
+                                                     AssetType::Texture);
                     }
                     else
                         Dependencies(p.second, inputs, builtins);
@@ -77,7 +84,10 @@ namespace Kans
                     inputs.SourceFiles.push_back(c.SourceFile.parent_path() / source.File);
             }
             else
-                Dependencies(n, inputs, Vfx::FindBuiltinModules());
+            {
+                std::optional<BuiltinModules> builtins;
+                Dependencies(n, inputs, builtins);
+            }
             return inputs;
         }
         catch (const std::exception& e)

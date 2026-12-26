@@ -96,7 +96,60 @@ namespace Kans
         const auto metadata = m_Project->GetSourceAssetDatabase().FindByID(source);
         if (!metadata.IsValid() || !metadata.Exists)
             return AssetError {AssetErrorCode::NotFound, "Import source is absent or Missing"};
+        // A published product can embed another product or read its source directly.
+        // Follow both kinds of reverse edges for every editor entry point, including live tools.
+        options.RebuildDependents          = true;
+        m_Builds[metadata.Path.ToString()] = {AssetFolderWatch::Revision(ResolveSourcePath(metadata.Path)), {}};
         return StartJob(source, std::move(options));
+    }
+
+    const EditorAssetImportService::SourceBuild*
+    EditorAssetImportService::LastBuild(const std::filesystem::path& file) const
+    {
+        const auto found = m_Builds.find(LogicalSourcePath(file).ToString());
+        return found == m_Builds.end() ? nullptr : &found->second;
+    }
+
+    std::variant<std::vector<std::filesystem::path>, AssetError>
+    EditorAssetImportService::ImportsForChanges(const AssetFolderWatch::Files& modified,
+                                                const std::set<SourceAssetID>& expected) const
+    {
+        auto importers = CreateImporters();
+        if (auto* error = std::get_if<AssetError>(&importers))
+            return *error;
+        std::vector<std::filesystem::path> files;
+        std::set<SourceAssetID>            readers;
+        const auto                         sources = GetKnownSources();
+        for (const auto& source : sources)
+        {
+            const auto path   = ResolveSourcePath(source.Path);
+            const auto change = modified.find(path);
+            if (!source.Exists || change == modified.end())
+                continue;
+            // An editor save has already submitted this revision. A second edit while it builds must still queue.
+            const auto* build = LastBuild(path);
+            if (build && build->Revision == change->second)
+                continue;
+            const auto importer = std::get<ImporterRegistry>(importers).Resolve(path, source.Import.Importer);
+            if (std::holds_alternative<RegisteredImporter>(importer) || !source.Import.Importer.empty())
+            {
+                const auto id        = source.sourceAssetID;
+                const auto published = m_Project->GetProductStore().FindBuild(id, EditorAssetTarget);
+                if ((published && !published->Products.empty()) || expected.count(id) || (build && build->Failed) ||
+                    (m_Snapshot.State == EditorAssetImportState::Building && m_Snapshot.Source == id &&
+                     m_Snapshot.Target == EditorAssetTarget) ||
+                    !m_Project->GetProductStore().FindDependents(id, EditorAssetTarget).empty())
+                    files.push_back(path);
+            }
+            else
+                // Raw inputs such as shader includes have no importer of their own.
+                for (auto id : m_Project->GetProductStore().FindDependents(source.sourceAssetID, EditorAssetTarget))
+                    readers.insert(id);
+        }
+        for (const auto& source : sources)
+            if (source.Exists && readers.count(source.sourceAssetID))
+                files.push_back(ResolveSourcePath(source.Path));
+        return files;
     }
 
     std::variant<std::monostate, AssetError> EditorAssetImportService::StartOutdated(AssetBuildOptions options)
@@ -183,6 +236,31 @@ namespace Kans
         {
             m_Snapshot.State  = EditorAssetImportState::Succeeded;
             m_Snapshot.Result = std::get<AssetBuildGraphResult>(std::move(result));
+        }
+        if (m_Snapshot.Source.IsValid())
+        {
+            auto& build  = m_Builds.at(m_Snapshot.SourcePath);
+            build.Failed = m_Snapshot.State == EditorAssetImportState::Failed && m_Snapshot.Target == EditorAssetTarget;
+            auto& status = build.Status;
+            if (m_Snapshot.State == EditorAssetImportState::Cancelled)
+                status = "Saved; build cancelled.";
+            else if (m_Snapshot.Error)
+                status = "Saved; build failed: " + m_Snapshot.Error->Message;
+            else
+            {
+                const auto& graph     = *m_Snapshot.Result;
+                const auto  published = [](const AssetBuildResult& build) {
+                    return build.Disposition == AssetBuildDisposition::Published;
+                };
+                const auto count = published(graph.Root) +
+                                   std::count_if(graph.Dependencies.begin(), graph.Dependencies.end(), published) +
+                                   std::count_if(graph.Dependents.begin(), graph.Dependents.end(), published);
+                status           = "Saved.";
+                if (!graph.Dependents.empty() || !graph.Root.Warnings.empty() || count > 1)
+                    status += " Rebuilt " + std::to_string(count) + (count == 1 ? " asset." : " assets.");
+                for (const auto& warning : graph.Root.Warnings)
+                    status += " " + warning;
+            }
         }
         return true;
     }

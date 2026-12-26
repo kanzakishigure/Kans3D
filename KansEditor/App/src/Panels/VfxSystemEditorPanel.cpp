@@ -1,5 +1,3 @@
-#include "../CaptureControls.h"
-#include "UI/AssetChoiceRow.h"
 #include "VfxSystemEditorPanel.h"
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -7,9 +5,12 @@
 #include <cstring>
 #include <misc/cpp/imgui_stdlib.h>
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "../CaptureControls.h"
 #include "KansEditorCore/EditorAssetImportService.h"
+#include "KansEditorCore/EditorPreferences.h"
 #include "KansEditorCore/UI/SourceBuild.h"
 #include "Panels/VfxModuleEditing.h"
+#include "UI/AssetChoiceRow.h"
 #include "UI/CurveEditor.h"
 #include "UI/EditorIcons.h"
 #include "UI/GradientEditor.h"
@@ -171,11 +172,18 @@ namespace Kans
         // Compiles still running are of what was there before.
         m_DiscardCompile        = m_Compile.valid();
         m_DiscardPreviewCompile = m_PreviewCompile.valid();
+        m_Inputs.clear();
+        m_ChangedDuringCompile.clear();
+        m_MissingAsset = false;
         m_Product.reset();
         m_Preview       = std::make_unique<VfxPreview::Session>();
         m_PreviewKey    = {size_t(-1), 0};
         m_PreviewFramed = false;
         m_Preview->SetSun(m_Sun, SunDirection(m_SunYaw, m_SunPitch));
+        const auto& preferences = m_Preferences ? m_Preferences->Get() : EditorPreferences {};
+        m_SolidBackground       = preferences.VfxSolidBackground;
+        m_Background            = preferences.VfxBackground;
+        ApplyBackground();
         m_GizmoUse.clear();
         m_GizmoGrid.clear();
         m_Gizmos.Reset();
@@ -189,15 +197,28 @@ namespace Kans
         m_Context.Modules = &m_Library;
     }
 
-    void VfxSystemEditorPanel::RefreshAssets()
+    void VfxSystemEditorPanel::RefreshAssets(const ProductChangeSet* changes)
     {
+        // Publications can change search results even when the preview uses none of the changed products.
         Refresh();
-        if (m_Compile.valid())
-            m_DiscardCompile = true;
-        else if (m_CompileFailure.empty())
-            return;
-        m_CompiledRevision = size_t(-1);
-        m_PreviewKey       = {size_t(-1), 0};
+        if (changes)
+        {
+            bool affected = false;
+            for (const auto* group : {&changes->Added, &changes->Modified, &changes->Removed})
+                for (auto id : *group)
+                {
+                    if (m_Compile.valid() && !m_DiscardCompile)
+                        m_ChangedDuringCompile.insert(id);
+                    affected |= m_MissingAsset || m_Inputs.count(id) != 0;
+                }
+            if (!affected)
+                return;
+        }
+        // An inherited emitter or module can change without a new document revision.
+        m_DiscardCompile        = m_Compile.valid();
+        m_DiscardPreviewCompile = m_PreviewCompile.valid();
+        m_CompiledRevision      = size_t(-1);
+        m_PreviewKey            = {size_t(-1), 0};
     }
 
     NodeCanvas::Graph VfxSystemEditorPanel::BuildOverview() const
@@ -510,15 +531,116 @@ namespace Kans
 
     // ---------------------------------------------------------------------- compile
 
+    namespace
+    {
+        template<class Resolver>
+        Resolver TrackResolver(const Resolver& resolve, std::set<AssetID>& inputs, bool& missing)
+        {
+            if (!resolve)
+                return {};
+            return [resolve, &inputs, &missing](AssetID id) {
+                inputs.insert(id);
+                try
+                {
+                    return resolve(id);
+                }
+                catch (const std::exception&)
+                {
+                    missing = true;
+                    throw;
+                }
+            };
+        }
+
+        // Resolvers see parent chains and nested module calls. Other assets travel as IDs in the product.
+        void CollectInputs(const Vfx::CompiledSystem& product, std::set<AssetID>& inputs)
+        {
+            const auto binding = [&](const Vfx::InterfaceBinding& data) {
+                if (data.Asset.IsValid())
+                    inputs.insert(data.Asset);
+                if (data.Skeleton.IsValid())
+                    inputs.insert(data.Skeleton);
+            };
+            const auto arguments = [&](const auto& self, const auto& values) -> void {
+                for (const auto& [name, value] : values)
+                {
+                    binding(value.Interface);
+                    if (value.Script.IsValid())
+                        inputs.insert(value.Script);
+                    self(self, value.Inputs);
+                }
+            };
+            const auto stack = [&](const Vfx::Stack& modules) {
+                for (const auto& use : modules)
+                    if (use.Enabled)
+                    {
+                        inputs.insert(use.Script);
+                        arguments(arguments, use.Inputs);
+                    }
+            };
+            const auto program = [&](const Vfx::Program& code) {
+                for (const auto& instruction : code.Code)
+                    binding(instruction.Interface);
+                for (const auto& resource : code.Resources)
+                    binding(resource.Grid);
+            };
+            for (const auto& [stage, modules] : product.Settings.Stages)
+                stack(modules);
+            for (const auto& [stage, code] : product.Programs)
+                program(code);
+            for (const auto& emitter : product.Emitters)
+            {
+                for (const auto& [stage, modules] : emitter.Settings.Stages)
+                    stack(modules);
+                for (const auto& [stage, code] : emitter.Programs)
+                    program(code);
+                for (const auto& handler : emitter.Handlers)
+                {
+                    stack(handler.Settings.Modules);
+                    program(handler.Bytecode);
+                }
+                for (const auto& stage : emitter.SimulationStages)
+                {
+                    stack(stage.Settings.Modules);
+                    program(stage.Bytecode);
+                }
+                for (const auto& [name, data] : emitter.Settings.DataInterfaces)
+                    binding(data);
+                for (const auto& renderer : emitter.Settings.Renderers)
+                {
+                    inputs.insert(renderer.Material);
+                    for (const auto& mesh : renderer.Meshes)
+                    {
+                        inputs.insert(mesh.Mesh);
+                        for (const auto& [slot, material] : mesh.MaterialOverrides)
+                            inputs.insert(material);
+                    }
+                }
+            }
+            inputs.erase(AssetID {});
+        }
+    } // namespace
+
     void VfxSystemEditorPanel::Tick(double now)
     {
         m_Now = now;
         if (m_Compile.valid() && m_Compile.wait_for(std::chrono::seconds(0)) == std::future_status::ready &&
             std::exchange(m_DiscardCompile, false))
             m_Compile.get(); // Of the document before the file was read again.
-        if (m_Compile.valid() && m_Compile.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        if (!m_DiscardCompile && m_Compile.valid() &&
+            m_Compile.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
         {
-            auto result = m_Compile.get();
+            auto compilation = m_Compile.get();
+            m_Inputs         = std::move(compilation.Inputs);
+            m_MissingAsset   = !compilation.Result && compilation.Missing;
+            if (std::any_of(m_ChangedDuringCompile.begin(), m_ChangedDuringCompile.end(), [&](AssetID id) {
+                    return m_MissingAsset || m_Inputs.count(id);
+                }))
+            {
+                RefreshAssets();
+                return;
+            }
+            auto& result = compilation.Result;
             m_Diagnostics.clear();
             for (const auto& d : result.Errors)
                 m_Diagnostics.push_back(Locate(d, m_Document.Data(), m_Context));
@@ -552,26 +674,37 @@ namespace Kans
         }
         if (!m_Compile.valid() && m_CompiledRevision != m_SeenRevision && now - m_EditTime >= CompileDelay)
         {
+            m_ChangedDuringCompile.clear();
             m_PendingRevision = m_SeenRevision;
             m_PendingSystem   = m_Document.Data();
-            m_Compile         = std::async(std::launch::async, [system = m_Document.Data(), modules = m_Library.Resolver(),
-                                                        emitters = m_Context.ResolveEmitter(), meshes = m_Context.Meshes,
-                                                        skeletons = m_Context.Skeletons, gate = m_CompileGate] {
-                if (gate)
-                    gate();
-                try
-                {
-                    return Vfx::Compile(system, emitters, modules, {}, meshes, skeletons);
-                }
-                catch (const std::exception& e)
-                {
-                    Vfx::CompileResult r;
-                    Vfx::Diagnostic    d;
-                    d.Message = e.what();
-                    r.Errors  = {d};
-                    return r;
-                }
-            });
+            m_Compile =
+                std::async(std::launch::async,
+                           [system    = m_Document.Data(),
+                            modules   = m_Library.Resolver(),
+                            emitters  = m_Context.ResolveEmitter(),
+                            meshes    = m_Context.Meshes,
+                            skeletons = m_Context.Skeletons,
+                            gate      = m_CompileGate] {
+                               if (gate)
+                                   gate();
+                               Compilation compilation;
+                               const auto  track = [&](const auto& resolve) {
+                                   return TrackResolver(resolve, compilation.Inputs, compilation.Missing);
+                               };
+                               try
+                               {
+                                   compilation.Result = Vfx::Compile(
+                                       system, track(emitters), track(modules), {}, track(meshes), track(skeletons));
+                                   CollectInputs(compilation.Result.Product, compilation.Inputs);
+                               }
+                               catch (const std::exception& e)
+                               {
+                                   Vfx::Diagnostic d;
+                                   d.Message = e.what();
+                                   compilation.Result.Errors.push_back(std::move(d));
+                               }
+                               return compilation;
+                           });
         }
         UpdatePreviewProduct();
         CaptureControls::AssetPending |= m_CompiledRevision != m_SeenRevision || m_PreviewCompile.valid();
@@ -1527,7 +1660,9 @@ namespace Kans
                         int   spaceValue = spaceInput && spaceInput->Kind == Vfx::InputKind::Literal ? spaceInput->Literal.Integer :
                                                                                                         spaceSpec->Default.value_or(Vfx::Value::Int(0)).Integer;
                         ImGui::SameLine(0, Px(4.0f));
-                        if (ImGui::Button((spaceSpec->EnumNames[size_t(std::clamp(spaceValue, 0, 1))] + "##space").c_str(), {Px(60.0f), 0}))
+                        if (ImGui::Button(
+                                (spaceSpec->EnumNames[size_t(std::clamp(spaceValue, 0, 1))] + "###space").c_str(),
+                                {Px(60.0f), 0}))
                         {
                             Vfx::Input input;
                             input.Literal         = Vfx::Value::Int(1 - std::clamp(spaceValue, 0, 1));
@@ -2270,6 +2405,14 @@ namespace Kans
 
     // ---------------------------------------------------------------------- preview
 
+    void VfxSystemEditorPanel::ApplyBackground()
+    {
+        m_Preview->GetScene()->PatchEnvironmentSettings([&](EnvironmentSettings& env) {
+            env.ShowSkybox      = !m_SolidBackground;
+            env.BackgroundColor = m_Background;
+        });
+    }
+
     void VfxSystemEditorPanel::FramePreview()
     {
         const Bounds b = m_Preview->FocusBounds();
@@ -2361,10 +2504,16 @@ namespace Kans
             colourChanged |= ImGui::ColorEdit3("Background", &m_Background.x, ImGuiColorEditFlags_NoInputs);
             ImGui::EndDisabled();
             if (colourChanged)
-                p.GetScene()->PatchEnvironmentSettings([&](EnvironmentSettings& env) {
-                    env.ShowSkybox      = !m_SolidBackground;
-                    env.BackgroundColor = m_Background;
-                });
+            {
+                ApplyBackground();
+                if (m_Preferences)
+                {
+                    auto preferences               = m_Preferences->Get();
+                    preferences.VfxSolidBackground = m_SolidBackground;
+                    preferences.VfxBackground      = glm::vec4(m_Background, 1);
+                    m_Preferences->Set(preferences);
+                }
+            }
             ImGui::Separator();
             float step = p.FixedStep() * 1000.0f;
             ImGui::SetNextItemWidth(Px(140.0f));

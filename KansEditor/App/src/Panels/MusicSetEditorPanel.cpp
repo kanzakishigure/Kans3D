@@ -1732,8 +1732,10 @@ namespace Kans
                         ImGui::PushStyleColor(ImGuiCol_Text, p.Danger);
                     else if (!rule)
                         ImGui::PushStyleColor(ImGuiCol_Text, p.TextOff);
-                    if (ImGui::Selectable(
-                            (text + "##cell").c_str(), selected, ImGuiSelectableFlags_None, {0, cellHeight - Px(4.0f)}))
+                    if (ImGui::Selectable((text + "###cell").c_str(),
+                                          selected,
+                                          ImGuiSelectableFlags_None,
+                                          {0, cellHeight - Px(4.0f)}))
                         m_Cell = pair;
                     if (broken || !rule)
                         ImGui::PopStyleColor();

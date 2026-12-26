@@ -40,7 +40,7 @@ namespace Kans::ComponentEditors
             float side = ImGui::GetFrameHeight();
             PropertyGrid::SetNextGroupTrailer(step ? 3 * side : side);
             bool open =
-                PropertyGrid::BeginGroup(((joint.empty() ? std::string("Choose joint") : joint) + "##entry").c_str());
+                PropertyGrid::BeginGroup(((joint.empty() ? std::string("Choose joint") : joint) + "###entry").c_str());
             ImVec2 left, right;
             if (PropertyGrid::LastGroupHeading(left, right))
             {

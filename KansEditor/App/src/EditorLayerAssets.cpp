@@ -399,12 +399,12 @@ namespace Kans
             auto changed = m_Assets->SetRegistry(std::move(snapshot));
             if (const auto* error = std::get_if<AssetError>(&changed))
                 return *error;
-            RefreshVfxEditors();
+            const auto& products = std::get<ProductChangeSet>(changed);
+            RefreshVfxEditors(&products);
             m_MaterialThumbnails->Publish(*m_Assets->GetRegistry(), m_PropertiesPanel.AssetChoices(), EditorAssetTarget);
             if (m_VfxThumbnails)
                 m_VfxThumbnails->Retry();
-            AudioSystem::ReloadProjectBusLayout(m_ProjectConfig, *m_Assets, std::get<ProductChangeSet>(changed));
-            const auto& products = std::get<ProductChangeSet>(changed);
+            AudioSystem::ReloadProjectBusLayout(m_ProjectConfig, *m_Assets, products);
             if (m_ActiveScene && !m_Play.IsActive() && (!products.Added.empty() || !products.Modified.empty()))
                 m_ActiveScene->BeginLoad({}, false);
             return std::monostate {};
@@ -1148,20 +1148,27 @@ namespace Kans
             const auto isScript = [](const std::filesystem::path& file) { return file.extension() == ".cs"; };
             if (!m_Scripts.Enabled() && std::any_of(change.Added.begin(), change.Added.end(), isScript))
                 OpenProjectScripts(); // The first script of the project.
-            std::set<std::filesystem::path> known;
-            auto                            sources = m_AssetImports->GetSources();
-            std::error_code                 error;
-            if (const auto* list = std::get_if<std::vector<SourceAssetMetadata>>(&sources))
-                for (const auto& source : *list)
+            if (!change.Modified.empty())
+            {
+                auto files =
+                    m_AssetImports->ImportsForChanges(change.Modified, m_SceneAssetImports.Expected(*m_AssetImports));
+                if (const auto* error = std::get_if<AssetError>(&files))
+                    Record(*error);
+                else
+                    m_SceneAssetImports.Request(std::get<std::vector<std::filesystem::path>>(files));
+            }
+            if (!change.Added.empty() || !change.Removed.empty())
+            {
+                std::set<std::filesystem::path> known;
+                for (const auto& source : m_AssetImports->GetKnownSources())
                     if (source.Exists)
-                        known.insert(std::filesystem::weakly_canonical(m_AssetImports->ResolveSourcePath(source.Path), error));
-            // What the editor wrote itself is registered already.
-            const auto isKnown = [&](const std::filesystem::path& file) {
-                return known.count(std::filesystem::weakly_canonical(file, error)) != 0;
-            };
-            m_RegisterSources |= std::any_of(change.Added.begin(), change.Added.end(), [&](const auto& file) {
-                return !isScript(file) && !isKnown(file);
-            }) || std::any_of(change.Removed.begin(), change.Removed.end(), isKnown);
+                        known.insert(CanonicalFile(m_AssetImports->ResolveSourcePath(source.Path)));
+                // What the editor wrote itself is registered already.
+                const auto isKnown = [&](const auto& file) { return known.count(CanonicalFile(file)) != 0; };
+                m_RegisterSources |= std::any_of(change.Added.begin(), change.Added.end(), [&](const auto& file) {
+                    return !isScript(file) && !isKnown(file);
+                }) || std::any_of(change.Removed.begin(), change.Removed.end(), isKnown);
+            }
         }
         if (!m_RegisterSources)
             return;
@@ -2243,14 +2250,14 @@ namespace Kans
                 [load](AssetID id) { return load(id, Ref<const SkeletonAsset>()); }};
     }
 
-    void EditorLayer::RefreshVfxEditors()
+    void EditorLayer::RefreshVfxEditors(const ProductChangeSet* changes)
     {
         for (auto* system : m_VfxSystems.Documents())
         {
             system->SetEmitterResolver(ProjectEmitterResolver());
             auto [meshes, skeletons] = ProjectMeshResolvers(true);
             system->SetMeshResolvers(std::move(meshes), std::move(skeletons));
-            system->RefreshAssets();
+            system->RefreshAssets(changes);
         }
     }
 
@@ -2347,6 +2354,7 @@ namespace Kans
             }
         });
         m_VfxSystems.SetConfigure([this](VfxSystemEditorPanel& panel) {
+            panel.SetPreferences(&m_Preferences);
             panel.Bind(m_AssetImports.get());
             panel.SetOpenCallback([this](const std::filesystem::path& copy) { m_PendingVfxSystems.push_back(copy); });
             panel.SetOpenModuleCallback([this](const std::filesystem::path& module) { m_PendingVfxModules.push_back(module); });

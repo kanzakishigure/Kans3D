@@ -18,14 +18,11 @@ namespace Kans
     // The project source of `file`; scans the sources again when it is new.
     std::variant<SourceAssetMetadata, AssetError> FindSource(EditorAssetImportService&    service,
                                                              const std::filesystem::path& file);
-    std::variant<std::monostate, AssetError> StartSavedSource(EditorAssetImportService& service,
-                                                            const std::filesystem::path& file,
-                                                            bool rebuildDependents = false);
+    std::variant<std::monostate, AssetError>      StartSavedSource(EditorAssetImportService&    service,
+                                                                   const std::filesystem::path& file);
     // Starts rebuilding the project source `file` after an editor saved it; returns the status to
     // show ("Saved; building...", or why no build started).
-    std::string BuildSavedSource(EditorAssetImportService*    service,
-                                 const std::filesystem::path& file,
-                                 bool                         rebuildDependents = false);
+    std::string BuildSavedSource(EditorAssetImportService* service, const std::filesystem::path& file);
     // Turns the status of a started build into its end once the build is over: "Saved." or why it failed. Every
     // other status stays. Editors call it before they draw their status.
     void UpdateSavedStatus(const EditorAssetImportService* service, const std::filesystem::path& file, std::string& status);

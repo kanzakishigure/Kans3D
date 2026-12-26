@@ -1,26 +1,28 @@
 #pragma once
 #include <chrono>
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <map>
 #include <optional>
-#include <set>
 #include <vector>
 
 namespace Kans
 {
-    // Notices files that appear in a folder or leave it, whoever wrote them: the tree is listed on another thread about
-    // once a second. Changed contents are not reported.
+    // List the tree on a worker. The script session watches edits to C# files itself.
     class AssetFolderWatch
     {
     public:
         using Path  = std::filesystem::path;
-        using Files = std::set<Path>;
+        using Stamp = std::pair<int64_t, uintmax_t>;
+        using Files = std::map<Path, Stamp>;
         using Time  = std::chrono::steady_clock::time_point;
         struct Change
         {
             std::vector<Path> Added, Removed;
-            explicit          operator bool() const { return !Added.empty() || !Removed.empty(); }
+            Files             Modified;
+            explicit          operator bool() const { return !Added.empty() || !Removed.empty() || !Modified.empty(); }
         };
         static constexpr auto Interval = std::chrono::milliseconds(700);
 
@@ -35,7 +37,8 @@ namespace Kans
 
         // Every file below the folder but the hidden ones of the Content Browser and script build output.
         // Nothing when the walk could not be finished (a folder was deleted meanwhile).
-        static std::optional<Files> List(const Path& root);
+        static std::optional<Files> List(const Path& root, const Files& reported = {});
+        static std::optional<Stamp> Revision(const Path& file);
 
     private:
         Path               m_Root;

@@ -82,7 +82,7 @@ namespace Kans::ComponentEditors
         for (const auto& [key, change] : instance.Overrides)
             removed += change.Removed ? 1 : 0;
         if (removed && ImGui::Button((ICON_FA_ROTATE_LEFT "  Restore " + std::to_string(removed) + " removed part" +
-                                      (removed > 1 ? "s" : ""))
+                                      (removed > 1 ? "s" : "") + "###restoreParts")
                                          .c_str(),
                                      {-FLT_MIN, 0.0f}))
             scene->RestorePrefabNodes(root);

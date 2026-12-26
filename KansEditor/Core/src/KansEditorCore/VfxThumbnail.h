@@ -24,7 +24,11 @@ namespace Kans
         // RGBA8 pixels, top row first; empty until they are ready (ask again) and for an effect that shows nothing.
         std::vector<uint8_t> Render(AssetID id, uint32_t size, const Compile& compile);
         // Assets changed: what failed before may work now.
-        void Retry() { m_Failed.clear(); }
+        void Retry()
+        {
+            m_Failed.clear();
+            m_Job.reset(); // Never cache an in-flight picture under a newly published version.
+        }
         bool HasFailed(AssetID id) const { return m_Failed.count(id) != 0; }
 
         // The moment of the effect a thumbnail shows, in seconds.

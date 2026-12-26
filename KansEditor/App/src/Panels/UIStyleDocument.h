@@ -235,7 +235,7 @@ namespace Kans
                 return false;
             }
             m_Saved = m_Current;
-            m_Status = BuildSavedSource(Service, m_File, true);
+            m_Status = BuildSavedSource(Service, m_File);
             return true;
         }
         void Update() override

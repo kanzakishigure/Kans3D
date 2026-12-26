@@ -116,7 +116,7 @@ namespace Kans
         }
 
         ImGui::BeginDisabled(!available);
-        if (ImGui::Button(active ? ICON_FA_STOP " Stop##audio" : ICON_FA_PLAY " Play##audio"))
+        if (ImGui::Button(active ? ICON_FA_STOP " Stop###audio" : ICON_FA_PLAY " Play###audio"))
         {
             if (active)
                 m_AudioPreview->Stop();

@@ -95,7 +95,8 @@ namespace Kans::ComponentEditors
             {
                 ImGui::BeginDisabled(!ready);
                 const bool playing = active && preview->IsPlaying();
-                if (ImGui::Button(playing ? ICON_FA_PAUSE " Pause##videoPreview" : ICON_FA_PLAY " Play##videoPreview"))
+                if (ImGui::Button(playing ? ICON_FA_PAUSE " Pause###videoPreview" :
+                                            ICON_FA_PLAY " Play###videoPreview"))
                 {
                     if (playing)
                         preview->Pause();

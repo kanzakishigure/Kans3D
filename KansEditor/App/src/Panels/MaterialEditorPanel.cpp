@@ -69,7 +69,6 @@ namespace Kans
         m_File   = file;
         m_Source = {};
         m_Status.clear();
-        m_Building = false;
         m_PendingTexture.reset();
         m_Thumbnails.clear();
         m_PreviewKey.clear();
@@ -659,39 +658,7 @@ namespace Kans
         m_Dirty     = false;
         if (!m_Service)
             return true;
-        const auto findSource = [&]() -> std::optional<SourceAssetID> {
-            auto sources = m_Service->GetSources();
-            if (!std::holds_alternative<std::vector<SourceAssetMetadata>>(sources))
-                return std::nullopt;
-            const auto  file = Canonical(m_File);
-            const auto& root = m_Service->GetConfig().AssetDirectory;
-            for (const auto& source : std::get<std::vector<SourceAssetMetadata>>(sources))
-                if (source.Exists && Canonical(m_Service->ResolveSourcePath(source.Path)) == file)
-                    return source.sourceAssetID;
-            return std::nullopt;
-        };
-        auto source = findSource();
-        if (!source)
-        {
-            (void)m_Service->RefreshSources();
-            source = findSource();
-        }
-        if (!source)
-        {
-            m_Status = "Saved, but the file is not a project asset.";
-            return true;
-        }
-        AssetBuildOptions options;
-        options.Target            = EditorAssetTarget;
-        options.RebuildDependents = true; // Instances of this material update too.
-        auto started              = m_Service->Start(*source, options);
-        if (const auto* error = std::get_if<AssetError>(&started))
-            m_Status = "Saved; build not started: " + error->Message;
-        else
-        {
-            m_Status   = "Building...";
-            m_Building = true;
-        }
+        m_Status = BuildSavedSource(m_Service, m_File);
         return true;
     }
 
@@ -1395,18 +1362,6 @@ namespace Kans
     {
         FinishPendingTexture();
         TrackEdits();
-        if (m_Building && m_Service)
-        {
-            auto snapshot = m_Service->GetSnapshot();
-            if (const auto* status = std::get_if<EditorAssetImportSnapshot>(&snapshot);
-                status && status->State != EditorAssetImportState::Building)
-            {
-                m_Building = false;
-                if (status->State == EditorAssetImportState::Succeeded)
-                    m_Status = "Saved and imported.";
-                else
-                    m_Status = status->Error ? status->Error->Message : std::string("Import did not finish.");
-            }
-        }
+        UpdateSavedStatus(m_Service, m_File, m_Status);
     }
 } // namespace Kans

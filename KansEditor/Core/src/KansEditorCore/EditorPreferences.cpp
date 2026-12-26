@@ -122,11 +122,12 @@ namespace Kans
 
     bool operator==(const EditorPreferences& a, const EditorPreferences& b)
     {
-        return a.Mode == b.Mode && a.NewWindowResolution == b.NewWindowResolution &&
-               a.EditorTools == b.EditorTools && a.AutoBuildScripts == b.AutoBuildScripts && a.ScriptEditor == b.ScriptEditor &&
-               a.ScriptCommand == b.ScriptCommand && a.CentreNewWindow == b.CentreNewWindow && a.NewWindowPosition == b.NewWindowPosition &&
-               SameGrid(a.Grid, b.Grid) && a.DrawerHeights == b.DrawerHeights && a.AssetEditorOpen == b.AssetEditorOpen &&
-               a.AssetEditorLastHosts == b.AssetEditorLastHosts;
+        return a.Mode == b.Mode && a.NewWindowResolution == b.NewWindowResolution && a.EditorTools == b.EditorTools &&
+               a.AutoBuildScripts == b.AutoBuildScripts && a.ScriptEditor == b.ScriptEditor &&
+               a.ScriptCommand == b.ScriptCommand && a.CentreNewWindow == b.CentreNewWindow &&
+               a.NewWindowPosition == b.NewWindowPosition && a.VfxSolidBackground == b.VfxSolidBackground &&
+               a.VfxBackground == b.VfxBackground && SameGrid(a.Grid, b.Grid) && a.DrawerHeights == b.DrawerHeights &&
+               a.AssetEditorOpen == b.AssetEditorOpen && a.AssetEditorLastHosts == b.AssetEditorLastHosts;
     }
 
     AssetEditorHost ChooseAssetEditorHost(const EditorPreferences& preferences, const std::string& kind)
@@ -199,7 +200,11 @@ namespace Kans
                 Read(play, "Top", p.NewWindowPosition.y);
             }
             if (const auto viewports = root["Viewports"]; viewports && viewports.IsMap())
+            {
                 ReadGrid(viewports["Grid"], p.Grid);
+                Read(viewports, "VfxSolidBackground", p.VfxSolidBackground);
+                ReadColor(viewports, "VfxBackground", p.VfxBackground);
+            }
             if (const auto editors = root["AssetEditors"]; editors && editors.IsMap())
             {
                 std::string location;
@@ -287,6 +292,8 @@ namespace Kans
             out << YAML::EndMap;
             out << YAML::Key << "Viewports" << YAML::Value << YAML::BeginMap;
             WriteGrid(out, p.Grid);
+            out << YAML::Key << "VfxSolidBackground" << YAML::Value << p.VfxSolidBackground;
+            WriteColor(out, "VfxBackground", p.VfxBackground);
             out << YAML::EndMap;
             out << YAML::Key << "AssetEditors" << YAML::Value << YAML::BeginMap;
             out << YAML::Key << "OpenLocation" << YAML::Value << OpenLocationName(p.AssetEditorOpen);

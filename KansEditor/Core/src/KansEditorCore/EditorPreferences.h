@@ -53,6 +53,8 @@ namespace Kans
         glm::ivec2 NewWindowPosition {0, 0}; // Left and top on the desktop when not centred.
         // Viewports.
         GridSettings Grid;
+        bool         VfxSolidBackground = true;
+        glm::vec4    VfxBackground {0.06f, 0.065f, 0.075f, 1.0f};
         // Asset editors: where they open, and where each kind (AssetEditorWindow::Config::Kind) was last.
         AssetEditorOpenLocation                  AssetEditorOpen = AssetEditorOpenLocation::Default;
         std::map<std::string, AssetEditorHost>   AssetEditorLastHosts;

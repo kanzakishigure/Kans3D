@@ -179,7 +179,7 @@ namespace Kans::ComponentEditors
                 if (!PropertyGrid::Row("Playback", "This source in the running scene."))
                     return;
                 const bool playing = scene->IsAudioSourcePlaying(entity);
-                if (ImGui::Button(playing ? ICON_FA_STOP " Stop##source" : ICON_FA_PLAY " Play##source"))
+                if (ImGui::Button(playing ? ICON_FA_STOP " Stop###source" : ICON_FA_PLAY " Play###source"))
                 {
                     if (playing)
                         scene->StopAudioSource(entity);
@@ -211,7 +211,7 @@ namespace Kans::ComponentEditors
             }
             ImGui::BeginDisabled(!c.Clip.IsValid());
             const bool playing = preview->IsPlaying(c.Clip);
-            if (ImGui::Button(playing ? ICON_FA_STOP " Stop##preview" : ICON_FA_PLAY " Play##preview"))
+            if (ImGui::Button(playing ? ICON_FA_STOP " Stop###preview" : ICON_FA_PLAY " Play###preview"))
             {
                 if (playing)
                     preview->Stop();
@@ -1125,7 +1125,7 @@ namespace Kans::ComponentEditors
                 if (PropertyGrid::Row("Playback", "This source in the running scene."))
                 {
                     const bool playing = scene->IsAudioSourcePlaying(entity);
-                    if (ImGui::Button(playing ? ICON_FA_STOP " Stop##source" : ICON_FA_PLAY " Play##source"))
+                    if (ImGui::Button(playing ? ICON_FA_STOP " Stop###source" : ICON_FA_PLAY " Play###source"))
                     {
                         if (playing)
                             scene->StopAudioSource(entity);

@@ -531,6 +531,7 @@ namespace Kans
                          0.0f))
             m_ShowOutput = !m_ShowOutput;
         m_OutputToggle     = LastItem();
+        UpdateSavedStatus(m_Service, m_File, m_Status);
         const char* status = !m_Status.empty()      ? m_Status.c_str() :
                              m_PendingProjectLayout ? "Importing; it becomes the project's layout once imported." :
                              !m_Engine              ? "Audio is unavailable: edits are not heard." :

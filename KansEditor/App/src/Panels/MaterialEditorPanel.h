@@ -126,7 +126,6 @@ namespace Kans
         std::filesystem::path    m_File;
         MaterialSource           m_Source;
         std::string              m_Status;
-        bool                     m_Building = false;
 
         // GPU thumbnails of texture Products, rebuilt when the asset changes.
         struct Thumbnail

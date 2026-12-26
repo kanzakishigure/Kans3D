@@ -18,7 +18,9 @@
 
 namespace Kans
 {
+    struct ProductChangeSet;
     class EditorAssetImportService;
+    class EditorPreferencesStore;
 
     // Edits one .vfxsystem (or one .vfxemitter as a system with that emitter), in the manner of
     // Niagara's system editor: the system overview (an emitter node graph) top-left, the preview
@@ -62,6 +64,7 @@ namespace Kans
         static constexpr double CompileDelay = 0.3; // Seconds after the last edit.
 
         void Bind(EditorAssetImportService* service) { m_Service = service; }
+        void SetPreferences(EditorPreferencesStore* store) { m_Preferences = store; }
         // Project modules and emitters (product ID and source file), for the library and pickers.
         void SetProjectModules(AssetList list) { m_ProjectModules = std::move(list); }
         void SetProjectEmitters(AssetList list) { m_ProjectEmitters = std::move(list); }
@@ -87,9 +90,8 @@ namespace Kans
         // The scene viewport toolbar's snapping (the preview's handles use it; Ctrl inverts).
         void SetSnapSettings(std::function<Gizmo::Settings()> settings) { m_SnapSettings = std::move(settings); }
 
-        // The project's modules changed: reads them again (the open search shows them at once).
-        // The project's assets changed: reads the modules again and compiles again what failed for want of one.
-        void                                RefreshAssets();
+        // Recompile with the current project assets, preserving document edits and history.
+        void                                RefreshAssets(const ProductChangeSet* changes = nullptr);
 
         bool                                Open(const std::filesystem::path& file);
         bool                                IsOpen() const { return m_IsOpen; }
@@ -321,7 +323,15 @@ namespace Kans
         size_t                                       m_SeenRevision = size_t(-1), m_CompiledRevision = size_t(-1);
         size_t                                       m_PendingRevision = 0;
         double                                       m_EditTime = 0, m_Now = 0;
-        std::future<Vfx::CompileResult>              m_Compile;
+        struct Compilation
+        {
+            Vfx::CompileResult Result;
+            std::set<AssetID>  Inputs;
+            bool               Missing = false;
+        };
+        std::future<Compilation> m_Compile;
+        std::set<AssetID>        m_Inputs, m_ChangedDuringCompile;
+        bool                     m_MissingAsset = false;
         // Compiles started before the file was read again: their results are dropped.
         bool                                         m_DiscardCompile = false, m_DiscardPreviewCompile = false;
         std::function<void()>                        m_CompileGate;
@@ -339,8 +349,10 @@ namespace Kans
         VfxPreview::DebugOptions                 m_Debug;
         PreviewLook                              m_Look;
         bool                                     m_PreviewFramed = false, m_ShowSpreadsheet = false, m_SliceInset = true;
-        bool                                     m_SolidBackground = false;
-        glm::vec3                                m_Background {0.06f, 0.065f, 0.075f};
+        void                                     ApplyBackground();
+        EditorPreferencesStore*                  m_Preferences     = nullptr;
+        bool                                     m_SolidBackground = true;
+        glm::vec3                                m_Background {};
         float                                    m_SunYaw = 40, m_SunPitch = -50;
         bool                                     m_Sun = true;
         int                                      m_EmitCount = 10;

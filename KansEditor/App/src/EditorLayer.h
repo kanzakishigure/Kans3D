@@ -311,7 +311,7 @@ namespace Kans
         // Meshes and skeletons for a compile on its own thread. With `import`, files that were never imported are:
         // the systems compile again when that is done.
         std::pair<Vfx::MeshResolver, Vfx::SkeletonResolver> ProjectMeshResolvers(bool import);
-        void RefreshVfxEditors(); // After a change of the project's assets.
+        void RefreshVfxEditors(const ProductChangeSet* changes = nullptr); // After a change of the project's assets.
         struct WantedAssets
         {
             std::mutex        Mutex;

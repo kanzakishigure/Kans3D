@@ -68,7 +68,7 @@ namespace Kans
         }
         m_Dirty  = false;
         m_Saved  = m_Data;
-        m_Status = BuildSavedSource(m_Service, m_File, true);
+        m_Status = BuildSavedSource(m_Service, m_File);
         return true;
     }
 
