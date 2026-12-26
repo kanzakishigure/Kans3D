@@ -74,6 +74,7 @@ namespace Kans
         ShaderImageDimension             Dimension  = ShaderImageDimension::Texture2D; // Samplers only.
         std::string                      Name;
         std::vector<ShaderUniformMember> Members;
+        bool                             FloatSampler2D = false;
     };
     enum class ShaderInterfaceScalar
     {
@@ -94,6 +95,7 @@ namespace Kans
         std::vector<ShaderInterfaceVariable> Inputs, Outputs;
         uint32_t                             PushConstantBytes = 0;
         std::array<uint32_t, 3>              WorkgroupSize {};
+        bool                                 ReadsUITime = false;
     };
     // Default values of material parameters (uniform members by name), declared by
     // the Shader source; scalars in declaration order, as in MaterialSource.
@@ -190,7 +192,8 @@ namespace Kans
     enum class ShaderDomain : uint32_t
     {
         Surface,
-        PostProcess
+        PostProcess,
+        UI
     };
     enum class PostProcessStage : uint32_t
     {
@@ -220,6 +223,14 @@ namespace Kans
         std::string RayTracingWarning;
         std::string RaySurfaceSource;
     };
+    inline bool ReadsUITime(const ShaderData& shader)
+    {
+        if (shader.Domain == ShaderDomain::UI)
+            for (const auto& stage : shader.Reflection)
+                if (stage.ReadsUITime)
+                    return true;
+        return false;
+    }
     std::variant<std::vector<ShaderStageReflection>, AssetError> InspectShaderProgram(const ShaderProgramCode& code);
     class ShaderDataAsset                                        final : public Asset
     {

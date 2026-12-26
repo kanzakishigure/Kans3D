@@ -1,13 +1,19 @@
 #pragma once
-#include "Kans3D/UI/UIAsset.h"
 #include "Kans3D/ImGui/EditorTheme.h"
+#include "Kans3D/Renderer/Resource/RenderAssetCache.h"
+#include "Kans3D/UI/UIAsset.h"
 #include "UI/AssetChoiceRow.h"
 #include "UI/PropertyGrid.h"
 namespace Kans
 {
     // Undefined means no edit, null means remove the authored key.
-    inline YAML::Node DrawUIStyleValue(const std::string& key, const char* label, const YAML::Node& v, bool set,
-                                      const std::vector<EditorAssetChoice>& Choices, const char* origin = nullptr)
+    inline YAML::Node DrawUIStyleValue(const std::string&                    key,
+                                       const char*                           label,
+                                       const YAML::Node&                     v,
+                                       bool                                  set,
+                                       const std::vector<EditorAssetChoice>& Choices,
+                                       const char*                           origin = nullptr,
+                                       RenderAssetCache*                     assets = nullptr)
     {
         if (!PropertyGrid::Row(label, origin, set))
             return YAML::Node(YAML::NodeType::Undefined);
@@ -15,21 +21,58 @@ namespace Kans
             ImGui::PushStyleColor(ImGuiCol_Text, EditorTheme::Colors().TextDim);
         ImGui::PushID(key.c_str());
         YAML::Node result;
-        if (key == "Font" || key == "Texture")
+        bool       inherit = false;
+        if (key == "Font" || key == "Texture" || key == "Material")
         {
             const auto id = v ? AssetID::FromString(v.Scalar()) : AssetID();
-            auto type = key == "Font" ? AssetType::Font : AssetType::Texture;
-            std::string title = "(none)";
+            auto type = key == "Font" ? AssetType::Font : key == "Material" ? AssetType::Material : AssetType::Texture;
+            std::string title = key == "Material" ? (id.IsValid() ? "Unavailable" : "None") : "(none)";
             for (const auto& choice : Choices)
                 if (choice.ID == id)
                     title = choice.Name;
+            if (key == "Material" && !set)
+                title = "Inherit (" + title + ")";
             if (ImGui::BeginCombo("##asset", title.c_str()))
             {
-                if (ImGui::Selectable("(none)", !id.IsValid()))
+                if (key == "Material")
+                    inherit = ImGui::Selectable("Inherit", !set) && set;
+                if (ImGui::Selectable(key == "Material" ? "None" : "(none)", !id.IsValid() && set))
                     result = "";
                 for (const auto& choice : Choices)
-                    if (choice.Type == type && AssetChoiceRow(choice, choice.ID == id))
+                {
+                    if (choice.Type != type)
+                        continue;
+                    if (type == AssetType::Material && choice.Imported)
+                    {
+                        if (!assets)
+                            continue;
+                        auto& manager  = assets->GetAssetManager();
+                        auto  material = manager.Request<MaterialDataAsset>(choice.ID);
+                        if (material.IsReady())
+                        {
+                            const auto shader = material.Asset->GetData().Shader;
+                            if (!shader.IsValid())
+                                continue;
+                            auto program = manager.Request<ShaderDataAsset>(shader);
+                            if (program.IsReady() && program.Asset->GetData().Domain != ShaderDomain::UI)
+                                continue;
+                            if (!program.IsReady())
+                            {
+                                ImGui::TextDisabled(
+                                    "%s (%s)", choice.Name.c_str(), program.Error ? "shader unavailable" : "loading");
+                                continue;
+                            }
+                        }
+                        else
+                        {
+                            ImGui::TextDisabled(
+                                "%s (%s)", choice.Name.c_str(), material.Error ? "material unavailable" : "loading");
+                            continue;
+                        }
+                    }
+                    if (AssetChoiceRow(choice, choice.ID == id) && (type != AssetType::Material || choice.Imported))
                         result = choice.ID.ToString();
+                }
                 ImGui::EndCombo();
             }
         }
@@ -92,7 +135,7 @@ namespace Kans
         }
         const bool clear = PropertyGrid::RowReset(set);
         ImGui::PopID();
-        if (clear)
+        if (clear || inherit)
             return YAML::Node(YAML::NodeType::Null);
         return result.IsNull() ? YAML::Node(YAML::NodeType::Undefined) : result;
     }

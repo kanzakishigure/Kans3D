@@ -1,13 +1,5 @@
 #include "Kans3D/Core/Utilities/YamlFields.h"
 #include "SceneOperations.h"
-#include "EditorLink.h"
-#include "Kans3D/Audio/AudioEngine.h"
-#include "Physics/PhysicsEditing.h"
-#include "ScriptTools.h"
-#include "Kans3D/Core/FileSystem/ToolOutput.h"
-#include "Kans3D/UI/UIAsset.h"
-#include "Kans3D/Core/Log/Log.h"
-#include "Kans3D/Script/ScriptEngine.h"
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
@@ -17,7 +9,13 @@
 #include <future>
 #include <set>
 #include <yaml-cpp/yaml.h>
+#include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Runtime/MaterialBindings.h"
+#include "Kans3D/Asset/Runtime/TextureData.h"
+#include "Kans3D/Asset/Storage/ProductFiles.h"
+#include "Kans3D/Audio/AudioEngine.h"
 #include "Kans3D/Core/FileSystem/FileSystem.h"
+#include "Kans3D/Core/Log/Log.h"
 #include "Kans3D/Physics/PhysicsSerialization.h"
 #include "Kans3D/Project/ProjectFile.h"
 #include "Kans3D/Scene/Entity.h"
@@ -25,9 +23,16 @@
 #include "Kans3D/Scene/LightFields.h"
 #include "Kans3D/Scene/SceneSerializer.h"
 #include "Kans3D/Scene/VolumeProfile.h"
+#include "Kans3D/Script/ScriptEngine.h"
+#include "Kans3D/Text/FontAsset.h"
+#include "Kans3D/UI/UIAsset.h"
+#include "Kans3D/UI/UIInstance.h"
 #include "ColliderFields.h"
+#include "EditorLink.h"
 #include "EntityCreation.h"
+#include "Physics/PhysicsEditing.h"
 #include "SceneFieldTypes.h"
+#include "ScriptTools.h"
 #ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -2151,7 +2156,10 @@ namespace Kans
 {"name":"input","description":"Queue events at relative game seconds. Use key, button, pointer, wheel, padButton, axis or action with optional mapping file, value, at and hold.","access":"run","schema":{"type":"object","properties":{"events":{"type":"array"}},"required":["events"],"additionalProperties":false}},
 {"name":"wait","description":"Step until a field compares true, exists changes, scene loads or seconds pass","access":"run","schema":{"type":"object","properties":{"entity":{"type":"string"},"path":{"type":"string"},"compare":{"type":"string"},"value":{},"exists":{"type":"boolean"},"scene":{"type":"string"},"log":{"type":"string"},"since":{"type":"integer"},"seconds":{"type":"number"},"timeout":{"type":"number"}},"required":[],"additionalProperties":false}},
 {"name":"watch","description":"Sample 1 to 16 entity and path pairs every interval seconds","access":"run","schema":{"type":"object","properties":{"values":{"type":"array"},"seconds":{"type":"number"},"interval":{"type":"number"}},"required":["values","seconds"],"additionalProperties":false}},
-{"name":"ui_new","description":"Create a .kui screen with Button and Text widgets. Give each a name, type, text and a center-relative rect [x,y,width,height] at 1920x1080. Import it and set UIScreenComponent.UI.","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"},"widgets":{"type":"array"}},"required":["name","widgets"],"additionalProperties":false}},
+)ops") + R"ops(
+{"name":"ui_visual_get","description":"Read the five states, sources and material parameters of a widget by slash path in an asset-relative .kui file.","access":"read","schema":{"type":"object","properties":{"file":{"type":"string"},"widget":{"type":"string"}},"required":["file","widget"],"additionalProperties":false}},
+{"name":"ui_visual_set","description":"Edit material, style or blurRadius. Null removes an override. Empty material disables it. Only material takes state Normal, Hovered, Pressed, Selected or Disabled.","access":"edit","schema":{"type":"object","properties":{"file":{"type":"string"},"widget":{"type":"string"},"state":{"type":"string"},"material":{},"style":{},"blurRadius":{}},"required":["file","widget"],"additionalProperties":false}},
+{"name":"ui_new","description":"Create a .kui source file. Each widget needs name, type and center-relative rect [x,y,width,height] at 1920x1080. Types include Panel, Image, Text, UIInstance (ui asset ID), Button, Toggle, Slider, ScrollView, InputField and BackgroundBlur. Optional children, text, texture, material, style, states (each with material) and blurRadius. Use assets_import on the returned file then write UIScreenComponent.UI with the imported ID.","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"},"widgets":{"type":"array"}},"required":["name","widgets"],"additionalProperties":false}},
 {"name":"script_new","description":"Create a script from the project template","access":"edit","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}},
 {"name":"test_run","description":"Run static [GameTest] Task methods in isolated Play sessions. Filter by name substring. Limit in frames.","access":"run","schema":{"type":"object","properties":{"filter":{"type":"string"},"limit":{"type":"integer"},"list":{"type":"boolean"},"exact":{"type":"boolean"}},"required":[],"additionalProperties":false}},
 {"name":"script_build","description":"Compile and load project scripts","access":"run","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
@@ -2162,7 +2170,7 @@ namespace Kans
 {"name":"play_step","description":"Advance 1 to 600 fixed frames and pause","access":"run","schema":{"type":"object","properties":{"frames":{"type":"integer"}},"required":[],"additionalProperties":false}},
 {"name":"play_mix","description":"Mix the next 1 to 600 frames into a new project-relative WAV and pause. Report final bus meters and voice occlusion.","access":"run","schema":{"type":"object","properties":{"frames":{"type":"integer"},"out":{"type":"string"}},"required":["frames","out"],"additionalProperties":false}},
 {"name":"play_state","description":"Report game session state. Missing ui means no screen or focus and keyboard/mouse input. Omitted errors and warning or error counts mean none.","access":"read","schema":{"type":"object","properties":{},"required":[],"additionalProperties":false}},
-)ops") + R"ops(
+)ops" + R"ops(
 {"name":"search","description":"Find operations","access":"read","schema":{"type":"object","properties":{"query":{"type":"string"}},"required":[],"additionalProperties":false}},
 {"name":"describe","description":"Show one operation","access":"read","schema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"],"additionalProperties":false}},
 {"name":"new","description":"Start an empty scene","access":"edit","schema":{"type":"object","properties":{"scene":{"type":"string"}},"required":["scene"],"additionalProperties":false}},
@@ -2214,53 +2222,409 @@ namespace Kans
             ScriptEngine::ShutDown();
     }
 
-    J SceneOperations::NewUI(const fs::path& directory, const J& args)
+    namespace
     {
-        Check("ui_new", args, OperationAccess::Edit);
-        auto name = args.at("name").get<std::string>();
-        Require(!directory.empty() && !name.empty() && name.size() <= 100 &&
-                name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == name.npos,
-                "Choose a file name using letters, digits, - or _");
-        auto file = directory / (name + ".kui");
-        Require(!fs::exists(fs::symlink_status(file)), "UI file already exists");
-        UIData data;
-        data.ScaleMode = UIScaleMode::ScaleWithScreenSize;
-        std::set<std::string> names;
-        for (auto& item : args.at("widgets"))
+        const std::array<std::string, 5> VisualStates {"Normal", "Hovered", "Pressed", "Selected", "Disabled"};
+
+        template<class T>
+        T CheckedUI(std::variant<T, AssetError> value)
         {
-            auto type = item.at("type").get<std::string>();
-            Require(type == "Button" || type == "Text", "Choose Button or Text");
-            auto& widget = data.Widgets.emplace_back();
-            widget.ID = 2 * data.Widgets.size();
+            if (auto error = std::get_if<AssetError>(&value))
+                throw std::invalid_argument(error->Message);
+            return std::get<T>(std::move(value));
+        }
+
+        void SetLook(UIWidget& widget, const J& fields, const std::string& state)
+        {
+            Require(state.empty() || std::find(VisualStates.begin(), VisualStates.end(), state) != VisualStates.end(),
+                    "Unknown visual state " + state);
+            auto& props = widget.Properties;
+            for (const std::string key : {"material", "style", "blurRadius"})
+            {
+                if (!fields.contains(key))
+                    continue;
+                const auto& value = fields.at(key);
+                Require(state.empty() || key == "material", "Only material can be set for a state");
+                const char* property = key == "style" ? "Style" : key == "material" ? "Material" : "BlurRadius";
+                if (key == "blurRadius")
+                {
+                    Require(widget.Type == UIWidgetType::BackgroundBlur, "Only Background Blur has a radius");
+                    Require(value.is_null() || (value.is_number_integer() && value >= 0 && value <= 32),
+                            "Blur radius must be a whole number from 0 to 32");
+                }
+                else
+                {
+                    Require(value.is_null() || value.is_string(), key + " must be an asset ID or null");
+                    if (key == "material")
+                        Require(widget.Type != UIWidgetType::Text && widget.Type != UIWidgetType::UIInstance,
+                                "This widget cannot use a material");
+                }
+                if (value.is_null())
+                {
+                    if (state.empty())
+                        props.remove(property);
+                    else if (const YAML::Node states = std::as_const(props)["States"];
+                             states && states[state] && props["States"][state].remove(property))
+                    {
+                        if (!props["States"][state].size())
+                            props["States"].remove(state);
+                        if (!props["States"].size())
+                            props.remove("States");
+                    }
+                }
+                else
+                {
+                    auto block = state.empty() ? props : props["States"][state];
+                    if (value.is_string())
+                        block[property] = value.get<std::string>();
+                    else
+                        block[property] = value.get<int>();
+                }
+            }
+        }
+
+        UIWidget NewWidget(const J& item, uint64_t& next, size_t depth)
+        {
+            Require(depth <= 128 && item.is_object(), "Invalid widget or too many levels");
+            static const std::set<std::string> keys {"type",
+                                                     "name",
+                                                     "rect",
+                                                     "text",
+                                                     "children",
+                                                     "ui",
+                                                     "material",
+                                                     "style",
+                                                     "states",
+                                                     "blurRadius",
+                                                     "texture"};
+            for (const auto& entry : item.items())
+                Require(keys.count(entry.key()), "Unknown widget field " + entry.key());
+            UIWidget widget;
+            widget.ID        = next++;
             widget.Name = item.at("name").get<std::string>();
-            Require(!widget.Name.empty() && names.insert(widget.Name).second, "Choose unique widget names");
-            widget.Type = type == "Button" ? UIWidgetType::Button : UIWidgetType::Text;
-            auto rect = item.at("rect").get<std::array<float, 4>>();
+            const auto type  = item.at("type").get<std::string>();
+            int        index = 0;
+            while (index <= int(UIWidgetType::BackgroundBlur) && type != UITypeName(UIWidgetType(index)))
+                ++index;
+            Require(index <= int(UIWidgetType::BackgroundBlur), "Unknown widget type " + type);
+            widget.Type = UIWidgetType(index);
+            Require(item.at("rect").is_array() && item.at("rect").size() == 4, "Give x, y, width and height");
+            const auto rect = item.at("rect").get<std::array<float, 4>>();
             Require(rect[2] > 0 && rect[3] > 0, "Choose a positive widget size");
             widget.Rect.AnchorsMin = widget.Rect.AnchorsMax = glm::vec2(.5f);
             widget.Rect.Position = {rect[0], rect[1]};
             widget.Rect.Size = {rect[2], rect[3]};
-            auto& caption = type == "Button" ? widget.Children.emplace_back() : widget;
+            if (item.contains("ui"))
+            {
+                Require(type == "UIInstance", "Only UIInstance takes a UI asset");
+                widget.Properties["UI"] = item.at("ui").get<std::string>();
+            }
+            if (item.contains("texture"))
+                widget.Properties["Texture"] = item.at("texture").get<std::string>();
             if (type == "Button")
             {
                 widget.Properties["Color"] = UIEncode(glm::vec4(.08f, .16f, .3f, 1.f));
-                caption.Properties["HorizontalAlignment"] = "Center";
-                caption.Properties["VerticalAlignment"] = "Center";
-                caption.Properties["Size"] = 32;
-                caption.ID = widget.ID + 1;
+                auto& caption              = widget.Children.emplace_back();
+                caption.ID                 = next++;
                 caption.Type = UIWidgetType::Text;
                 caption.Name = "Caption";
                 caption.Rect.AnchorsMin = caption.Rect.AnchorsMax = glm::vec2(.5f);
                 caption.Rect.Size = widget.Rect.Size;
+                caption.Properties["HorizontalAlignment"]         = "Center";
+                caption.Properties["VerticalAlignment"]           = "Center";
+                caption.Properties["Size"]                        = 32;
+                caption.Properties["Text"]                        = item.value("text", "");
             }
-            caption.Properties["Text"] = item.value("text", "");
+            else if (item.contains("text"))
+            {
+                Require(type == "Text" || type == "InputField", "Use a Text child for a caption");
+                widget.Properties["Text"] = item.at("text").get<std::string>();
+            }
+            SetLook(widget, item, {});
+            if (item.contains("states"))
+            {
+                Require(item.at("states").is_object(), "Expected a map of states");
+                for (const auto& [state, fields] : item.at("states").items())
+                {
+                    Require(!state.empty() && fields.is_object() && fields.size() == 1 && fields.contains("material"),
+                            "Each state takes a material");
+                    SetLook(widget, fields, state);
+                }
+            }
+            if (item.contains("children"))
+            {
+                const auto& children = item.at("children");
+                Require(children.is_array(), "Expected a list of children");
+                Require(widget.Type != UIWidgetType::BackgroundBlur || children.size() <= 1, BlurChildError);
+                for (const auto& child : children)
+                    widget.Children.push_back(NewWidget(child, next, depth + 1));
+            }
+            return widget;
         }
-        auto source = SerializeUISource(data);
-        if (auto error = std::get_if<AssetError>(&source))
-            throw std::invalid_argument(error->Message);
-        if (auto failure = SaveToolText(file, std::get<std::string>(source), true))
-            throw std::runtime_error(failure->Message);
-        return {{"file", file.generic_u8string()}};
+
+        template<class T>
+        Ref<const T> UIProduct(AssetManager* assets, AssetID id)
+        {
+            Require(assets != nullptr, "Cannot check asset " + id.ToString());
+            return CheckedUI(assets->Load<T>(id));
+        }
+
+        struct LookProducts
+        {
+            AssetManager*                         Assets;
+            std::map<AssetID, Ref<const UIStyle>> Styles;
+            std::map<AssetID, J>                  Parameters;
+
+            void Validate(const std::map<AssetID, AssetType>& refs)
+            {
+                for (const auto& [id, type] : refs)
+                {
+                    if (type == AssetType::UIStyle && !Styles.count(id))
+                    {
+                        auto style = UIProduct<UIStyle>(Assets, id);
+                        Styles.emplace(id, style);
+                        Validate(UIStyleDependencies(style->Source));
+                    }
+                    else if (type == AssetType::Material && !Parameters.count(id))
+                    {
+                        auto        material = UIProduct<MaterialDataAsset>(Assets, id);
+                        const auto& data     = material->GetData();
+                        auto        program  = UIProduct<ShaderDataAsset>(Assets, data.Shader);
+                        const auto& shader   = program->GetData();
+                        Require(shader.Domain == ShaderDomain::UI && data.Bindings,
+                                "Choose a UI material " + id.ToString());
+                        CheckedUI(PackMaterialUniforms(
+                            data, shader.Reflection, *data.Bindings, 64 * 1024 * 1024, shader.Domain));
+                        for (const auto& texture : data.Textures)
+                            UIProduct<TextureAsset>(Assets, texture.Texture);
+                        J                     params = J::array();
+                        std::set<std::string> names;
+                        for (const auto& stage : shader.Reflection)
+                            for (const auto& binding : stage.Bindings)
+                                if (binding.Set == 1)
+                                    for (const auto& member : binding.Members)
+                                        if (names.insert(member.Name).second)
+                                            params.push_back({{"name", member.Name}, {"width", member.Components}});
+                        Parameters.emplace(id, std::move(params));
+                    }
+                    else if (type == AssetType::Texture)
+                        UIProduct<TextureAsset>(Assets, id);
+                    else if (type == AssetType::Font)
+                        UIProduct<FontAsset>(Assets, id);
+                    else if (type == AssetType::UI)
+                        UIProduct<UIAsset>(Assets, id);
+                }
+            }
+        };
+
+        J LookValue(const YAML::Node& value)
+        {
+            if (!value || value.IsNull())
+                return nullptr;
+            if (value.IsSequence())
+            {
+                J items = J::array();
+                for (const YAML::Node child : value)
+                    items.push_back(LookValue(child));
+                return items;
+            }
+            if (value.Scalar() == "true" || value.Scalar() == "false")
+                return value.as<bool>();
+            const auto number = value.as<double>(NAN);
+            if (std::isfinite(number))
+                return number;
+            return value.Scalar();
+        }
+
+        J DescribeLook(const UIWidget& widget, const UIWidget* control, const LookProducts& products)
+        {
+            const auto defaults = ProjectUIStyles();
+            const auto ownStyle = AssetID::FromString(UIProperty<std::string>(widget, "Style", ""));
+            const bool inherited =
+                control && widget.Type == UIWidgetType::Text && !ownStyle.IsValid() &&
+                (defaults->count(control->Type) || !UIProperty<std::string>(*control, "Style", "").empty());
+            const auto& owner    = inherited ? *control : widget;
+            const auto  styleID  = AssetID::FromString(UIProperty<std::string>(owner, "Style", ""));
+            const auto  project  = defaults->find(owner.Type);
+            const auto  style    = styleID.IsValid() ? products.Styles.at(styleID).get() : nullptr;
+            const auto  fallback = project == defaults->end() ? nullptr : products.Styles.at(project->second).get();
+            const auto& props    = widget.Properties;
+            J           result   = {{"type", UITypeName(widget.Type)},
+                                    {"material", LookValue(props["Material"])},
+                                    {"style", LookValue(props["Style"])}};
+            if (widget.Type == UIWidgetType::BackgroundBlur)
+            {
+                result["blurRadius"]       = UIProperty<int>(widget, "BlurRadius", 8);
+                result["blurRadiusOrigin"] = props["BlurRadius"] ? "Widget" : "Engine";
+            }
+            auto authored = YAML::Clone(props);
+            if (widget.Type == UIWidgetType::Text && props["Color"] && !props["TextColor"])
+                authored["TextColor"] = YAML::Clone(props["Color"]);
+            static const J engine = {{"Material", ""},
+                                     {"Texture", ""},
+                                     {"Font", ""},
+                                     {"DrawMode", "Simple"},
+                                     {"PreserveAspect", false},
+                                     {"CornerMode", "Fixed"},
+                                     {"Size", 16},
+                                     {"LineSpacing", 1},
+                                     {"HorizontalAlignment", "Left"},
+                                     {"VerticalAlignment", "Top"},
+                                     {"ShadowOffset", {0, 0}},
+                                     {"Color", {1, 1, 1, 1}},
+                                     {"BorderColor", {1, 1, 1, 1}},
+                                     {"TextColor", {1, 1, 1, 1}},
+                                     {"OutlineColor", {0, 0, 0, 1}},
+                                     {"ShadowColor", {0, 0, 0, 0}},
+                                     {"BackgroundColor", {0, 0, 0, 0}},
+                                     {"UVRect", {0, 0, 1, 1}},
+                                     {"CornerRadius", {0, 0, 0, 0}},
+                                     {"Padding", {0, 0, 0, 0}},
+                                     {"Borders", {0, 0, 0, 0}}};
+            for (const auto& state : VisualStates)
+            {
+                auto&            row    = result["states"][state];
+                const YAML::Node states = props["States"];
+                row["material"]         = states && states[state] ? LookValue(states[state]["Material"]) : J(nullptr);
+                for (const auto& key : UIStyleKeys())
+                {
+                    const bool         useStyle  = !inherited || UITextKey(key);
+                    const auto         resolved  = ResolveUIValue(authored,
+                                                         state,
+                                                         key,
+                                                         useStyle ? style : nullptr,
+                                                         useStyle ? fallback : nullptr,
+                                                         YAML::Node(),
+                                                         inherited && useStyle);
+                    static const char* origins[] = {
+                        "WidgetState", "StyleState", "Widget", "Style", "Project", "Engine"};
+                    auto& entry = row["resolved"][key];
+                    entry       = {{"origin", origins[int(resolved.Origin)]}, {"value", LookValue(resolved.Value)}};
+                    if (resolved.Origin == UIOrigin::Engine)
+                        entry["value"] = engine.value(key, J(0));
+                    if (key == "Material")
+                    {
+                        const auto id     = AssetID::FromString(resolved.Value.as<std::string>(""));
+                        row["parameters"] = id.IsValid() ? products.Parameters.at(id) : J::array();
+                    }
+                }
+            }
+            return result;
+        }
+
+        void StoreUI(const fs::path& file, const std::string& source)
+        {
+            auto temporary = file;
+            temporary += "." + SourceAssetID::Generate().ToString() + ".tmp";
+            const auto* bytes   = reinterpret_cast<const std::byte*>(source.data());
+            auto        written = WriteProductFile(temporary, {bytes, bytes + source.size()});
+            if (!std::holds_alternative<AssetError>(written))
+                written = ReplaceProductCatalog(temporary, file);
+            if (const auto* error = std::get_if<AssetError>(&written))
+            {
+                fs::remove(temporary);
+                throw std::runtime_error(error->Message);
+            }
+        }
+    } // namespace
+
+    J SceneOperations::UIFile(const fs::path&                             directory,
+                              const std::string&                          op,
+                              const J&                                    args,
+                              AssetManager*                               assets,
+                              const std::function<bool(const fs::path&)>& dirty)
+    {
+        Check(op, args, OperationAccess::Edit);
+        Require(!directory.empty(), "Open a project first");
+        const bool      create = op == "ui_new";
+        const bool      edit   = op == "ui_visual_set";
+        UIData          data;
+        fs::path        file;
+        UIWidget*       selected = nullptr;
+        const UIWidget* control  = nullptr;
+        bool            changed  = create;
+        if (create)
+        {
+            const auto name = args.at("name").get<std::string>();
+            Require(!name.empty() && name.size() <= 100 &&
+                        name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") ==
+                            name.npos,
+                    "Choose a file name using letters, digits, - or _");
+            file = directory / (name + ".kui");
+            Require(!fs::exists(fs::symlink_status(file)), "UI file already exists");
+            data.ScaleMode = UIScaleMode::ScaleWithScreenSize;
+            uint64_t next  = 1;
+            for (const auto& item : args.at("widgets"))
+                data.Widgets.push_back(NewWidget(item, next, 1));
+        }
+        else
+        {
+            const auto path     = args.at("file").get<std::string>();
+            const auto relative = fs::u8path(path);
+            Require(!relative.has_root_path() && relative.extension() == ".kui" && path.find('\0') == path.npos &&
+                        path.find(':') == path.npos &&
+                        std::find(relative.begin(), relative.end(), "..") == relative.end(),
+                    "Choose a .kui file relative to the asset folder");
+            const auto root  = fs::canonical(directory);
+            file             = fs::canonical(root / relative);
+            const auto local = file.lexically_relative(root);
+            Require(!local.empty() && *local.begin() != ".." && file.extension() == ".kui" && fs::is_regular_file(file),
+                    "Choose a UI file inside the asset folder");
+            Require(!dirty || !dirty(file), "Save or revert unsaved changes to " + path + " first");
+            auto bytes            = CheckedUI(ReadProductFile(file, 16 * 1024 * 1024));
+            data                  = CheckedUI(ParseUISource(bytes.data(), bytes.size()));
+            const auto widgetPath = args.at("widget").get<std::string>();
+            auto*      nodes      = &data.Widgets;
+            size_t     start      = 0;
+            for (;;)
+            {
+                const auto slash = widgetPath.find('/', start);
+                const auto part  = widgetPath.substr(start, slash - start);
+                auto it = std::find_if(nodes->begin(), nodes->end(), [&](const UIWidget& w) { return w.Name == part; });
+                Require(it != nodes->end(), "Widget not found " + widgetPath);
+                selected = &*it;
+                if (slash == widgetPath.npos)
+                    break;
+                if (selected->Type == UIWidgetType::UIInstance)
+                    control = nullptr;
+                else if (UIInteractive(selected->Type) && selected->Type != UIWidgetType::ScrollView)
+                    control = selected;
+                nodes = &selected->Children;
+                start = slash + 1;
+            }
+            if (edit)
+            {
+                Require((fs::status(file).permissions() & (fs::perms::owner_write | fs::perms::group_write |
+                                                           fs::perms::others_write)) != fs::perms::none,
+                        "UI file is read-only");
+                Require(args.contains("style") || args.contains("blurRadius") || args.contains("material"),
+                        "Choose at least one look value");
+                const auto before = YAML::Dump(selected->Properties);
+                const auto state  = args.value("state", "");
+                Require(!args.contains("state") || !state.empty(), "Choose a visual state");
+                SetLook(*selected, args, state);
+                changed = before != YAML::Dump(selected->Properties);
+            }
+        }
+        const auto   source = CheckedUI(SerializeUISource(data));
+        LookProducts products {assets, {}, {}};
+        const auto   dependencies = UIDependencies(data);
+        products.Validate(dependencies);
+        if (std::any_of(
+                dependencies.begin(), dependencies.end(), [](const auto& ref) { return ref.second == AssetType::UI; }))
+        {
+            UIInstance expanded(CreateRef<UIAsset>(data),
+                                [assets](AssetID id) { return UIProduct<UIAsset>(assets, id); });
+            CheckedUI(expanded.Refresh());
+        }
+        J result          = selected ? DescribeLook(*selected, control, products) : J::object();
+        result["file"]    = file.generic_u8string();
+        result["changed"] = changed;
+        if (selected)
+            result["id"] = selected->ID;
+        if (changed)
+            StoreUI(file, source);
+        return result;
     }
 
     J SceneOperations::NewScript(const fs::path& project, const J& args)
@@ -3423,10 +3787,10 @@ namespace Kans
             return Stats(Play, args);
         if (name == "log_read")
             return LogRead(args);
-        if (name == "ui_new")
+        if (name == "ui_new" || name == "ui_visual_get" || name == "ui_visual_set")
         {
-            Require(!Play.IsActive(), "Stop Play before creating UI");
-            return NewUI(AssetDirectory, args);
+            Require(!Play.IsActive() || name == "ui_visual_get", "Stop Play before editing UI");
+            return UIFile(AssetDirectory, name, args, GameAssets ? GameAssets() : nullptr);
         }
         if (name == "script_new")
         {

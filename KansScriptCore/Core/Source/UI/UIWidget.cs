@@ -88,6 +88,43 @@ namespace Kans
             set => WriteText("NavRight", value);
         }
         public string Name => ReadText("Name");
+        public MaterialAsset? Material
+        {
+            get => AssetHandle.TryParse(ReadText("Material"), out var handle) ? new MaterialAsset(handle) : null;
+            set => WriteText("Material", value?.Handle.ToString() ?? "");
+        }
+        public void ClearMaterialOverride() => Write("ClearMaterialOverride", default);
+        private PropertyValue Parameter(string property, bool write, PropertyValue value)
+        {
+            Check();
+            int result = Properties.Call(0, 0, this, property, write, ref value, null);
+            if (result < -1)
+            {
+                // Native code returns the negative UTF-8 buffer size only for a detailed diagnostic.
+                byte[] message = new byte[-result];
+                int repeated = Properties.Call(0, 0, this, property, write, ref value, message);
+                if (repeated == result)
+                    throw new ArgumentException(System.Text.Encoding.UTF8.GetString(message, 0, message.Length - 1));
+                result = repeated;
+            }
+            Properties.Check(result, property);
+            return value;
+        }
+        public void SetMaterialParameter(string name, float value) =>
+            Parameter("MaterialSet.1." + name, true, new() { X = value });
+        public void SetMaterialParameter(string name, Vector2 value) =>
+            Parameter("MaterialSet.2." + name, true, Properties.Value(value));
+        public void SetMaterialParameter(string name, Vector3 value) =>
+            Parameter("MaterialSet.3." + name, true, new() { X = value.X, Y = value.Y, Z = value.Z });
+        public void SetMaterialParameter(string name, Vector4 value) =>
+            Parameter("MaterialSet.4." + name, true, Properties.Value(value));
+        public bool TryGetMaterialParameter(string name, out Vector4 value)
+        {
+            var result = Parameter("MaterialGet." + name, false, default);
+            value = Properties.V4(result);
+            return result.Integer != 0;
+        }
+        public void ClearMaterialParameter(string name) => Parameter("MaterialClear." + name, true, default);
         public UIStyle? Style
         {
             get => AssetHandle.TryParse(ReadText("Style"), out var handle) ? new UIStyle(handle) : null;
@@ -129,6 +166,7 @@ namespace Kans
         {
             int type = (int)Read("Type").Integer;
             UIWidget? view = typeof(T) == typeof(UIWidget) ? new UIWidget() :
+                typeof(T) == typeof(UIBackgroundBlur) && type == 9 ? new UIBackgroundBlur() :
                 typeof(T) == typeof(UIPanel) && type == 0 ? new UIPanel() :
                 typeof(T) == typeof(UIText) && type == 2 ? new UIText() :
                 typeof(T) == typeof(UIImage) && type == 1 ? new UIImage() :
@@ -212,6 +250,13 @@ namespace Kans
         /// <summary>Stroke colour and opacity in RGBA order.</summary>
         public Vector4 BorderColor { get => Properties.V4(Read("BorderColor")); set => Write("BorderColor", Properties.Value(value)); }
     }
+    /// <summary>Blurs the screen behind one child.</summary>
+    public sealed class UIBackgroundBlur : UIShapeWidget
+    {
+        internal override int ExpectedType => 9;
+        public int BlurRadius { get => (int)Read("BlurRadius").Integer; set => Write("BlurRadius", new() { Integer = value }); }
+    }
+
     /// <summary>A panel with an optional background and border.</summary>
     public sealed class UIPanel : UIShapeWidget
     {

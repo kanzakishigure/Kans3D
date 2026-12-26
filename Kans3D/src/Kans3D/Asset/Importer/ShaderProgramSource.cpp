@@ -11,34 +11,68 @@ namespace Kans
     std::variant<ShaderDomainSource, AssetError> ParseShaderProgramDomain(const std::string& text)
     {
         ShaderDomainSource result;
-        bool               domain = false, stage = false, output = false, pass = false;
+        bool               domain = false, stage = false;
         std::istringstream lines(text);
         std::string        line;
+        size_t             number = 0, fragment = 0, incompatible = 0, domainLine = 0, stageLine = 0, conflict = 0;
         while (std::getline(lines, line))
         {
+            ++number;
             if (!line.empty() && line.back() == '\r')
                 line.pop_back();
+            if (line.rfind("fragment=", 0) == 0)
+            {
+                if (fragment || line == "fragment=")
+                    incompatible = number;
+                fragment = number;
+            }
+            for (const char* entry : {"vertex=",
+                                      "compute=",
+                                      "surface=",
+                                      "lighting=",
+                                      "surface_rt=",
+                                      "outline=",
+                                      "stage=",
+                                      "output_space=",
+                                      "pass ",
+                                      "endpass"})
+                if (line.rfind(entry, 0) == 0)
+                    incompatible = number;
             if (line.rfind("domain=", 0) == 0)
             {
-                if (domain || line != "domain=post_process")
-                    return AssetError {AssetErrorCode::InvalidData, "Invalid or duplicate Shader domain"};
+                if (domain || (line != "domain=post_process" && line != "domain=ui"))
+                    return AssetError {AssetErrorCode::InvalidData,
+                                       std::to_string(number) + ": Invalid or duplicate Shader domain"};
+                domainLine    = number;
                 domain        = true;
-                result.Domain = ShaderDomain::PostProcess;
+                result.Domain = line == "domain=ui" ? ShaderDomain::UI : ShaderDomain::PostProcess;
             }
             if (line.rfind("stage=", 0) == 0)
             {
                 if (stage || (line != "stage=before_tonemap" && line != "stage=after_tonemap"))
-                    return AssetError {AssetErrorCode::InvalidData, "Invalid or duplicate post-process stage"};
-                stage = true;
+                    return AssetError {AssetErrorCode::InvalidData,
+                                       std::to_string(number) + ": Invalid or duplicate post-process stage"};
+                stageLine = number;
+                stage     = true;
                 result.Stage =
                     line == "stage=before_tonemap" ? PostProcessStage::BeforeToneMap : PostProcessStage::AfterToneMap;
             }
-            output |= line.rfind("output_space=", 0) == 0;
-            pass |= line.rfind("pass ", 0) == 0;
+            if (line.rfind("output_space=", 0) == 0 || line.rfind("pass ", 0) == 0)
+                conflict = number;
         }
-        if (domain != stage || (domain && (output || pass)))
+        if (result.Domain == ShaderDomain::UI)
+        {
+            if (!fragment || incompatible)
+                return AssetError {
+                    AssetErrorCode::InvalidData,
+                    std::to_string(incompatible ? incompatible : domainLine) +
+                        ": UI requires exactly one fragment and forbids other stages, passes and output_space"};
+            return result;
+        }
+        if (domain != stage || (domain && conflict))
             return AssetError {AssetErrorCode::InvalidData,
-                               "Post-process requires domain and stage, forbids output_space and passes"};
+                               std::to_string(conflict ? conflict : (domain ? domainLine : stageLine)) +
+                                   ": Post-process requires domain and stage, forbids output_space and passes"};
         return result;
     }
     std::variant<ShaderOutputSpace, AssetError> ParseShaderOutputSpace(const std::string& text)
@@ -83,7 +117,7 @@ namespace Kans
         auto domain = ParseShaderProgramDomain(text);
         if (auto* error = std::get_if<AssetError>(&domain))
             return *error;
-        const bool post        = std::get<ShaderDomainSource>(domain).Domain == ShaderDomain::PostProcess;
+        const bool post        = std::get<ShaderDomainSource>(domain).Domain != ShaderDomain::Surface;
         auto outputSpace = ParseShaderOutputSpace(text);
         if (auto* error = std::get_if<AssetError>(&outputSpace))
             return *error;

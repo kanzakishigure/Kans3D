@@ -22,6 +22,11 @@ namespace Kans
         glm::vec2 Rotation {0.0f};
         float     Exposure = 0.8f;
         std::optional<ClusterMode> ClusterCulling;
+        float                      Time = 0;
+        static float               PreviewTime(const ShaderData* shader, float time)
+        {
+            return shader && ReadsUITime(*shader) ? time : 0;
+        }
     };
     struct MaterialPreviewResult
     {

@@ -499,6 +499,8 @@ namespace Kans
                         continue;
                     if (self(self, w.Children))
                         return true;
+                    if (w.Data.Type == UIWidgetType::BackgroundBlur)
+                        continue;
                     if (std::abs(glm::determinant(w.Transform)) < 1e-10f || !Inside(c.Point, w.Clip) ||
                         !Inside(Local(w, c.Point), {0, 0, w.Size.x, w.Size.y}))
                         continue;

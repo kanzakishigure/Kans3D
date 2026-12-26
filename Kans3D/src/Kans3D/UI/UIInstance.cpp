@@ -2,6 +2,8 @@
 #include "UIInstance.h"
 #include <set>
 #include <glm/gtc/matrix_transform.hpp>
+#include "Kans3D/Asset/Runtime/ShaderData.h"
+#include "Kans3D/Core/Log/Log.h"
 #include "UICaret.h"
 namespace Kans
 {
@@ -74,6 +76,8 @@ namespace Kans
             for (auto& [state, look] : w.Looks)
                 look.Properties.reset(YAML::Clone(look.Properties));
             w.State.reset(YAML::Clone(w.State));
+            if (w.Parameters)
+                w.Parameters = CreateRef<InstanceMaterialParameters>(*w.Parameters);
         };
         detach(snapshot->m_CanvasRoot);
         Visit(snapshot->m_Widgets, detach);
@@ -210,6 +214,13 @@ namespace Kans
                     w.ShapeFrom        = state.ShapeFrom;
                     w.ShapeTo          = state.ShapeTo;
                     w.FadeTime         = state.FadeTime;
+                    w.StateProgress    = state.StateProgress;
+                    if (state.Data.Type == w.Data.Type)
+                    {
+                        w.MaterialOverride  = state.MaterialOverride;
+                        w.Parameters        = state.Parameters;
+                        w.PendingParameters = state.PendingParameters;
+                    }
                     w.HasVisualTexture = state.HasVisualTexture;
                     w.VisualTexture    = state.VisualTexture;
                 }
@@ -547,6 +558,8 @@ namespace Kans
         if (w->Authored && p != "Visible" && p != "Enabled" && p != "Rect")
         {
             w->Authored[p] = YAML::Clone(v);
+            if (p == "Material")
+                w->VisualMaterial = AssetID::FromString(v.Scalar());
             if (p == "Style" || p == "Interactable")
             {
                 if (p == "Style")
@@ -558,12 +571,13 @@ namespace Kans
                 }
                 else
                 {
-                    w->Interactable = v.as<bool>();
+                    w->Interactable = w->Data.Type != UIWidgetType::BackgroundBlur && v.as<bool>();
                     w->Interactive = UIInteractive(w->Data.Type) || w->Interactable;
                 }
             }
             w->Looks.clear();
-            if (p == "Style" || p == "States" || std::find(UIStyleKeys().begin(), UIStyleKeys().end(), p) != UIStyleKeys().end())
+            if (p == "Interactable" || p == "Style" || p == "States" ||
+                std::find(UIStyleKeys().begin(), UIStyleKeys().end(), p) != UIStyleKeys().end())
                 UpdateInteraction(0, {}, {}, {}, false, nullptr, true);
         }
         ++m_RenderRevision;
@@ -597,9 +611,104 @@ namespace Kans
     bool UIInstance::SetColor(const std::string& p, glm::vec4 v)
     {
         auto w = Find(p);
-        return w && SetProperty(p, w->Data.Type == UIWidgetType::Panel ? "BackgroundColor" : "Color", UIEncode(v));
+        return w && SetProperty(p,
+                                (w->Data.Type == UIWidgetType::Panel || w->Data.Type == UIWidgetType::BackgroundBlur) ?
+                                    "BackgroundColor" :
+                                    "Color",
+                                UIEncode(v));
     }
     bool UIInstance::SetVisible(const std::string& p, bool v) { return SetProperty(p, "Visible", YAML::Node(v)); }
+    bool UIInstance::SetMaterialOverride(const std::string& path, std::optional<AssetID> id)
+    {
+        auto* w = MutableFind(path);
+        if (!w || w->Data.Type == UIWidgetType::Text || w->Data.Type == UIWidgetType::UIInstance)
+            return false;
+        if (w->MaterialOverride != id)
+        {
+            w->MaterialOverride = id;
+            ++m_RenderRevision;
+        }
+        return true;
+    }
+
+    void UIRuntimeWidget::ValidatePendingParameters(const ShaderData& shader) const
+    {
+        if (PendingParameters.empty())
+            return;
+        for (auto it = Parameters->begin(); it != Parameters->end();)
+        {
+            const auto pending = PendingParameters.find({it->Parameter, it->Width});
+            if (pending != PendingParameters.end() && pending->second == Material())
+            {
+                PendingParameters.erase(pending);
+                bool fits = false;
+                for (const auto& stage : shader.Reflection)
+                    for (const auto& binding : stage.Bindings)
+                        if (binding.Set == 1)
+                            for (const auto& member : binding.Members)
+                                fits |= member.Name == it->Parameter && member.Components == it->Width;
+                if (!fits)
+                {
+                    if (Log::GetCoreLogger())
+                        CORE_WARN("Widget '{}' material {} dropped incompatible parameter '{}'",
+                                  Path,
+                                  Material().ToString(),
+                                  it->Parameter);
+                    it = Parameters->erase(it);
+                    continue;
+                }
+            }
+            ++it;
+        }
+    }
+
+    bool UIInstance::SetMaterialParameter(const std::string&          path,
+                                          const std::string&          name,
+                                          uint32_t                    width,
+                                          const std::array<float, 4>* value,
+                                          bool                        pending)
+    {
+        auto* w = MutableFind(path);
+        if (!w || !w->Material().IsValid() || name.empty() || name.size() > 255 || !width || width > 4 ||
+            (value && !std::all_of(value->begin(), value->end(), [](float x) { return std::isfinite(x); })))
+            return false;
+        if (!w->Parameters)
+        {
+            if (!value)
+                return true;
+            w->Parameters = CreateRef<InstanceMaterialParameters>();
+        }
+        auto& entries = *w->Parameters;
+        auto  it      = std::find_if(
+            entries.begin(), entries.end(), [&](const auto& v) { return v.Parameter == name && v.Width == width; });
+        const auto key = std::make_pair(name, width);
+        if (!value)
+        {
+            if (it == entries.end())
+                return true;
+            entries.erase(it);
+            w->PendingParameters.erase(key);
+            if (entries.empty())
+                w->Parameters.reset();
+        }
+        else
+        {
+            if (it == entries.end())
+                entries.push_back({name, *value, true, true, uint8_t(width)});
+            else if (it->Value == *value &&
+                     (!pending || (w->PendingParameters.count(key) && w->PendingParameters.at(key) == w->Material())))
+                return true;
+            else
+                it->Value = *value;
+            if (pending)
+                w->PendingParameters[key] = w->Material();
+            else
+                w->PendingParameters.erase(key);
+        }
+        ++m_RenderRevision;
+        return true;
+    }
+
     bool UIInstance::SetTexture(const std::string& p, AssetID v)
     {
         auto w = Find(p);

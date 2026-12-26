@@ -1155,39 +1155,40 @@ namespace Kans
                 if (std::none_of(uses.begin(), uses.end(), [&](auto use) { return use.Texture == texture; }))
                     uses.push_back({texture, GraphAccess::SampledRead});
             }
-        append("Screen UI (linear blending, sRGB output)", std::move(uses), [&frame, srgb](auto& c) {
-            RenderingDesc target;
-            target.Colors.push_back({c.Texture(srgb)});
-            target.Colors[0].Load = LoadOp::Load;
-            c.Commands.BeginRendering(target);
-            auto viewport = frame.View.Viewport;
-            c.Commands.SetViewport({0, 0, float(viewport.x), float(viewport.y)});
-            const auto projection      = UIRenderer::ScreenProjection(viewport);
-            const auto worldProjection = DeviceProjection(frame.View.Scene.sceneCamera.camera.GetProjectionMatrix() *
-                                                              frame.View.Scene.sceneCamera.viewMatrix,
-                                                          c.Device.GetCoordinateConventions());
-            if (frame.View.EffectiveAA == AntiAliasing::TAA)
-            {
-                for (auto text : frame.View.Texts)
-                    if (text.Style.AlwaysOnTop && !text.Style.Text.empty() && frame.View.Highlights.Isolate.empty())
-                    {
-                        text.Transform = TextWorldTransform(text.Style,
-                                                            text.Transform,
-                                                            frame.View.Scene.sceneCamera.Position,
-                                                            frame.View.Scene.sceneCamera.viewMatrix);
-                        frame.Services.GetTextRenderer().Draw(c.Commands, text, worldProjection, target);
-                        ++frame.Stats.DrawCalls;
-                        frame.Stats.Triangles += text.Layout->Get().Glyphs.size() * 2;
-                    }
-                for (auto& ui : frame.View.UIs)
-                    if (!ui.Screen && ui.AlwaysOnTop)
-                        frame.Services.GetUIRenderer().Draw(c.Commands, ui, worldProjection, target, viewport);
-            }
-            for (auto& ui : frame.View.UIs)
-                if (ui.Screen)
-                    frame.Services.GetUIRenderer().Draw(c.Commands, ui, projection, target, viewport);
-            c.Commands.EndRendering();
-        });
+        frame.Services.GetUIRenderer().AddScreenPasses(
+            graph,
+            "Screen UI (linear blending, sRGB output)",
+            std::move(uses),
+            frame.View.Viewport,
+            frame.View.UIs.data(),
+            frame.View.UIs.size(),
+            [&frame, srgb](auto& c, RenderingDesc& target) {
+                target.Colors.push_back({c.Texture(srgb)});
+                target.Colors[0].Load = LoadOp::Load;
+                c.Commands.BeginRendering(target);
+                auto viewport = frame.View.Viewport;
+                c.Commands.SetViewport({0, 0, float(viewport.x), float(viewport.y)});
+                const auto worldProjection = DeviceProjection(
+                    frame.View.Scene.sceneCamera.camera.GetProjectionMatrix() * frame.View.Scene.sceneCamera.viewMatrix,
+                    c.Device.GetCoordinateConventions());
+                if (frame.View.EffectiveAA == AntiAliasing::TAA)
+                {
+                    for (auto text : frame.View.Texts)
+                        if (text.Style.AlwaysOnTop && !text.Style.Text.empty() && frame.View.Highlights.Isolate.empty())
+                        {
+                            text.Transform = TextWorldTransform(text.Style,
+                                                                text.Transform,
+                                                                frame.View.Scene.sceneCamera.Position,
+                                                                frame.View.Scene.sceneCamera.viewMatrix);
+                            frame.Services.GetTextRenderer().Draw(c.Commands, text, worldProjection, target);
+                            ++frame.Stats.DrawCalls;
+                            frame.Stats.Triangles += text.Layout->Get().Glyphs.size() * 2;
+                        }
+                    for (auto& ui : frame.View.UIs)
+                        if (!ui.Screen && ui.AlwaysOnTop)
+                            frame.Services.GetUIRenderer().Draw(c.Commands, ui, worldProjection, target, viewport);
+                }
+            });
         append("UI display copy",
                {{srgb, GraphAccess::TransferRead}, {output, GraphAccess::TransferWrite}},
                [output, srgb](auto& c) { c.Commands.CopyTexture(c.Texture(srgb), {}, c.Texture(output)); });

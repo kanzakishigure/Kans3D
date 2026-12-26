@@ -9,6 +9,8 @@ namespace Kans
     std::variant<GpuShader, AssetError> MakeRenderTextureShader(const ShaderData&                       source,
                                                                 std::shared_ptr<RenderHardware::Device> device)
     {
+        if (source.Domain == ShaderDomain::UI)
+            return AssetError {AssetErrorCode::InvalidData, "UI materials cannot render into render textures"};
         ShaderData data;
         data.DebugName   = source.DebugName + "/RenderTexture";
         data.OutputSpace = source.OutputSpace;

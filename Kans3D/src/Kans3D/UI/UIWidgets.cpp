@@ -123,6 +123,8 @@ namespace Kans
         auto parent = path.empty() ? nullptr : MutableFind(path);
         if (!path.empty() && !parent)
             return false;
+        if (parent && parent->Data.Type == UIWidgetType::BackgroundBlur && !parent->Children.empty())
+            return false;
         auto& nodes = parent ? parent->Children : m_Widgets;
         for (auto& c : nodes)
             if (c.Data.Name == child.Name)
@@ -215,8 +217,14 @@ namespace Kans
             {
                 if (!w.Authored)
                     w.Authored.reset(w.Data.Properties);
-                w.Interactive = UIInteractive(w.Data.Type) || UIProperty<bool>(w.Data, "Interactable", false);
-                w.Interactable = UIProperty<bool>(w.Data, "Interactable", UIInteractive(w.Data.Type));
+                const YAML::Node own = w.Authored;
+                if (own["Material"] ||
+                    (own["States"] && own["States"]["Normal"] && own["States"]["Normal"]["Material"]))
+                    w.VisualState = "Normal";
+                w.Interactive = w.Data.Type != UIWidgetType::BackgroundBlur &&
+                                (UIInteractive(w.Data.Type) || UIProperty<bool>(w.Data, "Interactable", false));
+                w.Interactable = w.Data.Type != UIWidgetType::BackgroundBlur &&
+                                 UIProperty<bool>(w.Data, "Interactable", UIInteractive(w.Data.Type));
                 w.StyleID = AssetID::FromString(UIProperty<std::string>(w.Data, "Style", ""));
                 auto it = m_Defaults.find(w.Data.Type);
                 w.ProjectID = it == m_Defaults.end() ? AssetID() : it->second;
@@ -309,7 +317,7 @@ namespace Kans
             look.Properties.reset(YAML::Clone(w.Authored));
             const YAML::Node source = look.Properties;
             const bool text = w.Data.Type == UIWidgetType::Text;
-            const bool panel = w.Data.Type == UIWidgetType::Panel;
+            const bool       panel  = w.Data.Type == UIWidgetType::Panel || w.Data.Type == UIWidgetType::BackgroundBlur;
             // Text used Color before controls could style their captions.
             if (text && source["Color"] && !source["TextColor"])
                 look.Properties["TextColor"] = YAML::Clone(source["Color"]);
@@ -334,8 +342,12 @@ namespace Kans
             }
             const YAML::Node p = look.Properties;
             if (w.Styled && !text)
-                look.Fill = UIVec4(p[panel ? "BackgroundColor" : "Color"],
-                                   panel && !p["Texture"] ? glm::vec4(0) : glm::vec4(1));
+                look.Fill =
+                    UIVec4(p[panel ? "BackgroundColor" : "Color"],
+                           panel && !p["Texture"] &&
+                                   !(p["Material"] && AssetID::FromString(p["Material"].as<std::string>()).IsValid()) ?
+                               glm::vec4(0) :
+                               glm::vec4(1));
             look.Shape = UIShape::Read(p);
             if (look.StateTexture && p["Texture"])
                 look.Texture = AssetID::FromString(p["Texture"].as<std::string>());
@@ -393,15 +405,18 @@ namespace Kans
             {
                 const bool inherited = control && w.Data.Type == UIWidgetType::Text && !w.StyleID.IsValid() &&
                                        control->Styled;
-                if (w.Interactive || inherited || w.StyleID.IsValid() || w.ProjectID.IsValid() || w.Styled)
+                if (w.Interactive || !w.VisualState.empty() || inherited || w.VisualMaterial.IsValid() ||
+                    w.StyleID.IsValid() || w.ProjectID.IsValid() || w.Styled)
                 {
-                    const char* state = inherited ? control->VisualState.c_str() :
-                                 retain && !w.VisualState.empty() ? w.VisualState.c_str() :
-                                 w.Interactive && (!w.Enabled || !w.Data.Enabled || !w.Interactable) ? "Disabled" :
-                                 w.Path == press ? "Pressed" :
-                                 w.Path == hover ? "Hovered" :
-                                 w.Path == focus ? "Selected" :
-                                                   "Normal";
+                    const char* state = inherited                        ? control->VisualState.c_str() :
+                                        !w.Interactive                   ? "Normal" :
+                                        retain && !w.VisualState.empty() ? w.VisualState.c_str() :
+                                        w.Interactive && (!w.Enabled || !w.Data.Enabled || !w.Interactable) ?
+                                                                           "Disabled" :
+                                        w.Path == press ? "Pressed" :
+                                        w.Path == hover ? "Hovered" :
+                                        w.Path == focus ? "Selected" :
+                                                          "Normal";
                     if (overrideState && w.Path == overrideState->WidgetPath)
                     {
                         switch (overrideState->State)
@@ -423,6 +438,7 @@ namespace Kans
                                 break;
                         }
                     }
+                    const bool entered = !w.VisualState.empty() && w.VisualState != state;
                     const bool changed = w.VisualState != state || w.Looks.empty();
                     if (changed)
                     {
@@ -450,6 +466,7 @@ namespace Kans
                         w.Duration = inherited ? control->Duration : look.Duration;
                         w.HasVisualTexture = look.StateTexture;
                         w.VisualTexture = look.Texture;
+                        w.VisualMaterial   = AssetID::FromString(UIProperty<std::string>(w.Data, "Material", ""));
                         if (!initial)
                         {
                             ++m_RenderRevision;
@@ -472,7 +489,16 @@ namespace Kans
                                 Invalidate(w.Path);
                         }
                     }
-                    if (snap && (!retain || changed))
+                    const float previousProgress = w.StateProgress;
+                    if ((snap && !retain) || w.Duration <= 0)
+                        w.StateProgress = 1;
+                    else if (entered)
+                        w.StateProgress = 0;
+                    else if (!retain && w.StateProgress < 1)
+                        w.StateProgress = glm::clamp(w.StateProgress + glm::max(seconds, 0.f) / w.Duration, 0.f, 1.f);
+                    if (previousProgress != w.StateProgress)
+                        ++m_RenderRevision;
+                    if ((snap && (!retain || changed)) || (entered && !w.Interactive && !inherited))
                     {
                         w.TextTint = w.TextFrom = w.TextTo;
                         w.Shape = w.ShapeFrom = w.ShapeTo;

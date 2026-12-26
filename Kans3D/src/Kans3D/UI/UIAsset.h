@@ -18,9 +18,11 @@ namespace Kans
         Toggle,
         Slider,
         ScrollView,
-        InputField
+        InputField,
+        BackgroundBlur
     };
-    inline bool UIInteractive(UIWidgetType t) { return t >= UIWidgetType::Button; }
+    inline bool UIInteractive(UIWidgetType t) { return t >= UIWidgetType::Button && t <= UIWidgetType::InputField; }
+    inline constexpr const char* BlurChildError = "Background Blur can hold one child. Use a Panel for more.";
     using UIStyleDefaults = std::map<UIWidgetType, AssetID>;
     const char* UITypeName(UIWidgetType);
     std::shared_ptr<const UIStyleDefaults> ProjectUIStyles();

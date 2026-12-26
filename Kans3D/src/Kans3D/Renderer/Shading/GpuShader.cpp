@@ -51,8 +51,11 @@ namespace Kans
                 return AssetError {AssetErrorCode::InvalidArgument, "Shader upload requires a current context"};
             }
         }
-        if (uint32_t(data.Domain) > 1 || uint32_t(data.PostStage) > 1 ||
-            (data.Domain == ShaderDomain::PostProcess && !data.Passes.empty()))
+        if ((data.Domain == ShaderDomain::UI &&
+             (uint32_t(data.PostStage) || data.HasSurface || data.OutputSpace != ShaderOutputSpace::Display ||
+              !data.RenderTextureCode.Modules.empty())) ||
+            uint32_t(data.Domain) > 2 || uint32_t(data.PostStage) > 1 ||
+            (data.Domain != ShaderDomain::Surface && !data.Passes.empty()))
             return Failure("invalid domain/stage or post-process passes");
         auto inspected = InspectShaderProgram(data.Code);
         if (auto* error = std::get_if<AssetError>(&inspected))

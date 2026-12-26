@@ -92,6 +92,8 @@ void main() {
 
             auto        refresh   = m_Snapshot->Refresh();
             const auto* refreshed = std::get_if<bool>(&refresh);
+            if (!m_ReadsTime)
+                effective.Time = 0;
             if (!m_LastOptions || !(*m_LastOptions == effective) || (refreshed && *refreshed) || assetsChanged ||
                 m_PendingGlyphs)
             {
@@ -104,7 +106,9 @@ void main() {
                 const auto scale = glm::vec2(effective.Size) / glm::vec2(layout);
                 views.front().Transform[0][0] = scale.x;
                 views.front().Transform[1][1] = scale.y;
-                m_ResourcesComplete = m_UI->Prepare(views, m_Assets.get(), layout, &preview);
+                m_ResourcesComplete           = m_UI->Prepare(views, m_Assets.get(), layout, &preview, options.Time);
+                m_ReadsTime                   = preview.ReadsTime;
+                effective.Time                = m_ReadsTime ? options.Time : 0;
                 m_Dependencies      = std::move(preview.Dependencies);
                 m_StreamedTextures  = std::move(preview.StreamedTextures);
                 m_PendingGlyphs     = preview.PendingGlyphs;
@@ -116,6 +120,37 @@ void main() {
             result = {m_Target->GetColors()[0], effective.Size, refreshed && m_ResourcesComplete};
         });
         return result;
+    }
+
+    UIPreviewResult UIPreviewRenderer::RenderMaterial(const GpuShader&           shader,
+                                                      const GpuMaterialBindings& bindings,
+                                                      glm::uvec2                 size,
+                                                      float                      time)
+    {
+        UIData data;
+        data.ReferenceResolution = glm::vec2(size);
+        UIWidget picture;
+        picture.ID         = 1;
+        picture.Name       = "Preview";
+        picture.Type       = UIWidgetType::Image;
+        picture.Rect.Pivot = {0, 0};
+        picture.Rect.Size  = glm::vec2(size);
+        data.Widgets.push_back(picture);
+        std::vector<ViewUI> views(1);
+        views.front().Instance = std::make_shared<UIInstance>(CreateRef<UIAsset>(std::move(data)));
+        if (std::holds_alternative<AssetError>(views.front().Instance->Refresh()))
+            return {};
+        UIRenderer::StaticPreview preview;
+        preview.Shader         = &shader;
+        preview.Bindings       = &bindings;
+        const bool       ready = m_UI->Prepare(views, m_Assets.get(), size, &preview, time);
+        UIPreviewOptions options;
+        options.Size       = size;
+        options.Background = UIPreviewBackground::Grid {};
+        m_Target->Resize(size);
+        Draw(views.front(), options);
+        m_LastOptions.reset();
+        return {m_Target->GetColors()[0], size, ready};
     }
 
     void UIPreviewRenderer::Draw(const ViewUI& view, const UIPreviewOptions& options)
@@ -139,26 +174,28 @@ void main() {
             texture && texture->Image)
             sample(texture->Image);
 
-        graph.AddPass("UI preview composite", std::move(uses), [&](auto& context) {
-            RH::RenderingDesc   target;
-            RH::ColorAttachment color;
-            color.Target = context.Texture(composite);
-            color.Load   = RH::LoadOp::Clear;
-            if (const auto* solid = std::get_if<UIPreviewBackground::Color>(&options.Background))
-            {
-                const auto rgb   = ToLinear(glm::vec3(solid->Value)) * solid->Value.a;
-                color.ClearColor = {rgb.r, rgb.g, rgb.b, solid->Value.a};
-            }
-            target.Colors.push_back(color);
-            const auto size = options.Size;
-            context.Commands.BeginRendering(target);
-            context.Commands.SetViewport({0, 0, float(size.x), float(size.y)});
-            context.Commands.SetScissor({0, 0, size.x, size.y});
-            DrawBackground(context.Commands, options);
-            const auto projection = UIRenderer::ScreenProjection(size);
-            m_UI->Draw(context.Commands, view, projection, target, size);
-            context.Commands.EndRendering();
-        });
+        m_UI->AddScreenPasses(graph,
+                              "UI preview composite",
+                              std::move(uses),
+                              options.Size,
+                              &view,
+                              1,
+                              [&](auto& context, RH::RenderingDesc& target) {
+                                  RH::ColorAttachment color;
+                                  color.Target = context.Texture(composite);
+                                  color.Load   = RH::LoadOp::Clear;
+                                  if (const auto* solid = std::get_if<UIPreviewBackground::Color>(&options.Background))
+                                  {
+                                      const auto rgb   = ToLinear(glm::vec3(solid->Value)) * solid->Value.a;
+                                      color.ClearColor = {rgb.r, rgb.g, rgb.b, solid->Value.a};
+                                  }
+                                  target.Colors.push_back(color);
+                                  const auto size = options.Size;
+                                  context.Commands.BeginRendering(target);
+                                  context.Commands.SetViewport({0, 0, float(size.x), float(size.y)});
+                                  context.Commands.SetScissor({0, 0, size.x, size.y});
+                                  DrawBackground(context.Commands, options);
+                              });
         // As in the game screen pass, preserve the encoded bytes for display.
         graph.AddPass("UI preview display copy",
                       {{composite, GraphAccess::TransferRead}, {output, GraphAccess::TransferWrite}},

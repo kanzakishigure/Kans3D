@@ -1,6 +1,7 @@
 #pragma once
 #include <functional>
 #include <unordered_map>
+#include "Kans3D/Asset/Runtime/ModelData.h"
 #include "UIAsset.h"
 namespace Kans
 {
@@ -42,6 +43,7 @@ namespace Kans
         AssetID Texture;
         bool StateTexture = false;
     };
+    struct ShaderData;
     struct UIRuntimeWidget
     {
         UIWidget Data;
@@ -49,7 +51,14 @@ namespace Kans
         AssetID StyleID, ProjectID;
         std::map<std::string, UIAppearance> Looks;
         bool Interactive = false, Interactable = false, Styled = false;
-        float Duration = 0;
+        float                               Duration = 0, StateProgress = 1;
+        AssetID                             VisualMaterial;
+        std::optional<AssetID>              MaterialOverride;
+        AssetID                             Material() const { return MaterialOverride.value_or(VisualMaterial); }
+        // Only unverified writes belong to a particular material. Verified values follow compatible states.
+        mutable std::map<std::pair<std::string, uint32_t>, AssetID> PendingParameters;
+        void                            ValidatePendingParameters(const ShaderData& shader) const;
+        Ref<InstanceMaterialParameters> Parameters;
         glm::vec4 TextTint {1}, TextFrom {1}, TextTo {1};
         size_t   TreeOrder = 0;
         // Instance IDs prefix the source widget ID, so repeated reusable widgets have independent state.
@@ -104,12 +113,19 @@ namespace Kans
         bool                   SetText(const std::string& path, const std::string&);
         bool                   SetColor(const std::string& path, glm::vec4);
         bool                   SetVisible(const std::string& path, bool);
+        bool                        SetMaterialOverride(const std::string& path, std::optional<AssetID>);
+        bool                        SetMaterialParameter(const std::string&          path,
+                                                         const std::string&          name,
+                                                         uint32_t                    width,
+                                                         const std::array<float, 4>* value,
+                                                         bool                        pending = false);
         bool                   SetTexture(const std::string& path, AssetID);
         bool                   SetRect(const std::string& path, const UIRect&);
         bool                   SetProperty(const std::string& path, const std::string&, const YAML::Node&);
         const UIRuntimeWidget* Find(const std::string& path) const;
         YAML::Node*            State(const std::string& path);
         const std::vector<UIRuntimeWidget>& Widgets() const { return m_Widgets; }
+        AssetID                             SourceID() const { return m_ID; }
         const UIData*                       Data() const { return m_Asset ? &m_Asset->GetData() : nullptr; }
         float                               PixelScale() const { return m_PixelScale; }
         uint64_t                            Revision() const { return m_Revision; }

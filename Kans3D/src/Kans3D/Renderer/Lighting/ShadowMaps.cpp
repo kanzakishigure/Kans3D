@@ -1523,7 +1523,7 @@ void main() {
         const auto                                  resolveMaterial = [&](AssetID material) -> CasterMaterial {
             const auto* bindings = frame.GetBindings(material, false);
             const auto* shader   = bindings ? frame.GetShader(material, bindings->Shader) : nullptr;
-            if (!shader || shader->Domain == ShaderDomain::PostProcess)
+            if (!shader || shader->Domain != ShaderDomain::Surface)
                 return {};
             bool authored = false;
             for (const auto& pass : shader->Passes)

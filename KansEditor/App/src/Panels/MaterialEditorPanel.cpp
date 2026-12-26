@@ -867,10 +867,12 @@ namespace Kans
         m_PreviewDrawnFrame = ImGui::GetFrameCount();
         // Re-render when the edited source, the view or the Shader asset changes, and
         // until every texture has loaded.
+        const float time = MaterialPreviewOptions::PreviewTime(m_SchemaShader ? &m_SchemaShader->GetData() : nullptr,
+                                                               CaptureControls::PreviewTime());
         const auto key = SerializeMaterialSource(m_Source) + "|" + std::to_string(int(m_PreviewShape)) + "|" +
                          std::to_string(m_PreviewRotation.x) + "|" + std::to_string(m_PreviewRotation.y) + "|" +
                          std::to_string(side) + "|" + std::to_string(uintptr_t(m_SchemaShader.get())) + "|" +
-                         std::to_string(uintptr_t(m_ParentAsset.get()));
+                         std::to_string(uintptr_t(m_ParentAsset.get())) + "|" + std::to_string(time);
         if (key != m_PreviewKey || !m_PreviewComplete)
         {
             const ShaderData* shader    = nullptr;
@@ -901,6 +903,7 @@ namespace Kans
                 else
                 {
                     MaterialPreviewOptions options;
+                    options.Time      = time;
                     options.Size      = {uint32_t(side), uint32_t(side)};
                     options.Shape     = m_PreviewShape;
                     options.Rotation  = m_PreviewRotation;
@@ -919,14 +922,15 @@ namespace Kans
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(indent, 0.0f));
         const ImVec2 at = ImGui::GetCursorScreenPos();
         ImGui::InvisibleButton("##Preview", {side, side});
-        if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f))
+        const bool ui = m_SchemaShader && m_SchemaShader->GetData().Domain == ShaderDomain::UI;
+        if (!ui && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 0.0f))
         {
             const ImVec2 delta = ImGui::GetIO().MouseDelta;
             m_PreviewRotation.x += delta.x * 0.01f;
             m_PreviewRotation.y = std::clamp(m_PreviewRotation.y + delta.y * 0.01f, -1.5f, 1.5f);
         }
         if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("Drag to rotate. Shows unsaved changes.");
+            ImGui::SetTooltip("%s", ui ? "Shows unsaved changes." : "Drag to rotate. Shows unsaved changes.");
         ImDrawList* draw = ImGui::GetWindowDrawList();
         // Export on every use, including cached previews. The UI frame retains this
         // image/descriptor through GPU completion even if another draw resizes the target.
@@ -945,6 +949,8 @@ namespace Kans
         if (!m_PreviewError.empty() && ImGui::IsItemHovered())
             ImGui::SetTooltip("%s", m_PreviewError.c_str());
 
+        if (ui)
+            return;
         // Shape choice under the image.
         const struct
         {
@@ -1187,17 +1193,43 @@ namespace Kans
 
     void MaterialEditorPanel::DrawUsedBy()
     {
-        if (!m_Usage)
+        const bool ui = m_SchemaShader && m_SchemaShader->GetData().Domain == ShaderDomain::UI;
+        if (!ui && !m_Usage)
             return;
         const AssetID material = PublishedMaterial();
-        const auto    uses     = material.IsValid() ? m_Usage(material) : std::vector<MaterialUse> {};
+        std::vector<MaterialUse> uses;
+        std::vector<std::string> assets;
+        if (material.IsValid() && ui && m_Assets)
+        {
+            const auto registry = m_Assets->GetRegistry();
+            for (const auto& choice : m_Choices)
+            {
+                if (choice.Type != AssetType::UI && choice.Type != AssetType::UIStyle)
+                    continue;
+                if (const auto product = registry->Find(choice.ID, m_Assets->GetTarget()))
+                {
+                    const auto& dependencies = product->Metadata.Dependencies;
+                    if (std::find(dependencies.begin(), dependencies.end(), material) != dependencies.end())
+                        assets.push_back(choice.Name);
+                }
+            }
+        }
+        else if (!ui && material.IsValid())
+            uses = m_Usage(material);
         // A group of free-form content (a list, not rows); the ID part keeps its fold when the count changes.
-        const auto title = "Used by (" + std::to_string(uses.size()) + ")###UsedBy";
+        const auto title = "Used by (" + std::to_string(uses.size() + assets.size()) + ")###UsedBy";
         if (!PropertyGrid::BeginGroup(title.c_str()))
             return;
         PropertyGrid::BeginFree();
         if (!material.IsValid())
             ImGui::TextDisabled("Not imported yet: save to use it in scenes.");
+        else if (ui)
+        {
+            if (assets.empty())
+                ImGui::TextDisabled("No UI uses this material");
+            for (const auto& name : assets)
+                ImGui::TextUnformatted(name.c_str());
+        }
         else if (uses.empty())
             ImGui::TextDisabled("No mesh in the open scene draws this material.");
         else
@@ -1271,7 +1303,16 @@ namespace Kans
             else if (m_SchemaShader && m_SchemaShader->assetID == id)
                 DrawMaterialShaderDiagnostic(ChoiceName(id), m_SchemaShader->GetData());
         }
-        DrawRenderState();
+        if (m_SchemaShader && m_SchemaShader->GetData().Domain == ShaderDomain::UI)
+        {
+            if (PropertyGrid::Row("Domain"))
+            {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted("UI");
+            }
+        }
+        else
+            DrawRenderState();
     }
 
     void MaterialEditorPanel::DrawIdentity()

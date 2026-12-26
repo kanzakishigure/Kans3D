@@ -2232,14 +2232,14 @@ vec4 KansToneMap(vec3 color)
     std::optional<AssetError> CheckEngineShaderContract(const ShaderData& shader)
     {
         const auto check = [](const auto& reflection, ShaderDomain domain, bool main) -> std::optional<AssetError> {
-            bool usesEngine = false;
+            bool usesEngine = domain == ShaderDomain::UI;
             for (const auto& stage : reflection)
                 for (const auto& binding : stage.Bindings)
                     usesEngine |= binding.Set == EngineDescriptorSet &&
                                   (binding.Name == "KansFrame" || binding.Name == "KansObject");
             if (!usesEngine)
                 return std::nullopt; // Generic RHI shaders do not promise the engine material ABI.
-            if (main && reflection.size() == 2)
+            if (main && (domain == ShaderDomain::UI || reflection.size() == 2))
             {
                 auto contract = ValidateMaterialShaderInterface(reflection, domain);
                 if (auto* error = std::get_if<AssetError>(&contract))
@@ -2287,11 +2287,66 @@ vec4 KansToneMap(vec3 color)
             return Contract("post-process vertex stage must have no inputs");
         // Engine mesh layout: position, normal, uv, color, tangent.
         constexpr uint32_t vertexComponents[] = {3, 3, 2, 4, 4};
-        for (const auto& input : vertex->Inputs)
-            if ((input.Location >= 5 && input.Location != 7) || input.Columns != 1 ||
-                input.Scalar != ShaderInterfaceScalar::Float ||
-                input.Components != (input.Location == 7 ? 3 : vertexComponents[input.Location]))
-                return Contract("vertex input '" + input.Name + "' does not match the engine vertex layout");
+        if (domain == ShaderDomain::UI)
+        {
+            constexpr uint32_t widths[] = {2, 2, 4, 4, 4, 4, 4, 4, 4, 1};
+            if (vertex->Inputs.size() != std::size(widths) || vertex->Outputs.size() != 12 ||
+                fragment->Inputs.size() != 12 || vertex->PushConstantBytes || fragment->PushConstantBytes)
+                return Contract("invalid UI stages or push constants");
+            for (const auto& input : vertex->Inputs)
+                if (input.Location >= std::size(widths) || input.Components != widths[input.Location] ||
+                    input.Scalar != ShaderInterfaceScalar::Float || input.Columns != 1)
+                    return Contract("invalid UI vertex input");
+            constexpr uint32_t varyings[] = {2, 4, 4, 4, 4, 4, 4, 2, 2, 2, 4, 1};
+            for (const auto* values : {&vertex->Outputs, &fragment->Inputs})
+                for (const auto& value : *values)
+                    if (value.Location >= std::size(varyings) || value.Components != varyings[value.Location] ||
+                        value.Scalar != ShaderInterfaceScalar::Float || value.Columns != 1)
+                        return Contract("invalid UI stage linkage");
+            for (const auto* stage : {vertex, fragment})
+            {
+                bool draw = false, picture = false;
+                for (const auto& b : stage->Bindings)
+                {
+                    const bool sampler = b.Kind == ShaderBindingKind::CombinedImageSampler && b.FloatSampler2D &&
+                                         b.Dimension == ShaderImageDimension::Texture2D;
+                    if (b.Count != 1 || (!sampler && b.Kind != ShaderBindingKind::UniformBuffer))
+                        return Contract("UI permits only uniform blocks and sampler2D: " + b.Name);
+                    if (b.Set == 0)
+                    {
+                        if (b.Binding == 0 && !sampler && b.BlockBytes == 96 && b.Members.size() == 3 &&
+                            b.Members[0].Columns == 4 && b.Members[0].Offset == 0 && b.Members[0].MatrixStride == 16 &&
+                            !b.Members[0].RowMajor && b.Members[1].Offset == 64 && b.Members[2].Offset == 80 &&
+                            std::all_of(b.Members.begin(), b.Members.end(), [](const auto& member) {
+                                return member.Type == ShaderUniformType::Float && member.Components == 4 &&
+                                       !member.ArrayStride && member.ArrayCount == 1;
+                            }))
+                            draw = true;
+                        else if (b.Binding == 1 && sampler && stage == fragment)
+                            picture = true;
+                        else
+                            return Contract("invalid UI engine binding: " + b.Name);
+                    }
+                    else
+                    {
+                        if (stage != fragment || b.Set != 1)
+                            return Contract("UI parameters require set 1");
+                        for (const auto& member : b.Members)
+                            if (member.Type != ShaderUniformType::Float || member.Columns != 1 || member.ArrayStride ||
+                                member.ArrayCount != 1 || member.Components > 4)
+                                return Contract("UI requires float or vector: " + member.Name);
+                    }
+                }
+                if (!draw || (stage == fragment && !picture))
+                    return Contract("missing UI engine binding");
+            }
+        }
+        else
+            for (const auto& input : vertex->Inputs)
+                if ((input.Location >= 5 && input.Location != 7) || input.Columns != 1 ||
+                    input.Scalar != ShaderInterfaceScalar::Float ||
+                    input.Components != (input.Location == 7 ? 3 : vertexComponents[input.Location]))
+                    return Contract("vertex input '" + input.Name + "' does not match the engine vertex layout");
         auto colorOutputs = fragment->Outputs;
         if (domain == ShaderDomain::Surface && !depthOnly && !depthNormals)
             colorOutputs.erase(std::remove_if(colorOutputs.begin(),
@@ -2310,6 +2365,8 @@ vec4 KansToneMap(vec3 color)
                                 "DepthNormals fragment stage must write one vec4 normal/roughness at location 0" :
                                 "the fragment stage must write one vec4 color at location 0");
 
+        if (domain == ShaderDomain::UI)
+            return std::monostate {};
         for (const auto& stage : reflection)
             for (const auto& binding : stage.Bindings)
             {

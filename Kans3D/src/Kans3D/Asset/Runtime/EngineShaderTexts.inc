@@ -1376,3 +1376,197 @@ KANS_SHADER_TEXT(SurfaceOutline, "Importer/SurfaceOutline", R"(
     vec2 direction = normalize(vec3(projected.xy,-0.5)).xy;
     gl_Position.xy += direction * gl_Position.w * 0.004 * fade;
 )")
+
+KANS_SHADER_TEXT(UIVertex, "UI/Vertex", R"(#version 450
+layout(location=0) in vec2 position;
+layout(location=1) in vec2 inUV;
+layout(location=2) in vec4 inColor;
+layout(location=3) in vec4 inRect;
+layout(location=4) in vec4 inMetrics;
+layout(location=5) in vec4 inOutline;
+layout(location=6) in vec4 inShadow;
+layout(location=7) in vec4 inEffects;
+layout(set=0,binding=0,std140) uniform kansUIDraw
+{
+    mat4 kansUIMVP;
+    vec4 kansUIClip;
+    vec4 kansUIFlags;
+} kansUID;
+layout(location=0) out vec2 kansUIUv;
+layout(location=1) out vec4 kansUIColor;
+layout(location=2) flat out vec4 kansUIRect;
+layout(location=3) flat out vec4 kansUIMetrics;
+layout(location=4) flat out vec4 kansUIOutline;
+layout(location=5) flat out vec4 kansUIShadow;
+layout(location=6) flat out vec4 kansUIEffects;
+layout(location=9) out vec2 kansUILocalPosition;
+layout(location=7) out vec2 kansUICanvasPosition;
+layout(location=8) out vec2 kansUIBorderUV;
+#ifdef kansUIMaterial
+layout(location=8) in vec4 widget;
+layout(location=9) in float progress;
+layout(location=10) out vec4 kansUIWidgetData;
+layout(location=11) flat out float kansUIStateProgress;
+#endif
+void main() {
+#ifdef kansUIMaterial
+    kansUIWidgetData=widget;
+    kansUIStateProgress=progress;
+#endif
+    kansUILocalPosition=inEffects.xy;
+    kansUIBorderUV=inRect.xy;
+    kansUIUv=inUV;
+    kansUIColor=inColor;
+    kansUIRect=inRect;
+    kansUIMetrics=inMetrics;
+    kansUIOutline=inOutline;
+    kansUIShadow=inShadow;
+    kansUIEffects=inEffects;
+    kansUICanvasPosition=position;
+    gl_Position=kansUID.kansUIMVP*vec4(position,0,1);
+})")
+KANS_SHADER_TEXT(UIFragment, "UI/Fragment", R"(#version 450
+#ifndef kansUIMaterial
+#include <Kans3D/MSDF.glsl>
+#endif
+layout(set=0,binding=0,std140) uniform kansUIDraw
+{
+    mat4 kansUIMVP;
+    vec4 kansUIClip;
+    vec4 kansUIFlags;
+} kansUID;
+layout(set=0,binding=1) uniform sampler2D kansUIImage;
+layout(location=0) in vec2 kansUIUv;
+layout(location=1) in vec4 kansUIColor;
+layout(location=2) flat in vec4 kansUIRect;
+layout(location=3) flat in vec4 kansUIMetrics;
+layout(location=4) flat in vec4 kansUIOutline;
+layout(location=5) flat in vec4 kansUIShadow;
+layout(location=6) flat in vec4 kansUIEffects;
+layout(location=9) in vec2 kansUILocalPosition;
+layout(location=7) in vec2 kansUICanvasPosition;
+layout(location=8) in vec2 kansUIBorderUV;
+layout(location=0) out vec4 kansUIOutputColor;
+#ifdef kansUIMaterial
+layout(location=10) in vec4 kansUIWidgetData;
+layout(location=11) flat in float kansUIStateProgress;
+struct KansUIInput
+{
+    vec2 LocalUV;
+    vec2 UV;
+    vec2 Size;
+    vec4 Picture;
+    float StateProgress;
+    float Time;
+};
+vec4 KansUI(KansUIInput i);
+#endif
+vec3 kansUILinearColor(vec3 c)
+{
+    return mix(c/12.92,pow((max(c,vec3(0))+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045)));
+}
+vec4 kansUITint(vec4 c) { return vec4(kansUID.kansUIFlags.x>0 ? kansUILinearColor(c.rgb) : c.rgb,c.a); }
+#ifndef kansUIMaterial
+// Stay half a texel inside the glyph so bilinear taps never mix in a neighbouring glyph's channels.
+vec4 kansUIInner()
+{
+    vec2 h=.5/vec2(textureSize(kansUIImage,0));
+    return vec4(kansUIRect.xy+h,kansUIRect.zw-h);
+}
+float kansUISdf(vec2 p)
+{
+    vec4 r=kansUIInner();
+    vec2 q=clamp(p,r.xy,r.zw);
+    return textureLod(kansUIImage,q,0).a-length((p-q)*vec2(textureSize(kansUIImage,0)))/kansUIMetrics.x;
+}
+// The shadow at a point of the picture; the softness is in em.
+float kansUIShadowAt(vec2 p, float range, float softness)
+{
+    float disc=msdfShadowDisc(kansUIMetrics.x,softness*kansUIMetrics.y);
+    float edge=min(softness*kansUIMetrics.y/kansUIMetrics.x,.5)*range;
+    if(disc<=0) return msdfSoftShadow(kansUISdf(p),range,0,edge);
+    float sum=0;
+    for(int i=0;i<MSDF_SHADOW_TAPS;++i)
+        sum+=msdfSoftShadow(kansUISdf(p+msdfShadowTap(i,disc)/vec2(textureSize(kansUIImage,0))),range,0,edge);
+    return sum/float(MSDF_SHADOW_TAPS);
+}
+#endif
+// Test each arc independently. An asymmetric radius can extend past either centre line.
+float kansUICorner(vec2 p, float radius)
+{
+    vec2 q = vec2(radius) - p;
+    return length(max(q, vec2(0))) + min(max(q.x,q.y),0.0) - radius;
+}
+float kansUIBoxDistance(vec2 p, vec2 size, vec4 radii)
+{
+    vec2 opposite = size - p;
+    return max(max(kansUICorner(p, radii.x), kansUICorner(vec2(opposite.x,p.y), radii.y)),
+               max(kansUICorner(opposite, radii.z), kansUICorner(vec2(p.x,opposite.y), radii.w)));
+}
+vec4 kansUIShaped(vec4 fill)
+{
+    float dist = kansUIBoxDistance(kansUILocalPosition, kansUIEffects.zw, kansUIOutline);
+    float pixel = max(length(vec2(dFdx(dist), dFdy(dist))), .00001);
+    float outer = clamp(.5 - dist/pixel, 0., 1.);
+    float inside = clamp(.5 - (dist+kansUIMetrics.x)/pixel, 0., outer);
+    vec4 stroke = kansUITint(kansUIShadow);
+    // Composite the stroke over the picture before applying inherited opacity.
+    float b = (outer-inside)*stroke.a;
+    float f = (outer-b)*fill.a;
+    float a = b+f;
+    return vec4((stroke.rgb*b + fill.rgb*f)/max(a,.000001), a*kansUIMetrics.y);
+}
+void main() {
+    if (any(lessThan(kansUICanvasPosition,kansUID.kansUIClip.xy)) ||
+        any(greaterThanEqual(kansUICanvasPosition,kansUID.kansUIClip.zw)))
+        discard;
+    vec4 c=kansUITint(kansUIColor);
+    if(kansUIMetrics.z<.5) {
+        vec2 sampleUV = kansUIUv;
+        if(kansUIMetrics.y>0.) {
+            // Extrapolated fragments use the edge colour, even on a repeating picture.
+            vec2 dx=dFdx(kansUILocalPosition), dy=dFdy(kansUILocalPosition);
+            vec2 slope=(dx*dFdx(kansUIUv)+dy*dFdy(kansUIUv))/max(dx*dx+dy*dy,vec2(1e-12));
+            vec2 inset=min(kansUIEffects.zw*.5,vec2(.001));
+            sampleUV+=slope*(clamp(kansUILocalPosition,inset,kansUIEffects.zw-inset)-kansUILocalPosition);
+        }
+        vec2 p=kansUIMetrics.w>.5 ? mix(kansUIRect.xy,kansUIRect.zw,fract(sampleUV)) : sampleUV;
+        // The sliced UVs stretch independently, but the sampling footprint follows the borders.
+#ifdef kansUIMaterial
+        vec4 picture = kansUIMetrics.z<0 ? textureGrad(kansUIImage,p,dFdx(kansUIBorderUV),dFdy(kansUIBorderUV)) :
+                                           texture(kansUIImage,p);
+        kansUIOutputColor=KansUI(KansUIInput(clamp(kansUIWidgetData.xy/kansUIWidgetData.zw,0.,1.),p,kansUIWidgetData.zw,
+                                       picture,kansUIStateProgress,kansUID.kansUIFlags.y))*c;
+#else
+        if(kansUIMetrics.z<0)
+            kansUIOutputColor=textureGrad(kansUIImage,p,dFdx(kansUIBorderUV),dFdy(kansUIBorderUV))*c;
+        else
+            kansUIOutputColor=texture(kansUIImage,p)*c;
+#endif
+        if(kansUIMetrics.y>0.)
+            kansUIOutputColor=kansUIShaped(kansUIOutputColor);
+    }
+#ifndef kansUIMaterial
+    else {
+        float range=msdfScreenPixelRange(kansUIUv,vec2(textureSize(kansUIImage,0)),kansUIMetrics.x);
+        float pixelsPerEm=range*kansUIMetrics.y/kansUIMetrics.x;
+        vec4 distance=texture(kansUIImage,clamp(kansUIUv,kansUIInner().xy,kansUIInner().zw));
+        float fill=msdfCoverage(distance,range);
+        if(any(lessThan(kansUIUv,kansUIRect.xy)) || any(greaterThan(kansUIUv,kansUIRect.zw))) fill=0;
+        distance.a=kansUISdf(kansUIUv);
+        float edge=kansUIEffects.x>0 ? msdfOutline(distance,range,kansUIEffects.x*pixelsPerEm) : 0;
+        vec2 offset = kansUIEffects.zw*kansUIMetrics.y/vec2(textureSize(kansUIImage,0));
+        float shade = kansUITint(kansUIShadow).a>0 ? kansUIShadowAt(kansUIUv-offset,range,kansUIEffects.y) : 0;
+        vec4 o=kansUITint(kansUIOutline), s=kansUITint(kansUIShadow);
+        float fa=fill*c.a, oa=edge*o.a*(1-fa), sa=shade*s.a*(1-fa)*(1-edge*o.a), a=fa+oa+sa;
+        kansUIOutputColor=vec4(a>0 ? (c.rgb*fa+o.rgb*oa+s.rgb*sa)/a : vec3(0),a*kansUIMetrics.w);
+    }
+#endif
+    if(kansUIOutputColor.a<=.001)
+        discard;
+}
+#ifdef kansUIMaterial
+#undef kansUIMaterial
+#include "KansUIFragment.glsl"
+#endif
+)")

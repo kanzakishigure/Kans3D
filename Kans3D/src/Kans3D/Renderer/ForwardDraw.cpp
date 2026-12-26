@@ -262,7 +262,7 @@ namespace Kans
                 if (const auto assigned = View.MaterialResources.find(draw.Material);
                     assigned != View.MaterialResources.end())
                     state.Surface =
-                        !assigned->second.Shader || assigned->second.Shader->Domain != ShaderDomain::PostProcess;
+                        !assigned->second.Shader || assigned->second.Shader->Domain == ShaderDomain::Surface;
                 else if (Assets() && draw.Material.IsValid())
                 {
                     // Domain checks must not upload custom surface shaders just for a debug view.
@@ -271,8 +271,7 @@ namespace Kans
                     {
                         const auto shader =
                             Assets()->GetAssetManager().Request<ShaderDataAsset>(product.Asset->GetData().Shader);
-                        state.Surface =
-                            !shader.IsReady() || shader.Asset->GetData().Domain != ShaderDomain::PostProcess;
+                        state.Surface = !shader.IsReady() || shader.Asset->GetData().Domain == ShaderDomain::Surface;
                     }
                 }
                 if (!state.Surface && Assets())
@@ -1238,7 +1237,7 @@ namespace Kans
                 return GetDrawAssets(view, item.DrawIndex, DrawPreparation.ForwardAssetHits);
             }();
             if (!mesh || draw.Section >= mesh->Sections.size() || !bindings || !shader ||
-                shader->Domain == ShaderDomain::PostProcess)
+                shader->Domain != ShaderDomain::Surface)
                 continue;
             if (!tag.empty() &&
                 (!draw.Ready || std::none_of(shader->Passes.begin(), shader->Passes.end(), [&](const auto& pass) {

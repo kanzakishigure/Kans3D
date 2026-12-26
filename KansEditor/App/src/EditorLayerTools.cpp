@@ -626,11 +626,21 @@ namespace Kans
                     row.Label = op == "watch" ? "Recorded " + std::to_string(result.at("rows").size()) + " samples" :
                                 result.at("timeout") == true ? "Wait timed out" : "Wait condition met";
                 }
-                else if (op == "ui_new")
+                else if (op == "ui_new" || op == "ui_visual_get" || op == "ui_visual_set")
                 {
-                    if (m_Play.IsActive() || !m_AssetImports)
-                        throw std::runtime_error("Open a project and stop Play before creating UI");
-                    result = SceneOperations::NewUI(m_AssetImports->GetConfig().AssetDirectory, args);
+                    if ((m_Play.IsActive() && op != "ui_visual_get") || !m_AssetImports)
+                        throw std::runtime_error("Open a project and stop Play before editing UI");
+                    UIDesignerPanel* document = nullptr;
+                    result                    = SceneOperations::UIFile(m_AssetImports->GetConfig().AssetDirectory,
+                                                     op,
+                                                     args,
+                                                     m_Assets.get(),
+                                                     [&](const std::filesystem::path& file) {
+                                                         document = m_UIDesigner.Find(file);
+                                                         return document && document->IsDirty();
+                                                     });
+                    if (document && result.at("changed") == true)
+                        document->Revert();
                 }
                 else if (op == "script_new")
                 {

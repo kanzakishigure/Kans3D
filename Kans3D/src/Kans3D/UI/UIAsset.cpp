@@ -91,8 +91,16 @@ namespace Kans
     namespace
     {
         std::shared_ptr<const UIStyleDefaults> Defaults = std::make_shared<UIStyleDefaults>();
-        const char* Types[] =
-            {"Panel", "Image", "Text", "UIInstance", "Button", "Toggle", "Slider", "ScrollView", "InputField"};
+        const char*                            Types[]  = {"Panel",
+                                                           "Image",
+                                                           "Text",
+                                                           "UIInstance",
+                                                           "Button",
+                                                           "Toggle",
+                                                           "Slider",
+                                                           "ScrollView",
+                                                           "InputField",
+                                                           "BackgroundBlur"};
         bool Finite(glm::vec4 v)
         {
             return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z) && std::isfinite(v.w);
@@ -203,6 +211,10 @@ namespace Kans
                         if (!std::isfinite(v.as<float>()))
                             throw std::runtime_error("Non-finite " + p);
                     });
+                add({"BlurRadius"}, [](const UIWidget& w, const std::string&, const YAML::Node& v) {
+                    if (w.Type == UIWidgetType::BackgroundBlur && (v.as<int>() < 0 || v.as<int>() > 32))
+                        throw std::runtime_error("Blur radius must be a whole number from 0 to 32.");
+                });
                 add({"CharacterLimit", "ConstraintCount"},
                     [](const UIWidget&, const std::string& p, const YAML::Node& v) {
                         if (v.as<int>() < 0)
@@ -235,6 +247,11 @@ namespace Kans
                         throw std::runtime_error("Invalid asset reference: " + p);
                 };
                 add({"Texture", "Font", "UI", "Style"}, reference);
+                add({"Material"}, [reference](const UIWidget& w, const std::string& key, const YAML::Node& value) {
+                    if (!value.IsScalar() || w.Type == UIWidgetType::Text || w.Type == UIWidgetType::UIInstance)
+                        throw std::runtime_error("Invalid widget Material");
+                    reference(w, key, value);
+                });
                 add({"States"}, [](const UIWidget& w, const std::string&, const YAML::Node& v) {
                     if (!v.IsMap())
                         throw std::runtime_error("States must be a map");
@@ -243,6 +260,10 @@ namespace Kans
                         if (!state.second.IsMap())
                             throw std::runtime_error("Visual state must be a map");
                         const YAML::Node block = state.second;
+                        bool             material = false;
+                        for (auto field : block)
+                            if (field.first.Scalar() == "Material" && std::exchange(material, true))
+                                throw std::runtime_error("Duplicate state Material");
                         for (const auto& key : UIStyleKeys())
                             if (const YAML::Node value = block[key])
                                 PropertyChecks().at(key)(w, key, value);
@@ -280,6 +301,35 @@ namespace Kans
         const std::vector<std::string> TextKeys {
             "Font", "Size", "TextColor", "OutlineWidth", "OutlineColor", "ShadowColor", "ShadowOffset",
             "ShadowSoftness", "LineSpacing", "LetterSpacing", "HorizontalAlignment", "VerticalAlignment"};
+        void AddReference(std::map<AssetID, AssetType>& refs, AssetID id, AssetType type)
+        {
+            if (!id.IsValid())
+                return;
+            auto [it, inserted] = refs.emplace(id, type);
+            if (inserted || type == AssetType::None)
+                return;
+            if (it->second != AssetType::None && it->second != type)
+                throw std::runtime_error("Conflicting UI asset types for " + id.ToString());
+            it->second = type;
+        }
+
+        void CollectStates(std::map<AssetID, AssetType>& refs, const YAML::Node& states)
+        {
+            if (!states || !states.IsMap())
+                return;
+            for (auto state : states)
+            {
+                const YAML::Node block = state.second;
+                if (!block.IsMap())
+                    continue;
+                for (const auto& field : {std::pair<const char*, AssetType> {"Texture", AssetType::Texture},
+                                          {"Material", AssetType::Material},
+                                          {"Font", AssetType::Font}})
+                    if (const YAML::Node value = block[field.first]; value && value.IsScalar())
+                        AddReference(refs, AssetID::FromString(value.Scalar()), field.second);
+            }
+        }
+
         void CheckStyle(const YAML::Node& source)
         {
             if (!source.IsMap())
@@ -292,6 +342,7 @@ namespace Kans
                     (void)type.as<std::string>();
             }
             CheckProperty(UIWidget(), "States", source["States"], true);
+            (void)UIStyleDependencies(source);
         }
     }
     const char* UITypeName(UIWidgetType type) { return Types[int(type)]; }
@@ -312,9 +363,21 @@ namespace Kans
     {
         static const auto keys = [] {
             auto result = TextKeys;
-            result.insert(result.end(), {"Color", "BackgroundColor", "Texture", "DrawMode", "PreserveAspect",
-                                         "Borders", "UVRect", "CornerRadius", "CornerMode", "BorderWidth",
-                                         "BorderColor", "Padding", "TransitionDuration"});
+            result.insert(result.end(),
+                          {"Color",
+                           "BackgroundColor",
+                           "Texture",
+                           "Material",
+                           "DrawMode",
+                           "PreserveAspect",
+                           "Borders",
+                           "UVRect",
+                           "CornerRadius",
+                           "CornerMode",
+                           "BorderWidth",
+                           "BorderColor",
+                           "Padding",
+                           "TransitionDuration"});
             return result;
         }();
         return keys;
@@ -375,18 +438,7 @@ namespace Kans
     std::map<AssetID, AssetType> UIStyleDependencies(const YAML::Node& source)
     {
         std::map<AssetID, AssetType> result;
-        if (const YAML::Node states = source["States"])
-            for (auto state : states)
-                for (const char* key : {"Font", "Texture"})
-                {
-                    const YAML::Node block = state.second;
-                    if (const YAML::Node value = block[key])
-                    {
-                        auto id = AssetID::FromString(value.as<std::string>());
-                        if (id.IsValid())
-                            result[id] = key[0] == 'F' ? AssetType::Font : AssetType::Texture;
-                    }
-                }
+        CollectStates(result, source["States"]);
         return result;
     }
     std::vector<std::string> UIPropertyNames()
@@ -418,11 +470,18 @@ namespace Kans
                         throw std::runtime_error("Duplicate sibling name or invalid widget name: " + w.Name);
                     if (int(w.Type) < 0 || int(w.Type) >= int(std::size(Types)))
                         throw std::runtime_error("Invalid widget type");
+                    if (w.Type == UIWidgetType::BackgroundBlur && w.Children.size() > 1)
+                        throw std::runtime_error(BlurChildError);
                     CheckRect(w.Rect);
                     if (!w.Properties.IsMap())
                         throw std::runtime_error("Properties must be a map");
+                    bool material = false;
                     for (auto p : w.Properties)
+                    {
+                        if (p.first.Scalar() == "Material" && std::exchange(material, true))
+                            throw std::runtime_error("Duplicate widget Material");
                         CheckProperty(w, p.first.as<std::string>(), p.second, false);
+                    }
                     if (w.Type == UIWidgetType::UIInstance &&
                         !AssetID::FromString(UIProperty<std::string>(w, "UI", "")).IsValid())
                         throw std::runtime_error("UIInstance requires a UI asset");
@@ -430,6 +489,7 @@ namespace Kans
                 }
             };
             visit(d.Widgets, 0);
+            (void)UIDependencies(d);
             std::set<std::string> names;
             for (const auto& e : d.Exposed)
             {
@@ -500,7 +560,10 @@ namespace Kans
         auto valid = ValidateUI(d);
         if (auto e = std::get_if<AssetError>(&valid))
             return *e;
-        return DumpUISource(d);
+        auto text = DumpUISource(d);
+        if (text.size() > 16 * 1024 * 1024)
+            return AssetError {AssetErrorCode::InvalidData, "UI source exceeds 16 MiB"};
+        return text;
     }
     std::string DumpUISource(const UIData& d)
     {
@@ -530,27 +593,29 @@ namespace Kans
             for (auto& w : nodes)
             {
                 if (auto it = defaults->find(w.Type); it != defaults->end())
-                    out[it->second] = AssetType::UIStyle;
+                    AddReference(out, it->second, AssetType::UIStyle);
                 for (const auto& entry : {std::pair<const char*, AssetType> {"Font", AssetType::Font},
                                           {"Texture", AssetType::Texture},
+                                          {"Material", AssetType::Material},
                                           {"Style", AssetType::UIStyle},
                                           {"UI", AssetType::UI}})
                 {
                     auto id = AssetID::FromString(UIProperty<std::string>(w, entry.first, ""));
-                    if (id.IsValid())
-                        out[id] = entry.second;
+                    AddReference(out, id, entry.second);
                 }
-                for (const auto& [id, type] : UIStyleDependencies(w.Properties))
-                    out[id] = type;
+                CollectStates(out, w.Properties["States"]);
                 // Asset-valued overrides are dependencies too; exact target types are validated during expansion.
                 if (w.Type == UIWidgetType::UIInstance && w.Properties["Overrides"])
                     for (auto p : w.Properties["Overrides"])
-                        if (p.second.IsScalar())
+                    {
+                        if (p.second.IsMap())
+                            CollectStates(out, p.second);
+                        else if (p.second.IsScalar())
                         {
                             auto id = AssetID::FromString(p.second.Scalar());
-                            if (id.IsValid())
-                                out.emplace(id, AssetType::None);
+                            AddReference(out, id, AssetType::None);
                         }
+                    }
                 visit(w.Children);
             }
         };

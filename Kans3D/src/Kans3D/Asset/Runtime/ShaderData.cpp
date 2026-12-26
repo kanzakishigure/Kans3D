@@ -14,6 +14,56 @@ namespace Kans
 {
     namespace
     {
+        // The wrapper always constructs the entire input. Only a member access in user code needs a clock.
+        // Inspect validated instructions so includes, macros and unrelated fields named Time work unchanged.
+        bool ReadsInputTime(const std::vector<uint32_t>& words, const spirv_cross::Compiler& compiler)
+        {
+            std::set<uint32_t> inputTypes, inputs, timeIndices;
+            uint32_t           input = 0;
+            for (size_t cursor = 5; cursor < words.size(); cursor += words[cursor] >> 16)
+            {
+                const auto* op = words.data() + cursor;
+                switch (op[0] & 65535)
+                {
+                    case spv::OpTypeStruct:
+                        if (compiler.get_name(op[1]) == "KansUIInput" && compiler.get_member_name(op[1], 5) == "Time")
+                        {
+                            input = op[1];
+                            inputTypes.insert(input);
+                        }
+                        break;
+                    case spv::OpTypePointer:
+                        if (input && op[3] == input)
+                            inputTypes.insert(op[1]);
+                        break;
+                    case spv::OpConstant:
+                        if (op[3] == 5)
+                            timeIndices.insert(op[2]);
+                        break;
+                    case spv::OpFunctionParameter:
+                    case spv::OpVariable:
+                    case spv::OpLoad:
+                    case spv::OpFunctionCall:
+                    case spv::OpCompositeConstruct:
+                        if (inputTypes.count(op[1]))
+                            inputs.insert(op[2]);
+                        break;
+                    case spv::OpAccessChain:
+                    case spv::OpInBoundsAccessChain:
+                        if ((op[0] >> 16) > 4 && inputs.count(op[3]) && timeIndices.count(op[4]))
+                            return true;
+                        if (inputTypes.count(op[1]))
+                            inputs.insert(op[2]);
+                        break;
+                    case spv::OpCompositeExtract:
+                        if (inputs.count(op[3]) && op[4] == 5)
+                            return true;
+                        break;
+                }
+            }
+            return false;
+        }
+
         bool Identifier(const std::string& value)
         {
             if (value.empty() || value.size() > 255)
@@ -198,6 +248,8 @@ namespace Kans
                     resources.stage_outputs.size() > 256)
                     return AssetError {AssetErrorCode::InvalidData, "Shader reflection resource budget exceeded"};
                 ShaderStageReflection                   reflection {module.Stage, {}, {}, {}};
+                if (module.Stage == ShaderProductStage::Fragment)
+                    reflection.ReadsUITime = ReadsInputTime(module.Words, compiler);
                 if (module.Stage == ShaderProductStage::Compute)
                     for (uint32_t axis = 0; axis < 3; ++axis)
                         reflection.WorkgroupSize[axis] =
@@ -268,11 +320,16 @@ namespace Kans
                               compiler.get_type(type.image.type).basetype != spirv_cross::SPIRType::UInt))
                         return AssetError {AssetErrorCode::NotImplemented, "Shader sampled image shape is unsupported"};
                     else
+                    {
+                        binding.FloatSampler2D =
+                            type.array.empty() && !type.image.ms && !type.image.depth &&
+                            compiler.get_type(type.image.type).basetype == spirv_cross::SPIRType::Float;
                         binding.Dimension = type.image.dim == spv::Dim3D   ? ShaderImageDimension::Texture3D :
                                             type.image.arrayed && type.image.dim == spv::Dim2D ? ShaderImageDimension::Texture2DArray :
                                             type.image.arrayed ? ShaderImageDimension::CubeArray :
                                             type.image.dim == spv::DimCube ? ShaderImageDimension::Cube :
                                                                              ShaderImageDimension::Texture2D;
+                    }
                     reflection.Bindings.push_back(std::move(binding));
                     return {};
                 };

@@ -1761,6 +1761,7 @@ namespace Kans
         DestroyNativeScriptInstances();
         if (ScriptEngine::GetSceneContext() == this)
             ScriptEngine::OnRuntimeEnd();
+        m_RenderWorld->m_UIRecords.clear();
         if (!m_Registry.view<SpringBoneComponent>().empty() || !m_Registry.view<ClothComponent>().empty() ||
             !m_Registry.view<RagdollComponent>().empty())
         {

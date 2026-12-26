@@ -657,7 +657,8 @@ namespace Kans
             {
                 if (texts.empty())
                     GetTextRenderer().BeginFrame();
-                result.Complete &= GetUIRenderer().Prepare(view.UIs, view.Assets.get(), view.Viewport);
+                result.Complete &=
+                    GetUIRenderer().Prepare(view.UIs, view.Assets.get(), view.Viewport, nullptr, view.Time);
             }
             for (auto& sprite : view.Sprites)
                 if (sprite.TextureAsset.IsValid() && view.Assets)

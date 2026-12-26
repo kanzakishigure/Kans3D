@@ -12,6 +12,8 @@ namespace Kans
     class AssetChangeObserver;
     class RenderAssetCache;
     class Renderer;
+    class GpuShader;
+    struct GpuMaterialBindings;
     class UIRenderer;
     class ViewTarget;
     struct ViewUI;
@@ -56,9 +58,11 @@ namespace Kans
         std::optional<UIStateOverride> StateOverride;
         // The designer can show a fixed pixel canvas at a different display resolution.
         std::optional<glm::uvec2>      LayoutSize;
+        float                          Time = 0;
         bool                           operator==(const UIPreviewOptions& other) const
         {
-            return Size == other.Size && LayoutSize == other.LayoutSize && Background == other.Background && StateOverride == other.StateOverride;
+            return Time == other.Time && Size == other.Size && LayoutSize == other.LayoutSize &&
+                   Background == other.Background && StateOverride == other.StateOverride;
         }
     };
 
@@ -77,6 +81,7 @@ namespace Kans
         explicit UIPreviewRenderer(std::shared_ptr<Renderer>, std::shared_ptr<RenderAssetCache> = {});
         ~UIPreviewRenderer();
         UIPreviewResult Render(const std::shared_ptr<UIInstance>&, const UIPreviewOptions& = {});
+        UIPreviewResult RenderMaterial(const GpuShader&, const GpuMaterialBindings&, glm::uvec2 size, float time = 0);
         uint64_t        GetRenderCount() const { return m_RenderCount; }
 
     private:
@@ -98,6 +103,7 @@ namespace Kans
         std::set<AssetID>                                                  m_Dependencies;
         std::map<AssetID, RenderHardware::Handle<RenderHardware::Texture>> m_StreamedTextures;
         bool                                                               m_ResourcesComplete = false;
+        bool                                                               m_ReadsTime         = false;
         bool                                                               m_PendingGlyphs     = false;
         uint64_t                                                           m_RenderCount       = 0;
     };

@@ -1,12 +1,51 @@
 #include "kspch.h"
 #include "UIImporter.h"
+#include "Kans3D/Asset/Product/ModelProduct.h"
+#include "Kans3D/Asset/Product/ShaderProduct.h"
+#include "Kans3D/Asset/Product/TextureProduct.h"
 #include "Kans3D/Asset/Product/UIProduct.h"
+#include "Kans3D/Asset/Runtime/MaterialBindings.h"
 #include "Kans3D/Asset/Storage/ProductFiles.h"
 #include "Kans3D/UI/UIInstance.h"
 namespace Kans
 {
     namespace
     {
+        std::optional<AssetError> CheckMaterial(const ImportContext& c, AssetID id)
+        {
+            const auto invalid = [&](const std::string& reason) {
+                return AssetError {AssetErrorCode::InvalidData, "UI Material " + id.ToString() + ": " + reason};
+            };
+            const auto found = c.ProductBytes.find(id);
+            if (found == c.ProductBytes.end())
+                return invalid("missing product");
+            auto product = DecodeMaterialProduct(found->second.data(), found->second.size());
+            if (auto error = std::get_if<AssetError>(&product))
+                return invalid(error->Message);
+            const auto& material = std::get<MaterialData>(product);
+            auto        program  = c.ProductBytes.find(material.Shader);
+            if (program == c.ProductBytes.end() || !material.Bindings)
+                return invalid("a widget requires a UI shader and bindings");
+            auto decoded = DecodeShaderProduct(program->second.data(), program->second.size());
+            if (auto error = std::get_if<AssetError>(&decoded))
+                return invalid(error->Message);
+            const auto& shader = std::get<ShaderData>(decoded);
+            if (shader.Domain != ShaderDomain::UI)
+                return invalid("a widget requires a UI shader");
+            auto packed =
+                PackMaterialUniforms(material, shader.Reflection, *material.Bindings, 64 * 1024 * 1024, shader.Domain);
+            if (auto error = std::get_if<AssetError>(&packed))
+                return invalid(error->Message);
+            for (const auto& entry : material.Textures)
+            {
+                auto texture = c.ProductBytes.find(entry.Texture);
+                if (texture == c.ProductBytes.end() || std::holds_alternative<AssetError>(DecodeTextureProduct(
+                                                           texture->second.data(), texture->second.size())))
+                    return invalid("invalid texture " + entry.Texture.ToString());
+            }
+            return {};
+        }
+
         std::variant<UIData, AssetError> Read(const ImportContext& c)
         {
             auto b = ReadProductFile(c.SourceFile, 16 * 1024 * 1024);
@@ -96,13 +135,49 @@ namespace Kans
             auto       expanded = instance.Refresh();
             if (auto e = std::get_if<AssetError>(&expanded))
                 return *e;
+            auto dependencies = UIDependencies(d);
+            // Scalar override names are local to the referenced UI. Resolve them after expansion.
+            const auto overrides = [&](auto&& self, const std::vector<UIWidget>& nodes) -> void {
+                for (const auto& node : nodes)
+                {
+                    if (node.Type == UIWidgetType::UIInstance && node.Properties["Overrides"])
+                    {
+                        const auto child = AssetID::FromString(node.Properties["UI"].as<std::string>());
+                        for (const auto& exposed : nested.at(child)->GetData().Exposed)
+                        {
+                            const YAML::Node values = node.Properties["Overrides"];
+                            const YAML::Node value  = values[exposed.Name];
+                            if (!value || !value.IsScalar())
+                                continue;
+                            const auto id = AssetID::FromString(value.Scalar());
+                            if (!id.IsValid())
+                                continue;
+                            if (exposed.Property == "Material")
+                                dependencies[id] = AssetType::Material;
+                            if (exposed.Property == "Texture")
+                            {
+                                const auto& bytes = c.ProductBytes.at(id);
+                                if (std::holds_alternative<AssetError>(
+                                        DecodeTextureProduct(bytes.data(), bytes.size())))
+                                    throw std::runtime_error(node.Name + "." + exposed.Name + " requires Texture " +
+                                                             id.ToString());
+                            }
+                        }
+                    }
+                    self(self, node.Children);
+                }
+            };
+            overrides(overrides, d.Widgets);
             std::vector<AssetID> deps;
-            for (auto& [id, type] : UIDependencies(d))
+            for (auto& [id, type] : dependencies)
             {
                 if (type == AssetType::UIStyle && !c.ProductBytes.count(id))
                     continue;
                 if (!c.ProductBytes.count(id))
                     return AssetError {AssetErrorCode::NotFound, "UI referenced Product unavailable: " + id.ToString()};
+                if (type == AssetType::Material)
+                    if (auto error = CheckMaterial(c, id))
+                        return *error;
                 deps.push_back(id);
             }
             auto bytes = EncodeUIProduct(d);
@@ -136,7 +211,11 @@ namespace Kans
         auto source = ReadStyle(c);
         if (auto error = std::get_if<AssetError>(&source))
             return *error;
-        return SourceInventory {};
+        SourceInventory inventory;
+        inventory.UI.emplace();
+        for (const auto& entry : UIStyleDependencies(std::get<YAML::Node>(source)))
+            inventory.UI->ReferencedAssets.push_back(entry.first);
+        return inventory;
     }
     std::variant<ImportInputs, AssetError> UIStyleImporter::DiscoverInputs(const ImportContext& c) const
     {
@@ -164,7 +243,12 @@ namespace Kans
         std::vector<AssetID> deps;
         const YAML::Node root = std::get<YAML::Node>(source);
         for (const auto& entry : UIStyleDependencies(root))
+        {
+            if (entry.second == AssetType::Material)
+                if (auto error = CheckMaterial(c, entry.first))
+                    return *error;
             deps.push_back(entry.first);
+        }
         auto encoded = SerializeUIStyle(root);
         if (auto error = std::get_if<AssetError>(&encoded))
             return *error;

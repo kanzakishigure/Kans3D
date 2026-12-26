@@ -3,11 +3,16 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "Kans3D/ImGui/OffscreenSession.h"
 struct ImGuiWindow;
 namespace Kans
 {
     struct CaptureControls
     {
+        static float PreviewTime()
+        {
+            return OffscreenSession::Current ? OffscreenSession::Current->Time : float(ImGui::GetTime());
+        }
         struct Item
         {
             std::string   Label;

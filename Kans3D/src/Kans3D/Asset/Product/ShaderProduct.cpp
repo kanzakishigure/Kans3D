@@ -66,7 +66,10 @@ namespace Kans
                         const ShaderProgramCode&                   renderTexture,
                         bool hasSurface, const std::string& warning, const std::string& hitSource)
     {
-        if (uint32_t(domain) > 1 || uint32_t(postStage) > 1 || (domain == ShaderDomain::PostProcess && !passes.empty()))
+        if ((domain == ShaderDomain::UI &&
+             (uint32_t(postStage) || outputSpace != ShaderOutputSpace::Display || hasSurface ||
+              !renderTexture.Modules.empty() || !warning.empty() || !hitSource.empty())) ||
+            uint32_t(domain) > 2 || uint32_t(postStage) > 1 || (domain != ShaderDomain::Surface && !passes.empty()))
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader domain/stage"};
         if (uint32_t(outputSpace) > 1)
             return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader output space"};
@@ -84,7 +87,7 @@ namespace Kans
         auto inspected = InspectShaderProgram(code);
         if (auto* error = std::get_if<AssetError>(&inspected))
             return *error;
-        if (domain == ShaderDomain::PostProcess)
+        if (domain != ShaderDomain::Surface)
         {
             auto valid =
                 ValidateMaterialShaderInterface(std::get<std::vector<ShaderStageReflection>>(inspected), domain);
@@ -98,7 +101,11 @@ namespace Kans
                 return AssetError {AssetErrorCode::InvalidArgument, "Invalid Shader parameter default '" + name + "'"};
         std::vector<std::byte> bytes;
         Write(bytes, Magic);
-        Write(bytes, hasSurface ? ShaderProductVersion : !renderTexture.Modules.empty() ? 9 : domain == ShaderDomain::PostProcess ? 8 : 7);
+        Write(bytes,
+              hasSurface                      ? ShaderProductVersion :
+              !renderTexture.Modules.empty()  ? 9 :
+              domain != ShaderDomain::Surface ? 8 :
+                                                7);
         Write(bytes, uint32_t(AssetType::Shader));
         Write(bytes, TargetVulkan12);
         Write(bytes, uint32_t(code.Modules.size()));
@@ -192,7 +199,7 @@ namespace Kans
             bytes.insert(bytes.end(), payload.begin(), payload.end());
         }
         Write(bytes, uint32_t(outputSpace));
-        if (domain == ShaderDomain::PostProcess || !renderTexture.Modules.empty())
+        if (domain != ShaderDomain::Surface || !renderTexture.Modules.empty())
         {
             Write(bytes, uint32_t(domain));
             Write(bytes, uint32_t(postStage));
@@ -436,7 +443,8 @@ namespace Kans
             if (size - size_t(cursor - bytes) < 8)
                 return AssetError {AssetErrorCode::InvalidData, "Truncated Shader domain/stage"};
             const auto domain = Read(cursor), stage = Read(cursor);
-            if (domain > 1 || stage > 1 || (domain == 1 && !result.Passes.empty()))
+            if ((domain == 2 && (version != 8 || stage || result.OutputSpace != ShaderOutputSpace::Display)) ||
+                domain > 2 || stage > 1 || (domain != 0 && !result.Passes.empty()))
                 return AssetError {AssetErrorCode::InvalidData, "Invalid Shader domain/stage"};
             result.Domain    = ShaderDomain(domain);
             result.PostStage = PostProcessStage(stage);
@@ -486,7 +494,7 @@ namespace Kans
         if (auto* error = std::get_if<AssetError>(&reflected))
             return *error;
         result.Reflection = std::get<std::vector<ShaderStageReflection>>(std::move(reflected));
-        if (result.Domain == ShaderDomain::PostProcess)
+        if (result.Domain != ShaderDomain::Surface)
         {
             auto valid = ValidateMaterialShaderInterface(result.Reflection, result.Domain);
             if (auto* error = std::get_if<AssetError>(&valid))

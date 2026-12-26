@@ -2,6 +2,8 @@
 #include "ScriptUI.h"
 #include <cmath>
 #include <cstring>
+#include "Kans3D/Asset/Manager/AssetManager.h"
+#include "Kans3D/Asset/Runtime/MaterialBindings.h"
 #include "Kans3D/Renderer/RenderWorld.h"
 #include "Kans3D/Scene/Entity.h"
 #include "ScriptEngine.h"
@@ -412,6 +414,126 @@ namespace Kans::ScriptUI
         {
             return {i, w.Path, w.Key, UUID(a.Entity), a.Screen != 0};
         }
+        int MaterialParameterProperty(UIInstance&            instance,
+                                      const UIRuntimeWidget& widget,
+                                      const std::string&     p,
+                                      Value*                 v,
+                                      char*                  text,
+                                      int                    capacity)
+        {
+            const bool set     = p.rfind("MaterialSet.", 0) == 0;
+            const bool clear   = p.rfind("MaterialClear.", 0) == 0;
+            const auto name    = p.substr(set || clear ? 14 : 12);
+            const auto width   = set ? uint32_t(p[12] - '0') : 1u;
+            const auto invalid = [&](const std::string& reason) {
+                return -Copy("Material parameter '" + name + "': " + reason, text, capacity);
+            };
+            v->Integer = 0;
+            if (!widget.Material().IsValid())
+                return set || clear ? invalid("widget has no material") : 1;
+            if (set && !Finite(*v))
+                return invalid("expected finite values");
+            if (name.empty() || name.size() > 255 ||
+                name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") !=
+                    std::string::npos ||
+                std::isdigit(static_cast<unsigned char>(name.front())) || width < 1 || width > 4)
+                return invalid("invalid name or width");
+            const std::array<float, 4> lanes {v->X, v->Y, v->Z, v->W};
+            const auto                 readOverride = [&](uint32_t expected) {
+                if (!widget.Parameters)
+                    return false;
+                for (const auto& entry : *widget.Parameters)
+                {
+                    if (entry.Parameter != name || (expected && entry.Width != expected))
+                        continue;
+                    if (!expected)
+                    {
+                        const auto pending = widget.PendingParameters.find({name, entry.Width});
+                        if (pending == widget.PendingParameters.end() || pending->second != widget.Material())
+                            continue;
+                    }
+                    Store(*v, glm::vec4(entry.Value[0], entry.Value[1], entry.Value[2], entry.Value[3]));
+                    v->Integer = 1;
+                    return true;
+                }
+                return false;
+            };
+            auto* assets = SceneContext()->GetAssetManager();
+            auto  loaded =
+                assets ? assets->Request<MaterialDataAsset>(widget.Material()) : AssetLoadStatus<MaterialDataAsset> {};
+            AssetLoadStatus<ShaderDataAsset> program;
+            if (loaded.IsReady())
+            {
+                const auto id = loaded.Asset->GetData().Shader;
+                if (!id.IsValid())
+                    return invalid("expected a UI material");
+                program = assets->Request<ShaderDataAsset>(id);
+            }
+            if (!program.IsReady())
+            {
+                if (loaded.State == AssetLoadState::Failed || program.State == AssetLoadState::Failed)
+                    return 1; // The renderer reports the failed asset once and draws the picture.
+                if (set)
+                    return instance.SetMaterialParameter(widget.Path, name, width, &lanes, true) ? 1 : -1;
+                if (clear)
+                {
+                    for (uint32_t count = 1; count <= 4; ++count)
+                        if (!instance.SetMaterialParameter(widget.Path, name, count, nullptr))
+                            return -1;
+                    return 1;
+                }
+                readOverride(0);
+                return 1;
+            }
+            const auto& material = loaded.Asset->GetData();
+            const auto& shader   = program.Asset->GetData();
+            if (shader.Domain != ShaderDomain::UI || !material.Bindings)
+                return invalid("expected a UI material");
+            widget.ValidatePendingParameters(shader);
+            for (const auto& stage : shader.Reflection)
+                for (const auto& binding : stage.Bindings)
+                    if (binding.Set == 1)
+                        for (const auto& member : binding.Members)
+                        {
+                            if (member.Name != name)
+                                continue;
+                            const auto expected = member.Components;
+                            if (set && width != expected)
+                            {
+                                static const char* types[] = {"", "float", "Vector2", "Vector3", "Vector4"};
+                                return invalid(std::string("expected ") + types[expected]);
+                            }
+                            if (set || clear)
+                                return instance.SetMaterialParameter(
+                                           widget.Path, name, expected, clear ? nullptr : &lanes) ?
+                                           1 :
+                                           -1;
+                            if (readOverride(expected))
+                                return 1;
+                            auto packed = PackMaterialUniforms(
+                                material, shader.Reflection, *material.Bindings, 64 * 1024 * 1024, shader.Domain);
+                            if (auto blocks = std::get_if<std::vector<MaterialUniformBlock>>(&packed))
+                                for (const auto& block : *blocks)
+                                    if (block.Binding == binding.Binding)
+                                    {
+                                        glm::vec4 value(0);
+                                        std::memcpy(
+                                            &value, block.Bytes.data() + member.Offset, expected * sizeof(float));
+                                        Store(*v, value);
+                                        v->Integer = 1;
+                                        return 1;
+                                    }
+                            return -1;
+                        }
+            std::string names;
+            for (const auto& stage : shader.Reflection)
+                for (const auto& binding : stage.Bindings)
+                    if (binding.Set == 1)
+                        for (const auto& member : binding.Members)
+                            names += (names.empty() ? "" : ", ") + member.Name;
+            return invalid("unknown name. Available parameters: " + (names.empty() ? "none" : names));
+        }
+
         int32_t KANS_SCRIPT_CALL WidgetProperty(const WidgetAddress* a,
                                                 const char*          property,
                                                 int32_t              write,
@@ -429,7 +551,7 @@ namespace Kans::ScriptUI
                 auto w = i->Find(path);
                 if (!w)
                     return 0;
-                if (write && !Finite(*v))
+                if (write && !Finite(*v) && p.rfind("MaterialSet.", 0) != 0)
                     return -1;
                 if (p == "EventValid")
                 {
@@ -570,11 +692,26 @@ namespace Kans::ScriptUI
                     }
                     return i->SetText(child->Path, text ? text : "") ? 1 : -1;
                 }
+                if (p == "Material" || p == "ClearMaterialOverride" || p.rfind("MaterialSet.", 0) == 0 ||
+                    p.rfind("MaterialGet.", 0) == 0 || p.rfind("MaterialClear.", 0) == 0)
+                {
+                    if (path.empty() || w->Data.Type == UIWidgetType::Text || w->Data.Type == UIWidgetType::UIInstance)
+                        return -1;
+                    if (p == "ClearMaterialOverride")
+                        return i->SetMaterialOverride(path, std::nullopt) ? 1 : -1;
+                    if (p == "Material")
+                    {
+                        if (!write)
+                            return Copy(w->Material().IsValid() ? w->Material().ToString() : "", text, capacity);
+                        return i->SetMaterialOverride(path, Asset(text)) ? 1 : -1;
+                    }
+                    return MaterialParameterProperty(*i, *w, p, v, text, capacity);
+                }
                 const std::string nativeName = p == "FontSize" ? "Size" : p;
                 const bool str = p == "Text" || p == "Texture" || p == "Style" || p == "CornerMode" || p == "NavUp" ||
                                  p == "NavDown" || p == "NavLeft" || p == "NavRight";
                 const bool        flag       = p == "Visible" || p == "Enabled" || p == "Interactable" || p == "IsOn";
-                const bool        integer    = p == "CharacterLimit";
+                const bool        integer    = p == "CharacterLimit" || p == "BlurRadius";
                 const bool        vector4    = p == "Color" || p == "UVRect" || p == "CornerRadius" || p == "BorderColor";
                 const bool        vector2    = p == "ScrollPosition";
                 const bool scalar = p == "BorderWidth" || p == "Opacity" || p == "FontSize" || p == "Value" || p == "Min" || p == "Max";
@@ -608,7 +745,7 @@ namespace Kans::ScriptUI
                     v->Integer =
                         UIProperty<bool>(w->Data, nativeName, p == "Interactable" && UIInteractive(w->Data.Type));
                 else if (integer)
-                    v->Integer = UIProperty<int>(w->Data, nativeName, 0);
+                    v->Integer = UIProperty<int>(w->Data, nativeName, p == "BlurRadius" ? 8 : 0);
                 else if (str)
                     return Copy(UIProperty<std::string>(w->Data, nativeName, p == "CornerMode" ? "Fixed" : ""), text, capacity);
                 else if (vector4)

@@ -46,8 +46,16 @@ namespace Kans
 
         const char* TypeName(UIWidgetType type)
         {
-            static const char* names[] {
-                "Panel", "Image", "Text", "UI", "Button", "Toggle", "Slider", "Scroll View", "Input Field"};
+            static const char* names[] {"Panel",
+                                        "Image",
+                                        "Text",
+                                        "UI",
+                                        "Button",
+                                        "Toggle",
+                                        "Slider",
+                                        "Scroll View",
+                                        "Input Field",
+                                        "Background Blur"};
             return names[int(type)];
         }
         const char* TypeIcon(UIWidgetType type)
@@ -72,6 +80,8 @@ namespace Kans
                     return ICON_FA_LIST;
                 case UIWidgetType::InputField:
                     return ICON_FA_I_CURSOR;
+                case UIWidgetType::BackgroundBlur:
+                    return ICON_FA_LAYER_GROUP;
             }
             return ICON_FA_SQUARE;
         }
@@ -450,7 +460,7 @@ namespace Kans
             [&](const std::vector<UIRuntimeWidget>& list) -> const UIRuntimeWidget* {
             for (const auto& w : list)
             {
-                if (w.Data.ID == id)
+                if (w.Data.ID == id && w.Key.find(':') == std::string::npos)
                     return &w;
                 if (auto* found = search(w.Children))
                     return found;
@@ -472,12 +482,21 @@ namespace Kans
 
     uint64_t UIDesignerPanel::AddWidget(UIWidgetType type)
     {
-        TrackEdits(); // Each of these edits is an undo step of its own (a canvas drag is one).
+        UIWidget* parent = Find(m_Selected);
+        if (parent && parent->Type == UIWidgetType::BackgroundBlur && !parent->Children.empty())
+        {
+            m_Status = BlurChildError;
+            return 0;
+        }
+        TrackEdits();
         uint64_t   id    = MaxID(m_Data.Widgets) + 1;
         const auto named = [&](const char* base) { return std::string(base) + std::to_string(id); };
         UIWidget   w;
         switch (type)
         {
+            case UIWidgetType::BackgroundBlur:
+                w = Make(type, named("BackgroundBlur"), {400, 300});
+                break;
             case UIWidgetType::Panel:
                 w                               = Make(type, named("Panel"), {400, 300});
                 w.Properties["BackgroundColor"] = UIEncode(NewPanelFill);
@@ -618,7 +637,6 @@ namespace Kans
                 }
         }
         w.ID              = id;
-        UIWidget* parent  = Find(m_Selected);
         auto&     targets = parent ? parent->Children : m_Data.Widgets;
         targets.push_back(std::move(w));
         m_Selected = id;
@@ -688,9 +706,15 @@ namespace Kans
 
     uint64_t UIDesignerPanel::Insert(UIWidget widget)
     {
-        TrackEdits(); // Each of these edits is an undo step of its own (a canvas drag is one).
         std::vector<UIWidget>* siblings = nullptr;
-        UIWidget*              selected = Find(m_Selected, &siblings);
+        UIWidget*              parent   = nullptr;
+        UIWidget*              selected = Find(m_Selected, &siblings, &parent);
+        if (parent && parent->Type == UIWidgetType::BackgroundBlur)
+        {
+            m_Status = BlurChildError;
+            return 0;
+        }
+        TrackEdits();
         auto&                  target   = selected ? *siblings : m_Data.Widgets;
         const auto             at       = selected ? selected - target.data() + 1 : std::ptrdiff_t(target.size());
         uint64_t               next     = MaxID(m_Data.Widgets) + 1;
@@ -853,6 +877,12 @@ namespace Kans
         UIWidget*              dragged  = Find(id, &siblings);
         if (!dragged || (parent && (Contains(*dragged, parent) || !Find(parent))))
             return false;
+        if (auto* target = Find(parent); target && target->Type == UIWidgetType::BackgroundBlur &&
+                                         !target->Children.empty() && siblings != &target->Children)
+        {
+            m_Status = BlurChildError;
+            return false;
+        }
         TrackEdits(); // A step of its own.
         UIWidget moved = std::move(*dragged);
         siblings->erase(siblings->begin() + (dragged - siblings->data()));
@@ -946,7 +976,7 @@ namespace Kans
 
     void UIDesignerPanel::DrawStateChoice()
     {
-        const char* names[] {"Normal", "Hover", "Pressed", "Disabled", "Selected"};
+        const char* names[] {"Normal", "Hovered", "Pressed", "Disabled", "Selected"};
         const bool  states = SelectionHasStates();
         ImGui::SetNextItemWidth(EditorTheme::Px(100.0f));
         ImGui::BeginDisabled(!states);
@@ -967,6 +997,7 @@ namespace Kans
     {
         ImGui::TextDisabled("Add (inside the selection)");
         const UIWidgetType types[] {UIWidgetType::Panel,
+                                    UIWidgetType::BackgroundBlur,
                                     UIWidgetType::Image,
                                     UIWidgetType::Text,
                                     UIWidgetType::Button,
@@ -1123,7 +1154,7 @@ namespace Kans
     bool UIDesignerPanel::SelectionHasStates()
     {
         const UIWidget* w = Find(m_Selected);
-        return w && UIInteractive(w->Type);
+        return w && (UIInteractive(w->Type) || UIProperty<bool>(*w, "Interactable", false));
     }
 
     ImVec2 UIDesignerPanel::ToScreen(glm::vec2 canvas) const
@@ -1156,6 +1187,7 @@ namespace Kans
         pixels = glm::max(glm::round(pixels * std::min(1.0f, MaxPreviewSide / std::max(pixels.x, pixels.y))),
                           glm::vec2(1));
         UIPreviewOptions options;
+        options.Time = CaptureControls::PreviewTime();
         options.Size = glm::uvec2(pixels);
         if (m_Data.ScaleMode == UIScaleMode::ConstantPixelSize)
             options.LayoutSize = glm::uvec2(m_Resolution);
@@ -1223,7 +1255,7 @@ namespace Kans
         std::function<void(const std::vector<UIRuntimeWidget>&)> pick = [&](const std::vector<UIRuntimeWidget>& list) {
             for (const auto& w : list)
             {
-                if (!w.Data.Visible)
+                if (!w.Data.Visible || w.Key.find(':') != std::string::npos)
                     continue;
                 if (mouse.x >= w.Bounds.x && mouse.y >= w.Bounds.y && mouse.x <= w.Bounds.z && mouse.y <= w.Bounds.w)
                     m_Hovered = w.Data.ID;
@@ -1540,8 +1572,8 @@ namespace Kans
             return;
         auto& props = widget->Properties;
         const std::string name(key);
-        const bool clear = value.IsNull() ||
-                           (value.IsScalar() && value.as<std::string>() == (name == "Direction" ? "LeftToRight" : ""));
+        const bool        clear = value.IsNull() || (name != "Material" && value.IsScalar() &&
+                                              value.as<std::string>() == (name == "Direction" ? "LeftToRight" : ""));
         auto block = state ? props["States"][state] : props;
         if (clear)
         {
@@ -1593,7 +1625,7 @@ namespace Kans
         const auto style = styleFor(styleID), projectStyle = styleFor(projectID);
         const YAML::Node authored = props;
         const auto styledRow = [&](const char* name, const char* label, const char* state, const YAML::Node& fallback) {
-            if (!style && !projectStyle)
+            if (!style && !projectStyle && std::string(name) != "Material")
                 return false;
             const std::string key = w.Type == UIWidgetType::Text && std::string(name) == "Color" ? "TextColor" : name;
             if ((owner != &w && !UITextKey(key)) ||
@@ -1614,8 +1646,15 @@ namespace Kans
                         title = std::filesystem::u8path(choice.Name).stem().u8string();
                 origin = "from style " + title + ", " + (resolved.Origin == UIOrigin::StyleState ? state : "Normal");
             }
-            const YAML::Node result = DrawUIStyleValue(key, label, set ? block[name] : resolved.Value, set, m_Choices,
-                                                       origin.empty() ? nullptr : origin.c_str());
+            if (key == "Material" && !set && origin.empty())
+                origin = resolved.Origin == UIOrigin::Widget ? "from widget" : "engine default";
+            const YAML::Node result = DrawUIStyleValue(key,
+                                                       label,
+                                                       set ? block[name] : resolved.Value,
+                                                       set,
+                                                       m_Choices,
+                                                       origin.empty() ? nullptr : origin.c_str(),
+                                                       m_PreviewAssets.get());
             if (result)
                 SetControlProperty(name, result, state);
             return true;
@@ -1623,14 +1662,21 @@ namespace Kans
         const auto is      = [&](const char* name, const char* value, const char* fallback) {
             return UIProperty<std::string>(w, name, fallback) == value;
         };
-        const auto number =
-            [&](const char* name, float fallback, float speed, float lower, float upper, const char* format = "%.2f") {
-                if (styledRow(name, name, nullptr, YAML::Node(fallback)))
-                    return;
-                float value = UIProperty<float>(w, name, fallback);
-                if (PropertyGrid::Float(name, value, speed, lower, upper, format, &fallback))
-                    props[name] = value, changed = true;
-            };
+        const auto number = [&](const char* name,
+                                float       fallback,
+                                float       speed,
+                                float       lower,
+                                float       upper,
+                                const char* format = "%.2f",
+                                const char* label  = nullptr) {
+            if (!label)
+                label = name;
+            if (styledRow(name, label, nullptr, YAML::Node(fallback)))
+                return;
+            float value = UIProperty<float>(w, name, fallback);
+            if (PropertyGrid::Float(label, value, speed, lower, upper, format, &fallback))
+                props[name] = value, changed = true;
+        };
         // A number that comes from somewhere else (`from`) while it is not set.
         const auto automatic = [&](const char* name, float from, float speed, const char* format, const char* hint) {
             const bool set = props[name].IsDefined();
@@ -1795,6 +1841,7 @@ namespace Kans
         const auto picture = [&](const char* tint, glm::vec4 fallback, std::optional<glm::vec4> reset = {}) {
             color(tint, fallback, reset);
             asset("Texture", AssetType::Texture);
+            styledRow("Material", "Material", nullptr, YAML::Node(""));
             bool pictured = !UIProperty<std::string>(w, "Texture", "").empty();
             if (const auto states = std::as_const(props)["States"])
                 for (const auto& state : states)
@@ -1838,6 +1885,20 @@ namespace Kans
             asset("Style", AssetType::UIStyle);
             switch (w.Type)
             {
+                case UIWidgetType::BackgroundBlur: {
+                    int        radius = UIProperty<int>(w, "BlurRadius", 8);
+                    const bool set    = std::as_const(props)["BlurRadius"].IsDefined();
+                    if (PropertyGrid::Row("Blur radius", "Radius in reference pixels", set))
+                    {
+                        const bool edited =
+                            ImGui::SliderInt("##radius", &radius, 0, 32, "%d px", ImGuiSliderFlags_AlwaysClamp);
+                        if (PropertyGrid::RowReset(set))
+                            SetControlProperty("BlurRadius", YAML::Node(), nullptr);
+                        else if (edited)
+                            SetControlProperty("BlurRadius", YAML::Node(radius), nullptr);
+                    }
+                }
+                    [[fallthrough]];
                 case UIWidgetType::Panel:
                     // Without a colour nothing is drawn; a picture alone keeps its own colours.
                     picture("BackgroundColor", glm::vec4(UIProperty<std::string>(w, "Texture", "").empty() ? 0.f : 1.f));
@@ -1905,11 +1966,12 @@ namespace Kans
                     asset("UI", AssetType::UI);
                     break;
             }
-            if (w.Type != UIWidgetType::UIInstance)
+            if (w.Type != UIWidgetType::UIInstance && w.Type != UIWidgetType::BackgroundBlur)
                 flag("Interactable", UIInteractive(w.Type));
             PropertyGrid::EndGroup();
         }
-        const bool hasShape = w.Type == UIWidgetType::Panel || w.Type == UIWidgetType::Image ||
+        const bool hasShape = w.Type == UIWidgetType::BackgroundBlur || w.Type == UIWidgetType::Panel ||
+                              w.Type == UIWidgetType::Image ||
                               (UIInteractive(w.Type) && w.Type != UIWidgetType::ScrollView);
         const auto shapeRows = [&](const char* state) {
             const YAML::Node base   = props;
@@ -2013,10 +2075,10 @@ namespace Kans
                 widget(key, list, "", "The widget that this arrow key goes to; the nearest one in that direction without it");
             PropertyGrid::EndGroup();
         }
-        if (selectable(w) && w.Type != UIWidgetType::ScrollView && w.Type != UIWidgetType::UIInstance &&
+        if ((UIInteractive(w.Type) || selectable(w)) && w.Type != UIWidgetType::UIInstance &&
             PropertyGrid::BeginGroup("States"))
         {
-            number("TransitionDuration", 0, 0.01f, 0, 2, "%.2f s");
+            number("TransitionDuration", 0, 0.01f, 0, 2, "%.2f s", "Transition duration");
             const glm::vec4 white(1);
             for (auto state : {"Normal", "Hovered", "Pressed", "Selected", "Disabled"})
             {
@@ -2030,6 +2092,8 @@ namespace Kans
                     SetControlProperty("Color", UIEncode(tint), state);
                 if (!styledRow("Texture", "Texture", state, YAML::Node("")) && AssetCombo("Texture", AssetType::Texture, texture, true))
                     SetControlProperty("Texture", YAML::Node(texture), state);
+                if (w.Type != UIWidgetType::Text)
+                    styledRow("Material", "Material", state, YAML::Node(""));
                 if (hasShape)
                     shapeRows(state);
                 ImGui::PopID();
@@ -2092,7 +2156,8 @@ namespace Kans
         {
             number("Opacity", 1, 0.01f, 0, 1);
             flag("ClipChildren", false);
-            flag("BlockPointer", false);
+            if (w.Type != UIWidgetType::BackgroundBlur)
+                flag("BlockPointer", false);
             PropertyGrid::EndGroup();
         }
         if (changed)

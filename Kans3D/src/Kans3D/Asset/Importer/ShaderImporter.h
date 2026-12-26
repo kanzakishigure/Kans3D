@@ -19,7 +19,7 @@ namespace Kans
     public:
         std::string GetEnvironmentFingerprint() const override { return GetEngineShaderDigest(); }
         // Registered shader text and the explicit engine contract version also participate in the fingerprint.
-        uint32_t GetVersion() const override { return 23; }
+        uint32_t                   GetVersion() const override { return 24; }
         std::optional<RootProduct> GetRootProduct(const std::filesystem::path&) const override
         {
             return RootProduct {"shader:root", AssetType::Shader};

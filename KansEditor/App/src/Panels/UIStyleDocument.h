@@ -141,7 +141,8 @@ namespace Kans
             if (key == "UVRect")
                 label = "UV rectangle";
             const YAML::Node value = set ? block[key] : YAML::Node(YAML::NodeType::Undefined);
-            const YAML::Node result = DrawUIStyleValue(key, label.c_str(), value, set, Choices);
+            const YAML::Node result =
+                DrawUIStyleValue(key, label.c_str(), value, set, Choices, nullptr, m_Assets.get());
             if (!result)
                 return;
             if (result.IsNull())
@@ -212,7 +213,7 @@ namespace Kans
         {
             m_Type = UIWidgetType::Button;
             const YAML::Node types = std::as_const(m_Source)["WidgetTypes"];
-            for (int i = 0; types && types.size() && i <= int(UIWidgetType::InputField); ++i)
+            for (int i = 0; types && types.size() && i <= int(UIWidgetType::BackgroundBlur); ++i)
                 if (types[0].Scalar() == UITypeName(UIWidgetType(i)))
                     m_Type = UIWidgetType(i);
         }
@@ -263,7 +264,7 @@ namespace Kans
             {
                 if (PropertyGrid::Row("Widget type") && ImGui::BeginCombo("##type", UITypeName(m_Type)))
                 {
-                    for (int i = 0; i <= int(UIWidgetType::InputField); ++i)
+                    for (int i = 0; i <= int(UIWidgetType::BackgroundBlur); ++i)
                     {
                         auto type = UIWidgetType(i);
                         if (type != UIWidgetType::UIInstance && ImGui::Selectable(UITypeName(type), type == m_Type))
@@ -276,7 +277,8 @@ namespace Kans
                     ImGui::EndCombo();
                 }
                 for (const auto& key : UIStyleKeys())
-                    DrawValue(key);
+                    if (key != "Material" || m_Type != UIWidgetType::Text)
+                        DrawValue(key);
                 PropertyGrid::EndGroup();
             }
         }

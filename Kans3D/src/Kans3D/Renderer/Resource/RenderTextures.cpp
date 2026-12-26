@@ -64,6 +64,16 @@ namespace Kans
                 base              = bindings ? GetShader(bindings->Shader) : nullptr;
                 if (!status.IsReady() || !bindings || !base || bindings->Shader != status.Asset->GetData().Shader)
                     return false; // Never consume an OnLoad/request while a fallback shader is in use.
+                if (base->Domain == ShaderDomain::UI)
+                {
+                    if (state.Source != base->Source() && Log::GetCoreLogger())
+                        CORE_WARN("Material {} ignored: UI shader cannot render into a render texture",
+                                  spec.Material.ToString());
+                    state.Source = base->Source();
+                    state.Shader.reset();
+                    state.Pipeline.reset();
+                    return false;
+                }
                 for (const auto& [slot, dependency] : bindings->Textures)
                 {
                     GetTexture(dependency);

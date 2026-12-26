@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "MaterialPreviewRenderer.h"
 #include <iostream>
+#include "UIPreviewRenderer.h"
 
 #include <glm/gtc/matrix_transform.hpp>
 #include "Kans3D/Asset/Runtime/StandardShader.h"
@@ -296,6 +297,12 @@ void main() {
         if (shape >= m_Shapes.size() || !std::isfinite(options.Rotation.x) || !std::isfinite(options.Rotation.y) ||
             !Resize(options.Size))
             return {};
+        if (shader.Domain == ShaderDomain::UI)
+        {
+            UIPreviewRenderer preview(m_Renderer, m_Assets);
+            auto              image = preview.RenderMaterial(shader, bindings, options.Size, options.Time);
+            return {image.Texture, complete && image.Complete};
+        }
         if (!m_Shapes[shape])
         {
             auto uploaded = UploadMesh(Shape(options.Shape), m_Device);
@@ -363,7 +370,9 @@ void main() {
                                                                               const MaterialPreviewOptions& options)
     {
         KANS_PROFILE_SCOPE("Render material thumbnail");
-        const auto        rendered = RenderImage(material, options);
+        auto fixed          = options;
+        fixed.Time          = 0;
+        const auto rendered = RenderImage(material, fixed);
         if (!rendered.Target || !rendered.Complete)
             return std::nullopt;
         MaterialThumbnail result;
@@ -373,7 +382,7 @@ void main() {
         auto readback =
             m_Device->CreateBuffer({result.Pixels.size(), BufferUsage::CopyDestination, MemoryUsage::Readback});
         auto commands = m_Device->CreateCommandList();
-        commands->CopyTextureToBuffer(m_Target->GetColors()[0], {}, readback);
+        commands->CopyTextureToBuffer(rendered.Target, {}, readback);
         m_Device->Submit(commands);
         m_Device->WaitIdle();
         result.Pixels  = readback->Read(0, result.Pixels.size());

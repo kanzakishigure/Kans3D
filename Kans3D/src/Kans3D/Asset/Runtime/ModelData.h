@@ -91,6 +91,7 @@ namespace Kans
         bool                 Resolved = false;
         // Runtime overrides also accept scalar/vec2 float declarations; drivers remain vec3/vec4.
         bool RuntimeOverride = false;
+        uint8_t Width           = 0; // Exact component count for typed widget overrides.
     };
     using InstanceMaterialParameters = std::vector<InstanceMaterialParameter>;
 

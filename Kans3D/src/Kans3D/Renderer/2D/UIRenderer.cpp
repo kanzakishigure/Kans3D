@@ -1,6 +1,7 @@
 #include "kspch.h"
 #include "Kans3D/Renderer/2D/UIRenderer.h"
 #include <glm/gtc/matrix_transform.hpp>
+#include "Kans3D/Asset/Runtime/EngineShaderText.h"
 #include "Kans3D/Renderer/Renderer.h"
 #include "Kans3D/UI/UICaret.h"
 namespace Kans
@@ -8,128 +9,59 @@ namespace Kans
     namespace RH = RenderHardware;
     namespace
     {
-        const char* VertexSource   = R"(#version 450
-layout(location=0) in vec2 position;
-layout(location=1) in vec2 inUV;
-layout(location=2) in vec4 inColor;
-layout(location=3) in vec4 inRect;
-layout(location=4) in vec4 inMetrics;
-layout(location=5) in vec4 inOutline;
-layout(location=6) in vec4 inShadow;
-layout(location=7) in vec4 inEffects;
-layout(set=0,binding=0,std140) uniform Draw { mat4 MVP; vec4 Clip; vec4 Flags; } d;
-layout(location=0) out vec2 uv;
-layout(location=1) out vec4 color;
-layout(location=2) flat out vec4 rect;
-layout(location=3) flat out vec4 metrics;
-layout(location=4) flat out vec4 outline;
-layout(location=5) flat out vec4 shadow;
-layout(location=6) flat out vec4 effects;
-layout(location=9) out vec2 localPosition;
-layout(location=7) out vec2 canvasPosition;
-layout(location=8) out vec2 borderUV;
+        const char* BlurVertex   = R"(#version 450
 void main() {
-    localPosition=inEffects.xy;
-    borderUV=inRect.xy;
-    uv=inUV; color=inColor; rect=inRect; metrics=inMetrics;
-    outline=inOutline; shadow=inShadow; effects=inEffects; canvasPosition=position;
-    gl_Position=d.MVP*vec4(position,0,1);
+    vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
+    gl_Position = vec4(p * 2 - 1, 0, 1);
 })";
-        const char* FragmentSource = R"(#version 450
-#include <Kans3D/MSDF.glsl>
-layout(set=0,binding=0,std140) uniform Draw { mat4 MVP; vec4 Clip; vec4 Flags; } d;
-layout(set=0,binding=1) uniform sampler2D image;
-layout(location=0) in vec2 uv;
-layout(location=1) in vec4 color;
-layout(location=2) flat in vec4 rect;
-layout(location=3) flat in vec4 metrics;
-layout(location=4) flat in vec4 outline;
-layout(location=5) flat in vec4 shadow;
-layout(location=6) flat in vec4 effects;
-layout(location=9) in vec2 localPosition;
-layout(location=7) in vec2 canvasPosition;
-layout(location=8) in vec2 borderUV;
-layout(location=0) out vec4 outputColor;
-vec3 linearColor(vec3 c) { return mix(c/12.92,pow((max(c,vec3(0))+.055)/1.055,vec3(2.4)),greaterThan(c,vec3(.04045))); }
-vec4 tint(vec4 c) { return vec4(d.Flags.x>0 ? linearColor(c.rgb) : c.rgb,c.a); }
-// Stay half a texel inside the glyph so bilinear taps never mix in a neighbouring glyph's channels.
-vec4 inner() { vec2 h=.5/vec2(textureSize(image,0)); return vec4(rect.xy+h,rect.zw-h); }
-float sdf(vec2 p) { vec4 r=inner(); vec2 q=clamp(p,r.xy,r.zw); return textureLod(image,q,0).a-length((p-q)*vec2(textureSize(image,0)))/metrics.x; }
-// The shadow at a point of the picture; the softness is in em.
-float shadowAt(vec2 p, float range, float softness)
-{
-    float disc=msdfShadowDisc(metrics.x,softness*metrics.y);
-    float edge=min(softness*metrics.y/metrics.x,.5)*range;
-    if(disc<=0) return msdfSoftShadow(sdf(p),range,0,edge);
-    float sum=0;
-    for(int i=0;i<MSDF_SHADOW_TAPS;++i)
-        sum+=msdfSoftShadow(sdf(p+msdfShadowTap(i,disc)/vec2(textureSize(image,0))),range,0,edge);
-    return sum/float(MSDF_SHADOW_TAPS);
-}
-// Test each arc independently. An asymmetric radius can extend past either centre line.
-float corner(vec2 p, float radius)
-{
-    vec2 q = vec2(radius) - p;
-    return length(max(q, vec2(0))) + min(max(q.x,q.y),0.0) - radius;
-}
-float boxDistance(vec2 p, vec2 size, vec4 radii)
-{
-    vec2 opposite = size - p;
-    return max(max(corner(p, radii.x), corner(vec2(opposite.x,p.y), radii.y)),
-               max(corner(opposite, radii.z), corner(vec2(p.x,opposite.y), radii.w)));
-}
-vec4 shaped(vec4 fill)
-{
-    float dist = boxDistance(localPosition, effects.zw, outline);
-    float pixel = max(length(vec2(dFdx(dist), dFdy(dist))), .00001);
-    float outer = clamp(.5 - dist/pixel, 0., 1.);
-    float inside = clamp(.5 - (dist+metrics.x)/pixel, 0., outer);
-    vec4 stroke = tint(shadow);
-    // Composite the stroke over the picture before applying inherited opacity.
-    float b = (outer-inside)*stroke.a;
-    float f = (outer-b)*fill.a;
-    float a = b+f;
-    return vec4((stroke.rgb*b + fill.rgb*f)/max(a,.000001), a*metrics.y);
+        const char* BlurFragment = R"(#version 450
+layout(set=0,binding=0,std140) uniform Blur {
+    mat4 local;
+    vec4 radii;
+    vec4 shape;
+    vec4 clip;
+    vec4 direction;
+} u;
+layout(set=0,binding=1) uniform sampler2D original;
+layout(set=0,binding=2) uniform sampler2D source;
+layout(location=0) out vec4 color;
+float arc(vec2 p, float r) {
+    vec2 q = vec2(r) - p;
+    return length(max(q,vec2(0))) + min(max(q.x,q.y),0.) - r;
 }
 void main() {
-    if (any(lessThan(canvasPosition,d.Clip.xy)) || any(greaterThanEqual(canvasPosition,d.Clip.zw))) discard;
-    vec4 c=tint(color);
-    if(metrics.z<.5) {
-        vec2 sampleUV = uv;
-        if(metrics.y>0.) {
-            // Extrapolated fragments use the edge colour, even on a repeating picture.
-            vec2 dx=dFdx(localPosition), dy=dFdy(localPosition);
-            vec2 slope=(dx*dFdx(uv)+dy*dFdy(uv))/max(dx*dx+dy*dy,vec2(1e-12));
-            vec2 inset=min(effects.zw*.5,vec2(.001));
-            sampleUV+=slope*(clamp(localPosition,inset,effects.zw-inset)-localPosition);
-        }
-        vec2 p=metrics.w>.5 ? mix(rect.xy,rect.zw,fract(sampleUV)) : sampleUV;
-        // The sliced UVs stretch independently, but the sampling footprint follows the borders.
-        if(metrics.z<0)
-            outputColor=textureGrad(image,p,dFdx(borderUV),dFdy(borderUV))*c;
-        else
-            outputColor=texture(image,p)*c;
-        if(metrics.y>0.)
-            outputColor=shaped(outputColor);
-    } else {
-        float range=msdfScreenPixelRange(uv,vec2(textureSize(image,0)),metrics.x);
-        float pixelsPerEm=range*metrics.y/metrics.x;
-        vec4 distance=texture(image,clamp(uv,inner().xy,inner().zw));
-        float fill=msdfCoverage(distance,range);
-        if(any(lessThan(uv,rect.xy)) || any(greaterThan(uv,rect.zw))) fill=0;
-        distance.a=sdf(uv);
-        float edge=effects.x>0 ? msdfOutline(distance,range,effects.x*pixelsPerEm) : 0;
-        float shade=tint(shadow).a>0 ? shadowAt(uv-effects.zw*metrics.y/vec2(textureSize(image,0)),range,effects.y) : 0;
-        vec4 o=tint(outline), s=tint(shadow);
-        float fa=fill*c.a, oa=edge*o.a*(1-fa), sa=shade*s.a*(1-fa)*(1-edge*o.a), a=fa+oa+sa;
-        outputColor=vec4(a>0 ? (c.rgb*fa+o.rgb*oa+s.rgb*sa)/a : vec3(0),a*metrics.w);
+    vec2 point = gl_FragCoord.xy;
+    float coverage = 1.;
+    if (u.direction.y != 0.) {
+        vec2 p = (u.local * vec4(point,0,1)).xy;
+        vec2 q = u.shape.xy - p;
+        float d = max(max(arc(p,u.radii.x),arc(vec2(q.x,p.y),u.radii.y)),
+                      max(arc(q,u.radii.z),arc(vec2(p.x,q.y),u.radii.w)));
+        float pixel = max(length(vec2(dFdx(d),dFdy(d))),.00001);
+        coverage = clamp(.5 - d/pixel,0.,1.) * clamp(u.shape.z,0.,1.);
+        if (coverage == 0. || any(lessThan(point,u.clip.xy)) || any(greaterThanEqual(point,u.clip.zw)))
+            discard;
     }
-    if(outputColor.a<=.001) discard;
+    ivec2 last = textureSize(source,0) - 1;
+    ivec2 pos = ivec2(point);
+    int r = int(u.shape.w);
+    float sigma = max(.5,u.shape.w/3.);
+    vec4 sum = texelFetch(source,pos,0);
+    float total = 1.;
+    for (int i=1; i<=r; ++i) {
+        float weight = exp(-float(i*i)/(2.*sigma*sigma));
+        ivec2 offset = i * ivec2(u.direction.xy);
+        sum += weight * (texelFetch(source,min(pos+offset,last),0) +
+                         texelFetch(source,max(pos-offset,ivec2(0)),0));
+        total += 2.*weight;
+    }
+    color = mix(texelFetch(original,pos,0),sum/total,coverage);
 })";
         // The widgets that draw their Texture; without one, a plain colour.
         bool Pictured(UIWidgetType type)
         {
-            return type == UIWidgetType::Panel || type == UIWidgetType::Image || UIInteractive(type);
+            return type == UIWidgetType::BackgroundBlur || type == UIWidgetType::Panel || type == UIWidgetType::Image ||
+                   UIInteractive(type);
         }
         template<class F>
         void Walk(const std::vector<UIRuntimeWidget>& nodes, F&& f)
@@ -141,9 +73,13 @@ void main() {
             }
         }
     } // namespace
-    bool
-    UIRenderer::Prepare(std::vector<ViewUI>& uis, RenderAssetCache* assets, glm::uvec2 viewport, StaticPreview* preview)
+    bool UIRenderer::Prepare(std::vector<ViewUI>& uis,
+                             RenderAssetCache*    assets,
+                             glm::uvec2           viewport,
+                             StaticPreview*       preview,
+                             float                time)
     {
+        m_Time        = time;
         bool complete = true;
         m_Stats       = {};
         if (!m_White)
@@ -246,6 +182,90 @@ void main() {
         bool     complete = true;
         Geometry g;
         g.Instance = ui.Instance;
+        struct MaterialVertex
+        {
+            glm::vec4 LocalSize;
+            float     Progress;
+        };
+        std::vector<MaterialVertex>                      extra;
+        std::shared_ptr<MaterialDraw>                    draw;
+        std::map<AssetID, std::shared_ptr<MaterialDraw>> shared;
+        const auto resolve = [&](const UIRuntimeWidget& w) -> std::shared_ptr<MaterialDraw> {
+            const auto id = w.Material();
+            if (!assets || (!id.IsValid() && !(preview && preview->Shader)))
+                return {};
+            if (!w.Parameters && shared.count(id))
+                return shared.at(id);
+            if (preview && id.IsValid())
+                preview->Dependencies.insert(id);
+            const auto fallback = [&](bool pending, const char* reason) -> std::shared_ptr<MaterialDraw> {
+                complete = false;
+                if (!pending && m_Warned.insert(id).second && Log::GetCoreLogger())
+                    CORE_WARN("UI material {} ignored: {}", id.ToString(), reason);
+                return {};
+            };
+            const GpuShader*           shader   = preview ? preview->Shader : nullptr;
+            const GpuMaterialBindings* bindings = preview ? preview->Bindings : nullptr;
+            if (!shader)
+            {
+                auto status = assets->GetAssetManager().Request<MaterialDataAsset>(id);
+                if (!status.IsReady())
+                    return fallback(status.State == AssetLoadState::Loading, "material unavailable");
+                const auto program = status.Asset->GetData().Shader;
+                if (!program.IsValid())
+                    return fallback(false, "Standard is not a UI shader");
+                if (preview)
+                    preview->Dependencies.insert(program);
+                shader = assets->GetShader(program);
+                if (!shader)
+                    return fallback(assets->GetAssetManager().Request<ShaderDataAsset>(program).State ==
+                                        AssetLoadState::Loading,
+                                    "shader unavailable");
+                if (shader->Domain != ShaderDomain::UI)
+                    return fallback(false, "widget requires a UI shader");
+                bindings = assets->GetMaterialBindings(id);
+                if (!bindings || bindings->Shader != program)
+                    return fallback(false, "invalid UI bindings");
+            }
+            if (!bindings)
+                return fallback(false, "widget requires a UI shader");
+            if (w.Parameters)
+            {
+                w.ValidatePendingParameters(*shader->Source());
+                for (auto& parameter : *w.Parameters)
+                    parameter.Resolved = std::any_of(
+                        bindings->ParameterSlots.begin(), bindings->ParameterSlots.end(), [&](const auto& slot) {
+                            return slot.Name == parameter.Parameter && slot.Components == parameter.Width;
+                        });
+                bindings = assets->GetInstanceMaterialBindings(*bindings, w.Parameters);
+            }
+            bool ready = false;
+            auto group = assets->GetMaterialGroup(*shader, *bindings, &ready);
+            for (const auto& entry : bindings->Textures)
+            {
+                if (preview)
+                {
+                    preview->Dependencies.insert(entry.second);
+                    if (assets->IsStreamingTextures())
+                        preview->StreamedTextures[entry.second] = assets->GetStreamedTextureResource(entry.second);
+                }
+                if (!ready &&
+                    assets->GetAssetManager().Request<TextureAsset>(entry.second).State == AssetLoadState::Failed)
+                    return fallback(false, "material texture unavailable");
+            }
+            if (!ready || !group)
+                return fallback(!ready, "invalid material group");
+            m_Warned.erase(id);
+            auto result = std::make_shared<MaterialDraw>(MaterialDraw {preview && ReadsUITime(*shader->Source()),
+                                                                       shader->Program,
+                                                                       shader->EngineLayout,
+                                                                       shader->MaterialLayout,
+                                                                       group,
+                                                                       bindings->Images});
+            if (!w.Parameters)
+                shared[id] = result;
+            return result;
+        };
         std::vector<Vertex>                                 vertices;
         std::map<const Texture2D*, RH::Handle<RH::Sampler>> samplers;
         // Pictures reuse text effect fields, so shapes need neither extra attributes nor a batch key.
@@ -276,9 +296,12 @@ void main() {
             if ((w.Opacity <= 0 && (width > 0 || radii != glm::vec4(0))) || !texture || box.x == box.z ||
                 box.y == box.w || clip.z <= clip.x || clip.w <= clip.y)
                 return;
-            if (g.Batches.empty() || g.Batches.back().Texture != texture || g.Batches.back().Sampler != sampler ||
-                g.Batches.back().Clip != clip)
-                g.Batches.push_back({texture, sampler, clip, uint32_t(vertices.size()), 0});
+            if (preview && draw)
+                preview->ReadsTime |= draw->ReadsTime;
+            if (g.Batches.empty() || (!g.Blurs.empty() && g.Blurs.back().Before == g.Batches.size()) ||
+                g.Batches.back().Texture != texture || g.Batches.back().Sampler != sampler ||
+                g.Batches.back().Clip != clip || g.Batches.back().Draw != draw)
+                g.Batches.push_back({texture, sampler, clip, uint32_t(vertices.size()), 0, draw});
             const auto footprint = glm::vec2(metrics);
             const bool shaped    = width > 0 || radii != glm::vec4(0);
             if (shaped)
@@ -315,6 +338,12 @@ void main() {
             }
             const glm::vec2 pos[] = {{box.x, box.y}, {box.z, box.y}, {box.z, box.w}, {box.x, box.w}};
             const glm::vec2 tex[] = {{uv.x, uv.y}, {uv.z, uv.y}, {uv.z, uv.w}, {uv.x, uv.w}};
+            if (draw)
+            {
+                extra.resize(vertices.size());
+                for (int i : {0, 1, 2, 2, 3, 0})
+                    extra.push_back({glm::vec4(pos[i], w.Size), w.StateProgress});
+            }
             for (int i : {0, 1, 2, 2, 3, 0})
                 vertices.push_back(
                     {glm::vec2(w.Transform * glm::vec4(pos[i], 0, 1)),
@@ -332,12 +361,46 @@ void main() {
             if (!w.Visible)
                 return;
             const auto& p = w.Data.Properties;
-            const bool  pictured = Pictured(w.Data.Type), panel = w.Data.Type == UIWidgetType::Panel;
+            const bool  pictured = Pictured(w.Data.Type),
+                       panel     = w.Data.Type == UIWidgetType::Panel || w.Data.Type == UIWidgetType::BackgroundBlur;
             const auto  id       = !pictured          ? AssetID() :
                                    w.HasVisualTexture ? w.VisualTexture :
                                                         AssetID::FromString(UIProperty<std::string>(w.Data, "Texture", ""));
             const auto shape = pictured && w.VisualState.empty() ? UIShape::Read(p) : w.Shape;
-            if (panel && !id.IsValid())
+            if (w.Data.Type == UIWidgetType::BackgroundBlur)
+            {
+                const glm::vec2 scale(ui.Transform[0][0], ui.Transform[1][1]);
+                const float     pixels = ui.Instance->PixelScale();
+                const float     radius =
+                    glm::clamp(std::round(UIProperty<int>(w.Data, "BlurRadius", 8) * pixels * scale.x), 0.f, 32.f);
+                const auto lo = glm::max(glm::vec2(w.Bounds), glm::vec2(w.Clip));
+                const auto hi = glm::min(glm::vec2(w.Bounds.z, w.Bounds.w), glm::vec2(w.Clip.z, w.Clip.w));
+                if (!ui.Screen)
+                {
+                    const auto source = ui.Instance->SourceID();
+                    if (m_WorldWarnings.insert(source).second && Log::GetCoreLogger())
+                        CORE_WARN("UI {} ({}): Background Blur works only on screen.", source.ToString(), w.Path);
+                }
+                else if (radius > 0 && w.Opacity > 0 && w.Size.x > 0 && w.Size.y > 0 && hi.x > lo.x && hi.y > lo.y &&
+                         glm::determinant(w.Transform) != 0)
+                {
+                    if (m_Stats.Blurs < 4)
+                    {
+                        g.Blurs.push_back({g.Batches.size(),
+                                           glm::inverse(ui.Transform * w.Transform),
+                                           {lo * scale, hi * scale},
+                                           shape.Radii(w.Size, pixels),
+                                           {w.Size, w.Opacity, radius},
+                                           w.Clip * glm::vec4(scale, scale)});
+                        ++m_Stats.Blurs;
+                    }
+                    else if (!std::exchange(m_LimitWarned, true) && Log::GetCoreLogger())
+                        CORE_WARN("Only four background blurs can be drawn in a view. Extra children still draw.");
+                }
+            }
+            if (pictured && (w.Material().IsValid() || (preview && preview->Shader)) && w.Size.x > 0 && w.Size.y > 0)
+                draw = resolve(w);
+            if (panel && !id.IsValid() && !draw)
             {
                 auto c = w.Styled ? w.Tint : UIVec4(p["BackgroundColor"]) * w.Tint;
                 setShape(shape, {}, w.Size);
@@ -368,7 +431,10 @@ void main() {
                 }
                 glm::vec2  texSize = image ? glm::vec2(image->GetWidth(), image->GetHeight()) : glm::vec2(1);
                 auto       uv      = UIVec4(p["UVRect"], {0, 0, 1, 1});
-                const auto color   = w.Styled ? w.Tint : UIVec4(p[panel ? "BackgroundColor" : "Color"], glm::vec4(1)) * w.Tint;
+                const auto color   = panel && draw && !p["BackgroundColor"] && w.Styled && !w.VisualMaterial.IsValid() ?
+                                         glm::vec4(1) :
+                                     w.Styled ? w.Tint :
+                                                UIVec4(p[panel ? "BackgroundColor" : "Color"], glm::vec4(1)) * w.Tint;
                 auto       mode    = UIProperty<std::string>(w.Data, "DrawMode", "Simple");
                 std::swap(uv.y, uv.w); // Image UVRect is min/max in the engine bottom-left texture convention.
                 glm::vec2 origin(0), endPoint = w.Size,
@@ -427,6 +493,7 @@ void main() {
                 else
                     quad(w, {origin, endPoint}, uv, color, texture, sampler, uv);
             }
+            draw.reset();
             width = 0;
             radii = glm::vec4(0);
             if (w.Data.Type == UIWidgetType::Text || w.Data.Type == UIWidgetType::InputField)
@@ -496,6 +563,13 @@ void main() {
                 }
             }
         });
+        if (!extra.empty())
+        {
+            const auto bytes = extra.size() * sizeof(MaterialVertex);
+            g.MaterialVertices =
+                m_Renderer.GetDevice()->CreateBuffer({bytes, RH::BufferUsage::Vertex, RH::MemoryUsage::Upload});
+            g.MaterialVertices->Write(0, extra.data(), bytes);
+        }
         if (!vertices.empty())
         {
             g.Vertices = m_Renderer.GetDevice()->CreateBuffer(
@@ -506,6 +580,140 @@ void main() {
         m_Geometry[ui.Instance.get()] = std::move(g);
         return complete;
     }
+    void UIRenderer::AddScreenPasses(RenderGraph&          graph,
+                                     const char*           name,
+                                     std::vector<GraphUse> uses,
+                                     glm::uvec2            size,
+                                     const ViewUI*         views,
+                                     size_t                count,
+                                     Background            background)
+    {
+        const auto composite = uses.front().Texture;
+        auto       append    = [&](const char* label, std::vector<GraphUse> resources, RenderGraph::Record record) {
+            const auto pass = graph.AddPass(label, std::move(resources), std::move(record));
+            KANS_FRAME_STAT(graph.SetPassDrawCategory(pass, RH::DrawCategory::UI);)
+            if (pass)
+                graph.OrderAfter(pass, pass - 1);
+        };
+        size_t startView = 0, startBatch = 0;
+        auto   segment = [&](size_t stopView, size_t stopBatch) {
+            append(name, stopView == count ? std::move(uses) : uses, [=](RenderGraphContext& c) {
+                RH::RenderingDesc target;
+                if (background)
+                    background(c, target);
+                else
+                {
+                    target.Colors.push_back({c.Texture(composite)});
+                    target.Colors.front().Load = RH::LoadOp::Load;
+                    c.Commands.BeginRendering(target);
+                    c.Commands.SetViewport({0, 0, float(size.x), float(size.y)});
+                }
+                const auto projection = ScreenProjection(size);
+                for (size_t i = startView; i < count && i <= stopView; ++i)
+                    if (views[i].Screen)
+                        Draw(c.Commands,
+                             views[i],
+                             projection,
+                             target,
+                             size,
+                             i == startView ? startBatch : 0,
+                             i == stopView ? stopBatch : size_t(-1));
+                c.Commands.EndRendering();
+            });
+            background = {};
+            startView  = stopView;
+            startBatch = stopBatch;
+            if (!uses.empty())
+                uses.front().Access = GraphAccess::ColorReadWrite;
+        };
+        GraphTexture snapshot = 0, scratch = 0;
+        bool         allocated = false;
+        for (size_t i = 0; m_Stats.Blurs && i < count; ++i)
+        {
+            auto found = m_Geometry.find(views[i].Instance.get());
+            if (!views[i].Screen || found == m_Geometry.end())
+                continue;
+            for (const auto& blur : found->second.Blurs)
+            {
+                segment(i, blur.Before);
+                if (!allocated)
+                {
+                    RH::TextureDesc desc;
+                    desc.Width       = size.x;
+                    desc.Height      = size.y;
+                    desc.PixelFormat = RH::Format::RGBA8Srgb;
+                    desc.Usage       = RH::TextureUsage::Sampled | RH::TextureUsage::CopyDestination;
+                    snapshot         = graph.CreateTexture("UI blur snapshot", desc);
+                    desc.PixelFormat = RH::Format::RGBA16Float;
+                    desc.Usage       = RH::TextureUsage::Sampled | RH::TextureUsage::RenderTarget;
+                    scratch          = graph.CreateTexture("UI horizontal blur", desc);
+                    allocated        = true;
+                }
+                append("UI blur copy",
+                       {{composite, GraphAccess::TransferRead}, {snapshot, GraphAccess::TransferWrite}},
+                       [=](auto& c) { c.Commands.CopyTexture(c.Texture(composite), {}, c.Texture(snapshot)); });
+                for (bool vertical : {false, true})
+                {
+                    const auto            output = vertical ? composite : scratch;
+                    std::vector<GraphUse> resources {
+                        {snapshot, GraphAccess::SampledRead},
+                        {output, vertical ? GraphAccess::ColorReadWrite : GraphAccess::ColorWrite}};
+                    if (vertical)
+                        resources.push_back({scratch, GraphAccess::SampledRead});
+                    append(vertical ? "UI blur composite" : "UI blur horizontal",
+                           std::move(resources),
+                           [=](RenderGraphContext& c) {
+                               RH::RenderingDesc target;
+                               target.Colors.push_back({c.Texture(output)});
+                               target.Colors.front().Load = vertical ? RH::LoadOp::Load : RH::LoadOp::Discard;
+                               c.Commands.BeginRendering(target);
+                               c.Commands.SetViewport({0, 0, float(size.x), float(size.y)});
+                               // The vertical taps need a halo of horizontally filtered rows.
+                               const glm::vec2 pad(1, vertical ? 1 : 1 + blur.Shape.w);
+                               const auto      lo = glm::max(glm::floor(glm::vec2(blur.Bounds) - pad), glm::vec2(0));
+                               const auto      hi =
+                                   glm::min(glm::ceil(glm::vec2(blur.Bounds.z, blur.Bounds.w) + pad), glm::vec2(size));
+                               c.Commands.SetScissor(
+                                   {int32_t(lo.x), int32_t(lo.y), uint32_t(hi.x - lo.x), uint32_t(hi.y - lo.y)});
+                               if (!m_BlurLayout)
+                                   m_BlurLayout =
+                                       c.Device.CreateBindGroupLayout({0,
+                                                                       {{0, RH::BindingType::UniformBuffer},
+                                                                        {1, RH::BindingType::CombinedTextureSampler},
+                                                                        {2, RH::BindingType::CombinedTextureSampler}}});
+                               RH::PipelineDesc pipeline;
+                               pipeline.Program = m_Renderer.GetInternalProgram("UI blur", BlurVertex, BlurFragment);
+                               pipeline.GroupLayouts    = {m_BlurLayout};
+                               pipeline.ColorFormats    = {target.Colors.front().Target->GetDesc().PixelFormat};
+                               pipeline.Rasterizer.Cull = RH::CullMode::None;
+                               pipeline.Blends.resize(1);
+                               c.Commands.BindPipeline(m_Renderer.CachedPipeline(pipeline));
+                               struct Uniform
+                               {
+                                   glm::mat4 Local;
+                                   glm::vec4 Radii, Shape, Clip, Direction;
+                               } data {blur.Local,
+                                       blur.Radii,
+                                       blur.Shape,
+                                       blur.Clip,
+                                       {vertical ? 0.f : 1.f, vertical ? 1.f : 0.f, 0, 0}};
+                               auto buffer = c.Device.CreateBuffer(
+                                   {sizeof(data), RH::BufferUsage::Uniform, RH::MemoryUsage::Upload});
+                               buffer->Write(0, &data, sizeof(data));
+                               c.Commands.BindGroup(c.Device.CreateBindGroup(
+                                   {m_BlurLayout,
+                                    {{0, buffer, 0, sizeof(data)},
+                                     {1, {}, 0, 0, c.Texture(snapshot), m_WhiteSampler},
+                                     {2, {}, 0, 0, c.Texture(vertical ? scratch : snapshot), m_WhiteSampler}}}));
+                               c.Commands.Draw(3);
+                               c.Commands.EndRendering();
+                           });
+                }
+            }
+        }
+        segment(count, 0);
+    }
+
     glm::mat4 UIRenderer::ScreenProjection(glm::uvec2 viewport)
     {
         glm::mat4 projection(1);
@@ -519,7 +727,9 @@ void main() {
                           const ViewUI&            ui,
                           const glm::mat4&         projection,
                           const RH::RenderingDesc& target,
-                          glm::uvec2               viewport)
+                          glm::uvec2               viewport,
+                          size_t                   first,
+                          size_t                   end)
     {
         auto found = m_Geometry.find(ui.Instance.get());
         if (found == m_Geometry.end() || !found->second.Vertices)
@@ -530,7 +740,7 @@ void main() {
             m_Layout = device->CreateBindGroupLayout(
                 {0, {{0, RH::BindingType::UniformBuffer}, {1, RH::BindingType::CombinedTextureSampler}}});
         RH::PipelineDesc p;
-        p.Program         = m_Renderer.GetInternalProgram("UI", VertexSource, FragmentSource);
+        p.Program         = m_Renderer.GetInternalProgram("UI", ShaderText::UIVertex, ShaderText::UIFragment);
         p.GroupLayouts    = {m_Layout};
         p.VertexBindings  = {{0, sizeof(Vertex), false}};
         p.Attributes      = {{0, 0, offsetof(Vertex, Position), RH::VertexFormat::Float2},
@@ -565,19 +775,42 @@ void main() {
         for (size_t i = 0; i < p.ColorFormats.size(); ++i)
             if (p.ColorFormats[i] == RH::Format::RG8Unorm)
                 p.Blends[i].WriteMask = 0;
-        commands.BindPipeline(m_Renderer.CachedPipeline(p));
-        commands.BindVertexBuffers({{0, g.Vertices, 0}});
-        for (auto& b : g.Batches)
+        const auto             builtin = p.Program;
+        RH::Handle<RH::Shader> bound;
+        if (g.MaterialVertices)
+            commands.BindVertexBuffers({{0, g.Vertices, 0}, {1, g.MaterialVertices, 0}});
+        else
+            commands.BindVertexBuffers({{0, g.Vertices, 0}});
+        for (size_t index = first; index < end && index < g.Batches.size(); ++index)
         {
+            auto& b   = g.Batches[index];
+            p.Program = b.Draw ? b.Draw->Program : builtin;
+            if (p.Program != bound)
+            {
+                p.GroupLayouts = {b.Draw ? b.Draw->Engine : m_Layout};
+                p.VertexBindings.resize(1);
+                p.Attributes.resize(8);
+                if (b.Draw)
+                {
+                    p.GroupLayouts.push_back(b.Draw->Material);
+                    p.VertexBindings.push_back({1, 5 * sizeof(float), false});
+                    p.Attributes.push_back({8, 1, 0, RH::VertexFormat::Float4});
+                    p.Attributes.push_back({9, 1, 16, RH::VertexFormat::Float});
+                }
+                commands.BindPipeline(m_Renderer.CachedPipeline(p));
+                bound = p.Program;
+            }
+            if (b.Draw)
+                commands.BindGroup(b.Draw->Group);
             struct Uniform
             {
                 glm::mat4 MVP;
                 glm::vec4 Clip, Flags;
-            } data {projection * ui.Transform, b.Clip, {ui.Screen ? 1.f : 0.f, 0, 0, 0}};
+            } data {projection * ui.Transform, b.Clip, {ui.Screen ? 1.f : 0.f, m_Time, 0, 0}};
             auto buffer = device->CreateBuffer({sizeof(data), RH::BufferUsage::Uniform, RH::MemoryUsage::Upload});
             buffer->Write(0, &data, sizeof(data));
             commands.BindGroup(device->CreateBindGroup(
-                {m_Layout, {{0, buffer, 0, sizeof(data), {}, {}}, {1, {}, 0, 0, b.Texture, b.Sampler}}}));
+                {p.GroupLayouts.front(), {{0, buffer, 0, sizeof(data), {}, {}}, {1, {}, 0, 0, b.Texture, b.Sampler}}}));
             glm::vec2 min(0), max(viewport);
             if (ui.Screen)
             {
@@ -595,8 +828,14 @@ void main() {
         std::vector<RH::Handle<RH::Texture>> out;
         for (auto& [key, g] : m_Geometry)
             for (auto& b : g.Batches)
+            {
                 if (std::find(out.begin(), out.end(), b.Texture) == out.end())
                     out.push_back(b.Texture);
+                if (b.Draw)
+                    for (const auto& image : b.Draw->Images)
+                        if (image && std::find(out.begin(), out.end(), image) == out.end())
+                            out.push_back(image);
+            }
         return out;
     }
 } // namespace Kans

@@ -1,8 +1,9 @@
 #include "kspch.h"
-#include <regex>
 #include "ShaderImporter.h"
 #include <algorithm>
 #include <functional>
+#include <iomanip>
+#include <regex>
 #include <shaderc/shaderc.hpp>
 #include "Kans3D/Asset/Product/ShaderProduct.h"
 #include "Kans3D/Asset/Runtime/EngineShaderText.h"
@@ -13,8 +14,8 @@
 #include "Kans3D/Core/Debug/ApplicationFrameProfile.h"
 #include "Kans3D/Core/Hash.h"
 #include "Kans3D/Core/Utilities/StringUtils.h"
-#include "ShaderProgramSource.h"
 #include "Kans3D/RHI/RayTracing.h"
+#include "ShaderProgramSource.h"
 
 namespace Kans
 {
@@ -298,6 +299,51 @@ namespace Kans
                     error).substr(0,4096);
         }
 
+        // Inspect expanded user tokens so includes, comments and inactive branches follow shaderc.
+        std::optional<AssetError>
+        CheckUIFragment(const std::string& expanded, const std::string& manifest, std::string& resourceLocation)
+        {
+            std::istringstream      lines(expanded);
+            std::string             line, file = manifest;
+            size_t                  number = 0;
+            static const std::regex forbidden(
+                R"(\b(kansUI\w*|main|gl_FragDepth|gl_SampleMask|push_constant|buffer)\b)");
+            static const std::regex resourceType(
+                R"(\b([iu]?(?:sampler|texture|image)(?:1D|2D|3D|Cube|Buffer)(?:Rect|MS|Array|Shadow)*|)"
+                R"([iu]?subpassInput(?:MS)?|sampler|samplerShadow|atomic_uint|accelerationStructureEXT)\b)");
+            while (std::getline(lines, line))
+            {
+                ++number;
+                if (line.rfind("#line ", 0) == 0)
+                {
+                    std::istringstream directive(line.substr(6));
+                    size_t             next = 0;
+                    if (directive >> next)
+                    {
+                        number = next ? next - 1 : 0;
+                        std::string source;
+                        if (directive >> std::quoted(source))
+                            file = source;
+                    }
+                    continue;
+                }
+                if (file == manifest)
+                    continue;
+                const auto location = file + ":" + std::to_string(number) + ": ";
+                if (line.find("uniform") != std::string::npos)
+                    resourceLocation = location;
+                std::smatch match;
+                for (std::sregex_iterator token(line.begin(), line.end(), resourceType), end; token != end; ++token)
+                    if (token->str() != "sampler2D")
+                        return AssetError {AssetErrorCode::InvalidData,
+                                           location + "unsupported UI resource " + token->str()};
+                if (std::regex_search(line, match, forbidden))
+                    return AssetError {AssetErrorCode::InvalidData,
+                                       location + "UI fragment cannot declare or use " + match.str()};
+            }
+            return {};
+        }
+
         // Compiles the source (a stage file or a .shaderprog listing stage files and
         // parameter defaults).
         std::variant<ShaderData, AssetError> CompileShader(const ImportContext& context,
@@ -331,7 +377,7 @@ namespace Kans
             {
                 auto domain = ParseShaderProgramDomain(*primary);
                 if (auto* error = std::get_if<AssetError>(&domain))
-                    return *error;
+                    return AssetError {error->Code, primaryName + ":" + error->Message};
                 shader.Domain    = std::get<ShaderDomainSource>(domain).Domain;
                 shader.PostStage = std::get<ShaderDomainSource>(domain).Stage;
                 if (shader.Domain == ShaderDomain::PostProcess)
@@ -364,7 +410,15 @@ namespace Kans
                 shader.TextureFallbacks = std::get<ShaderTextureFallbacks>(std::move(fallbacks));
                 const auto& stages = std::get<std::vector<ShaderStageSource>>(parsed);
                 shader.HasSurface = stages.front().Surface;
-                if (!shader.HasSurface)
+                if (shader.Domain == ShaderDomain::UI)
+                {
+                    std::string       fragment = ShaderText::UIFragment;
+                    const std::string marker   = "KansUIFragment.glsl";
+                    fragment.replace(fragment.find(marker), marker.size(), stages.front().Path.ToString());
+                    modules.push_back({ShaderProductStage::Vertex, primaryName, &shader.Code, ShaderText::UIVertex});
+                    modules.push_back({ShaderProductStage::Fragment, primaryName, &shader.Code, std::move(fragment)});
+                }
+                else if (!shader.HasSurface)
                     for (const auto& stage : stages)
                         modules.push_back(
                             {stage.Stage,
@@ -422,6 +476,7 @@ namespace Kans
                                    primaryName,
                                    &shader.Code});
 
+            std::string resourceLocation;
             for (const auto& [stage, name, code, generated] : modules)
             {
                 const auto* text = generated.empty() ? inputs.Find(name) : &generated;
@@ -434,6 +489,8 @@ namespace Kans
                 options.SetTargetEnvironment(shaderc_target_env_vulkan, shaderc_env_version_vulkan_1_2);
                 options.SetTargetSpirv(shaderc_spirv_version_1_5);
                 options.SetWarningsAsErrors();
+                if (shader.Domain == ShaderDomain::UI)
+                    options.AddMacroDefinition("kansUIMaterial", "1");
                 if (stage == ShaderProductStage::Fragment)
                     options.AddMacroDefinition(ShaderText::Depth_KANS_FRAGMENT_STAGE);
                 options.SetIncluder(std::make_unique<Includer>(inputs));
@@ -444,13 +501,18 @@ namespace Kans
                                            shader.Domain == ShaderDomain::Surface;
                 // Discovery runs even on fingerprint hits. Resolve conditional and nested
                 // includes without generating SPIR-V that the cache check would discard.
-                if (discoverOnly)
+                const bool uiFragment = shader.Domain == ShaderDomain::UI && stage == ShaderProductStage::Fragment;
+                if (discoverOnly || uiFragment)
                 {
                     const auto preprocessed = compiler.PreprocessGlsl(*text, kind, name.c_str(), options);
                     if (preprocessed.GetCompilationStatus() != shaderc_compilation_status_success)
                         return AssetError {AssetErrorCode::InvalidData,
                                            "Shader preprocessing failed: " +
                                                preprocessed.GetErrorMessage().substr(0, 4096)};
+                    if (uiFragment)
+                        if (auto error =
+                                CheckUIFragment({preprocessed.cbegin(), preprocessed.cend()}, name, resourceLocation))
+                            return *error;
                     if (renderTexture)
                     {
                         options.AddMacroDefinition("KANS_RENDER_TEXTURE", "1");
@@ -458,7 +520,8 @@ namespace Kans
                         if (variant.GetCompilationStatus() != shaderc_compilation_status_success)
                             return AssetError {AssetErrorCode::InvalidData, variant.GetErrorMessage()};
                     }
-                    continue;
+                    if (discoverOnly)
+                        continue;
                 }
                 const auto* sourceName   = name.c_str();
                 const auto  label        = profileName.empty() ? std::string_view(name) : profileName;
@@ -506,6 +569,16 @@ namespace Kans
             }
             if (discoverOnly)
                 return shader;
+            if (shader.Domain == ShaderDomain::UI)
+            {
+                auto reflection = InspectShaderProgram(shader.Code);
+                if (auto error = std::get_if<AssetError>(&reflection))
+                    return AssetError {error->Code, resourceLocation + error->Message};
+                auto contract = ValidateMaterialShaderInterface(
+                    std::get<std::vector<ShaderStageReflection>>(reflection), ShaderDomain::UI);
+                if (auto error = std::get_if<AssetError>(&contract))
+                    return AssetError {error->Code, resourceLocation + error->Message};
+            }
             auto valid = ValidateMaterialShaderPasses(shader.Code, shader.Passes);
             if (auto* error = std::get_if<AssetError>(&valid))
                 return *error;

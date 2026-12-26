@@ -56,7 +56,11 @@ namespace Kans
         static Json Observe(ScenePlaySession& play, Scene& scene, const std::string& initial,
                             const std::string& op, const Json& args, Json* pending = nullptr);
         static void Advance(ScenePlaySession& play, Scene& scene, int frames);
-        static Json NewUI(const std::filesystem::path& directory, const Json& args);
+        static Json UIFile(const std::filesystem::path&                             directory,
+                           const std::string&                                       op,
+                           const Json&                                              args,
+                           AssetManager*                                            assets,
+                           const std::function<bool(const std::filesystem::path&)>& dirty = {});
         std::function<AssetManager*()> GameAssets;
         std::function<Json()> AssetRows;
         std::filesystem::path AssetDirectory;
