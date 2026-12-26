@@ -17,13 +17,13 @@ namespace Kans::Physics
                                     float            hitRadius);
     struct SubstepClock
     {
-        double   Remainder = 0, Time = 0;
+        double   Remainder = 0, Time = 0, DroppedTime = 0;
         uint64_t Steps = 0;
         uint32_t Accumulate(double seconds, double step, uint32_t maxSteps);
         double   Alpha(double step) const { return std::clamp(Remainder / step, 0., 1.); }
         void     Reset()
         {
-            Remainder = Time = 0;
+            Remainder = Time = DroppedTime = 0;
             Steps            = 0;
         }
     };

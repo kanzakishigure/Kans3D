@@ -522,6 +522,19 @@ namespace Kans
                 break;
         }
         m_UnloadCreations.reset();
+        // Retire per-entity state while only survivors exist, before the next snapshot reuses IDs.
+        if (m_PhysicsWorld)
+            m_PhysicsWorld->RetireSceneEntities();
+        auto prune = [&](auto& history) {
+            for (auto it = history.begin(); it != history.end();)
+                if (!GetEntityByUUID(it->first))
+                    it = history.erase(it);
+                else
+                    ++it;
+        };
+        prune(m_ConstraintRotations);
+        prune(m_PreviousConstraintRotations);
+        prune(m_ConstraintPositions);
         for (auto handle : m_Registry.view<IDComponent>())
             m_Continuing.insert(handle);
     }
@@ -729,10 +742,6 @@ namespace Kans
         scene.m_PhysicsSingleStep = false;
         scene.ScriptLines.clear();
         scene.GetDebugDraw().BeginFrame();
-        // Flush removals before an incoming body can reuse the same UUID and
-        // inherit a retiring actor's cached velocities.
-        if (auto* world = scene.GetPhysicsWorld())
-            world->SynchronizeChanges();
         scene.m_LoadRequests.Items.clear();
         scene.m_QueuedPrefabProducts.clear();
         const auto removed = Clock::now();

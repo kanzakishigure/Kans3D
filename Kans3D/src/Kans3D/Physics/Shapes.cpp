@@ -13,11 +13,27 @@ namespace Kans::Physics
     }
     WorldShape TransformShape(const ShapeOffset& offset, const glm::mat4& world)
     {
+        auto       matrix = world * offset.Matrix();
         WorldShape result;
+        result.Position = glm::vec3(matrix[3]);
+        result.Scale    = glm::vec3(0);
+        // GLM tests the absolute determinant against epsilon. Test the basis independently
+        // of its units so a millimetre cube is not mistaken for a singular transform.
+        glm::vec3 lengths;
+        for (int axis = 0; axis < 3; ++axis)
+        {
+            lengths[axis] = glm::length(glm::vec3(matrix[axis]));
+            if (!std::isfinite(lengths[axis]) || lengths[axis] == 0)
+                return result;
+            matrix[axis] /= lengths[axis];
+        }
         glm::vec3  skew;
         glm::vec4  perspective;
-        glm::decompose(world * offset.Matrix(), result.Scale, result.Rotation, result.Position, skew, perspective);
-        result.Scale    = glm::abs(result.Scale);
+        glm::vec3  scale;
+        if (!glm::decompose(matrix, scale, result.Rotation, result.Position, skew, perspective))
+            return result;
+        result.Reflected = scale.x < 0;
+        result.Scale     = glm::abs(scale) * lengths;
         result.Rotation = glm::normalize(result.Rotation);
         return result;
     }

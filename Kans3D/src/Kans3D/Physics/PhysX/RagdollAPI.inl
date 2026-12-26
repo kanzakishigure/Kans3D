@@ -9,7 +9,7 @@ void PhysicsWorld::CaptureRagdollTargets(double frameSeconds)
             continue;
         Entity      e {h, &i.Owner};
         const auto& a = e.GetComponent<AnimatorComponent>();
-        if (!a.Player)
+        if (!i.CanSimulateRagdoll(e))
             continue;
         auto id = e.GetUUID();
         auto& frame         = i.RagdollFrames[id];
@@ -22,14 +22,6 @@ void PhysicsWorld::CaptureRagdollTargets(double frameSeconds)
             frame.Previous      = frame.Current;
             frame.PreviousWorld = frame.CurrentWorld;
         }
-    }
-    for (auto it = i.RagdollFrames.begin(); it != i.RagdollFrames.end();)
-    {
-        const auto e = i.Owner.GetEntityByUUID(it->first);
-        if (!e || !e.HasComponent<RagdollComponent, AnimatorComponent>() || !e.GetComponent<AnimatorComponent>().Player)
-            it = i.RagdollFrames.erase(it);
-        else
-            ++it;
     }
 }
 void PhysicsWorld::ResetRagdoll(UUID id)

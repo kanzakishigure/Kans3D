@@ -1,5 +1,8 @@
 #include "kspch.h"
+#include <array>
+#include <cmath>
 #include <limits>
+#include <stdexcept>
 #include "Animation.h"
 #include "ContactTracks.h"
 #include "Retarget.h"
@@ -26,6 +29,65 @@ namespace Kans
                 duration += current->End - current->Start;
             }
             return duration / rate;
+        }
+
+        template<class Action>
+        float EntryWeight(const Action& a)
+        {
+            const float in = a.Data.BlendIn > 0 ? float(std::clamp(a.Age / a.Data.BlendIn, 0.0, 1.0)) : 1;
+            return a.HasFrozen ? glm::mix(a.FrozenWeight, 1.f, in) : in;
+        }
+
+        bool HasSteppedRoot(const BoundAnimationClip& binding, int32_t joint)
+        {
+            if (!binding.Clip || binding.JointTracks[joint] < 0)
+                return false;
+            const auto& track = binding.Clip->Tracks[binding.JointTracks[joint]];
+            return track.Translation.Interpolation == TrackInterpolation::Step ||
+                   track.Rotation.Interpolation == TrackInterpolation::Step;
+        }
+
+        // Both packed and authored tracks expose their logical key times. Stop at the next
+        // change of velocity in playback order, including the seam of a looping state.
+        double
+        RootInterval(const BoundAnimationClip& clip, int32_t joint, double time, double rate, bool loop, double seconds)
+        {
+            if (!clip.Clip || clip.JointTracks[joint] < 0 || rate == 0 || seconds <= 0)
+                return seconds;
+            const auto&  track    = clip.Clip->Tracks[clip.JointTracks[joint]];
+            const double duration = clip.Clip->Duration;
+            if (loop)
+            {
+                time = AnimationSampleTime(time, duration, true);
+                if (rate < 0 && time == 0)
+                    time = duration;
+            }
+            const auto limit = [&](double key) {
+                const double dt = (key - time) / rate;
+                if (dt > 1e-12)
+                    seconds = std::min(seconds, dt);
+            };
+            limit(0);
+            limit(duration);
+            const auto keys = [&](const auto& channel) {
+                size_t first = 0, last = channel.KeyCount();
+                while (first < last)
+                {
+                    const size_t middle = first + (last - first) / 2;
+                    const double dt     = (channel.KeyTime(middle) - time) / rate;
+                    if (rate > 0 ? dt <= 1e-12 : dt > 1e-12)
+                        first = middle + 1;
+                    else
+                        last = middle;
+                }
+                if (rate > 0 && first < channel.KeyCount())
+                    limit(channel.KeyTime(first));
+                if (rate < 0 && first)
+                    limit(channel.KeyTime(first - 1));
+            };
+            keys(track.Translation);
+            keys(track.Rotation);
+            return seconds;
         }
     } // namespace
 
@@ -147,8 +209,6 @@ namespace Kans
         const auto& s = m_ActionStatus[l];
         if (!s.Playing)
             return 0;
-        const float in       = a.Data.BlendIn > 0 ? float(std::clamp(a.Age / a.Data.BlendIn, 0.0, 1.0)) : 1;
-        const float entering = a.HasFrozen ? glm::mix(a.FrozenWeight, 1.f, in) : in;
         if (a.Stopping)
             return a.StopDuration > 0 ? a.StopWeight * float(std::max(0.0, 1 - a.StopElapsed / a.StopDuration)) : 0;
         const double rate = a.Data.Speed * std::max(0.0, Speed);
@@ -156,7 +216,7 @@ namespace Kans
             a.Data.BlendOut > 0 ?
                 float(std::clamp(RemainingActionTime(a.Data, a.Section, s.Time, rate) / a.Data.BlendOut, 0.0, 1.0)) :
                 1;
-        return std::min(entering, out);
+        return std::min(EntryWeight(a), out);
     }
     void Animator::SampleAction(size_t l)
     {
@@ -390,162 +450,286 @@ namespace Kans
             reference = planar(reference);
         return JointTransform::FromMatrix(sample(time).Matrix() * glm::inverse(reference.Matrix()));
     }
-    void Animator::AdvanceAction(size_t l, double seconds, RootMotionDelta& base)
+    // A section boundary or root key can change velocity in either stream. Blend each
+    // interval before composing its displacement, so the same weights cover the same travel.
+    void Animator::AdvanceMotion(double seconds)
     {
-        auto& a        = m_Actions[l];
-        auto& s        = m_ActionStatus[l];
-        a.RootDelta    = {};
-        a.RootCoverage = 0;
-        if (!s.Playing || seconds < 0)
+        if (m_Root < 0)
             return;
-        const bool      root      = a.Data.RootMotion && m_Root >= 0;
-        const double    rate      = a.Data.Speed * std::max(0.0, Speed);
-        double          remaining = seconds, weightedTime = 0;
-        RootMotionDelta motion;
-        while (s.Playing)
+        const auto& state   = m_Status.front();
+        const auto& states  = m_Controller->Layers.front().States;
+        double      elapsed = 0;
+        do
         {
-            const auto   section        = a.Data.Sections[a.Section];
-            const double untilEnd       = !a.AtEnd && rate > 0 ? std::max(0.0, (section.End - s.Time) / rate) :
-                                                                 std::numeric_limits<double>::infinity();
-            const double untilActionEnd = RemainingActionTime(a.Data, a.Section, s.Time, rate);
-            if (!a.Stopping && untilActionEnd <= a.Data.BlendOut + 1e-12 && !s.BlendingOut)
-            {
-                s.BlendingOut = true;
-                ActionEvent(l, AnimationEventKind::ActionBlendingOut);
-            }
-            double step = std::min(remaining, untilEnd);
-            if (a.Stopping)
-                step = std::min(step, std::max(0.0, a.StopDuration - a.StopElapsed));
-            else if (untilActionEnd > a.Data.BlendOut + 1e-12)
-                step = std::min(step, untilActionEnd - a.Data.BlendOut);
-            if (a.Age < a.Data.BlendIn)
-                step = std::min(step, a.Data.BlendIn - a.Age);
-            // Split where entering and exiting linear ramps meet; root-motion integration stays step invariant.
-            if (!a.Stopping && a.Data.BlendOut > 0 && a.Data.BlendIn > a.Age)
-            {
-                const double startWeight = a.HasFrozen ? a.FrozenWeight : 0;
-                const double slope       = (1 - startWeight) / a.Data.BlendIn;
-                const double intersection =
-                    (untilActionEnd / a.Data.BlendOut - startWeight - slope * a.Age) / (slope + 1 / a.Data.BlendOut);
-                if (intersection > 1e-12)
-                    step = std::min(step, intersection);
-            }
-            const double from   = s.Time;
-            const float  before = ActionWeight(l);
-            if (!a.AtEnd)
-                s.Time = std::min(section.End, s.Time + step * rate);
-            a.Age += step;
-            if (a.Stopping)
-                a.StopElapsed += step;
-            const float  after  = ActionWeight(l);
-            const double weight = .5 * (before + after);
-            if (root)
-            {
-                weightedTime += step * weight;
-                const auto first = ActionRoot(l, from), last = ActionRoot(l, s.Time);
-                double     movingWeight = weight;
-                if (a.HasFrozen && a.Data.BlendIn > 0 && a.Age - step < a.Data.BlendIn)
+            double step        = seconds - elapsed;
+            bool   weighted    = state.Transitioning;
+            bool   forwardJump = false, reverseJump = false;
+            for (size_t l = 0; l < m_Actions.size(); ++l)
+                if (m_ActionStatus[l].Playing && m_Actions[l].Data.RootMotion && step > 0)
                 {
-                    // The interrupted pose is frozen; only the incoming stream moves the root.
-                    const double t     = std::clamp((a.Age - step * .5) / a.Data.BlendIn, 0.0, 1.0);
-                    const double total = glm::mix(double(a.FrozenWeight), 1.0, t);
-                    if (total > 0)
-                        movingWeight *= t / total;
+                    step     = ActionInterval(l, step);
+                    weighted = true;
+                    forwardJump |= HasSteppedRoot(m_Actions[l].Binding, m_Root);
                 }
-                const auto rotation = glm::normalize(glm::inverse(first.Rotation) * last.Rotation);
-                motion.Translation += motion.Rotation *
-                                      (glm::inverse(first.Rotation) * (last.Translation - first.Translation)) *
-                                      float(movingWeight);
-                motion.Rotation =
-                    glm::normalize(motion.Rotation *
-                                   BlendAnimationRotations(glm::quat(1, 0, 0, 0), rotation, float(movingWeight), true));
+
+            if (weighted && step > 0)
+            {
+                // Blend-tree children share normalized phase, including clips of different lengths.
+                auto limitState = [&](uint32_t index, double time) {
+                    const auto&  source   = states[index];
+                    const double duration = Duration(source.Motion);
+                    if (duration <= 0)
+                        return;
+                    auto limitMotion = [&](auto&& self, uint32_t motion) -> void {
+                        const auto& binding = m_Clips[motion];
+                        if (binding.Clip)
+                        {
+                            const double scale = binding.Clip->Duration / duration;
+                            const double rate  = Speed * source.Speed * scale;
+                            if (HasSteppedRoot(binding, m_Root))
+                            {
+                                forwardJump |= rate > 0;
+                                reverseJump |= rate < 0;
+                            }
+                            step =
+                                RootInterval(binding, m_Root, time * scale + elapsed * rate, rate, source.Loop, step);
+                        }
+                        else
+                            for (const auto& child : m_Controller->Motions[motion].Children)
+                                self(self, child.Motion);
+                    };
+                    limitMotion(limitMotion, source.Motion);
+                };
+                if (!m_Work.front().UseFrozen)
+                    limitState(state.State, state.Time);
+                if (state.Transitioning)
+                    limitState(state.Target, state.TargetTime);
             }
-            struct Crossing
-            {
-                const AnimationEvent* Event;
-                AnimationEventKind    Kind;
-            };
-            std::vector<Crossing> events;
-            auto                  collect = [&](const auto& stream, AnimationEventKind kind) {
-                for (const auto& event : stream)
-                    if ((event.Time > from || (a.Entered && event.Time == from)) && event.Time <= s.Time)
-                        events.push_back({&event, kind});
-            };
-            if (!a.AtEnd)
-            {
-                collect(a.Binding.Clip->Events, AnimationEventKind::Clip);
-                collect(a.Data.Events, AnimationEventKind::Action);
-                std::stable_sort(events.begin(), events.end(), [](const auto& x, const auto& y) {
-                    return x.Event->Time < y.Event->Time;
-                });
-                for (const auto& event : events)
-                    ActionEvent(l, event.Kind, event.Event);
-                a.Entered = false;
-            }
-            remaining = std::max(0.0, remaining - step);
-            if (!a.Stopping && !s.BlendingOut &&
-                RemainingActionTime(a.Data, a.Section, s.Time, rate) <= a.Data.BlendOut + 1e-12)
-            {
-                s.BlendingOut = true;
-                ActionEvent(l, AnimationEventKind::ActionBlendingOut);
-            }
-            if (a.Stopping && a.StopElapsed >= a.StopDuration - 1e-12)
-            {
-                FinishAction(l);
-                break;
-            }
-            if (!a.AtEnd && s.Time >= section.End - 1e-12)
-            {
-                s.Time = section.End;
-                if (a.Stopping)
-                    a.AtEnd = true;
-                else if (section.Next.empty())
+
+            if (elapsed < seconds && elapsed + step <= elapsed)
+                throw std::overflow_error("Root motion interval is too short to advance");
+            // A STEP key contributes at the instant it changes. Keep the opening jump
+            // (reverse playback), continuous travel and closing jump separate through every layer.
+            using Parts         = std::array<RootMotionDelta, 3>;
+            const size_t first  = reverseJump ? 0 : 1;
+            const size_t last   = forwardJump ? 2 : 1;
+            auto         sample = [&](uint32_t index, double time) {
+                Parts        parts {};
+                const double rate = Speed * states[index].Speed;
+                const double from = time + elapsed * rate, to = time + (elapsed + step) * rate;
+                if (to > from && forwardJump)
                 {
-                    if (!s.BlendingOut)
-                    {
-                        s.BlendingOut = true;
-                        ActionEvent(l, AnimationEventKind::ActionBlendingOut);
-                    }
-                    FinishAction(l);
-                    break;
+                    const double edge = std::nextafter(to, from);
+                    parts[1]          = StateRootDelta(0, index, from, edge);
+                    parts[2]          = StateRootDelta(0, index, edge, to);
+                }
+                else if (to < from && reverseJump)
+                {
+                    const double edge = std::nextafter(from, to);
+                    parts[0]          = StateRootDelta(0, index, from, edge);
+                    parts[1]          = StateRootDelta(0, index, edge, to);
                 }
                 else
+                    parts[1] = StateRootDelta(0, index, from, to);
+                return parts;
+            };
+            auto delta = m_Work.front().UseFrozen ? Parts {} : sample(state.State, state.Time);
+            if (state.Transitioning)
+            {
+                const auto target = sample(state.Target, state.TargetTime);
+                for (size_t i = first; i <= last; ++i)
                 {
-                    for (size_t i = 0; i < a.Data.Sections.size(); ++i)
-                        if (a.Data.Sections[i].Name == section.Next)
-                        {
-                            if (a.Data.Sections[i].Start != section.End)
-                                ++DiscontinuityVersion;
-                            a.Section = i;
-                            s.Section = section.Next;
-                            s.Time    = a.Data.Sections[i].Start;
-                            ++a.Cycle;
-                            a.Entered = true;
-                            ActionEvent(l, AnimationEventKind::SectionChanged);
-                            break;
-                        }
+                    auto fade = state;
+                    fade.FadeElapsed += std::abs(elapsed + step * (.5 * i));
+                    const float weight   = fade.CrossfadeWeight();
+                    delta[i].Translation = glm::mix(delta[i].Translation, target[i].Translation, weight);
+                    delta[i].Rotation    = BlendAnimationRotations(delta[i].Rotation, target[i].Rotation, weight, true);
                 }
             }
-            if (remaining <= 0)
-                break;
-        }
-        s.Weight = ActionWeight(l);
-        if (root && seconds > 0)
-        {
-            a.RootDelta    = motion;
-            a.RootCoverage = float(weightedTime / seconds);
-            if (m_Controller->Layers[l].Mode == AnimationLayerMode::Override)
+            const glm::quat identity(1, 0, 0, 0);
+            for (size_t l = 0; l < m_Actions.size(); ++l)
             {
-                const float keep = float(1 - weightedTime / seconds);
-                base.Translation = base.Translation * keep + motion.Translation;
-                base.Rotation    = glm::normalize(
-                    BlendAnimationRotations(glm::quat(1, 0, 0, 0), base.Rotation, keep, true) * motion.Rotation);
+                const auto& a      = m_Actions[l];
+                const auto& status = m_ActionStatus[l];
+                const float mask   = m_Work[l].Weight * m_Work[l].Mask[m_Root];
+                if (status.Playing && a.Data.RootMotion && step >= 0)
+                {
+                    Parts       motion {};
+                    const float before = ActionWeight(l);
+                    AdvanceAction(l, step, motion[1]);
+                    // A hard stop clears the status after sampling the final displacement.
+                    const float after = status.Playing                    ? status.Weight :
+                                        a.Stopping || a.Data.BlendOut > 0 ? 0.f :
+                                                                            EntryWeight(a);
+                    if (forwardJump && HasSteppedRoot(a.Binding, m_Root))
+                    {
+                        const auto& track = a.Binding.Clip->Tracks[a.Binding.JointTracks[m_Root]];
+                        if (track.Translation.Interpolation == TrackInterpolation::Step)
+                            std::swap(motion[1].Translation, motion[2].Translation);
+                        if (track.Rotation.Interpolation == TrackInterpolation::Step)
+                            std::swap(motion[1].Rotation, motion[2].Rotation);
+                    }
+                    for (size_t i = first; i <= last; ++i)
+                    {
+                        const float weight = glm::mix(before, after, float(i) * .5f) * (l == 0 ? 1.f : mask);
+                        if (m_Controller->Layers[l].Mode == AnimationLayerMode::Override)
+                        {
+                            delta[i].Translation *= 1 - weight;
+                            delta[i].Rotation = BlendAnimationRotations(identity, delta[i].Rotation, 1 - weight, true);
+                        }
+                        float moving = weight;
+                        if (a.HasFrozen && a.Data.BlendIn > 0 && a.Age - step < a.Data.BlendIn)
+                        {
+                            // Only the incoming stream moves the root.
+                            const double age   = a.Age - step * (1 - .5 * i);
+                            const float  t     = float(std::clamp(age / a.Data.BlendIn, 0.0, 1.0));
+                            const float  total = glm::mix(a.FrozenWeight, 1.f, t);
+                            if (total > 0)
+                                moving *= t / total;
+                        }
+                        delta[i].Translation += motion[i].Translation * moving;
+                        delta[i].Rotation = glm::normalize(
+                            delta[i].Rotation * BlendAnimationRotations(identity, motion[i].Rotation, moving, true));
+                    }
+                }
+                if (l == 0)
+                    for (size_t i = first; i <= last; ++i)
+                    {
+                        delta[i].Translation *= mask;
+                        delta[i].Rotation = BlendAnimationRotations(identity, delta[i].Rotation, mask, true);
+                    }
+            }
+            for (size_t i = first; i <= last; ++i)
+            {
+                m_RootDelta.Translation += m_RootDelta.Rotation * delta[i].Translation;
+                m_RootDelta.Rotation = glm::normalize(m_RootDelta.Rotation * delta[i].Rotation);
+            }
+            elapsed += step;
+        } while (elapsed < seconds);
+    }
+    double Animator::ActionInterval(size_t l, double remaining) const
+    {
+        const auto&  a              = m_Actions[l];
+        const auto&  s              = m_ActionStatus[l];
+        const double rate           = a.Data.Speed * std::max(0.0, Speed);
+        const auto&  section        = a.Data.Sections[a.Section];
+        const double untilEnd       = !a.AtEnd && rate > 0 ? std::max(0.0, (section.End - s.Time) / rate) :
+                                                             std::numeric_limits<double>::infinity();
+        const double untilActionEnd = RemainingActionTime(a.Data, a.Section, s.Time, rate);
+        double       step           = std::min(remaining, untilEnd);
+        if (a.Stopping)
+            step = std::min(step, std::max(0.0, a.StopDuration - a.StopElapsed));
+        else if (untilActionEnd > a.Data.BlendOut + 1e-12)
+            step = std::min(step, untilActionEnd - a.Data.BlendOut);
+        if (a.Age < a.Data.BlendIn)
+            step = std::min(step, a.Data.BlendIn - a.Age);
+        // Split where entering and exiting linear ramps meet.
+        if (!a.Stopping && a.Data.BlendOut > 0 && a.Data.BlendIn > a.Age)
+        {
+            const double startWeight = a.HasFrozen ? a.FrozenWeight : 0;
+            const double slope       = (1 - startWeight) / a.Data.BlendIn;
+            const double intersection =
+                (untilActionEnd / a.Data.BlendOut - startWeight - slope * a.Age) / (slope + 1 / a.Data.BlendOut);
+            if (intersection > 1e-12)
+                step = std::min(step, intersection);
+        }
+        if (a.Data.RootMotion && m_Root >= 0 && !a.AtEnd)
+            step = RootInterval(a.Binding, m_Root, s.Time, rate, false, step);
+        return step;
+    }
+    void Animator::AdvanceAction(size_t l, double step, RootMotionDelta& motion)
+    {
+        auto&        a       = m_Actions[l];
+        auto&        s       = m_ActionStatus[l];
+        const double rate    = a.Data.Speed * std::max(0.0, Speed);
+        const auto&  section = a.Data.Sections[a.Section];
+        if (!a.Stopping && !s.BlendingOut &&
+            RemainingActionTime(a.Data, a.Section, s.Time, rate) <= a.Data.BlendOut + 1e-12)
+        {
+            s.BlendingOut = true;
+            ActionEvent(l, AnimationEventKind::ActionBlendingOut);
+        }
+        const double from = s.Time;
+        if (!a.AtEnd)
+        {
+            s.Time += step * rate;
+            if (s.Time >= section.End - 1e-12)
+                s.Time = section.End;
+        }
+        a.Age += step;
+        if (a.Stopping)
+            a.StopElapsed += step;
+        if (a.Data.RootMotion && m_Root >= 0 && step > 0)
+        {
+            const auto first = ActionRoot(l, from), last = ActionRoot(l, s.Time);
+            const auto inverse = glm::inverse(first.Rotation);
+            motion.Translation = inverse * (last.Translation - first.Translation);
+            motion.Rotation    = glm::normalize(inverse * last.Rotation);
+        }
+        struct Crossing
+        {
+            const AnimationEvent* Event;
+            AnimationEventKind    Kind;
+        };
+        std::vector<Crossing> events;
+        auto                  collect = [&](const auto& stream, AnimationEventKind kind) {
+            for (const auto& event : stream)
+                if ((event.Time > from || (a.Entered && event.Time == from)) && event.Time <= s.Time)
+                    events.push_back({&event, kind});
+        };
+        if (!a.AtEnd)
+        {
+            collect(a.Binding.Clip->Events, AnimationEventKind::Clip);
+            collect(a.Data.Events, AnimationEventKind::Action);
+            std::stable_sort(events.begin(), events.end(), [](const auto& x, const auto& y) {
+                return x.Event->Time < y.Event->Time;
+            });
+            for (const auto& event : events)
+                ActionEvent(l, event.Kind, event.Event);
+            a.Entered = false;
+        }
+        if (!a.Stopping && !s.BlendingOut &&
+            RemainingActionTime(a.Data, a.Section, s.Time, rate) <= a.Data.BlendOut + 1e-12)
+        {
+            s.BlendingOut = true;
+            ActionEvent(l, AnimationEventKind::ActionBlendingOut);
+        }
+        if (a.Stopping && a.StopElapsed >= a.StopDuration - 1e-12)
+        {
+            FinishAction(l);
+            return;
+        }
+        if (!a.AtEnd && s.Time == section.End)
+        {
+            if (a.Stopping)
+                a.AtEnd = true;
+            else if (section.Next.empty())
+            {
+                if (!s.BlendingOut)
+                {
+                    s.BlendingOut = true;
+                    ActionEvent(l, AnimationEventKind::ActionBlendingOut);
+                }
+                FinishAction(l);
+                return;
             }
             else
             {
-                base.Translation += motion.Translation;
-                base.Rotation = glm::normalize(base.Rotation * motion.Rotation);
+                for (size_t i = 0; i < a.Data.Sections.size(); ++i)
+                    if (a.Data.Sections[i].Name == section.Next)
+                    {
+                        a.Entered = a.Data.Sections[i].Start != section.End;
+                        if (a.Entered)
+                            ++DiscontinuityVersion;
+                        a.Section = i;
+                        s.Section = section.Next;
+                        s.Time    = a.Data.Sections[i].Start;
+                        ++a.Cycle;
+                        ActionEvent(l, AnimationEventKind::SectionChanged);
+                        break;
+                    }
             }
         }
+        s.Weight = ActionWeight(l);
     }
 } // namespace Kans

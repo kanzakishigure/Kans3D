@@ -56,6 +56,9 @@ namespace Kans::Physics
     {
         glm::vec3 Position {0}, Scale {1};
         glm::quat Rotation {1, 0, 0, 0};
+        // GLM moves a reflection into the signs of all three axes. Keep dimensions positive.
+        bool      Reflected = false;
+        glm::vec3 SignedScale() const { return Reflected ? -Scale : Scale; }
     };
     WorldShape TransformShape(const ShapeOffset&, const glm::mat4& world);
     // Absolute world scale: sphere uses max(X,Y,Z); capsule uses max of the

@@ -582,7 +582,8 @@ namespace Kans
                     [&](const auto& event) { a.Events.push_back(event); },
                     [this, &root](const auto& delta) {
                         auto& animator = root.GetComponent<AnimatorComponent>();
-                        if (!animator.ApplyRootMotion)
+                        if (!animator.ApplyRootMotion ||
+                            (delta.Translation == glm::vec3(0) && delta.Rotation == glm::quat(1, 0, 0, 0)))
                             return;
                         const auto matrix          = root.GetComponent<TransformComponent>().GetTransform() *
                                                      glm::translate(glm::mat4(1), delta.Translation) *
@@ -596,6 +597,7 @@ namespace Kans
                         transform.ImportedPosition = transform.Position;
                         transform.ImportedRotation = transform.Rotation;
                         transform.ImportedScale    = transform.Scale;
+                        OnPhysicsTransformChanged(m_Registry, root);
                         animator.Player->SetIKWorldTransform(GetWorldTransform(root));
                     });
             // Keep the Advance event sink within std::function's inline storage (one capture).

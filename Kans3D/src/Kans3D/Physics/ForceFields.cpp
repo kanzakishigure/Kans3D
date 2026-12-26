@@ -29,7 +29,7 @@ namespace Kans
     } // namespace
     namespace
     {
-        float Attenuation(FieldFalloff mode, float d, const std::array<float, 8>& curve = {})
+        float Attenuation(FieldFalloff mode, float d, const std::array<float, 8>& curve)
         {
             switch (mode)
             {
@@ -171,6 +171,8 @@ namespace Kans
         if (distance > Radius)
             return {};
         auto v = Radial ? Unit(position - (Position - glm::vec3(0, UpwardsModifier, 0))) * Impulse.x : Impulse;
-        return v * Attenuation(Falloff, distance / Radius);
+        // Explosions expose the mode but have no authored samples.
+        static const auto curve = ForceFieldComponent {}.FalloffCurve;
+        return v * Attenuation(Falloff, distance / Radius, curve);
     }
 } // namespace Kans

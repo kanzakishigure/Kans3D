@@ -1210,7 +1210,17 @@ namespace Kans
         const Entity    parent = GetParent(entity);
         const glm::mat4 local  = parent ? glm::inverse(GetWorldTransform(parent)) * world : world;
         entity.PatchComponent<TransformComponent>([&](auto& transform) {
-            Math::DecomposeTransform(local, transform.Position, transform.Rotation, transform.Scale);
+            // The TRS fields must still describe the reflection after a position edit
+            // invalidates the exact matrix. Keep it on the authored axes when possible.
+            glm::vec3 signs(1);
+            if (glm::determinant(glm::mat3(local)) < 0)
+            {
+                signs = glm::sign(transform.Scale);
+                if (signs.x * signs.y * signs.z != -1)
+                    signs = {-1, 1, 1};
+            }
+            Math::DecomposeTransform(glm::scale(local, signs), transform.Position, transform.Rotation, transform.Scale);
+            transform.Scale *= signs;
             // The existing matrix override is general local-transform storage despite
             // its historical Imported* names. It also preserves shear from inverse-parent
             // multiplication. Editing a TRS field invalidates the override in GetTransform().

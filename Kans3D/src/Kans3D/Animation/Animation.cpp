@@ -792,21 +792,57 @@ namespace Kans
         }
         return true;
     }
-    bool
-    Animator::Exit(const AnimationTransition& transition, size_t layer, uint32_t state, double from, double to) const
+    const AnimationTransition* Animator::NextTransition(size_t index, double& seconds) const
     {
-        if (!transition.ExitTime)
-            return true;
-        const double duration = Duration(m_Controller->Layers[layer].States[state].Motion);
-        if (duration <= 0)
-            return true;
-        from /= duration;
-        to /= duration;
-        const auto exit = *transition.ExitTime;
-        if (exit >= 1 || !m_Controller->Layers[layer].States[state].Loop)
-            return to >= from ? from <= exit && exit <= to : to <= exit && exit <= from;
-        const double crossing = to >= from ? std::floor(from - exit) + 1 + exit : std::ceil(from - exit) - 1 + exit;
-        return to >= from ? crossing <= to : crossing >= to;
+        const auto& layer = m_Controller->Layers[index];
+        const auto& s     = m_Status[index];
+        if (s.Transitioning && s.Interruption == AnimationInterruption::None)
+            return nullptr;
+
+        const AnimationTransition* chosen   = nullptr;
+        double                     fraction = 1;
+        for (const auto& t : layer.Transitions)
+        {
+            const bool source =
+                t.Source == -1 || (uint32_t(t.Source) == s.State &&
+                                   (!s.Transitioning || s.Interruption != AnimationInterruption::Destination));
+            const bool destination =
+                s.Transitioning && uint32_t(t.Source) == s.Target && s.Interruption != AnimationInterruption::Source;
+            if (!source && !destination)
+                continue;
+            if ((!t.CanTransitionToSelf && t.Target == (s.Transitioning ? s.Target : s.State)) || !Conditions(t))
+                continue;
+
+            double delay = 0;
+            if (t.ExitTime)
+            {
+                const auto&  state    = layer.States[source ? s.State : s.Target];
+                const double duration = Duration(state.Motion);
+                if (duration > 0)
+                {
+                    const double time    = source ? s.Time : s.TargetTime;
+                    const double advance = seconds * Speed * state.Speed;
+                    const double from = time / duration, to = (time + advance) / duration;
+                    double       crossing = *t.ExitTime;
+                    if (state.Loop && crossing < 1)
+                        crossing += advance < 0 ? std::ceil(from - crossing) - 1 : std::floor(from - crossing) + 1;
+                    if (advance < 0 ? crossing > from || crossing < to : crossing < from || crossing > to)
+                        continue;
+                    if (advance != 0)
+                        delay = std::clamp((crossing * duration - time) / advance, 0., 1.);
+                }
+            }
+            // A shorter update would reach the earliest exit first. Break ties by any-state, then list order.
+            if (!chosen || delay < fraction || (delay == fraction && t.Source == -1 && chosen->Source != -1))
+            {
+                chosen   = &t;
+                fraction = delay;
+                if (fraction == 0 && t.Source == -1)
+                    break;
+            }
+        }
+        seconds *= fraction;
+        return chosen;
     }
     void Animator::Consume(const AnimationTransition& transition)
     {
@@ -841,68 +877,19 @@ namespace Kans
 
         if (!IsPrepared() || !std::isfinite(seconds) || !std::isfinite(Speed))
             return;
-        const double dt = seconds * Speed;
-        m_RootDelta     = {};
+        const size_t queued = m_ActionEvents.size();
+        m_RootDelta         = {};
         for (size_t l = 0; l < m_Status.size(); ++l)
         {
             auto&       s     = m_Status[l];
             auto&       work  = m_Work[l];
             const auto& layer = m_Controller->Layers[l];
-            work.RootDelta    = {};
-            // One transition per layer per update. Any-state has priority and obeys the active transition's
-            // interruption rule.
-            const auto                 permission      = s.Transitioning ? s.Interruption : AnimationInterruption::Both;
-            const AnimationTransition* chosen          = nullptr;
-            double                     transitionDelay = 0;
-            for (int pass = 0; pass < 2 && !chosen; ++pass)
-                for (const auto& t : layer.Transitions)
-                {
-                    if ((t.Source == -1) != (pass == 0) ||
-                        (s.Transitioning && permission == AnimationInterruption::None))
-                        continue;
-                    uint32_t origin = s.State;
-                    double   time   = s.Time;
-                    if (t.Source >= 0)
-                    {
-                        if (uint32_t(t.Source) == s.State &&
-                            (!s.Transitioning || permission == AnimationInterruption::Source ||
-                             permission == AnimationInterruption::Both))
-                        {
-                        }
-                        else if (s.Transitioning && uint32_t(t.Source) == s.Target &&
-                                 (permission == AnimationInterruption::Destination ||
-                                  permission == AnimationInterruption::Both))
-                        {
-                            origin = s.Target;
-                            time   = s.TargetTime;
-                        }
-                        else
-                            continue;
-                    }
-                    if ((!t.CanTransitionToSelf && t.Target == (s.Transitioning ? s.Target : s.State)) ||
-                        !Conditions(t) || !Exit(t, l, origin, time, time + dt * layer.States[origin].Speed))
-                        continue;
-                    chosen = &t;
-                    if (t.ExitTime)
-                    {
-                        const double duration = Duration(layer.States[origin].Motion);
-                        const double advance  = dt * layer.States[origin].Speed;
-                        if (duration > 0 && advance != 0)
-                        {
-                            const double from = time / duration, exit = *t.ExitTime;
-                            const double crossing = exit >= 1 || !layer.States[origin].Loop ? exit :
-                                                    advance > 0 ? std::floor(from - exit) + 1 + exit :
-                                                                  std::ceil(from - exit) - 1 + exit;
-                            transitionDelay       = std::clamp((crossing * duration - time) / advance, 0.0, 1.0);
-                        }
-                    }
-                    break;
-                }
-            auto step = [&](double frameSeconds) {
+            auto        step  = [&](double frameSeconds) {
+                if (l == 0)
+                    AdvanceMotion(frameSeconds);
                 const double advance = frameSeconds * Speed;
                 const double old     = s.Time;
                 s.Time += advance * layer.States[s.State].Speed;
-                auto delta = work.UseFrozen ? RootMotionDelta {} : StateRootDelta(l, s.State, old, s.Time);
                 if (!s.Transitioning)
                 {
                     if (sink)
@@ -915,11 +902,6 @@ namespace Kans
                     const double elapsed = s.FadeElapsed;
                     const float  before  = s.CrossfadeWeight();
                     s.FadeElapsed += std::abs(frameSeconds);
-                    const float after       = s.CrossfadeWeight();
-                    const float weight      = .5f * (before + after);
-                    const auto  targetDelta = StateRootDelta(l, s.Target, previousTarget, s.TargetTime);
-                    delta.Translation       = glm::mix(delta.Translation, targetDelta.Translation, weight);
-                    delta.Rotation = BlendAnimationRotations(delta.Rotation, targetDelta.Rotation, weight, true);
                     if (sink)
                     {
                         // Dominant stream policy. Split at the exact half-fade crossing so changing
@@ -945,68 +927,54 @@ namespace Kans
                         work.UseFrozen  = false;
                     }
                 }
-                work.RootDelta.Translation += work.RootDelta.Rotation * delta.Translation;
-                work.RootDelta.Rotation = glm::normalize(work.RootDelta.Rotation * delta.Rotation);
-                if (l == 0)
-                {
-                    const float weight = work.Weight * (m_Root >= 0 ? work.Mask[m_Root] : 0);
-                    m_RootDelta.Translation += m_RootDelta.Rotation * (delta.Translation * weight);
-                    m_RootDelta.Rotation =
-                        glm::normalize(m_RootDelta.Rotation *
-                                       BlendAnimationRotations(glm::quat(1, 0, 0, 0), delta.Rotation, weight, true));
-                }
             };
-            auto advance = [&](double frameSeconds) {
-                if (s.Transitioning && std::abs(frameSeconds) > s.FadeDuration - s.FadeElapsed)
+            double remaining = seconds;
+            size_t immediate = 0;
+            for (;;)
+            {
+                // A completed fade changes which exits may fire, even if no transition interrupts it.
+                const bool  endsFade = s.Transitioning && std::abs(remaining) >= s.FadeDuration - s.FadeElapsed;
+                double      elapsed  = endsFade ? std::copysign(s.FadeDuration - s.FadeElapsed, remaining) : remaining;
+                const auto* chosen   = immediate < layer.Transitions.size() ? NextTransition(l, elapsed) : nullptr;
+                if (elapsed != 0 || (!chosen && (endsFade || seconds == 0)))
+                    step(elapsed);
+                if (!chosen && !endsFade)
+                    break;
+
+                // More instantaneous jumps than edges must repeat an edge. Spend the remaining time
+                // in the current state instead of spinning. Timed cycles can repeat as often as needed.
+                const double rest = remaining - elapsed;
+                immediate         = rest == remaining ? immediate + 1 : 0;
+                remaining         = rest;
+                if (chosen)
                 {
-                    const double untilComplete =
-                        std::copysign(std::max(0.0, s.FadeDuration - s.FadeElapsed), frameSeconds);
-                    step(untilComplete);
-                    step(frameSeconds - untilComplete);
+                    CrossFade(l, chosen->Target, chosen->Duration);
+                    s.Interruption = chosen->Interruption;
+                    Consume(*chosen);
                 }
-                else
-                    step(frameSeconds);
-            };
-            if (chosen)
-            {
-                advance(seconds * transitionDelay);
-                CrossFade(l, chosen->Target, chosen->Duration);
-                s.Interruption = chosen->Interruption;
-                Consume(*chosen);
-                advance(seconds * (1 - transitionDelay));
-            }
-            else
-                advance(seconds);
-        }
-        for (size_t l = 0; l < m_Status.size(); ++l)
-        {
-            auto       delta      = m_Work[l].RootDelta;
-            const bool actionRoot = m_Root >= 0 && m_ActionStatus[l].Playing && m_Actions[l].Data.RootMotion;
-            AdvanceAction(l, seconds, delta);
-            if (!actionRoot)
-                continue;
-            const float maskWeight = m_Work[l].Weight * m_Work[l].Mask[m_Root];
-            if (l == 0)
-            {
-                m_RootDelta.Translation = delta.Translation * maskWeight;
-                m_RootDelta.Rotation = BlendAnimationRotations(glm::quat(1, 0, 0, 0), delta.Rotation, maskWeight, true);
-            }
-            else
-            {
-                const auto& action   = m_Actions[l];
-                const float coverage = maskWeight * action.RootCoverage;
-                if (m_Controller->Layers[l].Mode == AnimationLayerMode::Override)
-                {
-                    m_RootDelta.Translation *= 1 - coverage;
-                    m_RootDelta.Rotation =
-                        BlendAnimationRotations(glm::quat(1, 0, 0, 0), m_RootDelta.Rotation, 1 - coverage, true);
-                }
-                m_RootDelta.Translation += action.RootDelta.Translation * maskWeight;
-                m_RootDelta.Rotation = glm::normalize(
-                    m_RootDelta.Rotation *
-                    BlendAnimationRotations(glm::quat(1, 0, 0, 0), action.RootDelta.Rotation, maskWeight, true));
             }
         }
+        // Slots without root motion advance independently of the base state's subdivisions.
+        for (size_t l = 0; l < m_Actions.size(); ++l)
+            if (seconds >= 0 && (m_Root < 0 || !m_Actions[l].Data.RootMotion))
+            {
+                double remaining = seconds;
+                while (m_ActionStatus[l].Playing)
+                {
+                    const double step = ActionInterval(l, remaining);
+                    if (remaining > 0 && remaining - step >= remaining)
+                        throw std::overflow_error("Action interval is too short to advance");
+                    AdvanceAction(l, step, m_RootDelta);
+                    if (step >= remaining)
+                        break;
+                    remaining -= step;
+                }
+            }
+        // Preserve the original queue order, followed by this update's crossings in layer order.
+        if (m_Root >= 0 && m_Actions.size() > 1 && m_ActionEvents.size() > queued)
+            std::stable_sort(m_ActionEvents.begin() + queued, m_ActionEvents.end(), [](const auto& a, const auto& b) {
+                return a.Layer < b.Layer;
+            });
         auto actionEvents = std::move(m_ActionEvents);
         m_ActionEvents.clear();
         if (sink)

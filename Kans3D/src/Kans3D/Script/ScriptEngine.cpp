@@ -544,12 +544,8 @@ namespace Kans
                                         uint64_t(reverse ? c.ColliderA : c.ColliderB)});
                     const auto& bone      = reverse ? c.BoneB : c.BoneA;
                     const auto& otherBone = reverse ? c.BoneA : c.BoneB;
-                    std::memcpy(contacts.back().BoneName,
-                                bone.data(),
-                                std::min(bone.size(), sizeof(contacts.back().BoneName) - 1));
-                    std::memcpy(contacts.back().OtherBoneName,
-                                otherBone.data(),
-                                std::min(otherBone.size(), sizeof(contacts.back().OtherBoneName) - 1));
+                    Scripting::CopyPhysicsBoneName(contacts.back().BoneName, bone);
+                    Scripting::CopyPhysicsBoneName(contacts.back().OtherBoneName, otherBone);
                 }
                 Scripting::PhysicsEventData data;
                 data.Other         = other;

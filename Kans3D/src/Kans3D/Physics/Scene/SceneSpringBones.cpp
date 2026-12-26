@@ -39,9 +39,8 @@ namespace Kans
             Entity             BoneEntity;
             glm::mat4          OldLocal {1}, Local {1}, World {1};
             glm::vec3          Tail {0, 1, 0};
-            float              Coordinate          = 0;
-            bool               Written             = false;
-            uint64_t           LastImpulseSequence = 0;
+            float              Coordinate = 0;
+            bool               Written    = false;
         };
         struct Chain
         {
@@ -506,9 +505,11 @@ namespace Kans
             }
             r.Colliders.resize(colliderCount);
             const double step = 1. / std::clamp(c.SubstepRate, 1.f, 1000.f);
+            const auto&  impulses = snapshot.Fields.GetImpulses();
             if (reset)
             {
                 r.Clock.Reset();
+                r.LastImpulseSequence = impulses.empty() ? 0 : impulses.back().Sequence;
                 r.OldCenter = r.Center;
                 for (auto& chain : r.Chains)
                 {
@@ -528,9 +529,28 @@ namespace Kans
                     col.Old = col.Current;
             }
             const double   oldRemainder = r.Clock.Remainder;
+            const double   dropped      = r.Clock.DroppedTime;
             const double   frame        = std::isfinite(seconds) && seconds > 0 ? seconds : 0;
             const uint32_t steps = (reset || paused) ? 0 : r.Clock.Accumulate(frame, step, std::max(1u, c.MaxSubsteps));
+            if (r.Clock.DroppedTime > dropped)
+                ReportSecondaryDrop(owner, r.Clock.DroppedTime - dropped, c.SubstepRate);
             auto           inverseCenter = glm::inverse(r.Center);
+            // The next physics tick can replace these impulses before the next spring step.
+            // Store each kick in the Verlet velocity without moving the rendered pose.
+            if (!paused && !reset)
+                for (const auto& impulse : impulses)
+                {
+                    if (impulse.Sequence && impulse.Sequence <= r.LastImpulseSequence)
+                        continue;
+                    for (auto& chain : r.Chains)
+                        for (auto& n : chain.Nodes)
+                        {
+                            const auto point = glm::vec3(r.Center * glm::vec4(n.Tip, 1));
+                            n.PreviousTip -= glm::mat3(inverseCenter) *
+                                             impulse.Sample(point, 0, FieldSystem::SpringBones) * float(step);
+                        }
+                    r.LastImpulseSequence = std::max(r.LastImpulseSequence, impulse.Sequence);
+                }
             for (uint32_t s = 0; s < steps; ++s)
             {
                 const float t = frame > 0 ? float(std::clamp(((s + 1) * step - oldRemainder) / frame, 0., 1.)) : 1;
@@ -582,13 +602,6 @@ namespace Kans
                                                    FieldSystem::SpringBones);
                         auto acceleration = glm::mat3(inverseCenter) *
                                             (gravity + c.WindScale * sample.Wind + sample.Acceleration + sample.Force);
-                        for (const auto& impulse : snapshot.Fields.GetImpulses())
-                            if (!impulse.Sequence || impulse.Sequence > n.LastImpulseSequence)
-                            {
-                                previous -= glm::mat3(inverseCenter) *
-                                            impulse.Sample(worldTip, 0, FieldSystem::SpringBones) * float(step);
-                                n.LastImpulseSequence = std::max(n.LastImpulseSequence, impulse.Sequence);
-                            }
                         const float stiffness = std::max(
                             0.f, Sample(setting.StiffnessCurve, u, setting.Stiffness) * setting.StiffnessMultiplier);
                         auto        candidate = tip + (tip - previous) * std::pow(1 - drag, float(step * 60)) +
@@ -653,6 +666,8 @@ namespace Kans
             for (auto& chain : r.Chains)
                 for (auto& n : chain.Nodes)
                 {
+                    if (m_PhysicsSingleStep)
+                        n.PreviousRotation = n.Rotation;
                     // Keep the last rendered pose while paused, including a single step rendered at alpha=1.
                     if (!paused || reset)
                         n.RenderRotation = glm::slerp(n.PreviousRotation, n.Rotation, alpha);

@@ -305,7 +305,8 @@ void UpdateVehicles(float dt)
         old.Throttle = old.Brake = old.Steer = old.Handbrake = 0;
         old.TargetGear                                       = 1;
         old.AutomaticGearbox                                 = true;
-        if (!owned || config != old || owned->Generation != it->second.Generation)
+        const bool rebuild = !owned || config != old || owned->Generation != it->second.Generation;
+        if (rebuild)
         {
             auto offsets         = owned ? owned->VisualOffsets : std::map<UUID, glm::quat>();
             owned                = std::make_unique<VehicleRuntime>();
@@ -426,6 +427,8 @@ void UpdateVehicles(float dt)
             read.AngularSpeed          = state.wheelRigidBody1dStates[j].rotationSpeed;
             v.Previous[j]              = v.Current[j];
             v.Current[j]               = actor->getCMassLocalPose() * state.wheelLocalPoses[j].localPose;
+            if (rebuild)
+                v.Previous[j] = v.Current[j];
             if (c.DriveModel == VehicleDriveModel::Direct)
                 v.State.TotalDriveTorque += sdk.mDirectDriveState.directDriveThrottleResponseStates[j];
         }
@@ -453,14 +456,15 @@ void UpdateVehicles(float dt)
         else
             ++it;
 }
-void WriteVehicles(float alpha)
+void WriteVehicles(float frameAlpha)
 {
     for (auto& [id, owned] : Vehicles)
     {
         auto& v    = *owned;
         auto  body = Bodies.find(id);
-        if (body == Bodies.end())
+        if (body == Bodies.end() || body->second.Generation != v.Generation)
             continue;
+        const float alpha   = body->second.InterpolationAlpha(frameAlpha);
         auto chassis = PxTransform(Px(glm::mix(Gl(body->second.Previous.p), Gl(body->second.Current.p), alpha)),
                                    Px(glm::slerp(Gl(body->second.Previous.q), Gl(body->second.Current.q), alpha)));
         for (size_t j = 0; j < v.Current.size(); ++j)

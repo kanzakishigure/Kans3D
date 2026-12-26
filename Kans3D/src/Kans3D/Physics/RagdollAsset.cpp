@@ -5,6 +5,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtx/quaternion.hpp>
 #include "Kans3D/Asset/Loader/Loader.h"
+#include "Kans3D/Script/ScriptInterop.h"
 #include "PhysicsSerialization.h"
 namespace Kans
 {
@@ -189,6 +190,7 @@ namespace Kans
         for (const auto& b : d.Bodies)
         {
             Check(!b.Bone.empty() && names.insert(b.Bone).second, "Duplicate/empty ragdoll bone");
+            Scripting::ValidatePhysicsBoneName(b.Bone);
             Check(!b.Shapes.empty() && std::isfinite(b.Mass) && b.Mass > 0 && std::isfinite(b.Density) &&
                       b.Density > 0 && b.LinearDamping >= 0 && b.AngularDamping >= 0 && (!b.Layer || *b.Layer < 32),
                   "Invalid ragdoll body properties");

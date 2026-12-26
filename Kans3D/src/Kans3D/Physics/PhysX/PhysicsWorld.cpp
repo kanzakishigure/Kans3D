@@ -164,6 +164,13 @@ namespace Kans
             glm::vec3          Scale {1};
             RigidBodyComponent Settings;
             bool               Explicit = false, HasTriangleMesh = false, ReconcileSleeping = false;
+            float              InterpolationAlpha(float alpha) const
+            {
+                return Settings.Type == RigidBodyType::Dynamic &&
+                               Settings.Interpolation == PhysicsInterpolation::Interpolate ?
+                           glm::clamp(alpha, 0.f, 1.f) :
+                           1.f;
+            }
         };
         Scene&                  Owner;
         PhysicsSettings         Settings;
@@ -234,11 +241,13 @@ namespace Kans
         PhysicsStatistics                 Stats;
         std::vector<std::string>          Errors;
         std::set<std::string>             Reported;
+        ErrorHandler                      OnError;
         double                            Time = 0;
         struct SharedMaterial
         {
             PxMaterial*      Material = nullptr;
             AcousticMaterial Acoustics;
+            bool             Loaded = false;
         };
         std::map<AssetID, SharedMaterial> Materials;
         // PhysX materials borrow these stable values for the lifetime of the world.
@@ -355,6 +364,8 @@ namespace Kans
                     if (e.Contacts.size() < Settings.MaxContactsPerPair)
                         e.Contacts.push_back(
                             {Gl(points[c].position), normal, impulse, points[c].separation, e.ColliderA, e.ColliderB});
+                    else
+                        ++e.DroppedContacts;
                 }
                 for (auto& point : e.Contacts)
                 {
@@ -448,19 +459,48 @@ namespace Kans
                 if (inserted)
                 {
                     e.Contacts.clear();
+                    e.DroppedContacts = 0;
                     e.TotalImpulse = {};
                 }
                 e.Colliders.emplace_back(pair.ColliderA, pair.ColliderB);
                 e.TotalImpulse += pair.TotalImpulse;
+                e.DroppedContacts += pair.DroppedContacts;
                 for (const auto& c : pair.Contacts)
                     if (e.Contacts.size() < Settings.MaxContactsPerPair)
                         e.Contacts.push_back(c);
+                    else
+                        ++e.DroppedContacts;
             }
             std::vector<PhysicsPairEvent> events;
             for (auto& [key, e] : current)
             {
                 auto old = previous.find(key);
                 e.Phase  = old == previous.end() ? PhysicsEventPhase::Enter : PhysicsEventPhase::Stay;
+                if (e.DroppedContacts)
+                {
+                    auto& totals = Owner.m_PhysicsWorld ? Stats : *Owner.m_EditorPhysicsStatistics;
+                    const bool first = totals.DroppedContacts == 0;
+                    Stats.DroppedContacts += e.DroppedContacts;
+                    if (!Owner.m_PhysicsWorld)
+                        totals.DroppedContacts += e.DroppedContacts;
+                    if (first && Log::GetCoreLogger() && Log::GetCoreLogger()->should_log(spdlog::level::warn))
+                    {
+                        auto name = [&](UUID id) -> std::string_view {
+                            auto entity = Owner.GetEntityByUUID(id);
+                            if (entity.HasComponent<TagComponent>())
+                                return entity.GetComponent<TagComponent>().Tag;
+                            return "Entity";
+                        };
+                        CORE_WARN("Physics contact limit of {} omitted {} points for '{}' ({}) and '{}' ({}). "
+                                  "Total impulse is unchanged. More pairs may exceed the limit.",
+                                  Settings.MaxContactsPerPair,
+                                  e.DroppedContacts,
+                                  name(e.BodyA),
+                                  uint64_t(e.BodyA),
+                                  name(e.BodyB),
+                                  uint64_t(e.BodyB));
+                    }
+                }
                 if (old != previous.end())
                     e.RelativeVelocity = old->second.RelativeVelocity;
                 std::sort(e.Colliders.begin(), e.Colliders.end());
@@ -473,6 +513,7 @@ namespace Kans
                     auto e  = pair;
                     e.Phase = PhysicsEventPhase::Exit;
                     e.Contacts.clear();
+                    e.DroppedContacts = 0;
                     e.TotalImpulse = {};
                     e.Removed      = !Alive(e.BodyA) || !Alive(e.BodyB);
                     for (auto [a, b] : e.Colliders)
@@ -502,17 +543,17 @@ namespace Kans
         {
             auto* material = shared.Material;
             auto values = Settings.DefaultMaterial;
-            bool loaded = false;
+            shared.Loaded = false;
             if (auto* assets = Owner.GetAssetManager())
             {
                 auto result = assets->Load<PhysicsMaterialAsset>(id);
                 if (auto a = std::get_if<Ref<const PhysicsMaterialAsset>>(&result); a && *a && (*a)->IsValid())
                 {
                     values = (*a)->GetData();
-                    loaded = true;
+                    shared.Loaded = true;
                 }
             }
-            if (!loaded)
+            if (!shared.Loaded && !OnError)
                 Error(0, "Physics material unavailable: " + id.ToString());
             shared.Acoustics = values.Acoustics;
             SanitizeAcousticMaterial(shared.Acoustics);
@@ -558,7 +599,7 @@ namespace Kans
                             d->wakeUp();
             }
         }
-        PxMaterial* Material(const ColliderMaterial& c)
+        PxMaterial* Material(const ColliderMaterial& c, UUID owner = 0)
         {
             if (c.Asset.IsValid())
             {
@@ -570,6 +611,8 @@ namespace Kans
                         Sdk().Physics->createMaterial(d.StaticFriction, d.DynamicFriction, d.Restitution);
                     UpdateMaterial(c.Asset, it->second);
                 }
+                if (OnError && !it->second.Loaded)
+                    Error(owner, "Physics material unavailable: " + c.Asset.ToString());
                 it->second.Material->acquireReference();
                 return it->second.Material;
             }
@@ -657,7 +700,9 @@ namespace Kans
             if (Reported.insert(text).second)
             {
                 Errors.push_back(text);
-                if (Log::GetCoreLogger())
+                if (OnError)
+                    OnError(id, message);
+                else if (Log::GetCoreLogger())
                     CORE_ERROR("Physics: {}", text);
                 else
                     std::fprintf(stderr, "Physics: %s\n", text.c_str());
@@ -794,6 +839,16 @@ namespace Kans
                                 indices.push_back(it->second);
                             }
                         }
+                        // Convex meshes require positive SDK scale. Cook both kinds in the
+                        // reflected basis so the geometry bytes also distinguish the cache keys.
+                        if (w.Reflected)
+                        {
+                            for (auto& point : points)
+                                point = -point;
+                            if constexpr (!convex)
+                                for (size_t j = 0; j < indices.size(); j += 3)
+                                    std::swap(indices[j + 1], indices[j + 2]);
+                        }
                         auto            key = CookingKey(meshID, sectionIndex, convex, points, indices);
                         PxCookingParams params(sdk.Physics->getTolerancesScale());
                         if constexpr (convex)
@@ -853,7 +908,7 @@ namespace Kans
                 descriptor);
             if (!valid)
                 return;
-            auto* material = Material(properties.Material);
+            auto* material = Material(properties.Material, entity.GetUUID());
             if (!material)
             {
                 Error(entity.GetUUID(), "Invalid collider material");
@@ -1106,7 +1161,7 @@ namespace Kans
             else
                 b.Settings.Type = RigidBodyType::Static;
             const auto w = Physics::TransformShape({}, Owner.GetWorldTransform(e));
-            b.Scale      = w.Scale;
+            b.Scale      = w.SignedScale();
             auto pose    = Pose(w);
             b.Authored   = pose;
             if (saved.has_value() && !ChangedTransforms.count(id))
@@ -1234,9 +1289,10 @@ namespace Kans
             }
         }
     };
-    PhysicsWorld::PhysicsWorld(Scene& scene, const PhysicsSettings& settings) :
+    PhysicsWorld::PhysicsWorld(Scene& scene, const PhysicsSettings& settings, ErrorHandler onError) :
         m_Impl(std::make_unique<Impl>(scene, settings))
     {
+        m_Impl->OnError = std::move(onError);
         SynchronizeChanges();
     }
     PhysicsWorld::~PhysicsWorld() = default;
@@ -1278,6 +1334,8 @@ namespace Kans
         if (e.HasComponent<IDComponent>())
         {
             const auto id = e.GetUUID();
+            if (e.HasComponent<CharacterControllerComponent>() && !i.Controllers.count(id))
+                i.DirtyBodies.insert(id);
             if (i.Bodies.count(id) || i.ColliderOwners.count(id) || i.Joints.count(id) ||
                 e.HasComponent<JointComponent>())
                 i.ChangedTransforms.insert(id);
@@ -1311,6 +1369,7 @@ namespace Kans
         i.RemovedJoints.clear();
         if (!i.Initialized)
             i.InitializeIndex();
+        i.RetireInvalidRagdolls();
         std::vector<std::pair<UUID, uint8_t>> dirty(i.DirtyEntities.begin(), i.DirtyEntities.end());
         i.DirtyEntities.clear();
         for (const auto& [id, reason] : dirty)
@@ -1326,17 +1385,22 @@ namespace Kans
                 if (auto controller = i.Controllers.find(id); controller != i.Controllers.end())
                 {
                     auto w = Physics::TransformShape({}, i.Owner.GetWorldTransform(e));
+                    if (w.Scale == glm::vec3(0))
+                    {
+                        i.DirtyBodies.insert(id);
+                        continue;
+                    }
                     auto p = w.Position + controller->second.Settings.Center;
                     controller->second.Native->setPosition({p.x, p.y, p.z});
                     controller->second.State = {};
                     b.Current                = Pose(w);
                     b.Previous               = Pose(w);
-                    b.Scale                  = w.Scale;
+                    b.Scale                  = w.SignedScale();
                     ++i.Stats.TeleportCount;
                     continue;
                 }
                 const auto w = Physics::TransformShape({}, i.Owner.GetWorldTransform(e));
-                if (glm::length(w.Scale - b.Scale) > 1e-6f)
+                if (glm::length(w.SignedScale() - b.Scale) > 1e-6f)
                     i.DirtyBodies.insert(id);
                 if (b.Settings.Type != RigidBodyType::Kinematic || i.Teleports.count(id))
                 {
@@ -1375,6 +1439,48 @@ namespace Kans
         i.ChangedTransforms.clear();
         i.Teleports.clear();
     }
+    void PhysicsWorld::RetireSceneEntities()
+    {
+        // Only at this boundary can a UUID be reused without a simulation step in between.
+        // A normal actor rebuild must retain both pending commands and the previous contact phase.
+        SynchronizeChanges();
+        auto& i       = *m_Impl;
+        auto  gone    = [&](UUID id) { return !i.Owner.GetEntityByUUID(id); };
+        auto  discard = [](auto& entries, auto predicate) {
+            for (auto it = entries.begin(); it != entries.end();)
+                if (predicate(*it))
+                    it = entries.erase(it);
+                else
+                    ++it;
+        };
+        auto retired = [&](const auto& entry) { return gone(entry.first); };
+        discard(i.Vehicles, retired);
+        discard(i.KinematicTargets, retired);
+        discard(i.StepVelocities, retired);
+        for (auto& [id, controller] : i.Controllers)
+            if (controller.State.IsGrounded &&
+                (gone(controller.State.GroundBodyEntity) || gone(controller.State.GroundColliderEntity)))
+                controller.State = {};
+        discard(i.PendingVelocities, [&](const auto& entry) { return gone(entry.first.first); });
+        i.BeforeStep.erase(
+            std::remove_if(i.BeforeStep.begin(), i.BeforeStep.end(), [&](const auto& cmd) { return gone(cmd.ID); }),
+            i.BeforeStep.end());
+        auto first  = i.AfterRagdollSetup.begin();
+        i.BoneCount = size_t(
+            std::remove_if(first, first + i.BoneCount, [&](const auto& cmd) { return gone(cmd.Force.ID); }) - first);
+        for (auto* pairs : {&i.PreviousContacts, &i.PreviousTriggers})
+            discard(*pairs, [&](const auto& entry) {
+                const auto& pair = entry.second;
+                return gone(pair.BodyA) || gone(pair.BodyB) ||
+                       std::any_of(pair.Colliders.begin(), pair.Colliders.end(), [&](const auto& colliders) {
+                           return gone(colliders.first) || gone(colliders.second);
+                       });
+            });
+        i.Fields.Clear();
+        i.PendingImpulses.clear();
+        i.PublishedImpulses.clear();
+    }
+
     void PhysicsWorld::Step(double seconds)
     {
         KANS_PROFILE_SCOPE("Physics step");
@@ -1603,16 +1709,23 @@ namespace Kans
             size_t    Depth;
         };
         std::vector<Write> writes;
+        // A paused step exposes the current sample immediately. Resume from that same pose.
+        if (i.Owner.m_PhysicsSingleStep)
+        {
+            for (auto& [id, body] : i.Bodies)
+                body.Previous = body.Current;
+            for (auto& [id, ragdoll] : i.Ragdolls)
+                ragdoll.Previous = ragdoll.Current;
+            for (auto& [id, vehicle] : i.Vehicles)
+                vehicle->Previous = vehicle->Current;
+        }
         for (const auto& [id, b] : i.Bodies)
-            if (b.Explicit && b.Settings.Type != RigidBodyType::Static)
+            if (b.Explicit && b.Settings.Type != RigidBodyType::Static && b.Scale != glm::vec3(0))
             {
                 auto e = i.Owner.GetEntityByUUID(id);
                 if (!e)
                     continue;
-                float  t     = b.Settings.Type == RigidBodyType::Dynamic &&
-                                       b.Settings.Interpolation == PhysicsInterpolation::Interpolate ?
-                                   glm::clamp(alpha, 0.f, 1.f) :
-                                   1.f;
+                float  t     = b.InterpolationAlpha(alpha);
                 auto   p     = glm::mix(Gl(b.Previous.p), Gl(b.Current.p), t);
                 auto   q     = glm::slerp(Gl(b.Previous.q), Gl(b.Current.q), t);
                 size_t depth = 0;
@@ -1665,6 +1778,7 @@ namespace Kans
     const ForceFieldSet&            PhysicsWorld::GetForceFields() const { return m_Impl->Fields; }
     const std::vector<std::string>& PhysicsWorld::GetErrors() const { return m_Impl->Errors; }
     void PhysicsWorld::CountDroppedTime(double seconds) { m_Impl->Stats.DroppedTime += seconds; }
+    void PhysicsWorld::CountSecondaryDroppedTime(double seconds) { m_Impl->Stats.SecondaryDroppedTime += seconds; }
     bool PhysicsWorld::Shutdown()
     {
         std::lock_guard lock(SdkMutex());
@@ -1713,7 +1827,8 @@ namespace Kans
                 for (size_t j = 0; j < r.Actors.size(); ++j)
                 {
                     auto pose   = r.Actors[j]->getGlobalPose();
-                    auto matrix = glm::translate(glm::mat4(1), Gl(pose.p)) * glm::mat4_cast(Gl(pose.q));
+                    auto matrix =
+                        glm::translate(glm::mat4(1), Gl(pose.p)) * glm::mat4_cast(Gl(pose.q)) * r.ShapeTransforms[j];
                     for (const auto& shape : r.Source->GetData().Bodies[j].Shapes)
                         std::visit([&](const auto& s) { draw.Shape(Physics::Shape(s), matrix, {.8f, .3f, 1, 1}); },
                                    shape);
@@ -1748,6 +1863,9 @@ namespace Kans
             for (auto& [id, owned] : i.Vehicles)
             {
                 auto& v = *owned;
+                auto  body = i.Bodies.find(id);
+                if (body == i.Bodies.end() || body->second.Generation != v.Generation)
+                    continue;
                 for (size_t j = 0; j < v.State.Wheels.size(); ++j)
                 {
                     auto& w = v.State.Wheels[j];
@@ -1999,7 +2117,7 @@ namespace Kans
                     auto world = Physics::TransformShape(s.Offset,
                                                          glm::translate(glm::mat4(1), pose.Position) *
                                                              glm::mat4_cast(glm::normalize(pose.Rotation)) *
-                                                             glm::scale(glm::mat4(1), pose.Scale));
+                                                             glm::scale(glm::mat4(1), pose.SignedScale()));
                     transform  = Pose(world);
                     using T    = std::decay_t<decltype(s)>;
                     if constexpr (std::is_same_v<T, Physics::Box>)

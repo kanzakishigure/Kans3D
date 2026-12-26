@@ -876,8 +876,7 @@ namespace Kans::ScriptPhysics
                     result.Distance       = h.Distance;
                     result.FaceIndex      = h.FaceIndex;
                     result.InitialOverlap = h.InitialOverlap;
-                    std::memcpy(
-                        result.BoneName, h.BoneName.data(), std::min(h.BoneName.size(), sizeof(result.BoneName) - 1));
+                    Scripting::CopyPhysicsBoneName(result.BoneName, h.BoneName);
                 };
                 if (mode == 2)
                 {

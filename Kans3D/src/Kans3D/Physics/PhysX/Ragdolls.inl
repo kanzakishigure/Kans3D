@@ -8,6 +8,8 @@ struct Ragdoll
     std::vector<PxRigidBody*>        Actors;
     std::vector<bool>                Locked;
     std::vector<PxTransform>         Previous, Current, Animated, OldAnimated;
+    std::vector<glm::mat4>           ShapeTransforms;
+    glm::vec3                        InstanceScale {1};
     AnimationPose                    Target, Recovery;
     glm::mat4                        EntityWorld {1};
     RagdollMode                      Mode         = RagdollMode::Kinematic;
@@ -71,7 +73,37 @@ void CreateRagdoll(UUID id, Ragdoll& r, const RagdollComponent& c, float dt)
 {
     const auto& data = r.Source->GetData();
     size_t      n    = data.Bodies.size();
-    r.Generation     = ++Stats.ActorCreationCount;
+    // Ragdoll offsets are in metres. Keep the bind positions produced by the
+    // imported skeleton, but apply only the instance scale to the geometry.
+    const auto&            skeleton = r.SkeletonSource->GetData();
+    std::vector<glm::mat4> bind(skeleton.Joints.size());
+    for (size_t b = 0; b < bind.size(); ++b)
+        bind[b] = (skeleton.Joints[b].Parent < 0 ? glm::mat4(1) : bind[skeleton.Joints[b].Parent]) *
+                  skeleton.Joints[b].BindLocal.Matrix();
+    const auto               scale = glm::scale(glm::mat4(1), r.InstanceScale);
+    std::vector<PxTransform> links(n);
+    r.ShapeTransforms.resize(n);
+    for (size_t j = 0; j < n; ++j)
+    {
+        const auto& bone   = bind[r.Binding.Bones[j]];
+        const auto  rigid  = Physics::TransformShape({}, bone);
+        const auto  scaled = Physics::TransformShape({}, scale * bone);
+        links[j]           = Pose(scaled);
+        // Express the stretch (including any reflection) in this link's rigid frame.
+        r.ShapeTransforms[j] = glm::mat4_cast(glm::conjugate(scaled.Rotation)) * scale * glm::mat4_cast(rigid.Rotation);
+        for (const auto& primitive : data.Bodies[j].Shapes)
+        {
+            const auto pose = std::visit(
+                [&](const auto& shape) { return Physics::TransformShape(shape.Offset, r.ShapeTransforms[j]); },
+                primitive);
+            if (scaled.Scale == glm::vec3(0) || pose.Scale == glm::vec3(0))
+            {
+                Error(id, "Ragdoll bone " + data.Bodies[j].Bone + " needs a nonzero scale");
+                return;
+            }
+        }
+    }
+    r.Generation = ++Stats.ActorCreationCount;
     ++Stats.RebuildCount;
     r.Mode = c.Mode;
     r.Actors.resize(n, nullptr);
@@ -108,7 +140,7 @@ void CreateRagdoll(UUID id, Ragdoll& r, const RagdollComponent& c, float dt)
             ++Sdk().Actors;
             actor->userData      = reinterpret_cast<void*>(uintptr_t(uint64_t(id)));
             const auto& body     = data.Bodies[j];
-            auto*       material = Material(ColliderMaterial {body.Material});
+            auto*       material = Material(ColliderMaterial {body.Material}, id);
             for (const auto& primitive : body.Shapes)
             {
                 PxGeometryHolder geometry;
@@ -116,7 +148,7 @@ void CreateRagdoll(UUID id, Ragdoll& r, const RagdollComponent& c, float dt)
                 std::visit(
                     [&](const auto& shape) {
                         using T   = std::decay_t<decltype(shape)>;
-                        auto pose = Physics::TransformShape(shape.Offset, glm::mat4(1));
+                        auto pose = Physics::TransformShape(shape.Offset, r.ShapeTransforms[j]);
                         local     = Pose(pose);
                         if constexpr (std::is_same_v<T, Physics::Sphere>)
                             geometry.storeAny(PxSphereGeometry(Physics::ScaledRadius(shape, pose)));
@@ -174,14 +206,8 @@ void CreateRagdoll(UUID id, Ragdoll& r, const RagdollComponent& c, float dt)
                 auto*       joint = static_cast<PxArticulationLink*>(actor)->getInboundJoint();
                 joint->setJointType(PxArticulationJointType::eSPHERICAL);
 
-                auto                   childFrame = Pose(Physics::TransformShape(k.Frame, glm::mat4(1)));
-                const auto&            skeleton   = r.SkeletonSource->GetData();
-                std::vector<glm::mat4> bind(skeleton.Joints.size());
-                for (size_t b = 0; b < bind.size(); ++b)
-                    bind[b] = (skeleton.Joints[b].Parent < 0 ? glm::mat4(1) : bind[skeleton.Joints[b].Parent]) *
-                              skeleton.Joints[b].BindLocal.Matrix();
-                auto parentFrame = Pose(Physics::TransformShape(
-                    {}, glm::inverse(bind[r.Binding.Bones[parent]]) * bind[r.Binding.Bones[j]] * k.Frame.Matrix()));
+                auto childFrame  = Pose(Physics::TransformShape(k.Frame, r.ShapeTransforms[j]));
+                auto parentFrame = links[parent].getInverse() * links[j] * childFrame;
                 joint->setChildPose(childFrame);
                 joint->setParentPose(parentFrame);
                 const PxArticulationAxis::Enum axes[] = {
@@ -224,16 +250,44 @@ void CreateRagdoll(UUID id, Ragdoll& r, const RagdollComponent& c, float dt)
         }
     }
 }
+bool CanSimulateRagdoll(Entity e) const
+{
+    if (!Valid(e) || !e.HasComponent<RagdollComponent, AnimatorComponent>() ||
+        !e.GetComponent<RagdollComponent>().Enabled || !Owner.IsEntityActive(e))
+        return false;
+    const auto& animator = e.GetComponent<AnimatorComponent>();
+    return animator.SkeletonSource && animator.Player;
+}
+void RetireInvalidRagdolls()
+{
+    for (auto it = Ragdolls.begin(); it != Ragdolls.end();)
+    {
+        auto e = Owner.GetEntityByUUID(it->first);
+        if (!CanSimulateRagdoll(e) || e.GetComponent<AnimatorComponent>().SkeletonSource != it->second.SkeletonSource)
+        {
+            ReleaseRagdoll(it->second);
+            RagdollFrames.erase(it->first);
+            it = Ragdolls.erase(it);
+        }
+        else
+            ++it;
+    }
+    // Animation can have sampled a target before its first physics step.
+    for (auto it = RagdollFrames.begin(); it != RagdollFrames.end();)
+        if (!CanSimulateRagdoll(Owner.GetEntityByUUID(it->first)))
+            it = RagdollFrames.erase(it);
+        else
+            ++it;
+}
 void PrepareRagdolls(float dt)
 {
-    std::vector<UUID> live;
     for (auto h : Owner.m_Registry.view<RagdollComponent, AnimatorComponent>())
     {
         Entity      e {h, &Owner};
         auto        id = e.GetUUID();
         const auto& c  = e.GetComponent<RagdollComponent>();
         auto&       a  = e.GetComponent<AnimatorComponent>();
-        if (!c.Enabled || !Owner.IsEntityActive(e) || !a.SkeletonSource || !a.Player)
+        if (!CanSimulateRagdoll(e))
             continue;
         auto source = c.Source;
         if (c.Asset.IsValid() && Owner.m_PrefabAssets)
@@ -252,9 +306,13 @@ void PrepareRagdolls(float dt)
         if (!source)
         {
             Error(id, "Ragdoll asset unavailable");
+            if (auto old = Ragdolls.find(id); old != Ragdolls.end())
+            {
+                ReleaseRagdoll(old->second);
+                Ragdolls.erase(old);
+            }
             continue;
         }
-        live.push_back(id);
         auto& r      = Ragdolls[id];
         bool  rebind = source != r.Source || r.SkeletonSource != a.SkeletonSource;
         if (rebind)
@@ -270,6 +328,15 @@ void PrepareRagdolls(float dt)
             continue;
         r.Target         = a.PreviewPose;
         auto world       = Owner.GetWorldTransform(e);
+        auto instance    = Physics::TransformShape({}, world);
+        if (instance.Scale == glm::vec3(0))
+        {
+            Error(id, "Ragdoll needs a nonzero scale");
+            ReleaseRagdoll(r);
+            r.Animated.clear();
+            RagdollFrames.erase(id);
+            continue;
+        }
         auto targetWorld = world;
         if (auto frame = RagdollFrames.find(id); frame != RagdollFrames.end())
         {
@@ -289,30 +356,37 @@ void PrepareRagdolls(float dt)
                     r.Target.Local[bone].Scale = glm::mix(f.Previous.Local[bone].Scale, f.Current.Local[bone].Scale, t);
                 }
                 BuildModelPose(a.SkeletonSource->GetData(), r.Target);
-                auto old            = JointTransform::FromMatrix(f.PreviousWorld),
-                     current        = JointTransform::FromMatrix(f.CurrentWorld);
-                current.Translation = glm::mix(old.Translation, current.Translation, t);
-                current.Rotation    = glm::slerp(old.Rotation, current.Rotation, t);
-                current.Scale       = glm::mix(old.Scale, current.Scale, t);
-                targetWorld         = current.Matrix();
+                const auto old = Physics::TransformShape({}, f.PreviousWorld);
+                if (old.Scale != glm::vec3(0) && old.Reflected == instance.Reflected)
+                {
+                    instance.Scale = glm::mix(old.Scale, instance.Scale, t);
+                    targetWorld    = JointTransform {glm::mix(old.Position, instance.Position, t),
+                                                  glm::slerp(old.Rotation, instance.Rotation, t),
+                                                  instance.SignedScale()}
+                                      .Matrix();
+                }
             }
         }
         r.OldAnimated = r.Animated;
         r.Animated.resize(r.Binding.Bones.size());
         for (size_t j = 0; j < r.Animated.size(); ++j)
             r.Animated[j] = Pose(Physics::TransformShape({}, targetWorld * r.Target.Model[r.Binding.Bones[j]]));
-        auto  oldEntity = JointTransform::FromMatrix(r.EntityWorld), newEntity = JointTransform::FromMatrix(world);
-        float rotationJump = glm::degrees(
-            2 * std::acos(glm::clamp(std::abs(glm::dot(oldEntity.Rotation, newEntity.Rotation)), 0.f, 1.f)));
+        const auto oldEntity    = Physics::TransformShape({}, r.EntityWorld);
+        float      rotationJump = glm::degrees(
+            2 * std::acos(glm::clamp(std::abs(glm::dot(oldEntity.Rotation, instance.Rotation)), 0.f, 1.f)));
         bool teleport =
-            r.Reset || (!rebind && c.Mode != RagdollMode::Kinematic &&
-                        ((c.TeleportDistance > 0 &&
-                          glm::distance(oldEntity.Translation, newEntity.Translation) > c.TeleportDistance) ||
-                         (c.TeleportRotation > 0 && rotationJump > c.TeleportRotation)));
-        if (r.Actors.empty() || r.Mode != c.Mode || teleport)
+            r.Reset ||
+            (!rebind && c.Mode != RagdollMode::Kinematic &&
+             ((c.TeleportDistance > 0 && glm::distance(oldEntity.Position, instance.Position) > c.TeleportDistance) ||
+              (c.TeleportRotation > 0 && rotationJump > c.TeleportRotation)));
+        const auto scale = instance.SignedScale();
+        const bool resized =
+            glm::any(glm::greaterThan(glm::abs(scale - r.InstanceScale), 1e-5f * glm::abs(r.InstanceScale)));
+        if (r.Actors.empty() || r.Mode != c.Mode || teleport || resized)
         {
             ReleaseRagdoll(r);
-            if (teleport)
+            r.InstanceScale = scale;
+            if (teleport || resized)
                 r.OldAnimated = r.Animated;
             CreateRagdoll(id, r, c, dt);
             r.Reset = false;
@@ -429,15 +503,6 @@ void PrepareRagdolls(float dt)
         if (r.RecoveryDuration > 0)
             r.RecoveryTime = std::min(r.RecoveryDuration, r.RecoveryTime + dt);
     }
-    std::sort(live.begin(), live.end());
-    for (auto it = Ragdolls.begin(); it != Ragdolls.end();)
-        if (!std::binary_search(live.begin(), live.end(), it->first))
-        {
-            ReleaseRagdoll(it->second);
-            it = Ragdolls.erase(it);
-        }
-        else
-            ++it;
 }
 void CollectRagdolls()
 {
@@ -492,13 +557,17 @@ void WriteRagdolls(float alpha)
     for (auto& [id, r] : Ragdolls)
     {
         auto e = Owner.GetEntityByUUID(id);
-        if (!e || !r.Binding || r.Actors.empty())
+        if (!CanSimulateRagdoll(e) || !r.Binding || r.Actors.empty() ||
+            e.GetComponent<AnimatorComponent>().SkeletonSource != r.SkeletonSource)
             continue;
         auto& a     = e.GetComponent<AnimatorComponent>();
         auto& c     = e.GetComponent<RagdollComponent>();
         auto  frame = RagdollFrames.find(id);
         auto  pose  = frame == RagdollFrames.end() ? r.Target : frame->second.Current;
         auto  world = Owner.GetWorldTransform(e);
+        const auto instance = Physics::TransformShape({}, world);
+        if (instance.Scale == glm::vec3(0))
+            continue;
         if (c.RootFollowing == RagdollRootFollowing::FollowPelvis && c.Mode != RagdollMode::Kinematic)
         {
             auto root =
@@ -508,7 +577,7 @@ void WriteRagdolls(float alpha)
             world[3] += glm::vec4(target.x - origin.x, 0, target.z - origin.z, 0);
             if (c.FollowYaw)
             {
-                auto             t = JointTransform::FromMatrix(world);
+                JointTransform   t {glm::vec3(world[3]), instance.Rotation, instance.SignedScale()};
                 glm::mat4        bind(1);
                 std::vector<int> ancestors;
                 const auto&      skeleton = a.SkeletonSource->GetData();

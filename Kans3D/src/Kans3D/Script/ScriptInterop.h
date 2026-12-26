@@ -1,6 +1,9 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <stdexcept>
+#include <string_view>
 
 #if defined(_WIN32)
 #define KANS_SCRIPT_CALL __cdecl
@@ -78,6 +81,20 @@ namespace Kans::Scripting
         uint64_t ColliderA = 0, ColliderB = 0;
         char     BoneName[128] {}, OtherBoneName[128] {};
     };
+    inline void ValidatePhysicsBoneName(std::string_view name)
+    {
+        if (name.size() >= sizeof(PhysicsHitData::BoneName))
+            throw std::invalid_argument(
+                "Ragdoll bone names must fit in 127 UTF-8 bytes. Shorten the name for physics scripts.");
+        if (name.find('\0') != std::string_view::npos)
+            throw std::invalid_argument("Remove the null character from the ragdoll bone name.");
+    }
+    inline void CopyPhysicsBoneName(char (&dest)[sizeof(PhysicsHitData::BoneName)], std::string_view name)
+    {
+        ValidatePhysicsBoneName(name);
+        std::memcpy(dest, name.data(), name.size());
+        dest[name.size()] = 0;
+    }
     struct ControllerHitData
     {
         uint64_t Collider = 0, Body = 0;

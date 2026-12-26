@@ -242,13 +242,11 @@ namespace Kans
         JointTransform  MotionRoot(uint32_t motion, double time, bool loop);
         RootMotionDelta StateRootDelta(size_t layer, uint32_t state, double from, double to);
         bool            Conditions(const AnimationTransition&) const;
-        bool            Exit(const AnimationTransition&, size_t layer, uint32_t state, double from, double to) const;
+        const AnimationTransition* NextTransition(size_t layer, double& seconds) const;
         void            Consume(const AnimationTransition&);
         struct ActionWork
         {
             Ref<AnimationClipAsset> Converted;
-            RootMotionDelta    RootDelta;
-            float              RootCoverage = 0;
             ActionData         Data;
             BoundAnimationClip Binding;
             AnimationPose      Pose, Frozen;
@@ -265,6 +263,8 @@ namespace Kans
         void    ApplyAction(size_t, AnimationPose&);
         void    ActionEvent(size_t, AnimationEventKind, const AnimationEvent* = nullptr, bool interrupted = false);
         void    FinishAction(size_t, bool interrupted = false);
+        void           AdvanceMotion(double seconds);
+        double         ActionInterval(size_t, double seconds) const;
         void    AdvanceAction(size_t, double seconds, RootMotionDelta&);
         JointTransform ActionRoot(size_t, double);
         ClipResolver   m_ClipResolver;
@@ -286,7 +286,6 @@ namespace Kans
             JointTransform     FrozenRootReference;
             std::vector<float> Mask, MorphMask, DrivenMorphMask;
             float              Weight = 1;
-            RootMotionDelta    RootDelta;
         };
         const SkeletonData*                     m_Skeleton   = nullptr;
         const AnimationControllerData*          m_Controller = nullptr;

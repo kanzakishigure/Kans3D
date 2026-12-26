@@ -72,6 +72,7 @@ namespace Kans
         // All touching collider pairs, even when contact storage has reached its cap.
         std::vector<std::pair<UUID, UUID>> Colliders;
         std::vector<PhysicsContactPoint>   Contacts;
+        uint32_t                           DroppedContacts = 0;
         glm::vec3 TotalImpulse {0}, RelativeVelocity {0}; // A relative to B; normals point toward A.
         bool      Removed =
             false; // Exit with a destroyed/deactivated body or removed collider; IDs remain valid identities.
@@ -174,11 +175,15 @@ namespace Kans
         uint64_t ActorCreationCount = 0, FullRebuildCount = 0, TopologyEntitiesVisited = 0;
         size_t   ActorCount  = 0;
         double   DroppedTime = 0;
+        uint64_t DroppedContacts = 0; // Points omitted from body-pair events.
+        double   SecondaryDroppedTime = 0; // Sum of discarded seconds across cloth and spring clocks.
     };
     class PhysicsWorld
     {
     public:
-        PhysicsWorld(Scene&, const PhysicsSettings&);
+        // A private simulation may handle each distinct entity error in place of the engine logger.
+        using ErrorHandler = std::function<void(UUID, const std::string&)>;
+        PhysicsWorld(Scene&, const PhysicsSettings&, ErrorHandler onError = {});
         ~PhysicsWorld();
         PhysicsWorld(const PhysicsWorld&)                          = delete;
         PhysicsWorld&               operator=(const PhysicsWorld&) = delete;
@@ -189,6 +194,7 @@ namespace Kans
         void                        NotifyAssetProviderChanged();
         void                        NotifyTransformChanged(Entity, bool teleport = false);
         void                        SynchronizeChanges();
+        void                        RetireSceneEntities();
         void                        CaptureRagdollTargets(double frameSeconds);
         void                        Step(double seconds);
         std::optional<VehicleState> GetVehicleState(UUID) const;
@@ -209,6 +215,7 @@ namespace Kans
         const ForceFieldSet&            GetForceFields() const;
         const std::vector<std::string>& GetErrors() const;
         void                            CountDroppedTime(double seconds);
+        void                            CountSecondaryDroppedTime(double seconds);
         // Singles return the nearest All distance; exact-distance ties may be resolved differently by PhysX.
         std::optional<RaycastHit>
         Raycast(glm::vec3 origin, glm::vec3 direction, float distance, const QueryFilter& = {});

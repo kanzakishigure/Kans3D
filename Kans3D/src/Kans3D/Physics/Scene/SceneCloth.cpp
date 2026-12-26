@@ -16,6 +16,8 @@ namespace Kans
         {
             ClothRuntime*         Runtime;
             const ClothComponent* Settings;
+            double                DroppedTime;
+            entt::entity          Owner;
             bool                  Reset;
         };
         std::vector<Work>    Items;
@@ -327,13 +329,19 @@ namespace Kans
             r.Colliders.resize(count);
             r.Active     = true;
             r.ResetEpoch = m_SecondaryMotionResetEpoch;
-            batch.Items.push_back({&r, &c, reset});
+            batch.Items.push_back({&r, &c, r.Clock.DroppedTime, h, reset});
         }
         batch.Workers->Run(batch.Items.size(), &batch, [](void* context, size_t i) {
             auto& b = *static_cast<ClothUpdateCache*>(context);
             auto& w = b.Items[i];
             w.Runtime->Advance(*w.Settings, *b.Fields, b.Seconds, w.Reset, b.Paused, b.SingleStep);
         });
+        // Collect in scene order after the workers finish so only the main thread touches diagnostics.
+        for (const auto& item : batch.Items)
+            if (item.Runtime->Clock.DroppedTime > item.DroppedTime)
+                ReportSecondaryDrop({item.Owner, this},
+                                    item.Runtime->Clock.DroppedTime - item.DroppedTime,
+                                    item.Settings->SubstepRate);
         PublishClothStreams();
     }
 } // namespace Kans

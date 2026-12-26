@@ -14,6 +14,29 @@ namespace Kans
     {
         return m_PhysicsWorld ? m_PhysicsWorld->GetSettings() : KansFileSystem::GetProjectPhysicsSettings();
     }
+    const PhysicsStatistics& Scene::GetPhysicsStatistics() const
+    {
+        return m_PhysicsWorld ? m_PhysicsWorld->GetStatistics() : *m_EditorPhysicsStatistics;
+    }
+    void Scene::ReportSecondaryDrop(Entity owner, double seconds, float rate)
+    {
+        const bool first = GetPhysicsStatistics().SecondaryDroppedTime == 0;
+        if (m_PhysicsWorld)
+            m_PhysicsWorld->CountSecondaryDroppedTime(seconds);
+        else
+            m_EditorPhysicsStatistics->SecondaryDroppedTime += seconds;
+        if (!first || !Log::GetCoreLogger() || !Log::GetCoreLogger()->should_log(spdlog::level::warn))
+            return;
+        std::string_view name = "Entity";
+        if (owner.HasComponent<TagComponent>())
+            name = owner.GetComponent<TagComponent>().Tag;
+        CORE_WARN("Secondary motion dropped {} steps ({} seconds) for '{}' ({}). More components may exceed the "
+                  "substep limit.",
+                  std::round(seconds * std::clamp(rate, 1.f, 1000.f)),
+                  seconds,
+                  name,
+                  uint64_t(owner.GetUUID()));
+    }
     DebugDraw& Scene::GetDebugDraw() const { return m_RenderWorld->Debug; }
     double     Scene::GetPhysicsInterpolationAlpha() const
     {

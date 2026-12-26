@@ -339,6 +339,7 @@ namespace Kans
         void                       OnRuntimeSingleStep();
         void                       GatherForceFields(ForceFieldSet&) const;
         PhysicsWorld*              GetPhysicsWorld() const { return m_PhysicsWorld.get(); }
+        const PhysicsStatistics&   GetPhysicsStatistics() const;
         const PhysicsSettings&     GetPhysicsSettings() const;
         double                     GetPhysicsInterpolationAlpha() const;
         DebugDraw&                 GetDebugDraw() const;
@@ -493,6 +494,7 @@ namespace Kans
         // P2: dispatch script OnFixedUpdate here, before PhysicsWorld::Step.
         void                                    DispatchFixedUpdate(double seconds);
         void                                    UpdatePhysics(double seconds);
+        void                                    ReportSecondaryDrop(Entity, double seconds, float rate);
         void                                    RestoreSpringBoneTransforms();
         bool                                    m_SpringBonePreview = false;
         std::vector<std::pair<UUID, glm::quat>> m_SpringRenderRotations;
@@ -508,6 +510,8 @@ namespace Kans
         void                                    PublishClothStreams();
         uint64_t                                m_SecondaryMotionResetEpoch = 1;
         std::unique_ptr<PhysicsWorld>           m_PhysicsWorld, m_IKPreviewPhysics;
+        // A private bake shares the open scene's diagnostic totals across simulation copies.
+        Ref<PhysicsStatistics>                  m_EditorPhysicsStatistics = CreateRef<PhysicsStatistics>();
         double                                  m_PhysicsAccumulator = 0;
         bool                m_PhysicsPaused = false, m_PhysicsSingleStep = false, m_PhysicsWritingTransforms = false;
         SceneRuntimeOptions m_RuntimeOptions;
@@ -609,6 +613,7 @@ namespace Kans
         friend class TimelinePlayer;
         friend class RenderWorld;
         friend class PhysicsWorld;
+        friend class RigidBake;
         friend class SceneSerializer;
         friend class ScenePlaySession;
         friend struct SceneClipboardAccess;

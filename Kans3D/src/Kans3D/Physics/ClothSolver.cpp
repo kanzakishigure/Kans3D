@@ -507,6 +507,8 @@ namespace Kans
             ++Clock.Steps;
             Clock.Time += step;
         }
+        if (singleStep)
+            Previous = Positions;
         if (!paused || reset)
             Output(reset || singleStep ? 1 : float(Clock.Alpha(step)));
     }

@@ -10,6 +10,8 @@ namespace Kans::Physics
         const double epsilon   = step * 1e-5;
         const auto   available = std::floor((Remainder + epsilon) / step);
         const auto   count     = uint32_t(std::min(available, double(maxSteps)));
+        if (available > count)
+            DroppedTime += (available - count) * step;
         Remainder              = std::max(0., Remainder - available * step); // Drop overload, keep fractional phase.
         return count;
     }

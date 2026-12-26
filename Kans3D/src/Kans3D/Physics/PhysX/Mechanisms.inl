@@ -201,6 +201,13 @@ void BuildController(Entity e)
         found = Controllers.end();
     }
     auto w = Physics::TransformShape({}, Owner.GetWorldTransform(e));
+    if (w.Scale == glm::vec3(0))
+    {
+        Error(id, "Character controller needs a nonzero scale");
+        InvalidatePairs(id);
+        ReleaseBody(id);
+        return;
+    }
     if (found == Controllers.end())
     {
         if (Bodies.count(id))
@@ -247,7 +254,7 @@ void BuildController(Entity e)
         b.Previous      = Pose(w);
         b.Current       = Pose(w);
         b.Authored      = Pose(w);
-        b.Scale         = w.Scale;
+        b.Scale         = w.SignedScale();
         Bodies.emplace(id, b);
         ++Sdk().Actors;
         ++Stats.RebuildCount;
