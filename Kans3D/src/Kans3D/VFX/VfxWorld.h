@@ -37,6 +37,9 @@ namespace Kans::Vfx
         ParameterMap                                     Parameters;
         std::map<std::string, std::vector<ParameterMap>> Events;
         uint64_t                                         EventsDropped = 0;
+        std::set<std::string>                            WarnedChannels;
+        const std::function<void(const std::string&)>*  WarningSink = nullptr;
+        void ReportDrops(const std::string& channel, uint32_t count);
         std::vector<EmitterInstance>*                    Siblings      = nullptr;
         std::vector<std::vector<Value>>                  Attributes;
         std::vector<uint32_t>                            Alive, Free;
@@ -63,6 +66,7 @@ namespace Kans::Vfx
         bool                     Valid = false;
     };
     using MeshSourceResolver = std::function<MeshSamplingSource(const InterfaceBinding&)>;
+    class VfxWorld;
     class SystemInstance
     {
     public:
@@ -129,6 +133,11 @@ namespace Kans::Vfx
         std::map<std::string, MeshState> m_MeshStates;
         void                         PrepareMeshTables(ExecutionContext&, float, const glm::mat4&, const glm::mat4&);
         void                         Reset();
+        bool                         PrepareStep();
+        void                         Warmup();
+        VfxWorld*                    m_World = nullptr;
+        uint32_t                     m_WarmupTicks = 0;
+        bool                         m_GpuWaitWarned = false;
         void                         Step(float, const glm::mat4&, glm::vec3);
         friend class VfxWorld;
         std::vector<std::filesystem::path> m_ProductFiles {};
@@ -182,6 +191,7 @@ namespace Kans::Vfx
         Entity                                                 Spawn(AssetID, glm::vec3, glm::quat, bool);
 
     private:
+        friend class SystemInstance;
         void                                            GatherColliders(CollisionSnapshot&, float delta);
         std::map<std::pair<UUID, uint32_t>, glm::vec3>  m_PreviousColliderCenters, m_ColliderCenterScratch;
         std::shared_ptr<CollisionGpuStorage>            m_CollisionGPU;

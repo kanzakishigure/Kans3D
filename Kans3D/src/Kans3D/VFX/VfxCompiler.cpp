@@ -3319,10 +3319,11 @@ namespace Kans::Vfx
                      ShaderText::Vfx_candidate_break_generated + tag + ShaderText::Vfx_previous;
                 s += ShaderText::Vfx_uint_attempts + tag + ShaderText::Vfx_min_allowed + tag + ShaderText::Comma +
                      capacity + ShaderText::Vfx_atomicAdd + name + ShaderText::Vfx_y_allowed + tag +
+                     ShaderText::Vfx_attempts + tag + ShaderText::Vfx_atomicAdd + name + ShaderText::Vfx_total_drops + tag +
                      ShaderText::Vfx_attempts + tag + ShaderText::Particle_Punctuation_4;
                 s += ShaderText::Vfx_for_uint_ordinal_u + tag + ShaderText::Vfx_ordinal_uint_at + name +
                      ShaderText::Vfx_x_bool_reserved_false + capacity + ShaderText::Vfx_uint_previous_atomicCompSwap_2 +
-                     name + ShaderText::Vfx_x_at_at_u + name + ShaderText::Vfx_y_u_continue;
+                     name + ShaderText::Vfx_x_at_at_u + name + ShaderText::Vfx_drop_one + name + ShaderText::Vfx_y_u_continue;
                 for (uint32_t f = 0; f < resource.Layout.Fields.size(); ++f)
                     s += name + ShaderText::Vfx_u_at + std::to_string(resource.Layout.Fields.size() + 1) +
                          ShaderText::Vfx_u_3 + std::to_string(f) + ShaderText::Vfx_u_7 +
@@ -3713,6 +3714,7 @@ namespace Kans::Vfx
             s += ShaderText::Vfx_if_a + std::to_string(attribute("Particles.Alive")->Offset) + ShaderText::Vfx_break_2;
         if (emitter)
         {
+            std::string activeDelta;
             for (uint32_t k = 0; k < p.Parameters.size(); ++k)
             {
                 const auto& v = p.Parameters[k];
@@ -3721,7 +3723,15 @@ namespace Kans::Vfx
                          encode(v.Kind, ShaderText::ParameterPrefix + std::to_string(k)) + ShaderText::EndStatement;
                 if (v.Name == "Emitter.SpawnCountThisFrame")
                     s += ShaderText::Vfx_counters_uint_max_p + std::to_string(k) + ShaderText::Vfx_Punctuation_76;
+                if (v.Name == "Emitter.ExecutionState")
+                    s += ShaderText::Vfx_execution + std::to_string(k) + ShaderText::Particle_Punctuation_4;
+                if (v.Name == "Emitter.ActiveDelta")
+                    activeDelta = std::to_string(k);
             }
+            s += ShaderText::Vfx_no_spawn;
+            if (!activeDelta.empty())
+                s += ShaderText::Vfx_final_span + activeDelta + ShaderText::Vfx_positive_span;
+            s += ShaderText::Vfx_clear_rate;
             s += ShaderText::Vfx_return;
         }
         if (spawn && !p.Handler)

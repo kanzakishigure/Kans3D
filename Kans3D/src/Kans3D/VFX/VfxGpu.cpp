@@ -143,7 +143,7 @@ namespace Kans::Vfx
         Alive             = buffer(cap * 4);
         Free              = buffer(cap * 4);
         Flags             = buffer(cap * 4);
-        Counters          = buffer(64);
+        Counters          = buffer(68); // Word 16 holds the device emitter's execution state.
         Count             = buffer(4);
         DrawArgs          = buffer(16, BufferUsage::Indirect);
         DispatchArgs      = buffer(12, BufferUsage::Indirect);
@@ -363,7 +363,7 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
                               4);
         if (!BuildingPrograms)
             for (auto& r : Readbacks)
-                r = device.CreateBuffer({64, BufferUsage::CopyDestination, MemoryUsage::Readback});
+                r = device.CreateBuffer({68 + 4 * EventBuffers.size(), BufferUsage::CopyDestination, MemoryUsage::Readback});
     }
     Handle<Buffer> GpuEmitter::ColliderBuffer(RenderGraph& graph, const ExecutionContext& context)
     {
@@ -523,6 +523,7 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
             const bool firstInitialization = !Initialized;
             Initialized                    = true;
             ResetPending                   = false;
+            ReadbackDrops.clear();
             auto                  f = Free, fl = Flags, c = Counters;
             std::vector<GraphUse> initialization = {{free, GraphAccess::TransferWrite},
                                                     {flags, GraphAccess::TransferWrite},
@@ -583,9 +584,9 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
                     for (uint32_t k = 0; k < cap; ++k)
                         indices[k] = cap - 1 - k;
                     Upload(ctx.Device, ctx.Commands, f, indices.data(), indices.size() * 4);
-                    std::array<uint32_t, 16> values {};
+                    std::array<uint32_t, 17> values {};
                     values[0] = cap;
-                    Upload(ctx.Device, ctx.Commands, c, values.data(), 64);
+                    Upload(ctx.Device, ctx.Commands, c, values.data(), sizeof(values));
                     ctx.Commands.FillBuffer(fl, 0, cap * 4, 0);
                 },
                 true);
@@ -624,7 +625,8 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
                     "VFX reset event channel",
                     GraphPassKind::Transfer,
                     {{graph.ImportBuffer("VFX events", buffer), GraphAccess::TransferWrite}},
-                    [buffer](auto& ctx) { ctx.Commands.FillBuffer(buffer, 0, 16, 0); },
+                    // Keep the cumulative overflow word across batched ticks and a full readback ring.
+                    [buffer](auto& ctx) { ctx.Commands.FillBuffer(buffer, 0, 12, 0); },
                     true);
             auto stage = [&](const Program& program, const Kernel& kernel, bool eventDispatch = false) {
                 std::vector<glm::uvec4> words;
@@ -671,7 +673,7 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
                            tick.Context.EmitterIndex,
                            requested,
                            uint32_t(Compiled.Settings.SimulationSpace == Space::World),
-                           uint32_t(tick.Parameters.at("Emitter.ExecutionState").Integer == 3 ||
+                           uint32_t((!EmitterState && tick.Parameters.at("Emitter.ExecutionState").Integer == 3) ||
                                     tick.Parameters.at("System.ExecutionState").Integer == 3)};
                 auto table      = InterfaceBuffers.at(&program);
                 bool meshTables = std::any_of(
@@ -965,11 +967,22 @@ if(lane==0){for(uint k=0;k<3;++k){c[8+k]=floatBitsToUint(lower[0][k]);c[11+k]=fl
         {
             auto target = Readbacks[ReadbackCursor], source = Counters;
             auto output = graph.ImportBuffer("VFX async readback", target);
+            std::vector<GraphUse> reads {{counters, GraphAccess::TransferRead}, {output, GraphAccess::TransferWrite}};
+            for (const auto& [name, buffer] : EventBuffers)
+                reads.push_back({graph.ImportBuffer("VFX events", buffer), GraphAccess::TransferRead});
             graph.AddPass(
                 "VFX readback",
                 GraphPassKind::Transfer,
-                {{counters, GraphAccess::TransferRead}, {output, GraphAccess::TransferWrite}},
-                [target, source](auto& ctx) { ctx.Commands.CopyBuffer(source, 0, target, 0, 64); },
+                std::move(reads),
+                [target, source, events = EventBuffers](auto& ctx) {
+                    ctx.Commands.CopyBuffer(source, 0, target, 0, 68);
+                    size_t offset = 68;
+                    for (const auto& [name, buffer] : events)
+                    {
+                        ctx.Commands.CopyBuffer(buffer, 12, target, offset, 4);
+                        offset += 4;
+                    }
+                },
                 true);
             Pending[ReadbackCursor]                = true;
             ReadbackSequence[ReadbackCursor]       = ++SubmittedSequence;
@@ -1870,9 +1883,22 @@ vertices[at+5]=vec4(tangent,1);}}
                     continue;
                 }
                 LatestSequence                 = ReadbackSequence[k];
-                auto                     bytes = Readbacks[k]->Read(0, 64);
-                std::array<uint32_t, 16> v;
-                std::memcpy(v.data(), bytes.data(), 64);
+                auto bytes = Readbacks[k]->Read(0, Readbacks[k]->GetDesc().Bytes);
+                std::array<uint32_t, 17> v;
+                std::memcpy(v.data(), bytes.data(), sizeof(v));
+                if (EmitterState)
+                    emitter.Parameters.at("Emitter.ExecutionState") = Value::Int(int32_t(v[16]));
+                emitter.EventsDropped = 0;
+                size_t offset = sizeof(v);
+                for (const auto& [name, buffer] : EventBuffers)
+                {
+                    uint32_t total;
+                    std::memcpy(&total, bytes.data() + offset, sizeof(total));
+                    offset += sizeof(total);
+                    auto& previous = ReadbackDrops[name];
+                    emitter.ReportDrops(name, total - previous);
+                    previous = total;
+                }
                 emitter.ParticleCount         = v[1];
                 emitter.HasReadback           = true;
                 emitter.ReadbackSpawnRevision = ReadbackSpawnRevisions[k];

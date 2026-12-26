@@ -1527,6 +1527,9 @@ namespace Kans::Vfx
                               "Engine.Time",
                               "System.Age",
                               "Emitter.Age",
+                              "Emitter.ActiveDelta",
+                              "Emitter.LoopDuration",
+                              "Emitter.LoopsCrossed",
                               "Emitter.NormalizedLoopAge",
                               "Emitter.LoopAge"})
             add(s, Type::Float);

@@ -419,6 +419,148 @@ Nodes:
   - Name: Value
     Type: int
   Parameter: Emitter.ExecutionState
+- Guid: previous-since-delay
+  Op: Sub
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: previous-active-age
+  Op: Max
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: active-end
+  Op: Select
+  Type: float
+  Inputs:
+  - Name: A
+    Type: bool
+  - Name: B
+    Type: float
+  - Name: C
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: active-span
+  Op: Sub
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: active-delta
+  Op: Max
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: write-ActiveDelta
+  Op: Set
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+  Parameter: Emitter.ActiveDelta
+- Guid: write-LoopDuration
+  Op: Set
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+  Parameter: Emitter.LoopDuration
+- Guid: prior-progress
+  Op: Div
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: prior-loops
+  Op: Floor
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: finished-loops
+  Op: Select
+  Type: float
+  Inputs:
+  - Name: A
+    Type: bool
+  - Name: B
+    Type: float
+  - Name: C
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: loop-difference
+  Op: Sub
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: crossed-loops
+  Op: Max
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: write-LoopsCrossed
+  Op: Set
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+  Parameter: Emitter.LoopsCrossed
 Links:
 - From: 4fc7da76-9a9d-57ec-aff7-e79efe75fa4c
   Output: Value
@@ -599,4 +741,100 @@ Links:
 - From: 7c8c91bf-1cc4-5d37-8a5f-d2732f002f7e
   Output: Value
   To: e03eabf4-7509-5443-af46-334633317841
+  Input: A
+- From: 4fc7da76-9a9d-57ec-aff7-e79efe75fa4c
+  Output: Value
+  To: previous-since-delay
+  Input: A
+- From: bc193834-046f-5427-8054-478f1767b488
+  Output: Value
+  To: previous-since-delay
+  Input: B
+- From: previous-since-delay
+  Output: Value
+  To: previous-active-age
+  Input: A
+- From: 49109602-901b-53c8-90ff-5a1cf5676d81
+  Output: Value
+  To: previous-active-age
+  Input: B
+- From: 2666631d-ab07-52e9-925b-51a5722e6a99
+  Output: Value
+  To: active-end
+  Input: A
+- From: cbd6b1b5-7717-51d6-8aa8-b497ae47f669
+  Output: Value
+  To: active-end
+  Input: B
+- From: 8a9272bf-577e-570f-8431-dc69d70159aa
+  Output: Value
+  To: active-end
+  Input: C
+- From: active-end
+  Output: Value
+  To: active-span
+  Input: A
+- From: previous-active-age
+  Output: Value
+  To: active-span
+  Input: B
+- From: 49109602-901b-53c8-90ff-5a1cf5676d81
+  Output: Value
+  To: active-delta
+  Input: A
+- From: active-span
+  Output: Value
+  To: active-delta
+  Input: B
+- From: active-delta
+  Output: Value
+  To: write-ActiveDelta
+  Input: A
+- From: 118a8c1f-5dee-55e6-ba57-afb0f42317f8
+  Output: Value
+  To: write-LoopDuration
+  Input: A
+- From: previous-active-age
+  Output: Value
+  To: prior-progress
+  Input: A
+- From: 118a8c1f-5dee-55e6-ba57-afb0f42317f8
+  Output: Value
+  To: prior-progress
+  Input: B
+- From: prior-progress
+  Output: Value
+  To: prior-loops
+  Input: A
+- From: 2666631d-ab07-52e9-925b-51a5722e6a99
+  Output: Value
+  To: finished-loops
+  Input: A
+- From: 31a964a9-83fd-5f8c-a404-e71b2d767f59
+  Output: Value
+  To: finished-loops
+  Input: B
+- From: d31eb06e-43f5-5573-a8a1-4c1ff1128390
+  Output: Value
+  To: finished-loops
+  Input: C
+- From: finished-loops
+  Output: Value
+  To: loop-difference
+  Input: A
+- From: prior-loops
+  Output: Value
+  To: loop-difference
+  Input: B
+- From: 49109602-901b-53c8-90ff-5a1cf5676d81
+  Output: Value
+  To: crossed-loops
+  Input: A
+- From: loop-difference
+  Output: Value
+  To: crossed-loops
+  Input: B
+- From: crossed-loops
+  Output: Value
+  To: write-LoopsCrossed
   Input: A

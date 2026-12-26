@@ -132,37 +132,6 @@ Nodes:
   Outputs:
   - Name: Value
     Type: bool
-- Guid: 4bcc53f0-70da-5e09-8912-59984127be0b
-  Op: Less
-  Type: bool
-  Inputs:
-  - Name: A
-    Type: float
-  - Name: B
-    Type: float
-  Outputs:
-  - Name: Value
-    Type: bool
-- Guid: 233d6594-aa10-5c2e-82bb-d857cf6dc3b0
-  Op: Not
-  Type: bool
-  Inputs:
-  - Name: A
-    Type: bool
-  Outputs:
-  - Name: Value
-    Type: bool
-- Guid: abcc9ddb-ee12-587f-9718-c368330f032e
-  Op: And
-  Type: bool
-  Inputs:
-  - Name: A
-    Type: bool
-  - Name: B
-    Type: bool
-  Outputs:
-  - Name: Value
-    Type: bool
 - Guid: 4cbf9af4-6ad0-50db-b7ea-16503717d5a9
   Op: Constant
   Type: float
@@ -341,17 +310,6 @@ Nodes:
   Outputs:
   - Name: Value
     Type: float
-- Guid: 206cafad-7b3b-5fe5-a3dc-f0a439dc3023
-  Op: Less
-  Type: bool
-  Inputs:
-  - Name: A
-    Type: float
-  - Name: B
-    Type: float
-  Outputs:
-  - Name: Value
-    Type: bool
 - Guid: fb379ce2-2248-5382-b6b3-139e2c2a552e
   Op: LessEqual
   Type: bool
@@ -360,17 +318,6 @@ Nodes:
     Type: float
   - Name: B
     Type: float
-  Outputs:
-  - Name: Value
-    Type: bool
-- Guid: 08e70c27-471b-5583-b485-751184552021
-  Op: And
-  Type: bool
-  Inputs:
-  - Name: A
-    Type: bool
-  - Name: B
-    Type: bool
   Outputs:
   - Name: Value
     Type: bool
@@ -513,6 +460,202 @@ Nodes:
   - Name: Value
     Type: bool
   Parameter: Emitter.BurstStarted$Usage
+- Guid: read-LoopDuration
+  Op: Get
+  Type: float
+  Inputs: []
+  Outputs:
+  - Name: Value
+    Type: float
+  Parameter: Emitter.LoopDuration
+- Guid: read-LoopsCrossed
+  Op: Get
+  Type: float
+  Inputs: []
+  Outputs:
+  - Name: Value
+    Type: float
+  Parameter: Emitter.LoopsCrossed
+- Guid: repeat-span
+  Op: Sub
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: repeat-progress
+  Op: Div
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: repeat-index
+  Op: Floor
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: last-repeat
+  Op: Max
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: bursts-per-loop
+  Op: Add
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: completed-repeats
+  Op: Mul
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: active-repeat-index
+  Op: Select
+  Type: float
+  Inputs:
+  - Name: A
+    Type: bool
+  - Name: B
+    Type: float
+  - Name: C
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: repeat-end
+  Op: Add
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: within-loop
+  Op: LessEqual
+  Type: bool
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: bool
+- Guid: completed-singles
+  Op: Select
+  Type: float
+  Inputs:
+  - Name: A
+    Type: bool
+  - Name: B
+    Type: float
+  - Name: C
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: previous-crossed
+  Op: LessEqual
+  Type: bool
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: bool
+- Guid: prior-single
+  Op: Select
+  Type: float
+  Inputs:
+  - Name: A
+    Type: bool
+  - Name: B
+    Type: float
+  - Name: C
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: current-crossed
+  Op: And
+  Type: bool
+  Inputs:
+  - Name: A
+    Type: bool
+  - Name: B
+    Type: bool
+  Outputs:
+  - Name: Value
+    Type: bool
+- Guid: single-end
+  Op: Add
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: singles
+  Op: Sub
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: single-count
+  Op: Max
+  Type: float
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
 Links:
 - From: 5c9066b7-df53-5697-88c8-dee17167e920
   Output: Value
@@ -530,26 +673,6 @@ Links:
   Output: Value
   To: 8842847a-d4d0-542b-9434-246897925804
   Input: B
-- From: 8f3aabf6-480d-5523-86d7-2c8518825f5f
-  Output: Value
-  To: 4bcc53f0-70da-5e09-8912-59984127be0b
-  Input: A
-- From: 05801aba-c483-5b44-9915-c12162e509f5
-  Output: Value
-  To: 4bcc53f0-70da-5e09-8912-59984127be0b
-  Input: B
-- From: 4bcc53f0-70da-5e09-8912-59984127be0b
-  Output: Value
-  To: 233d6594-aa10-5c2e-82bb-d857cf6dc3b0
-  Input: A
-- From: cbfc86b5-843f-5085-930d-2d60bc105f11
-  Output: Value
-  To: abcc9ddb-ee12-587f-9718-c368330f032e
-  Input: A
-- From: 233d6594-aa10-5c2e-82bb-d857cf6dc3b0
-  Output: Value
-  To: abcc9ddb-ee12-587f-9718-c368330f032e
-  Input: B
 - From: 4cbf9af4-6ad0-50db-b7ea-16503717d5a9
   Output: Value
   To: 5a6bc7c8-9ce3-5c39-8c19-792a864f18e8
@@ -558,7 +681,7 @@ Links:
   Output: Value
   To: 5a6bc7c8-9ce3-5c39-8c19-792a864f18e8
   Input: B
-- From: abcc9ddb-ee12-587f-9718-c368330f032e
+- From: cbfc86b5-843f-5085-930d-2d60bc105f11
   Output: Value
   To: 9cd9072a-1272-52c2-bf07-c013d0b6638c
   Input: A
@@ -626,7 +749,7 @@ Links:
   Output: Value
   To: 034acae3-e7b4-5ab1-8139-2339b94dfd4e
   Input: B
-- From: 662fada0-e341-5572-b70e-6608f677ca48
+- From: repeat-end
   Output: Value
   To: 202cee18-cc21-59fd-9ee5-8691059951ac
   Input: A
@@ -642,14 +765,6 @@ Links:
   Output: Value
   To: c5639b53-8083-5203-84b5-d544a8e23989
   Input: B
-- From: 9cd9072a-1272-52c2-bf07-c013d0b6638c
-  Output: Value
-  To: 206cafad-7b3b-5fe5-a3dc-f0a439dc3023
-  Input: A
-- From: 3d0fe872-d87f-50fd-a9c0-9ef037f15763
-  Output: Value
-  To: 206cafad-7b3b-5fe5-a3dc-f0a439dc3023
-  Input: B
 - From: 3d0fe872-d87f-50fd-a9c0-9ef037f15763
   Output: Value
   To: fb379ce2-2248-5382-b6b3-139e2c2a552e
@@ -658,15 +773,7 @@ Links:
   Output: Value
   To: fb379ce2-2248-5382-b6b3-139e2c2a552e
   Input: B
-- From: 206cafad-7b3b-5fe5-a3dc-f0a439dc3023
-  Output: Value
-  To: 08e70c27-471b-5583-b485-751184552021
-  Input: A
-- From: fb379ce2-2248-5382-b6b3-139e2c2a552e
-  Output: Value
-  To: 08e70c27-471b-5583-b485-751184552021
-  Input: B
-- From: 08e70c27-471b-5583-b485-751184552021
+- From: current-crossed
   Output: Value
   To: 41630053-c481-5b4c-aa41-046c6a949303
   Input: A
@@ -686,7 +793,7 @@ Links:
   Output: Value
   To: 2c0ecabd-39ec-5a2f-986d-0e413d357b9d
   Input: B
-- From: 41630053-c481-5b4c-aa41-046c6a949303
+- From: single-count
   Output: Value
   To: 2c0ecabd-39ec-5a2f-986d-0e413d357b9d
   Input: C
@@ -742,3 +849,139 @@ Links:
   Output: Value
   To: 54395304-80dc-56df-81d5-c8b4909c7d56
   Input: A
+- From: read-LoopDuration
+  Output: Value
+  To: repeat-span
+  Input: A
+- From: 3d0fe872-d87f-50fd-a9c0-9ef037f15763
+  Output: Value
+  To: repeat-span
+  Input: B
+- From: repeat-span
+  Output: Value
+  To: repeat-progress
+  Input: A
+- From: 7d4f6983-d12d-585f-a7d9-d834df30c849
+  Output: Value
+  To: repeat-progress
+  Input: B
+- From: repeat-progress
+  Output: Value
+  To: repeat-index
+  Input: A
+- From: c14f6b47-79ef-59e1-8916-2b6ec5939467
+  Output: Value
+  To: last-repeat
+  Input: A
+- From: repeat-index
+  Output: Value
+  To: last-repeat
+  Input: B
+- From: 266d315c-98de-57fd-ab1f-c394bf8aefe6
+  Output: Value
+  To: bursts-per-loop
+  Input: A
+- From: last-repeat
+  Output: Value
+  To: bursts-per-loop
+  Input: B
+- From: read-LoopsCrossed
+  Output: Value
+  To: completed-repeats
+  Input: A
+- From: bursts-per-loop
+  Output: Value
+  To: completed-repeats
+  Input: B
+- From: 8842847a-d4d0-542b-9434-246897925804
+  Output: Value
+  To: active-repeat-index
+  Input: A
+- From: 662fada0-e341-5572-b70e-6608f677ca48
+  Output: Value
+  To: active-repeat-index
+  Input: B
+- From: c14f6b47-79ef-59e1-8916-2b6ec5939467
+  Output: Value
+  To: active-repeat-index
+  Input: C
+- From: completed-repeats
+  Output: Value
+  To: repeat-end
+  Input: A
+- From: active-repeat-index
+  Output: Value
+  To: repeat-end
+  Input: B
+- From: 3d0fe872-d87f-50fd-a9c0-9ef037f15763
+  Output: Value
+  To: within-loop
+  Input: A
+- From: read-LoopDuration
+  Output: Value
+  To: within-loop
+  Input: B
+- From: within-loop
+  Output: Value
+  To: completed-singles
+  Input: A
+- From: read-LoopsCrossed
+  Output: Value
+  To: completed-singles
+  Input: B
+- From: 4cbf9af4-6ad0-50db-b7ea-16503717d5a9
+  Output: Value
+  To: completed-singles
+  Input: C
+- From: 3d0fe872-d87f-50fd-a9c0-9ef037f15763
+  Output: Value
+  To: previous-crossed
+  Input: A
+- From: 9cd9072a-1272-52c2-bf07-c013d0b6638c
+  Output: Value
+  To: previous-crossed
+  Input: B
+- From: previous-crossed
+  Output: Value
+  To: prior-single
+  Input: A
+- From: 266d315c-98de-57fd-ab1f-c394bf8aefe6
+  Output: Value
+  To: prior-single
+  Input: B
+- From: 4cbf9af4-6ad0-50db-b7ea-16503717d5a9
+  Output: Value
+  To: prior-single
+  Input: C
+- From: 8842847a-d4d0-542b-9434-246897925804
+  Output: Value
+  To: current-crossed
+  Input: A
+- From: fb379ce2-2248-5382-b6b3-139e2c2a552e
+  Output: Value
+  To: current-crossed
+  Input: B
+- From: completed-singles
+  Output: Value
+  To: single-end
+  Input: A
+- From: 41630053-c481-5b4c-aa41-046c6a949303
+  Output: Value
+  To: single-end
+  Input: B
+- From: single-end
+  Output: Value
+  To: singles
+  Input: A
+- From: prior-single
+  Output: Value
+  To: singles
+  Input: B
+- From: 4cbf9af4-6ad0-50db-b7ea-16503717d5a9
+  Output: Value
+  To: single-count
+  Input: A
+- From: singles
+  Output: Value
+  To: single-count
+  Input: B

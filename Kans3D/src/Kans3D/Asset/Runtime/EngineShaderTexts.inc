@@ -681,7 +681,10 @@ if(mode==2){vec3 velocity=particle(sprite.offsets1.x,slot).xyz;if(sprite.options
 vec3 projected=velocity-normal*dot(normal,velocity);if(dot(projected,projected)>1e-12){up=normalize(projected);right=normalize(cross(up,normal));}}
 if(mode==3){normal=normalize(sprite.facing.xyz);up=normalize(sprite.alignment.xyz);right=normalize(cross(up,normal));up=normalize(cross(normal,right));}
 vec2 corners[6]=vec2[](vec2(0,0),vec2(1,0),vec2(1,1),vec2(0,0),vec2(1,1),vec2(0,1));vec2 uv=corners[gl_VertexIndex%6];
-vec2 corner=(uv-sprite.pivotGrid.xy)*particle(sprite.offsets0.z,slot).xy;float rotation=particle(sprite.offsets0.w,slot).x;
+vec2 spriteSize=particle(sprite.offsets0.z,slot).xy;
+if(sprite.options.w>0.5)
+    spriteSize*=max(length(sprite.owner[0].xyz),max(length(sprite.owner[1].xyz),length(sprite.owner[2].xyz)));
+vec2 corner=(uv-sprite.pivotGrid.xy)*spriteSize;float rotation=particle(sprite.offsets0.w,slot).x;
 if(sprite.stretch.w>0.) {
     vec3 motion=particle(sprite.offsets1.x,slot).xyz;
     if(sprite.options.w>0.5)motion=mat3(sprite.owner)*motion;
@@ -692,7 +695,7 @@ if(sprite.stretch.w>0.) {
         up=normalize(projected);
         right=normalize(cross(up,normal));
         rotation=0.;
-        float height=particle(sprite.offsets0.z,slot).y*sprite.stretch.y+length(motion)*sprite.stretch.x;
+        float height=spriteSize.y*sprite.stretch.y+length(motion)*sprite.stretch.x;
         if(sprite.stretch.z>0.)height=min(height,sprite.stretch.z);
         corner.y=(uv.y-sprite.pivotGrid.y)*height;
     }
@@ -1116,7 +1119,9 @@ KANS_SHADER_TEXT(Vfx_uint_previous_atomicCompSwap_2,
 KANS_SHADER_TEXT(Vfx_x_at_at_u,
                  "Vfx/x_at_at_u_if",
                  "[0].x,at,at+1u);if(previous==at){reserved=true;break;}at=previous;}if(!reserved){atomicAdd(")
-KANS_SHADER_TEXT(Vfx_y_u_continue, "Vfx/y_u_continue", "[0].y,1u);continue;}\n")
+KANS_SHADER_TEXT(Vfx_y_u_continue, "Vfx/y_u_continue", "[0].w,1u);continue;}\n")
+KANS_SHADER_TEXT(Vfx_drop_one, "Vfx/drop_one", "[0].y,1u);atomicAdd(")
+KANS_SHADER_TEXT(Vfx_total_drops, "Vfx/total_drops", "[0].w,allowed")
 KANS_SHADER_TEXT(Vfx_u_at, "Vfx/u_at", "[1u+at*")
 KANS_SHADER_TEXT(Vfx_u_7, "Vfx/u_7", "u]=")
 KANS_SHADER_TEXT(Vfx_u_uvec4_hashV_uniqueID,
@@ -1264,7 +1269,12 @@ KANS_SHADER_TEXT(Vfx_counters_uint_max_p, "Vfx/counters_uint_max_p", "counters[1
 KANS_SHADER_TEXT(Vfx_Punctuation_76, "Vfx/Punctuation_76", "));\n")
 KANS_SHADER_TEXT(Vfx_return, "Vfx/return", "return;\n")
 KANS_SHADER_TEXT(Vfx_mat3_owner_a, "Vfx/mat3_owner_a", "=mat3(owner)*a")
-KANS_SHADER_TEXT(Vfx_if_pc_kill_u, "Vfx/if_pc_kill_u_a", "if(pc.kill!=0u)a")
+KANS_SHADER_TEXT(Vfx_execution, "Vfx/execution", "counters[16]=uint(p")
+KANS_SHADER_TEXT(Vfx_no_spawn, "Vfx/no_spawn", "if(counters[16]!=0u")
+KANS_SHADER_TEXT(Vfx_final_span, "Vfx/final_span", " && !(counters[16]==2u && p")
+KANS_SHADER_TEXT(Vfx_positive_span, "Vfx/positive_span", ">0.0)")
+KANS_SHADER_TEXT(Vfx_clear_rate, "Vfx/clear_rate", ")counters[15]=0u;\n")
+KANS_SHADER_TEXT(Vfx_if_pc_kill_u, "Vfx/if_pc_kill_u_a", "if(pc.kill!=0u || counters[16]==3u)a")
 KANS_SHADER_TEXT(Vfx_false_2, "Vfx/false_2", "=false;\n")
 KANS_SHADER_TEXT(Vfx_u_pc_capacity_slot2, "Vfx/u_pc_capacity_slot_2", "u*pc.capacity+slot]=")
 KANS_SHADER_TEXT(Vfx_if_3, "Vfx/if_3", "if(!")

@@ -303,6 +303,68 @@ Nodes:
     Type: position
   Parameter: Particles.Position
   Stages: 16
+- Guid: read-ActiveDelta
+  Op: Get
+  Type: float
+  Inputs: []
+  Outputs:
+  - Name: Value
+    Type: float
+  Parameter: Emitter.ActiveDelta
+- Guid: read-LoopDuration
+  Op: Get
+  Type: float
+  Inputs: []
+  Outputs:
+  - Name: Value
+    Type: float
+  Parameter: Emitter.LoopDuration
+- Guid: has-state
+  Op: Greater
+  Type: bool
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: bool
+- Guid: emission-step
+  Op: Select
+  Type: float
+  Inputs:
+  - Name: A
+    Type: bool
+  - Name: B
+    Type: float
+  - Name: C
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: float
+- Guid: active-interval
+  Op: Greater
+  Type: bool
+  Inputs:
+  - Name: A
+    Type: float
+  - Name: B
+    Type: float
+  Outputs:
+  - Name: Value
+    Type: bool
+- Guid: allow-emission
+  Op: Or
+  Type: bool
+  Inputs:
+  - Name: A
+    Type: bool
+  - Name: B
+    Type: bool
+  Outputs:
+  - Name: Value
+    Type: bool
 Links:
 - From: fd4062d5-dfe3-53c6-b5a8-90f190b8371e
   Output: Value
@@ -312,7 +374,7 @@ Links:
   Output: Value
   To: 46c59cf1-2c95-51b3-bdfb-0988384ffc1d
   Input: B
-- From: 46c59cf1-2c95-51b3-bdfb-0988384ffc1d
+- From: allow-emission
   Output: Value
   To: 7f00ebe6-76e6-516b-ab4c-4a1d65047d40
   Input: A
@@ -328,7 +390,7 @@ Links:
   Output: Value
   To: 48a85714-0aab-5c9e-8cc7-761e348611ee
   Input: A
-- From: b659f0fa-c503-5203-a866-299d565de296
+- From: emission-step
   Output: Value
   To: 48a85714-0aab-5c9e-8cc7-761e348611ee
   Input: B
@@ -416,3 +478,39 @@ Links:
   Output: Value
   To: set-position
   Input: Position
+- From: read-LoopDuration
+  Output: Value
+  To: has-state
+  Input: A
+- From: 86073621-30f8-5b28-8e01-c91b02d19a27
+  Output: Value
+  To: has-state
+  Input: B
+- From: has-state
+  Output: Value
+  To: emission-step
+  Input: A
+- From: read-ActiveDelta
+  Output: Value
+  To: emission-step
+  Input: B
+- From: b659f0fa-c503-5203-a866-299d565de296
+  Output: Value
+  To: emission-step
+  Input: C
+- From: read-ActiveDelta
+  Output: Value
+  To: active-interval
+  Input: A
+- From: 86073621-30f8-5b28-8e01-c91b02d19a27
+  Output: Value
+  To: active-interval
+  Input: B
+- From: 46c59cf1-2c95-51b3-bdfb-0988384ffc1d
+  Output: Value
+  To: allow-emission
+  Input: A
+- From: active-interval
+  Output: Value
+  To: allow-emission
+  Input: B

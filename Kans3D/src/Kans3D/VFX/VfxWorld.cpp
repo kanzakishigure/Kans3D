@@ -5,6 +5,7 @@
 #include <glm/gtx/matrix_decompose.hpp>
 #include "Kans3D/Asset/Manager/AssetManager.h"
 #include "Kans3D/Core/Log/Log.h"
+#include "Kans3D/RHI/Backend.h"
 #include "Kans3D/RHI/Vulkan/VulkanDevice.h"
 #include "Kans3D/Renderer/Features/ParticleRenderFeature.h"
 #include "Kans3D/Renderer/Renderer.h"
@@ -95,6 +96,18 @@ namespace Kans::Vfx
         if (Log::GetCoreLogger())
             CORE_ERROR("VFX emitter '{}': {}", Compiled->Settings.Name, Failure);
     }
+    void EmitterInstance::ReportDrops(const std::string& channel, uint32_t count)
+    {
+        EventsDropped += count;
+        if (!count || !WarnedChannels.insert(channel).second)
+            return;
+        auto message = Compiled->Settings.Name + " dropped " + std::to_string(count) +
+                       " events because the " + channel + " channel is full.";
+        if (WarningSink && *WarningSink)
+            (*WarningSink)(message);
+        else if (Log::GetCoreLogger())
+            CORE_WARN("{}", message);
+    }
     void EmitterInstance::Reset()
     {
         Parameters.clear();
@@ -167,6 +180,7 @@ namespace Kans::Vfx
     void SystemInstance::Reset()
     {
         m_MeshStates.clear();
+        m_WarmupTicks = 0;
         m_Entropy = Hash(uint32_t(uint64_t(UUID {})));
         m_Time    = 0;
         for (auto i = m_Parameters.begin(); i != m_Parameters.end();)
@@ -197,7 +211,63 @@ namespace Kans::Vfx
             ++c.EmitterIndex;
         }
         for (auto& e : m_Emitters)
+        {
             e.Siblings = &m_Emitters;
+            e.WarningSink = &RuntimeWarning;
+        }
+    }
+    // Keep the whole system on the same tick, including event sources and their receivers.
+    bool SystemInstance::PrepareStep()
+    {
+        static constexpr size_t batchSize = 256;
+        auto                    full      = std::find_if(
+            m_Emitters.begin(), m_Emitters.end(), [](const auto& e) { return e.Pending.size() >= batchSize; });
+        if (full == m_Emitters.end())
+            return true;
+
+        auto shared = m_World ? m_World->m_PrewarmDevice.lock() : nullptr;
+        if (!shared)
+            shared = RenderHardware::FindSharedDevice();
+        auto* device = full->GPU ? &full->GPU->Device : shared.get();
+        if (!device)
+        {
+            if (!m_GpuWaitWarned)
+            {
+                auto message = "Particle system " + m_Asset->assetID.ToString() +
+                               " is waiting for a GPU. Simulation will resume when it is drawn.";
+                if (RuntimeWarning)
+                    RuntimeWarning(message);
+                else if (Log::GetCoreLogger())
+                    CORE_WARN("{}", message);
+                m_GpuWaitWarned = true;
+            }
+            return false;
+        }
+        try
+        {
+            RenderGraph graph;
+            auto        programs = m_World ? m_World->GetPrewarmedPrograms(*m_Asset, *device) : nullptr;
+            GpuEmitter::AddSystemPasses(graph, *this, *device, programs);
+            graph.Compile();
+            TransientTexturePool textures;
+            graph.Execute(*device, textures);
+            // Standalone submissions have no frame retirement to release their resources.
+            device->WaitIdle();
+        }
+        catch (const std::exception& error)
+        {
+            for (auto& e : m_Emitters)
+                if (e.Compiled->Settings.Target == SimTarget::GPU)
+                    e.Fail(std::string("Could not run particle simulation on the GPU. ") + error.what());
+        }
+        return true;
+    }
+    // A float tick can round up by half an ulp. Its error accumulates over the requested duration.
+    static double WholeTicks(double seconds, float tick)
+    {
+        const double ticks     = seconds / tick;
+        const double tolerance = std::max(1e-6, ticks * std::numeric_limits<float>::epsilon() * .5);
+        return std::floor(ticks + tolerance);
     }
     void SystemInstance::Activate(bool reset)
     {
@@ -205,12 +275,19 @@ namespace Kans::Vfx
             Reset();
         m_Spawning = true;
         m_Paused   = false;
-        if ((reset || m_Time == 0) && Prewarm)
+        if (m_Time == 0 && Prewarm)
         {
-            const auto& s     = m_Asset->GetData().Settings;
-            uint32_t    ticks = uint32_t(std::floor(s.WarmupTime / s.WarmupTickDelta + 1e-5f));
-            for (uint32_t n = 0; n < ticks; ++n)
-                Step(s.WarmupTickDelta, m_Owner, {});
+            const auto& s = m_Asset->GetData().Settings;
+            m_WarmupTicks = uint32_t(WholeTicks(s.WarmupTime, s.WarmupTickDelta));
+            Warmup();
+        }
+    }
+    void SystemInstance::Warmup()
+    {
+        while (m_WarmupTicks && PrepareStep())
+        {
+            Step(m_Asset->GetData().Settings.WarmupTickDelta, m_Owner, {});
+            --m_WarmupTicks;
         }
     }
     void SystemInstance::DeactivateImmediate()
@@ -286,7 +363,11 @@ namespace Kans::Vfx
             throw std::invalid_argument("Invalid VFX delta time");
         const float step = std::min(delta * TimeScale, m_Asset->GetData().Settings.MaxDeltaTime);
         if (!m_Paused && step > 0)
-            Step(step, owner, camera);
+        {
+            Warmup();
+            if (!m_WarmupTicks && PrepareStep())
+                Step(step, owner, camera);
+        }
         else
             m_Owner = owner;
     }
@@ -309,10 +390,11 @@ namespace Kans::Vfx
                 CORE_WARN("{}", message);
             m_ScrubCapWarned = true;
         }
-        // Quantize to whole fixed ticks, including float-authored tick values at exact boundaries.
-        double target = std::floor(std::min(age, cap) / tick + 1e-6) * double(tick);
-        m_Owner       = owner;
-        if (reset || target + double(tick) * 1e-6 < m_Time)
+        const double target = WholeTicks(std::min(age, cap), tick) * double(tick);
+        reset               = reset || target + double(tick) * 1e-6 < m_Time;
+        m_WarmupTicks       = 0;
+        m_Owner = owner;
+        if (reset)
         {
             Reset();
             m_Spawning = true;
@@ -320,6 +402,8 @@ namespace Kans::Vfx
         }
         while (m_Time + double(tick) <= target + double(tick) * 1e-6)
         {
+            if (!PrepareStep())
+                break;
             if (beforeTick)
                 beforeTick(m_Time);
             Step(tick, owner, {});
@@ -459,7 +543,8 @@ namespace Kans::Vfx
         Run(m_Asset->GetData().Programs, Stage::SystemUpdate, m_Parameters, context);
         for (auto& e : m_Emitters)
         {
-            e.EventsDropped = 0;
+            if (e.Compiled->Settings.Target == SimTarget::CPU)
+                e.EventsDropped = 0;
             for (auto& [name, events] : e.Events)
                 events.clear();
         }
@@ -534,7 +619,6 @@ namespace Kans::Vfx
                 uint32_t    bounded   = std::min(requested, limit > generated ? limit - generated : 0u);
                 generated += bounded;
                 uint32_t actual = std::min(bounded, c->Capacity - uint32_t(events.size()));
-                e.EventsDropped += bounded - actual;
                 ParameterMap payload;
                 for (uint32_t f = 0; f < layout.Fields.size(); ++f)
                     payload["Transient.Event." + layout.Fields[f].Name] = registers.at(i.Args.at(f + 1));
@@ -553,7 +637,9 @@ namespace Kans::Vfx
                 params[name] = v;
             params["Emitter.SpawnCountThisFrame"] = Value::Int(0);
             auto emitterProgram                   = compiled.Programs.find(Stage::EmitterUpdate);
-            if (emitterProgram == compiled.Programs.end() || emitterProgram->second.Target == SimTarget::CPU)
+            const bool deviceUpdate = emitterProgram != compiled.Programs.end() &&
+                                      emitterProgram->second.Target == SimTarget::GPU;
+            if (!deviceUpdate)
                 Run(compiled.Programs, Stage::EmitterUpdate, params, context);
             for (const auto& [name, v] : params)
                 if (name.rfind("Emitter.", 0) == 0)
@@ -561,23 +647,28 @@ namespace Kans::Vfx
             bool distant =
                 settings.CullDistance > 0 && glm::distance(glm::vec3(owner[3]), camera) > settings.CullDistance;
             e.HiddenByDistance = distant;
-            bool     spawning  = m_Spawning && params["System.ExecutionState"].Integer == 0 &&
-                                 params["Emitter.ExecutionState"].Integer == 0 &&
+            const int state = params.at("Emitter.ExecutionState").Integer;
+            // Complete still owes the portion of this tick before its deadline.
+            const bool allowed = m_Spawning && params["System.ExecutionState"].Integer == 0 &&
                                  (!distant || settings.DistancePolicy == CullPolicy::Continue);
+            const bool spawning = allowed && (state == 0 || (state == 2 && params.at("Emitter.ActiveDelta").Data.x > 0));
             uint32_t count     = spawning ? uint32_t(std::max(0, params["Emitter.SpawnCountThisFrame"].Integer)) : 0;
             count              = uint32_t(std::min(uint64_t(UINT32_MAX), uint64_t(count) + e.PendingBurst));
             e.PendingBurst     = 0;
             if (settings.Target == SimTarget::GPU)
             {
-                if (count || !compiled.Handlers.empty() ||
-                    (emitterProgram != compiled.Programs.end() && emitterProgram->second.Target == SimTarget::GPU))
+                // Sources tick first. Keep the receiver pending through the last possible
+                // death event, then let its matching zero-count readback retire.
+                const bool receiving = std::any_of(compiled.Handlers.begin(), compiled.Handlers.end(),
+                    [&](const auto& handler) { return GpuEmitter::HasDrawWork(m_Emitters.at(handler.Source)); });
+                if (count || receiving || (allowed && deviceUpdate && state < 2))
                     ++e.SpawnRevision;
-                params["Transient.AllowSpawning"] = Value::Bool(spawning);
+                params["Transient.AllowSpawning"] = Value::Bool(deviceUpdate ? allowed : spawning);
                 if (e.GPU && !TimelineDesiredAge)
                     e.GPU->Poll(e);
                 if (TimelineDesiredAge || !compiled.SimulationStages.empty() || !compiled.Handlers.empty() ||
                     !compiled.EventLayouts.empty() ||
-                    (emitterProgram != compiled.Programs.end() && emitterProgram->second.Target == SimTarget::GPU) ||
+                    deviceUpdate ||
                     e.Siblings->size() > 1 || GpuEmitter::HasDrawWork(e))
                 {
                     auto gpuContext         = context;
@@ -632,6 +723,7 @@ namespace Kans::Vfx
             }
             e.DynamicBounds = Bounds {};
             e.SpriteRadius  = 0;
+            const bool killed = state == 3 || params.at("System.ExecutionState").Integer == 3;
             const bool useCover = Cover && std::any_of(compiled.Attributes.begin(), compiled.Attributes.end(),
                 [](const auto& attribute) { return attribute.Name == "Particles.Position"; });
             size_t write    = 0;
@@ -644,8 +736,7 @@ namespace Kans::Vfx
                     if (Cover->Covered(pos))
                         e.Attributes[AttributeIndex(compiled,"Particles.Alive")][slot] = Value::Int(0);
                 }
-                if (e.Read("Particles.Alive", slot).Integer && params["Emitter.ExecutionState"].Integer != 3 &&
-                    params["System.ExecutionState"].Integer != 3)
+                if (!killed && e.Read("Particles.Alive", slot).Integer)
                 {
                     e.Alive[write++] = slot;
                     for (size_t a = 0; a < compiled.Attributes.size(); ++a)
@@ -748,7 +839,7 @@ namespace Kans::Vfx
                 e.DynamicBounds = Bounds {};
                 e.SpriteRadius  = 0;
                 for (auto slot : e.Alive)
-                    if (e.Read("Particles.Alive", slot).Integer)
+                    if (!killed && e.Read("Particles.Alive", slot).Integer)
                     {
                         e.Alive[write++] = slot;
                         for (size_t a = 0; a < compiled.Attributes.size(); ++a)
@@ -781,6 +872,12 @@ namespace Kans::Vfx
                         e.Free.push_back(slot);
                 e.Alive.resize(write);
                 e.ParticleCount = uint32_t(write);
+            }
+            for (size_t index = 0; index < generatedEvents.size(); ++index)
+            {
+                const auto& channel = settings.Channels[index];
+                if (generatedEvents[index] > channel.Capacity)
+                    e.ReportDrops(channel.Name, generatedEvents[index] - channel.Capacity);
             }
             ++context.EmitterIndex;
         }
@@ -1169,6 +1266,15 @@ namespace Kans::Vfx
                     instance->m_ProductRegistry = registry;
                 }
             }
+            if (old != m_Configurations.end() && old->second.TimeScale != c.TimeScale)
+            {
+                if (!std::isfinite(c.TimeScale) || c.TimeScale < 0)
+                    throw std::invalid_argument("VFX time scale must be finite and nonnegative");
+                auto updated = old->second;
+                updated.TimeScale = c.TimeScale;
+                if (updated == c)
+                    old->second.TimeScale = m_Instances.at(id)->TimeScale = c.TimeScale;
+            }
             if (old == m_Configurations.end() || old->second != c)
             {
                 Ref<const VfxSystemAsset> source;
@@ -1251,13 +1357,19 @@ namespace Kans::Vfx
                     else if (Log::GetCoreLogger())
                         CORE_WARN("{}", text);
                 }
+                // Attach the scene device and warning sink before a long warmup can submit work.
+                matched.AutoActivate = false;
                 auto instance =
                     std::make_unique<SystemInstance>(source, matched, m_Scene.GetWorldTransform(entity), meshSources);
                 instance->m_ProductFiles    = productFiles();
                 instance->m_ProductRegistry = registry;
-                instance->AutoDestroy = m_AutoDestroy.count(id) != 0;
-                m_Instances[id]       = std::move(instance);
-                m_Configurations[id]  = c;
+                instance->AutoDestroy       = m_AutoDestroy.count(id) != 0;
+                instance->RuntimeWarning    = RuntimeWarning;
+                instance->m_World           = this;
+                if (c.AutoActivate)
+                    instance->Activate(false);
+                m_Instances[id]      = std::move(instance);
+                m_Configurations[id] = c;
             }
             auto instance = Find(id);
             if (instance)

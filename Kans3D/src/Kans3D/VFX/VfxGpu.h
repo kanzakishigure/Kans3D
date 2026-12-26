@@ -160,6 +160,7 @@ namespace Kans::Vfx
         RenderHardware::Handle<RenderHardware::Buffer>                           Count;
         std::array<RenderHardware::Handle<RenderHardware::Buffer>, 3>            Readbacks;
         std::array<bool, 3>                                                      Pending {};
+        std::map<std::string, uint32_t>                                         ReadbackDrops;
         uint32_t                                                                 ReadbackCursor = 0;
         std::array<uint64_t, 3>                                                  ReadbackSequence {};
         std::array<uint64_t, 3>                                                  ReadbackSpawnRevisions {};
