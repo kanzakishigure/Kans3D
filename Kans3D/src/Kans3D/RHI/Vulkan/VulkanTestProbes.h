@@ -61,6 +61,14 @@ namespace Kans::RenderHardware::VulkanTestProbes
     // Test-only injection at the native pipeline creation boundary; empty disables it.
     void SetPipelineFailure(const Device& device, std::string nameSubstring);
     void FailNextQueueSubmit(const Device& device, VkResult result);
+    enum class Allocation
+    {
+        Buffer,
+        Texture,
+        TopLevel
+    };
+    // Fail once on the requested occurrence. Zero cancels an outstanding injection.
+    void FailAllocation(const Device& device, Allocation kind, uint32_t occurrence = 1);
     // Results the next native calls report, in order. An acquire that reports no image does not reach the driver, so
     // nothing signals its semaphore; a present reaches the driver, which consumes its semaphore whatever it reports.
     struct PresentationResults

@@ -15,13 +15,18 @@ namespace Kans
             TextureDesc d;
             d.PixelFormat = Format::RGBA32Float;
             d.Usage       = TextureUsage::Storage | TextureUsage::Sampled | TextureUsage::CopySource;
-            for (auto& state : m_State)
+            decltype(m_State) states;
+            for (auto& state : states)
                 state = device.CreateTexture(d);
-            m_Histogram = device.CreateBuffer(
+            auto histogram = device.CreateBuffer(
                 {256 * 4, BufferUsage::Storage | BufferUsage::CopyDestination, MemoryUsage::DeviceLocal});
-            for (auto& slot : m_Readbacks)
+            decltype(m_Readbacks) readbacks;
+            for (auto& slot : readbacks)
                 slot.Buffer = device.CreateBuffer({16, BufferUsage::CopyDestination, MemoryUsage::Readback});
-            reset = true;
+            m_State     = std::move(states);
+            m_Histogram = std::move(histogram);
+            m_Readbacks = std::move(readbacks);
+            reset       = true;
         }
         if (reset || world != m_World)
         {

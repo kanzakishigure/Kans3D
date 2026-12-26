@@ -22,6 +22,8 @@ namespace Kans
     class AutoExposurePass;
     class ViewTarget
     {
+        std::shared_ptr<RenderHardware::Device> m_Device;
+
     public:
         // Covers view construction as well as graph compilation/recording. Retry on every call.
         template<class F>
@@ -113,7 +115,6 @@ namespace Kans
     private:
         void                                                         RecoverFailedFrame();
         ErrorBoundary                                                m_Error;
-        std::shared_ptr<RenderHardware::Device>                      m_Device;
         uint32_t                                                     m_OutputCount;
         bool                                                         m_SampledDepth;
         glm::uvec2                                                   m_Size {};

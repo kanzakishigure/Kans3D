@@ -41,6 +41,16 @@ namespace Kans::RenderHardware
                 }
         }
 #endif
+        struct SurfaceLost : std::runtime_error
+        {
+            SurfaceLost() : std::runtime_error("The window lost its display surface") {}
+        };
+        void CheckSurface(VkResult result)
+        {
+            if (result == VK_ERROR_SURFACE_LOST_KHR)
+                throw SurfaceLost();
+            Check(result);
+        }
         struct Swapchain
         {
             const Context&     C;
@@ -76,6 +86,7 @@ namespace Kans::RenderHardware
             std::vector<Slot>  Slots;
             uint32_t           SlotIndex = 0, ImageIndex = 0;
             std::string        Capture;
+            std::shared_ptr<std::string> CaptureError;
             bool               FencesDisabled = false;
             bool               RetainChain    = false;
             VkSemaphore        CaptureComplete   = VK_NULL_HANDLE;
@@ -286,11 +297,19 @@ namespace Kans::RenderHardware
             {
                 C.PresentationWindows.erase(this);
                 const auto idle = vkDeviceWaitIdle(C.Logical);
-                if (idle != VK_ERROR_DEVICE_LOST)
+                if (idle == VK_SUCCESS)
                 {
-                    Check(idle);
-                    RetireImages(true);
+                    try
+                    {
+                        RetireImages(true);
+                    }
+                    catch (const std::exception& error)
+                    {
+                        std::fprintf(stderr, "Cannot retire window images: %s\n", error.what());
+                    }
                 }
+                else
+                    std::fprintf(stderr, "Cannot wait for window shutdown (Vulkan error %d)\n", int(idle));
                 DestroyCapture();
                 DestroyImages();
                 vkDestroySemaphore(C.Logical, CaptureComplete, nullptr);
@@ -333,7 +352,7 @@ namespace Kans::RenderHardware
                 Check(vkDeviceWaitIdle(C.Logical));
                 C.PendingSubmits.clear();
                 VkSurfaceCapabilitiesKHR capabilities;
-                Check(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(C.Physical, Surface, &capabilities));
+                CheckSurface(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(C.Physical, Surface, &capabilities));
                 auto extent = capabilities.currentExtent;
                 if (extent.width == UINT32_MAX)
                     extent = {
@@ -344,9 +363,9 @@ namespace Kans::RenderHardware
                 if (!extent.width || !extent.height)
                     return false;
                 uint32_t count;
-                Check(vkGetPhysicalDeviceSurfacePresentModesKHR(C.Physical, Surface, &count, nullptr));
+                CheckSurface(vkGetPhysicalDeviceSurfacePresentModesKHR(C.Physical, Surface, &count, nullptr));
                 std::vector<VkPresentModeKHR> modes(count);
-                Check(vkGetPhysicalDeviceSurfacePresentModesKHR(C.Physical, Surface, &count, modes.data()));
+                CheckSurface(vkGetPhysicalDeviceSurfacePresentModesKHR(C.Physical, Surface, &count, modes.data()));
                 VkPresentModeKHR mode = VK_PRESENT_MODE_FIFO_KHR;
                 if (!VSync)
                     for (auto preferred : {VK_PRESENT_MODE_MAILBOX_KHR, VK_PRESENT_MODE_IMMEDIATE_KHR})
@@ -383,7 +402,7 @@ namespace Kans::RenderHardware
                 create.clipped      = VK_TRUE;
                 create.oldSwapchain = Chain;
                 VkSwapchainKHR replacement;
-                Check(vkCreateSwapchainKHR(C.Logical, &create, nullptr, &replacement));
+                CheckSurface(vkCreateSwapchainKHR(C.Logical, &create, nullptr, &replacement));
                 try
                 {
                     RetireImages(false);
@@ -488,7 +507,7 @@ namespace Kans::RenderHardware
                 if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
                     Dirty = true;
                 else
-                    Check(result);
+                    CheckSurface(result);
                 slot.Owed = result != VK_ERROR_OUT_OF_DATE_KHR;
                 return slot.Owed;
             }
@@ -722,20 +741,29 @@ namespace Kans::RenderHardware
                 if (result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR)
                     Dirty = true;
                 else
-                    Check(result);
+                    CheckSurface(result);
                 if (capture)
                 {
                     WaitSlot(slot);
                     Check(vmaInvalidateAllocation(C.Allocator, CaptureAllocation, 0, VK_WHOLE_SIZE));
                     if (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)
                     {
-                        WriteFrameCapture(Capture,
-                                          Extent.width,
-                                          Extent.height,
-                                          static_cast<uint8_t*>(CaptureMapped),
-                                          false,
-                                          Format.format == VK_FORMAT_B8G8R8A8_UNORM);
+                        try
+                        {
+                            WriteFrameCapture(Capture,
+                                              Extent.width,
+                                              Extent.height,
+                                              static_cast<uint8_t*>(CaptureMapped),
+                                              false,
+                                              Format.format == VK_FORMAT_B8G8R8A8_UNORM);
+                        }
+                        catch (const std::runtime_error& error)
+                        {
+                            *CaptureError = error.what();
+                            Context::LogError(*CaptureError);
+                        }
                         Capture.clear();
+                        CaptureError.reset();
                     }
                     Check(vkQueueWaitIdle(C.Queue)); // present has consumed the capture semaphore.
                     PresentWait budget;
@@ -803,10 +831,10 @@ namespace Kans::RenderHardware
             }
             ~OffscreenUI() override
             {
-                Owner->WaitIdle();
+                WaitForShutdown(*Owner);
                 EndImGuiTextures();
                 Target.reset();
-                Owner->WaitIdle();
+                WaitForShutdown(*Owner);
                 ImGui_ImplVulkan_Shutdown();
                 vkDestroyDescriptorPool(C.Logical, Pool, nullptr);
                 vkDestroyRenderPass(C.Logical, Pass, nullptr);
@@ -841,7 +869,7 @@ namespace Kans::RenderHardware
             VkDescriptorPool                                               FontPool = VK_NULL_HANDLE;
             std::unordered_map<ImGuiViewport*, std::unique_ptr<Swapchain>> Platform;
             inline static VulkanUI*                                        Current = nullptr;
-            static void                                                    CreatePlatform(ImGuiViewport* viewport)
+            static std::unique_ptr<Swapchain> CreatePlatformChain(ImGuiViewport* viewport)
             {
                 auto&        self = *Current;
                 VkSurfaceKHR surface;
@@ -865,12 +893,49 @@ namespace Kans::RenderHardware
                 pipeline.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
                 chain->WindowPipeline =
                     ImGui_ImplVulkan_CreatePipeline(self.C.Logical, nullptr, VK_NULL_HANDLE, &pipeline);
-                viewport->RendererUserData = IM_NEW(ImGui_ImplVulkan_ViewportData)();
-                self.Platform.emplace(viewport, std::move(chain));
+                return chain;
+            }
+            static void CreatePlatform(ImGuiViewport* viewport)
+            {
+                try
+                {
+                    Current->Platform.emplace(viewport, CreatePlatformChain(viewport));
+                    if (!viewport->RendererUserData)
+                        viewport->RendererUserData = IM_NEW(ImGui_ImplVulkan_ViewportData)();
+                }
+                catch (const DeviceLost&)
+                {
+                    throw;
+                }
+                catch (const std::exception& error)
+                {
+                    Context::LogError(std::string("Cannot display the detached window. Closing it. ") + error.what());
+                    viewport->PlatformRequestClose = true;
+                }
+            }
+            static void DrawPlatform(ImGuiViewport* viewport, bool present)
+            {
+                auto found = Current->Platform.find(viewport);
+                if (found == Current->Platform.end())
+                    return;
+                try
+                {
+                    if (present)
+                        found->second->Present();
+                    else
+                        found->second->Render(viewport->DrawData);
+                }
+                catch (const SurfaceLost& error)
+                {
+                    Context::LogError(std::string(error.what()) + ". Recreating the detached window surface.");
+                    // Release the native window association first. Keep ImGui's draw buffers for the next frame.
+                    Current->Platform.erase(found);
+                    CreatePlatform(viewport);
+                }
             }
             static void DestroyPlatform(ImGuiViewport* viewport)
             {
-                Current->DeviceOwner->WaitIdle();
+                WaitForShutdown(*Current->DeviceOwner);
                 Current->Platform.erase(viewport);
                 if (auto* data = static_cast<ImGui_ImplVulkan_ViewportData*>(viewport->RendererUserData))
                 {
@@ -881,7 +946,10 @@ namespace Kans::RenderHardware
             }
             static void ResizePlatform(ImGuiViewport* viewport, ImVec2 size)
             {
-                auto& chain          = *Current->Platform.at(viewport);
+                auto found = Current->Platform.find(viewport);
+                if (found == Current->Platform.end())
+                    return;
+                auto& chain          = *found->second;
                 chain.FallbackExtent = {uint32_t(std::max(0.0f, size.x)), uint32_t(std::max(0.0f, size.y))};
                 chain.Dirty          = true;
             }
@@ -889,9 +957,9 @@ namespace Kans::RenderHardware
             {
                 PrepareVulkanImGuiTextures(*Current->DeviceOwner, viewport->DrawData);
                 FlushVulkanPendingCommands(*Current->DeviceOwner);
-                Current->Platform.at(viewport)->Render(viewport->DrawData);
+                DrawPlatform(viewport, false);
             }
-            static void PresentPlatform(ImGuiViewport* viewport, void*) { Current->Platform.at(viewport)->Present(); }
+            static void PresentPlatform(ImGuiViewport* viewport, void*) { DrawPlatform(viewport, true); }
 
         public:
             explicit VulkanUI(Window* window) :
@@ -941,7 +1009,7 @@ namespace Kans::RenderHardware
             }
             ~VulkanUI() override
             {
-                DeviceOwner->WaitIdle();
+                WaitForShutdown(*DeviceOwner);
                 EndImGuiTextures();
                 ImGui::DestroyPlatformWindows();
                 ImGui_ImplVulkan_Shutdown();
@@ -989,7 +1057,18 @@ namespace Kans::RenderHardware
                     entry.second->Dirty = true;
                 }
             }
-            void Capture(const std::string& path) { Main.Capture = path; }
+            std::shared_ptr<const std::string> Capture(const std::string& path)
+            {
+                auto error = std::make_shared<std::string>();
+                if (Main.CaptureError)
+                {
+                    *Main.CaptureError = "Another capture replaced the request for " + Main.Capture;
+                    Context::LogError(*Main.CaptureError);
+                }
+                Main.Capture      = path;
+                Main.CaptureError = error;
+                return error;
+            }
         };
     } // namespace
     void* CreateVulkanWindow(const WindowSpecification& specification)
@@ -1043,10 +1122,10 @@ namespace Kans::RenderHardware
         if (found != Renderers.end())
             found->second->VSync(enabled);
     }
-    void RequestVulkanFrameCapture(Device&, Window& window, const std::string& path)
+    std::shared_ptr<const std::string> RequestVulkanFrameCapture(Device&, Window& window, const std::string& path)
     {
         auto found = Renderers.find(&window);
         Require(found != Renderers.end(), "Frame capture requires a Vulkan UI renderer");
-        found->second->Capture(path);
+        return found->second->Capture(path);
     }
 } // namespace Kans::RenderHardware

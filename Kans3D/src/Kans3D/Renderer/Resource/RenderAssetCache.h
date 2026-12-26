@@ -197,6 +197,9 @@ namespace Kans
     struct DeformationCache;
     class RenderAssetCache
     {
+        // Hold the device until the last cached resource has been released.
+        std::shared_ptr<RenderHardware::Device> m_Device;
+
     public:
         explicit RenderAssetCache(AssetManager& assets, std::shared_ptr<RenderHardware::Device> device = {}) :
             m_Device(std::move(device)), m_Assets(assets)
@@ -367,7 +370,6 @@ namespace Kans
                                                    Ref<const ShaderDataAsset>   shaderSource,
                                                    bool                         standard);
 
-        std::shared_ptr<RenderHardware::Device>                                      m_Device;
         RenderHardware::Handle<RenderHardware::Sampler>                              m_MaterialSampler;
         std::unordered_map<AssetID, RenderHardware::Handle<RenderHardware::Sampler>> m_TextureSamplers;
         std::map<std::pair<RenderHardware::Filter, RenderHardware::AddressMode>,

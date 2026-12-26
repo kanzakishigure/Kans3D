@@ -174,6 +174,13 @@ namespace Kans::RenderHardware
             std::deque<PendingUpload>              SubmittedUploads;
             std::string                            PendingPassNames;
             VkResult                               InjectedSubmitFailure = VK_SUCCESS;
+            VulkanTestProbes::Allocation           AllocationKind {};
+            uint32_t                               AllocationCountdown = 0;
+            void CheckAllocation(VulkanTestProbes::Allocation kind)
+            {
+                if (AllocationCountdown && kind == AllocationKind && !--AllocationCountdown)
+                    throw std::runtime_error("Injected Vulkan allocation failure");
+            }
             std::string                            SubmitError;
             bool                                   LostOnSubmit = false;
             State(const DeviceDesc& desc, const VulkanDeviceOptions& options) :
@@ -3258,11 +3265,13 @@ namespace Kans::RenderHardware
             }
             Handle<AccelerationStructure> CreateTopLevel(const TopLevelDesc& desc) override
             {
+                Owner->CheckAllocation(VulkanTestProbes::Allocation::TopLevel);
                 return std::make_shared<VKStructure>(Owner, desc);
             }
             Handle<Buffer> CreateBuffer(const BufferDesc& d) override
             {
                 Owner->CheckThread();
+                Owner->CheckAllocation(VulkanTestProbes::Allocation::Buffer);
                 auto desc = d;
                 if (Owner->Native.Rays.AccelerationStructures && desc.MeshBuffer &&
                     (Has(desc.Usage, BufferUsage::Vertex) || Has(desc.Usage, BufferUsage::Index)))
@@ -3292,6 +3301,7 @@ namespace Kans::RenderHardware
             Handle<Texture> CreateTexture(const TextureDesc& d) override
             {
                 Owner->CheckThread();
+                Owner->CheckAllocation(VulkanTestProbes::Allocation::Texture);
                 Require(d.Dimension != TextureDimension::CubeArray || SupportsCubeArrays(), "Cube arrays unavailable");
                 ++Owner->TextureCreations;
                 return std::make_shared<VKTexture>(Owner, d);
@@ -4157,6 +4167,9 @@ namespace Kans::RenderHardware
             {
                 if (!command.UserCallback && command.ElemCount)
                 {
+                    // A failed first view resize has no image yet. Keep its placeholder and other UI draws.
+                    if (command.GetTexID() == ImTextureID_Invalid)
+                        continue;
                     VkDescriptorSet sampler = VK_NULL_HANDLE;
                     auto            found   = owner->UITextures.find(static_cast<uintptr_t>(command.GetTexID()));
                     if (found != owner->UITextures.end())
@@ -4353,6 +4366,13 @@ namespace Kans::RenderHardware::VulkanTestProbes
         const auto& state = dynamic_cast<const VKDevice&>(device).GetState();
         state.CheckThread();
         return state.Native.Injected;
+    }
+    void FailAllocation(const Device& device, Allocation kind, uint32_t occurrence)
+    {
+        auto owner = dynamic_cast<const VKDevice&>(device).GetOwner();
+        owner->CheckThread();
+        owner->AllocationKind      = kind;
+        owner->AllocationCountdown = occurrence;
     }
     void FailNextQueueSubmit(const Device& device, VkResult result)
     {

@@ -115,12 +115,12 @@ namespace Kans::RenderHardware
         if (Selected == Backend::Vulkan)
             BeginVulkanWindowFrame(*GetSharedDevice(), window);
     }
-    void RequestFrameCapture(Window& window, const std::string& path)
+    std::shared_ptr<const std::string> RequestFrameCapture(Window& window, const std::string& path)
     {
         if (path.empty())
             throw std::invalid_argument("Frame capture path is empty");
         if (Selected == Backend::Vulkan)
-            RequestVulkanFrameCapture(*GetSharedDevice(), window, path);
+            return RequestVulkanFrameCapture(*GetSharedDevice(), window, path);
         else
             throw std::logic_error("No presentation backend");
     }

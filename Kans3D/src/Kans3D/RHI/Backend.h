@@ -25,7 +25,8 @@ namespace Kans::RenderHardware
     Backend             ResolveStartupBackend(const std::string& configPath);
     void                BeginWindowFrame(Window& window);
     // PPM, top-left rows, next successfully presented main-window image.
-    void    RequestFrameCapture(Window& window, const std::string& path);
+    // The requesting thread can check the error after presentation, before reading the file.
+    std::shared_ptr<const std::string> RequestFrameCapture(Window& window, const std::string& path);
     void    SetBackend(Backend backend);
     Backend GetBackend();
     // Creates the native surface using backend-owned API hints.

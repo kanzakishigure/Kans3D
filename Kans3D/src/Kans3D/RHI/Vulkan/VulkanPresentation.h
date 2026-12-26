@@ -9,7 +9,7 @@ namespace Kans::RenderHardware
     void                           BeginVulkanWindowFrame(Device& device, Window& window);
     void                           PresentVulkanWindow(Device& device, Window& window);
     void                           SetVulkanWindowVSync(Device& device, Window& window, bool enabled);
-    void                           RequestVulkanFrameCapture(Device& device, Window& window, const std::string& path);
+    std::shared_ptr<const std::string> RequestVulkanFrameCapture(Device& device, Window& window, const std::string& path);
     // Backend-private bridge. UI sampling uses the same inferred access tracker as RHI draws.
     const VulkanDetail::Context& GetVulkanContext(Device& device);
     void                         BeginVulkanDeviceWindowFrame(Device& device);

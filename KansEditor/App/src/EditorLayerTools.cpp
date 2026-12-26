@@ -572,10 +572,13 @@ namespace Kans
                         }
                         m_CaptureFile = m_ProjectConfig.RootDirectory / "Cache" /
                                         ("capture-" + std::to_string(uint64_t(UUID {})) + ".ppm");
-                        RenderHardware::RequestFrameCapture(Application::Get().GetWindow(), m_CaptureFile.u8string());
+                        m_CaptureError =
+                            RenderHardware::RequestFrameCapture(Application::Get().GetWindow(), m_CaptureFile.u8string());
                         m_CaptureRequest = user.Request;
                         return J(J::value_t::discarded);
                     }
+                    else if (m_CaptureError && !m_CaptureError->empty())
+                        throw std::runtime_error(*m_CaptureError);
                     else if (fs::exists(m_CaptureFile))
                         result["path"] = FinishToolCapture().generic_u8string();
                     else if (elapsed < std::chrono::seconds(5))

@@ -446,6 +446,7 @@ namespace Kans
         std::string m_Worker;
         double m_WorkTime = 0;
         uint64_t m_CaptureRequest = 0;
+        std::shared_ptr<const std::string> m_CaptureError;
         std::filesystem::path m_CaptureFile;
         ImRect m_CaptureRegion;
         std::string CapturePanel(std::string name) const;

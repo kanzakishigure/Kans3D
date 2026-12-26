@@ -971,7 +971,23 @@ namespace Kans
         // The titlebar names the project and the scene, as the main window's.
         m_PlayWindow.SetSubtitle(m_ProjectName + "  \xC2\xB7  " +
                                  (m_ScenePath.empty() ? std::string("Untitled scene") : m_ScenePath.filename().u8string()));
-        if (!m_PlayWindow.Draw([this](glm::uvec2 size) { return RenderPlayWindow(size); }))
+        if (!m_PlayWindow.Draw([this](glm::uvec2 size) {
+                const auto output = RenderPlayWindow(size);
+                if (output && m_GameClient->GetRenderError().Message().empty())
+                    return output;
+                const auto&  image = m_PlayWindow.GetImage();
+                const ImVec2 start {image.Position.x, image.Position.y};
+                const ImVec2 end {start.x + image.Size.x, start.y + image.Size.y};
+                const auto&  theme = EditorTheme::Colors();
+                auto*        draw  = ImGui::GetWindowDrawList();
+                draw->AddRectFilled(start, end, ImGui::GetColorU32(theme.Panel));
+                draw->PushClipRect(start, end, true);
+                draw->AddText({start.x + EditorTheme::Px(8), start.y + EditorTheme::Px(8)},
+                              ImGui::GetColorU32(theme.Text),
+                              "Game view unavailable. Retrying...");
+                draw->PopClipRect();
+                return ImTextureID {};
+            }))
         {
             // Closing the window stops Play.
             StopPlay();
