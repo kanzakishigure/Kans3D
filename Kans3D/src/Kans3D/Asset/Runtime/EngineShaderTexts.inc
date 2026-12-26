@@ -188,7 +188,7 @@ vec3 StandardCoatNormal(vec2 uv)
 }
 void StandardSurface(vec2 uv0, vec4 vertexColor, out vec2 uv, out vec4 baseColor, out vec3 N, out float metallic, out float roughness)
 {
-    uv = uv0 * KANS_STANDARD_PARAMETERS.UVTiling + KANS_STANDARD_PARAMETERS.UVOffset;
+    uv = KansStandardUV(uv0, KANS_STANDARD_PARAMETERS.UVTiling, KANS_STANDARD_PARAMETERS.UVOffset);
 #ifdef KANS_RAY_TRACING
     // No pixel derivatives at a hit. Use the reconstructed frame and base mip.
     dx = dy = vec2(0);
@@ -225,7 +225,7 @@ void StandardSurface(vec2 uv0, vec4 vertexColor, out vec2 uv, out vec4 baseColor
         }
         uv = mix(shifted,uv,puddle);
     } else if (fill > 0) puddle = fill * STANDARD_SAMPLE(PuddleMap).r;
-    baseColor = KANS_STANDARD_PARAMETERS.BaseColor * mix(vec4(1), vertexColor, KANS_STANDARD_PARAMETERS.VertexColorStrength) * STANDARD_SAMPLE(BaseColorMap);
+    baseColor = KANS_STANDARD_PARAMETERS.BaseColor * KansStandardTint(vertexColor, KANS_STANDARD_PARAMETERS.VertexColorStrength) * STANDARD_SAMPLE(BaseColorMap);
 #ifndef KANS_RAY_TRACING
     KansAlphaClip(baseColor.a);
 #endif
@@ -287,7 +287,7 @@ KansSurface Surface(KansSurfaceInput i)
     s.Emission = KANS_STANDARD_PARAMETERS.EmissiveColor * KANS_STANDARD_PARAMETERS.EmissiveIntensity * STANDARD_SAMPLE(EmissiveMap).rgb;
 #ifdef KANS_PARTICLE_DIFFUSE_ONLY
     // Particle alpha already reaches the blend stage through baseColor.a.
-    s.Emission *= mix(vec3(1), i.VertexColor.rgb, KANS_STANDARD_PARAMETERS.VertexColorStrength);
+    s.Emission *= KansStandardTint(i.VertexColor, KANS_STANDARD_PARAMETERS.VertexColorStrength).rgb;
 #endif
     return s;
 }
@@ -370,7 +370,7 @@ void main()
 #endif
     vec3 color = KansShadePbr(albedo, metallic, roughness, ao, N, v_WorldPosition, layers);
 #ifdef KANS_SCATTER
-    vec2 uv = v_UV*KANS_STANDARD_PARAMETERS.UVTiling + KANS_STANDARD_PARAMETERS.UVOffset;
+    vec2 uv = KansStandardUV(v_UV, KANS_STANDARD_PARAMETERS.UVTiling, KANS_STANDARD_PARAMETERS.UVOffset);
     float weight = clamp(KANS_STANDARD_PARAMETERS.SubsurfaceWeight*texture(SubsurfaceMap,uv).r,0.,1.);
     if (KANS_STANDARD_PARAMETERS.TransmissionEnabled>=.5 || metallic>=1.) weight=0.;
     // Diffuse the incident and transmitted components together. The filter

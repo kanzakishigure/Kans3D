@@ -140,6 +140,9 @@ namespace Kans::ComponentEditors
                     DrawAntiAliasingGroup(antiAliasing, upscaling, settings.Temporal, nullptr, &defaultMode);
                 if (edits.Mode)
                     camera.SetAntiAliasing(antiAliasing);
+                if (camera.GetProjectionType() == SceneCamera::ProjectionType::Orthographic &&
+                    antiAliasing == AntiAliasing::TAA)
+                    PropertyGrid::Text("Orthographic view", "FXAA at native size");
                 if (edits.Upscaling)
                     camera.SetUpscaling(upscaling);
                 if (edits.Temporal)

@@ -219,6 +219,7 @@ namespace Kans
             RenderView view;
             view.ExtractWorldUI    = !backdrop; // A backdrop leaves the scene's own UI out.
             view.Scene             = runtime->Scene;
+            view.FrameTimeDelta    = runtime->FrameTimeDelta;
             view.DebugMode         = SceneViewMode::Lit;
             m_Highlights           = {}; // Editor intents never reach a game view.
             m_LastEditorHighlights = {};

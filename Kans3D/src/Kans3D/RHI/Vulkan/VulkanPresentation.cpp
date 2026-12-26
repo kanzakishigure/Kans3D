@@ -76,6 +76,8 @@ namespace Kans::RenderHardware
             std::vector<Slot>  Slots;
             uint32_t           SlotIndex = 0, ImageIndex = 0;
             std::string        Capture;
+            bool               FencesDisabled = false;
+            bool               RetainChain    = false;
             VkSemaphore        CaptureComplete   = VK_NULL_HANDLE;
             VkBuffer           CaptureBuffer     = VK_NULL_HANDLE;
             VmaAllocation      CaptureAllocation = VK_NULL_HANDLE;
@@ -185,21 +187,63 @@ namespace Kans::RenderHardware
                 if (slot.Signals)
                     C.WaitFence(slot.Fence);
             }
-            // Whether the last present of the image is done with its semaphore. The device being idle does not say so.
-            bool WaitPresented(Image& image)
+            // Device idle alone does not release the presentation engine's semaphore.
+            struct PresentWait
+            {
+                using Clock                = std::chrono::steady_clock;
+                Clock::time_point Deadline = Clock::now() + std::chrono::seconds(5);
+            };
+            void WaitPresented(Image& image, VkSemaphore& semaphore, PresentWait& budget, bool destroying = false)
             {
                 if (!image.Presenting)
-                    return true;
-                constexpr uint64_t limit  = 1'000'000'000;
-                const auto         result = vkWaitForFences(C.Logical, 1, &image.Presented, VK_TRUE, limit);
-                if (result == VK_TIMEOUT)
+                    return;
+                while (!FencesDisabled)
                 {
-                    Context::LogError("A present did not finish within one second: " + Describe());
-                    return false;
+                    const auto remaining = budget.Deadline - PresentWait::Clock::now();
+                    if (remaining <= PresentWait::Clock::duration::zero())
+                        break;
+                    const auto timeout = std::min<int64_t>(
+                        1'000'000'000, std::chrono::duration_cast<std::chrono::nanoseconds>(remaining).count());
+                    VkResult result = VK_TIMEOUT;
+                    if (C.Injected.PresentFenceTimeouts)
+                    {
+                        --C.Injected.PresentFenceTimeouts;
+                        budget.Deadline -= std::chrono::seconds(1);
+                    }
+                    else
+                        result = vkWaitForFences(C.Logical, 1, &image.Presented, VK_TRUE, timeout);
+                    if (result != VK_TIMEOUT)
+                    {
+                        if (!destroying || result != VK_ERROR_DEVICE_LOST)
+                            Check(result);
+                        image.Presenting = false;
+                        return;
+                    }
                 }
-                Check(result);
+                if (!FencesDisabled)
+                {
+                    Context::LogError(
+                        "The display did not respond within five seconds. Continuing without present fences for " +
+                        Describe());
+                    FencesDisabled = true;
+                }
+                C.StalledPresents.push_back({semaphore, image.Presented});
+                semaphore        = VK_NULL_HANDLE;
+                image.Presented  = VK_NULL_HANDLE;
                 image.Presenting = false;
-                return true;
+                RetainChain = Dirty = true;
+            }
+            void RetireImages(bool destroying)
+            {
+                PresentWait budget;
+                for (auto& image : Images)
+                    WaitPresented(image, image.Complete, budget, destroying);
+                if (RetainChain)
+                {
+                    C.StalledChains.push_back(Chain);
+                    Chain = VK_NULL_HANDLE;
+                    RetainChain = false;
+                }
             }
             void Submit(Slot& slot, VkSubmitInfo& submit, const char* work)
             {
@@ -241,9 +285,12 @@ namespace Kans::RenderHardware
             void Destroy()
             {
                 C.PresentationWindows.erase(this);
-                if (vkDeviceWaitIdle(C.Logical) == VK_SUCCESS)
-                    for (auto& image : Images)
-                        WaitPresented(image);
+                const auto idle = vkDeviceWaitIdle(C.Logical);
+                if (idle != VK_ERROR_DEVICE_LOST)
+                {
+                    Check(idle);
+                    RetireImages(true);
+                }
                 DestroyCapture();
                 DestroyImages();
                 vkDestroySemaphore(C.Logical, CaptureComplete, nullptr);
@@ -256,7 +303,9 @@ namespace Kans::RenderHardware
                     vkDestroyFence(C.Logical, slot.Fence, nullptr);
                     vkDestroyCommandPool(C.Logical, slot.Pool, nullptr);
                 }
-                if (OwnSurface)
+                if (OwnSurface && FencesDisabled)
+                    C.StalledSurfaces.push_back(Surface);
+                else if (OwnSurface)
                     vkDestroySurfaceKHR(C.Instance, Surface, nullptr);
             }
             ~Swapchain() { Destroy(); }
@@ -335,8 +384,15 @@ namespace Kans::RenderHardware
                 create.oldSwapchain = Chain;
                 VkSwapchainKHR replacement;
                 Check(vkCreateSwapchainKHR(C.Logical, &create, nullptr, &replacement));
-                for (auto& image : Images)
-                    WaitPresented(image);
+                try
+                {
+                    RetireImages(false);
+                }
+                catch (...)
+                {
+                    vkDestroySwapchainKHR(C.Logical, replacement, nullptr);
+                    throw;
+                }
                 DestroyImages();
                 vkDestroySwapchainKHR(C.Logical, Chain, nullptr);
                 Chain  = replacement;
@@ -366,7 +422,7 @@ namespace Kans::RenderHardware
                     VkSemaphoreCreateInfo semaphore {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
                     Check(vkCreateSemaphore(C.Logical, &semaphore, nullptr, &image.Complete));
                     VkFenceCreateInfo fence {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-                    if (C.PresentFences)
+                    if (C.PresentFences && !FencesDisabled)
                         Check(vkCreateFence(C.Logical, &fence, nullptr, &image.Presented));
                 }
                 Dirty     = false;
@@ -473,6 +529,14 @@ namespace Kans::RenderHardware
                     return;
                 try
                 {
+                    auto& image = Images[ImageIndex];
+                    PresentWait budget;
+                    WaitPresented(image, image.Complete, budget);
+                    if (!image.Complete)
+                    {
+                        VkSemaphoreCreateInfo semaphore {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+                        Check(vkCreateSemaphore(C.Logical, &semaphore, nullptr, &image.Complete));
+                    }
                     Draw(slot, data);
                 }
                 catch (...)
@@ -625,7 +689,7 @@ namespace Kans::RenderHardware
                 present.pSwapchains        = &Chain;
                 present.pImageIndices      = &ImageIndex;
                 VkSwapchainPresentFenceInfoEXT presented {VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT};
-                if (image.Presented && WaitPresented(image))
+                if (image.Presented && !FencesDisabled)
                 {
                     Check(vkResetFences(C.Logical, 1, &image.Presented));
                     presented.swapchainCount = 1;
@@ -674,7 +738,8 @@ namespace Kans::RenderHardware
                         Capture.clear();
                     }
                     Check(vkQueueWaitIdle(C.Queue)); // present has consumed the capture semaphore.
-                    WaitPresented(image);
+                    PresentWait budget;
+                    WaitPresented(image, CaptureComplete, budget);
                     vkDestroySemaphore(C.Logical, CaptureComplete, nullptr);
                     CaptureComplete = VK_NULL_HANDLE;
                     DestroyCapture();

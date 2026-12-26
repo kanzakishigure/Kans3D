@@ -11,6 +11,7 @@ namespace Kans
 {
     void ViewTarget::RecoverFailedFrame()
     {
+        ResetPathHistory();
         m_AutoExposure.reset();
         try
         {

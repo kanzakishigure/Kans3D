@@ -35,6 +35,7 @@ namespace Kans
             Handle<RenderHardware::Buffer> Vertices;
             GraphBuffer                    Resource;
             uint32_t                       Stride = 0;
+            std::shared_ptr<FrameUniforms> Lease;
         };
 
         class FrameDeformation
@@ -95,7 +96,8 @@ namespace Kans
                     result.Users |= consumer;
                     return {result.Vertices,
                             m_Graph.ImportBuffer("Shadow deformed vertices", result.Vertices),
-                            result.Stride};
+                            result.Stride,
+                            result.Lease};
                 }
                 Deformation deformation;
                 if (!palette)
@@ -190,7 +192,7 @@ namespace Kans
                 {
                     return deformation;
                 }
-                deformation = {output, m_Graph.ImportBuffer("Shadow deformed vertices", output), stride};
+                deformation = {output, m_Graph.ImportBuffer("Shadow deformed vertices", output), stride, m_Storage};
                 if (!m_Dispatches)
                 {
                     m_Dispatches = std::make_shared<std::vector<Dispatch>>();

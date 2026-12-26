@@ -196,9 +196,17 @@ namespace Kans
         const double nearPlane = std::min(firstDepth, lastDepth), cameraFar = std::max(firstDepth, lastDepth);
         const float  farPlane = std::min(float(cameraFar), s.MaxDistance);
         std::array<ShadowCascade, 4> result {};
-        if (!(nearPlane > 0 && farPlane > nearPlane) || glm::length(direction) < 1e-6f)
+        const bool orthographic = camera.camera.GetProjectionMatrix()[2][3] == 0.f;
+        if (!(farPlane > nearPlane && (orthographic || nearPlane > 0)) || glm::length(direction) < 1e-6f)
             return result;
-        const auto splits      = ShadowSplits(float(nearPlane), farPlane, s.Cascades, s.Lambda);
+        std::array<float, 4> splits {};
+        if (orthographic)
+        {
+            for (uint32_t i = 0; i < s.Cascades; ++i)
+                splits[i] = float(nearPlane + (farPlane - nearPlane) * (i + 1) / s.Cascades);
+        }
+        else
+            splits = ShadowSplits(float(nearPlane), farPlane, s.Cascades, s.Lambda);
         const auto inverseView = glm::inverse(glm::dmat4(camera.viewMatrix));
         const auto dir         = glm::normalize(glm::dvec3(direction));
         const auto lightView =
@@ -407,7 +415,8 @@ namespace Kans
         };
         std::vector<SpotShadowTile> result(candidates.size());
         std::vector<size_t>         order;
-        uint64_t                    available = uint64_t(size) * size;
+        const uint64_t              capacity = uint64_t(size) * size;
+        uint64_t                    available = capacity;
         uint64_t                    requested = 0;
         for (size_t i = 0; i < candidates.size(); ++i)
         {
@@ -479,7 +488,51 @@ namespace Kans
             free.erase(region);
             const auto tile = split(square, square.X, square.Y, std::min(square.Size, c.Resolution));
             result[index]   = {c.Index, tile.X, tile.Y, tile.Size, c.Entity};
+            available -= uint64_t(tile.Size) * tile.Size;
         }
+        // Free area need not be contiguous. Keep each incumbent in place until a larger
+        // aligned square is clear. A move can open space for a higher priority light.
+        bool grew;
+        do
+        {
+            grew = false;
+            for (size_t i = 0; i < result.size(); ++i)
+            {
+                auto& tile = result[i];
+                if (!tile.Resolution)
+                    continue;
+                const auto area = uint64_t(tile.Resolution) * tile.Resolution;
+                for (auto side = candidates[i].Resolution; side > tile.Resolution; side /= 2)
+                {
+                    const auto extra = uint64_t(side) * side - area;
+                    if (extra > available)
+                        continue;
+                    const auto columns  = size / side;
+                    auto       cell     = tile.Y / side * columns + tile.X / side;
+                    const auto occupied = [&](uint32_t index) {
+                        const auto x = index % columns * side, y = index / columns * side;
+                        return std::any_of(result.begin(), result.end(), [&](const SpotShadowTile& other) {
+                            return &other != &tile && other.Resolution && other.X < x + side && other.Y < y + side &&
+                                   other.X + other.Resolution > x && other.Y + other.Resolution > y;
+                        });
+                    };
+                    if (occupied(cell))
+                    {
+                        cell = 0;
+                        while (cell < columns * columns && occupied(cell))
+                            ++cell;
+                        if (cell == columns * columns)
+                            continue;
+                    }
+                    tile.X = cell % columns * side;
+                    tile.Y = cell / columns * side;
+                    tile.Resolution = side;
+                    available -= extra;
+                    grew = true;
+                    break;
+                }
+            }
+        } while (grew);
         result.erase(std::remove_if(result.begin(), result.end(), [](auto t) { return t.Resolution == 0; }),
                      result.end());
         if (history)
@@ -885,7 +938,10 @@ namespace Kans
                 continue;
             auto [it, inserted] = slots.emplace(id, uint32_t(images.size()));
             if (inserted)
+            {
+                frame.Assets()->WantTexture(id, 128.f, 1.f);
                 images.push_back(image);
+            }
             // 64 independent 128px tiles in a 1024px atlas; sampling clamps to the
             // half-texel interior, so no adjacent cookie can bleed through.
             const auto slot            = it->second;
@@ -1120,7 +1176,7 @@ void main() {
         {
             if (dirEnabled)
             {
-                for (uint32_t i = 0; i < directional.Cascades && cascades[i].Split > 0; ++i)
+                for (uint32_t i = 0; i < directional.Cascades && cascades[i].TexelSize > 0; ++i)
                     staticFrusta.emplace_back(cascades[i].ViewProjection);
             }
             // Static depth survives spot reselection. Keep the caster signature independent of
@@ -2830,7 +2886,7 @@ void main() {
         if (dirEnabled)
         {
             KANS_PROFILE_SCOPE("Directional light shadow setup");
-            if (cascades[0].Split > 0)
+            if (cascades[0].TexelSize > 0)
             {
                 if (shadows->Directional->GetDesc().Width != directional.Resolution * 2)
                     shadows->Directional = DepthTexture(*device, directional.Resolution * 2, false);
@@ -2922,7 +2978,11 @@ void main() {
                     settings.NormalOffset, 1.f / tile.Resolution, float(settings.Filter), settings.SourceRadius};
                 ++view.ShadowStats.ShadowedLights;
                 const auto id = LightId(tile.Entity, tile.Light);
+                auto& depth = shadows->SpotDepths[tile.Light];
+                const auto& projection = uniforms.SpotViewProjection[tile.Light];
+                const glm::vec2 bias(settings.ConstantBias, settings.SlopeBias);
                 if (retainSpotDepth && slot >= 8 && ((shadows->Frame + tile.Light) & 1) &&
+                    depth.Projection == projection && depth.Bias == bias &&
                     shadows->SpotMotion.at(id).StillFrames >= ShadowStillFrames &&
                     std::find(oldTiles.begin(), oldTiles.end(), tile) != oldTiles.end())
                     continue;
@@ -2930,13 +2990,14 @@ void main() {
                        shadows->Spots,
                        0,
                        slot,
-                       uniforms.SpotViewProjection[tile.Light],
+                       projection,
                        settings,
                        {},
                        false,
                        &tile,
                        id,
                        shadows->SpotMotion.at(id));
+                depth = {projection, bias};
             }
         }
         if (shadowBatch)

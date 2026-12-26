@@ -1,5 +1,6 @@
 #pragma once
 #include <map>
+#include <tuple>
 #include <unordered_map>
 #include <variant>
 #include "Kans3D/Asset/Runtime/MaterialShaderInterface.h"
@@ -37,6 +38,22 @@ namespace Kans
         uint64_t                                       m_Revision = 0;
     };
 
+    struct MaterialPipelineKey
+    {
+        uint64_t Flags = 0;
+        MaterialTemporalResponse Response = MaterialTemporalResponse::Default;
+        std::array<RenderHardware::Format, 8> Formats {};
+        size_t ColorCount = 0;
+        size_t Pass = 0;
+        bool Instanced = false;
+
+        bool operator<(const MaterialPipelineKey& other) const
+        {
+            return std::tie(Flags, Response, ColorCount, Formats, Pass, Instanced) <
+                   std::tie(other.Flags, other.Response, other.ColorCount, other.Formats, other.Pass, other.Instanced);
+        }
+    };
+
     struct GpuShaderPass
     {
         std::string                                                                  Name, Tag;
@@ -44,7 +61,7 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Shader>                               Program;
         mutable RenderHardware::Handle<RenderHardware::Shader>                       SkinnedProgram;
         mutable RenderHardware::Handle<RenderHardware::Shader>                       DeformedShadowProgram;
-        mutable std::map<uint64_t, RenderHardware::Handle<RenderHardware::Pipeline>> Pipelines;
+        mutable std::map<MaterialPipelineKey, RenderHardware::Handle<RenderHardware::Pipeline>> Pipelines;
 
         mutable std::unordered_map<std::string, RenderHardware::Handle<RenderHardware::Pipeline>> DepthPipelines;
         mutable RenderHardware::Handle<RenderHardware::Shader>                       SkinnedNormalFallbackProgram;
@@ -86,13 +103,13 @@ namespace Kans
             std::shared_future<RenderHardware::Handle<RenderHardware::Pipeline>> Pending;
         };
         mutable std::map<std::pair<RenderHardware::Handle<RenderHardware::Pipeline>, uint8_t>, StandardVariant> StandardVariants;
-        mutable std::map<uint64_t, RenderHardware::Handle<RenderHardware::Pipeline>> BindlessPipelines;
+        mutable std::map<MaterialPipelineKey, RenderHardware::Handle<RenderHardware::Pipeline>> BindlessPipelines;
         RenderHardware::Handle<RenderHardware::Shader>
         PrepareDepthOnlyPrepass(size_t pass, bool skinned, bool smoothNormalFallback = false) const;
         RenderHardware::Handle<RenderHardware::Shader>
         PreparePrepassInvalidation(uint32_t location, bool skinned, bool smoothNormalFallback = false) const;
         RenderHardware::Handle<RenderHardware::Shader>
-        PrepareTemporalMasks(uint64_t                                       key,
+        PrepareTemporalMasks(const MaterialPipelineKey&                    key,
                              uint32_t                                       location,
                              const MaterialRenderState&                     render,
                              RenderHardware::Handle<RenderHardware::Shader> vertexSource,
@@ -101,7 +118,7 @@ namespace Kans
                              bool                                           invalidateNormals,
                              const GpuShaderPass*                           extraPass) const;
         RenderHardware::Handle<RenderHardware::Shader>
-        PrepareFog(uint64_t                                       key,
+        PrepareFog(const MaterialPipelineKey&                    key,
                    uint32_t                                       location,
                    const MaterialRenderState&                     render,
                    RenderHardware::Handle<RenderHardware::Shader> vertexSource,
@@ -120,9 +137,9 @@ namespace Kans
         RenderHardware::Handle<RenderHardware::Shader>                               Program;
         RenderHardware::Handle<RenderHardware::BindGroupLayout>                      EngineLayout, MaterialLayout;
         std::vector<ShaderResourceBinding>                                           EngineResources;
-        mutable std::map<uint64_t, RenderHardware::Handle<RenderHardware::Pipeline>> Pipelines;
+        mutable std::map<MaterialPipelineKey, RenderHardware::Handle<RenderHardware::Pipeline>> Pipelines;
         mutable std::unordered_map<std::string, RenderHardware::Handle<RenderHardware::Pipeline>> DepthPipelines;
-        mutable std::map<std::pair<size_t, uint64_t>,
+        mutable std::map<std::pair<size_t, MaterialPipelineKey>,
                          std::shared_future<RenderHardware::Handle<RenderHardware::Pipeline>>> PendingPipelines;
 
         mutable RenderHardware::Handle<RenderHardware::Shader>          SkinnedProgram;
@@ -137,9 +154,9 @@ namespace Kans
         const std::map<uint32_t, ShaderTextureFallback>& MaterialSamplerFallbacks() const { return m_SamplerFallbacks; }
 
     private:
-        mutable std::map<uint64_t, RenderHardware::Handle<RenderHardware::Shader>> m_FogPrograms;
+        mutable std::map<MaterialPipelineKey, RenderHardware::Handle<RenderHardware::Shader>> m_FogPrograms;
         GpuShader() = default;
-        mutable std::map<uint64_t, RenderHardware::Handle<RenderHardware::Shader>> m_TemporalMaskPrograms;
+        mutable std::map<MaterialPipelineKey, RenderHardware::Handle<RenderHardware::Shader>> m_TemporalMaskPrograms;
         std::shared_ptr<const ShaderData> m_Source;
         mutable std::array<std::shared_ptr<const ShaderData>, 2>              m_SkinnedSources;
         mutable std::array<RenderHardware::Handle<RenderHardware::Shader>, 4>      m_StandardDepthNormalsPrograms;

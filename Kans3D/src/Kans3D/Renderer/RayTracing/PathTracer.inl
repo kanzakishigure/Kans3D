@@ -21,6 +21,7 @@ namespace Kans
         uint64_t CoverRevision = 0;
         std::chrono::steady_clock::time_point                   Started;
         uint64_t                                                Hash = 0, SkyHash = 0;
+        PostProcessSettings                                     Display;
     };
 
     bool PathOmitsBeams(const ViewTarget& target) { return target.Path && target.Path->BeamWarning; }
@@ -119,6 +120,9 @@ namespace Kans
             // while keeping the actual indices for this dispatch.
             auto geometry = g;
             auto surface = s;
+            // Vertices and Indices identify the source. Posed attributes rotate with
+            // the frame slot, even when the deformation revisions have not changed.
+            geometry.Positions = geometry.Normals = 0;
             geometry.AlphaMaterial = uint32_t(g.AlphaMaterial != UINT32_MAX);
             geometry.SurfaceIndex = uint32_t(g.SurfaceIndex != UINT32_MAX);
             surface.Data.x = uint32_t(s.Data.x != UINT32_MAX);
@@ -227,8 +231,21 @@ namespace Kans
         uint32_t batch = std::max(1u, cfg.SamplesPerFrame);
         if (cfg.MaxSamples)
             batch = std::min(batch, cfg.MaxSamples - target.PathSamples);
+        const auto display = view.GetPostProcessSettings();
+        const auto resolve = [&](GraphTexture resolved) {
+            auto hdr = graph.ImportTexture("SceneHDR", target.GetHDR());
+            graph.AddPass("Reference HDR resolve",
+                          {{resolved, GraphAccess::TransferRead}, {hdr, GraphAccess::TransferWrite}},
+                          [resolved, hdr](auto& c) { c.Commands.CopyTexture(c.Texture(resolved), {}, c.Texture(hdr)); });
+            state.Display = display;
+        };
         if (!batch)
-            return false;
+        {
+            if (display == state.Display && display.Exposure.Mode != ExposureMode::Automatic)
+                return false;
+            resolve(graph.ImportTexture("Path radiance", state.Resolved));
+            return true;
+        }
         params.Samples.x = target.PathSamples;
         params.Samples.y = batch;
         auto desc        = target.GetHDR()->GetDesc();
@@ -404,15 +421,12 @@ namespace Kans
         uses.push_back({cdf, GraphAccess::StorageRead});
         uses.push_back({graph.ImportTexture("Path accumulation", state.Sum), GraphAccess::StorageReadWrite});
         auto resolved = graph.ImportTexture("Path radiance", state.Resolved);
-        auto hdr      = graph.ImportTexture("SceneHDR", target.GetHDR());
         uses.push_back({resolved, GraphAccess::StorageWrite});
         graph.AddPass("Reference paths", GraphPassKind::Compute, uses, [=](auto& c) { dispatch(c, 0); });
-        graph.AddPass("Reference HDR resolve",
-                      {{resolved, GraphAccess::TransferRead}, {hdr, GraphAccess::TransferWrite}},
-                      [resolved, hdr](auto& c) { c.Commands.CopyTexture(c.Texture(resolved), {}, c.Texture(hdr)); });
+        resolve(resolved);
         // Display temporary shading, but never count it toward a sample cap
         // or blend it into the next dispatch, even across views or kernels.
-        target.PathSamples = rt.Provisional || !scene->MaterialHash() ? 0 : target.PathSamples + batch;
+        frame.PendingPathSamples = rt.Provisional || !scene->MaterialHash() ? 0 : target.PathSamples + batch;
         target.PathSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - state.Started).count();
         return true;
     }

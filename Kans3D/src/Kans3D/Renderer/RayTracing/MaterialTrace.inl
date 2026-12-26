@@ -192,7 +192,7 @@ void main(){
         uint first=3u*gl_PrimitiveID;
         vec2 uv=KansUV(g,first)*(1.-bary.x-bary.y)+KansUV(g,first+1)*bary.x+KansUV(g,first+2)*bary.y;
         KansStandardMaterial row=kans_Materials[g.alphaMaterial];
-        uv=uv*row.Parameters.UVTiling+row.Parameters.UVOffset;
+        uv=KansStandardUV(uv,row.Parameters.UVTiling,row.Parameters.UVOffset);
         float alpha=g.factor*textureLod(kans_MaterialTextures[nonuniformEXT(row.Textures.x)],uv,0.).a;
         float threshold=fract(52.982*fract(dot(vec2(gl_LaunchIDEXT.xy),vec2(.06711,.00583))+g.time));
         if(alpha<threshold) ignoreIntersectionEXT;
@@ -378,12 +378,13 @@ KansSurface SurfaceRayTraced(KansSurfaceInput i) {
     KansSurface s=KansDefaultSurface(i);
     KansGeometry g=sections[records[i.InstanceIndex].z+gl_GeometryIndexEXT];
     KansStandardMaterial row=kans_Materials[materialIndex];
-    s.BaseColor=row.Parameters.BaseColor.rgb*textureLod(kans_MaterialTextures[nonuniformEXT(row.Textures.x)],i.UV0,0.).rgb;
+    vec2 st=KansStandardUV(i.UV0,row.Parameters.UVTiling,row.Parameters.UVOffset);
+    vec3 tint=KansStandardTint(i.VertexColor,row.Parameters.VertexColorStrength).rgb;
+    s.BaseColor=row.Parameters.BaseColor.rgb*tint*textureLod(kans_MaterialTextures[nonuniformEXT(row.Textures.x)],st,0.).rgb;
     s.Emission=row.Parameters.EmissiveColor*row.Parameters.EmissiveIntensity;
     if(g.emissionTexture!=0xffffffffu)
-        s.Emission*=textureLod(kans_MaterialTextures[nonuniformEXT(g.emissionTexture)],i.UV0,0.).rgb;
+        s.Emission*=textureLod(kans_MaterialTextures[nonuniformEXT(g.emissionTexture)],st,0.).rgb;
     if(row.Parameters.TransmissionEnabled>=.5) {
-        vec2 st=i.UV0*row.Parameters.UVTiling+row.Parameters.UVOffset;
         s.Transmission=row.Parameters.TransmissionColor*row.Parameters.TransmissionStrength*
         textureLod(kans_MaterialTextures[nonuniformEXT(row.SurfaceTextures.w)],st,0.).rgb;
     }

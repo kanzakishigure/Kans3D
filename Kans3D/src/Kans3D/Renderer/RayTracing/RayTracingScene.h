@@ -3,7 +3,9 @@
 #include "Kans3D/Renderer/Resource/MeshKey.h"
 #include <map>
 #include <tuple>
+#include <unordered_set>
 #include "Kans3D/Asset/Asset.h"
+#include "Kans3D/Core/UUID.h"
 #include "Kans3D/Renderer/Graph/RenderGraph.h"
 
 namespace Kans
@@ -160,6 +162,9 @@ namespace Kans
         {
             RenderHardware::Handle<RenderHardware::AccelerationStructure> Structure;
             std::shared_ptr<void>                                         PoolLease;
+            std::shared_ptr<class FrameUniforms>                          AttributeLease;
+            std::vector<uint32_t>                                         Connectivity;
+            uint64_t                                                      WaitingSince = 0, PendingTriangles = 0;
             uint64_t                                                      LastUse = 0, LastFrame = 0, Credit = 0;
             uint64_t                                                      Version = 0, StreamVersion = 0;
             uint32_t                                                      Refits      = 0;
@@ -178,6 +183,7 @@ namespace Kans
         bool                                    m_Consumed = false;
         using Selection = std::tuple<uint64_t, uint64_t, MeshKey, std::array<float, 16>, uint8_t>;
         std::vector<Selection> m_Selection;
+        std::unordered_set<UUID> m_HiddenHierarchy;
         uint64_t                                m_Serial = 0, m_Preparation = 0;
         RayTracingStatistics                    m_Stats;
         std::weak_ptr<DeformationCache>         m_Deformations;

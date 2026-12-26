@@ -563,6 +563,10 @@ namespace Kans
             view.Viewport = target.GetSize();
         if (target.GetSize() != view.Viewport)
             target.Resize(view.Viewport);
+        auto& sourceCamera = target.GetTemporalState().SourceCamera;
+        if (statistics.Frame > 1 && sourceCamera != view.Scene.sceneCamera.SourceEntity)
+            view.CameraCut = true;
+        sourceCamera = view.Scene.sceneCamera.SourceEntity;
         if (!view.Assets && world.GetAssetManager())
             view.Assets = AcquireAssetCache(*world.GetAssetManager());
         if (view.Assets)
@@ -752,7 +756,8 @@ namespace Kans
         {
             KANS_PROFILE_SCOPE("Prepare render view targets");
             const bool reference = view.DebugMode == SceneViewMode::PathTraced;
-            if (!reference) { target.Path.reset(); target.PathSamples = 0; }
+            if (!reference)
+                target.ResetPathHistory();
             const auto requestedAA = reference ? AntiAliasing::None : view.AntiAliasing.value_or(view.Scene.sceneCamera.camera.GetAntiAliasing());
             uint32_t   supportedAA = 15;
             for (const auto& color : target.GetColors())
@@ -762,6 +767,10 @@ namespace Kans
             if (AntiAliasingSamples(requestedAA) > 1 && !m_Device->SupportsSampleRateShading())
                 supportedAA = 1;
             view.EffectiveAA = EffectiveAntiAliasing(requestedAA, supportedAA);
+            // FSR3 reconstructs perspective depth. Resolve parallel projections at native size.
+            if (view.EffectiveAA == AntiAliasing::TAA &&
+                view.Scene.sceneCamera.camera.GetProjectionMatrix()[2][3] == 0.f)
+                view.EffectiveAA = AntiAliasing::FXAA;
             frame.Samples    = AntiAliasingSamples(view.EffectiveAA);
             // Upscaling is meaningful only for TAA; every other AA mode ignores this camera/view setting.
             float ratio = view.EffectiveAA == AntiAliasing::TAA ?
@@ -967,6 +976,8 @@ namespace Kans
             statistics.RecordedBeforeExecuteMilliseconds = result.Graph.PassRecordMilliseconds();
             executeStart                   = RenderClockMilliseconds();
             result.Graph.Execute(*m_Device, target.GetTransientPool());
+            if (rendering->PendingPathSamples)
+                target.PathSamples = *rendering->PendingPathSamples;
             if (statistics.RayTracing.TlasBytes)
             {
                 statistics.RayTracing = world.RayTracing->Statistics();
@@ -980,6 +991,7 @@ namespace Kans
         {
             result.Graph.ReleaseRecorders();
             target.GetFrameProfiler().AbortFrame(statistics.Frame);
+            target.ResetPathHistory();
             if (rendering->GpuCulling)
                 rendering->GpuCulling->Invalidate();
             target.InvalidateTemporalHistory();

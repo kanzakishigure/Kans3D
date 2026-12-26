@@ -216,46 +216,47 @@ namespace Kans
                                                       data.Render.AlphaMode == MaterialAlphaMode::Dithered);
         const bool transparent = IsTransparentMaterial(data.Render.AlphaMode);
         // Include attachment formats as well as count: display and HDR share a shader cache.
-        uint64_t key = (uint32_t(skinned) << 7) | uint32_t(transparent) | (uint32_t(data.Render.DoubleSided) << 1) |
+        MaterialPipelineKey key;
+        auto& flags = key.Flags;
+        flags = (uint32_t(skinned) << 7) | uint32_t(transparent) | (uint32_t(data.Render.DoubleSided) << 1) |
                        (uint32_t(data.Wireframe) << 2) | (uint32_t(data.WriteStencil) << 3) |
-                       (uint32_t(data.ColorFormats.size()) << 8) |
                        ((data.Samples == 8 ? 3u :
                          data.Samples == 4 ? 2u :
                          data.Samples == 2 ? 1u :
                                              0u)
                         << 4) |
                        (uint32_t(coverage) << 6);
-        key |= uint32_t(smoothStream) << 31;
-        key |= uint32_t(data.Render.AlphaMode == MaterialAlphaMode::Additive) << 28;
-        key |= uint32_t(data.Render.AlphaMode == MaterialAlphaMode::Premultiplied) << 29;
-        key |= uint32_t(bool(data.VertexSource)) << 30;
-        key |= uint32_t(data.ParticleMesh) << 27;
-        key |= uint64_t(data.DeferFog) << 12;
-        key |= uint64_t(data.WriteCoverage) << 13;
+        flags |= uint32_t(smoothStream) << 31;
+        flags |= uint32_t(data.Render.AlphaMode == MaterialAlphaMode::Additive) << 28;
+        flags |= uint32_t(data.Render.AlphaMode == MaterialAlphaMode::Premultiplied) << 29;
+        flags |= uint32_t(bool(data.VertexSource)) << 30;
+        flags |= uint32_t(data.ParticleMesh) << 27;
+        flags |= uint64_t(data.DeferFog) << 12;
+        flags |= uint64_t(data.WriteCoverage) << 13;
         // Ribbons and sprites both use procedural vertices, but have different storage contracts.
-        key |= uint64_t(data.VertexSource && (data.VertexSource == shader.SpriteVolumeProgram ||
+        flags |= uint64_t(data.VertexSource && (data.VertexSource == shader.SpriteVolumeProgram ||
                                               data.VertexSource == shader.RibbonVolumeProgram))
                << 14;
-        key |= uint64_t(data.VertexSource &&
+        flags |= uint64_t(data.VertexSource &&
                         (data.VertexSource == shader.RibbonProgram || data.VertexSource == shader.RibbonVolumeProgram))
                << 32;
-        key |= uint64_t(data.DepthPrepass) << 33;
-        key |= uint64_t(data.ReflectionSurface) << 62;
-        key |= uint64_t(data.PrepassCovered && !extraPass) << 34;
-        key |= uint64_t(data.InvalidatePrepassNormals) << 35;
-        key |= uint64_t(data.WriteTemporalMasks) << 36;
-        key |= uint64_t(data.Render.TemporalResponse) << 37;
-        // Attachment formats sit above the state bits, exactly (6 bits each), so a format never
-        // aliases a state bit: HDR, the prepass normal and the two temporal masks fit in four slots.
-        if (data.Scatter)
-            key |= uint64_t(1) << 11; // Fixed HDR and three diffusion attachments.
-        else if (data.ColorFormats.size() > 4)
+        flags |= uint64_t(data.DepthPrepass) << 33;
+        flags |= uint64_t(data.ReflectionSurface) << 37;
+        flags |= uint64_t(data.PrepassCovered && !extraPass) << 34;
+        flags |= uint64_t(data.InvalidatePrepassNormals) << 35;
+        flags |= uint64_t(data.WriteTemporalMasks) << 36;
+        key.Response = data.Render.TemporalResponse;
+        key.ColorCount = data.ColorFormats.size();
+        if (!data.Scatter && key.ColorCount > 4)
             throw std::logic_error("Material pipeline key supports at most four colour attachments");
-        for (size_t i = 0; !data.Scatter && i < data.ColorFormats.size(); ++i)
-            key |= uint64_t(data.ColorFormats[i]) << (38 + i * 6);
+        if (key.ColorCount > key.Formats.size())
+            throw std::logic_error("Too many colour attachments for the scattering pass");
+        std::copy(data.ColorFormats.begin(), data.ColorFormats.end(), key.Formats.begin());
+        flags |= uint64_t(data.Scatter) << 11;
         const bool fog = data.Fog && !data.ShadowDepth && !data.CustomDepth && !data.DepthPrepass;
-        key |= uint64_t(fog) << 62;
-        key |= uint64_t(bool(data.Instances.Buffer)) << 63;
+        flags |= uint64_t(fog) << 38;
+        key.Instanced = bool(data.Instances.Buffer);
+        key.Pass = extraPass ? size_t(extraPass - shader.Passes.data()) + 1 : 0;
         std::string depthKey;
         if (data.ShadowDepth || data.CustomDepth)
         {
@@ -270,7 +271,12 @@ namespace Kans
                 program = smoothFallback ? (extraPass ? extraPass->SkinnedNormalFallbackProgram :
                                                         shader.SkinnedNormalFallbackProgram) :
                                            (extraPass ? extraPass->SkinnedProgram : shader.SkinnedProgram);
-            add(key);
+            add(key.Flags);
+            add(key.Response);
+            add(key.ColorCount);
+            for (auto format : data.ColorFormats)
+                add(format);
+            add(key.Instanced);
             add(program.get());
             add(data.VertexLayout.get());
             add(data.CustomDepth);
@@ -302,7 +308,7 @@ namespace Kans
         if (!pipeline)
         {
             const bool asyncVariant = !data.ShadowDepth && !data.CustomDepth && !data.DepthPrepass;
-            const size_t passIndex = data.BindlessGroup ? 1 : extraPass ? size_t(extraPass - shader.Passes.data()) + 2 : 0;
+            const size_t passIndex = data.BindlessGroup ? 1 : extraPass ? key.Pass + 1 : 0;
             const auto pendingKey = std::make_pair(passIndex, key);
             if (asyncVariant)
                 if (auto job = shader.PendingPipelines.find(pendingKey); job != shader.PendingPipelines.end())
@@ -364,10 +370,11 @@ namespace Kans
             if (!data.Scatter && !data.BindlessGroup && data.InvalidatePrepassNormals && !extraPass && !data.WriteTemporalMasks)
                 desc.Program =
                     shader.PreparePrepassInvalidation(uint32_t(data.ColorFormats.size() - 1), skinned, smoothFallback);
+            auto programKey = key;
+            programKey.Instanced = false; // Instancing is applied after the attachment and fog variants.
             if (!data.Scatter && !data.BindlessGroup && data.WriteTemporalMasks)
                 desc.Program = shader.PrepareTemporalMasks(
-                    (key & ~(uint64_t(1) << 63)) ^
-                        (uint64_t(extraPass ? size_t(extraPass - shader.Passes.data()) + 1 : 0) << 48),
+                    programKey,
                     uint32_t(data.ColorFormats.size() - 1),
                     data.Render,
                     data.VertexSource,
@@ -387,8 +394,7 @@ namespace Kans
             }
             else if (fog)
                 desc.Program = shader.PrepareFog(
-                    (key & ~(uint64_t(1) << 63)) ^
-                        (uint64_t(extraPass ? size_t(extraPass - shader.Passes.data()) + 1 : 0) << 48),
+                    programKey,
                     uint32_t(data.ColorFormats.size() - 1),
                     data.Render,
                     data.VertexSource,

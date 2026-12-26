@@ -1,17 +1,19 @@
 #include "../Lighting/DynamicGIShaders.h"
 #include "../Lighting/HitLights.h"
 #include "RayTracingScene.h"
+#include "../Resource/FrameUploads.h"
 
 namespace Kans
 {
     struct ReflectionStorage
     {
-        explicit ReflectionStorage(unsigned slots) : Ring(slots) {}
         using Buffer = RenderHardware::Handle<RenderHardware::Buffer>;
         struct Slot
         {
+            uint64_t Serial = 0;
             Buffer Params, Lights, Counts, Read, Screen, Resolve;
         };
+        size_t Current = 0;
         std::vector<Slot>                                       Ring;
         std::deque<Buffer>                                      Pending;
         RenderHardware::Handle<RenderHardware::ComputePipeline> Pipeline[2];
@@ -26,11 +28,9 @@ namespace Kans
         if (!storage)
             return device.CreateBuffer(desc);
         auto  member = resolve ? &ReflectionStorage::Slot::Resolve : &ReflectionStorage::Slot::Screen;
-        auto& ring   = storage->Ring;
-        auto& buffer = ring[(state.ReflectionFrame - 1) % ring.size()].*member;
+        auto& buffer = storage->Ring[storage->Current].*member;
         if (!buffer)
-            for (auto& slot : ring)
-                slot.*member = device.CreateBuffer(desc);
+            buffer = device.CreateBuffer(desc);
         return buffer;
     }
 
@@ -221,17 +221,6 @@ void main() {
             {View.Scene.HasDirectionalLight ? LightRadiance(sun) * sun.DiffuseScale : glm::vec3(0), 0},
             {cfg.SamplesPerPixel, limit, cfg.ScreenSpaceFirst && View.Environment.ScreenSpaceReflections.Enabled, 0}};
         constexpr size_t bytes = 5 * sizeof(uint32_t);
-        if (!state.RayReflections->Ring.front().Params)
-        {
-            for (auto& slot : state.RayReflections->Ring)
-            {
-                slot.Params = device->CreateBuffer({sizeof(params), BufferUsage::Uniform, MemoryUsage::Upload});
-                slot.Lights = device->CreateBuffer({64 * sizeof(HitLight), BufferUsage::Storage, MemoryUsage::Upload});
-                slot.Counts =
-                    device->CreateBuffer({bytes, BufferUsage::Storage | BufferUsage::CopySource, MemoryUsage::Upload});
-                slot.Read = device->CreateBuffer({bytes, BufferUsage::CopyDestination, MemoryUsage::Readback});
-            }
-        }
         auto& s = *state.RayReflections;
         while (!s.Pending.empty() && s.Pending.front()->IsReadbackReady())
         {
@@ -241,7 +230,15 @@ void main() {
             ReflectionStats = {counters[0], counters[1], counters[2], counters[3], counters[4]};
             s.Pending.pop_front();
         }
-        auto     slot = s.Ring[(state.ReflectionFrame-1) % s.Ring.size()];
+        auto& slot = s.Ring[s.Current];
+        if (!slot.Read)
+        {
+            slot.Params = device->CreateBuffer({sizeof(params), BufferUsage::Uniform, MemoryUsage::Upload});
+            slot.Lights = device->CreateBuffer({64 * sizeof(HitLight), BufferUsage::Storage, MemoryUsage::Upload});
+            slot.Counts =
+                device->CreateBuffer({bytes, BufferUsage::Storage | BufferUsage::CopySource, MemoryUsage::Upload});
+            slot.Read = device->CreateBuffer({bytes, BufferUsage::CopyDestination, MemoryUsage::Readback});
+        }
         uint32_t zero[5] {};
         slot.Counts->Write(0, zero, bytes);
         slot.Params->Write(0, &params, sizeof(params));

@@ -359,7 +359,9 @@ void main() {
                                    state.PreviousReflections == rt && bool(state.RayReflections) == TraceReflections;
         state.PreviousReflections = rt;
         if (TraceReflections && !state.RayReflections)
-            state.RayReflections = std::make_shared<ReflectionStorage>(device->GetDesc().FramesInFlight + 1);
+            state.RayReflections = std::make_shared<ReflectionStorage>();
+        if (state.RayReflections)
+            state.RayReflections->Current = AcquireFrameUpload(*device, state.RayReflections->Ring);
         HiZ                      = BuildHiZ(graph, *device, Output.GetDepth(), state.HiZ);
         const auto     normal    = graph.ImportTexture("SceneNormalRoughness", Output.GetNormalRoughness());
         const auto     surface   = graph.ImportTexture("SSR receiver surface", ReflectionSurface);

@@ -5,6 +5,7 @@
 #include "DynamicGIShaders.h"
 #include "ShadowMaps.h"
 #include "HitLights.h"
+#include "../Resource/FrameUploads.h"
 
 namespace Kans
 {
@@ -54,9 +55,8 @@ namespace Kans
         }
         const auto componentCount = shared.Count;
         const bool updateComponents = shared.Frame != s.WorldFrame;
-        if (s.Ring.empty())
-            s.Ring.resize(device->GetDesc().FramesInFlight + 1);
-        auto& transfer = s.Ring[s.NextTransfer++ % s.Ring.size()];
+        const auto slotIndex = AcquireFrameUpload(*device, s.Ring);
+        auto& transfer = s.Ring[slotIndex];
         while (!s.Readbacks.empty() && s.Readbacks.front().first->IsReadbackReady())
         {
             auto bytes = s.Readbacks.front().first->Read(0, s.Readbacks.front().second);
@@ -97,8 +97,7 @@ namespace Kans
         auto reserve = [&](DynamicGIStorage::Buffer Transfers::*member, size_t length, BufferUsage usage, MemoryUsage memory) {
             auto& b = transfer.*member;
             if (!b || b->GetDesc().Bytes < length)
-                for (auto& slot : s.Ring)
-                    slot.*member = device->CreateBuffer({length, usage, memory});
+                b = device->CreateBuffer({length, usage, memory});
             return b;
         };
         auto upload = [&](auto member, const void* bytes, size_t length, size_t capacity, BufferUsage usage) {

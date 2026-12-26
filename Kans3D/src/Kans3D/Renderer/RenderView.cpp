@@ -319,6 +319,7 @@ namespace Kans
         view.FrameTimeDelta               = scene.GetFrameTimeDelta();
         view.Viewport                     = viewport;
         view.Scene.sceneCamera.camera     = entity.GetComponent<CameraComponent>().SceneCamera;
+        view.Scene.sceneCamera.SourceEntity = entity.GetUUID();
         view.Scene.sceneCamera.Position   = glm::vec3(transform[3]);
         view.Scene.sceneCamera.viewMatrix = glm::inverse(transform);
         return view;

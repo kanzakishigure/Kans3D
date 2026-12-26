@@ -1212,13 +1212,28 @@ namespace Kans
                 if (entry.Value)
                     entry.Value->Group.reset();
     }
+    static void RetireMaterialGroup(const GpuMaterialBindings&                               bindings,
+                                    const RenderHardware::Handle<RenderHardware::BindGroup>& group)
+    {
+        // A recorded command can outlive publication of a replacement texture.
+        if (group && group.use_count() > 1)
+            bindings.RetiredGroups.push_back(group);
+    }
+
     void RenderAssetCache::InvalidateTextureBindings()
     {
         ++m_MaterialSamplerRevision;
         const auto clear = [](GpuMaterialBindings& binding) {
+            binding.Prepared = {};
+            auto& retired    = binding.RetiredGroups;
+            retired.erase(
+                std::remove_if(retired.begin(), retired.end(), [](const auto& group) { return group.expired(); }),
+                retired.end());
+            RetireMaterialGroup(binding, binding.Group);
+            for (const auto& [bias, cached] : binding.BiasedGroups)
+                RetireMaterialGroup(binding, cached.Group);
             binding.Group.reset();
             binding.Images.clear();
-            binding.Prepared = {};
             binding.BiasedGroups.clear();
             binding.Bindless.clear();
         };
@@ -1255,18 +1270,32 @@ namespace Kans
         // budget still constrains the requested detail.
         const auto uploadBudget = m_HeadlessTextureWarmup ? UINT64_MAX : uint64_t(settings.UploadKiB) * 1024;
         if (m_TextureStreaming.BeginFrame(*device, budget, uploadBudget, AsyncMaterialPipelines()))
+        {
             InvalidateTextureBindings();
+            for (auto& [id, state] : m_RenderTextures)
+                for (const auto& [input, extent] : state.StreamedExtents)
+                    if (const auto image = GetStreamedTextureResource(input);
+                        image && std::max(image->GetDesc().Width, image->GetDesc().Height) > extent)
+                    {
+                        state.DetailChanged = true;
+                        m_PendingRenderTextures.insert(id);
+                        break;
+                    }
+        }
     }
 
     void
     RenderAssetCache::WantMaterialTextures(const GpuMaterialBindings& bindings, float projectedPixels, float uvSpan)
     {
         for (const auto& [slot, id] : bindings.Textures)
-        {
-            if (const auto found = m_Textures.find(id); found != m_Textures.end())
-                found->second.LastUsedFrame = m_Frame;
-            m_TextureStreaming.Want(id, projectedPixels, uvSpan);
-        }
+            WantTexture(id, projectedPixels, uvSpan);
+    }
+
+    void RenderAssetCache::WantTexture(AssetID id, float projectedPixels, float uvSpan)
+    {
+        if (const auto found = m_Textures.find(id); found != m_Textures.end())
+            found->second.LastUsedFrame = m_Frame;
+        m_TextureStreaming.Want(id, projectedPixels, uvSpan);
     }
 
     TextureStreamingStats RenderAssetCache::GetTextureStreamingStats() const
@@ -1633,14 +1662,16 @@ namespace Kans
                     samplers.push_back(entry.SamplerResource);
             if (!cached.Group || cached.Images != images || cached.Samplers != samplers)
             {
-                if (cached.Group && cached.Group.use_count() > 1)
-                    bindings.RetiredGroups.push_back(cached.Group);
+                RetireMaterialGroup(bindings, cached.Group);
                 cached.Group    = GetDevice()->CreateBindGroup(group);
                 cached.Images   = images;
                 cached.Samplers = std::move(samplers);
             }
             if (bindings.Images != images)
+            {
+                RetireMaterialGroup(bindings, bindings.Group);
                 bindings.Group.reset();
+            }
             bindings.Images = std::move(images);
             return save(cached.Group);
         }
@@ -1649,8 +1680,7 @@ namespace Kans
             auto& retired = bindings.RetiredGroups;
             retired.erase(std::remove_if(retired.begin(), retired.end(), [](const auto& g) { return g.expired(); }),
                           retired.end());
-            if (bindings.Group && bindings.Group.use_count() > 1)
-                retired.push_back(bindings.Group);
+            RetireMaterialGroup(bindings, bindings.Group);
             bindings.Group  = GetDevice()->CreateBindGroup(group);
             bindings.Images = std::move(images);
         }

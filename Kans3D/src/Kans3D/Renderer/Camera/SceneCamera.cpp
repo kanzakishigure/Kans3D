@@ -12,6 +12,7 @@ namespace Kans
         m_PerspectiveFar  = Far;
         m_PerspectiveNear = Near;
         m_PerspectiveFOV  = PerspectiveFOV;
+        ReCalcaluteProjection();
     }
 
     void SceneCamera::SetOrthographic(float Size, float Near, float Far)
@@ -20,6 +21,7 @@ namespace Kans
         m_OrthographicSize = Size;
         m_OrthographicFar  = Far;
         m_OrthographicNear = Near;
+        ReCalcaluteProjection();
     }
 
     void SceneCamera::SetViewportSize(uint32_t width, uint32_t height)

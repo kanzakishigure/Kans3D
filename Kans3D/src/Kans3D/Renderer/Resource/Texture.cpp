@@ -1,5 +1,6 @@
 #include "kspch.h"
 #include "Texture.h"
+#include "Kans3D/Renderer/Renderer.h"
 #include <cstring>
 #include <stdexcept>
 #include <glm/gtc/packing.hpp>
@@ -212,7 +213,33 @@ namespace Kans
             device.Submit(commands);
     }
 
-    uintptr_t Texture2D::GetImGuiTextureID() const { return m_Device->GetImGuiTextureID(m_Image, &m_Sampling); }
+    uintptr_t Texture2D::GetImGuiTextureID() const
+    {
+        using namespace RenderHardware;
+        const auto& source = m_Image->GetDesc();
+        // Live colour targets sample as linear RGB. ImGui writes to UNORM, so use
+        // the renderer's display transfer at unit exposure and keep the scene image intact.
+        if ((uint32_t(source.Usage) & uint32_t(RenderHardware::TextureUsage::RenderTarget)) &&
+            (source.PixelFormat == Format::RGBA8Srgb || source.PixelFormat == Format::RGBA16Float))
+        {
+            if (!m_Display)
+            {
+                TextureDesc desc;
+                desc.Width       = source.Width;
+                desc.Height      = source.Height;
+                desc.PixelFormat = Format::RGBA8Unorm;
+                desc.Usage       = RenderHardware::TextureUsage::Sampled | RenderHardware::TextureUsage::RenderTarget;
+                m_Display        = m_Device->CreateTexture(desc);
+            }
+            auto renderer = Renderer::Acquire(m_Device);
+            auto commands = m_Device->CreateCommandList();
+            renderer->GetToneMapping().Record(
+                *m_Device, *commands, m_Image, {m_Display}, 1.f, false, ToneMappingMode::Standard);
+            m_Device->Submit(commands);
+            return m_Device->GetImGuiTextureID(m_Display, &m_Sampling);
+        }
+        return m_Device->GetImGuiTextureID(m_Image, &m_Sampling);
+    }
     std::variant<Ref<Texture2D>, AssetError>
     Texture2D::CreateFromProduct(const TextureData&                      data,
                                  std::shared_ptr<RenderHardware::Device> device,

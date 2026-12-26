@@ -105,7 +105,7 @@ bool KansAlphaPass(uint instance, uint geometry, uint primitive, vec2 b) {
     uint i = primitive * 3u;
     vec2 uv = KansUV(g,i) * (1.0-b.x-b.y) + KansUV(g,i+1) * b.x + KansUV(g,i+2) * b.y;
     KansStandardMaterial material = kans_Materials[g.alphaMaterial];
-    uv = uv * material.Parameters.UVTiling + material.Parameters.UVOffset;
+    uv = KansStandardUV(uv, material.Parameters.UVTiling, material.Parameters.UVOffset);
     float alpha = textureLod(kans_MaterialTextures[nonuniformEXT(material.Textures.x)], uv, 0.0).a;
 #ifdef KANS_PATH
     if (g.cutoff < 0.) return random01() < alpha * g.factor;
@@ -437,6 +437,12 @@ layout(set = 1, binding = 12) uniform sampler2D TransmissionMap;
 layout(set = 1, binding = 13) uniform sampler2D SubsurfaceMap;
 #endif
 #endif
+vec2 KansStandardUV(vec2 uv, vec2 tiling, vec2 offset) {
+    return uv * tiling + offset;
+}
+vec4 KansStandardTint(vec4 color, float strength) {
+    return mix(vec4(1), color, strength);
+}
 #endif
 )"},
                 {"Kans3D/Engine.glsl", R"(#ifndef KANS3D_ENGINE_GLSL
@@ -1326,7 +1332,7 @@ float KansCubeCompare(int shadow, vec3 direction, float depth)
 }
 float KansPointShadow(int light, vec3 worldPos, vec3 normal)
 {
-    if (light < 0 || light >= KANS_POINT_LIGHT_LIMIT || u_Object.MaterialRender.w != 0.0) return 1.0;
+    if (light < 0 || light >= KansPointLightCount() || u_Object.MaterialRender.w != 0.0) return 1.0;
     int slice = KansMaskSlice(1+light);
     if(slice >= 0) return KansMaskVisibility(slice);
     int shadow = KansPointShadowSlot(light);

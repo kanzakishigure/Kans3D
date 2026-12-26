@@ -33,10 +33,10 @@ namespace Kans
         std::vector<uint8_t>                                    Inactive;
         struct Transfers
         {
+            uint64_t Serial = 0;
             Buffer HeaderUpload, Lights, Jobs, Maps, States;
         };
         std::vector<Transfers> Ring;
-        size_t NextTransfer = 0;
         std::deque<std::pair<Buffer, size_t>> Readbacks;
 
         struct SkyLighting

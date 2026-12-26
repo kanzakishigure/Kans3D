@@ -72,6 +72,7 @@ namespace Kans
 
         std::shared_ptr<RenderHardware::Device>         m_Device;
         RenderHardware::Handle<RenderHardware::Texture> m_Image;
+        mutable RenderHardware::Handle<RenderHardware::Texture> m_Display;
         RenderHardware::SamplerDesc                     m_Sampling;
         std::filesystem::path                           m_Path;
         uint32_t                                        m_Width, m_Height;

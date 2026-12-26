@@ -84,6 +84,7 @@ namespace Kans
         Camera    camera;
         glm::mat4 viewMatrix;
         glm::vec3 Position;
+        UUID      SourceEntity = 0;
     };
     using SceneRendererCamera = RenderCamera; // Editor facade compatibility.
     struct SceneInfo

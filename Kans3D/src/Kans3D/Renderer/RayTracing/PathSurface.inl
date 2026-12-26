@@ -58,7 +58,7 @@ vec3 cone(vec3 n,float width){
 vec3 read3(KansVertices v,uint i){return vec3(v.values[i],v.values[i+1],v.values[i+2]);}
 vec3 vertex(uint k,uint i){
     KansGeometry g=sections[k];
-    return (surfaces[k].model*vec4(read3(g.vertices,KansVertex(g,i)*g.stride/4),1)).xyz;
+    return (surfaces[k].model*vec4(read3(g.positions,KansVertex(g,i)*g.normalStride/4),1)).xyz;
 }
 struct BSDF {vec3 n,coatN,base,emission,sheen; float metal,alpha,coat,coatA,sheenR,puddle,transmission; vec3 backlight; float skyScale; vec3 f0;};
 #ifdef MATERIALS
@@ -74,7 +74,7 @@ vec2 coords(uint k,uint i,vec3 w){
     KansGeometry g=sections[k];
     vec2 uv=KansUV(g,i)*w.x+KansUV(g,i+1)*w.y+KansUV(g,i+2)*w.z;
     KansStandardParameters p=kans_Materials[pathMaterial(k)].Parameters;
-    return uv*p.UVTiling+p.UVOffset;
+    return KansStandardUV(uv,p.UVTiling,p.UVOffset);
 }
 #endif
 #if defined(PATH_STANDARD) || defined(PATH_SUBSURFACE)
@@ -102,7 +102,7 @@ BSDF surfaceAt(uint k,uint first,vec3 w,vec3 v,vec3 world){
         vec2 uv=coords(k,first,w);
         if(p.TransmissionEnabled>=.5)
             b.backlight=p.TransmissionColor*p.TransmissionStrength*TEX(r.SurfaceTextures.w,uv).rgb;
-        b.base=p.BaseColor.rgb*TEX(r.Textures.x,uv).rgb*mix(vec3(1),color.rgb,p.VertexColorStrength);
+        b.base=p.BaseColor.rgb*TEX(r.Textures.x,uv).rgb*KansStandardTint(color,p.VertexColorStrength).rgb;
         b.emission=p.EmissiveColor*p.EmissiveIntensity*TEX(r.EmissiveTexture.x,uv).rgb;
         vec4 mr=TEX(r.Textures.z,uv);
         b.metal=p.Metallic*mr.b;

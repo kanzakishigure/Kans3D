@@ -103,6 +103,15 @@ namespace Kans::RenderHardware::VulkanDetail
         mutable std::deque<PendingSubmit> PendingSubmits;
         // Describes every window with a swapchain; the owner of the entry removes it.
         mutable std::map<const void*, std::function<std::string()>> PresentationWindows;
+        // A stalled compositor may still own these until device teardown.
+        struct PendingPresent
+        {
+            VkSemaphore Semaphore;
+            VkFence     Fence;
+        };
+        mutable std::vector<PendingPresent> StalledPresents;
+        mutable std::vector<VkSwapchainKHR> StalledChains;
+        mutable std::vector<VkSurfaceKHR>   StalledSurfaces;
         // Longest silent wait for a frame; the stall is logged once and the wait goes on.
         uint64_t StallNanoseconds = 5'000'000'000;
         mutable VulkanTestProbes::PresentationResults Injected;

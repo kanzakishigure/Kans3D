@@ -20,6 +20,7 @@ namespace Kans
     // Per-target history and cached temporal GPU state. Never shared between viewports.
     struct TemporalState
     {
+        UUID SourceCamera = 0;
         std::shared_ptr<struct ReflectionStorage> RayReflections;
         std::shared_ptr<struct PendingRayMaterials> PendingReflections, PendingAO;
         uint64_t ReflectionMaterials = 0, AOMaterials = 0;

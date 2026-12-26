@@ -713,6 +713,15 @@ namespace Kans::RenderHardware::VulkanDetail
         }
         if (Logical)
         {
+            for (const auto& present : StalledPresents)
+            {
+                vkDestroySemaphore(Logical, present.Semaphore, nullptr);
+                vkDestroyFence(Logical, present.Fence, nullptr);
+            }
+            for (auto chain : StalledChains)
+                vkDestroySwapchainKHR(Logical, chain, nullptr);
+            for (auto surface : StalledSurfaces)
+                vkDestroySurfaceKHR(Instance, surface, nullptr);
             vkDestroyDevice(Logical, nullptr);
             Logical = VK_NULL_HANDLE;
         }

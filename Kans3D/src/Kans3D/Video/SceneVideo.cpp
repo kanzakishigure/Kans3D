@@ -12,6 +12,26 @@ namespace Kans
     namespace
     {
         std::atomic<uint64_t> NextVideoIdentity {1};
+
+        std::optional<double> VideoClock(Scene& scene, Entity entity, const VideoPlayerComponent& component,
+                                         double gameTime)
+        {
+            if (component.ClockSource == VideoClockSource::Game)
+                return gameTime;
+            const auto source = component.ClockEntity == UUID(0) ? entity : scene.GetEntityByUUID(component.ClockEntity);
+            if (!source)
+                return {};
+            if (component.ClockSource == VideoClockSource::Timeline && source.HasComponent<TimelinePlayerComponent>())
+                if (const auto& player = source.GetComponent<TimelinePlayerComponent>().Player)
+                    return player->Time();
+            if (component.ClockSource == VideoClockSource::AudioSource && source.HasComponent<AudioSourceComponent>())
+            {
+                const auto voice = source.GetComponent<AudioSourceComponent>().GetVoiceHandle();
+                if (auto* engine = scene.GetAudioEngine(); engine && engine->IsVoiceValid(voice))
+                    return engine->GetVoicePositionSeconds(voice);
+            }
+            return {};
+        }
     }
 
     void Scene::OnVideoPlayerRemoved(entt::registry& registry, entt::entity entity)
@@ -203,25 +223,7 @@ namespace Kans
                 continue;
             }
 
-            std::optional<double> clock = playback.GameTime;
-            if (component.ClockSource != VideoClockSource::Game)
-            {
-                clock.reset();
-                const auto source = component.ClockEntity == UUID(0) ? entity : GetEntityByUUID(component.ClockEntity);
-                if (source && component.ClockSource == VideoClockSource::Timeline &&
-                    source.HasComponent<TimelinePlayerComponent>())
-                {
-                    if (const auto& player = source.GetComponent<TimelinePlayerComponent>().Player)
-                        clock = player->Time();
-                }
-                if (source && component.ClockSource == VideoClockSource::AudioSource && m_AudioEngine &&
-                    source.HasComponent<AudioSourceComponent>())
-                {
-                    const auto voice = source.GetComponent<AudioSourceComponent>().GetVoiceHandle();
-                    if (m_AudioEngine->IsVoiceValid(voice))
-                        clock = m_AudioEngine->GetVoicePositionSeconds(voice);
-                }
-            }
+            const auto clock = VideoClock(*this, entity, component, playback.GameTime);
             if (!clock || !std::isfinite(*clock))
                 continue;
             const auto mapped = MapVideoTime(component, *clock, playback.Clip->GetData().Info.Duration);
@@ -250,7 +252,7 @@ namespace Kans
             }
             const auto& component = entity.GetComponent<VideoPlayerComponent>();
             playback.UploadMilliseconds = 0;
-            if (component.Target.IsValid())
+            if (component.Target.IsValid() && component.Clip.IsValid())
                 cache.PresentVideoTexture(component.Target,
                                           playback.Owner,
                                           playback.Stream,
@@ -275,6 +277,10 @@ namespace Kans
                     continue;
                 if (auto error = GetVideoPlayerError(entity); !error.empty())
                     return AssetError {AssetErrorCode::InvalidData, std::move(error)};
+                const auto& component = entity.GetComponent<VideoPlayerComponent>();
+                if (!playback.Preview && (playback.Playing || !playback.HasTime) &&
+                    !VideoClock(*this, entity, component, playback.GameTime))
+                    continue;
                 if (!playback.HasTime ||
                     (!playback.Clear && (!playback.Frame || playback.Time >= playback.Frame->End ||
                                          (playback.Frame->Time > playback.Time && playback.Time != 0))))

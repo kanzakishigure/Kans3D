@@ -66,6 +66,7 @@ namespace Kans::RenderHardware::VulkanTestProbes
     struct PresentationResults
     {
         std::deque<VkResult> FenceWaits, Acquires, Presents;
+        uint32_t PresentFenceTimeouts = 0;
     };
     PresentationResults& InjectPresentation(const Device& device);
     void EmitValidationError(const Device& device, const char* message);

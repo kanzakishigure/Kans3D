@@ -382,9 +382,11 @@ namespace Kans
                     selection.emplace_back(draw.EntityID, draw.InstanceRoot, draw.Mesh, transform, draw.Lod);
                 }
         std::sort(selection.begin(), selection.end());
-        if (!scene->m_Top || scene->m_Serial != serial || selection != scene->m_Selection)
+        if (!scene->m_Top || scene->m_Serial != serial || selection != scene->m_Selection ||
+            scene->m_HiddenHierarchy != view.HiddenHierarchy)
         {
             scene->m_Selection = std::move(selection);
+            scene->m_HiddenHierarchy = view.HiddenHierarchy;
             scene->Prepare(graph, world, view, serial);
         }
         // The instance table represents the TLAS and its matching custom indices as one graph resource.
@@ -434,11 +436,38 @@ namespace Kans
                 it = m_TraceCache.erase(it);
             else
                 ++it;
+        const bool reference = view.DebugMode == SceneViewMode::PathTraced;
         uint64_t remaining = settings.TriangleBudget, dynamicRemaining = settings.DeformableTriangleBudget;
+        // Reserve work in age order, without reordering instances or their hit records.
+        // Partial credit also lets a mesh larger than one frame's budget make progress.
+        if (!reference && dynamicRemaining)
+        {
+            std::vector<Bottom*> waiting;
+            for (auto& [key, levels] : m_Dynamic)
+                for (auto& [level, item] : levels.Items)
+                    if (item.WaitingSince && item.LastUse + 1 == generation)
+                        waiting.push_back(&item);
+            std::stable_sort(waiting.begin(), waiting.end(), [](const Bottom* a, const Bottom* b) {
+                return a->WaitingSince < b->WaitingSince;
+            });
+            for (auto* item : waiting)
+            {
+                if (item->PendingTriangles <= settings.DeformableTriangleBudget)
+                {
+                    item->Credit = 0;
+                    if (item->PendingTriangles > dynamicRemaining)
+                        continue;
+                }
+                const auto grant = std::min(dynamicRemaining, item->PendingTriangles - item->Credit);
+                item->Credit += grant;
+                dynamicRemaining -= grant;
+                if (!dynamicRemaining)
+                    break;
+            }
+        }
         auto     draws = world.CollectDraws(0, view.HiddenHierarchy);
         auto* gi = view.DebugMode == SceneViewMode::PathTraced ? nullptr : world.DynamicGI.get();
         Surfaces.clear();
-        const bool reference = view.DebugMode == SceneViewMode::PathTraced;
         const bool indirect = reference || gi || view.Environment.Reflections.Method == ReflectionMethod::RayTraced;
         if (gi)
             gi->Changes.clear();
@@ -504,6 +533,23 @@ namespace Kans
             auto reserve = [&](Bottom& item) {
                 if (reference)
                     return true;
+                if (dynamic)
+                {
+                    if (item.Credit >= build.Triangles)
+                        return limit != 0;
+                    const auto needed = build.Triangles - item.Credit;
+                    if (needed <= budget)
+                    {
+                        budget -= needed;
+                        return true;
+                    }
+                    if (!item.WaitingSince)
+                        item.WaitingSince = generation;
+                    item.PendingTriangles = build.Triangles;
+                    if (build.Triangles > limit)
+                        item.Credit += std::exchange(budget, uint64_t(0));
+                    return false;
+                }
                 if (build.Triangles <= budget)
                 {
                     budget -= build.Triangles;
@@ -547,6 +593,8 @@ namespace Kans
             {
                 const auto& old = std::get<RH::BottomLevelDesc>(bottom.Structure->GetDesc()).Geometries;
                 topology        = (!stream && original != bottom.Original) || old.size() != build.Records.size();
+                if (stream && (bottom.StreamVersion != streamVersion || bottom.Stream.lock() != stream))
+                    topology |= stream->Post ? indices != bottom.Indices : bottom.Connectivity != stream->Data.Indices;
                 for (size_t i = 0; !topology && i < old.size(); ++i)
                 {
                     const auto& next = build.Desc.Geometries[i];
@@ -562,7 +610,8 @@ namespace Kans
             if (stale)
                 ++m_Stats.StaleDeformable;
             // UVs remain in the source stream. Posed normals use the same deformation as the BLAS.
-            if ((indirect || (build.CustomHit)) && mesh->Skin && assets && !stale)
+            std::shared_ptr<FrameUniforms> attributes;
+            if ((indirect || build.CustomHit) && mesh->Skin && assets && !stale)
             {
                 build.Attributes = true;
                 auto result = deformation.Get(*mesh, assets->GetSkinningPalette(pose, mesh), pose, true);
@@ -570,7 +619,7 @@ namespace Kans
                     throw std::runtime_error("Unable to deform GI normals");
                 if (reads.insert(result.Resource.Index).second)
                     inputs.emplace_back(result.Resource, GraphAccess::StorageRead);
-                leases.push_back(result.Vertices);
+                attributes = result.Lease;
                 for (auto& row : build.Records)
                 {
                     row.Positions    = result.Vertices->GetDeviceAddress();
@@ -609,6 +658,8 @@ namespace Kans
                     if (!refit)
                     {
                         bottom.Structure   = m_Device->CreateBottomLevel(build.Desc);
+                        if (stream && !stream->Post)
+                            bottom.Connectivity = stream->Data.Indices;
                         bottom.BuildVolume = volume;
                         bottom.Refits      = 0;
                         ++m_Stats.DeformableRebuilds;
@@ -642,6 +693,8 @@ namespace Kans
             }
             if (!stale)
             {
+                bottom.WaitingSince = bottom.PendingTriangles = bottom.Credit = 0;
+                bottom.AttributeLease = std::move(attributes);
                 bottom.Original  = original;
                 bottom.Indices   = indices;
                 bottom.Records   = std::move(build.Records);
@@ -704,9 +757,15 @@ namespace Kans
                 }
             }
             if (reference)
+            {
                 m_MaterialHash = (m_MaterialHash ^ build.MaterialHash) * 1099511628211ull;
+                m_MaterialHash = (m_MaterialHash ^ version) * 1099511628211ull;
+                m_MaterialHash = (m_MaterialHash ^ streamVersion) * 1099511628211ull;
+            }
             leases.push_back(bottom.Original);
             leases.push_back(bottom.Indices);
+            if (bottom.AttributeLease)
+                leases.push_back(bottom.AttributeLease);
             if (bottom.PoolLease)
                 leases.push_back(bottom.PoolLease);
             const auto row = m_Records.size();

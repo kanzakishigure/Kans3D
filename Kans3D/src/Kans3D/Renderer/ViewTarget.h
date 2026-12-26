@@ -58,6 +58,12 @@ namespace Kans
         std::shared_ptr<struct PathHistory> Path;
         uint32_t PathSamples = 0;
         double PathSeconds = 0;
+        void ResetPathHistory()
+        {
+            Path.reset();
+            PathSamples = 0;
+            PathSeconds = 0;
+        }
         TemporalState& GetTemporalState();
         std::shared_ptr<RayShadowState> RayShadows;
         std::shared_ptr<AutoExposurePass>&   GetAutoExposure() { return m_AutoExposure; }

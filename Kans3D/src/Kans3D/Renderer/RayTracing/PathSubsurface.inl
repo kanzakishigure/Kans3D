@@ -1,13 +1,8 @@
 R"(
 #if defined(PATH_SUBSURFACE) && !defined(KANS_CDF)
-vec3 skinVertex(uint k,uint i){
-    KansGeometry g=sections[k];
-    vec3 p=read3(g.positions,KansVertex(g,i)*g.normalStride/4);
-    return (surfaces[k].model*vec4(p,1)).xyz;
-}
 vec3 boundaryNormal(uint k,uint i,vec3 outward){
-    vec3 a=skinVertex(k,i);
-    vec3 n=cross(skinVertex(k,i+1)-a,skinVertex(k,i+2)-a);
+    vec3 a=vertex(k,i);
+    vec3 n=cross(vertex(k,i+1)-a,vertex(k,i+2)-a);
     return dot(n,n)>1e-30?normalize(n)*(dot(n,outward)<0.?-1.:1.):outward;
 }
 vec3 turnDirection(vec3 d,float g){
@@ -23,7 +18,7 @@ bool subsurface(KansRayHit h,inout vec3 x,vec3 v,inout BSDF b,inout vec3 beta){
     KansStandardMaterial row=kans_Materials[pathMaterial(k)];
     KansStandardParameters p=row.Parameters;
     if(p.SubsurfaceWeight<=0.||p.TransmissionEnabled>=.5||b.metal>=1.)return true;
-    vec3 a=skinVertex(k,i),e=skinVertex(k,i+1)-a,fEdge=skinVertex(k,i+2)-a;
+    vec3 a=vertex(k,i),e=vertex(k,i+1)-a,fEdge=vertex(k,i+2)-a;
     vec3 plane=cross(e,fEdge);
     vec2 uvWeights=vec2(dot(cross(x-a,fEdge),plane),dot(cross(e,x-a),plane))/max(1e-30,dot(plane,plane));
     vec2 uv=coords(k,i,vec3(1.-uvWeights.x-uvWeights.y,uvWeights));

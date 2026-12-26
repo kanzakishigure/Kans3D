@@ -303,7 +303,7 @@ namespace Kans
         return program;
     }
     RenderHardware::Handle<RenderHardware::Shader>
-    GpuShader::PrepareTemporalMasks(uint64_t                                       key,
+    GpuShader::PrepareTemporalMasks(const MaterialPipelineKey&                    key,
                                     uint32_t                                       location,
                                     const MaterialRenderState&                     render,
                                     RenderHardware::Handle<RenderHardware::Shader> vertexSource,
@@ -339,7 +339,7 @@ namespace Kans
         return program;
     }
     RenderHardware::Handle<RenderHardware::Shader>
-    GpuShader::PrepareFog(uint64_t                                       key,
+    GpuShader::PrepareFog(const MaterialPipelineKey&                    key,
                           uint32_t                                       location,
                           const MaterialRenderState&                     render,
                           RenderHardware::Handle<RenderHardware::Shader> vertexSource,

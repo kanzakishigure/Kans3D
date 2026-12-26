@@ -46,15 +46,17 @@ namespace Kans
                             }) &&
                 (state.LastMaterialParameters.owner_before(parameters) ||
                  parameters.owner_before(state.LastMaterialParameters));
-            if (!parameterChange && !state.Schedule.Due(spec, frame, time, requests))
+            const bool upgrade = state.DetailChanged && state.Schedule.LastFrame != frame && std::isfinite(time);
+            if (!upgrade && !parameterChange && !state.Schedule.Due(spec, frame, time, requests))
             {
                 visiting.erase(id);
                 visited.insert(id);
                 return true;
             }
-            const GpuMaterialBindings* bindings = nullptr;
-            const GpuShader*           base     = nullptr;
-            Handle<BindGroup>          material;
+            const GpuMaterialBindings*  bindings = nullptr;
+            const GpuShader*            base     = nullptr;
+            Handle<BindGroup>           material;
+            std::map<AssetID, uint32_t> extents;
             if (spec.Material.IsValid())
             {
                 const auto status = m_Assets.Request<MaterialDataAsset>(spec.Material);
@@ -69,6 +71,19 @@ namespace Kans
                     if (dep != m_Textures.end() && dep->second.Source && dep->second.Source->GetData().RenderTexture &&
                         !self(self, dependency))
                         return false;
+                    if (spec.Update == RenderTextureUpdate::OnLoad || spec.Update == RenderTextureUpdate::OnDemand)
+                    {
+                        if (auto image = GetStreamedTextureResource(dependency);
+                            image && dep != m_Textures.end() && dep->second.Source)
+                        {
+                            const auto& desc = image->GetDesc();
+                            const auto& data = dep->second.Source->GetData();
+                            if (desc.Width < data.Width || desc.Height < data.Height)
+                                extents[dependency] = std::max(desc.Width, desc.Height);
+                        }
+                        if (auto child = m_RenderTextures.find(dependency); child != m_RenderTextures.end())
+                            extents.insert(child->second.StreamedExtents.begin(), child->second.StreamedExtents.end());
+                    }
                 }
                 bool ready = false;
                 material   = GetMaterialGroup(*base, *bindings, &ready);
@@ -140,6 +155,8 @@ namespace Kans
                 commands->GenerateMips(texture->GetResource());
             device->Submit(commands);
             state.Schedule.Complete(frame, time, requests);
+            state.StreamedExtents        = std::move(extents);
+            state.DetailChanged          = false;
             state.LastMaterialParameters = parameters;
             visiting.erase(id);
             visited.insert(id);

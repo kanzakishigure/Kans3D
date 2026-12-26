@@ -5,6 +5,7 @@
 #include "Kans3D/Renderer/Graph/PreparedGraphicsCommands.h"
 #include "Kans3D/Renderer/Lighting/AreaLights.h"
 #include "Kans3D/Renderer/Lighting/ShadowMaps.h"
+#include "Kans3D/Renderer/MeshLod.h"
 #include "Kans3D/Renderer/Particles/ParticleSprite.h"
 #include "Kans3D/Renderer/Passes/ExposureBinding.h"
 #include "Kans3D/Renderer/RenderFrame.h"
@@ -776,6 +777,16 @@ namespace Kans
                 auto material = frame->Assets()->GetMaterialGroup(*shader, *bindings, nullptr, frame->MaterialMipBias);
                 if (!material)
                     continue;
+                if (frame->Assets()->IsStreamingTextures() && !bindings->Textures.empty())
+                {
+                    // The visible emitter bounds cover all sprites, including GPU particles without a CPU copy.
+                    const auto bounds = ParticleBounds(*draw.System, emitter);
+                    const float scale = std::abs(projection[1][1]) * float(frame->View.Viewport.y) *
+                                        std::exp2(-frame->MaterialMipBias);
+                    const float pixels = ProjectedMeshScreenSize(bounds, projection * camera.viewMatrix, scale);
+                    const float grid = r.Kind == Vfx::RendererKind::Sprite ? float(std::max(r.Columns, r.Rows)) : 1.f;
+                    frame->Assets()->WantMaterialTextures(*bindings, pixels * grid, draw.Mesh ? draw.Mesh->UvSpan : 1.f);
+                }
                 const bool materialHDR = shader->OutputSpace == ShaderOutputSpace::LinearHDR || frame->Fog;
                 const bool half        = halfSprites && r.Kind == Vfx::RendererKind::Sprite &&
                                          IsTransparentMaterial(bindings->Render.AlphaMode);

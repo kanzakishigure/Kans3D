@@ -65,6 +65,12 @@ namespace Kans
     struct ShadowDrawCache;
     struct ShadowResources
     {
+        struct SpotDepth
+        {
+            glm::mat4 Projection {0};
+            glm::vec2 Bias {0};
+        };
+        std::array<SpotDepth, EngineSpotLightLimit> SpotDepths {};
         RenderHardware::Handle<RenderHardware::Texture>                         Directional;
         std::array<RenderHardware::Handle<RenderHardware::Texture>, 4>          Points;
         RenderHardware::Handle<RenderHardware::Sampler>                         Compare, Raw, CookieSampler;

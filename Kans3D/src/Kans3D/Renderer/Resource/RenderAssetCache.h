@@ -261,6 +261,7 @@ namespace Kans
         void                  SetAsyncMaterialPipelines(bool value) { m_AsyncMaterialPipelines = value; }
         void                  SetHeadlessTextureWarmup(bool value) { m_HeadlessTextureWarmup = value; }
         void WantMaterialTextures(const GpuMaterialBindings& bindings, float projectedPixels, float uvSpan);
+        void WantTexture(AssetID id, float projectedPixels, float uvSpan);
         TextureStreamingStats GetTextureStreamingStats() const;
         void KeepShadersResident(const std::shared_ptr<const std::set<AssetID>>& shaders);
 
@@ -314,6 +315,9 @@ namespace Kans
 
         struct RenderTextureState
         {
+            // Detail used by the last one-shot draw, including nested producers.
+            std::map<AssetID, uint32_t> StreamedExtents;
+            bool DetailChanged = false;
             RenderTextureSchedule                            Schedule;
             std::weak_ptr<const MaterialParameterUniforms>   LastMaterialParameters;
             std::shared_ptr<const ShaderData>                Source;
