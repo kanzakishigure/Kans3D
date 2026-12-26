@@ -745,10 +745,12 @@ namespace Kans
                     panel.SetAutoKey(s.value("enabled", true), s.value("addTracks", false));
                 else if (action == "options")
                 {
-                    panel.m_Take.Sources.clear();
+                    panel.Recorder.Sources.clear();
                     for (auto entity : e.m_HierarchyPanel.GetSelection())
-                        panel.m_Take.Sources.push_back({entity.GetUUID(), true, true});
-                    panel.m_ShowRecordOptions = true;
+                        panel.Recorder.Sources.push_back({entity.GetUUID(), true, true});
+                    panels.Open(PanelID::TakeRecorder);
+                    if (s.contains("dock"))
+                        LayoutAsset(s, e.m_ScenePath);
                 }
                 else if (action == "start")
                 {
@@ -757,10 +759,11 @@ namespace Kans
                         throw std::runtime_error(panel.m_TakeMessage);
                 }
                 else if (action == "stop" && panel.m_Recording)
-                    panel.StopTake(false);
+                    panel.StopTake();
                 else if (action == "insert")
                 {
-                    if (!panel.InsertTake())
+                    panel.RefreshTakes();
+                    if (panel.m_Recent.empty() || !panel.InsertTake(panel.m_Recent.front()))
                         throw std::runtime_error(panel.m_TakeMessage + " " + panel.GetStatus());
                 }
                 else

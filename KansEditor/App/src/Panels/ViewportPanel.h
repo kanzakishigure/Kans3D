@@ -174,6 +174,7 @@ namespace Kans
         // The toolbar's and its menus' settings, saved per project (EditorViewStateStore). The
         // grid, outline, stencil and debug-normal switches are the bound scene's RenderWorld
         // settings; applied without a scene they wait for the next SetContext.
+        void            SetTakeTime(std::string time) { m_TakeTime = std::move(time); }
         ViewportOptions GetViewOptions() const;
         void            ApplyViewOptions(const ViewportOptions& options);
         // The editor camera with its axis view's name, saved per scene.
@@ -292,6 +293,8 @@ namespace Kans
         int           m_ReflectionDebug       = 0;
         SceneViewMode m_ViewMode  = SceneViewMode::Lit;
         GridSettings  m_Grid;
+        std::string   m_TakeTime;
+        bool          m_ShowTake = true;
         bool          m_ShowVolumes = true, m_ShowVolumeSamples = false, m_ShowCameraProbes = false, m_ShowProbes = true, m_ShowIcons = true, m_ShowStats = false;
         // Scene render switches applied before a scene was bound (ApplyViewOptions).
         std::optional<ViewportOptions> m_PendingSceneOptions;

@@ -83,6 +83,7 @@ namespace Kans
         inline constexpr const char* AssetImporter  = "AssetImporter";
         inline constexpr const char* FrameGraph     = "FrameGraph";
         inline constexpr const char* Timeline       = "Timeline";
+        inline constexpr const char* TakeRecorder   = "TakeRecorder";
         inline constexpr const char* Plugins         = "Plugins";
         inline constexpr const char* ProjectSettings = "ProjectSettings";
         inline constexpr const char* EditorPreferences = "EditorPreferences";

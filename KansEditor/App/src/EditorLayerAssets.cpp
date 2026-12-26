@@ -1680,6 +1680,7 @@ namespace Kans
             return AssetError {AssetErrorCode::InvalidArgument, m_SceneFileError};
         const auto viewport = m_Viewport->GetSize();
         scene->OnViewportResize(std::max(1u, viewport.x), std::max(1u, viewport.y));
+        m_TimelinePanel.EndTake("Scene changed.");
         SaveViewState(); // The scene being left keeps its camera.
         // Leaving a playing scene drops its runtime state; the edit-time state is not kept.
         if (m_ActiveScene)
@@ -1706,6 +1707,7 @@ namespace Kans
         m_PendingView.reset();
         const auto saved = m_ViewState ?
             m_ViewState->BindScene(EditorVisibilityStore::SceneKey(*m_ActiveScene, visibilityKey)) : std::nullopt;
+        m_TimelinePanel.Recorder = m_ViewState ? m_ViewState->Recorder() : TakeSettings {};
         const bool firstView = !path.empty() && path != m_ScenePath && !saved;
         if (saved)
             m_ViewportPanel.SetCameraState(*saved);

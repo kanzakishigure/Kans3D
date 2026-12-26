@@ -120,6 +120,12 @@ namespace Kans
         auto timeline  = spec(PanelID::Timeline, "Timeline", ICON_FA_FILM, PanelCategory::Scene, PanelDock::Bottom, false);
         timeline.Flags = ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse;
         m_Panels.Register(timeline, [this] { m_TimelinePanel.Draw(); });
+        m_Panels.Register(
+            spec(
+                PanelID::TakeRecorder, "Take Recorder", ICON_FA_CIRCLE, PanelCategory::Scene, PanelDock::Bottom, false),
+            [this] { m_TimelinePanel.DrawTakeRecorder(); });
+        m_TimelinePanel.ShowRecorder = [this] { m_Panels.Open(PanelID::TakeRecorder); };
+        m_TimelinePanel.ShowTimeline = [this] { m_Panels.Open(PanelID::Timeline); };
         BindSecondaryMotion();
         BindRagdolls();
         BindVfxSceneHandles();
@@ -344,7 +350,8 @@ namespace Kans
             m_ViewState->Track(m_ViewportPanel.GetCameraState(),
                                m_ViewportPanel.GetViewOptions(),
                                m_Play.IsActive(),
-                               ImGui::GetTime());
+                               ImGui::GetTime(),
+                               &m_TimelinePanel.Recorder);
         if (m_Play.IsActive() && m_Viewport)
             m_Play.RecordRender(m_Viewport->GetLastResult().FrameStats);
         // The Profiler records every frame while it is open (Edit and Play), even behind another tab,
@@ -800,6 +807,8 @@ namespace Kans
         if (starting)
             m_TimelinePanel.RememberEditScene(*m_ActiveScene);
         m_Play.Play(*m_ActiveScene);
+        if (starting && m_Play.IsActive())
+            m_TimelinePanel.PlayStarted();
         m_PropertiesPanel.SetPlaying(m_Play.IsActive());
         if (!m_Play.IsActive() && !m_Play.GetLastUpdateError().empty())
             m_PlayErrorNotification = true;
@@ -985,6 +994,7 @@ namespace Kans
     {
         if (!m_ActiveScene || !m_Play.IsActive())
             return;
+        m_TimelinePanel.EndTake("Play stopped.");
         // Restoring keeps UUIDs, so the selection can be found again.
         const UUID selected = m_HierarchyPanel.GetSelected() ? m_HierarchyPanel.GetSelected().GetUUID() : UUID(0);
         if (m_PlayWindow.IsOpen())

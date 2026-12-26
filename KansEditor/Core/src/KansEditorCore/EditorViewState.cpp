@@ -88,6 +88,7 @@ namespace Kans
             Read(node, "ShowVolumes", o.ShowVolumes);
             Read(node, "ShowVolumeSamples", o.ShowVolumeSamples);
             Read(node, "ShowCameraProbes", o.ShowCameraProbes);
+            Read(node, "ShowTake", o.ShowTake);
             Read(node, "ShowStats", o.ShowStats);
             ReadFloat(node, "GizmoSize", o.GizmoSize, 60.0f, 220.0f);
             Read(node, "RPicksScaleTool", o.RPicksScaleTool);
@@ -127,6 +128,7 @@ namespace Kans
             out << YAML::Key << "ShowVolumes" << YAML::Value << o.ShowVolumes;
             out << YAML::Key << "ShowVolumeSamples" << YAML::Value << o.ShowVolumeSamples;
             out << YAML::Key << "ShowCameraProbes" << YAML::Value << o.ShowCameraProbes;
+            out << YAML::Key << "ShowTake" << YAML::Value << o.ShowTake;
             out << YAML::Key << "ShowStats" << YAML::Value << o.ShowStats;
             out << YAML::Key << "GizmoSize" << YAML::Value << o.GizmoSize;
             out << YAML::Key << "RPicksScaleTool" << YAML::Value << o.RPicksScaleTool;
@@ -186,14 +188,15 @@ namespace Kans
     {
         return a.ShowCameraProbes == b.ShowCameraProbes && a.BentNormalsBuffer == b.BentNormalsBuffer &&
                a.AmbientOcclusionBuffer == b.AmbientOcclusionBuffer && a.ReflectionDebug == b.ReflectionDebug &&
-               a.ViewMode == b.ViewMode && a.ShowIcons == b.ShowIcons && a.ShowProbes == b.ShowProbes && a.ShowVolumes == b.ShowVolumes && a.ShowVolumeSamples == b.ShowVolumeSamples && a.ShowStats == b.ShowStats &&
-               a.GizmoSize == b.GizmoSize && a.RPicksScaleTool == b.RPicksScaleTool && a.Grid == b.Grid &&
-               a.Outline == b.Outline && a.Stencil == b.Stencil && a.DebugNormals == b.DebugNormals &&
-               a.PhysicsView == b.PhysicsView && a.ShowAllAudio == b.ShowAllAudio &&
-               a.ShowOcclusionRays == b.ShowOcclusionRays && a.EditorCameraInPlay == b.EditorCameraInPlay &&
-               a.GameView == b.GameView && a.Tool == b.Tool && a.Orientation == b.Orientation &&
-               a.Pivot == b.Pivot && a.Snap == b.Snap && a.SnapMove == b.SnapMove && a.SnapRotate == b.SnapRotate &&
-               a.SnapScale == b.SnapScale;
+               a.ViewMode == b.ViewMode && a.ShowIcons == b.ShowIcons && a.ShowProbes == b.ShowProbes &&
+               a.ShowVolumes == b.ShowVolumes && a.ShowVolumeSamples == b.ShowVolumeSamples &&
+               a.ShowTake == b.ShowTake && a.ShowStats == b.ShowStats && a.GizmoSize == b.GizmoSize &&
+               a.RPicksScaleTool == b.RPicksScaleTool && a.Grid == b.Grid && a.Outline == b.Outline &&
+               a.Stencil == b.Stencil && a.DebugNormals == b.DebugNormals && a.PhysicsView == b.PhysicsView &&
+               a.ShowAllAudio == b.ShowAllAudio && a.ShowOcclusionRays == b.ShowOcclusionRays &&
+               a.EditorCameraInPlay == b.EditorCameraInPlay && a.GameView == b.GameView && a.Tool == b.Tool &&
+               a.Orientation == b.Orientation && a.Pivot == b.Pivot && a.Snap == b.Snap && a.SnapMove == b.SnapMove &&
+               a.SnapRotate == b.SnapRotate && a.SnapScale == b.SnapScale;
     }
 
     EditorViewStateStore::EditorViewStateStore(std::filesystem::path file) : m_File(std::move(file)) {}
@@ -210,6 +213,7 @@ namespace Kans
     {
         m_Options = {};
         m_Cameras.clear();
+        m_Recorders.clear();
         m_Dirty = false;
         try
         {
@@ -221,6 +225,42 @@ namespace Kans
                 return;
             // Newer files are read field by field too: what this version knows still applies.
             m_Options = ReadOptions(root["Viewport"]);
+            if (auto entries = root["Recorders"]; entries && entries.IsMap())
+                for (auto entry : entries)
+                {
+                    if (!entry.first.IsScalar() || !entry.second.IsMap())
+                        continue;
+                    auto  node = entry.second;
+                    auto& r    = m_Recorders[EditorVisibilityStore::NormalizeKey(entry.first.Scalar())];
+                    Read(node, "Name", r.Name);
+                    Read(node, "Rate", r.Rate);
+                    r.Rate = std::clamp(r.Rate, 1, 240);
+                    Read(node, "StartPlay", r.StartPlay);
+                    Read(node, "RuntimeSpawns", r.RuntimeSpawns);
+                    Read(node, "IncludeSpawned", r.Options.IncludeSpawned);
+                    Read(node, "SpawnTransform", r.Options.SpawnTransform);
+                    Read(node, "SpawnActive", r.Options.SpawnActive);
+                    ReadFloat(node, "Countdown", r.Options.Countdown, 0, 60);
+                    ReadFloat(node, "Position", r.Options.Position, 0, 100);
+                    ReadFloat(node, "Degrees", r.Options.Degrees, 0, 180);
+                    ReadFloat(node, "Percent", r.Options.Percent, 0, 100);
+                    ReadFloat(node, "TeleportDistance", r.Options.TeleportDistance, 0, 10000);
+                    if (auto sources = node["Sources"]; sources && sources.IsSequence())
+                        for (auto item : sources)
+                        {
+                            uint64_t id = 0;
+                            Read(item, "Entity", id);
+                            if (!id)
+                                continue;
+                            auto& source  = r.Sources.emplace_back();
+                            source.Target = id;
+                            Read(item, "Enabled", source.Enabled);
+                            Read(item, "Transform", source.Transform);
+                            Read(item, "Active", source.Active);
+                            Read(item, "Properties", source.Properties);
+                            Read(item, "CustomPath", source.CustomPath);
+                        }
+                }
             if (const auto cameras = root["Cameras"]; cameras && cameras.IsMap())
                 for (const auto& entry : cameras)
                 {
@@ -267,15 +307,32 @@ namespace Kans
             m_Cameras[key] = found->second;
             m_Dirty        = true;
         }
+        if (auto found = m_Recorders.find(m_Key); found != m_Recorders.end())
+        {
+            m_Recorders[key] = found->second;
+            m_Dirty          = true;
+        }
         m_Key = std::move(key);
+    }
+
+    TakeSettings EditorViewStateStore::Recorder() const
+    {
+        auto at = m_Recorders.find(m_Key);
+        return at == m_Recorders.end() ? TakeSettings {} : at->second;
     }
 
     void EditorViewStateStore::Track(const EditorViewCamera& camera,
                                      const ViewportOptions&  options,
                                      bool                    playing,
-                                     double                  seconds)
+                                     double                  seconds,
+                                     const TakeSettings*     recorder)
     {
         bool changed = false;
+        if (recorder && !m_Key.empty() && m_Recorders[m_Key].Fields() != recorder->Fields())
+        {
+            m_Recorders[m_Key] = *recorder;
+            changed            = true;
+        }
         if (options != m_Options)
         {
             m_Options = options;
@@ -312,6 +369,32 @@ namespace Kans
             out.SetFloatPrecision(9); // Floats read back bit-exact.
             out << YAML::BeginMap << YAML::Key << "Version" << YAML::Value << Version;
             WriteOptions(out, m_Options);
+            out << YAML::Key << "Recorders" << YAML::Value << YAML::BeginMap;
+            for (const auto& [key, r] : m_Recorders)
+            {
+                out << YAML::Key << key << YAML::Value << YAML::BeginMap;
+                out << YAML::Key << "Name" << YAML::Value << r.Name;
+                out << YAML::Key << "Rate" << YAML::Value << r.Rate;
+                out << YAML::Key << "StartPlay" << YAML::Value << r.StartPlay;
+                out << YAML::Key << "RuntimeSpawns" << YAML::Value << r.RuntimeSpawns;
+                out << YAML::Key << "IncludeSpawned" << YAML::Value << r.Options.IncludeSpawned;
+                out << YAML::Key << "SpawnTransform" << YAML::Value << r.Options.SpawnTransform;
+                out << YAML::Key << "SpawnActive" << YAML::Value << r.Options.SpawnActive;
+                out << YAML::Key << "Countdown" << YAML::Value << r.Options.Countdown;
+                out << YAML::Key << "Position" << YAML::Value << r.Options.Position;
+                out << YAML::Key << "Degrees" << YAML::Value << r.Options.Degrees;
+                out << YAML::Key << "Percent" << YAML::Value << r.Options.Percent;
+                out << YAML::Key << "TeleportDistance" << YAML::Value << r.Options.TeleportDistance;
+                out << YAML::Key << "Sources" << YAML::Value << YAML::BeginSeq;
+                for (const auto& source : r.Sources)
+                    out << YAML::BeginMap << YAML::Key << "Entity" << YAML::Value << uint64_t(source.Target)
+                        << YAML::Key << "Enabled" << YAML::Value << source.Enabled << YAML::Key << "Transform"
+                        << YAML::Value << source.Transform << YAML::Key << "Active" << YAML::Value << source.Active
+                        << YAML::Key << "Properties" << YAML::Value << source.Properties << YAML::Key << "CustomPath"
+                        << YAML::Value << source.CustomPath << YAML::EndMap;
+                out << YAML::EndSeq << YAML::EndMap;
+            }
+            out << YAML::EndMap;
             out << YAML::Key << "Cameras" << YAML::Value << YAML::BeginMap;
             for (const auto& [key, camera] : m_Cameras)
             {

@@ -8,6 +8,7 @@
 #include "KansEditorCore/EditorCamera.h"
 #include "KansEditorCore/Gizmo/GizmoTargets.h"
 #include "KansEditorCore/Gizmo/TransformGizmo.h"
+#include "Panels/TakeSettings.h"
 
 namespace Kans
 {
@@ -30,6 +31,7 @@ namespace Kans
         bool          AmbientOcclusionBuffer = false, BentNormalsBuffer = false;
         int           ReflectionDebug        = 0; // 0 off, 1 radiance, 2 hit mask.
         SceneViewMode ViewMode               = SceneViewMode::Lit;
+        bool          ShowTake               = true;
         bool          ShowIcons = true, ShowStats = false, ShowProbes = true, ShowVolumes = true, ShowVolumeSamples = false, ShowCameraProbes = false;
         float         GizmoSize       = 85.0f; // Pixels at scale 1.
         bool          RPicksScaleTool = false;
@@ -102,7 +104,12 @@ namespace Kans
         // Save As: the bound scene's camera is kept under the new key too.
         void                            RenameScene(std::string key);
         std::optional<EditorViewCamera> Camera(const std::string& key) const;
-        void Track(const EditorViewCamera& camera, const ViewportOptions& options, bool playing, double seconds);
+        void                            Track(const EditorViewCamera& camera,
+                                              const ViewportOptions&  options,
+                                              bool                    playing,
+                                              double                  seconds,
+                                              const TakeSettings*     recorder = nullptr);
+        TakeSettings                    Recorder() const;
         bool IsDirty() const { return m_Dirty; }
         // Writes pending changes now; false when nothing could be written.
         bool Flush();
@@ -112,6 +119,7 @@ namespace Kans
         std::filesystem::path                   File() const;
         std::filesystem::path                   m_File;
         ViewportOptions                         m_Options;
+        std::map<std::string, TakeSettings>     m_Recorders;
         std::map<std::string, EditorViewCamera> m_Cameras;
         std::string                             m_Key;
         bool                                    m_Dirty      = false;

@@ -231,8 +231,11 @@ namespace Kans
         if (!m_ViewState)
             return;
         // While the scene plays the saved Edit camera is kept (see EditorViewStateStore::Track).
-        m_ViewState->Track(
-            m_ViewportPanel.GetCameraState(), m_ViewportPanel.GetViewOptions(), m_Play.IsActive(), ImGui::GetTime());
+        m_ViewState->Track(m_ViewportPanel.GetCameraState(),
+                           m_ViewportPanel.GetViewOptions(),
+                           m_Play.IsActive(),
+                           ImGui::GetTime(),
+                           &m_TimelinePanel.Recorder);
         (void)m_ViewState->Flush(); // A failed write keeps this session's state.
     }
 
@@ -258,6 +261,7 @@ namespace Kans
         m_Scripts.Close();
         CancelSceneOpen();
         Application::Get().SetCloseRequestHandler({});
+        m_TimelinePanel.EndTake("Scene closed.");
         if (!OffscreenSession::Current) SaveViewState(); // Before play mode is discarded and the viewport unbound.
         m_Titlebar.Detach();
         PlatformWindowFrames::Uninstall();
@@ -486,7 +490,17 @@ namespace Kans
         if (wasPlaying)
             m_PendingView.reset();
         m_SceneUpdate.Update(m_Play, *m_ActiveScene, ts);
-        m_TimelinePanel.TickTake(m_Play.IsActive(), m_Play.GetSceneLoadCount() != loads);
+        if (m_TimelinePanel.IsEditorTake() && !m_ScenePath.empty())
+        {
+            std::error_code error;
+            if (!std::filesystem::exists(m_ScenePath, error))
+                m_TimelinePanel.EndTake(error ? error.message().c_str() : "Scene deleted.");
+        }
+        m_TimelinePanel.TickTake(m_Play.IsActive(),
+                                 m_Play.GetSceneLoadCount() != loads,
+                                 m_WaitingPlay.has_value() || m_Scripts.WaitingForPlay() || m_Unsaved.Asking() ||
+                                     m_Unsaved.WaitingForSaveAs());
+        m_ViewportPanel.SetTakeTime(m_TimelinePanel.TakeTime());
         UpdateFirstView();
         if (wasPlaying && !m_Play.IsActive() && !m_Play.GetLastUpdateError().empty())
         {

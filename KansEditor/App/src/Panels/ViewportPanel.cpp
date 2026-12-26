@@ -73,6 +73,7 @@ namespace Kans
         o.ShowVolumes             = m_ShowVolumes;
         o.ShowVolumeSamples             = m_ShowVolumeSamples;
         o.ShowCameraProbes             = m_ShowCameraProbes;
+        o.ShowTake                      = m_ShowTake;
         o.ShowStats              = m_ShowStats;
         o.GizmoSize              = m_GizmoSize;
         o.RPicksScaleTool        = m_RPicksScaleTool;
@@ -117,6 +118,7 @@ namespace Kans
         m_ShowVolumes            = o.ShowVolumes;
         m_ShowVolumeSamples            = o.ShowVolumeSamples;
         m_ShowCameraProbes            = o.ShowCameraProbes;
+        m_ShowTake                     = o.ShowTake;
         m_ShowStats             = o.ShowStats;
         m_GizmoSize             = o.GizmoSize;
         m_RPicksScaleTool       = o.RPicksScaleTool;
@@ -230,6 +232,9 @@ namespace Kans
             // A colored frame marks play mode; changes made now are discarded on stop.
             ImGui::GetWindowDrawList()->AddRect(m_Min, m_Max, IM_COL32(60, 170, 255, 255), 0.0f, 0, 3.0f);
         }
+        if (!CaptureControls::HideOverlays && m_ShowTake && !m_TakeTime.empty())
+            OverlayGroup({m_Max.x - EditorTheme::Px(124), m_Max.y - EditorTheme::Px(42)},
+                         [&] { ImGui::TextColored({1, .24f, .24f, 1}, ICON_FA_CIRCLE "  %s", m_TakeTime.c_str()); });
         if (m_GameInput && UsesSceneCamera())
         {
             m_GameWindow = ImGui::GetCurrentWindow();
@@ -2068,6 +2073,9 @@ namespace Kans
                 break;
             case Item::ShowStencil:
                 toggle(state.EnableStencil);
+                break;
+            case Item::ShowTake:
+                toggle(m_ShowTake);
                 break;
             case Item::ShowIcons:
                 toggle(m_ShowIcons);

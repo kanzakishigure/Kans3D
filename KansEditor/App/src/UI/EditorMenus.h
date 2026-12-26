@@ -88,6 +88,7 @@ namespace Kans::EditorMenus
         ShowStencil,
         ShowSprites,
         ShowIcons,
+        ShowTake,
         ShowDeveloper,
         ShowDebugNormals,
         ShowVisualize,

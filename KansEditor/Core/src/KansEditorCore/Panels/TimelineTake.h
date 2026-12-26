@@ -6,24 +6,10 @@
 #include <set>
 #include "Kans3D/Scene/Entity.h"
 #include "Kans3D/Timeline/Timeline.h"
+#include "TakeSettings.h"
 
 namespace Kans
 {
-    struct TakeSource
-    {
-        UUID                     Target    = 0;
-        bool                     Transform = true, Active = false;
-        std::vector<std::string> Properties;
-        std::string              CustomPath;
-    };
-
-    struct TakeOptions
-    {
-        float Countdown = 0, Position = .001f, Degrees = .1f, Percent = .1f;
-        float TeleportDistance = 2;
-        bool  IncludeSpawned   = true;
-    };
-
     class TimelineTake
     {
     public:
@@ -36,12 +22,17 @@ namespace Kans
 
         void        RememberScene(Scene&);
         void        Begin(Scene&, double fps);
-        void        Advance(Scene&);
+        void                         Advance(Scene&);
+        void                         Sample(Scene&, double elapsed);
+        static std::filesystem::path File(const std::filesystem::path& folder, std::string name, unsigned number);
         void        Finish();
         static void Reduce(TimelineCurve&, float tolerance, bool relative = false);
         using Writer = size_t (*)(const void*, size_t, size_t, std::FILE*);
-        static std::filesystem::path
-        Save(const std::filesystem::path& folder, std::string name, const TimelineData&, Writer write = std::fwrite);
+        static std::filesystem::path Save(const std::filesystem::path& folder,
+                                          std::string                  name,
+                                          const TimelineData&,
+                                          Writer   write  = std::fwrite,
+                                          unsigned number = 1);
 
     private:
         struct Stream

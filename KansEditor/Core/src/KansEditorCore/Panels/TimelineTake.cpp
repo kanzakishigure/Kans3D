@@ -146,7 +146,7 @@ namespace Kans
                 if (e.HasComponent<PrefabInstanceComponent>() &&
                     e.GetComponent<PrefabInstanceComponent>().Prefab.IsValid())
                 {
-                    Add(scene, e, {id, true, true}, true);
+                    Add(scene, e, {id, Options.SpawnTransform, Options.SpawnActive}, true);
                     return;
                 }
                 Omit(e);
@@ -186,6 +186,9 @@ namespace Kans
             for (UUID id : scene.RootOrder())
                 Scan(scene, id, true);
         for (auto& source : Sources)
+        {
+            if (!source.Enabled || (!source.Transform && !source.Active && source.Properties.empty()))
+                continue;
             if (auto e = scene.GetEntityByUUID(source.Target))
             {
                 bool spawned = Known.insert(source.Target).second;
@@ -197,16 +200,19 @@ namespace Kans
             }
             else
                 Warning += " Missing source " + std::to_string(uint64_t(source.Target));
+        }
         Advance(scene);
     }
 
-    void TimelineTake::Advance(Scene& scene)
+    void TimelineTake::Advance(Scene& scene) { Sample(scene, scene.Clock.Seconds - Origin); }
+
+    void TimelineTake::Sample(Scene& scene, double elapsed)
     {
-        Elapsed = scene.Clock.Seconds - Origin;
+        Elapsed = elapsed;
         if (Elapsed < 0 || (Frame && Elapsed <= PreviousTime))
             return;
         uint64_t endFrame = uint64_t(std::floor(Elapsed * Data.FrameRate + 1e-6)) + 1;
-        if (Options.IncludeSpawned && endFrame > Frame)
+        if (Options.IncludeSpawned && (Options.SpawnTransform || Options.SpawnActive) && endFrame > Frame)
             for (UUID id : scene.RootOrder())
                 Scan(scene, id, false);
         for (auto& s : Streams)
@@ -218,7 +224,9 @@ namespace Kans
             {
                 s.Ended       = true;
                 auto& binding = Data.Bindings[s.Binding];
-                if (binding.Kind == TimelineBindingKind::Spawnable)
+                if (binding.Kind != TimelineBindingKind::Spawnable)
+                    Warning += " Source deleted: " + binding.Name + ".";
+                else
                     binding.Lifetime.End =
                         std::max(binding.Lifetime.Start + 1 / Data.FrameRate, Frame / Data.FrameRate);
                 continue;
@@ -311,8 +319,21 @@ namespace Kans
             Reduce(property.Curve, Options.Percent, true);
     }
 
-    std::filesystem::path
-    TimelineTake::Save(const std::filesystem::path& folder, std::string name, const TimelineData& data, Writer write)
+    std::filesystem::path TimelineTake::File(const std::filesystem::path& folder, std::string name, unsigned number)
+    {
+        for (auto& ch : name)
+            if (std::strchr("/\\:*?\"<>|", ch))
+                ch = '_';
+        char suffix[32];
+        std::snprintf(suffix, sizeof suffix, "_%03u.timeline", number);
+        return folder / std::filesystem::u8path(name + suffix);
+    }
+
+    std::filesystem::path TimelineTake::Save(const std::filesystem::path& folder,
+                                             std::string                  name,
+                                             const TimelineData&          data,
+                                             Writer                       write,
+                                             unsigned                     number)
     {
         if (auto result = ValidateTimeline(data); std::holds_alternative<AssetError>(result))
             throw std::runtime_error(std::get<AssetError>(result).Message);
@@ -321,14 +342,9 @@ namespace Kans
         if (!out.good())
             throw std::runtime_error(out.GetLastError());
         std::filesystem::create_directories(folder);
-        for (auto& ch : name)
-            if (std::strchr("/\\:*?\"<>|", ch))
-                ch = '_';
-        for (unsigned i = 1;; ++i)
+        for (unsigned i = number;; ++i)
         {
-            char suffix[32];
-            std::snprintf(suffix, sizeof suffix, "_%03u.timeline", i);
-            auto path = folder / std::filesystem::u8path(name + suffix);
+            auto path = File(folder, name, i);
 #ifdef _WIN32
             auto file = _wfopen(path.c_str(), L"wbx");
 #else

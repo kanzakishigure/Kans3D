@@ -1,20 +1,21 @@
 #pragma once
 #include <imgui.h>
 #include <imgui_internal.h>
+#include <chrono>
 #include <functional>
 #include <map>
 #include <memory>
 #include <string>
 #include <vector>
 #include "Kans3D/Timeline/Timeline.h"
-#include "UI/IniSection.h"
 #include "HierarchyPanel.h"
-#include "KansEditorCore/Panels/TimelineTake.h"
 #include "KansEditorCore/Audio/AudioPreviewCache.h"
 #include "KansEditorCore/EditorAssetChoice.h"
 #include "KansEditorCore/Panels/TimelineAudioEditing.h"
 #include "KansEditorCore/Panels/TimelineFollow.h"
 #include "KansEditorCore/Panels/TimelineParticleEditing.h"
+#include "KansEditorCore/Panels/TimelineTake.h"
+#include "UI/IniSection.h"
 
 namespace Kans
 {
@@ -43,7 +44,14 @@ namespace Kans
         void DrawSimulationActions(Entity);
         void BeginBake(const std::string& binding);
         void SetTakeTransport(std::function<void(bool)> callback) { m_TakeTransport = std::move(callback); }
-        void TickTake(bool playing, bool switched);
+        void                  TickTake(bool playing, bool switched, bool waiting = false);
+        void                  DrawTakeRecorder();
+        void                  EndTake(const char* reason);
+        void                  PlayStarted();
+        bool                  IsEditorTake() const { return m_Recording && !m_GameTake; }
+        std::string           TakeTime() const;
+        TakeSettings          Recorder;
+        std::function<void()> ShowRecorder, ShowTimeline;
         void RememberEditScene(Scene& scene) { m_Take.RememberScene(scene); }
         void SetProgress(EditorProgress* value) { m_Progress = value; }
         // Edits the timeline of `owner`, an entity with a Timeline Player.
@@ -308,22 +316,45 @@ namespace Kans
         float                    ToX(double time) const;
         double                   ToTime(float x) const;
 
-        void DrawToolbar(bool open);
-        void DrawRecord();
-        void StartTake();
-        AssetID PublishedTake() const;
-        bool InsertTake();
-        bool m_ShowRecordOptions = false, m_CloseRecordOptions = false;
-        void StopTake(bool switched);
-        TimelineTake m_Take;
-        std::function<void(bool)> m_TakeTransport;
-        bool m_Recording = false, m_StopAfterTake = false;
-        Scene* m_TakeScene = nullptr;
-        std::filesystem::path m_TakeFile;
-        std::string m_TakeName, m_TakeMessage;
-        std::map<std::string, UUID> m_TakeBindings;
-        double m_TakeLength = 0;
-        void DrawListHeader(bool open, bool readOnly, Scene* scene);
+        void        DrawToolbar(bool open);
+        void        DrawRecord();
+        void        StartTake(bool selection = false);
+        void        BeginTake();
+        void        StopTake(const char* reason = "");
+        bool        TakeBusy() const { return m_Recording || m_Counting || m_Waiting; }
+        std::string TakeName() const;
+        std::string SourceNames() const;
+        void        TakeButton(bool transport);
+        void        DrawSources();
+        void        DrawDetails();
+        void        DrawTakes();
+        void        RefreshTakes();
+        struct SavedTake
+        {
+            std::filesystem::path       File;
+            double                      Length = 0;
+            std::string                 Date, Error;
+            std::map<std::string, UUID> Bindings;
+        };
+        AssetID                         PublishedTake(const SavedTake&) const;
+        bool                            InsertTake(const SavedTake&);
+        void                            OpenTake(AssetID);
+        std::vector<SavedTake>          m_Recent;
+        std::filesystem::file_time_type m_TakesStamp {};
+        std::filesystem::path           m_TakesFolder, m_LastTakeFile;
+        std::string                     m_TakeBuild;
+        TimelineTake                    m_Take;
+        std::function<void(bool)>       m_TakeTransport;
+        bool                            m_Recording = false, m_StopAfterTake = false, m_GameTake = false;
+        bool                            m_Counting = false, m_Waiting = false;
+        using TakeClock = std::chrono::steady_clock;
+        TakeClock::time_point m_StartTime;
+        double                m_Remaining = 0;
+        Scene*                m_TakeScene = nullptr;
+        std::string           m_TakeName, m_TakeMessage, m_Search, m_NumberName, m_ListError;
+        int                   m_Number         = 1;
+        UUID                  m_SelectedSource = 0;
+        void                  DrawListHeader(bool open, bool readOnly, Scene* scene);
         void DrawTransport(bool open);
         void DrawRangeBar(bool open);
         std::string FollowPillLabel() const;

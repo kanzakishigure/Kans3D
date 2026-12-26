@@ -120,6 +120,7 @@ namespace Kans::EditorMenus
                 {Item::ModeProbeWeights, "Reflection probe weights", ICON_FA_CUBE},
                 {Item::ModeIndirectDiffuse, "Indirect diffuse", ICON_FA_CUBE},
                 {Item::ModeShadowCascades, "Shadow cascades", ICON_FA_LAYER_GROUP},
+                {Item::ShowTake, "Take recording", ICON_FA_CIRCLE},
                 {Item::BufferVisualization,
                  "Buffer Visualization",
                  ICON_FA_IMAGE,
